@@ -49,18 +49,29 @@ fn parse_args(
     })
 }
 
-fn run(config: Config) -> Result<(), String> {
+/// Bind the socket and open the registry. Split from `run` so tests can start a daemon
+/// without blocking in `serve`.
+fn prepare(
+    config: &Config,
+) -> Result<(std::os::unix::net::UnixListener, registry::Registry), String> {
+    // Bind first: a second daemon learns the socket is taken before it touches the
+    // database. Both directories are created private (0700), never with the umask.
+    let listener = server::bind(&config.socket)
+        .map_err(|e| format!("socket {}: {e}", config.socket.display()))?;
     if let Some(dir) = config
         .database
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
     {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        server::ensure_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let registry = registry::Registry::open(&config.database)
         .map_err(|e| format!("registry {}: {e}", config.database.display()))?;
-    let listener = server::bind(&config.socket)
-        .map_err(|e| format!("socket {}: {e}", config.socket.display()))?;
+    Ok((listener, registry))
+}
+
+fn run(config: Config) -> Result<(), String> {
+    let (listener, registry) = prepare(&config)?;
     eprintln!(
         "treepoold: serving {} on {}",
         server::API_VERSION,
@@ -111,6 +122,34 @@ mod tests {
             PathBuf::from("/Users/u/Library/Application Support/Treepool/treepool.sock")
         );
         assert!(c.database.ends_with("Treepool/registry.db"));
+    }
+
+    #[test]
+    fn startup_creates_private_directories_and_a_second_daemon_stops_early() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            socket: dir.path().join("run/d/t.sock"),
+            database: dir.path().join("data/x/r.db"),
+        };
+        let first = prepare(&config).expect("first daemon starts");
+        for d in ["run", "run/d", "data", "data/x"] {
+            assert_eq!(mode(&dir.path().join(d)), 0o700, "{d}");
+        }
+        let other = Config {
+            socket: config.socket.clone(),
+            database: dir.path().join("other/r.db"),
+        };
+        let Err(err) = prepare(&other) else {
+            panic!("second daemon must be refused");
+        };
+        assert!(err.contains("already listening"), "{err}");
+        assert!(
+            !dir.path().join("other").exists(),
+            "database path untouched"
+        );
+        drop(first);
     }
 
     #[test]

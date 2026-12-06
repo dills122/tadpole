@@ -885,3 +885,64 @@ fn bind_refuses_a_directory_others_can_write() {
     assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     assert!(!open.join("x.sock").exists());
 }
+
+// ---- review follow-ups ----------------------------------------------------
+
+#[test]
+fn private_dir_creates_every_new_component_0700_and_checks_an_existing_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("a").join("b").join("c");
+    ensure_private_dir(&nested).unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    for p in [dir.path().join("a"), dir.path().join("a/b"), nested.clone()] {
+        assert_eq!(mode(&p), 0o700, "{}", p.display());
+    }
+    // Calling again on an existing private directory is fine.
+    ensure_private_dir(&nested).unwrap();
+    // An existing directory others can write is refused.
+    let open = dir.path().join("open");
+    std::fs::create_dir(&open).unwrap();
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(
+        ensure_private_dir(&open).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+}
+
+#[test]
+fn a_line_that_is_not_utf8_gets_a_parse_error_and_the_connection_lives() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = start(dir.path());
+    let mut c = Client::connect(&socket);
+    c.stream.write_all(b"{\"a\":\"\xff\xfe\"}\n").unwrap();
+    assert_eq!(c.read()["error"]["data"]["kind"], "parse_error");
+    c.send(&req(1, "settings.get", json!({})));
+    assert_eq!(c.read()["result"]["app"]["inactivity_days"], 30);
+}
+
+#[test]
+fn a_line_of_exactly_the_limit_is_accepted_and_one_more_byte_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = start(dir.path());
+    let pad = |total: usize| {
+        let base = r#"{"jsonrpc":"2.0","treepool":"treepool/0","id":1,"method":"settings.get","params":{},"pad":""}"#;
+        let fill = total - base.len();
+        base.replace(r#""pad":"""#, &format!(r#""pad":"{}""#, "x".repeat(fill)))
+    };
+    let mut c = Client::connect(&socket);
+    let exact = pad(MAX_LINE as usize);
+    assert_eq!(exact.len() as u64, MAX_LINE);
+    c.send(&exact);
+    // The method itself is valid; the extra member is ignored, so this is a real answer.
+    assert!(
+        c.read().get("result").is_some(),
+        "limit-sized line is served"
+    );
+    c.send(&pad(MAX_LINE as usize + 1));
+    let r = c.read();
+    assert_eq!(r["error"]["data"]["kind"], "invalid_request");
+    assert!(r["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("too large"));
+}

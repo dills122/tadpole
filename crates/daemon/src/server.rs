@@ -949,20 +949,42 @@ impl Server {
         });
         let mut reader = BufReader::new(stream);
         loop {
-            let mut line = String::new();
-            let n = match reader.by_ref().take(MAX_LINE + 1).read_line(&mut line) {
+            // Read up to the limit plus the newline and one more byte, so a line of
+            // exactly MAX_LINE bytes is accepted and a longer one is detected.
+            let mut buf = Vec::new();
+            let n = match reader
+                .by_ref()
+                .take(MAX_LINE + 2)
+                .read_until(b'\n', &mut buf)
+            {
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
-            if n as u64 > MAX_LINE {
+            let complete = buf.ends_with(b"\n");
+            if complete {
+                buf.pop();
+            }
+            if buf.len() as u64 > MAX_LINE || (!complete && n as u64 == MAX_LINE + 2) {
                 let e = RpcError::new(ErrorKind::InvalidRequest, "The request is too large.");
                 let _ = conn.tx.send(e.to_response(&Value::Null).to_string());
                 break;
             }
+            let Ok(text) = String::from_utf8(buf) else {
+                let e = RpcError::new(ErrorKind::ParseError, "Invalid JSON.");
+                if conn
+                    .tx
+                    .send(e.to_response(&Value::Null).to_string())
+                    .is_err()
+                {
+                    break;
+                }
+                continue;
+            };
+            let line = text.trim_end_matches('\r');
             if line.trim().is_empty() {
                 continue;
             }
-            let outcome = self.handle_line(&conn, line.trim_end());
+            let outcome = self.handle_line(&conn, line);
             for out in &outcome.lines {
                 if conn.tx.send(out.clone()).is_err() {
                     break;
@@ -993,13 +1015,37 @@ fn geteuid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// Make sure `dir` exists and is private to this user.
+///
+/// Missing directories, including missing parents, are created with mode 0700. An
+/// existing directory must be owned by the current user and not writable by group or
+/// others, otherwise this fails with `PermissionDenied`. The daemon uses it for the
+/// socket directory and the registry database directory, so neither is ever created with
+/// the process umask.
+pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+    if !dir.exists() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    let meta = std::fs::metadata(dir)?;
+    if meta.uid() != geteuid() || meta.mode() & 0o022 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "directory must be owned by the user and not writable by others",
+        ));
+    }
+    Ok(())
+}
+
 /// Create the listening socket at `socket`.
 ///
-/// The parent directory is created with mode 0700 if missing. An existing parent must be
-/// owned by the current user and not writable by group or others, otherwise this fails
-/// with `PermissionDenied`: a socket in a directory others can write to could be swapped.
-/// A stale socket file is replaced; a socket something still answers on fails with
-/// `AddrInUse`; any other kind of file fails with `AlreadyExists`. The socket gets 0600.
+/// The parent directory is prepared with [`ensure_private_dir`]. A socket file that
+/// refuses connections is stale and replaced; one something answers on fails with
+/// `AddrInUse`; any other kind of file fails with `AlreadyExists` and is never touched.
+/// Any other connect error (for example a busy daemon) is returned, not treated as stale.
+/// The socket gets mode 0600.
 pub fn bind(socket: &Path) -> io::Result<UnixListener> {
     let parent = socket
         .parent()
@@ -1007,29 +1053,20 @@ pub fn bind(socket: &Path) -> io::Result<UnixListener> {
         .ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "socket path has no directory")
         })?;
-    if !parent.exists() {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)?;
-    }
-    let meta = std::fs::metadata(parent)?;
-    if meta.uid() != geteuid() || meta.mode() & 0o022 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "socket directory must be owned by the user and not writable by others",
-        ));
-    }
+    ensure_private_dir(parent)?;
     match std::fs::symlink_metadata(socket) {
-        Ok(m) if m.file_type().is_socket() => {
-            if UnixStream::connect(socket).is_ok() {
+        Ok(m) if m.file_type().is_socket() => match UnixStream::connect(socket) {
+            Ok(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::AddrInUse,
                     "another daemon is already listening",
-                ));
+                ))
             }
-            std::fs::remove_file(socket)?;
-        }
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                std::fs::remove_file(socket)?;
+            }
+            Err(e) => return Err(e),
+        },
         Ok(_) => {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
