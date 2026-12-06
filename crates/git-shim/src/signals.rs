@@ -7,6 +7,7 @@
 //! `Arc<AtomicBool>` the clone backend takes as its cancel token, and the
 //! backend stops its Git children, keeps what exists and returns for recovery.
 //!
+//! A signal the parent set to ignored is left ignored.
 //! Handlers are installed once per process, only on the path where a handler
 //! may run. The handler itself only stores to atomics.
 
@@ -69,12 +70,30 @@ pub fn install() -> io::Result<CancelToken> {
         return install();
     }
     for sig in CANCEL_SIGNALS {
+        // A signal the parent ignores stays ignored (a background job, a
+        // launcher): `exec` keeps an ignore but resets a caught handler, so
+        // replacing it would change how the passthrough Git reacts.
+        if is_ignored(sig)? {
+            continue;
+        }
         set_handler(
             sig,
             on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
         )?;
     }
     Ok(token)
+}
+
+/// True when `sig` is currently set to be ignored.
+fn is_ignored(sig: libc::c_int) -> io::Result<bool> {
+    // SAFETY: with a null new action `sigaction` only reads the current one.
+    unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(sig, std::ptr::null(), &mut old) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(old.sa_sigaction == libc::SIG_IGN)
+    }
 }
 
 fn set_handler(sig: libc::c_int, handler: libc::sighandler_t) -> io::Result<()> {
@@ -123,6 +142,10 @@ mod tests {
     #[test]
     fn install_is_idempotent_and_a_signal_sets_the_token_and_is_recorded() {
         assert_eq!(received(), None);
+        if is_ignored(libc::SIGTERM).unwrap() {
+            // The runner ignores SIGTERM, which the shim must leave alone.
+            return;
+        }
         let a = install().unwrap();
         let b = install().unwrap();
         assert!(Arc::ptr_eq(&a, &b), "one token per process");

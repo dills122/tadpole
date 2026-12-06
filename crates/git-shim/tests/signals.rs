@@ -568,3 +568,60 @@ fn passthrough_signal_status_and_output_equal_real_git() {
     assert_eq!(results[0], results[1]);
     assert_eq!(results[1].0, Some(libc::SIGTERM));
 }
+
+/// Runs the shipped shim on a supported `worktree add` form (it declines and
+/// passes through) with `ignore` signals set to ignored in the parent. The
+/// pinned "Git" is a script that sends itself SIGINT and SIGTERM, then reports
+/// whether it survived: it does exactly when the shim kept the ignore.
+fn survivors(ignore: &[libc::c_int]) -> (Option<i32>, String) {
+    use std::os::unix::process::CommandExt;
+    let dir = tempfile::tempdir().unwrap();
+    let fake = dir.path().join("fake-git");
+    fs::write(
+        &fake,
+        "#!/bin/sh\nkill -INT $$\nkill -TERM $$\necho survived\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let conf = dir.path().join("shim.conf");
+    fs::write(&conf, format!("real_git = {}\n", fake.display())).unwrap();
+    let mut cmd = Command::new(SHIM);
+    cmd.current_dir(dir.path())
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env(treepool_git_shim::config::CONFIG_ENV, &conf)
+        .args(["worktree", "add", "--detach", "wt", "abc123"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let ignore = ignore.to_vec();
+    // SAFETY: only async-signal-safe `signal` calls between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            for sig in &ignore {
+                libc::signal(*sig, libc::SIG_IGN);
+            }
+            Ok(())
+        });
+    }
+    let out = cmd.output().unwrap();
+    (
+        out.status.signal(),
+        String::from_utf8_lossy(&out.stdout).trim().to_string(),
+    )
+}
+
+#[test]
+fn an_inherited_ignore_of_sigint_and_sigterm_survives_the_passthrough_exec() {
+    // Control: nothing ignored, so the pinned Git dies of the signal.
+    assert_eq!(survivors(&[]), (Some(libc::SIGINT), String::new()));
+    // A parent that ignores them (a background job, a launcher) keeps that.
+    assert_eq!(
+        survivors(&[libc::SIGINT, libc::SIGTERM]),
+        (None, "survived".to_string())
+    );
+    // Each signal is handled on its own.
+    assert_eq!(
+        survivors(&[libc::SIGINT]),
+        (Some(libc::SIGTERM), String::new())
+    );
+}
