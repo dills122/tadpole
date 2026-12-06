@@ -1,0 +1,31 @@
+# Parity case "filter" (docs/spikes/parity.py), item 1.7. Synthetic text only.
+
+name = "parity-filter"
+case = "filter"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "delegate"
+reason = "attributes"
+
+# A smudge/clean filter changes the bytes on checkout.
+
+[add]
+branch = "topic"
+
+[[setup]]
+op = "git"
+args = ["config", "filter.probe.smudge", "sed s/e/E/g"]
+
+[[setup]]
+op = "git"
+args = ["config", "filter.probe.clean", "sed s/E/e/g"]
+
+[[setup]]
+op = "write"
+path = ".git/info/attributes"
+text = "data/d00/f0000.txt filter=probe\n"
+
+[[step]]
+op = "git"
+args = ["status", "--short"]

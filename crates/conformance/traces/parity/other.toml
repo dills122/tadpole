@@ -1,0 +1,35 @@
+# Parity case "other" (docs/spikes/parity.py), item 1.7. Synthetic text only.
+
+name = "parity-other"
+case = "other"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "created"
+
+# The source checkout is a commit ahead of the one the worktree starts at.
+
+[add]
+branch = "topic"
+at = "HEAD~1"
+
+[[setup]]
+op = "write"
+path = "added.txt"
+text = "later"
+
+[[setup]]
+op = "git"
+args = ["add", "added.txt"]
+
+[[setup]]
+op = "git"
+args = ["commit", "--no-gpg-sign", "-q", "-m", "second"]
+
+[[step]]
+op = "git"
+args = ["status", "--short"]
+
+[[step]]
+op = "git"
+args = ["log", "--oneline"]

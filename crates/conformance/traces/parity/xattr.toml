@@ -1,0 +1,29 @@
+# Parity case "xattr" (docs/spikes/parity.py), item 1.7. Synthetic text only.
+
+name = "parity-xattr"
+case = "xattr"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "created"
+
+# An extended attribute on a source file. Git's checkout does not carry it, so
+# the clone must not either.
+
+[add]
+branch = "topic"
+
+[[setup]]
+op = "run"
+program = "xattr"
+args = ["-w", "com.example.probe", "synthetic", "data/d00/f0000.txt"]
+
+[[step]]
+op = "run"
+program = "xattr"
+args = ["-p", "com.example.probe", "data/d00/f0000.txt"]
+expect_exit = 1
+
+[[step]]
+op = "git"
+args = ["status", "--short"]

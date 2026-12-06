@@ -1,0 +1,31 @@
+# Parity case "hidden" (docs/spikes/parity.py), item 1.7. Synthetic text only.
+
+name = "parity-hidden"
+case = "hidden"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "created"
+
+# The source hides a modified file with assume-unchanged. The new worktree must
+# hold the committed bytes, not the hidden edit.
+
+[add]
+branch = "topic"
+
+[[setup]]
+op = "git"
+args = ["update-index", "--assume-unchanged", "data/d00/f0000.txt"]
+
+[[setup]]
+op = "write"
+path = "data/d00/f0000.txt"
+text = "hidden\n"
+
+[[step]]
+op = "git"
+args = ["status", "--short"]
+
+[[step]]
+op = "git"
+args = ["diff", "--stat"]

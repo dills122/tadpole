@@ -1,0 +1,75 @@
+# Parity case "dirty" (docs/spikes/parity.py), item 1.7. Synthetic text only.
+
+name = "parity-dirty"
+case = "dirty"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "created"
+
+# The source has a staged edit, an unstaged edit over it and ignored or
+# untracked files. None of that may reach the new worktree, and the source must
+# keep every byte of it.
+
+[add]
+branch = "topic"
+
+[[setup]]
+op = "write"
+path = ".gitignore"
+text = ".env\nprivate/\n.claude/\nbuild/\nout/\n*.log\n"
+
+[[setup]]
+op = "git"
+args = ["add", ".gitignore"]
+
+[[setup]]
+op = "git"
+args = ["commit", "--no-gpg-sign", "-q", "-m", "ignore rules"]
+
+[[setup]]
+op = "write"
+path = "data/d00/f0000.txt"
+text = "staged\n"
+
+[[setup]]
+op = "git"
+args = ["add", "data/d00/f0000.txt"]
+
+[[setup]]
+op = "write"
+path = "data/d00/f0000.txt"
+text = "unstaged\n"
+
+[[setup]]
+op = "write"
+path = ".env"
+text = "synthetic sentinel"
+
+[[setup]]
+op = "write"
+path = "extra/other"
+text = "synthetic sentinel"
+
+[[setup]]
+op = "write"
+path = "private/token"
+text = "synthetic sentinel"
+
+[[setup]]
+op = "write"
+path = ".claude/settings"
+text = "synthetic sentinel"
+
+[[setup]]
+op = "write"
+path = "build/.env"
+text = "synthetic sentinel"
+
+[[step]]
+op = "git"
+args = ["status", "--short", "--ignored"]
+
+[[step]]
+op = "git"
+args = ["diff", "--stat"]

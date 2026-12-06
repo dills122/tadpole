@@ -1,0 +1,24 @@
+# Parity case "parallel" (docs/spikes/parity.py), item 1.7. Synthetic text only.
+
+name = "parity-parallel"
+case = "parallel"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "created"
+
+# Five creations at once on distinct branches and paths.
+
+[add]
+branch = "branch{i}"
+path = "out/{i}"
+count = 5
+
+[[step]]
+op = "git"
+args = ["branch", "--list"]
+in = "repo"
+
+[[step]]
+op = "git"
+args = ["status", "--short"]

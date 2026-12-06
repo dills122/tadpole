@@ -1,0 +1,39 @@
+# Parity case "disabled" (docs/spikes/parity.py), item 1.7. Synthetic text only.
+
+name = "parity-disabled"
+case = "disabled"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "delegate"
+reason = "hooks directory could not be resolved"
+
+# The launcher turns hooks off with -c core.hooksPath=/dev/null. The hook
+# exists but must not run. The clone flow cannot list /dev/null as a hooks
+# directory, so it delegates (costs sharing, not correctness) and plain Git's
+# result stands. Case disabled-dir shows the same override honoured on the
+# clone path. Finding for the owner of item 1.4, see the PR.
+
+[add]
+branch = "topic"
+config = [
+  "safe.bareRepository=explicit",
+  "core.hooksPath=/dev/null",
+  "core.fsmonitor=false",
+]
+
+[[setup]]
+op = "hook"
+name = "post-checkout"
+script = '''#!/bin/sh
+printf "%s %s %s %s\n" "$PWD" "$1" "$2" "$3" >> "{arm}/hooks.log"
+exit 0
+'''
+
+[[step]]
+op = "show"
+file = "hooks.log"
+
+[[step]]
+op = "git"
+args = ["status", "--short"]

@@ -1,0 +1,24 @@
+# Parity case "no-checkout" (docs/spikes/parity.py), item 1.7. Synthetic text only.
+
+name = "parity-no-checkout"
+case = "no-checkout"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "delegate"
+reason = "no-checkout"
+
+# --no-checkout registers a worktree with no files.
+
+[add]
+branch = "topic"
+flags = ["no_checkout"]
+
+[[step]]
+op = "git"
+args = ["status", "--short"]
+
+[[step]]
+op = "git"
+args = ["worktree", "list", "--porcelain"]
+in = "repo"

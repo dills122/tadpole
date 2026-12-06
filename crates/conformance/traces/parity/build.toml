@@ -1,0 +1,56 @@
+# Parity case "build" (docs/spikes/parity.py), item 1.7. Synthetic text only.
+
+name = "parity-build"
+case = "build"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "created"
+
+# The source has a build output (ignored). It must not be imported, so a build
+# in the new worktree is a real build, not a stale artifact.
+
+[add]
+branch = "topic"
+
+[[setup]]
+op = "write"
+path = "main.c"
+text = "int main(void){return VALUE;}\n"
+
+[[setup]]
+op = "write"
+path = "Makefile"
+text = "build/app: main.c\n\tmkdir -p build\n\tcc -DVALUE=$(VALUE) main.c -o build/app\n"
+
+[[setup]]
+op = "append"
+path = ".gitignore"
+text = "build/\n"
+
+[[setup]]
+op = "git"
+args = ["add", "main.c", "Makefile", ".gitignore"]
+
+[[setup]]
+op = "git"
+args = ["commit", "--no-gpg-sign", "-q", "-m", "build files"]
+
+[[setup]]
+op = "run"
+program = "make"
+args = ["VALUE=7"]
+
+[[step]]
+op = "run"
+program = "make"
+args = ["VALUE=11"]
+
+[[step]]
+op = "run"
+program = "{wt}/build/app"
+expect_exit = 11
+
+[[step]]
+op = "git"
+args = ["status", "--short", "--ignored"]

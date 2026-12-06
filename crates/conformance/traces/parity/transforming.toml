@@ -1,0 +1,47 @@
+# Fixture "transforming" on the clone arm (item 1.7). Attributes rewrite bytes on
+# checkout (eol, filter, ident, export-subst), so the clone flow must delegate
+# and the plain Git result must stand through ordinary work. Synthetic text.
+
+name = "parity-transforming-fixture"
+scenario = "S1"
+fixture = "transforming"
+scale = "tiny"
+branch = "wt"
+
+[[step]]
+op = "git"
+args = ["status", "--short"]
+
+[[step]]
+op = "append"
+path = "plain.txt"
+text = "plain edit\n"
+
+[[step]]
+op = "append"
+path = "data/words.rot"
+text = "filtered edit\n"
+
+[[step]]
+op = "git"
+args = ["diff", "--stat"]
+
+[[step]]
+op = "git"
+args = ["add", "-A"]
+
+[[step]]
+op = "git"
+args = ["commit", "--no-gpg-sign", "-q", "-m", "edits"]
+
+[[step]]
+op = "git"
+args = ["restore", "--source=HEAD~1", "--", "notes/a.crlf.txt", "ident.txt"]
+
+[[step]]
+op = "git"
+args = ["status", "--short"]
+
+[[step]]
+op = "git"
+args = ["reset", "--hard", "-q", "HEAD"]
