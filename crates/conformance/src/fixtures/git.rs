@@ -64,7 +64,7 @@ impl Git {
         })?;
         if !out.status.success() {
             let mut stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-            stderr.truncate(400);
+            truncate_on_char_boundary(&mut stderr, 400);
             return Err(FixtureError::Git {
                 args: args.join(" "),
                 status: out.status.to_string(),
@@ -94,5 +94,51 @@ impl Git {
         let template_arg = format!("--template={}", template.display());
         self.run(repo, &["init", "-q", "-b", "main", &template_arg])?;
         Ok(())
+    }
+}
+
+/// Cuts `s` to at most `max` bytes without splitting a multibyte character.
+fn truncate_on_char_boundary(s: &mut String, max: usize) {
+    if s.len() <= max {
+        return;
+    }
+    let cut = (0..=max)
+        .rev()
+        .find(|&i| s.is_char_boundary(i))
+        .unwrap_or(0);
+    s.truncate(cut);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncation_never_splits_a_multibyte_char() {
+        // 399 ASCII bytes then a 3-byte char straddling byte 400.
+        let mut s = "a".repeat(399) + "\u{fffd}tail";
+        truncate_on_char_boundary(&mut s, 400);
+        assert_eq!(s.len(), 399);
+        let mut short = String::from("ok");
+        truncate_on_char_boundary(&mut short, 400);
+        assert_eq!(short, "ok");
+        let mut exact = "é".repeat(200);
+        truncate_on_char_boundary(&mut exact, 400);
+        assert_eq!(exact.len(), 400);
+    }
+
+    #[test]
+    fn long_non_ascii_git_stderr_returns_an_error_not_a_panic() {
+        let dir = crate::fixtures::ScratchDir::new("git-stderr").unwrap();
+        let git = Git::new(dir.path(), 0);
+        let repo = dir.path().join("repo");
+        git.init(&repo).unwrap();
+        // The error echoes the pathspec: 17 bytes of prefix plus 2-byte chars
+        // puts byte 400 in the middle of a character.
+        let bad = "é".repeat(300);
+        match git.run(&repo, &["checkout", "-q", "--", &bad]) {
+            Err(FixtureError::Git { stderr, .. }) => assert!(stderr.len() <= 400),
+            other => panic!("expected a Git error, got {other:?}"),
+        }
     }
 }
