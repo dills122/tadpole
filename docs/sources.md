@@ -1,0 +1,127 @@
+# Source register
+
+Accessed 2026-12-05. Publication dates for the live references below are unverified. Tool descriptions are maintainer claims. No performance claims were adopted.
+
+[S0] Owner’s idea in this private chat, 2026-12-05. No public URL.
+
+[S1] [Git worktree manual](https://git-scm.com/docs/git-worktree)
+
+[S2] [Apple clonefile manual](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/clonefile.2)
+
+[S3] [git-cow README](https://github.com/gabrielkoerich/git-cow)
+
+[S4] [git-worktree-apfs README](https://github.com/dannolan/git-worktree-apfs)
+
+[S5] [Linux kernel OverlayFS documentation](https://docs.kernel.org/filesystems/overlayfs.html)
+
+[S6] [Git attributes manual](https://git-scm.com/docs/gitattributes)
+
+[S7] [git-cow-worktree README](https://github.com/josharian/git-cow-worktree)
+
+[S8] Owner clarification in this chat, 2026-12-05. Agents usually create worktrees. The desired interface is unchanged Git CLI syntax.
+
+[S9] [Git hook timing](https://git-scm.com/docs/githooks#_post_checkout)
+
+[S10] [Git configuration manual, alias rules](https://git-scm.com/docs/git-config)
+
+[S11] [Upstream Git v2.50.1 worktree implementation](https://raw.githubusercontent.com/git/git/v2.50.1/builtin/worktree.c). Versioned upstream source, not an audit of Apple's build.
+
+[S12] [Codex desktop worktrees](https://developers.openai.com/codex/app/worktrees). Documents detached checkout, not executable precedence.
+
+[S13] [Agent Orchestrator workspace](https://docs.orchestrator.inc/plugins/workspaces/worktree/) and source at the installed build commit b9504148a7f8, built 2026-12-02. [Adapter](https://github.com/OrchestratorInc/agent-orchestrator/blob/b9504148a7f8/backend/internal/adapters/workspace/gitworktree/workspace.go), [arguments](https://github.com/OrchestratorInc/agent-orchestrator/blob/b9504148a7f8/backend/internal/adapters/workspace/gitworktree/commands.go), [process launch](https://github.com/OrchestratorInc/agent-orchestrator/blob/b9504148a7f8/backend/internal/process/command.go).
+
+[S14] [Claude Code WorktreeCreate](https://code.claude.com/docs/en/hooks#worktreecreate).
+
+[S15] [Local inspection and probe](launcher-check.md), 2026-12-05. Owner selected Codex, Agent Orchestrator and Claude in this chat. No public URL for installed bundles or observations.
+
+[S16] [Local forwarding experiment](launcher-check.md), 2026-12-05. Sanitized observations retained in the follow-up section. No public URL.
+
+## Feasibility study · accessed 2026-12-05
+
+[S17] [git-cow-worktree pinned source](https://github.com/josharian/git-cow-worktree/tree/0f6852cebe494a29dd5fe28eb5077bdb8fda912c). Commit date 2026-08-17. MIT. README, index and clone implementation, local build.
+
+[S18] [git-cow pinned source](https://github.com/gabrielkoerich/git-cow/tree/123b4359d06eaafbf0e4ef004bcade895e93f5a0). Commit date 2026-12-05. MIT. README, src/main.rs option dispatch and local build.
+
+[S19] [Local study and reproduction instructions](spikes/README.md). Observed 2026-12-05. Harness and raw records are private. [Cohort tables](spikes/results/tables.md).
+
+Live manuals below, publication dates unverified. Platform documentation establishes primitives, not cross-platform test results.
+
+[S20] [Linux FICLONE](https://man7.org/linux/man-pages/man2/FICLONE.2const.html)
+
+[S21] [Linux FIDEDUPERANGE](https://man7.org/linux/man-pages/man2/FIDEDUPERANGE.2const.html)
+
+[S22] [Microsoft ReFS block cloning](https://learn.microsoft.com/en-us/windows-server/storage/refs/block-cloning)
+
+[S23] [Git read-tree](https://git-scm.com/docs/git-read-tree)
+
+[S24] [Git update-index](https://git-scm.com/docs/git-update-index)
+
+[S25] [Git check-attr](https://git-scm.com/docs/git-check-attr)
+
+[S26] [Git sparse-checkout](https://git-scm.com/docs/git-sparse-checkout)
+
+[S27] [pnpm packageImportMethod](https://pnpm.io/settings)
+
+[S28] [Apple fcntl.h, also inspected in local Command Line Tools SDK](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/fcntl.h)
+
+[S29] [Git checkout-index](https://git-scm.com/docs/git-checkout-index)
+
+## Architecture exploration · accessed 2026-12-05
+
+[S30] Owner clarification, private chat, 2026-12-05. Explore the virtual filesystem and managed central checkout/store as full product architectures. No public URL.
+
+Live documentation below. Publication dates unverified. Project descriptions are maintainer claims. No new tool or mount was tested.
+
+[S31] [Cloudflare ArtifactFS, supported operations and limitations](https://github.com/cloudflare/artifact-fs)
+
+[S32] [Orktree, live lower directory warning](https://github.com/patricklbell/orktree)
+
+[S33] [macFUSE backends and limitations](https://github.com/macfuse/macfuse/wiki/FUSE-Backends)
+
+[S34] [simgit, platform strategies](https://github.com/abendrothj/simgit)
+
+[S35] [Git cat-file](https://git-scm.com/docs/git-cat-file)
+
+[S36] [Git update-ref](https://git-scm.com/docs/git-update-ref)
+
+[S37] Owner, private chat, 2026-12-05. Re-share automatically once safe. Explore virtual filesystem backed by central store. No public URL.
+
+[S38] [Git restore manual](https://git-scm.com/docs/git-restore). Live reference accessed 2026-12-05. Publication date unverified.
+
+[S39] [Git switch manual](https://git-scm.com/docs/git-switch). Live reference accessed 2026-12-05. Publication date unverified.
+
+[S40] Owner, private chat, 2026-12-05. Move to an overview and discussion of the app, process and plan. No public URL.
+
+[S41] Owner, private chat, 2026-12-05. Enable once per repository, manage supported worktrees automatically, flag misses and open the planning swarm with the developer journey. No public URL.
+
+[S42] Owner, private chat, 2026-12-05. Existing worktrees join automatically once safe. Busy worktrees show pending and retry without interrupting the agent. No public URL.
+
+[S43] Owner assent in private chat, 2026-12-05. Understood as accepting the recommended warnings by default and optional per-volume minimum for new managed worktrees. No numeric threshold selected.
+
+[S44] Owner, private chat, 2026-12-05. Accepted reviewed in-app worktree removal and wants to track all opted-in repositories. Dashboard layout and activity detail remain proposals. No public URL.
+
+[S45] Owner, private chat, 2026-12-05. Initial release is a background tray app with basic UI, repository controls, worktree inventory, merge status, optional counts, normal and forced removal, cleanup and settings. No public URL.
+
+[S46] [Git merge-base manual](https://git-scm.com/docs/git-merge-base). Live manual accessed 2026-12-05. Publication date unverified.
+
+[S47] [Git merge manual](https://git-scm.com/docs/git-merge). Squash behavior. Live manual accessed 2026-12-05. Publication date unverified.
+
+[S48] Owner, private chat, 2026-12-05. Separate older worktrees with probable integration or apparent disuse into Needs review. Distinguish new worktrees and those with confirmed removal readiness. No idle threshold chosen. No public URL.
+
+[S49] Owner, private chat, 2026-12-05. Accepted the proposed 30-day inactivity default with an adjustable setting. App-wide inheritance is a proposed UI detail. No public URL.
+
+[S50] Owner, private chat, 2026-12-05. Asked about readiness and sprint planning for the initial MVP. Sprint sequence and platform assumptions are proposals. No public URL.
+
+[S51] Owner, private chat, 2026-12-05. Asked to work through the app design, settle the plan and produce MVP sprints and work items for a swarm of workers. No public URL.
+
+[S52] Owner, private chat, 2026-12-05. Ship the MVP on native APFS clones. Build the virtual filesystem on a parallel track behind the same storage interface, as an opt-in backend after it passes conformance. No public URL.
+
+[S53] Owner, private chat, 2026-12-05. The MVP is macOS-only on APFS. No public URL.
+
+[S54] Claude proposal in private chat, 2026-12-05, not an owner decision: Rust workspace for core, daemon, shim and CLI, a native SwiftUI menu bar app, contract-first API and storage interface. Awaiting owner approval of the design document. No public URL.
+
+[S55] Owner, private chat, 2026-12-05. Run both tracks. Clones ship first, the VFS is built in parallel and may become the primary backend if it passes a promotion gate. The main use is a harness with about ten agents on separate worktrees. No public URL.
+
+[S56] Owner, private chat, 2026-12-05. Main use cases are normal Git worktree flows with pnpm-like disk savings, agent swarms and app-building agent flows producing many worktrees over time, several agents on the same repo and files, and an app that is the source of truth for reclaiming disk. No public URL.
+
+[S57] Owner, private chat, 2026-12-05. Approved the MVP design with both tracks and asked for the full backlog of sprints and work items. No public URL.

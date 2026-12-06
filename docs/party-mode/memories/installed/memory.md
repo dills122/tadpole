@@ -1,0 +1,10 @@
+- (dynamic) Winston sees native clones as the private-write mechanism. Amelia wants to know who actually creates the checkout before choosing a wrapper.
+- (outcome) Owner reopened both full architectures. Use the restore-and-re-share walkthrough before narrowing scope. Earlier helper recommendation is superseded.
+- (outcome) Owner wants automatic re-sharing once safe. Alpha and Beta share B with different staging states in the walkthrough.
+- (outcome) Owner chose one-time repository enrollment, automatic management and visible misses. The next debate is whether existing worktrees join automatically or after one review.
+- (outcome) Owner chose automatic adoption of existing worktrees once safe. Busy ones stay pending and retry without interrupting agents. Low-space policy is next.
+- (outcome) Owner accepted warnings by default and an optional per-volume floor for new managed worktrees. Next discuss who removes retained worktrees.
+- (outcome) Owner wants reviewed removal inside the app and one place to track all opted-in repositories.
+- (outcome) Owner chose a tray UI with repository controls, merge-aware cleanup and explicit force removal. Counts are optional.
+- (outcome) Owner wants Needs review for dormant or probably merged worktrees, separate from new ones and verified removal candidates.
+- (outcome) Owner approved 30 days of observed inactivity as an adjustable review threshold.

@@ -1,0 +1,130 @@
+# Copy-on-write Git worktrees
+
+Researching · 2026-12-05 · Decision owner is the project owner
+
+## Current direction · 2026-12-05
+
+The owner reopened the full design [S30]. How can ordinary Git worktrees keep disk growth close to the distinct data still in use throughout creation, editing, staging, builds, restores and removal? Explore a virtual filesystem, a managed store of checkout generations or file contents, and a combination. No architecture is selected.
+
+Start with the [product overview and plan](overview.md). The owner requires automatic re-sharing once safe [S37]. Enrollment is settled [S41]. Existing worktrees join automatically once safe [S42]. Review the [Draft MVP sprint plan](mvp-sprints.md) alongside the [First-release tray app plan](first-release.md) [S45] and the [developer walkthrough](developer-walkthrough.md). The earlier restricted-helper recommendation is superseded.
+
+## Earlier recommendation · 2026-12-05
+
+Advance restricted reuse of tracked files to the planning swarm. Park the global store and universal Git replacement. The direct backend saved 79.2% of incremental mapped data on a large tracked-file workload, 18.6% on a small-file workload and 4.3% on a small Go build. Both tools failed checkout byte parity in some clean-looking worktrees. A selective proof delegated transformed paths to Git and kept an 8 MiB file shared [S17, S18, S19].
+
+Next decide which representative workflows justify a restricted helper. Use the [feasibility study](study.md), [design and decision agenda](planning.md) and [reproducible experiments](spikes/README.md). The earlier entries below preserve the progression of the investigation. The latest recommendation supersedes their untested status and next actions. No product implementation or global installation.
+
+## The decision
+
+Can an existing tool give parallel coding agents isolated, full Git worktrees at substantially lower physical disk cost? If it can, is there a missing integration worth building?
+
+The owner describes many concurrent checkouts with perhaps 5% or fewer files changed [S0]. That fraction is an estimate. The proposed experience is a pnpm-like shared store with private writes, while Git continues to own history, refs, staging, merges and worktree registration. No product implementation or installation in this round.
+
+## Opening round
+
+Budget one review of primary documentation and comparable tools. Stop when we have a credible baseline, a safe sharing mechanism and a test that could rule out custom development. See the [source register](sources.md).
+
+| Option | Documented behavior | Implication for this workflow |
+| --- | --- | --- |
+| Ordinary linked worktrees [S1] | Git shares the object database and most refs. Each worktree has its own HEAD and index. | Keep as the baseline. The opportunity is in checked-out files and locally generated data. |
+| Native file clones [S2, S4, S7] | Files have independent identities and share data blocks. git-cow-worktree registers with Git using `--no-checkout` and reuses matching paths. git-worktree-apfs also targets macOS. | Try reuse from an existing checkout first. Directory entries and index costs remain. Check volume support and fail visibly or offer an ordinary checkout. |
+| Central checkout [S3] | git-cow maintains an extra checkout and can seed ignored directories. | Closest analogue to the proposed store. Count its cold cost and audit what it imports. Ignored folders can contain private files or incompatible outputs. |
+| Mounted view [S5] | Linux OverlayFS combines lower and upper layers, copies up on write access and records deletions. | Closer to literal lazy copying. Requires a stable base, mount lifecycle and crash recovery. Consider if native clones cannot serve the target host or file enumeration dominates. |
+
+## Design constraints inferred from the evidence
+
+A hard link shares the writable file itself. An in-place write can reach every sibling before a watcher reacts. A symlink redirects writes and changes the file type Git sees. Native clones give each checkout an ordinary file immediately and defer allocation of divergent data. They do not defer reads or guarantee that later Git rewrites re-share identical bytes.
+
+If a store proves necessary, start with a clean per-repository checkout pinned to a commit. Never serve a live moving main branch. A blob ID alone cannot identify working bytes across path-specific filters, encodings and line endings [S6]. Delegate uncertain paths to Git. Keep ignored files private by default. Git worktrees share repository state and provide no security boundary against hostile agents [S1].
+
+## 2026-12-05 recommendation
+
+Continue research. Test adoption before designing a store. Confidence is high in the sharing mechanism and low in the net savings or integration gap. No benchmark, installation, checkout or tool audit has been performed. Next identify who creates the worktrees and whether that creation step can be changed.
+
+## Proposed first experiment
+
+Assume one Mac on a single APFS volume for planning. Cap the first pass at two hours. First inspect a representative workload locally for tracked bytes, ignored dependencies, build outputs and worktree lifetimes. Record aggregates only. If tracked files contribute little, investigate build storage separately.
+
+In a disposable, secret-free repository representative of that workload, compare ordinary Git with git-cow-worktree at the same pinned commit. Add git-cow if a central seed or build reuse matters. Use five concurrent worktrees and three sequential trials per option. Record versions, filesystem, commit, commands and cold versus warm seed costs. Measure volume free-space deltas on a quiet volume before setup, after creation, after representative edits and builds, and after cleanup. Include extra seeds and metadata. Summed file sizes double-count shared data. Repeat or mark inconclusive if snapshots or background activity swamp the signal.
+
+Require identical checkout bytes and modes to Git, clean initial status, isolated in-place writes and atomic saves, and correct diff, staging, commit and removal. Check dirty sources, ignored sentinel files, executable bits, symlinks, filters and a different target commit. Verify siblings and source remain unchanged. A leak or mismatch rules out adoption for that case.
+
+Provisional target is at least 50% less incremental physical space after the workload and median time to first usable status within 20% of Git. Adopt a passing tool if the launcher supports it. If only launcher support fails, scope a thin integration. If savings disappear after builds, park tracked-file optimization. Missing measurements leave the decision open.
+
+## 2026-12-05 follow-up · Unchanged Git commands
+
+Agents generally initiate creation [S8]. This shifts the next gate to executable selection. Local observation from this planning shell only on 2026-12-05: `which -a git` lists /usr/bin/git first and a runtime fallback second. `git --version` reports Apple Git 2.50.1 (Apple Git-155). `git worktree add -h` lists no clone option. Agent launchers remain unobserved.
+
+Git ignores an alias shadowing this built-in [S10]. The documented post-checkout hook runs after population and is skipped for --no-checkout [S9, S11]. It cannot save initial writes or peak space. Replacing files afterward risks losing concurrent edits.
+
+Proposed route is an opt-in executable named git earlier on the launcher's PATH. Dispatch only supported worktree-add forms to a verified clone backend [S7]. Invoke the original Git by pinned path and prevent child recursion. Pass all other invocations unchanged, including uncertain global options and unsupported filesystems, before mutating state. Never blindly retry after registration or branch creation. Require parity for hooks, exit status, output, filters and interrupted cleanup. Native Git support would cover callers of an updated binary even by absolute path. Embedded libraries and other binaries would still bypass it.
+
+Next action before storage benchmarks is a launcher coverage check. Observe actual creation in each priority host, including GUI and sandbox, in a disposable fixture. Record only binary selection, invocation shape and filesystem. Test bare git, -C, -c, --detach, -b, --no-checkout and absolute-path bypass. A shell lookup alone is insufficient. If a priority launcher bypasses the wrapper, do not claim universal coverage. No wrapper installed or agent creation observed.
+
+## 2026-12-05 launcher check
+
+The [coverage check](launcher-check.md) supersedes the earlier unobserved-launcher status [S12, S13, S14, S15]. Claude CLI reached a temporary probe. Orchestrator likely covers both providers through its daemon. Codex desktop remains conditional on worker PATH. Next verify desktop and daemon creation with a scoped forwarding probe. Storage savings remain untested.
+
+## 2026-12-05 forwarding experiment
+
+Both Orchestrator harnesses and the installed Codex desktop Git worker reached a scoped forwarding wrapper and created clean worktrees [S16]. The desktop test replayed the utility PATH outside the GUI. Live GUI coverage remains conditional. Next test clone-backend checkout parity and physical allocation in the isolated daemon. See the [experiment](launcher-check.md).
+
+## 2026-12-05 decision update
+
+Storage and compatibility spikes completed [S19]. See the current recommendation above. Owner deferred the full swarm until after the investigation.
+
+## 2026-12-05 scope correction
+
+Owner intent [S30] changes the decision, not the measurements [S19]. A single older template does not model a multi-revision or content-addressed store. Checkout-only benchmarks do not measure lifecycle deduplication. Both full architectures remain open for the swarm.
+
+## 2026-12-05 owner decision
+
+Re-share automatically as soon as safe [S37]. The combined architecture is under exploration. The synchronization and recovery design remains a proposal.
+
+## 2026-12-05 planning transition
+
+Owner requested product-level planning [S40]. Technical questions remain available as supporting material. No build decision.
+
+## 2026-12-05 enrollment decision
+
+Enable once per repository, automatically manage supported worktrees and flag misses [S41]. Existing-worktree adoption was open at this point.
+
+## 2026-12-05 existing-worktree decision
+
+Automatically adopt supported existing worktrees once safe. Show busy ones as pending and retry without interrupting agents [S42]. Next discuss whether low disk space should ever block a new managed checkout.
+
+## 2026-12-05 low-space decision
+
+Warn by default. An optional minimum free-space setting per volume declines new managed worktrees below the limit. Running tasks continue [S43]. Next discuss who initiates removal of retained worktrees.
+
+## 2026-12-05 app decision
+
+Track all opted-in repositories in the app and offer reviewed worktree removal with explicit confirmation [S44]. Next discuss how much task context to show.
+
+## 2026-12-05 release scope
+
+[First-release tray app plan](first-release.md) [S45] supersedes the open choice of UI. Next discuss stale worktrees with unconfirmed integration.
+
+## 2026-12-05 cleanup decision
+
+Separate current worktrees, older or apparently unused worktrees needing review, and worktrees that pass removal checks [S48]. Next review idle-period and notification settings.
+
+## 2026-12-05 inactivity setting
+
+Flag worktrees for review after 30 days of observed inactivity by default. Allow a configurable app default and a per-repository override [S49]. Next review notification preferences.
+
+## 2026-12-05 sprint planning
+
+[Draft MVP sprint plan](mvp-sprints.md) [S50]. Product decisions suffice for planning. Next review platform scope and the first sharing demo. No build authorization or delivery commitment.
+
+## 2026-12-05 swarm-readiness decisions
+
+Owner chose to ship the MVP on native APFS clones and build the virtual filesystem on a parallel track behind one storage interface, merged only after it passes conformance [S52]. The MVP is macOS-only [S53]. This supersedes the Sprint 1 gate that blocked later work on selecting a backend in [mvp-sprints.md](mvp-sprints.md). Stack and structure are proposals awaiting approval [S54]. See the [MVP design](superpowers/specs/2026-12-05-treepool-mvp-design.md). Next: owner approves the design, then the swarm backlog is written. No build authorization.
+
+## 2026-12-05 two tracks with promotion gate
+
+The main workload is a harness running about ten agents on separate worktrees. Live-file swaps are unsafe there, so the clone backend shares at creation and re-shares only idle worktrees through a reversible swap. The VFS runs on a parallel track and becomes the primary backend if it clears the gate in the [MVP design](superpowers/specs/2026-12-05-treepool-mvp-design.md) [S55]. This narrows [S37] for the clone backend until the gate decides.
+
+## 2026-12-05 swarm backlog
+
+Owner approved the design and asked for the backlog [S57]. [Backlog](superpowers/plans/2026-12-05-treepool-mvp-backlog.md) has phases 0–6 plus Track V, with gates, owned paths and scenario links. It supersedes the sprint grouping in [mvp-sprints.md](mvp-sprints.md), which stays as the earlier draft. No build authorization.

@@ -1,0 +1,3 @@
+{"tool": "git", "head": "0f6852cebe494a29dd5fe28eb5077bdb8fda912c", "files": 20, "clean": 880640, "built": 17469440, "binary_hash": "f8a827414b70cc071b350ba18e83933eeb5fd2cafc73129525fd4001fbf3c5c0", "binary_bytes": 3315186}
+{"tool": "direct", "head": "0f6852cebe494a29dd5fe28eb5077bdb8fda912c", "files": 20, "clean": 122880, "built": 16711680, "binary_hash": "f8a827414b70cc071b350ba18e83933eeb5fd2cafc73129525fd4001fbf3c5c0", "binary_bytes": 3315186}
+{"tool": "seed", "head": "0f6852cebe494a29dd5fe28eb5077bdb8fda912c", "files": 20, "clean": 172032, "built": 16760832, "binary_hash": "f8a827414b70cc071b350ba18e83933eeb5fd2cafc73129525fd4001fbf3c5c0", "binary_bytes": 3315186}
