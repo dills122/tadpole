@@ -1,0 +1,55 @@
+# Parity case "early-writer" (backlog item E20). Synthetic text only.
+#
+# What a new worktree does once an editor saves a tracked file in it and a Git
+# client stages a change in it must equal plain Git. The *early* version of
+# this race, a save or a stage landing between registration and fill, needs a
+# pause inside creation, so it is injected by the backend's own tests
+# (`an_early_editor_save_is_never_overwritten`, `an_early_staged_change_is_never_reset`
+# in crates/core/src/clone/backend/tests.rs); a trace cannot pause the add. This
+# file is the parity half: the same save and stage after creation, in both
+# arms, and the same status, diff and index afterwards.
+#
+# It is not in the 15-case list of parity.rs (the suite stays unchanged); the
+# backend tests run it through `run_parity`.
+
+name = "parity-early-writer"
+case = "early-writer"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "created"
+
+[add]
+branch = "topic"
+
+[[step]]
+op = "atomic_write"
+path = "data/d00/f0000.txt"
+text = "editor save\n"
+in = "wt"
+
+[[step]]
+op = "write"
+path = "early.txt"
+text = "staged by a client\n"
+in = "wt"
+
+[[step]]
+op = "git"
+args = ["add", "early.txt"]
+in = "wt"
+
+[[step]]
+op = "git"
+args = ["status", "--short"]
+in = "wt"
+
+[[step]]
+op = "git"
+args = ["diff", "--stat"]
+in = "wt"
+
+[[step]]
+op = "git"
+args = ["diff", "--cached", "--stat"]
+in = "wt"
