@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import TreepoolClient
+import TreepoolRepos
 
 /// Connection state for the UI. Holds no business rules: it mirrors the client and the
 /// daemon's own status.
@@ -18,6 +19,9 @@ public final class AppModel {
         ConnectionBanner.make(state: connection, launchAgent: launchAgent)
     }
 
+    /// The All repositories list. Fed by the same client; refetches on daemon events.
+    @ObservationIgnored public let repos: ReposModel
+
     @ObservationIgnored private let client: DaemonClient
     @ObservationIgnored private let registrar: LaunchAgentRegistrar
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
@@ -25,6 +29,7 @@ public final class AppModel {
     public init(client: DaemonClient, registrar: LaunchAgentRegistrar) {
         self.client = client
         self.registrar = registrar
+        self.repos = ReposModel(source: DaemonReposSource(client: client))
         self.connection = client.state
         self.launchAgent = registrar.status()
     }
@@ -33,11 +38,14 @@ public final class AppModel {
     public func start() {
         guard tasks.isEmpty else { return }
         let client = self.client
+        // Event streams are not replayed, so subscribe before the client can connect.
+        let appEvents = client.eventUpdates()
+        repos.observe(client.eventUpdates(), refreshNow: false)
         tasks.append(Task { [weak self] in
             for await state in client.stateUpdates() { self?.apply(state) }
         })
         tasks.append(Task { [weak self] in
-            for await event in client.eventUpdates() { await self?.handle(event) }
+            for await event in appEvents { await self?.handle(event) }
         })
         Task { await client.start() }
     }
@@ -45,6 +53,7 @@ public final class AppModel {
     public func stop() async {
         for t in tasks { t.cancel() }
         tasks = []
+        repos.stop()
         await client.stop()
     }
 

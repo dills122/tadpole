@@ -44,11 +44,12 @@ public final class ReposModel {
         }
     }
 
-    /// Refreshes now and again on every event that can change the list.
-    public func observe(_ events: AsyncStream<ClientEvent>) {
+    /// Refreshes on every event that can change the list, and first right away unless
+    /// `refreshNow` is false (the client's `.connected` event already triggers one).
+    public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
         task?.cancel()
         task = Task { [weak self] in
-            await self?.refresh()
+            if refreshNow { await self?.refresh() }
             for await event in events {
                 switch event {
                 case .connected, .notification(.repoChanged), .notification(.worktreeChanged),

@@ -1,5 +1,6 @@
 import SwiftUI
 import TreepoolClient
+import TreepoolRepos
 
 public struct ConnectionBannerView: View {
     let banner: ConnectionBanner
@@ -80,6 +81,11 @@ public struct MenuBarContentView: View {
                     Label("\(status.attention.count) need attention", systemImage: "bell.badge")
                         .font(.callout)
                 }
+            }
+            if model.repos.hasLoaded {
+                Divider()
+                ScrollView { ReposView(model: model.repos).frame(maxWidth: .infinity, alignment: .leading) }
+                    .frame(maxHeight: 360)
             }
             Divider()
             Button("Quit Treepool") { NSApplication.shared.terminate(nil) }

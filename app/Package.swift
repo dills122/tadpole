@@ -18,7 +18,7 @@ let package = Package(
         // Item 3.1: SwiftUI views and the app model. Main/ is the executable below.
         .target(
             name: "TreepoolApp",
-            dependencies: ["TreepoolClient"],
+            dependencies: ["TreepoolClient", "TreepoolRepos"],
             path: "Sources/App",
             exclude: ["Main"]
         ),
@@ -36,7 +36,9 @@ let package = Package(
         ),
         .testTarget(
             name: "TreepoolClientTests",
-            dependencies: ["TreepoolClient"],
+            // TreepoolApp and TreepoolRepos: AppWiringTests drives AppModel end to end
+            // against the golden-serving TestDaemon that lives in this target.
+            dependencies: ["TreepoolClient", "TreepoolApp", "TreepoolRepos"],
             path: "Tests/TreepoolClientTests"
         ),
         .testTarget(
