@@ -2,7 +2,10 @@
 """V.1 harness: plain Git worktrees vs read-only NFSv3 loopback views.
 
   v1.py setup ROOT      generate fixture, repo, 10 plain worktrees, 10 view gitdirs
-  v1.py run ROOT        start server, mount 10 views, measure, probe, unmount
+  v1.py run ROOT --out DIR [--dry-run | --probe-only]
+                        start server, mount 10 views, measure, probe, unmount
+                        --dry-run: no mounts; plain arm only, one trial (timing estimate)
+                        --probe-only: mount one view, read it, unmount (permission check)
 
 `setup` touches only ROOT (a fresh temp dir) and never mounts. `run` mounts
 inside ROOT only, on 127.0.0.1 only, and always unmounts: a finally block,
@@ -26,18 +29,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 VFS = HERE.parent
 BIN = VFS / "target" / "release"
-CLEANUP = VFS / "scripts" / "cleanup.sh"
+CLEANUP = VFS / "scripts" / "cleanup-v1.sh"
 NVIEWS = 10
 SEED = b"treepool-v1-fixture-seed"
 TOOLCHAIN = "1.97.1"
 MOUNT_OPTS = "ro,vers=3,tcp,soft,timeo=50,retrans=3,locallocks,port={p},mountport={p}"
-TRIALS = {"status": 9, "scan": 9, "build": 5}
-WARMUPS = {"status": 2, "scan": 2, "build": 1}
+FULL_TRIALS = {"status": 9, "scan": 9, "build": 5}
+FULL_WARMUPS = {"status": 2, "scan": 2, "build": 1}
 TIMEOUT = {"status": 300, "scan": 300, "build": 900}
 M64 = (1 << 64) - 1
-if os.environ.get("TPV1_QUICK"):  # harness smoke only; never used for reported numbers
-    TRIALS = {k: 1 for k in TRIALS}
-    WARMUPS = {k: 1 for k in WARMUPS}
 
 
 # ---------------------------------------------------------------- fixture ---
@@ -124,7 +124,7 @@ def genv(extra=None):
 
 
 def run(cmd, cwd=None, env=None, check=True, timeout=None):
-    p = subprocess.run(cmd, cwd=cwd, env=env or genv(), capture_output=True, timeout=timeout)
+    p = subprocess.run(cmd, cwd=cwd, env=env or genv(), capture_output=True, timeout=timeout or 900)
     if check and p.returncode != 0:
         raise RuntimeError(f"{cmd} failed rc={p.returncode}: {p.stderr.decode(errors='replace')[:500]}")
     return p
@@ -166,9 +166,10 @@ def cmd_setup(root: Path):
     # pinned tree for the server
     pinned = root / "pinned"
     pinned.mkdir()
-    arch = subprocess.Popen(["git", "-C", str(repo), "archive", commit], stdout=subprocess.PIPE, env=genv())
-    subprocess.run(["tar", "-x", "-C", str(pinned)], stdin=arch.stdout, check=True)
-    arch.wait()
+    tarball = root / "pinned.tar"  # via a file, not a pipe, so nothing can deadlock
+    git(repo, "archive", "-o", str(tarball), commit, timeout=600)
+    run(["tar", "-x", "-C", str(pinned), "-f", str(tarball)], timeout=600)
+    tarball.unlink()
     nbytes = sum(f.stat().st_size for f in pinned.rglob("*") if f.is_file() and not f.is_symlink())
     # plain worktrees
     (root / "plain").mkdir()
@@ -186,36 +187,64 @@ def cmd_setup(root: Path):
 
 # -------------------------------------------------------------------- run ---
 
+EXIT_PERM, EXIT_TIMEOUT = 3, 4
+LIMITS = {"status": 1.5, "build": 1.3, "scan": 1.5}  # docs/gates/vfs-v1-targets.md, fixed
+LIMIT_NOTE = {"status": "owner", "build": "owner", "scan": "PROVISIONAL (orchestrator proposal)"}
+FIRST_FILE_EXPECT = "target/\n*.log\nout/\n"
+
+
+class PermissionBlocked(Exception):
+    pass
+
+
 class Run:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, out: Path, mode: str):
         self.root = root.resolve()
+        self.mode = mode  # full | dry | probe
         self.meta = json.loads((self.root / "meta.json").read_text())
+        self.out = out
+        out.mkdir(parents=True, exist_ok=True)
+        self.jl = open(out / "results.jsonl", "a")
+        self.t0 = time.monotonic()
+        quick = mode == "dry"
+        self.trials = {k: 1 for k in FULL_TRIALS} if quick else dict(FULL_TRIALS)
+        self.warmups = {k: 1 for k in FULL_WARMUPS} if quick else dict(FULL_WARMUPS)
         self.server = None
         self.port = self.token = self.pid = None
         self.mounted = []
-        self.res = {"meta": self.meta, "failures": [], "deviations": [], "mount": {}, "workloads": {}, "probes": {}}
+        self.res = {"mode": mode, "meta": self.meta, "failures": [], "deviations": [], "mount": {},
+                    "workloads": {}, "probes": {}}
         self.cleaned = False
+        self.scan_ref = None
 
-    # guard -----------------------------------------------------------
+    # output -----------------------------------------------------------
+    def log(self, msg):
+        print(f"[{time.monotonic() - self.t0:6.0f}s] {msg}", flush=True)
+
+    def emit(self, kind, **d):
+        self.jl.write(json.dumps({"t": round(time.monotonic() - self.t0, 2), "kind": kind, **d}) + "\n")
+        self.jl.flush()
+
+    def fail(self, what, detail):
+        self.res["failures"].append({"what": what, "detail": str(detail)[:400]})
+        self.emit("failure", what=what, detail=str(detail)[:400])
+        self.log(f"FAILURE {what}: {str(detail)[:200]}")
+
+    # guard ------------------------------------------------------------
     def cleanup(self):
         if self.cleaned:
             return
         self.cleaned = True
         try:
-            subprocess.run([str(CLEANUP), str(self.root)], check=False)
+            subprocess.run([str(CLEANUP), "--root", str(self.root), "--keep-root"], check=False)
         finally:
             if self.server and self.server.poll() is None:
                 self.server.terminate()
 
-    def fail(self, what, detail):
-        self.res["failures"].append({"what": what, "detail": str(detail)[:400]})
-        print(f"FAILURE {what}: {str(detail)[:200]}", flush=True)
-
-    # server / mounts -------------------------------------------------
+    # server / mounts ----------------------------------------------------
     def start_server(self):
         views = [f"nfs-{i}={self.root/'pinned'}|{self.root/'repo'/'.git'/'worktrees'/f'n{i}'}" for i in range(NVIEWS)]
-        probe_src = self.root / "probesrc"
-        views.append(f"probe={probe_src}")
+        views.append(f"probe={self.root / 'probesrc'}")
         ready = self.root / "server.ready"
         args = [str(BIN / "tpvfs"), "--ready-file", str(ready)]
         for v in views:
@@ -226,11 +255,18 @@ class Run:
             if self.server.poll() is not None:
                 raise RuntimeError("server exited at start")
             time.sleep(0.01)
-        self.res["server_start_s"] = time.monotonic() - t0
+        self.res["server_start_s"] = round(time.monotonic() - t0, 4)
         kv = dict(l.split("=", 1) for l in ready.read_text().split())
         self.port, self.token, self.pid = kv["port"], kv["token"], int(kv["pid"])
+        lsof = subprocess.run(["lsof", "-nP", "-a", "-p", str(self.pid), "-iTCP"], capture_output=True, text=True).stdout
+        self.res["listeners"] = lsof.strip().splitlines()
+        bad = [l for l in self.res["listeners"][1:] if "LISTEN" in l and "127.0.0.1" not in l]
+        if bad:
+            raise RuntimeError(f"server listening beyond loopback: {bad}")
+        self.log(f"server up on 127.0.0.1:{self.port} (pid {self.pid}), start {self.res['server_start_s']}s")
 
     def mount(self, view: str, mp: Path, token=None):
+        assert self.mode != "dry", "dry run must never mount"
         mp.mkdir(exist_ok=True)
         opts = MOUNT_OPTS.format(p=self.port)
         t0 = time.monotonic()
@@ -246,7 +282,25 @@ class Run:
         p = subprocess.run(["/sbin/umount", str(mp)], capture_output=True, text=True, timeout=60)
         return p, time.monotonic() - t0
 
-    # server resource sampling ---------------------------------------
+    def perm_check(self, mp: Path):
+        """First read through a mount. A macOS Network Volumes prompt may appear here."""
+        self.log("reading the first mounted view now. If a macOS permission window appeared, click Allow.")
+        p = subprocess.Popen(["/bin/cat", str(mp / ".gitignore")], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            out, err = p.communicate(timeout=120)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            raise TimeoutError("no answer from macOS within 120 s while reading the first mount")
+        if p.returncode != 0:
+            msg = err.decode(errors="replace").strip()
+            if "not permitted" in msg or "Operation not permitted" in msg:
+                raise PermissionBlocked(msg)
+            raise RuntimeError(f"first read failed: {msg}")
+        if out.decode() != FIRST_FILE_EXPECT:
+            raise RuntimeError(f"first read returned unexpected content: {out[:80]!r}")
+        self.log("first read through the mount works")
+
+    # server resource sampling -------------------------------------------
     def ps(self):
         o = subprocess.run(["ps", "-o", "rss=,time=", "-p", str(self.pid)], capture_output=True, text=True).stdout.split()
         if len(o) != 2:
@@ -275,13 +329,12 @@ class Run:
         rss, cpu = self.ps()
         return {"cpu_s": round(cpu - self._cpu0, 2), "peak_rss_mb": round(max(self._peak[0], rss) / 1e6, 1)}
 
-    # workloads -------------------------------------------------------
+    # workloads ----------------------------------------------------------
     def views(self, arm):
         return [self.root / "plain" / f"p{i}" for i in range(NVIEWS)] if arm == "plain" else \
                [self.root / "nfs" / f"n{i}" for i in range(NVIEWS)]
 
     def one(self, work, arm, i, path):
-        """Returns (Popen, finish) for a single view."""
         if work == "status":
             cmd, env, cwd = ["git", "-C", str(path), "status", "--porcelain"], genv(), None
         elif work == "scan":
@@ -294,7 +347,7 @@ class Run:
             cwd = path
         return subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE), env
 
-    def check(self, work, arm, i, p, out, err, env):
+    def check(self, work, arm, i, p, out, err):
         if p.returncode != 0:
             return f"rc={p.returncode} {err.decode(errors='replace')[:200]}"
         if work == "status" and out.strip():
@@ -311,73 +364,76 @@ class Run:
         return None
 
     def pass_(self, work, arm, mode):
-        """One pass over the ten views. Returns (seconds, errors)."""
         paths = self.views(arm)
         errs = []
         t0 = time.monotonic()
         if mode == "S":
             for i, path in enumerate(paths):
-                p, env = self.one(work, arm, i, path)
+                p, _env = self.one(work, arm, i, path)
                 try:
                     out, err = p.communicate(timeout=TIMEOUT[work])
                 except subprocess.TimeoutExpired:
                     p.kill()
-                    out, err = p.communicate()
+                    p.communicate()
                     errs.append(f"view {i}: timeout")
                     continue
-                e = self.check(work, arm, i, p, out, err, env)
+                e = self.check(work, arm, i, p, out, err)
                 if e:
                     errs.append(f"view {i}: {e}")
-        else:
-            procs = [self.one(work, arm, i, path) for i, path in enumerate(paths)]
-            res = []
-            for i, (p, env) in enumerate(procs):
-                try:
-                    out, err = p.communicate(timeout=TIMEOUT[work])
-                except subprocess.TimeoutExpired:
-                    p.kill()
-                    out, err = p.communicate()
-                    errs.append(f"view {i}: timeout")
-                    continue
-                res.append((i, p, out, err, env))
-            dt = time.monotonic() - t0
-            for i, p, out, err, env in res:
-                e = self.check(work, arm, i, p, out, err, env)
-                if e:
-                    errs.append(f"view {i}: {e}")
-            return dt, errs
-        return time.monotonic() - t0, errs
+            return time.monotonic() - t0, errs
+        procs = [self.one(work, arm, i, path) for i, path in enumerate(paths)]
+        res = []
+        for i, (p, _env) in enumerate(procs):
+            try:
+                out, err = p.communicate(timeout=TIMEOUT[work])
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.communicate()
+                errs.append(f"view {i}: timeout")
+                continue
+            res.append((i, p, out, err))
+        dt = time.monotonic() - t0
+        for i, p, out, err in res:
+            e = self.check(work, arm, i, p, out, err)
+            if e:
+                errs.append(f"view {i}: {e}")
+        return dt, errs
 
-    def measure(self, work):
-        n, w = TRIALS[work], WARMUPS[work]
+    def measure(self, work, arms):
+        n, w = self.trials[work], self.warmups[work]
         out = {"trials": n, "warmups": w, "modes": {}}
         for mode in ("S", "C"):
             rec = {"plain": [], "nfs": [], "first_pass": {}, "server": []}
-            for arm in ("plain", "nfs"):
+            for arm in arms:
                 for k in range(w):
                     dt, errs = self.pass_(work, arm, mode)
                     if k == 0:
                         rec["first_pass"][arm] = round(dt, 3)
+                    self.emit("warmup", work=work, mode=mode, arm=arm, k=k, seconds=round(dt, 3))
                     for e in errs:
                         self.fail(f"{work}/{mode}/{arm}/warmup", e)
             for t in range(n):
                 order = ("plain", "nfs") if t % 2 == 0 else ("nfs", "plain")
-                for arm in order:
+                for arm in [a for a in order if a in arms]:
+                    srv = None
                     if arm == "nfs":
                         self.sampler_start()
                     dt, errs = self.pass_(work, arm, mode)
                     if arm == "nfs":
-                        rec["server"].append(self.sampler_stop())
+                        srv = self.sampler_stop()
+                        rec["server"].append(srv)
                     rec[arm].append(round(dt, 3))
+                    self.emit("trial", work=work, mode=mode, arm=arm, trial=t, seconds=round(dt, 3), server=srv)
                     for e in errs:
                         self.fail(f"{work}/{mode}/{arm}/trial{t}", e)
-                    if self.server.poll() is not None:
+                    if self.server and self.server.poll() is not None:
                         raise RuntimeError("server died")
-                print(f"{work} {mode} trial {t}: plain={rec['plain'][-1]} nfs={rec['nfs'][-1]}", flush=True)
+                self.log(f"{work} mode {mode} trial {t + 1}/{n}: plain={rec['plain'][-1] if rec['plain'] else '-'}s"
+                         f" nfs={rec['nfs'][-1] if rec['nfs'] else '-'}s")
             out["modes"][mode] = rec
         self.res["workloads"][work] = out
 
-    # semantics probes -------------------------------------------------
+    # semantics probes -----------------------------------------------------
     def make_probe_src(self):
         d = self.root / "probesrc"
         d.mkdir()
@@ -400,8 +456,7 @@ class Run:
         (d / "café_nfc.txt").write_text("nfc")
         (d / "nfd_é.txt").write_text("nfd")
         (d / ("n" * 255)).write_text("long")
-        (d / "sparse").write_bytes(b"")
-        with open(d / "sparse", "r+b") as f:
+        with open(d / "sparse", "wb") as f:
             f.truncate(5 * (1 << 30))
             f.seek(5 * (1 << 30) - 16)
             f.write(b"END-OF-SPARSE!!\n")
@@ -410,7 +465,7 @@ class Run:
 
     def probes(self):
         src, mnt = self.root / "probesrc", self.root / "mnt-probe"
-        p, dt = self.mount("probe", mnt)
+        p, _dt = self.mount("probe", mnt)
         if p.returncode != 0:
             self.fail("probe-mount", p.stderr)
             return
@@ -421,6 +476,7 @@ class Run:
                 r[name] = fn()
             except Exception as e:  # noqa: BLE001
                 r[name] = f"EXC {type(e).__name__}: {e}"
+            self.emit("probe", name=name, result=r[name])
 
         def errno_of(fn):
             try:
@@ -437,40 +493,38 @@ class Run:
         def diff(a, b, skip=()):
             return {k: (a[k], b[k]) for k in a if k not in skip and a[k] != b[k]}
 
+        import fcntl
+        import mmap
         rec("listing_equal", lambda: sorted(os.listdir(src)) == sorted(os.listdir(mnt)))
         rec("listing_only_in_src", lambda: sorted(set(os.listdir(src)) - set(os.listdir(mnt))))
         rec("listing_only_in_mount", lambda: sorted(set(os.listdir(mnt)) - set(os.listdir(src))))
         rec("modes", lambda: {n: diff(st(src / n), st(mnt / n), skip=("atime", "ctime", "mtime", "blocks")) or "same"
                               for n in ("m0644", "m0755", "m0600", "m0444", "m0000", "a.txt", "sub", "empty", "one")})
         rec("times_a_txt_src_vs_mount", lambda: diff(st(src / "a.txt"), st(mnt / "a.txt")) or "same")
-        rec("ctime_resolution_sub_second", lambda: {"mount_mtime": os.lstat(mnt / "a.txt").st_mtime_ns})
+        rec("mtime_ns_on_mount", lambda: os.lstat(mnt / "a.txt").st_mtime_ns)
         rec("exec_bit_runs_script", lambda: subprocess.run([str(mnt / "exec.sh")], capture_output=True, text=True).stdout.strip())
-        rec("read_m0000", lambda: errno_of(lambda: open(mnt / "m0000").read()))
+        rec("read_m0000_mount", lambda: errno_of(lambda: open(mnt / "m0000").read()))
         rec("read_m0000_src", lambda: errno_of(lambda: open(src / "m0000").read()))
         rec("read_m0600", lambda: open(mnt / "m0600").read())
-        rec("symlink_readlinks", lambda: {n: (os.readlink(src / n), os.readlink(mnt / n)) for n in
-                                          ("link_rel", "link_abs", "link_dangling", "link_dir")})
+        rec("symlink_readlinks_src_vs_mount", lambda: {n: (os.readlink(src / n), os.readlink(mnt / n)) for n in
+                                                      ("link_rel", "link_abs", "link_dangling", "link_dir")})
         rec("symlink_follow_rel", lambda: open(mnt / "link_rel").read())
-        rec("symlink_follow_abs_goes_to_src_not_mount", lambda: open(mnt / "link_abs").read())
+        rec("symlink_follow_abs_leaves_mount", lambda: open(mnt / "link_abs").read())
         rec("symlink_dangling_open", lambda: errno_of(lambda: open(mnt / "link_dangling")))
         rec("symlink_dir_listing", lambda: os.listdir(mnt / "link_dir"))
-        rec("hardlink_nlink_ino_equal", lambda: (os.lstat(mnt / "a.txt").st_nlink, os.lstat(mnt / "a.txt").st_ino == os.lstat(mnt / "hard_a").st_ino))
-        rec("case_lookup_A.TXT", lambda: errno_of(lambda: os.lstat(mnt / "A.TXT")))
+        rec("hardlink_nlink_and_same_ino", lambda: (os.lstat(mnt / "a.txt").st_nlink, os.lstat(mnt / "a.txt").st_ino == os.lstat(mnt / "hard_a").st_ino))
+        rec("case_lookup_A.TXT_mount", lambda: errno_of(lambda: os.lstat(mnt / "A.TXT")))
         rec("case_lookup_A.TXT_src", lambda: errno_of(lambda: os.lstat(src / "A.TXT")))
         rec("case_listing_preserves", lambda: [n for n in os.listdir(mnt) if n.lower() == "a.txt"])
-        rec("case_lookup_after_listing", lambda: errno_of(lambda: os.lstat(mnt / "A.TXT")))
-        rec("case_create_variant_is_rofs", lambda: errno_of(lambda: open(mnt / "A.TXT", "x")))
-        rec("unicode_listing_names_repr", lambda: sorted(n for n in os.listdir(mnt) if ord(n[0]) < 128 and ("caf" in n or "nfd" in n)))
-        rec("unicode_nfc_lookup_nfd_form", lambda: errno_of(lambda: os.lstat(mnt / "café_nfc.txt")))
-        rec("unicode_nfc_lookup_nfd_form_src", lambda: errno_of(lambda: os.lstat(src / "café_nfc.txt")))
-        rec("unicode_nfd_lookup_nfc_form", lambda: errno_of(lambda: os.lstat(mnt / "nfd_é.txt")))
+        rec("case_create_variant", lambda: errno_of(lambda: open(mnt / "A.TXT", "x")))
+        rec("unicode_names_listed", lambda: sorted(n for n in os.listdir(mnt) if "caf" in n or "nfd" in n))
+        rec("unicode_nfc_looked_up_as_nfd_mount", lambda: errno_of(lambda: os.lstat(mnt / "café_nfc.txt")))
+        rec("unicode_nfc_looked_up_as_nfd_src", lambda: errno_of(lambda: os.lstat(src / "café_nfc.txt")))
+        rec("unicode_nfd_looked_up_as_nfc_mount", lambda: errno_of(lambda: os.lstat(mnt / "nfd_é.txt")))
         rec("long_name_255", lambda: open(mnt / ("n" * 255)).read())
         rec("empty_file", lambda: (os.lstat(mnt / "empty").st_size, open(mnt / "empty", "rb").read()))
         rec("big_file_hash_equal", lambda: hashlib.sha256(open(src / "big", "rb").read()).hexdigest() == hashlib.sha256(open(mnt / "big", "rb").read()).hexdigest())
         rec("sparse_5GiB_tail_read", lambda: (os.lstat(mnt / "sparse").st_size, (lambda f: (f.seek(5 * (1 << 30) - 16), f.read(16))[1])(open(mnt / "sparse", "rb"))))
-
-        import fcntl
-        import mmap
 
         def do_mmap():
             with open(mnt / "big", "rb") as f:
@@ -478,13 +532,12 @@ class Run:
                 return m[:16] == open(src / "big", "rb").read(16)
         rec("mmap_read", do_mmap)
         rec("flock_shared", lambda: errno_of(lambda: fcntl.flock(open(mnt / "a.txt"), fcntl.LOCK_SH | fcntl.LOCK_NB)))
-        rec("fcntl_lockf_shared", lambda: errno_of(lambda: fcntl.lockf(open(mnt / "a.txt"), fcntl.LOCK_SH | fcntl.LOCK_NB)))
+        rec("fcntl_lock_shared", lambda: errno_of(lambda: fcntl.lockf(open(mnt / "a.txt"), fcntl.LOCK_SH | fcntl.LOCK_NB)))
         rec("xattr_list_src", lambda: sorted(os.listxattr(src / "a.txt")))
         rec("xattr_list_mount", lambda: sorted(os.listxattr(mnt / "a.txt")))
         rec("statvfs", lambda: {k: getattr(os.statvfs(mnt), k) for k in ("f_bsize", "f_blocks", "f_files")})
         rec("ino_stable_two_stats", lambda: os.lstat(mnt / "a.txt").st_ino == os.lstat(mnt / "a.txt").st_ino)
         rec("ino_same_as_src", lambda: os.lstat(mnt / "a.txt").st_ino == os.lstat(src / "a.txt").st_ino)
-        # read-only enforcement
         rec("ro_create", lambda: errno_of(lambda: open(mnt / "new", "x")))
         rec("ro_write_existing", lambda: errno_of(lambda: open(mnt / "a.txt", "r+b")))
         rec("ro_unlink", lambda: errno_of(lambda: os.unlink(mnt / "a.txt")))
@@ -494,11 +547,10 @@ class Run:
         rec("ro_truncate", lambda: errno_of(lambda: os.truncate(mnt / "a.txt", 0)))
         rec("ro_symlink", lambda: errno_of(lambda: os.symlink("x", mnt / "s")))
         rec("ro_hardlink", lambda: errno_of(lambda: os.link(mnt / "a.txt", mnt / "h")))
-        rec("src_untouched", lambda: open(src / "a.txt").read() == "hello\n")
-        # access control (Q7)
-        rec("wrong_token_mount", lambda: self._wrong_token())
+        rec("source_untouched", lambda: open(src / "a.txt").read() == "hello\n")
+        rec("wrong_token_mount", self._wrong_token)
         rec("listener_addresses", lambda: subprocess.run(["lsof", "-nP", "-a", "-p", str(self.pid), "-iTCP"], capture_output=True, text=True).stdout.strip().splitlines())
-        pu, du = self.umount(mnt)
+        pu, _ = self.umount(mnt)
         if pu.returncode == 0:
             self.mounted.remove(mnt)
         else:
@@ -512,32 +564,32 @@ class Run:
             return "MOUNTED WITH WRONG TOKEN"
         return f"refused: {p.stderr.strip()[:160]}"
 
-    # main -------------------------------------------------------------
-    def main(self):
-        r = self.res
-        r["versions"] = self.meta["versions"]
-        r["mount_options"] = MOUNT_OPTS
+    # flows ----------------------------------------------------------------
+    def prepare(self):
+        self.res["versions"] = self.meta["versions"]
+        self.res["mount_options"] = MOUNT_OPTS
         self.make_probe_src()
         self.start_server()
-        times = []
-        for i in range(NVIEWS):
-            p, dt = self.mount(f"nfs-{i}", self.root / "nfs" / f"n{i}")
-            if p.returncode != 0:
-                raise RuntimeError(f"mount nfs-{i} failed rc={p.returncode}: {p.stderr}")
-            times.append(round(dt, 4))
-        r["mount"]["mount_s_each"] = times
-        r["mount"]["mount_s_median"] = round(statistics.median(times), 4)
-        # reference scan hash straight from the pinned tree
         ref = subprocess.run([str(BIN / "tp-scan"), str(self.root / "pinned")], capture_output=True, text=True, env=genv())
         self.scan_ref = ref.stdout.strip()
-        r["scan_reference"] = self.scan_ref
-        # sanity: .git file in view points outside the mount
-        r["view_git_file"] = (self.root / "nfs" / "n0" / ".git").read_text().strip()
-        for work in ("status", "scan", "build"):
-            print(f"== {work}", flush=True)
-            self.measure(work)
-        print("== probes", flush=True)
-        self.probes()
+        self.res["scan_reference"] = self.scan_ref
+        self.emit("meta", **self.meta)
+
+    def mount_views(self, first_only=False):
+        times = []
+        for i in range(1 if first_only else NVIEWS):
+            p, dt = self.mount(f"nfs-{i}", self.root / "nfs" / f"n{i}")
+            if p.returncode != 0:
+                raise RuntimeError(f"mount nfs-{i} failed rc={p.returncode}: {p.stderr.strip()}")
+            times.append(round(dt, 4))
+            if i == 0:
+                self.log(f"mounted view 0 in {dt:.3f}s")
+                self.perm_check(self.root / "nfs" / "n0")
+        self.res["mount"]["mount_s_each"] = times
+        self.res["mount"]["mount_s_median"] = round(statistics.median(times), 4)
+        self.log(f"mounted {len(times)} view(s); mount time median {self.res['mount']['mount_s_median']}s")
+
+    def unmount_all(self):
         utimes = []
         for mp in list(self.mounted):
             p, dt = self.umount(mp)
@@ -546,33 +598,164 @@ class Run:
                 utimes.append(round(dt, 4))
             else:
                 self.fail("umount", p.stderr)
-        r["mount"]["umount_s_each"] = utimes
-        (self.root / "results.json").write_text(json.dumps(r, indent=1))
-        print("results written", flush=True)
+        self.res["mount"]["umount_s_each"] = utimes
+
+    def run_full(self):
+        self.prepare()
+        self.mount_views()
+        self.res["view_git_file"] = (self.root / "nfs" / "n0" / ".git").read_text().strip()
+        for work in ("status", "scan", "build"):
+            self.log(f"== {work}")
+            self.measure(work, ("plain", "nfs"))
+        self.log("== semantic probes")
+        self.probes()
+        self.unmount_all()
+
+    def run_probe_only(self):
+        self.prepare()
+        self.mount_views(first_only=True)
+        mp = self.root / "nfs" / "n0"
+        self.res["view_git_file"] = (mp / ".git").read_text().strip()
+        s = run(["git", "-C", str(mp), "status", "--porcelain"], check=False)
+        self.res["probe_git_status"] = {"rc": s.returncode, "stdout": s.stdout.decode()[:200], "stderr": s.stderr.decode()[:200]}
+        if s.returncode != 0 or s.stdout.strip():
+            self.fail("probe/git-status", self.res["probe_git_status"])
+        sc = run([str(BIN / "tp-scan"), str(mp)], check=False)
+        self.res["probe_scan"] = sc.stdout.decode().strip()
+        if self.res["probe_scan"] != self.scan_ref:
+            self.fail("probe/scan", f"{self.res['probe_scan']} != {self.scan_ref}")
+        self.log(f"probe: git status rc={s.returncode} clean={not s.stdout.strip()}; scan matches reference={self.res['probe_scan'] == self.scan_ref}")
+        self.unmount_all()
+
+    def run_dry(self):
+        self.prepare()
+        self.log("dry run: server started and checked, no mounts. Measuring the plain-Git arm only.")
+        est = 0.0
+        for work in ("status", "scan", "build"):
+            self.log(f"== {work} (plain arm, 1 trial)")
+            self.measure(work, ("plain",))
+            for mode in ("S", "C"):
+                one = self.res["workloads"][work]["modes"][mode]["plain"][0]
+                est += one * (FULL_WARMUPS[work] + FULL_TRIALS[work])
+        est_total = est * (1 + 1.5) + 180  # NFS arm assumed up to 1.5x plain, plus mounts, probes, setup
+        self.res["estimate_minutes"] = round(est_total / 60, 1)
+        self.res["disk_mb"] = round(sum(f.stat().st_blocks * 512 for f in self.root.rglob("*") if f.is_file() and not f.is_symlink()) / 1e6)
+        self.log(f"estimated full run: about {self.res['estimate_minutes']} min; disk in use now {self.res['disk_mb']} MB")
+
+    def main(self):
+        {"full": self.run_full, "probe": self.run_probe_only, "dry": self.run_dry}[self.mode]()
+
+    def finish(self, status):
+        self.res["status"] = status
+        (self.out / "results.json").write_text(json.dumps(self.res, indent=1))
+        (self.out / "summary.md").write_text(summarize(self.res))
 
 
-def cmd_run(root: Path):
-    run_ = Run(root)
+def med(xs):
+    return statistics.median(xs) if xs else None
+
+
+def summarize(res) -> str:
+    L = []
+    mode = res["mode"]
+    v = res.get("versions", {})
+    L.append(f"# V.1 run summary ({mode}, status: {res.get('status')})\n")
+    L.append("Targets are fixed in docs/gates/vfs-v1-targets.md and were not changed. Soft mounts were used here; "
+             "the production decision is a hard mount (measured in V.3).\n")
+    L.append("Setup: " + ", ".join(f"{k} {x}" for k, x in v.items()) + f". Fixture commit {res['meta']['commit'][:12]}, "
+             f"{res['meta']['tracked_files']} tracked files, {res['meta']['pinned_bytes']} bytes.\n")
+    verdicts = {}
+    if res.get("workloads"):
+        L.append("| Workload | Mode | Plain median (min-max) s | NFS median (min-max) s | Ratio | Ratio range | Limit | Within limit |")
+        L.append("|---|---|---|---|---|---|---|---|")
+    for work in ("status", "scan", "build"):
+        w = res["workloads"].get(work)
+        if not w:
+            continue
+        ok_all = True
+        for m in ("S", "C"):
+            r = w["modes"].get(m)
+            if not r or not r["plain"]:
+                continue
+            p, n = r["plain"], r["nfs"]
+            lim = LIMITS[work]
+            if n:
+                ratio = med(n) / med(p)
+                rng = f"{min(n) / max(p):.2f} to {max(n) / min(p):.2f}"
+                ok = ratio <= lim
+                ok_all &= ok
+                L.append(f"| {work} | {m} | {med(p):.3f} ({min(p):.3f}-{max(p):.3f}) | {med(n):.3f} ({min(n):.3f}-{max(n):.3f}) | "
+                         f"{ratio:.2f}x | {rng} | {lim}x | {'yes' if ok else 'NO'} |")
+            else:
+                L.append(f"| {work} | {m} | {med(p):.3f} ({min(p):.3f}-{max(p):.3f}) | (not run) | | | {lim}x | |")
+        fails = [f for f in res["failures"] if f["what"].startswith(work + "/")]
+        if res["workloads"][work]["modes"].get("S", {}).get("nfs"):
+            verdicts[work] = "MET" if ok_all and not fails else ("NOT MET (correctness failure)" if fails else "NOT MET")
+    if verdicts:
+        L.append("\n## Result per target\n")
+        for work, vd in verdicts.items():
+            L.append(f"- {work}: **{vd}** (limit {LIMITS[work]}x, {LIMIT_NOTE[work]}). A target is met only if both the sequential (S) and concurrent (C) ratios of medians are within the limit and no trial failed.")
+        L.append("\nPlain-language result: " + "; ".join(f"{k} {vd.lower()}" for k, vd in verdicts.items())
+                 + ". Targets were not tuned. A miss is a result.")
+    if res.get("estimate_minutes") is not None:
+        L.append(f"\nDry run: estimated full run about {res['estimate_minutes']} minutes; disk in use {res['disk_mb']} MB.")
+    if res["mount"]:
+        L.append(f"\nMount time per view: median {res['mount'].get('mount_s_median')} s, each {res['mount'].get('mount_s_each')}. "
+                 f"Unmount each: {res['mount'].get('umount_s_each')}.")
+    for work, w in res.get("workloads", {}).items():
+        for m, r in w["modes"].items():
+            if r.get("server"):
+                cpu = [s["cpu_s"] for s in r["server"]]
+                rss = [s["peak_rss_mb"] for s in r["server"]]
+                L.append(f"- server during {work}/{m}: CPU s per trial {min(cpu)}-{max(cpu)}, peak RSS MB {min(rss)}-{max(rss)}; "
+                         f"first pass after mount: {r['first_pass']}")
+    if res.get("probes"):
+        L.append("\n## Semantic probes (raw)\n")
+        for k, x in res["probes"].items():
+            L.append(f"- {k}: {x}")
+    L.append(f"\n## Failures ({len(res['failures'])})\n")
+    for f in res["failures"][:50]:
+        L.append(f"- {f['what']}: {f['detail']}")
+    if res.get("aborted"):
+        L.append(f"\n**Run aborted:** {res['aborted']}")
+    return "\n".join(L) + "\n"
+
+
+def cmd_run(root: Path, out: Path, mode: str):
+    run_ = Run(root, out, mode)
     atexit.register(run_.cleanup)
 
     def on_sig(signum, _frame):
         raise SystemExit(128 + signum)
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, on_sig)
+    code = 0
     try:
         run_.main()
+        status = "ok" if not run_.res["failures"] else "ok-with-failures"
+    except PermissionBlocked as e:
+        run_.res["aborted"] = f"PermissionBlocked: {e}"
+        status, code = "blocked-permission", EXIT_PERM
+    except TimeoutError as e:
+        run_.res["aborted"] = f"Timeout: {e}"
+        status, code = "blocked-timeout", EXIT_TIMEOUT
     except BaseException as e:  # noqa: BLE001
         run_.res["aborted"] = f"{type(e).__name__}: {e}"
-        try:
-            (run_.root / "results.partial.json").write_text(json.dumps(run_.res, indent=1))
-        except Exception:  # noqa: BLE001
-            pass
-        raise
+        status, code = "aborted", 1
     finally:
         run_.cleanup()
+    run_.finish(status)
+    print(f"output: {out}", flush=True)
+    return code
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] not in ("setup", "run"):
+    a = sys.argv[1:]
+    if len(a) >= 2 and a[0] == "setup":
+        cmd_setup(Path(a[1]))
+    elif len(a) >= 4 and a[0] == "run" and a[2] == "--out":
+        flags = a[4:]
+        mode = "dry" if "--dry-run" in flags else "probe" if "--probe-only" in flags else "full"
+        sys.exit(cmd_run(Path(a[1]), Path(a[3]), mode))
+    else:
         sys.exit(__doc__)
-    {"setup": cmd_setup, "run": cmd_run}[sys.argv[1]](Path(sys.argv[2]))

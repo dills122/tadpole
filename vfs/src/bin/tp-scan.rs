@@ -18,7 +18,14 @@ impl Fnv {
     }
 }
 
-fn walk(dir: &Path, rel: &Path, h: &mut Fnv, entries: &mut u64, bytes: &mut u64, buf: &mut [u8]) -> std::io::Result<()> {
+fn walk(
+    dir: &Path,
+    rel: &Path,
+    h: &mut Fnv,
+    entries: &mut u64,
+    bytes: &mut u64,
+    buf: &mut [u8],
+) -> std::io::Result<()> {
     let mut names: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
     names.sort_by_key(|e| e.file_name());
     for e in names {
@@ -61,7 +68,14 @@ fn main() {
     let mut h = Fnv(0xcbf29ce484222325);
     let (mut entries, mut bytes) = (0u64, 0u64);
     let mut buf = vec![0u8; 64 * 1024];
-    if let Err(e) = walk(Path::new(&root), Path::new(""), &mut h, &mut entries, &mut bytes, &mut buf) {
+    if let Err(e) = walk(
+        Path::new(&root),
+        Path::new(""),
+        &mut h,
+        &mut entries,
+        &mut bytes,
+        &mut buf,
+    ) {
         eprintln!("tp-scan: {e}");
         std::process::exit(1);
     }

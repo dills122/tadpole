@@ -59,13 +59,19 @@ async fn main() {
     let token: String = tok.iter().map(|b| format!("{b:02x}")).collect();
 
     // Loopback only. Never bind another address.
-    let mut listener = NFSTcpListener::bind("127.0.0.1:0", fs).await.expect("bind 127.0.0.1");
+    let mut listener = NFSTcpListener::bind("127.0.0.1:0", fs)
+        .await
+        .expect("bind 127.0.0.1");
     listener.with_export_name(&token);
     let port = listener.get_listen_port();
     assert!(listener.get_listen_ip().is_loopback());
 
     let tmp = ready.with_extension("tmp");
-    std::fs::write(&tmp, format!("port={port}\ntoken={token}\npid={}\n", std::process::id())).expect("ready file");
+    std::fs::write(
+        &tmp,
+        format!("port={port}\ntoken={token}\npid={}\n", std::process::id()),
+    )
+    .expect("ready file");
     std::fs::rename(&tmp, &ready).expect("ready file rename");
 
     let parent = std::os::unix::process::parent_id();
@@ -78,8 +84,10 @@ async fn main() {
             }
         }
     };
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
-    let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).unwrap();
+    let mut term =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+    let mut int =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).unwrap();
     let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).unwrap();
     tokio::select! {
         r = listener.handle_forever() => { eprintln!("server stopped: {r:?}"); }

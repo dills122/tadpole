@@ -42,6 +42,9 @@ pub struct ViewSpec {
     pub git_dir: Option<PathBuf>,
 }
 
+/// Sorted (name, id) pairs of one directory.
+type Listing = Arc<Vec<(Vec<u8>, fileid3)>>;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
     Root,
@@ -56,7 +59,7 @@ struct Node {
     parent: fileid3,
     kind: Kind,
     attr: fattr3,
-    entries: OnceLock<Arc<Vec<(Vec<u8>, fileid3)>>>,
+    entries: OnceLock<Listing>,
 }
 
 pub struct PassthroughFs {
@@ -272,7 +275,7 @@ impl PassthroughFs {
         Ok(self.intern(view, PathBuf::new(), ROOT_ID, &md))
     }
 
-    fn list(&self, dir_id: fileid3, dir: &Node) -> Result<Arc<Vec<(Vec<u8>, fileid3)>>, nfsstat3> {
+    fn list(&self, dir_id: fileid3, dir: &Node) -> Result<Listing, nfsstat3> {
         if let Some(e) = dir.entries.get() {
             return Ok(e.clone());
         }
@@ -388,12 +391,19 @@ impl NFSFileSystem for PassthroughFs {
         Err(nfsstat3::NFS3ERR_ROFS)
     }
 
-    async fn read(&self, id: fileid3, offset: u64, count: u32) -> Result<(Vec<u8>, bool), nfsstat3> {
+    async fn read(
+        &self,
+        id: fileid3,
+        offset: u64,
+        count: u32,
+    ) -> Result<(Vec<u8>, bool), nfsstat3> {
         self.stats.reads.fetch_add(1, Ordering::Relaxed);
         let node = self.node(id)?;
         match node.kind {
             Kind::GitFile => {
-                let c = self.git_files[node.view].as_ref().ok_or(nfsstat3::NFS3ERR_IO)?;
+                let c = self.git_files[node.view]
+                    .as_ref()
+                    .ok_or(nfsstat3::NFS3ERR_IO)?;
                 let start = (offset as usize).min(c.len());
                 let end = (start + count as usize).min(c.len());
                 return Ok((c[start..end].to_vec(), end == c.len()));
@@ -421,7 +431,9 @@ impl NFSFileSystem for PassthroughFs {
             }
         }
         buf.truncate(got);
-        self.stats.read_bytes.fetch_add(got as u64, Ordering::Relaxed);
+        self.stats
+            .read_bytes
+            .fetch_add(got as u64, Ordering::Relaxed);
         Ok((buf, offset + got as u64 >= size))
     }
 
@@ -438,11 +450,19 @@ impl NFSFileSystem for PassthroughFs {
         Err(nfsstat3::NFS3ERR_ROFS)
     }
 
-    async fn create_exclusive(&self, _dirid: fileid3, _filename: &filename3) -> Result<fileid3, nfsstat3> {
+    async fn create_exclusive(
+        &self,
+        _dirid: fileid3,
+        _filename: &filename3,
+    ) -> Result<fileid3, nfsstat3> {
         Err(nfsstat3::NFS3ERR_ROFS)
     }
 
-    async fn mkdir(&self, _dirid: fileid3, _dirname: &filename3) -> Result<(fileid3, fattr3), nfsstat3> {
+    async fn mkdir(
+        &self,
+        _dirid: fileid3,
+        _dirname: &filename3,
+    ) -> Result<(fileid3, fattr3), nfsstat3> {
         Err(nfsstat3::NFS3ERR_ROFS)
     }
 
@@ -507,7 +527,8 @@ impl NFSFileSystem for PassthroughFs {
         if node.kind != Kind::Other {
             return Err(nfsstat3::NFS3ERR_INVAL);
         }
-        let t = std::fs::read_link(self.views[node.view].src.join(&node.path)).map_err(|e| io_err(&e))?;
+        let t = std::fs::read_link(self.views[node.view].src.join(&node.path))
+            .map_err(|e| io_err(&e))?;
         Ok(t.as_os_str().as_bytes().to_vec().into())
     }
 
