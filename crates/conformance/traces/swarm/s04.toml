@@ -1,0 +1,71 @@
+# S4 Conflicting edits (docs/use-cases.md): ten agents edit overlapping files,
+# stage and commit independently, each in its own worktree. Every edit stays
+# private to its worktree and every commit equals the commit plain Git makes
+# for the same steps. `{agent}` is the agent number 0..9 in paths, text and
+# arguments. All agents free-run at once.
+
+name = "s04-conflicting-edits"
+scenario = "S4"
+fixture = "small_files"
+scale = "tiny"
+worktrees = 10
+revision = "main"
+# Path every agent rewrites. Final bytes must differ between agents.
+overlap_path = "data/d00/f0000.txt"
+
+[[step]]
+op = "write"
+path = "data/d00/f0000.txt"
+text = "agent {agent} rewrote the shared file in place\n"
+
+[[step]]
+op = "append"
+path = "data/d00/f0001.txt"
+text = "agent {agent} appended to a shared file\n"
+
+[[step]]
+op = "atomic_write"
+path = "data/d01/f0001.txt"
+text = "agent {agent} saved a shared file atomically\n"
+
+[[step]]
+op = "write"
+path = "notes/agent-{agent}.txt"
+text = "private note of agent {agent}\n"
+
+[[step]]
+op = "git"
+args = ["add", "-A"]
+
+[[step]]
+op = "git"
+args = ["status", "--short"]
+
+[[step]]
+op = "git"
+args = ["commit", "--no-gpg-sign", "-q", "-m", "agent {agent} work"]
+
+[[step]]
+op = "delete"
+path = "data/d02/f0002.txt"
+
+[[step]]
+op = "write"
+path = "data/d00/f0000.txt"
+text = "agent {agent} rewrote the shared file again after committing\n"
+
+[[step]]
+op = "git"
+args = ["diff", "--stat"]
+
+[[step]]
+op = "git"
+args = ["add", "-A"]
+
+[[step]]
+op = "git"
+args = ["commit", "--no-gpg-sign", "-q", "-m", "agent {agent} cleanup"]
+
+[[step]]
+op = "git"
+args = ["log", "--format=%H %s", "-n", "3"]
