@@ -545,8 +545,10 @@ impl CloneBackend {
             let rels: Vec<&Path> = tryable.iter().map(|&i| items[i].0.as_path()).collect();
             match write_op_record(&l.common, &op, &view.path, &view.path, "reshare", &rels) {
                 Ok(()) => {}
-                // No room even for bookkeeping: nothing was touched.
-                Err(BackendError::Io {
+                // No room even for bookkeeping: nothing was touched. A full
+                // volume is `NoSpace` (`StorageFull` kept for other writers).
+                Err(BackendError::NoSpace)
+                | Err(BackendError::Io {
                     kind: io::ErrorKind::StorageFull,
                     ..
                 }) => {

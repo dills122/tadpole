@@ -1902,3 +1902,67 @@ fn a_journal_failure_after_registration_keeps_a_pending_worktree_that_recover_fl
         }
     );
 }
+
+#[test]
+fn a_full_volume_on_the_batch_record_skips_every_item_untouched() {
+    use crate::clone::idle::Idle;
+    let fx = Fx::new("batch-enospc");
+    let b = fx
+        .backend()
+        .with_idle_check(Arc::new(|_: &Path, _: Duration| Idle::Yes));
+    let v = created(
+        b.create(&fx.detached("v"), &CreateOptions::default())
+            .unwrap(),
+    );
+    // Make the file a private copy so it is a candidate worth sharing.
+    let p = v.path.join("src/a.txt");
+    let bytes = fs::read(&p).unwrap();
+    fs::remove_file(&p).unwrap();
+    fs::write(&p, &bytes).unwrap();
+    let cands = b.reshare_candidates(&v).unwrap();
+    let c = cands
+        .iter()
+        .find(|c| c.rel_path == Path::new("src/a.txt"))
+        .expect("candidate");
+    // Record writes: the operation's own record first, then the batch's.
+    journal::seam::fail_record_write(1);
+    let out = b
+        .reshare_many(&v, &[(c.rel_path.clone(), c.observed)])
+        .unwrap();
+    assert_eq!(
+        out,
+        vec![ReshareOutcome::Skipped {
+            reason: SkipReason::InsufficientSpace
+        }]
+    );
+    assert_eq!(fs::read(&p).unwrap(), bytes, "nothing was touched");
+    assert_eq!(
+        fs::read_dir(fx.ops_dir()).unwrap().count(),
+        0,
+        "no record left behind"
+    );
+}
+
+#[test]
+fn the_journal_name_is_flushed_even_if_the_first_append_failed() {
+    let fx = Fx::new("first-append");
+    let path = fx.root.join("first.log");
+    let j = FileJournal::at(path.clone());
+    let op = OpId::new("op1");
+    // The first-ever append creates the file, then the volume fills up.
+    journal::seam::fail_append(0, 4);
+    assert_eq!(
+        j.append(&op, "register", JournalState::Intent).unwrap_err(),
+        BackendError::NoSpace
+    );
+    assert!(path.exists(), "the failed append left the file behind");
+    journal::seam::take_syncs();
+    // The next append succeeds: it must flush the directory entry, because the
+    // file was empty on entry, whoever created it.
+    j.append(&op, "register", JournalState::Intent).unwrap();
+    let syncs = journal::seam::take_syncs();
+    assert!(syncs.contains(&"journal-dir"), "{syncs:?}");
+    // Once the journal has content, appends no longer flush the directory.
+    j.append(&op, "register", JournalState::Done).unwrap();
+    assert!(!journal::seam::take_syncs().contains(&"journal-dir"));
+}

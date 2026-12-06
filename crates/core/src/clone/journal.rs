@@ -108,7 +108,6 @@ impl FileJournal {
                 }
             }
         };
-        let existed = self.path.exists();
         let mut f = OpenOptions::new()
             .create(true)
             .read(true)
@@ -142,6 +141,11 @@ impl FileJournal {
                 f.set_len(len).map_err(io("repair tail"))?;
             }
         }
+        // Seen under the lock, after any repair: a file with no acknowledged
+        // entry may have been created by this very call, by an earlier call that
+        // failed, or by a racing first appender. Whichever, nobody has flushed
+        // its name yet.
+        let was_empty = len == 0;
         let line = format!("{op}\t{step}\t{word}\n");
         // One write call: an entry is whole or absent.
         if let Err(e) = write_line(&mut f, line.as_bytes()) {
@@ -151,7 +155,7 @@ impl FileJournal {
             return Err(io("append")(e));
         }
         full_sync(&f, "journal").map_err(io("sync"))?;
-        if !existed {
+        if was_empty {
             // The file's own name must survive power loss too.
             sync_parent(&self.path, "journal-dir").map_err(io("sync directory"))?;
         }
@@ -280,6 +284,10 @@ pub(crate) fn write_op_record(
             }
         }
     };
+    #[cfg(test)]
+    if seam::next_record_fault() {
+        return Err(io(io::Error::from_raw_os_error(libc::ENOSPC)));
+    }
     let dir = state_dir(common).join("ops");
     let tmp = dir.join(format!(".tmp-{op}"));
     let target = op_record(common, op);
@@ -552,6 +560,27 @@ pub(crate) mod seam {
     thread_local! {
         static SYNCS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
         static FAULT: Cell<Option<(u32, usize)>> = const { Cell::new(None) };
+        static RECORD_FAULT: Cell<Option<u32>> = const { Cell::new(None) };
+    }
+
+    /// After `skip` more op-record writes on this thread, the next one fails
+    /// with `ENOSPC`.
+    pub(crate) fn fail_record_write(skip: u32) {
+        RECORD_FAULT.with(|f| f.set(Some(skip)));
+    }
+
+    pub(super) fn next_record_fault() -> bool {
+        RECORD_FAULT.with(|f| match f.get() {
+            Some(0) => {
+                f.set(None);
+                true
+            }
+            Some(n) => {
+                f.set(Some(n - 1));
+                false
+            }
+            None => false,
+        })
     }
 
     pub(super) fn note_sync(kind: &'static str) {
