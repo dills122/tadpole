@@ -108,7 +108,7 @@ public actor DaemonClient {
             for await line in conn.lines { await self?.receive(line) }
         }
 
-        var connectedState: ConnectionState?
+        let connectedState: ConnectionState
         do {
             connectedState = try await handshake()
         } catch ClientError.rpc(let e) where e.data.kind == "unsupported_version" {
@@ -116,35 +116,80 @@ public actor DaemonClient {
             await reader.value
             teardown(conn)
             return .incompatible(e.data.details?.supported ?? [])
-        } catch ClientError.rpc(let e) where e.data.kind == "registry_unavailable" {
-            connectedState = .registryUnavailable
         } catch {
             conn.close()
             await reader.value
             teardown(conn)
-            if case .incompatible(let supported)? = connectedState { return .incompatible(supported) }
             return .down(.handshakeFailed("\(error)"))
         }
 
-        if case .connected(let status)? = connectedState, status.apiVersion != treepoolAPIVersion {
+        if case .connected(let status) = connectedState, status.apiVersion != treepoolAPIVersion {
             conn.close()
             await reader.value
             teardown(conn)
             return .incompatible([status.apiVersion])
         }
 
-        if let connectedState { states.yield(connectedState) }
-        events.yield(.connected)
+        states.yield(connectedState)
+        var probe: Task<Void, Never>?
+        if case .registryUnavailable = connectedState {
+            // The daemon is up but its registry is not. Keep asking until it recovers.
+            probe = Task { [weak self] in await self?.probeRegistry(conn) }
+        } else {
+            events.yield(.connected)
+        }
         await reader.value
+        probe?.cancel()
         teardown(conn)
+        if let supported = recoveredIncompatible {
+            recoveredIncompatible = nil
+            return .incompatible(supported)
+        }
         return .ended(sawConnected: true)
     }
 
-    /// diagnostics.status, then events.subscribe for every topic.
+    private var recoveredIncompatible: [String]?
+
+    /// While the registry is unavailable: re-probe diagnostics.status with the reconnect
+    /// backoff. On success, move to `.connected` and tell models to refetch.
+    private func probeRegistry(_ conn: UnixSocketConnection) async {
+        var attempt = 1
+        while !Task.isCancelled {
+            try? await Task.sleep(for: policy.delay(forAttempt: attempt))
+            if Task.isCancelled || connection !== conn { return }
+            attempt += 1
+            do {
+                let status: StatusResult = try await rawCall("diagnostics.status", NoParams())
+                if status.apiVersion != treepoolAPIVersion {
+                    recoveredIncompatible = [status.apiVersion]
+                    conn.close()
+                    return
+                }
+                states.yield(.connected(status))
+                events.yield(.connected)
+                return
+            } catch ClientError.rpc(let e) where e.data.kind == "registry_unavailable" {
+                continue
+            } catch ClientError.timeout {
+                continue
+            } catch {
+                return  // connection lost: the session loop reconnects
+            }
+        }
+    }
+
+    /// diagnostics.status, then events.subscribe for every topic. A registry_unavailable
+    /// status still subscribes: the daemon is reachable and notifications may resume.
     private func handshake() async throws -> ConnectionState {
-        let status: StatusResult = try await rawCall("diagnostics.status", NoParams())
+        var state: ConnectionState
+        do {
+            let status: StatusResult = try await rawCall("diagnostics.status", NoParams())
+            state = .connected(status)
+        } catch ClientError.rpc(let e) where e.data.kind == "registry_unavailable" {
+            state = .registryUnavailable
+        }
         let _: SubscribeResult = try await rawCall("events.subscribe", SubscribeParams(topics: Self.allTopics))
-        return .connected(status)
+        return state
     }
 
     private func teardown(_ conn: UnixSocketConnection) {

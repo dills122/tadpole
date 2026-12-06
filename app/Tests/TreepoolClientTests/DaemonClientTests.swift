@@ -295,6 +295,32 @@ final class DaemonClientTests: XCTestCase {
         daemon.stop()
     }
 
+    func testRegistryUnavailableStillSubscribesAndRecoversToConnected() async throws {
+        let statusCalls = Counter()
+        let daemon = try TestDaemon { method in
+            if method == "diagnostics.status", statusCalls.increment() <= 2 {
+                return .golden("diagnostics.status.error.registry_unavailable.json")
+            }
+            return TestDaemon.defaultHandler(method)
+        }
+        try daemon.start()
+        let client = makeClient(daemon.path)
+        let events = client.eventUpdates()
+        await client.start()
+        _ = try await first(of: client.stateUpdates()) { $0 == .registryUnavailable ? true : nil }
+        // Subscribed even though the registry was down.
+        XCTAssertTrue(daemon.receivedMethods.contains("events.subscribe"))
+        // No refetch hint yet: there is nothing to refetch from.
+        let status = try await connected(client)
+        XCTAssertEqual(status.apiVersion, "treepool/0")
+        XCTAssertGreaterThanOrEqual(daemon.receivedMethods.filter { $0 == "diagnostics.status" }.count, 3)
+        XCTAssertEqual(daemon.receivedMethods.filter { $0 == "events.subscribe" }.count, 1)
+        // Recovery tells models to refetch.
+        _ = try await first(of: events) { $0 == .connected ? true : nil }
+        await client.stop()
+        daemon.stop()
+    }
+
     // MARK: Pure pieces
 
     func testBackoffDoublesUntilTheCap() {
