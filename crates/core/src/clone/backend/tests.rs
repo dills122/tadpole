@@ -20,7 +20,7 @@ static N: AtomicU64 = AtomicU64::new(0);
 // ---------------------------------------------------------------------------
 
 /// Raw `git` with a clean environment, independent of the code under test.
-fn raw(home: &Path, cwd: &Path, args: &[&str]) -> String {
+pub(crate) fn raw(home: &Path, cwd: &Path, args: &[&str]) -> String {
     let out = Command::new("/usr/bin/git")
         .current_dir(cwd)
         .env_clear()
@@ -47,7 +47,7 @@ fn raw(home: &Path, cwd: &Path, args: &[&str]) -> String {
 }
 
 /// Cheap deterministic incompressible bytes.
-fn noise(seed: u64, len: usize) -> Vec<u8> {
+pub(crate) fn noise(seed: u64, len: usize) -> Vec<u8> {
     let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     (0..len)
         .map(|_| {
@@ -59,18 +59,18 @@ fn noise(seed: u64, len: usize) -> Vec<u8> {
         .collect()
 }
 
-struct Fx {
+pub(crate) struct Fx {
     /// Owns the directory when the fixture made it itself.
     _tmp: Option<tempfile::TempDir>,
-    root: PathBuf,
-    home: PathBuf,
+    pub(crate) root: PathBuf,
+    pub(crate) home: PathBuf,
     /// The main worktree.
-    main: PathBuf,
-    commit: CommitId,
+    pub(crate) main: PathBuf,
+    pub(crate) commit: CommitId,
 }
 
 impl Fx {
-    fn new(label: &str) -> Self {
+    pub(crate) fn new(label: &str) -> Self {
         let tmp = tempfile::Builder::new()
             .prefix(&format!("treepool-clone-{label}-"))
             .tempdir()
@@ -80,11 +80,15 @@ impl Fx {
     }
 
     /// Fixture in `root` (an isolated volume) with extra committed files.
-    fn on(root: &Path, extra: &[(&str, Vec<u8>)]) -> Self {
+    pub(crate) fn on(root: &Path, extra: &[(&str, Vec<u8>)]) -> Self {
         Self::build(None, root.canonicalize().expect("canonicalize"), extra)
     }
 
-    fn build(tmp: Option<tempfile::TempDir>, root: PathBuf, extra: &[(&str, Vec<u8>)]) -> Self {
+    pub(crate) fn build(
+        tmp: Option<tempfile::TempDir>,
+        root: PathBuf,
+        extra: &[(&str, Vec<u8>)],
+    ) -> Self {
         let home = root.join("home");
         let main = root.join("main");
         fs::create_dir_all(&home).unwrap();
@@ -118,23 +122,23 @@ impl Fx {
         }
     }
 
-    fn git(&self) -> Git {
+    pub(crate) fn git(&self) -> Git {
         Git::new().scrubbed(&self.home)
     }
 
-    fn backend(&self) -> CloneBackend {
+    pub(crate) fn backend(&self) -> CloneBackend {
         CloneBackend::new(Arc::new(PathRepoResolver::with_git(self.git()))).with_git(self.git())
     }
 
-    fn repo_id(&self) -> RepoId {
+    pub(crate) fn repo_id(&self) -> RepoId {
         RepoId::new(self.main.to_string_lossy())
     }
 
-    fn wt(&self, name: &str) -> PathBuf {
+    pub(crate) fn wt(&self, name: &str) -> PathBuf {
         self.root.join("wts").join(name)
     }
 
-    fn detached(&self, name: &str) -> CreateRequest {
+    pub(crate) fn detached(&self, name: &str) -> CreateRequest {
         CreateRequest {
             repo: self.repo_id(),
             worktree_path: self.wt(name),
@@ -142,7 +146,7 @@ impl Fx {
         }
     }
 
-    fn branch(&self, name: &str, branch: &str) -> CreateRequest {
+    pub(crate) fn branch(&self, name: &str, branch: &str) -> CreateRequest {
         CreateRequest {
             target: Target::NewBranch {
                 name: branch.to_owned(),
@@ -152,16 +156,16 @@ impl Fx {
         }
     }
 
-    fn g(&self, cwd: &Path, args: &[&str]) -> String {
+    pub(crate) fn g(&self, cwd: &Path, args: &[&str]) -> String {
         raw(&self.home, cwd, args)
     }
 
-    fn common_dir(&self) -> PathBuf {
+    pub(crate) fn common_dir(&self) -> PathBuf {
         self.main.join(".git")
     }
 
     /// Worktrees Git lists, as paths.
-    fn listed(&self) -> Vec<PathBuf> {
+    pub(crate) fn listed(&self) -> Vec<PathBuf> {
         self.git()
             .worktree_list(&self.main)
             .unwrap()
@@ -170,14 +174,14 @@ impl Fx {
             .collect()
     }
 
-    fn journal_text(&self) -> String {
+    pub(crate) fn journal_text(&self) -> String {
         fs::read_to_string(self.common_dir().join("treepool/journal.log")).unwrap_or_default()
     }
 }
 
 /// Everything in `dir` except `.git`: relative path bytes to (content or link
 /// target, mode bits).
-fn snapshot(dir: &Path) -> BTreeMap<Vec<u8>, (Vec<u8>, u32)> {
+pub(crate) fn snapshot(dir: &Path) -> BTreeMap<Vec<u8>, (Vec<u8>, u32)> {
     fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<Vec<u8>, (Vec<u8>, u32)>) {
         for e in fs::read_dir(dir).unwrap() {
             let e = e.unwrap();
@@ -239,7 +243,7 @@ fn assert_same_as_plain_git(fx: &Fx, dir: &Path) -> PathBuf {
     plain
 }
 
-fn created(out: CreateOutcome) -> ViewHandle {
+pub(crate) fn created(out: CreateOutcome) -> ViewHandle {
     match out {
         CreateOutcome::Created(v) => v,
         other => panic!("expected Created, got {other:?}"),
@@ -264,7 +268,7 @@ fn assert_no_leftovers(fx: &Fx) {
     }
 }
 
-fn volume_or_skip(test: &str, size_mib: u64) -> Option<IsolatedVolume> {
+pub(crate) fn volume_or_skip(test: &str, size_mib: u64) -> Option<IsolatedVolume> {
     match IsolatedVolume::create(size_mib) {
         Ok(v) => Some(v),
         Err(e) => {
@@ -1280,11 +1284,11 @@ fn reshare_candidates_are_real_files_and_reshare_checks_the_expectation() {
             reason: SkipReason::ChangedSinceObserved
         }
     );
-    // Until item 1.10 the swap itself is not offered, and says so.
+    // A file made by cloning already shares with its base.
     assert_eq!(
         b.reshare(c, &c.observed).unwrap(),
         ReshareOutcome::Skipped {
-            reason: SkipReason::Unsupported
+            reason: SkipReason::AlreadyShared
         }
     );
     // The file was not touched by either call.
