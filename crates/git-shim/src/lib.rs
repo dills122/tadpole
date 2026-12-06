@@ -6,10 +6,12 @@
 //! is unsure about, is executed unchanged by the pinned real Git before any
 //! mutation. The shim is never installed anywhere by this crate.
 //!
-//! Standard library only: it starts on every `git` call of a launcher.
+//! Standard library plus `libc` (signal handlers): it starts on every `git`
+//! call of a launcher, and installs handlers only when a handler may run.
 
 pub mod config;
 pub mod dispatch;
 pub mod entry;
 pub mod guard;
 pub mod parse;
+pub mod signals;

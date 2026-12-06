@@ -7,8 +7,9 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 use crate::config::{config_path, Config, CONFIG_ENV};
-use crate::dispatch::{decide, AddHandler, Decision};
+use crate::dispatch::{decide, explain, AddHandler, Decision};
 use crate::guard::{Guard, MARKER_ENV};
+use crate::signals::{self, CancelToken};
 
 /// Exit status when the shim cannot find or run the pinned Git, as a shell
 /// reports a command it cannot run.
@@ -24,7 +25,17 @@ fn fail(code: u8, message: &str) -> ExitCode {
 /// Runs one invocation. Returns only when it did not `exec`: after a handler
 /// finished the work, or on an error. Never returns after a successful `exec`.
 pub fn run(handler: &dyn AddHandler) -> ExitCode {
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    run_args(std::env::args_os().skip(1).collect(), handler)
+}
+
+/// [`run`] with the argument list given (without the program name).
+///
+/// SIGINT and SIGTERM handlers are installed only when `args` are a supported
+/// form, so a handler can stop its work. A passthrough never sees them: `exec`
+/// resets caught signals to their defaults. If a signal arrived while the
+/// handler ran, the process ends by that signal after the handler returned,
+/// whether the handler finished, failed or declined.
+pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
     let guard = Guard::from_marker(std::env::var_os(MARKER_ENV).as_deref());
     if guard.too_deep() {
         return fail(EXIT_TOO_DEEP, "treepool git shim nested too deeply");
@@ -67,9 +78,20 @@ pub fn run(handler: &dyn AddHandler) -> ExitCode {
     if !guard.nested() {
         if let Ok(cwd) = std::env::current_dir() {
             let has_env = |name: &str| std::env::var_os(name).is_some();
-            if let Decision::Handled(code) = decide(&args, &cwd, &has_env, handler) {
+            let cancel = if explain(&args, &has_env).is_none() {
+                // A failed install must not stop the shim: it then runs without
+                // cancellation, as before.
+                signals::install().unwrap_or_default()
+            } else {
+                CancelToken::default()
+            };
+            if let Decision::Handled(code) = decide(&args, &cwd, &has_env, handler, &cancel) {
+                signals::die_if_signalled();
                 return ExitCode::from(code);
             }
+            // A signal that arrived while the handler declined is honoured
+            // here rather than lost to the `exec` below.
+            signals::die_if_signalled();
         }
     }
 

@@ -4,8 +4,12 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Git binary used unless [`Git::program`] says otherwise.
 pub const DEFAULT_GIT_PROGRAM: &str = "/usr/bin/git";
@@ -117,6 +121,8 @@ pub struct Git {
     /// environment, read when a command is built.
     base_env: Option<Vec<(OsString, OsString)>>,
     extra_env: Vec<(OsString, OsString)>,
+    /// Stops every run of this handle. See [`Git::with_cancel`].
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Default for Git {
@@ -134,6 +140,7 @@ impl Git {
             honor_repo_env: false,
             base_env: None,
             extra_env: Vec::new(),
+            cancel: None,
         }
     }
 
@@ -183,6 +190,18 @@ impl Git {
                 .map(|(k, v)| (k.into(), v.into()))
                 .collect(),
         );
+        self
+    }
+
+    /// Makes every Git run of this handle (and its clones) stoppable: each
+    /// child leads its own process group and the whole group is terminated once
+    /// `token` is set, so nothing a cancelled call started outlives it. A call
+    /// made after the token is set starts nothing and fails with
+    /// `GitError::Io` of kind `Interrupted`. The shim gives its signal token
+    /// here, so a SIGTERM stops even the short facts-gathering calls.
+    #[must_use]
+    pub fn with_cancel(mut self, token: Arc<AtomicBool>) -> Self {
+        self.cancel = Some(token);
         self
     }
 
@@ -237,12 +256,31 @@ impl Git {
     }
 
     /// Runs `git --no-optional-locks <args>` in `cwd`.
+    ///
+    /// With [`RunOpts::cancel`] or [`Git::with_cancel`] the child leads its own process group. Once the
+    /// token is set the whole group gets `SIGTERM` (Git removes its lock files
+    /// on it), and after [`CANCEL_GRACE`] anything left gets `SIGKILL`. The
+    /// group is signalled even when the child itself exits, so a helper it
+    /// started (a filter, a hook) cannot outlive the cancel. A token that is
+    /// already set starts nothing. The result then has `cancelled` set.
+    /// Without a token (the per-call one wins over the handle's) the child stays in the caller's group and runs to the end.
     pub(crate) fn run(
         &self,
         cwd: &Path,
         args: &[&OsStr],
         opts: RunOpts<'_>,
     ) -> Result<Output, GitError> {
+        let cancel = opts.cancel.or(self.cancel.as_deref());
+        let cancelled_before_start = || Output {
+            code: None,
+            cancelled: true,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            command: subcommand(args),
+        };
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            return Ok(cancelled_before_start());
+        }
         let mut cmd = Command::new(&self.program);
         cmd.current_dir(cwd)
             .env_clear()
@@ -256,6 +294,9 @@ impl Git {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if cancel.is_some() {
+            cmd.process_group(0);
+        }
         for (k, v) in opts.extra_env {
             cmd.env(k, v);
         }
@@ -273,8 +314,9 @@ impl Git {
         let mut stderr_pipe = child.stderr.take();
         let mut stdin_pipe = child.stdin.take();
         // Feed stdin and drain both outputs concurrently: a large path list
-        // would otherwise deadlock on a full pipe in either direction.
-        let (stdout, stderr, write_result) = std::thread::scope(|s| {
+        // would otherwise deadlock on a full pipe in either direction. The
+        // writer is its own thread so a cancel never waits on a full pipe.
+        let (stdout, stderr, write_result, waited) = std::thread::scope(|s| {
             let out = s.spawn(move || {
                 let mut buf = Vec::new();
                 if let Some(p) = stdout_pipe.as_mut() {
@@ -289,27 +331,38 @@ impl Git {
                 }
                 io::Result::Ok(buf)
             });
-            let wrote = match (stdin_pipe.take(), opts.stdin) {
+            let wrote = s.spawn(move || match (stdin_pipe.take(), opts.stdin) {
                 (Some(mut pipe), Some(data)) => match pipe.write_all(data) {
                     // Git may exit before reading everything (it decided early).
                     Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
                     other => other,
                 },
                 _ => Ok(()),
+                // Pipe closes when `pipe` drops above.
+            });
+            let waited = match cancel {
+                Some(cancel) => wait_or_cancel(&mut child, cancel),
+                None => child.wait().map(Waited::Exited),
             };
-            // Pipe closes when `pipe` drops above.
             (
                 out.join()
                     .unwrap_or_else(|_| Err(io::ErrorKind::Other.into())),
                 err.join()
                     .unwrap_or_else(|_| Err(io::ErrorKind::Other.into())),
-                wrote,
+                wrote
+                    .join()
+                    .unwrap_or_else(|_| Err(io::ErrorKind::Other.into())),
+                waited,
             )
         });
-        let status = child.wait().map_err(io_err("wait for git"))?;
+        let status = match waited.map_err(io_err("wait for git"))? {
+            Waited::Cancelled => return Ok(cancelled_before_start()),
+            Waited::Exited(status) => status,
+        };
         write_result.map_err(io_err("write git stdin"))?;
         Ok(Output {
             code: status.code(),
+            cancelled: false,
             stdout: stdout.map_err(io_err("read git stdout"))?,
             stderr: stderr.map_err(io_err("read git stderr"))?,
             command: subcommand(args),
@@ -324,6 +377,12 @@ impl Git {
         opts: RunOpts<'_>,
     ) -> Result<Vec<u8>, GitError> {
         let out = self.run(cwd, args, opts)?;
+        if out.cancelled {
+            return Err(GitError::Io {
+                context: "git run cancelled",
+                kind: io::ErrorKind::Interrupted,
+            });
+        }
         if out.code == Some(0) {
             Ok(out.stdout)
         } else {
@@ -332,16 +391,68 @@ impl Git {
     }
 }
 
+/// How long a cancelled Git group gets to react to `SIGTERM` before `SIGKILL`.
+pub(crate) const CANCEL_GRACE: Duration = Duration::from_secs(2);
+
+/// How often a cancellable run looks at its token and its child.
+const CANCEL_POLL: Duration = Duration::from_millis(5);
+
+enum Waited {
+    Exited(std::process::ExitStatus),
+    Cancelled,
+}
+
+/// Signals the process group `pgid`. A group that is already gone is fine.
+fn signal_group(pgid: u32, signal: libc::c_int) {
+    if let Ok(pgid) = libc::pid_t::try_from(pgid) {
+        // SAFETY: `killpg` takes plain integers and has no memory effects. The
+        // group id is a child this function spawned and has not yet reaped, or
+        // one whose members may still be alive, so it cannot name an unrelated
+        // group that reused the number.
+        unsafe {
+            libc::killpg(pgid, signal);
+        }
+    }
+}
+
+/// Waits for `child` (the leader of its own process group) or for `cancel`.
+/// On a cancel the whole group is terminated and the child is reaped.
+fn wait_or_cancel(child: &mut std::process::Child, cancel: &AtomicBool) -> io::Result<Waited> {
+    let pgid = child.id();
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            signal_group(pgid, libc::SIGTERM);
+            let deadline = Instant::now() + CANCEL_GRACE;
+            while child.try_wait()?.is_none() && Instant::now() < deadline {
+                std::thread::sleep(CANCEL_POLL);
+            }
+            // The leader may be gone while a helper it started is not.
+            signal_group(pgid, libc::SIGKILL);
+            child.wait()?;
+            return Ok(Waited::Cancelled);
+        }
+        if let Some(status) = child.try_wait()? {
+            return Ok(Waited::Exited(status));
+        }
+        std::thread::sleep(CANCEL_POLL);
+    }
+}
+
 /// Per-call options.
 #[derive(Default)]
 pub(crate) struct RunOpts<'a> {
     pub stdin: Option<&'a [u8]>,
     pub extra_env: &'a [(&'a str, &'a OsStr)],
+    /// Set to `true` to stop the run. When present the child runs in its own
+    /// process group and a cancel kills the whole group. See [`Git::run`].
+    pub cancel: Option<&'a AtomicBool>,
 }
 
 /// Captured result of one Git run.
 pub(crate) struct Output {
     pub code: Option<i32>,
+    /// The run was stopped through [`RunOpts::cancel`]; `code` is `None`.
+    pub cancelled: bool,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     command: String,
@@ -425,6 +536,7 @@ pub(crate) fn parse_err(command: &'static str, detail: impl Into<String>) -> Git
 mod tests {
     use super::super::testutil::{git_raw, Scratch, TestRepo};
     use super::*;
+    use std::fs;
 
     fn get<'a>(env: &'a [(OsString, OsString)], k: &str) -> Option<&'a OsString> {
         env.iter().find(|(ek, _)| ek == k).map(|(_, v)| v)
@@ -578,6 +690,7 @@ mod tests {
 
         let long = Output {
             code: Some(1),
+            cancelled: false,
             stdout: vec![],
             stderr: "é".repeat(2000).into_bytes(),
             command: "x".into(),
@@ -606,5 +719,227 @@ mod tests {
         assert!(split_nul(b"").is_empty());
         assert!(check_rev("main").is_ok());
         assert!(check_rev("-x").is_err() && check_rev("").is_err());
+    }
+
+    // -- cancellation and process groups (item E22) -------------------------
+
+    use std::os::unix::fs::PermissionsExt;
+    /// A fake Git: `body` is a shell script; it gets `--no-optional-locks` and
+    /// the real arguments, like the real one.
+    fn fake_git(dir: &Path, body: &str) -> Git {
+        let program = dir.join("fake-git");
+        fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        Git::new().program(program)
+    }
+
+    fn alive(pid: i32) -> bool {
+        // Signal 0 only checks existence. A zombie still counts as alive, which
+        // is what we want: nothing may be left behind.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    fn wait_for_file(path: &Path) -> String {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(t) = fs::read_to_string(path) {
+                if t.ends_with('\n') {
+                    return t;
+                }
+            }
+            assert!(Instant::now() < end, "{} never appeared", path.display());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Cancels `token` once `pidfile` exists, runs the fake Git and returns the
+    /// pids it wrote (child, grandchild).
+    fn cancel_run(body: &str, label: &str) -> (Output, Vec<i32>, Duration) {
+        let s = Scratch::new(label);
+        let git = fake_git(s.path(), body);
+        let token = AtomicBool::new(false);
+        let pidfile = s.path().join("pids");
+        let started = Instant::now();
+        let out = std::thread::scope(|sc| {
+            sc.spawn(|| {
+                wait_for_file(&pidfile);
+                token.store(true, Ordering::SeqCst);
+            });
+            git.run(
+                s.path(),
+                &[OsStr::new("status")],
+                RunOpts {
+                    cancel: Some(&token),
+                    ..RunOpts::default()
+                },
+            )
+            .unwrap()
+        });
+        let took = started.elapsed();
+        let pids = fs::read_to_string(&pidfile)
+            .unwrap()
+            .split_whitespace()
+            .map(|p| p.parse().unwrap())
+            .collect();
+        (out, pids, took)
+    }
+
+    fn assert_all_gone(pids: &[i32]) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while pids.iter().any(|p| alive(*p)) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for p in pids {
+            assert!(!alive(*p), "process {p} survived the cancel");
+        }
+    }
+
+    #[test]
+    fn a_cancel_kills_the_child_and_everything_it_started() {
+        // The shell is the child; the background sleep is its child. Killing
+        // only the direct child would leave the sleep running.
+        let (out, pids, _) = cancel_run(
+            "sleep 30 &\necho \"$$ $!\" > pids.tmp && mv pids.tmp pids\nwait",
+            "cancel-group",
+        );
+        assert!(out.cancelled && out.code.is_none());
+        assert_eq!(pids.len(), 2);
+        assert_all_gone(&pids);
+    }
+
+    #[test]
+    fn a_child_that_ignores_sigterm_is_killed_after_the_grace_period() {
+        let (out, pids, took) = cancel_run(
+            "trap '' TERM\n(trap '' TERM; exec sleep 30) &\necho \"$$ $!\" > pids.tmp && mv pids.tmp pids\nwait",
+            "cancel-stubborn",
+        );
+        assert!(out.cancelled);
+        assert_all_gone(&pids);
+        assert!(took < Duration::from_secs(10), "took {took:?}");
+    }
+
+    #[test]
+    fn a_run_with_a_cancel_token_that_is_never_set_behaves_as_before() {
+        let s = Scratch::new("cancel-idle");
+        let token = AtomicBool::new(false);
+        let out = fake_git(s.path(), "echo out; echo err >&2; exit 3")
+            .run(
+                s.path(),
+                &[OsStr::new("status")],
+                RunOpts {
+                    cancel: Some(&token),
+                    ..RunOpts::default()
+                },
+            )
+            .unwrap();
+        assert!(!out.cancelled);
+        assert_eq!(out.code, Some(3));
+        assert_eq!(out.stdout, b"out\n");
+        assert_eq!(out.stderr, b"err\n");
+    }
+
+    #[test]
+    fn a_cancelled_run_ok_is_an_interrupted_io_error() {
+        let s = Scratch::new("cancel-ok");
+        let token = AtomicBool::new(true);
+        let err = fake_git(s.path(), "sleep 5")
+            .run_ok(
+                s.path(),
+                &[OsStr::new("status")],
+                RunOpts {
+                    cancel: Some(&token),
+                    ..RunOpts::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(
+            err,
+            GitError::Io {
+                context: "git run cancelled",
+                kind: io::ErrorKind::Interrupted
+            }
+        );
+    }
+
+    #[test]
+    fn a_run_without_a_token_stays_in_the_callers_process_group() {
+        let s = Scratch::new("group-default");
+        let out = fake_git(s.path(), "ps -o pgid= -p $$")
+            .run(s.path(), &[OsStr::new("status")], RunOpts::default())
+            .unwrap();
+        let theirs: i32 = text(&out.stdout).trim().parse().unwrap();
+        assert_eq!(theirs, unsafe { libc::getpgrp() });
+    }
+
+    #[test]
+    fn a_run_with_a_token_leads_its_own_process_group() {
+        let s = Scratch::new("group-own");
+        let token = AtomicBool::new(false);
+        let out = fake_git(s.path(), "ps -o pgid= -p $$; echo $$")
+            .run(
+                s.path(),
+                &[OsStr::new("status")],
+                RunOpts {
+                    cancel: Some(&token),
+                    ..RunOpts::default()
+                },
+            )
+            .unwrap();
+        let t = text(&out.stdout);
+        let mut it = t.split_whitespace().map(|v| v.parse::<i32>().unwrap());
+        let (pgid, pid) = (it.next().unwrap(), it.next().unwrap());
+        assert_eq!(pgid, pid, "the child must lead its own group");
+        assert_ne!(pgid, unsafe { libc::getpgrp() });
+    }
+
+    #[test]
+    fn a_cancel_on_the_handle_stops_every_run_and_runs_in_a_group() {
+        let s = Scratch::new("cancel-handle");
+        let token = Arc::new(AtomicBool::new(false));
+        let git = fake_git(s.path(), "ps -o pgid= -p $$; echo $$").with_cancel(token.clone());
+        let out = git
+            .run(s.path(), &[OsStr::new("status")], RunOpts::default())
+            .unwrap();
+        let t = text(&out.stdout);
+        let mut it = t.split_whitespace().map(|v| v.parse::<i32>().unwrap());
+        assert_eq!(it.next(), it.next(), "the child must lead its own group");
+        token.store(true, Ordering::SeqCst);
+        let err = git
+            .run_ok(s.path(), &[OsStr::new("status")], RunOpts::default())
+            .unwrap_err();
+        assert_eq!(
+            err,
+            GitError::Io {
+                context: "git run cancelled",
+                kind: io::ErrorKind::Interrupted
+            }
+        );
+    }
+
+    #[test]
+    fn a_cancel_on_the_handle_kills_a_running_child_group() {
+        let s = Scratch::new("cancel-handle-run");
+        let token = Arc::new(AtomicBool::new(false));
+        let git = fake_git(
+            s.path(),
+            "sleep 30 &\necho \"$$ $!\" > pids.tmp && mv pids.tmp pids\nwait",
+        )
+        .with_cancel(token.clone());
+        let pidfile = s.path().join("pids");
+        let out = std::thread::scope(|sc| {
+            sc.spawn(|| {
+                wait_for_file(&pidfile);
+                token.store(true, Ordering::SeqCst);
+            });
+            git.run(s.path(), &[OsStr::new("status")], RunOpts::default())
+                .unwrap()
+        });
+        assert!(out.cancelled);
+        let pids: Vec<i32> = fs::read_to_string(&pidfile)
+            .unwrap()
+            .split_whitespace()
+            .map(|p| p.parse().unwrap())
+            .collect();
+        assert_all_gone(&pids);
     }
 }

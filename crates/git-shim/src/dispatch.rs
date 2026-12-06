@@ -8,15 +8,20 @@
 use std::path::{Path, PathBuf};
 
 use crate::parse::{parse, Globals, Parsed, Reason, WorktreeAdd};
+use crate::signals::CancelToken;
 
 /// What a handler is told about the invocation besides the form itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Context {
     /// Working directory the shim was started in.
     pub cwd: PathBuf,
     /// The `-C` and `-c` options in order. Pass `-c` values on to any Git a
     /// handler runs: launchers use them for security overrides.
     pub globals: Globals,
+    /// Set when the shim receives SIGINT or SIGTERM. Give it to the backend
+    /// (`CreateOptions::cancel`): it stops running Git children, keeps what
+    /// exists, journaled, and returns for recovery.
+    pub cancel: CancelToken,
 }
 
 /// A handler's answer for a supported form.
@@ -77,11 +82,13 @@ pub fn explain(args: &[std::ffi::OsString], has_env: &dyn Fn(&str) -> bool) -> O
 }
 
 /// Decides one invocation. `has_env` answers whether a variable is set.
+/// `cancel` is handed to the handler through its [`Context`].
 pub fn decide(
     args: &[std::ffi::OsString],
     cwd: &Path,
     has_env: &dyn Fn(&str) -> bool,
     handler: &dyn AddHandler,
+    cancel: &CancelToken,
 ) -> Decision {
     if explain(args, has_env).is_some() {
         return Decision::Passthrough;
@@ -92,6 +99,7 @@ pub fn decide(
     let ctx = Context {
         cwd: cwd.to_path_buf(),
         globals,
+        cancel: cancel.clone(),
     };
     match handler.worktree_add(&ctx, &add) {
         Dispatch::Passthrough => Decision::Passthrough,
@@ -113,6 +121,10 @@ mod tests {
 
     fn no_env(_: &str) -> bool {
         false
+    }
+
+    fn token() -> CancelToken {
+        CancelToken::default()
     }
 
     type Seen = (PathBuf, Vec<OsString>, Vec<OsString>, WorktreeAdd);
@@ -151,7 +163,7 @@ mod tests {
     #[test]
     fn a_supported_form_reaches_the_handler_with_context() {
         let h = Recorder::new(Dispatch::Passthrough);
-        let d = decide(&argv(SUPPORTED), Path::new("/cwd"), &no_env, &h);
+        let d = decide(&argv(SUPPORTED), Path::new("/cwd"), &no_env, &h, &token());
         assert_eq!(d, Decision::Passthrough);
         let seen = h.seen.borrow();
         assert_eq!(seen.len(), 1);
@@ -172,7 +184,7 @@ mod tests {
     fn a_handled_answer_is_returned_with_its_exit_code() {
         let h = Recorder::new(Dispatch::Handled(3));
         assert_eq!(
-            decide(&argv(SUPPORTED), Path::new("/cwd"), &no_env, &h),
+            decide(&argv(SUPPORTED), Path::new("/cwd"), &no_env, &h, &token()),
             Decision::Handled(3)
         );
     }
@@ -188,7 +200,7 @@ mod tests {
             &["--git-dir=/x", "worktree", "add", "-d", "/wt", "abc"],
         ] {
             assert_eq!(
-                decide(&argv(args), Path::new("/cwd"), &no_env, &h),
+                decide(&argv(args), Path::new("/cwd"), &no_env, &h, &token()),
                 Decision::Passthrough,
                 "{args:?}"
             );
@@ -212,7 +224,7 @@ mod tests {
         ] {
             let has = |name: &str| name == var;
             assert_eq!(
-                decide(&argv(SUPPORTED), Path::new("/cwd"), &has, &h),
+                decide(&argv(SUPPORTED), Path::new("/cwd"), &has, &h, &token()),
                 Decision::Passthrough,
                 "{var}"
             );
@@ -227,7 +239,13 @@ mod tests {
     #[test]
     fn the_default_handler_always_passes_through() {
         assert_eq!(
-            decide(&argv(SUPPORTED), Path::new("/cwd"), &no_env, &PassThrough),
+            decide(
+                &argv(SUPPORTED),
+                Path::new("/cwd"),
+                &no_env,
+                &PassThrough,
+                &token()
+            ),
             Decision::Passthrough
         );
     }

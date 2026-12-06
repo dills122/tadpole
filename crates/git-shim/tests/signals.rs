@@ -1,0 +1,570 @@
+//! Signals and process cleanup in the shim (backlog item E22).
+//!
+//! The create path is not wired into the shipped shim, so these tests drive the
+//! shim's own entry point with a handler that runs the clone backend, exactly
+//! as the wired shim will: the shim installs its signal handlers, hands the
+//! handler a cancel token, and the backend stops its Git children when the
+//! token is set.
+//!
+//! The test binary runs itself as the "shim" (`child_probe`, selected by an
+//! environment variable) so a real process can be signalled. Git is a wrapper
+//! script that records every call and can stall one call forever, so a signal
+//! can be sent while any chosen Git child is running. Everything happens in
+//! disposable temp directories with a scrubbed environment.
+
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tempfile::TempDir;
+use treepool_core::backend::{JournalReader, StorageBackend};
+use treepool_core::clone::backend::{
+    CloneBackend, CreateOptions, CreateOutcome, FileJournal, PathRepoResolver,
+};
+use treepool_core::git::Git;
+use treepool_core::types::{
+    BackendError, CommitId, Coverage, CreateRequest, JournalState, PendingReason, RepoId, Target,
+    ViewHandle,
+};
+use treepool_git_shim::dispatch::{AddHandler, Context, Dispatch};
+use treepool_git_shim::parse::{AddTarget, WorktreeAdd};
+use treepool_git_shim::signals::CancelToken;
+
+const REAL_GIT: &str = "/usr/bin/git";
+const SHIM: &str = env!("CARGO_BIN_EXE_git");
+const CHILD_ENV: &str = "TREEPOOL_E22_CHILD";
+
+// ---------------------------------------------------------------------------
+// The child: a process that behaves like the wired shim
+// ---------------------------------------------------------------------------
+
+fn env_path(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name} not set")))
+}
+
+/// Builds the backend the shim would build: pinned Git is the wrapper script,
+/// and every Git it runs stops when `cancel` is set.
+fn backend_for(home: &Path, wrapper: &Path, cancel: Option<CancelToken>) -> CloneBackend {
+    let mut git = Git::new().scrubbed(home).program(wrapper);
+    if let Some(token) = cancel {
+        git = git.with_cancel(token);
+    }
+    CloneBackend::new(Arc::new(PathRepoResolver::with_git(git.clone()))).with_git(git)
+}
+
+struct ProbeHandler {
+    home: PathBuf,
+    wrapper: PathBuf,
+    repo: RepoId,
+    outcome: PathBuf,
+}
+
+impl AddHandler for ProbeHandler {
+    fn worktree_add(&self, ctx: &Context, add: &WorktreeAdd) -> Dispatch {
+        let target = match &add.target {
+            AddTarget::Detached { commit } => {
+                Target::Detached(CommitId::new(commit.to_string_lossy()))
+            }
+            AddTarget::NewBranch { name, commit } => Target::NewBranch {
+                name: name.to_string_lossy().into_owned(),
+                at: CommitId::new(commit.to_string_lossy()),
+            },
+        };
+        let req = CreateRequest {
+            repo: self.repo.clone(),
+            worktree_path: ctx.globals.base_dir(&ctx.cwd).join(&add.path),
+            target,
+        };
+        let opts = CreateOptions {
+            cancel: Some(ctx.cancel.clone()),
+            ..CreateOptions::default()
+        };
+        let backend = backend_for(&self.home, &self.wrapper, Some(ctx.cancel.clone()));
+        let (text, code) = match backend.create(&req, &opts) {
+            Ok(CreateOutcome::Created(_)) => ("created", 0),
+            Ok(CreateOutcome::Delegate(_)) => ("delegated", 1),
+            Err(BackendError::NeedsRecovery { .. }) => ("needs-recovery", 75),
+            Err(_) => ("error", 1),
+        };
+        fs::write(&self.outcome, text).unwrap();
+        Dispatch::Handled(code)
+    }
+}
+
+/// Not a test unless the parent sets `CHILD_ENV`: then it is the shim process.
+#[test]
+fn child_probe() {
+    if std::env::var_os(CHILD_ENV).is_none() {
+        return;
+    }
+    let work = env_path("TREEPOOL_E22_WORK");
+    let repo = env_path("TREEPOOL_E22_REPO");
+    let handler = ProbeHandler {
+        home: work.join("home"),
+        wrapper: work.join("wrapper.sh"),
+        repo: RepoId::new(repo.to_string_lossy()),
+        outcome: work.join("outcome"),
+    };
+    let args: Vec<OsString> = ["worktree", "add", "--detach"]
+        .into_iter()
+        .map(OsString::from)
+        .chain([
+            std::env::var_os("TREEPOOL_E22_PATH").unwrap(),
+            std::env::var_os("TREEPOOL_E22_COMMIT").unwrap(),
+        ])
+        .collect();
+    let code = treepool_git_shim::entry::run_args(args, &handler);
+    // Only reached when no signal arrived: a signalled shim dies by the signal.
+    std::process::exit(if code == std::process::ExitCode::SUCCESS {
+        0
+    } else {
+        1
+    });
+}
+
+// ---------------------------------------------------------------------------
+// The parent: fixture, wrapper Git, kill and inspect
+// ---------------------------------------------------------------------------
+
+fn raw(home: &Path, cwd: &Path, args: &[&str]) -> String {
+    let out = Command::new(REAL_GIT)
+        .current_dir(cwd)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .env("LC_ALL", "C")
+        .args(args)
+        .output()
+        .expect("spawn git");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+}
+
+fn noise(seed: u64, len: usize) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect()
+}
+
+/// One repository plus the scripts and records of one run.
+struct Fx {
+    _tmp: TempDir,
+    work: PathBuf,
+    home: PathBuf,
+    main: PathBuf,
+    wt: PathBuf,
+    commit: String,
+}
+
+impl Fx {
+    fn new(stall_at: Option<u32>) -> Self {
+        let tmp = tempfile::Builder::new()
+            .prefix("treepool-e22-")
+            .tempdir()
+            .unwrap();
+        let work = tmp.path().canonicalize().unwrap();
+        let home = work.join("home");
+        let main = work.join("main");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&main).unwrap();
+        raw(&home, &main, &["init", "-q", "-b", "main"]);
+        for (rel, bytes) in [
+            ("README", b"readme\n".to_vec()),
+            ("sp ace/f g.txt", b"spaced\n".to_vec()),
+            ("src/a.txt", noise(1, 70_000)),
+            ("src/b.txt", noise(2, 5_000)),
+            ("bin/run.sh", b"#!/bin/sh\necho hi\n".to_vec()),
+        ] {
+            let p = main.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, bytes).unwrap();
+        }
+        // A symlink is never cloned: Git writes it, so the fill step must run
+        // `checkout-index`.
+        std::os::unix::fs::symlink("README", main.join("link")).unwrap();
+        raw(&home, &main, &["add", "-A"]);
+        raw(&home, &main, &["commit", "-q", "-m", "first"]);
+        let commit = raw(&home, &main, &["rev-parse", "HEAD"]);
+        fs::write(work.join("shim.conf"), format!("real_git = {REAL_GIT}\n")).unwrap();
+        let stall = stall_at.map_or_else(|| "0".to_string(), |n| n.to_string());
+        let script = format!(
+            r#"#!/bin/sh
+d='{work}'
+n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
+echo $n > "$d/count"
+echo "$n $$ $*" >> "$d/calls"
+if [ "$n" = "{stall}" ]; then
+    echo $$ > "$d/stalled.tmp" && mv "$d/stalled.tmp" "$d/stalled"
+    exec /bin/sleep 300
+fi
+exec {REAL_GIT} "$@"
+"#,
+            work = work.display()
+        );
+        let wrapper = work.join("wrapper.sh");
+        fs::write(&wrapper, script).unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        let wt = work.join("wts").join("new");
+        fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        Self {
+            _tmp: tmp,
+            work,
+            home,
+            main,
+            wt,
+            commit,
+        }
+    }
+
+    fn backend(&self) -> CloneBackend {
+        // Inspection and retries use plain Git, not the stalling wrapper.
+        backend_for(&self.home, Path::new(REAL_GIT), None)
+    }
+
+    fn repo_id(&self) -> RepoId {
+        RepoId::new(self.main.to_string_lossy())
+    }
+
+    fn request(&self) -> CreateRequest {
+        CreateRequest {
+            repo: self.repo_id(),
+            worktree_path: self.wt.clone(),
+            target: Target::Detached(CommitId::new(&self.commit)),
+        }
+    }
+
+    fn journal(&self) -> FileJournal {
+        FileJournal::at(self.main.join(".git/treepool/journal.log"))
+    }
+
+    fn spawn_shim(&self) -> Probe {
+        Probe(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "child_probe", "--nocapture", "--test-threads=1"])
+                .current_dir(&self.main)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", &self.home)
+                .env(CHILD_ENV, "1")
+                .env("TREEPOOL_E22_WORK", &self.work)
+                .env("TREEPOOL_E22_REPO", &self.main)
+                .env("TREEPOOL_E22_PATH", &self.wt)
+                .env("TREEPOOL_E22_COMMIT", &self.commit)
+                .env(
+                    treepool_git_shim::config::CONFIG_ENV,
+                    self.work.join("shim.conf"),
+                )
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    }
+
+    /// Every pid the wrapper recorded, in call order, with its arguments.
+    fn calls(&self) -> Vec<(i32, String)> {
+        fs::read_to_string(self.work.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| {
+                let mut p = l.splitn(3, ' ');
+                p.next();
+                let pid = p.next().unwrap().parse().unwrap();
+                (pid, p.next().unwrap_or("").to_string())
+            })
+            .collect()
+    }
+
+    fn outcome(&self) -> Option<String> {
+        fs::read_to_string(self.work.join("outcome")).ok()
+    }
+
+    /// The last journaled state of `step` for the one operation, if any.
+    fn finished(&self) -> bool {
+        self.journal()
+            .entries()
+            .unwrap_or_default()
+            .iter()
+            .any(|e| e.step == "finish" && e.state == JournalState::Done)
+    }
+}
+
+/// The shim process. Killed on drop so a failed assertion leaves nothing behind.
+struct Probe(Child);
+
+impl std::ops::Deref for Probe {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Probe {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for Fx {
+    fn drop(&mut self) {
+        // Only matters after a failure: a stalled stand-in must not outlive it.
+        for (pid, _) in self.calls() {
+            if alive(pid) {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+    }
+}
+
+fn alive(pid: i32) -> bool {
+    // Signal 0 only checks existence; a zombie counts as alive.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+fn wait_until(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + limit;
+    while !done() {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn wait_exit(child: &mut Child, limit: Duration) -> ExitStatus {
+    let end = Instant::now() + limit;
+    loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            return st;
+        }
+        assert!(
+            Instant::now() < end,
+            "the shim did not exit within {limit:?} of the signal"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// What must hold after a shim was killed, whatever step it was in. Returns
+/// whether the creation had finished.
+fn assert_recoverable(fx: &Fx, label: &str) -> bool {
+    // No Git child of the dead shim is left running.
+    for (pid, args) in fx.calls() {
+        wait_until(
+            &format!("{label}: git child {pid} ({args}) to be gone"),
+            Duration::from_secs(5),
+            || !alive(pid),
+        );
+    }
+    let b = fx.backend();
+    let registered = Git::new()
+        .scrubbed(&fx.home)
+        .worktree_list(&fx.main)
+        .unwrap()
+        .iter()
+        .any(|w| w.path == fx.wt);
+    let view = ViewHandle {
+        backend: b.id(),
+        repo: fx.repo_id(),
+        path: fx.wt.clone(),
+    };
+    if fx.finished() {
+        // The creation completed before the signal landed.
+        assert!(registered, "{label}");
+        assert_eq!(
+            b.inspect(&view).unwrap().coverage,
+            Coverage::Managed,
+            "{label}"
+        );
+        return true;
+    }
+    if !registered {
+        // Nothing was created yet: the retry is a clean first attempt.
+        assert!(!fx.wt.exists(), "{label}: unregistered path left behind");
+        let again = b.create(&fx.request(), &CreateOptions::default()).unwrap();
+        assert!(matches!(again, CreateOutcome::Created(_)), "{label}");
+        return false;
+    }
+    // Registered and unfinished: visible as Pending, never as finished, and a
+    // retry never re-runs `add` over it.
+    assert_eq!(
+        b.inspect(&view).unwrap().coverage,
+        Coverage::Pending {
+            reason: PendingReason::OperationInProgress
+        },
+        "{label}: an unfinished creation must report Pending"
+    );
+    assert!(
+        matches!(
+            b.create(&fx.request(), &CreateOptions::default()),
+            Err(BackendError::PathExists { .. })
+        ),
+        "{label}: a retry must see PathExists"
+    );
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+/// Runs the unstalled create once to learn how many Git children it starts.
+fn baseline_calls() -> Vec<String> {
+    let fx = Fx::new(None);
+    let mut child = fx.spawn_shim();
+    let st = wait_exit(&mut child, Duration::from_secs(60));
+    assert_eq!(st.code(), Some(0), "baseline create failed: {st:?}");
+    assert_eq!(fx.outcome().as_deref(), Some("created"));
+    let calls = fx.calls().into_iter().map(|(_, a)| a).collect::<Vec<_>>();
+    assert!(
+        calls.iter().any(|a| a.contains("checkout-index")),
+        "the fill step must run checkout-index: {calls:?}"
+    );
+    calls
+}
+
+fn kill_at_call(n: u32, signal: libc::c_int) {
+    let fx = Fx::new(Some(n));
+    let mut child = fx.spawn_shim();
+    wait_until(
+        &format!("git call {n} to stall"),
+        Duration::from_secs(60),
+        || fx.work.join("stalled").exists(),
+    );
+    let stalled: i32 = fs::read_to_string(fx.work.join("stalled"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(alive(stalled), "stalled child must be running");
+    let pid = i32::try_from(child.id()).unwrap();
+    unsafe { libc::kill(pid, signal) };
+    let st = wait_exit(&mut child, Duration::from_secs(15));
+    assert_eq!(
+        st.signal(),
+        Some(signal),
+        "call {n}: a signalled shim dies by that signal, got {st:?}"
+    );
+    assert!(
+        !alive(stalled),
+        "call {n}: the stalled git child outlived the shim"
+    );
+    assert_recoverable(&fx, &format!("call {n} signal {signal}"));
+}
+
+#[test]
+fn sigterm_at_every_git_call_leaves_no_child_and_a_recoverable_state() {
+    let calls = baseline_calls();
+    for n in 1..=u32::try_from(calls.len()).unwrap() {
+        kill_at_call(n, libc::SIGTERM);
+    }
+}
+
+#[test]
+fn sigint_stops_the_fill_and_leaves_no_checkout_index_behind() {
+    let calls = baseline_calls();
+    let n = calls
+        .iter()
+        .position(|a| a.contains("checkout-index"))
+        .unwrap();
+    kill_at_call(u32::try_from(n + 1).unwrap(), libc::SIGINT);
+}
+
+#[test]
+fn a_signal_at_every_journal_step_leaves_a_recoverable_state() {
+    // Steps that run no Git (stage, publish, finish) cannot be held by the
+    // wrapper, so the signal goes in as soon as the step's Intent is journaled.
+    // It lands inside the step or just after it; either way the invariants hold.
+    for step in ["register", "stage", "publish", "fill", "refresh", "finish"] {
+        let fx = Fx::new(None);
+        let mut child = fx.spawn_shim();
+        let needle = format!("\t{step}\tintent");
+        wait_until(&format!("{step} Intent"), Duration::from_secs(60), || {
+            fs::read_to_string(fx.main.join(".git/treepool/journal.log"))
+                .is_ok_and(|t| t.contains(&needle))
+        });
+        let pid = i32::try_from(child.id()).unwrap();
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+        let st = wait_exit(&mut child, Duration::from_secs(15));
+        // Either the signal won, or the creation finished first.
+        match st.signal() {
+            Some(sig) => assert_eq!(sig, libc::SIGTERM, "{step}: {st:?}"),
+            None => assert_eq!(st.code(), Some(0), "{step}: {st:?}"),
+        }
+        assert_recoverable(&fx, step);
+    }
+}
+
+#[test]
+fn passthrough_signal_status_and_output_equal_real_git() {
+    // A passthrough is an exec: the shim is gone, so a signal ends real Git the
+    // same way it ends Git run directly.
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let repo = dir.path().join("repo");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&repo).unwrap();
+    raw(&home, &repo, &["init", "-q", "-b", "main"]);
+    let conf = dir.path().join("shim.conf");
+    fs::write(&conf, format!("real_git = {REAL_GIT}\n")).unwrap();
+
+    let slow = |program: &str| {
+        Command::new(program)
+            .current_dir(&repo)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &home)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env(treepool_git_shim::config::CONFIG_ENV, &conf)
+            .args(["-c", "alias.slow=!exec sleep 30", "slow"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut results = Vec::new();
+    for program in [REAL_GIT, SHIM] {
+        let child = slow(program);
+        std::thread::sleep(Duration::from_millis(400));
+        unsafe { libc::kill(i32::try_from(child.id()).unwrap(), libc::SIGTERM) };
+        let out = child.wait_with_output().unwrap();
+        results.push((
+            out.status.signal(),
+            out.status.code(),
+            out.stdout,
+            out.stderr,
+        ));
+    }
+    assert_eq!(results[0], results[1]);
+    assert_eq!(results[1].0, Some(libc::SIGTERM));
+}
