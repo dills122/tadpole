@@ -39,6 +39,8 @@ Recorded in the [brief](../../brief.md) [S87] and the tech design's [Decided 202
 
 "Merged" gives the PR on main (`ebb65d0`). "Open" means no merged PR. Notes mark partial work.
 
+> **Update 2026-12-06 (later, main at `37c270e`).** This table is the status as first written. Rows whose status changed carry a **Now** note; earlier cells stay and are superseded where a **Now** note says so. The status of every v2 item (E-items, 1.8r, V.1 and the tracked FLAKES item) is in [Status update 2026-12-06 (later)](#status-later) below the table.
+
 | v1 item | Status | Notes |
 |---|---|---|
 | 0.1 Workspace scaffold | Merged #2 | CI workflow #6, Swift tests in check #7, APFS volume required in CI #20 |
@@ -50,16 +52,16 @@ Recorded in the [brief](../../brief.md) [S87] and the tech design's [Decided 202
 | 0.7 Gate 0 review | Done 2026-12-05 | Record merged #14 |
 | 0.8 Physical extent measurement | Merged #13 | #20, #36 |
 | 1.1 Volume probe | Merged #15 | |
-| 1.2 Verified clone primitive | Merged #23 | Xattr gap: E23 |
+| 1.2 Verified clone primitive | Merged #23 | Xattr gap: E23. **Now:** E23 merged #47 (mismatching files are left to Git) |
 | 1.3 Git inspector | Merged #19 | |
 | 1.4 Eligibility engine | Merged #25 | |
-| 1.5 Clone backend `create_view` | Merged #34 | Early-writer exposure: E20. Journal: E21 |
-| 1.6 `git-shim` | Merged #29 | Passthrough with a dispatch seam; create dispatch not wired. Signals: E22 |
-| 1.7 Parity suite on the clone arm | Merged #38 | 14 of 15 parity cases. Two cases `#[ignore]`d: xattr (→ E23) and S2 idle-disk return (→ 1.7b) |
-| 1.8 Burst, conflicting edits, parallel writers | **Open** | WIP harness on `origin/ao/swarm-conformance/swarm-s3-s5` (commit `f51f4d5`), no PR, numbers unreviewed. → 1.8r |
+| 1.5 Clone backend `create_view` | Merged #34 | Early-writer exposure: E20. Journal: E21. **Now:** E21 merged #45, E20 merged #54 |
+| 1.6 `git-shim` | Merged #29 | Passthrough with a dispatch seam; create dispatch not wired. Signals: E22. **Now:** E22 merged #44; create dispatch still not wired into the shipped shim binary |
+| 1.7 Parity suite on the clone arm | Merged #38 | 14 of 15 parity cases. Two cases `#[ignore]`d: xattr (→ E23) and S2 idle-disk return (→ 1.7b). **Now:** the xattr case is un-ignored, 15 of 15 (E23, #47); the S2 idle-disk case stays ignored (→ 1.7b, open) |
+| 1.8 Burst, conflicting edits, parallel writers | **Open** (superseded: **Now** reworked as 1.8r, merged #49) | WIP harness on `origin/ao/swarm-conformance/swarm-s3-s5` (commit `f51f4d5`), no PR, numbers unreviewed. → 1.8r |
 | 1.9 Idle detector | Merged #27 | Policy and typed Unknown reason #37 |
 | 1.10 Reversible re-share | Merged #39 | **Dormant, off by default** (decision 1). Follow-ups E18, E19, E25, E23b |
-| 1.11 Creation journal and recovery | **Open** | File journal exists in `backend.rs`; replay not done. Hardened by E21 first |
+| 1.11 Creation journal and recovery | **Open** | File journal exists in `backend.rs`; replay not done. Hardened by E21 first. **Now:** E21 (#45) and E20 (#54) are merged, so its dependencies are met; not started or no PR. It also owns recovery of a preserved or hidden E20 build |
 | 1.12 Build-heavy scenario (S6) | **Open** | |
 | Gate 1 | **Open** | Fixed pass lines below. Record: G1 |
 | 2.1 Registry and journal store | Merged #17 | |
@@ -87,8 +89,62 @@ Recorded in the [brief](../../brief.md) [S87] and the tech design's [Decided 202
 | Gate 5 | **Open** | |
 | 6.1 to 6.5 Release | **Open** | 6.1 split in v2 |
 | V.0 Mount mechanism study | Merged #16 | Sources and owner answers #21 [S86] |
-| V.1 Read-only passthrough, 10-worktree measurement | **Open** | Targets merged #22. Passthrough server and harness on `origin/ao/nfs-loopback-v1/passthrough`, no PR. Blocked until the owner confirms D5 |
+| V.1 Read-only passthrough, 10-worktree measurement | **Open** | Targets merged #22. Passthrough server and harness on `origin/ao/nfs-loopback-v1/passthrough`, no PR. Blocked until the owner confirms D5. **Now:** server and harness merged #42; first run aborted and invalid, results write-up merged #43; diagnosis (descriptor limit, tracker patch, `--diagnose`) merged #46; the owner approved a corrected plan 2026-12-06 [S89]; the fixes PR and the owner's corrected run are **queued**, no corrected number exists. See [VFS status](../../design/tech-design.md#vfs-status) |
 | V.2 to V.6 | **Open** | |
+
+<a id="status-later"></a>
+
+### Status update 2026-12-06 (later, main at `37c270e`)
+
+Checked against `gh pr list --state merged` (PRs 1 to 54, none open). "Merged" gives the PR. "Queued" means the owner or orchestrator has decided it should run and no PR exists. "Not started" means no PR exists and nothing in the record says it is in flight; a running worker is not visible from the repository, so the orchestrator's own board wins where it differs. This is a status record, not a re-plan: the wave plan in section 7 is unchanged.
+
+**Merged since the first status table**
+
+| Item | PR | Note |
+|---|---|---|
+| Prep for the swarm (backlog v2, charter, tech design) | #40 | |
+| Charter: self-mend exception [S88] | #41 | |
+| V.1 passthrough server and Terminal measurement script | #42 | |
+| V.1 results write-up, aborted partial run | #43 | Invalid measurement; see [vfs-v1.md](../../gates/vfs-v1.md) |
+| E22 Shim signals and process groups | #44 | Open change request: `backend.rs` `run_git` still kills only the direct child |
+| E21 File-journal durability and torn tails | #45 | Power loss [unverified] |
+| V.1 diagnosis: descriptor limit, tracker patch, `--diagnose` | #46 | |
+| E23 Xattr and metadata parity | #47 | No `CLONE_NOXATTR` on macOS 26.6.2 [measured]; mismatches left for Git; 15 of 15 |
+| E0 Census | #48 | [e0.md](../../gates/evidence/e0.md) |
+| 1.8r S3, S4, S5 at 10 worktrees | #49 | S4 and S5 5 of 5; S3 Pending until complete; clone arm about 6× plain Git in the burst [measured]; E1 profiling pending |
+| E26 Relative `core.hooksPath` | #50 | New item found by E0 F1; census follow-up #52 |
+| E13 Git prune on an offline volume | #51 | Lock recommendation [PROPOSED] |
+| E0 follow-up: census tests follow E26, evidence addendum | #52 | 15 of 18 Eligible, an upper bound [inferred] |
+| E24 Device-scoped extent inventory | #53 | Prerequisite of 4.1 |
+| E20 No overwrite of an early writer; D1 prototype | #54 | Hidden path not adopted; S3 relabelled |
+| 1.10 Reversible re-share (earlier PR, listed for completeness) | #39 | Dormant, off by default |
+
+**v2 items**
+
+| Item | Status |
+|---|---|
+| E21, E22, E20 (pre-Gate-1 fixes, D9) | **Merged** #45, #44, #54. D9 is complete |
+| E23 | **Merged** #47 |
+| E26 | **Merged** #50 (and #52) |
+| E13 | **Merged** #51 |
+| E0 | **Merged** #48, #52 |
+| 1.8r | **Merged** #49 |
+| E24 | **Merged** #53 |
+| E1 Creation-speed reconciliation | Not started. Dependency 1.8r merged. Both existing measurements say the clone arm is about 6× plain Git (1.8r burst; E20 width 1); the cause is not profiled |
+| E15 Indexer load during a burst | **Queued.** Dependency 1.8r merged |
+| E6-lite Metadata slope | **Queued.** Dependency 0.8 merged |
+| E17 Cold versus warm cache | Not started. Needs E1 |
+| E16a Convergent-update decay | Not started |
+| 1.7b S2 idle-disk return | Not started |
+| 1.11 Creation journal and recovery | Not started. Dependencies E21, E20 and 1.10 merged |
+| 1.12 Build-heavy scenario (S6) | Not started. Dependencies 1.5 and 1.8r merged |
+| D3c, G1 | Not started. D3c needs all pre-Gate-1 code items merged and the owner's written approval of the exact types |
+| E7, E14, E18, E19, E25, E4, E5, E8, E12, E16b | Not started (re-share lane and overflow items, unchanged) |
+| FLAKES (new, below) | **Queued** |
+| V.1 corrected-run fixes (new, below) | **Queued**; then the owner's run |
+| Phases 2 to 6 other than those listed in section 1 | Unchanged from section 1 |
+
+**Wave plan status (section 7 stays as written).** W1: E21, E22, E23, E0 and 1.8r merged; the flex slot ran E13 (merged) and V.1 items (merged #42 and #46); E26 is an addition found by E0, not in the wave table. W2: E20 and E24 merged; **E1, E15 and E6-lite are not merged**, so the W2 rule "E20, E1, E0 must be merged before the next wave" is **not yet met** (E1 outstanding). W3 and later: not started.
 
 ---
 
@@ -119,6 +175,7 @@ Item format as in v1, plus **Done check** (what a reviewer or the orchestrator v
 - **Test:** early editor save and early staged change survive; occupied destination fails visibly; kill-at-each-step leaves a recoverable state; collision fixtures pass; parity suite unchanged. **Pins review focus 6, 2, 1.**
 - **Depends on:** E21 (shares `backend.rs`).
 - **Done check:** evidence `docs/gates/evidence/e20.md` states the rule's outcome with numbers and raw data; both early-writer tests pass; the S3 wording is updated to match the outcome in the same PR (`docs/use-cases.md` is not edited here; the orchestrator opens a docs change).
+- **Outcome (merged #54; recorded 2026-12-06).** Rule applied as written. Interruption half **met** (14 of 14 kill points). Latency half **not met** [measured]: 3,193 ms at 2,000 files against the 736 ms line for a Git median of 486 ms (in place 3,158 ms; pre-E20 code 3,299 ms; 6 fresh images, shared host). **Hidden path not adopted**: default `Publication::InPlace`, prototype kept as opt-in. S3 relabelled in [use-cases.md](../../use-cases.md#s3-relabelled-2026-12-06-e20-decision-rule) and recorded in the [brief](../../brief.md#2026-12-06-e20-outcome-early-writer-overwrite-closed-hidden-path-not-adopted-s3-relabelled). Plain Git has the same early-writer exposure [measured, 3 of 3]. Superseded: "the orchestrator opens a docs change" (this is it).
 
 ### Cheap checks and parity
 
@@ -219,6 +276,33 @@ Item format as in v1, plus **Done check** (what a reviewer or the orchestrator v
 - **Produces:** the Gate 1 run by the method below against the fixed pass lines, on a frozen commit, plus the record. The record states every number with its label and the raw data path, and which lines passed or missed. A miss is a result.
 - **Depends on:** E0, E1, E15, E17, E20, E21, E22, E23, E6-lite, 1.7b, 1.8r, 1.11, 1.12, D3c.
 - **Done check:** `gate-1.md` lists each line with pass or miss and raw data; the orchestrator reports to the owner and **pauses** (charter).
+
+### Tracked items added 2026-12-06 (later)
+
+<a id="flakes"></a>
+
+#### FLAKES Load-sensitive tests (tracked item, queued)
+- **Why this exists.** The charter's suspected-flake rule: rerun once; if it passes, record it as a tracked item and do not loop. These tests failed under host load (other workers building and timing on the same machine) and passed alone. A red main for one of them is **not** a self-mend case until it fails twice (charter section 6, "Suspected flake"). A flake in a correctness, safety, parity, S1 to S12 or lost-write test is still "always stop and ask" if it fails again.
+- **Owns:** nothing until claimed. The test files involved are `crates/conformance/src/swarm.rs` (its `tests` module) and `crates/conformance/tests/parity.rs`. Both are inside `crates/conformance/`, which E1, E15, E6-lite, E17 and G1 also use, so the orchestrator checks the owned paths of every running worker before spawning (charter section 3, rule 3) and the item does not run in W4 or W5 (frozen-path rule in section 7).
+- **Observed (3 tests, listed by name):**
+
+| # | Test | What was seen | Label and source |
+|---|---|---|---|
+| 1 | `swarm::tests::s5_catches_a_backend_whose_worktrees_share_files_by_name` (`crates/conformance/src/swarm.rs`, line 3322 at `37c270e`) | `git worktree add` exited 128 in a 10-wide burst | [worker-reported] by the orchestrator; no log is committed, so the exact message and the rate are not known. Possibly the same family as the 1.8r plain-Git failure: plain Git failed one unopposed request (exit 128, text not captured) in 3 of 15 runs at 2,000 files, cause unknown ([1.8r.md](../../gates/evidence/1.8r.md), [measured]). That link is [inferred] |
+| 2 | `creation_cost_on_an_isolated_volume_clone_arm_against_plain_git` (`crates/conformance/tests/parity.rs`, the free-space reading) | Panics with `attempt to subtract with overflow`: free space rose between two readings, so an unsigned subtraction underflows. Reported at `parity.rs:400` in the E21 PR (one failure; then 3 of 3 passes alone and a second green full `check.sh`) and at `parity.rs:493` in the E23 baseline at load average about 20 to 28; the test is at line 472 on `37c270e` | [measured] in [`baseline-flake-raw.txt`](../../gates/data/e23/baseline-flake-raw.txt) for the E23 occurrence, which also shows it failing **without** the E23 change; [worker-reported] for the E21 occurrence |
+| 3 | The `creation_cost` isolated-volume test, as named in the orchestrator's list | Listed separately from item 2 in the request. In the repository `parity.rs` holds only one free-space test and `creation_cost_on_an_isolated_volume_…` is it, so items 2 and 3 are very likely the same test seen at two line numbers [inferred]. If the orchestrator means another test, add it here | [inferred] |
+
+- **Earlier flake fixes, for context (merged):** #33 (pin `GIT_PROGRESS_DELAY` so load cannot change compared stderr) and #36 (oracle volume delta test).
+- **Produces:** for each test, a cause from a log (not a guess), a deterministic fix that does not weaken the assertion (for example read both free-space values and subtract signed, or settle and repeat the reading with the noise-floor rule already used in the oracle), and a repeat run under load with the raw output committed. Never weaken a test; if a test cannot be made reliable without weakening it, stop and report (charter section 6, rule 3).
+- **Test:** the test stays red-green: a regression test that forces the unfavourable reading (free space rising between two reads) proves the fix.
+- **Depends on:** none. **Done check:** each listed test passes 10 of 10 runs under a stated background load, with the raw output committed; no assertion was loosened.
+
+#### V1c V.1 corrected-run fixes, then the owner's run (queued)
+- **Owner approval:** 2026-12-06 [S89]; plan and decision rule in the [brief](../../brief.md#2026-12-06-v1-corrected-run-plan-and-decision-rule). Targets are unchanged.
+- **Owns:** `vfs/` (harness, `vfs/vendor/nfsserve`, `vfs/src/`, `vfs/DIAGNOSIS.md`), `docs/gates/vfs-v1.md`, and one line in `scripts/check.sh` **only if** the `vfs/` unit tests add under about 30 seconds on CI (otherwise CI is left alone and the PR says so). Everything stays outside `crates/core/src/clone/`, which Track V never touches.
+- **Part 1 (one PR, test first):** harness validity, tracker, descriptors and docs honesty, as listed in the brief. **Part 2:** the corrected full run, a script the owner runs in Terminal.app, with a second PR for the results after the owner says they are in. A miss is a result; no number is changed.
+- **Depends on:** the owner's Network Volumes approval (done: the first run mounted). **Done check:** `--diagnose` passes; the run ends with a recorded verdict under the owner's rule (bounded V.2 durability prototype, or park behind FSKit).
+- **Not part of this item:** V.2 (writes), the remaining blockers (local-user isolation, restart-stable handles, retry semantics, READDIR cookies) beyond what the plan names, and any promotion decision (Gate 2).
 
 ---
 
@@ -394,6 +478,8 @@ Re-share lane (optional for done): `E18 → E19 → E25 → E23b → E4 → {E8,
 | **W11** (after the owner replies) | **6.1a** (`packaging/`) · **6.3 pilot kit** (`docs/gates/pilot/`) | | 6.1a |
 | **W12** | **6.2** (`daemon/src/upgrade.rs`, `packaging/uninstall/`) | | 6.2. **Done:** Gate 5 passed and a pilot-ready build exists. Report. |
 
+**Status note 2026-12-06 (later).** The table above is the plan as written and is unchanged. Progress against it: see [Status update](#status-later). Queued additions that are not in the table: FLAKES (conformance test files; not in W4 or W5) and V1c (`vfs/`, the flex slot's V item).
+
 Notes. W1 holds `clone/backend.rs` in E21 only; E20 waits for it (W2); 1.11 waits for E20 (W3); E25 and E23b follow E18 and E19 on `reshare.rs` (W6 to W9). **V items:** V.1 and later share only `vfs/` sub-paths named per item, run one at a time except V.3 with V.4, and V.6 needs Gate 1 and 2.9. W4 allows only items that do not touch the trait or its consumers. Overflow items not yet started when their slot closes move to the next wave's flex slot. **Frozen-path rule for flex slots:** in W4 and W5 (D3c and the G1 window) a flex item may not touch `crates/core/src/clone/`, `crates/core/src/git/`, `crates/git-shim/`, `crates/conformance/` or any frozen file. Tests under `crates/conformance/tests/` (E16a, E7, E15, E17 and similar) therefore wait until after G1; if no eligible item exists the flex slot stays idle.
 
 ## 8. Worker rules (updated)
@@ -416,7 +502,7 @@ The rules live in the [swarm charter](../../swarm-charter.md). v2 differences fr
 |---|---|
 | S1 Manual flow | 1.7 (merged #38), re-checked in G1 |
 | S2 Restore and rewrite | Git-visible equality 1.7 (merged); idle-disk return 1.7b (reported separately) |
-| S3 Burst creation | 1.8r, E20 (decision rule decides the wording) |
+| S3 Burst creation | 1.8r, E20 (decision rule decides the wording; **decided 2026-12-06: relabelled "no worse than plain Git, flagged Pending until complete"**) |
 | S4 Conflicting edits | 1.8r |
 | S5 Parallel writers | 1.8r |
 | S6 Build-heavy | 1.12; rerun on real repositories in 6.3 and used in Gate 1 line 4 |
@@ -465,4 +551,5 @@ The rules live in the [swarm charter](../../swarm-charter.md). v2 differences fr
 - Every v1 item has a status in Section 1; every new item has Owns, Produces, Depends on, a test or acceptance and a Done check.
 - Every wave lists items with disjoint owned paths; the largest wave is 5 main items plus 1 flex slot = 6.
 - Review Focus 6 to 10 are pinned by E20, E21, E22, E23 and the Gate 1 method.
+- Added 2026-12-06 (later): E26 (found by E0), FLAKES and V1c are tracked items with status in [Status update](#status-later); they are not in the E-item table above.
 - Superseded 2026-12-06 [S88] (earlier text: D2, the V.1 floor and the noise floor flagged as undecided): decided 2026-12-06: D2 shim in-process with D9 as prerequisite; V.1 floor 250 ms; noise floor 64 MiB. Still open: the final census list.
