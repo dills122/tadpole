@@ -1,0 +1,872 @@
+//! Idle detector (backlog item 1.9).
+//!
+//! Answers one question about a worktree directory: is it safe to treat as idle, so a
+//! later step (item 1.10) may re-share its files? [`is_idle`] returns:
+//!
+//! * [`Idle::No`] with a [`Busy`] reason when something is positively using it: a process
+//!   has its working directory inside, a process has a file open inside, or something
+//!   inside changed within the settle period.
+//! * [`Idle::Yes`] only when every check ran to completion and found nothing.
+//! * [`Idle::Unknown`] when a check could not run to completion: the worktree cannot be
+//!   examined, a directory in it cannot be read, or libproc refused to describe a process
+//!   (a process owned by another user, typically). **Unknown is never read as Yes.** A
+//!   definite `No` found anywhere wins over an incomplete scan.
+//!
+//! "Nothing changed during the settle period" is a look-back: no entry in the worktree
+//! has an mtime or ctime newer than `now - settle`. The call itself does not sleep. A
+//! timestamp in the future counts as a change. Reads (atime) do not count.
+//!
+//! Processes are inspected through libproc (`proc_listpids`, `proc_pidinfo` for the
+//! working directory and the descriptor list, `proc_pidfdinfo` for each vnode
+//! descriptor's path). That needs no dependency beyond `libc`, which core already uses:
+//! it exports the functions and `proc_vnodepathinfo`, and the one struct it lacks
+//! (`vnode_fdinfowithpath`) is declared here with a size test against the C header.
+//!
+//! Matching is by path prefix first. When the prefix does not match, a path on the same
+//! volume is compared by file identity (device and inode of each ancestor), so a
+//! different letter case or Unicode normalization of the same directory is still found.
+//!
+//! Known limits, deliberately not covered here: memory-mapped files whose descriptor is
+//! closed, a running executable that lives in the worktree, and a process that opens a
+//! file after the scan. Item 1.10 re-checks after its grace period.
+//!
+//! Nothing here reads file contents. Only paths and ids are inspected; the result carries
+//! pids and no paths.
+
+use std::collections::HashMap;
+use std::ffi::{c_int, c_void};
+use std::fs;
+use std::io;
+use std::mem::{size_of, zeroed};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Whether a worktree is idle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Idle {
+    /// Every check completed and found nothing using the worktree.
+    Yes,
+    /// Something is using the worktree.
+    No(Busy),
+    /// A check could not complete. Never to be treated as `Yes`.
+    Unknown,
+}
+
+/// Why a worktree is not idle. Carries ids only, never paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Busy {
+    /// A process has its working directory in the worktree.
+    Cwd { pid: i32 },
+    /// A process has a file open in the worktree.
+    OpenFile { pid: i32 },
+    /// An entry in the worktree changed within the settle period.
+    RecentChange,
+}
+
+/// Checks `worktree` against the live process table and the clock.
+pub fn is_idle(worktree: &Path, settle: Duration) -> Idle {
+    is_idle_with(worktree, settle, &LibprocSource, SystemTime::now())
+}
+
+/// Why a process could not be described.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProcError {
+    /// The process exited between listing and inspection. Nothing to report.
+    Gone,
+    /// Permission denied or any other failure. The answer is not known.
+    Unreadable,
+}
+
+/// A path the kernel reports for a vnode, plus the device it lives on when known.
+#[derive(Debug, Clone)]
+struct VnodePath {
+    path: PathBuf,
+    dev: Option<u32>,
+}
+
+/// The process table, as far as this module needs it. Faked in tests.
+trait ProcessSource {
+    fn pids(&self) -> Result<Vec<i32>, ProcError>;
+    /// `Ok(None)`: the process has no resolvable working directory.
+    fn cwd(&self, pid: i32) -> Result<Option<VnodePath>, ProcError>;
+    /// Paths of the process's open vnode descriptors.
+    fn open_files(&self, pid: i32) -> Result<Vec<VnodePath>, ProcError>;
+}
+
+fn is_idle_with(
+    worktree: &Path,
+    settle: Duration,
+    procs: &dyn ProcessSource,
+    now: SystemTime,
+) -> Idle {
+    let Ok(root) = fs::canonicalize(worktree) else {
+        return Idle::Unknown;
+    };
+    let Ok(root_meta) = fs::metadata(&root) else {
+        return Idle::Unknown;
+    };
+    if !root_meta.is_dir() {
+        return Idle::Unknown;
+    }
+
+    let mut incomplete = false;
+    match scan_changes(&root, &root_meta, settle, now) {
+        Scan::Busy => return Idle::No(Busy::RecentChange),
+        Scan::Incomplete => incomplete = true,
+        Scan::Clear => {}
+    }
+
+    let mut matcher = Matcher {
+        root: &root,
+        root_dev: root_meta.dev() as u32,
+        root_id: (root_meta.dev(), root_meta.ino()),
+        cache: HashMap::new(),
+    };
+    match scan_processes(procs, &mut matcher) {
+        Ok(Some(busy)) => return Idle::No(busy),
+        Ok(None) => {}
+        Err(Incomplete) => incomplete = true,
+    }
+
+    if incomplete {
+        Idle::Unknown
+    } else {
+        Idle::Yes
+    }
+}
+
+// ---- change scan -----------------------------------------------------------------
+
+enum Scan {
+    Clear,
+    Busy,
+    Incomplete,
+}
+
+/// Walks the worktree without following symlinks, looking for a recent mtime or ctime.
+/// An entry that vanishes mid-walk is itself a change.
+fn scan_changes(root: &Path, root_meta: &fs::Metadata, settle: Duration, now: SystemTime) -> Scan {
+    if recent(root_meta, settle, now) {
+        return Scan::Busy;
+    }
+    let mut incomplete = false;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Scan::Busy,
+            Err(_) => {
+                incomplete = true;
+                continue;
+            }
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                incomplete = true;
+                continue;
+            };
+            // DirEntry::metadata does not follow symlinks.
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Scan::Busy,
+                Err(_) => {
+                    incomplete = true;
+                    continue;
+                }
+            };
+            if recent(&meta, settle, now) {
+                return Scan::Busy;
+            }
+            if meta.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    if incomplete {
+        Scan::Incomplete
+    } else {
+        Scan::Clear
+    }
+}
+
+fn recent(meta: &fs::Metadata, settle: Duration, now: SystemTime) -> bool {
+    [
+        (meta.mtime(), meta.mtime_nsec()),
+        (meta.ctime(), meta.ctime_nsec()),
+    ]
+    .into_iter()
+    .any(|(secs, nsec)| {
+        let Ok(secs) = u64::try_from(secs) else {
+            return false; // before 1970: old
+        };
+        let t = UNIX_EPOCH + Duration::new(secs, nsec.clamp(0, 999_999_999) as u32);
+        match now.duration_since(t) {
+            Ok(age) => age < settle,
+            Err(_) => true, // in the future: do not trust it
+        }
+    })
+}
+
+// ---- process scan ----------------------------------------------------------------
+
+/// The scan could not see everything.
+struct Incomplete;
+
+/// `Ok(Some(_))`: positively busy. `Ok(None)`: saw everything, nothing found.
+/// `Err(Incomplete)`: nothing found, but not everything could be seen.
+fn scan_processes(
+    procs: &dyn ProcessSource,
+    matcher: &mut Matcher<'_>,
+) -> Result<Option<Busy>, Incomplete> {
+    let Ok(pids) = procs.pids() else {
+        return Err(Incomplete);
+    };
+    let mut incomplete = false;
+    for pid in pids.into_iter().filter(|&p| p > 0) {
+        match procs.cwd(pid) {
+            Ok(Some(v)) => match matcher.classify(&v) {
+                Verdict::Inside => return Ok(Some(Busy::Cwd { pid })),
+                Verdict::Undetermined => incomplete = true,
+                Verdict::Outside => {}
+            },
+            Ok(None) | Err(ProcError::Gone) => {}
+            Err(ProcError::Unreadable) => incomplete = true,
+        }
+        match procs.open_files(pid) {
+            Ok(files) => {
+                for v in &files {
+                    match matcher.classify(v) {
+                        Verdict::Inside => return Ok(Some(Busy::OpenFile { pid })),
+                        Verdict::Undetermined => incomplete = true,
+                        Verdict::Outside => {}
+                    }
+                }
+            }
+            Err(ProcError::Gone) => {}
+            Err(ProcError::Unreadable) => incomplete = true,
+        }
+    }
+    if incomplete {
+        Err(Incomplete)
+    } else {
+        Ok(None)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Inside,
+    Outside,
+    /// A directory on the way could not be examined.
+    Undetermined,
+}
+
+struct Matcher<'a> {
+    root: &'a Path,
+    root_dev: u32,
+    root_id: (u64, u64),
+    cache: HashMap<PathBuf, Verdict>,
+}
+
+impl Matcher<'_> {
+    fn classify(&mut self, v: &VnodePath) -> Verdict {
+        if v.path.starts_with(self.root) {
+            return Verdict::Inside;
+        }
+        if v.dev.is_some_and(|d| d != self.root_dev) {
+            return Verdict::Outside;
+        }
+        self.by_identity(&v.path)
+    }
+
+    /// Walks up from `path` comparing each ancestor's (device, inode) with the root's.
+    /// Results are remembered per path so many descriptors in one directory cost one walk.
+    fn by_identity(&mut self, path: &Path) -> Verdict {
+        let mut chain = Vec::new();
+        let mut cur = Some(path);
+        let verdict = loop {
+            let Some(p) = cur else {
+                break Verdict::Outside;
+            };
+            if let Some(&v) = self.cache.get(p) {
+                break v;
+            }
+            chain.push(p.to_path_buf());
+            match fs::symlink_metadata(p) {
+                Ok(m) if (m.dev(), m.ino()) == self.root_id => break Verdict::Inside,
+                Ok(_) => cur = p.parent(),
+                // Gone: it cannot be inside a worktree that exists.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => break Verdict::Outside,
+                Err(_) => break Verdict::Undetermined,
+            }
+        };
+        for p in chain {
+            self.cache.insert(p, verdict);
+        }
+        verdict
+    }
+}
+
+// ---- libproc ---------------------------------------------------------------------
+
+const PROC_ALL_PIDS: u32 = 1;
+const PROC_PIDFDVNODEPATHINFO: c_int = 2;
+const MAXPATHLEN: usize = 1024;
+
+/// `struct proc_fileinfo` from `<sys/proc_info.h>`.
+#[repr(C)]
+struct ProcFileInfo {
+    _fi_openflags: u32,
+    _fi_status: u32,
+    _fi_offset: i64,
+    _fi_type: i32,
+    _fi_guardflags: u32,
+}
+
+/// `struct vnode_fdinfowithpath` from `<sys/proc_info.h>`. Not exported by `libc`.
+#[repr(C)]
+struct VnodeFdInfoWithPath {
+    _pfi: ProcFileInfo,
+    pvip: libc::vnode_info_path,
+}
+
+struct LibprocSource;
+
+fn errno() -> i32 {
+    io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+fn clear_errno() {
+    // SAFETY: `__error` returns the calling thread's errno slot, always valid.
+    unsafe { *libc::__error() = 0 };
+}
+
+/// Maps a failed libproc call to a [`ProcError`].
+fn proc_error(code: i32) -> ProcError {
+    if code == libc::ESRCH {
+        ProcError::Gone
+    } else {
+        ProcError::Unreadable
+    }
+}
+
+/// The NUL-terminated path in a `vnode_info_path`, or `None` if empty or unterminated.
+fn vnode_path(v: &libc::vnode_info_path) -> Option<PathBuf> {
+    // SAFETY: `vip_path` is `MAXPATHLEN` contiguous bytes of plain data.
+    let bytes = unsafe {
+        std::slice::from_raw_parts(v.vip_path.as_ptr().cast::<u8>(), size_of_val(&v.vip_path))
+    };
+    debug_assert_eq!(bytes.len(), MAXPATHLEN);
+    let len = bytes.iter().position(|&b| b == 0)?;
+    if len == 0 {
+        return None;
+    }
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(&bytes[..len])))
+}
+
+impl ProcessSource for LibprocSource {
+    fn pids(&self) -> Result<Vec<i32>, ProcError> {
+        // SAFETY: a null buffer with size 0 asks for the required size only.
+        let mut need = unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
+        for _ in 0..4 {
+            if need <= 0 {
+                return Err(ProcError::Unreadable);
+            }
+            // Headroom: processes can start between the size query and the fill.
+            let slots = need as usize / size_of::<i32>() + 128;
+            let mut buf = vec![0i32; slots];
+            // SAFETY: `buf` is `slots * 4` writable bytes and that is the size passed.
+            let got = unsafe {
+                libc::proc_listpids(
+                    PROC_ALL_PIDS,
+                    0,
+                    buf.as_mut_ptr().cast::<c_void>(),
+                    (slots * size_of::<i32>()) as c_int,
+                )
+            };
+            if got <= 0 {
+                return Err(ProcError::Unreadable);
+            }
+            let count = got as usize / size_of::<i32>();
+            if count < slots {
+                buf.truncate(count);
+                return Ok(buf);
+            }
+            need = got.saturating_mul(2); // buffer was full: it may have been cut short
+        }
+        Err(ProcError::Unreadable)
+    }
+
+    fn cwd(&self, pid: i32) -> Result<Option<VnodePath>, ProcError> {
+        // SAFETY: proc_vnodepathinfo is plain data; all-zero is a valid value.
+        let mut info: libc::proc_vnodepathinfo = unsafe { zeroed() };
+        let size = size_of::<libc::proc_vnodepathinfo>() as c_int;
+        clear_errno();
+        // SAFETY: `info` is `size` writable bytes.
+        let got = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDVNODEPATHINFO,
+                0,
+                (&raw mut info).cast::<c_void>(),
+                size,
+            )
+        };
+        if got != size {
+            return Err(proc_error(errno()));
+        }
+        Ok(vnode_path(&info.pvi_cdir).map(|path| VnodePath {
+            path,
+            dev: Some(info.pvi_cdir.vip_vi.vi_stat.vst_dev),
+        }))
+    }
+
+    fn open_files(&self, pid: i32) -> Result<Vec<VnodePath>, ProcError> {
+        let fds = list_fds(pid)?;
+        let mut out = Vec::new();
+        for fd in fds
+            .iter()
+            .filter(|f| f.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32)
+        {
+            // SAFETY: plain data; all-zero is valid.
+            let mut info: VnodeFdInfoWithPath = unsafe { zeroed() };
+            let size = size_of::<VnodeFdInfoWithPath>() as c_int;
+            clear_errno();
+            // SAFETY: `info` is `size` writable bytes.
+            let got = unsafe {
+                libc::proc_pidfdinfo(
+                    pid,
+                    fd.proc_fd,
+                    PROC_PIDFDVNODEPATHINFO,
+                    (&raw mut info).cast::<c_void>(),
+                    size,
+                )
+            };
+            if got != size {
+                match errno() {
+                    // Descriptor closed since the list was taken.
+                    libc::EBADF | libc::ENOENT => continue,
+                    e => return Err(proc_error(e)),
+                }
+            }
+            if let Some(path) = vnode_path(&info.pvip) {
+                out.push(VnodePath {
+                    path,
+                    dev: Some(info.pvip.vip_vi.vi_stat.vst_dev),
+                });
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn list_fds(pid: i32) -> Result<Vec<libc::proc_fdinfo>, ProcError> {
+    let entry = size_of::<libc::proc_fdinfo>();
+    clear_errno();
+    // SAFETY: a null buffer with size 0 asks for the required size only.
+    let mut need =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    for _ in 0..4 {
+        if need < 0 || (need == 0 && errno() != 0) {
+            return Err(proc_error(errno()));
+        }
+        if need == 0 {
+            return Ok(Vec::new());
+        }
+        // Headroom: descriptors can be opened between the two calls.
+        let slots = need as usize / entry + 32;
+        // SAFETY: proc_fdinfo is plain data; all-zero is valid.
+        let mut buf: Vec<libc::proc_fdinfo> = (0..slots).map(|_| unsafe { zeroed() }).collect();
+        clear_errno();
+        // SAFETY: `buf` is `slots * entry` writable bytes and that is the size passed.
+        let got = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDLISTFDS,
+                0,
+                buf.as_mut_ptr().cast::<c_void>(),
+                (slots * entry) as c_int,
+            )
+        };
+        if got < 0 || (got == 0 && errno() != 0) {
+            return Err(proc_error(errno()));
+        }
+        let count = got as usize / entry;
+        if count < slots {
+            buf.truncate(count);
+            return Ok(buf);
+        }
+        need = got.saturating_mul(2);
+    }
+    Err(ProcError::Unreadable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::fs::{self, File};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Child, Command, Stdio};
+
+    const OLD: Duration = Duration::ZERO;
+    const HOUR: Duration = Duration::from_secs(3600);
+
+    /// Kills and reaps a spawned child on every path out of a test.
+    struct Guard(Child);
+    impl Guard {
+        fn pid(&self) -> i32 {
+            self.0.id() as i32
+        }
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn sleeper() -> Command {
+        let mut c = Command::new("sleep");
+        c.arg("300")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        c
+    }
+
+    /// A temp worktree with one file in it.
+    fn worktree() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let wt = tmp.path().join("wt dir");
+        fs::create_dir(&wt).unwrap();
+        let file = wt.join("a.txt");
+        fs::write(&file, b"x").unwrap();
+        (tmp, wt, file)
+    }
+
+    /// Scripted process table. Anything not listed is "gone".
+    #[derive(Default)]
+    struct Fake {
+        procs: HashMap<i32, FakeProc>,
+        list_fails: bool,
+    }
+    #[derive(Default, Clone)]
+    struct FakeProc {
+        cwd: Option<Result<Option<VnodePath>, ProcError>>,
+        files: Option<Result<Vec<VnodePath>, ProcError>>,
+    }
+    fn vp(path: &Path) -> VnodePath {
+        VnodePath {
+            path: path.to_path_buf(),
+            dev: None,
+        }
+    }
+    impl ProcessSource for Fake {
+        fn pids(&self) -> Result<Vec<i32>, ProcError> {
+            if self.list_fails {
+                return Err(ProcError::Unreadable);
+            }
+            Ok(self.procs.keys().copied().collect())
+        }
+        fn cwd(&self, pid: i32) -> Result<Option<VnodePath>, ProcError> {
+            match self.procs.get(&pid) {
+                Some(p) => p.cwd.clone().unwrap_or(Ok(None)),
+                None => Err(ProcError::Gone),
+            }
+        }
+        fn open_files(&self, pid: i32) -> Result<Vec<VnodePath>, ProcError> {
+            match self.procs.get(&pid) {
+                Some(p) => p.files.clone().unwrap_or(Ok(vec![])),
+                None => Err(ProcError::Gone),
+            }
+        }
+    }
+    fn fake_one(p: FakeProc) -> Fake {
+        let mut f = Fake::default();
+        f.procs.insert(4242, p);
+        f
+    }
+    fn check(wt: &Path, settle: Duration, f: &Fake) -> Idle {
+        is_idle_with(wt, settle, f, SystemTime::now())
+    }
+
+    // ---- real libproc -------------------------------------------------------------
+
+    #[test]
+    fn real_held_file_handle_is_no() {
+        let (_tmp, wt, file) = worktree();
+        let child = Guard(sleeper().stdin(File::open(&file).unwrap()).spawn().unwrap());
+        assert_eq!(
+            is_idle(&wt, OLD),
+            Idle::No(Busy::OpenFile { pid: child.pid() })
+        );
+    }
+
+    #[test]
+    fn real_held_cwd_is_no() {
+        let (_tmp, wt, _file) = worktree();
+        let child = Guard(sleeper().current_dir(&wt).spawn().unwrap());
+        assert_eq!(is_idle(&wt, OLD), Idle::No(Busy::Cwd { pid: child.pid() }));
+    }
+
+    #[test]
+    fn real_held_cwd_in_subdirectory_is_no() {
+        let (_tmp, wt, _file) = worktree();
+        let sub = wt.join("deep").join("er");
+        fs::create_dir_all(&sub).unwrap();
+        let child = Guard(sleeper().current_dir(&sub).spawn().unwrap());
+        assert_eq!(is_idle(&wt, OLD), Idle::No(Busy::Cwd { pid: child.pid() }));
+    }
+
+    #[test]
+    fn real_recent_write_is_no() {
+        let (_tmp, wt, file) = worktree();
+        fs::write(&file, b"changed").unwrap();
+        assert_eq!(is_idle(&wt, HOUR), Idle::No(Busy::RecentChange));
+    }
+
+    #[test]
+    fn real_untouched_worktree_is_never_no_and_never_panics() {
+        // On a normal user account some root-owned processes are unreadable, so the
+        // honest answer here is Yes or Unknown. It must not be No.
+        let (_tmp, wt, _file) = worktree();
+        assert!(matches!(is_idle(&wt, OLD), Idle::Yes | Idle::Unknown));
+    }
+
+    // ---- recent change ------------------------------------------------------------
+
+    #[test]
+    fn old_enough_change_is_not_recent() {
+        let (_tmp, wt, _file) = worktree();
+        let later = SystemTime::now() + Duration::from_secs(120);
+        let r = is_idle_with(&wt, Duration::from_secs(60), &Fake::default(), later);
+        assert_eq!(r, Idle::Yes);
+    }
+
+    #[test]
+    fn change_inside_settle_window_is_recent() {
+        let (_tmp, wt, _file) = worktree();
+        let later = SystemTime::now() + Duration::from_secs(30);
+        let r = is_idle_with(&wt, Duration::from_secs(60), &Fake::default(), later);
+        assert_eq!(r, Idle::No(Busy::RecentChange));
+    }
+
+    #[test]
+    fn modification_time_in_the_future_counts_as_recent() {
+        let (_tmp, wt, _file) = worktree();
+        let earlier = SystemTime::now() - Duration::from_secs(600);
+        let r = is_idle_with(&wt, OLD, &Fake::default(), earlier);
+        assert_eq!(r, Idle::No(Busy::RecentChange));
+    }
+
+    #[test]
+    fn recent_change_deep_in_tree_is_found() {
+        let (_tmp, wt, _file) = worktree();
+        let sub = wt.join("a").join("b");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("f"), b"1").unwrap();
+        let later = SystemTime::now() + Duration::from_secs(30);
+        let r = is_idle_with(&wt, Duration::from_secs(60), &Fake::default(), later);
+        assert_eq!(r, Idle::No(Busy::RecentChange));
+    }
+
+    #[test]
+    fn unreadable_subdirectory_is_unknown_not_yes() {
+        let (_tmp, wt, _file) = worktree();
+        let locked = wt.join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let r = check(&wt, OLD, &Fake::default());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(r, Idle::Unknown);
+    }
+
+    #[test]
+    fn missing_worktree_is_unknown() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            check(&tmp.path().join("gone"), OLD, &Fake::default()),
+            Idle::Unknown
+        );
+    }
+
+    #[test]
+    fn file_instead_of_directory_is_unknown() {
+        let (_tmp, _wt, file) = worktree();
+        assert_eq!(check(&file, OLD, &Fake::default()), Idle::Unknown);
+    }
+
+    // ---- scripted process table ---------------------------------------------------
+
+    #[test]
+    fn no_processes_means_yes() {
+        let (_tmp, wt, _file) = worktree();
+        assert_eq!(check(&wt, OLD, &Fake::default()), Idle::Yes);
+    }
+
+    #[test]
+    fn process_elsewhere_means_yes() {
+        let (tmp, wt, _file) = worktree();
+        let other = tmp.path().join("elsewhere");
+        fs::create_dir(&other).unwrap();
+        let f = fake_one(FakeProc {
+            cwd: Some(Ok(Some(vp(&other)))),
+            files: Some(Ok(vec![vp(&other.join("f"))])),
+        });
+        assert_eq!(check(&wt, OLD, &f), Idle::Yes);
+    }
+
+    #[test]
+    fn sibling_with_same_prefix_is_not_inside() {
+        let (tmp, wt, _file) = worktree();
+        let sibling = tmp.path().join("wt dir2");
+        fs::create_dir(&sibling).unwrap();
+        let f = fake_one(FakeProc {
+            cwd: Some(Ok(Some(vp(&sibling)))),
+            ..Default::default()
+        });
+        assert_eq!(check(&wt, OLD, &f), Idle::Yes);
+    }
+
+    #[test]
+    fn process_cwd_above_worktree_is_not_inside() {
+        let (tmp, wt, _file) = worktree();
+        let f = fake_one(FakeProc {
+            cwd: Some(Ok(Some(vp(tmp.path())))),
+            ..Default::default()
+        });
+        assert_eq!(check(&wt, OLD, &f), Idle::Yes);
+    }
+
+    #[test]
+    fn cwd_inside_is_no() {
+        let (_tmp, wt, _file) = worktree();
+        let f = fake_one(FakeProc {
+            cwd: Some(Ok(Some(vp(&wt)))),
+            ..Default::default()
+        });
+        assert_eq!(check(&wt, OLD, &f), Idle::No(Busy::Cwd { pid: 4242 }));
+    }
+
+    #[test]
+    fn open_file_inside_is_no() {
+        let (_tmp, wt, file) = worktree();
+        let f = fake_one(FakeProc {
+            files: Some(Ok(vec![vp(&file)])),
+            ..Default::default()
+        });
+        assert_eq!(check(&wt, OLD, &f), Idle::No(Busy::OpenFile { pid: 4242 }));
+    }
+
+    #[test]
+    fn path_reached_through_a_symlinked_worktree_is_matched() {
+        let (tmp, wt, file) = worktree();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&wt, &link).unwrap();
+        let f = fake_one(FakeProc {
+            files: Some(Ok(vec![vp(&file)])),
+            ..Default::default()
+        });
+        assert_eq!(
+            check(&link, OLD, &f),
+            Idle::No(Busy::OpenFile { pid: 4242 })
+        );
+    }
+
+    #[test]
+    fn different_letter_case_on_a_case_insensitive_volume_is_matched() {
+        let (_tmp, wt, file) = worktree();
+        let upper = PathBuf::from(file.to_string_lossy().to_uppercase());
+        if !upper.exists() || upper == file {
+            return; // case-sensitive volume: the two paths really are different files
+        }
+        let f = fake_one(FakeProc {
+            files: Some(Ok(vec![vp(&upper)])),
+            ..Default::default()
+        });
+        assert_eq!(check(&wt, OLD, &f), Idle::No(Busy::OpenFile { pid: 4242 }));
+    }
+
+    #[test]
+    fn unreadable_cwd_is_unknown_never_yes() {
+        let (_tmp, wt, _file) = worktree();
+        let f = fake_one(FakeProc {
+            cwd: Some(Err(ProcError::Unreadable)),
+            ..Default::default()
+        });
+        assert_eq!(check(&wt, OLD, &f), Idle::Unknown);
+    }
+
+    #[test]
+    fn unreadable_open_files_is_unknown_never_yes() {
+        let (_tmp, wt, _file) = worktree();
+        let f = fake_one(FakeProc {
+            files: Some(Err(ProcError::Unreadable)),
+            ..Default::default()
+        });
+        assert_eq!(check(&wt, OLD, &f), Idle::Unknown);
+    }
+
+    #[test]
+    fn failure_to_list_processes_is_unknown() {
+        let (_tmp, wt, _file) = worktree();
+        let f = Fake {
+            list_fails: true,
+            ..Default::default()
+        };
+        assert_eq!(check(&wt, OLD, &f), Idle::Unknown);
+    }
+
+    #[test]
+    fn a_definite_busy_beats_an_unreadable_process() {
+        let (_tmp, wt, _file) = worktree();
+        let mut f = Fake::default();
+        f.procs.insert(
+            1,
+            FakeProc {
+                cwd: Some(Err(ProcError::Unreadable)),
+                ..Default::default()
+            },
+        );
+        f.procs.insert(
+            2,
+            FakeProc {
+                cwd: Some(Ok(Some(vp(&wt)))),
+                ..Default::default()
+            },
+        );
+        assert_eq!(check(&wt, OLD, &f), Idle::No(Busy::Cwd { pid: 2 }));
+    }
+
+    #[test]
+    fn process_that_exited_mid_scan_is_ignored() {
+        let (_tmp, wt, _file) = worktree();
+        let f = fake_one(FakeProc {
+            cwd: Some(Err(ProcError::Gone)),
+            files: Some(Err(ProcError::Gone)),
+        });
+        assert_eq!(check(&wt, OLD, &f), Idle::Yes);
+    }
+
+    #[test]
+    fn pid_zero_and_negative_are_skipped() {
+        let (_tmp, wt, _file) = worktree();
+        let mut f = Fake::default();
+        f.procs.insert(
+            0,
+            FakeProc {
+                cwd: Some(Err(ProcError::Unreadable)),
+                ..Default::default()
+            },
+        );
+        assert_eq!(check(&wt, OLD, &f), Idle::Yes);
+    }
+
+    #[test]
+    fn libproc_file_info_layout_matches_the_c_header() {
+        assert_eq!(std::mem::size_of::<VnodeFdInfoWithPath>(), 1200);
+    }
+}
