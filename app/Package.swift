@@ -6,12 +6,15 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "TreepoolClient", targets: ["TreepoolClient"]),
+        .library(name: "TreepoolRepos", targets: ["TreepoolRepos"]),
         .library(name: "TreepoolApp", targets: ["TreepoolApp"]),
         .executable(name: "TreepoolMenuBar", targets: ["TreepoolMenuBar"]),
     ],
     targets: [
         // Item 3.1: models, daemon client and launch agent registration (no UI).
         .target(name: "TreepoolClient", path: "Sources/Client"),
+        // Item 3.2: All repositories view and its presentation model.
+        .target(name: "TreepoolRepos", dependencies: ["TreepoolClient"], path: "Sources/Repos"),
         // Item 3.1: SwiftUI views and the app model. Main/ is the executable below.
         .target(
             name: "TreepoolApp",
@@ -35,6 +38,12 @@ let package = Package(
             name: "TreepoolClientTests",
             dependencies: ["TreepoolClient"],
             path: "Tests/TreepoolClientTests"
+        ),
+        .testTarget(
+            name: "TreepoolReposTests",
+            dependencies: ["TreepoolRepos", "TreepoolClient"],
+            path: "Tests/TreepoolReposTests",
+            exclude: ["Snapshots"]
         ),
         .testTarget(
             name: "TreepoolAppTests",
