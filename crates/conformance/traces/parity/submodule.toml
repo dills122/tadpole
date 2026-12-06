@@ -1,0 +1,37 @@
+# Fixture "submodule" on the clone arm (item 1.7). A submodule in the tree means
+# the clone flow must delegate and plain Git's result must stand. Synthetic text.
+
+name = "parity-submodule-fixture"
+scenario = "S1"
+fixture = "submodule"
+scale = "tiny"
+branch = "wt"
+
+[[step]]
+op = "git"
+args = ["status", "--short"]
+
+[[step]]
+op = "git"
+args = ["submodule", "status"]
+
+[[step]]
+op = "append"
+path = "main.txt"
+text = "edit\n"
+
+[[step]]
+op = "git"
+args = ["add", "main.txt"]
+
+[[step]]
+op = "git"
+args = ["commit", "--no-gpg-sign", "-q", "-m", "edit"]
+
+[[step]]
+op = "git"
+args = ["diff", "HEAD~1", "--stat"]
+
+[[step]]
+op = "git"
+args = ["status", "--short"]

@@ -1,0 +1,24 @@
+# Parity case "eol" (docs/spikes/parity.py), item 1.7. Synthetic text only.
+
+name = "parity-eol"
+case = "eol"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "delegate"
+reason = "attributes"
+
+# A repository-local attribute makes checkout rewrite line endings. The clone
+# flow must step aside and Git's CRLF result must stand.
+
+[add]
+branch = "topic"
+
+[[setup]]
+op = "write"
+path = ".git/info/attributes"
+text = "data/d00/f0000.txt text eol=crlf\n"
+
+[[step]]
+op = "git"
+args = ["status", "--short"]

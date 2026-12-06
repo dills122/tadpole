@@ -1,0 +1,57 @@
+# Parity case "lifecycle" (docs/spikes/parity.py), item 1.7. Synthetic text only.
+
+name = "parity-lifecycle"
+case = "lifecycle"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "created"
+
+# Make a worktree and a detached sibling, edit, rename, delete a link, commit,
+# then remove the first worktree with Git. Source and sibling must stay clean.
+
+[add]
+branch = "topic"
+
+[[step]]
+op = "add_worktree"
+path = "out/sibling"
+
+[[step]]
+op = "write"
+path = "data/d00/f0000.txt"
+text = "edited\n"
+
+[[step]]
+op = "git"
+args = ["mv", "scripts/run.sh", "scripts/renamed.sh"]
+
+[[step]]
+op = "delete"
+path = "latest"
+
+[[step]]
+op = "git"
+args = ["diff"]
+
+[[step]]
+op = "git"
+args = ["add", "-A"]
+
+[[step]]
+op = "git"
+args = ["commit", "--no-gpg-sign", "-q", "-m", "edits"]
+
+[[step]]
+op = "git"
+args = ["status", "--short"]
+
+[[step]]
+op = "git"
+args = ["worktree", "remove", "{wt}"]
+in = "repo"
+
+[[step]]
+op = "git"
+args = ["worktree", "list", "--porcelain"]
+in = "repo"

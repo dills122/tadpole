@@ -1,0 +1,26 @@
+# Parity case "collision" (docs/spikes/parity.py), item 1.7. Synthetic text only.
+
+name = "parity-collision"
+case = "collision"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "refused"
+
+# The target already holds a file. Git refuses (128) and leaves it alone; so
+# must the clone backend, and the fallback must give Git's own answer.
+
+[add]
+branch = "topic"
+expect_exit = 128
+
+[[setup]]
+op = "write"
+path = "keep"
+text = "keep"
+in = "wt"
+
+[[step]]
+op = "run"
+program = "cat"
+args = ["keep"]

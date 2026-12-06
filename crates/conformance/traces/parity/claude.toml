@@ -1,0 +1,26 @@
+# Parity case "claude" (docs/spikes/parity.py), item 1.7. Synthetic text only.
+
+name = "parity-claude"
+case = "claude"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "delegate"
+reason = "-B"
+
+# The way an agent launcher calls it: --no-track -B <branch> <commit>^{commit}.
+
+[add]
+branch = "topic"
+flags = ["reset_branch"]
+no_track = true
+start_point = "{id}^{commit}"
+
+[[step]]
+op = "git"
+args = ["status", "--short"]
+
+[[step]]
+op = "git"
+args = ["branch", "--list"]
+in = "repo"

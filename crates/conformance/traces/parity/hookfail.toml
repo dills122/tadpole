@@ -1,0 +1,32 @@
+# Parity case "hookfail" (docs/spikes/parity.py), item 1.7. Synthetic text only.
+
+name = "parity-hookfail"
+case = "hookfail"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "delegate"
+reason = "post-checkout"
+
+# An enabled post-checkout hook must run exactly as Git runs it, so the clone
+# flow delegates. Exit status of the hook is 9.
+
+[add]
+branch = "topic"
+expect_exit = 9
+
+[[setup]]
+op = "hook"
+name = "post-checkout"
+script = '''#!/bin/sh
+printf "%s %s %s %s\n" "$PWD" "$1" "$2" "$3" >> "{arm}/hooks.log"
+exit 9
+'''
+
+[[step]]
+op = "show"
+file = "hooks.log"
+
+[[step]]
+op = "git"
+args = ["status", "--short"]

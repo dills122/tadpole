@@ -1,0 +1,41 @@
+# Extra parity case "disabled-dir" (not in docs/spikes/parity.py), item 1.7. Synthetic text only.
+
+name = "parity-disabled-dir"
+case = "disabled-dir"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "created"
+
+# The launcher points core.hooksPath at an empty directory. The hook exists but
+# must not run, and the clone flow must honour the override and still clone.
+
+[add]
+branch = "topic"
+config = [
+  "safe.bareRepository=explicit",
+  "core.hooksPath={arm}/nohooks",
+  "core.fsmonitor=false",
+]
+
+[[setup]]
+op = "write"
+path = "nohooks/keep"
+text = ""
+in = "arm"
+
+[[setup]]
+op = "hook"
+name = "post-checkout"
+script = '''#!/bin/sh
+printf "%s %s %s %s\n" "$PWD" "$1" "$2" "$3" >> "{arm}/hooks.log"
+exit 0
+'''
+
+[[step]]
+op = "show"
+file = "hooks.log"
+
+[[step]]
+op = "git"
+args = ["status", "--short"]
