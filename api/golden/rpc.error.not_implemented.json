@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 19,
+  "error": {
+    "code": -32013,
+    "message": "Method repos.list is not implemented yet.",
+    "data": {
+      "kind": "not_implemented"
+    }
+  }
+}

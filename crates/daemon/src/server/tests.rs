@@ -198,10 +198,14 @@ fn every_golden_request_gets_a_schema_valid_reply_of_the_golden_shape() {
                 .unwrap()
                 .iter()
                 .any(|k| k == kind)
-                || kind == "internal_error";
+                || s["x-transport-errors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|k| k == kind);
             assert!(declared, "{what}: {kind} not declared");
             if !implemented.contains(&method.as_str()) {
-                assert_eq!(kind, "internal_error", "{what}");
+                assert_eq!(kind, "not_implemented", "{what}");
                 assert!(
                     error["message"]
                         .as_str()
@@ -246,6 +250,24 @@ fn every_golden_request_gets_a_schema_valid_reply_of_the_golden_shape() {
 }
 
 #[test]
+fn not_implemented_matches_its_golden_and_is_a_declared_transport_error() {
+    let s = schema();
+    assert!(s["x-transport-errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|k| k == "not_implemented"));
+    let dir = tempfile::tempdir().unwrap();
+    let server = seeded(dir.path(), 16);
+    let (conn, _rx) = server.connect();
+    let mut want = golden("rpc.error.not_implemented.json");
+    want["id"] = json!(19);
+    let got = call(&server, &conn, &req(19, "repos.list", json!({})));
+    assert_eq!(got, want, "server reply equals the golden");
+    assert!(problems(&s, json!({"$ref": "#/$defs/ErrorResponse"}), &got).is_empty());
+}
+
+#[test]
 fn unimplemented_methods_never_return_a_result() {
     let dir = tempfile::tempdir().unwrap();
     let server = seeded(dir.path(), 16);
@@ -257,7 +279,11 @@ fn unimplemented_methods_never_return_a_result() {
     {
         let reply = call(&server, &conn, &req(1, method, json!({})));
         assert!(reply.get("result").is_none(), "{method}");
-        assert_eq!(reply["error"]["data"]["kind"], "internal_error", "{method}");
+        assert_eq!(
+            reply["error"]["data"]["kind"], "not_implemented",
+            "{method}"
+        );
+        assert_eq!(reply["error"]["code"], -32013, "{method}");
         assert!(reply["error"]["message"].as_str().unwrap().contains(method));
     }
 }
@@ -813,7 +839,7 @@ fn end_to_end_over_a_unix_socket() {
 
     // Unimplemented method over the wire: typed error, connection stays usable.
     b.send(&req(3, "repos.list", json!({})));
-    assert_eq!(b.read()["error"]["data"]["kind"], "internal_error");
+    assert_eq!(b.read()["error"]["data"]["kind"], "not_implemented");
 
     // A change on b reaches a's subscription after b's own response.
     b.send(&req(

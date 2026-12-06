@@ -97,7 +97,7 @@ final class GoldenDecodingTests: XCTestCase {
 
     func testEveryGoldenFileDecodesAndRoundTrips() throws {
         let files = try FileManager.default.contentsOfDirectory(atPath: goldenDir.path).sorted()
-        XCTAssertGreaterThanOrEqual(files.count, 59)
+        XCTAssertGreaterThanOrEqual(files.count, 66)
         var seen = 0
         for file in files {
             guard let (method, kind) = parse(file) else { return XCTFail("unexpected golden file \(file)") }
@@ -117,6 +117,18 @@ final class GoldenDecodingTests: XCTestCase {
             seen += 1
         }
         XCTAssertEqual(seen, files.count)
+    }
+
+    func testNotImplementedIsADeclaredTransportErrorAndDecodes() throws {
+        let schema = try json(root.appendingPathComponent("api/schema.json")) as! [String: Any]
+        XCTAssertTrue((schema["x-transport-errors"] as! [String]).contains("not_implemented"))
+        let codes = schema["x-errors"] as! [String: [String: Int]]
+        XCTAssertEqual(codes["not_implemented"]?["code"], -32013)
+        let data = try Data(contentsOf: goldenDir.appendingPathComponent("rpc.error.not_implemented.json"))
+        let e = try Self.decoder.decode(ErrorResponse.self, from: data)
+        XCTAssertEqual(e.error.data.kind, "not_implemented")
+        XCTAssertEqual(e.error.code, -32013)
+        XCTAssertEqual(e.error.message, "Method repos.list is not implemented yet.")
     }
 
     func testEveryMethodHasRequestResponseAndErrorGoldens() throws {

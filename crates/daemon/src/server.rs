@@ -74,12 +74,13 @@ pub enum ErrorKind {
     Protected,
     Changed,
     ConfirmationMismatch,
+    NotImplemented,
 }
 
 impl ErrorKind {
     /// Every kind, for tests.
     #[cfg(test)]
-    const ALL: [ErrorKind; 17] = [
+    const ALL: [ErrorKind; 18] = [
         ErrorKind::ParseError,
         ErrorKind::InvalidRequest,
         ErrorKind::MethodNotFound,
@@ -97,6 +98,7 @@ impl ErrorKind {
         ErrorKind::Protected,
         ErrorKind::Changed,
         ErrorKind::ConfirmationMismatch,
+        ErrorKind::NotImplemented,
     ];
 
     pub fn name(self) -> &'static str {
@@ -118,6 +120,7 @@ impl ErrorKind {
             Self::Protected => "protected",
             Self::Changed => "changed",
             Self::ConfirmationMismatch => "confirmation_mismatch",
+            Self::NotImplemented => "not_implemented",
         }
     }
 
@@ -140,6 +143,7 @@ impl ErrorKind {
             Self::Protected => -32010,
             Self::Changed => -32011,
             Self::ConfirmationMismatch => -32012,
+            Self::NotImplemented => -32013,
         }
     }
 }
@@ -175,14 +179,12 @@ impl RpcError {
             .with_details(json!({ "repo_id": repo_id, "field": "repo_id" }))
     }
 
-    /// The method is part of `treepool/0` but has no real handler yet.
-    ///
-    /// `treepool/0` has no dedicated error kind for this (a change request, see the PR),
-    /// so it travels as `internal_error` with a message naming the method. It is never a
-    /// success and never `method_not_found`, which would claim the method does not exist.
+    /// The method is part of `treepool/0` but has no real handler yet. A typed error,
+    /// never a success, and not `method_not_found`, which would say the method does not
+    /// exist.
     pub fn not_implemented(method: &str) -> Self {
         Self::new(
-            ErrorKind::InternalError,
+            ErrorKind::NotImplemented,
             format!("Method {method} is not implemented yet."),
         )
     }
