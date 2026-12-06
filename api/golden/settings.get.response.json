@@ -25,6 +25,19 @@
         "inactivity_days": 14,
         "merge_target": null
       }
-    ]
+    ],
+    "repo_id": null,
+    "resolved": {
+      "inactivity_days": {
+        "effective": 30,
+        "app_default": 30,
+        "repo_override": null
+      },
+      "merge_target": {
+        "effective": null,
+        "app_default": null,
+        "repo_override": null
+      }
+    }
   }
 }

@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": 12,
+  "error": {
+    "code": -32003,
+    "message": "The repository id is unknown.",
+    "data": {
+      "kind": "repo_not_found",
+      "details": {
+        "repo_id": "repo_zzzzzz",
+        "field": "repo_id"
+      }
+    }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "jsonrpc": "2.0",
+  "id": 12,
+  "result": {
+    "app": {
+      "inactivity_days": 30,
+      "launch_at_login": true,
+      "notifications": {
+        "attention": true,
+        "cleanup": false
+      },
+      "low_space": {
+        "mode": "warn",
+        "volume_minimums": [
+          {
+            "volume_id": "vol_internal",
+            "minimum_free_bytes": 20000000000
+          }
+        ]
+      }
+    },
+    "repo_overrides": [
+      {
+        "repo_id": "repo_d4e5f6",
+        "inactivity_days": 14,
+        "merge_target": null
+      }
+    ],
+    "repo_id": "repo_a1b2c3",
+    "resolved": {
+      "inactivity_days": {
+        "effective": 30,
+        "app_default": 30,
+        "repo_override": null
+      },
+      "merge_target": {
+        "effective": "origin/main",
+        "app_default": null,
+        "repo_override": null
+      }
+    }
+  }
+}
