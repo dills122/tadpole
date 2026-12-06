@@ -1,0 +1,51 @@
+# Extra parity case "hooks-path" (not in docs/spikes/parity.py), item E26. Synthetic text only.
+
+name = "parity-hooks-path"
+case = "hooks-path"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "delegate"
+reason = "post-checkout"
+
+# Husky v9 layout: core.hooksPath is relative and names a generated directory
+# that Git ignores, so the new worktree will not have it. Plain Git resolves a
+# relative core.hooksPath from the top of the worktree it is invoked in
+# ([measured] in docs/gates/evidence/e26.md) and runs the hook there, so the
+# clone flow, which registers with --no-checkout and skips post-checkout, must
+# delegate. The hook runs in the new worktree (out/task with space) and writes
+# two levels up, to the arm directory: the untracked hook file itself must have
+# the same bytes in both arms, so it carries no arm path. Both arms must show the
+# same line, and the same status.
+
+[add]
+branch = "topic"
+expect_exit = 0
+
+[[setup]]
+op = "write"
+path = ".husky/_/.gitignore"
+text = "*\n"
+in = "repo"
+
+[[setup]]
+op = "atomic_write"
+path = ".husky/_/post-checkout"
+mode = "755"
+in = "repo"
+text = '''#!/bin/sh
+printf "%s %s %s %s\n" "$PWD" "$1" "$2" "$3" >> ../../hooks.log
+exit 0
+'''
+
+[[setup]]
+op = "git"
+args = ["config", "core.hooksPath", ".husky/_"]
+
+[[step]]
+op = "show"
+file = "hooks.log"
+
+[[step]]
+op = "git"
+args = ["status", "--short"]

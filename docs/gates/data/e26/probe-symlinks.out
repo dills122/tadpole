@@ -1,0 +1,8 @@
+symlink-to-executable exit=0
+  RAN
+dangling-symlink exit=0
+  not run
+sample-only exit=0
+  not run
+symlink-to-noexec exit=0
+  not run

@@ -20,18 +20,25 @@
 //! - An enabled `post-checkout` hook. The clone flow registers the worktree with
 //!   `--no-checkout`, and Git skips that hook then (checked by a test), so it
 //!   could not be preserved. Other hooks either do not run on `worktree add` or
-//!   run through Git's own ref and index updates.
+//!   run through Git's own ref and index updates. Where the hook lives is read
+//!   from disk, not from the commit: see [`enabled_hooks`].
 //!
 //! # The clone set
 //!
 //! Regular files (`100644`, `100755`) of the commit, with the blob id the clone
 //! must match. Symlinks are left to Git, and submodules make the whole request
 //! ineligible.
+//!
+//! # The invoking directory
+//!
+//! `repo_dir` of [`gather_facts`] is the directory `git worktree add` would run
+//! in. Git resolves a relative `core.hooksPath` from the top of that worktree,
+//! not from the new one (E26, [measured] in `docs/gates/evidence/e26.md`).
 
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::git::{Attr, AttrSource, EffectiveConfig, Git, GitError, ObjectKind, TreeEntry};
 use crate::types::{CommitId, CreateRequest, Target};
@@ -242,14 +249,12 @@ pub fn gather_facts(
 
     let mut files: Vec<CloneEntry> = Vec::new();
     let mut submodules: Vec<PathBuf> = Vec::new();
-    let mut symlinks: Vec<PathBuf> = Vec::new();
     for e in &tree {
         match (e.kind, e.mode) {
             (ObjectKind::Blob, 0o100644) => files.push(clone_entry(e, FileMode::Regular)),
             (ObjectKind::Blob, 0o100755) => files.push(clone_entry(e, FileMode::Executable)),
             (ObjectKind::Commit, _) => submodules.push(e.path.clone()),
-            // Git writes symlinks itself. Kept only to see symlinked hooks.
-            (ObjectKind::Blob, 0o120000) => symlinks.push(e.path.clone()),
+            // Symlinks are written by Git itself.
             _ => {}
         }
     }
@@ -290,7 +295,7 @@ pub fn gather_facts(
         .collect();
 
     let (enabled_hooks, hooks_unresolved) =
-        enabled_hooks(&config, &paths.common_dir, &files, &symlinks);
+        enabled_hooks(git, &config, &paths.common_dir, paths.toplevel.as_deref());
     Ok(RepoFacts {
         commit: commit.clone(),
         add_flags: flags,
@@ -396,74 +401,98 @@ fn is_partial_clone(config: &EffectiveConfig, common_dir: &Path) -> bool {
         })
 }
 
-/// Hooks a new worktree of this repository would have enabled, and whether the
+/// Hooks that plain `git worktree add` would find enabled, and whether the
 /// answer is unknown. A hook is enabled when it is an executable regular file
-/// (after symlinks) outside `*.sample`.
+/// (after symlinks) outside `*.sample`; a dangling link is not.
 ///
 /// `core.hooksPath` unset: the shared `hooks` directory. Absolute (or `~/`):
-/// that directory. Relative: Git resolves it from the new worktree's root, so
-/// only executable files and symlinks tracked at the commit exist there. A
-/// symlink counts as enabled without resolving it: Git follows the link and
-/// runs the target, and a dangling or non-executable target is cheap to
-/// over-delegate. Anything else is unknown.
+/// that directory. Relative: Git resolves it from the top of the worktree it
+/// is invoked in, not from the new one, and `..` is followed [measured, Apple
+/// Git 2.50.1, `docs/gates/evidence/e26.md`]. So the directory is read on disk
+/// there, whether or not its files are tracked (husky v9 generates an ignored
+/// `.husky/_`). A request does not name its invoking worktree, so `top` (the
+/// top of `repo_dir`'s worktree) and every other registered worktree whose
+/// directory exists are all read, and a hook found in any of them counts. That
+/// over-delegates when only another worktree holds the hook, and never skips a
+/// hook Git would run. No worktree to read (a bare repository) or a worktree
+/// list that cannot be read is unknown. Anything else unresolvable is unknown.
 fn enabled_hooks(
+    git: &Git,
     config: &EffectiveConfig,
     common_dir: &Path,
-    files: &[CloneEntry],
-    symlinks: &[PathBuf],
+    top: Option<&Path>,
 ) -> (Vec<String>, bool) {
+    let unknown = (Vec::new(), true);
     let dir = match config.get_str("core.hooksPath") {
         None => common_dir.join("hooks"),
-        Some("") => return (Vec::new(), true),
+        Some("") => return unknown,
         Some(p) => {
             let expanded = if p == "~" || p.starts_with("~/") {
                 match std::env::var_os("HOME") {
                     Some(home) => {
                         PathBuf::from(home).join(p.trim_start_matches('~').trim_start_matches('/'))
                     }
-                    None => return (Vec::new(), true),
+                    None => return unknown,
                 }
             } else if p.starts_with('~') {
-                return (Vec::new(), true);
+                return unknown;
             } else {
                 PathBuf::from(p)
             };
             if expanded.is_absolute() {
                 expanded
             } else {
-                let mut rel = PathBuf::new();
-                for c in expanded.components() {
-                    match c {
-                        Component::CurDir => {}
-                        Component::Normal(n) => rel.push(n),
-                        // `..` leaves the worktree: not decidable from the tree.
-                        _ => return (Vec::new(), true),
-                    }
-                }
-                let in_dir = |p: &Path| p.parent() == Some(rel.as_path());
-                let names = files
-                    .iter()
-                    .filter(|f| f.mode == FileMode::Executable)
-                    .map(|f| &f.path)
-                    .chain(symlinks.iter())
-                    .filter(|p| in_dir(p))
-                    .filter_map(|p| p.file_name()?.to_str().map(str::to_string))
-                    .filter(|n| !n.ends_with(".sample"))
-                    .collect();
-                return (names, false);
+                return enabled_hooks_relative(git, &expanded, top);
             }
         }
     };
-    let rd = match fs::read_dir(&dir) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), false),
+    match scan_hooks_dir(&dir) {
+        Some(names) => (names, false),
+        None => unknown,
+    }
+}
+
+/// A relative `core.hooksPath`, read in every worktree that could be the one
+/// `git worktree add` is run from. See [`enabled_hooks`].
+fn enabled_hooks_relative(git: &Git, rel: &Path, top: Option<&Path>) -> (Vec<String>, bool) {
+    let Some(top) = top else {
+        return (Vec::new(), true);
+    };
+    let mut tops: Vec<PathBuf> = vec![top.to_path_buf()];
+    match git.worktree_list(top) {
+        Ok(listed) => {
+            for w in listed {
+                let bare = matches!(w.head, crate::git::WorktreeHead::Bare);
+                if !bare && w.path.is_dir() && !tops.contains(&w.path) {
+                    tops.push(w.path);
+                }
+            }
+        }
         Err(_) => return (Vec::new(), true),
+    }
+    let mut names: Vec<String> = Vec::new();
+    for t in &tops {
+        match scan_hooks_dir(&t.join(rel)) {
+            Some(found) => names.extend(found),
+            None => return (Vec::new(), true),
+        }
+    }
+    names.sort();
+    names.dedup();
+    (names, false)
+}
+
+/// Names of the enabled hooks in `dir`, sorted. A missing directory holds none.
+/// `None` when the directory or an entry cannot be read, so hooks are unknown.
+fn scan_hooks_dir(dir: &Path) -> Option<Vec<String>> {
+    let rd = match fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
     };
     let mut names = Vec::new();
     for entry in rd {
-        let Ok(entry) = entry else {
-            return (Vec::new(), true);
-        };
+        let entry = entry.ok()?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.ends_with(".sample") {
             continue;
@@ -472,11 +501,11 @@ fn enabled_hooks(
             Ok(m) if m.is_file() && m.permissions().mode() & 0o111 != 0 => names.push(name),
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {} // dangling link
-            Err(_) => return (Vec::new(), true),
+            Err(_) => return None,
         }
     }
     names.sort();
-    (names, false)
+    Some(names)
 }
 
 #[cfg(test)]
@@ -1137,30 +1166,213 @@ mod tests {
         assert_eq!(r.decision(), delegate(DelegateReason::PostCheckoutHook));
     }
 
-    #[test]
-    fn relative_hooks_path_counts_only_hooks_tracked_in_the_commit() {
-        // Husky style: the directory is generated and untracked, so a new
-        // worktree has no hook there.
-        let r = Repo::new("hook-rel-untracked");
-        hook(&r.dir.join(".husky/_/post-checkout"), true);
-        r.write(".gitignore", ".husky/_/\n");
-        r.commit("ignore");
-        r.g(&["config", "core.hooksPath", ".husky/_"]);
-        assert!(matches!(r.decision(), Decision::Eligible { .. }));
+    /// A hook that appends one line to `mark` when Git runs it.
+    fn marking_hook(path: &Path, exec: bool, mark: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            format!("#!/bin/sh\necho ran >> '{}'\n", mark.display()),
+        )
+        .unwrap();
+        fs::set_permissions(
+            path,
+            fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }),
+        )
+        .unwrap();
+    }
 
-        // Tracked and executable: the checkout would create it and run it.
+    /// Plain `git worktree add` from `from`, then whether the marker hook ran.
+    /// This is the oracle the engine's answer must equal. Consumes the repo's
+    /// state, so call it last.
+    fn plain_git_runs_the_hook(r: &Repo, from: &Path, mark: &Path) -> bool {
+        let _ = fs::remove_file(mark);
+        raw(
+            &r.s.home(),
+            from,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                r.s.0
+                    .join(format!("oracle-wt-{}", N.fetch_add(1, Ordering::Relaxed)))
+                    .to_str()
+                    .unwrap(),
+            ],
+        );
+        mark.exists()
+    }
+
+    /// The engine asked from `from` must say Delegate exactly when plain Git,
+    /// run from `from`, runs the hook.
+    fn assert_engine_equals_plain_git(r: &Repo, from: &Path, mark: &Path) {
+        let facts = gather_facts(&r.git(), from, &r.head(), AddFlags::default()).unwrap();
+        let engine = decide(&r.request(), &facts);
+        let git_ran = plain_git_runs_the_hook(r, from, mark);
+        match (&engine, git_ran) {
+            (Decision::Delegate { reason }, true) => {
+                assert_eq!(*reason, DelegateReason::PostCheckoutHook)
+            }
+            (Decision::Eligible { .. }, false) => {}
+            _ => panic!("engine said {engine:?}, plain Git ran the hook: {git_ran}"),
+        }
+    }
+
+    #[test]
+    fn premise_relative_hooks_path_is_resolved_from_the_invoking_worktree_top() {
+        // [measured] on Apple Git 2.50.1, see docs/gates/evidence/e26.md.
+        // Husky v9: generated, ignored hooks directory in the invoking worktree.
+        let r = Repo::new("hook-premise-rel");
+        let mark = r.s.0.join("ran");
+        marking_hook(&r.dir.join(".husky/_/post-checkout"), true, &mark);
+        r.write(".husky/pre-commit", "npm test\n");
+        r.write(".husky/_/.gitignore", "*\n");
+        r.commit("husky");
+        r.g(&["config", "core.hooksPath", ".husky/_"]);
+        assert!(!r.g(&["ls-files", ".husky"]).contains("post-checkout"));
+        // From the top and from a subdirectory: the hook of the invoking
+        // worktree runs, though the new worktree has no such file.
+        assert!(plain_git_runs_the_hook(&r, &r.dir, &mark));
+        assert!(plain_git_runs_the_hook(&r, &r.dir.join("src"), &mark));
+        // From a linked worktree that has no such directory: nothing runs.
+        let linked = r.s.0.join("linked");
+        r.g(&[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+        ]);
+        assert!(!linked.join(".husky/_/post-checkout").exists());
+        assert!(!plain_git_runs_the_hook(&r, &linked, &mark));
+        // A hook tracked in the target commit but absent from the invoking
+        // worktree does not run either.
+        let t = Repo::new("hook-premise-tracked-absent");
+        let tmark = t.s.0.join("ran");
+        marking_hook(&t.dir.join("githooks/post-checkout"), true, &tmark);
+        t.commit("hooks");
+        t.g(&["config", "core.hooksPath", "githooks"]);
+        fs::remove_file(t.dir.join("githooks/post-checkout")).unwrap();
+        assert!(!plain_git_runs_the_hook(&t, &t.dir, &tmark));
+    }
+
+    #[test]
+    fn husky_v9_generated_ignored_hooks_dir_delegates() {
+        let r = Repo::new("hook-husky-v9");
+        let mark = r.s.0.join("ran");
+        // Tracked user hooks live in .husky/; the stubs in .husky/_ are
+        // generated and ignored by their own `.gitignore`.
+        r.write(".husky/pre-commit", "npm test\n");
+        r.write(".husky/_/.gitignore", "*\n");
+        r.commit("husky");
+        marking_hook(&r.dir.join(".husky/_/post-checkout"), true, &mark);
+        r.g(&["config", "core.hooksPath", ".husky/_"]);
+        assert_eq!(r.g(&["status", "--short"]), "", "stubs are ignored");
+        assert_eq!(r.decision(), delegate(DelegateReason::PostCheckoutHook));
+        assert_eq!(r.facts().enabled_hooks, vec!["post-checkout".to_string()]);
+        assert_engine_equals_plain_git(&r, &r.dir, &mark);
+    }
+
+    #[test]
+    fn relative_hooks_path_variants_equal_plain_git() {
+        // (config value, directory holding the hook, executable?, git runs it)
+        let cases: [(&str, &str, bool, bool); 8] = [
+            ("githooks", "githooks", true, true),
+            ("./githooks", "githooks", true, true),
+            ("githooks/", "githooks", true, true),
+            ("a/b/hooks", "a/b/hooks", true, true),
+            ("githooks", "githooks", false, false), // present, not executable
+            ("githooks", "other", true, false),     // wrong directory
+            ("no-such-dir", "githooks", true, false), // directory missing
+            ("../outside-hooks", "../outside-hooks", true, true), // leaves the worktree
+        ];
+        for (i, (cfg, dir, exec, runs)) in cases.iter().enumerate() {
+            let r = Repo::new(&format!("hook-rel-{i}"));
+            let mark = r.s.0.join("ran");
+            marking_hook(&r.dir.join(dir).join("post-checkout"), *exec, &mark);
+            r.g(&["config", "core.hooksPath", cfg]);
+            // Untracked, as husky v9 leaves it; committed state is unchanged.
+            assert_engine_equals_plain_git(&r, &r.dir, &mark);
+            assert_eq!(
+                r.s.0.join("ran").exists(),
+                *runs,
+                "case {i}: core.hooksPath={cfg} dir={dir} exec={exec}"
+            );
+        }
+    }
+
+    #[test]
+    fn relative_hooks_path_with_tracked_hook_delegates_and_non_hooks_do_not() {
         let t = Repo::new("hook-rel-tracked");
-        hook(&t.dir.join("githooks/post-checkout"), true);
+        let mark = t.s.0.join("ran");
+        marking_hook(&t.dir.join("githooks/post-checkout"), true, &mark);
         t.commit("hooks");
         t.g(&["config", "core.hooksPath", "./githooks"]);
         assert_eq!(t.decision(), delegate(DelegateReason::PostCheckoutHook));
+        assert_engine_equals_plain_git(&t, &t.dir, &mark);
 
-        // Tracked but not executable: Git would skip it.
-        let n = Repo::new("hook-rel-noexec");
-        hook(&n.dir.join("githooks/post-checkout"), false);
-        n.commit("hooks");
-        n.g(&["config", "core.hooksPath", "githooks"]);
-        assert!(matches!(n.decision(), Decision::Eligible { .. }));
+        // Other hooks and `.sample` files are not post-checkout.
+        let o = Repo::new("hook-rel-others");
+        hook(&o.dir.join("githooks/pre-commit"), true);
+        hook(&o.dir.join("githooks/post-checkout.sample"), true);
+        o.g(&["config", "core.hooksPath", "githooks"]);
+        assert!(matches!(o.decision(), Decision::Eligible { .. }));
+        assert_eq!(o.facts().enabled_hooks, vec!["pre-commit".to_string()]);
+    }
+
+    #[test]
+    fn relative_hooks_path_is_read_from_the_invoking_directory_not_the_new_worktree() {
+        let r = Repo::new("hook-rel-invoker");
+        let mark = r.s.0.join("ran");
+        r.write(".husky/pre-commit", "npm test\n");
+        r.write(".husky/_/.gitignore", "*\n");
+        r.commit("husky");
+        marking_hook(&r.dir.join(".husky/_/post-checkout"), true, &mark);
+        r.g(&["config", "core.hooksPath", ".husky/_"]);
+        // From a subdirectory of the invoking worktree.
+        let sub = r.dir.join("src");
+        assert_engine_equals_plain_git(&r, &sub, &mark);
+        // From a linked worktree without the generated directory: plain Git
+        // runs nothing, and the engine, asked from there, says Eligible when
+        // no other registered worktree would run it. The main worktree does,
+        // and the request cannot name the invoker, so the engine delegates.
+        let linked = r.s.0.join("linked");
+        r.g(&[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+        ]);
+        let f = gather_facts(&r.git(), &linked, &r.head(), AddFlags::default()).unwrap();
+        assert_eq!(
+            decide(&r.request(), &f),
+            delegate(DelegateReason::PostCheckoutHook)
+        );
+    }
+
+    #[test]
+    fn any_registered_worktree_that_would_run_the_hook_makes_the_request_delegate() {
+        // The request does not carry the invoking directory, so a relative
+        // path is checked in every registered worktree that exists. Here only
+        // a linked worktree holds the generated directory.
+        let r = Repo::new("hook-rel-any");
+        let mark = r.s.0.join("ran");
+        let linked = r.s.0.join("linked");
+        r.g(&[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+        ]);
+        r.g(&["config", "core.hooksPath", ".husky/_"]);
+        assert!(matches!(r.decision(), Decision::Eligible { .. }));
+        marking_hook(&linked.join(".husky/_/post-checkout"), true, &mark);
+        assert_eq!(r.decision(), delegate(DelegateReason::PostCheckoutHook));
+        // Asked from the main worktree: plain Git runs nothing there, so this
+        // is a deliberate over-delegation, never the reverse.
+        assert!(!plain_git_runs_the_hook(&r, &r.dir, &mark));
     }
 
     #[test]
@@ -1178,13 +1390,14 @@ mod tests {
         // Plain `git worktree add` follows the link and runs it, so we must not skip it.
         assert_eq!(r.decision(), delegate(DelegateReason::PostCheckoutHook));
 
-        // Over-delegating on a dangling link is deliberate; a `.sample` link is not a hook.
+        // [measured] Git does not run a dangling link, and the engine reads the
+        // directory on disk, so it is not a hook. Neither is a `.sample` link.
         let d = Repo::new("hook-symlink-dangling");
         fs::create_dir_all(d.dir.join(".githooks")).unwrap();
         symlink("nowhere", d.dir.join(".githooks/post-checkout")).unwrap();
         d.commit("dangling");
         d.g(&["config", "core.hooksPath", ".githooks"]);
-        assert_eq!(d.decision(), delegate(DelegateReason::PostCheckoutHook));
+        assert!(matches!(d.decision(), Decision::Eligible { .. }));
         let s = Repo::new("hook-symlink-sample");
         fs::create_dir_all(s.dir.join(".githooks")).unwrap();
         symlink("nowhere", s.dir.join(".githooks/post-checkout.sample")).unwrap();
@@ -1195,9 +1408,32 @@ mod tests {
 
     #[test]
     fn hooks_that_cannot_be_resolved_delegate() {
+        // An empty value is Git's own "no hooks directory": not decidable here.
         let r = Repo::new("hook-unresolved");
-        r.g(&["config", "core.hooksPath", "../outside"]);
+        r.g(&["config", "core.hooksPath", ""]);
         assert_eq!(r.decision(), delegate(DelegateReason::HooksUnresolved));
+        // A relative path with no worktree to resolve it from (a bare
+        // repository) is unknown, not "no hooks".
+        let b = Repo::new("hook-unresolved-bare");
+        let bare = b.s.0.join("bare.git");
+        b.g(&[
+            "clone",
+            "-q",
+            "--bare",
+            b.dir.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ]);
+        raw(
+            &b.s.home(),
+            &bare,
+            &["config", "core.hooksPath", "hooks-rel"],
+        );
+        let f = gather_facts(&b.git(), &bare, &b.head(), AddFlags::default()).unwrap();
+        assert!(f.hooks_unresolved);
+        assert_eq!(
+            decide(&b.request(), &f),
+            delegate(DelegateReason::HooksUnresolved)
+        );
         // `~user` is rejected by Git itself, so the facts cannot be gathered at all;
         // callers delegate on any gather error.
         let u = Repo::new("hook-tilde-user");
