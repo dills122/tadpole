@@ -16,7 +16,7 @@ for attempt in 1 2 3; do
     mp="${line#* on }"; mp="${mp% (*}"
     case "$mp" in "$root"/*) ;; *) continue ;; esac
     left=1
-    /sbin/umount "$mp" 2>/dev/null || /sbin/umount -f "$mp" 2>/dev/null || true
+    /sbin/umount "$mp" 2>/dev/null || /sbin/umount -f "$mp" || true
   done < <(/sbin/mount)
   [ "$left" = 0 ] && break
   sleep 0.3

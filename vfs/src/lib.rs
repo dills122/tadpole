@@ -357,10 +357,12 @@ impl NFSFileSystem for PassthroughFs {
             }
             Kind::Dir => {
                 if let Some(entries) = dir.entries.get() {
-                    return entries
-                        .binary_search_by(|e| e.0.as_slice().cmp(name))
-                        .map(|i| entries[i].1)
-                        .map_err(|_| nfsstat3::NFS3ERR_NOENT);
+                    // Exact match is the fast path. A miss falls through to
+                    // lstat so the source volume decides case and Unicode
+                    // equivalence (APFS: insensitive, preserving).
+                    if let Ok(i) = entries.binary_search_by(|e| e.0.as_slice().cmp(name)) {
+                        return Ok(entries[i].1);
+                    }
                 }
                 if dir.path.as_os_str().is_empty() && name == b".git" {
                     return self
