@@ -132,7 +132,7 @@ Live documentation below. Publication dates unverified. Project descriptions are
 
 ## Mount mechanism study (V.0) · accessed 2026-12-05
 
-Entries S60 to S85 back [vfs-mounts.md](gates/vfs-mounts.md). Forum posts by developers are user claims, not Apple statements, unless the entry says the reply came from Apple. Performance figures in them are one-off anecdotes and vendor claims. They are recorded as claims and were not adopted.
+Entries S60 to S85 back [vfs-mounts.md](gates/vfs-mounts.md). S86 records the owner's answers to its questions. Forum posts by developers are user claims, not Apple statements, unless the entry says the reply came from Apple. Performance figures in them are one-off anecdotes and vendor claims. They are recorded as claims and were not adopted.
 
 [S60] [macFUSE 5.1.0 release notes](https://macfuse.github.io/2025/10/30/macfuse-5.1.0.html). Posted 2025-10-30.
 
@@ -185,3 +185,5 @@ Entries S60 to S85 back [vfs-mounts.md](gates/vfs-mounts.md). Forum posts by dev
 [S84] [FUSE-T README](https://github.com/macos-fuse-t/fuse-t). Maintainer claims. License and latest release date could not be read.
 
 [S85] [FUSE-T wiki home](https://github.com/macos-fuse-t/fuse-t/wiki). Page shows edited 2026-04-02. The FUSE T wiki subpage failed to load.
+
+[S86] Owner, private chat, 2026-12-05, relayed to the worker by the coordinating orchestrator. Answers to the eleven V.0 questions in [vfs-mounts.md](gates/vfs-mounts.md): nine decided or deferred, two (the Apple Developer account and distribution route, and sale or bundling for the macFUSE license) still open. The relayed answers also accept the study's mount order. The editor-style scan multiple is an orchestrator proposal awaiting owner confirmation. No public URL.

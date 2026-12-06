@@ -199,6 +199,8 @@ V.1 involves mounting, so it needs the owner's go-ahead (see questions). Install
 
 ## Recommendation
 
+**Owner-accepted 2026-12-05 [S86]:** NFS first, FSKit second, drop the macFUSE kernel backend, park the macFUSE FSKit backend. See Owner answers below. The reasoning that follows is unchanged.
+
 **Measure NFS loopback first.** It is the only mechanism that clears gate test 1 with nothing to install, so V.1 can run on a developer machine with no approvals beyond a possible privacy prompt. It can be built on the existing Rust core with an NFS server library, and it needs no entitlement. Its likely weak points (locks, xattrs, hard links, FSEvents) can be measured in the first sprint and each has a documented mount option or a fallback. Its crash mode (hang then recover) matches gate test 3 better than a vanishing mount.
 
 **Measure FSKit direct second, only if NFS clears the semantics tests but fails test 2 or 3, or if the owner wants the long-term Apple-native path.** It is the strategic target because Apple is investing in it, but today it has the most unknowns: Developer ID entitlement path, crash behavior, performance Apple calls "not great", and a manual per-user toggle that CI cannot do [S70, S72]. It costs a Swift extension, a Developer Program account and an app bundle.
@@ -225,6 +227,36 @@ These are inferences from the evidence above. The owner decides.
 10. Which case behavior should the mount present: case-insensitive and case-preserving like default APFS, or case-sensitive?
 11. Should macOS versions other than this machine's (older macOS, the macOS 27 beta) be in V.1 scope, and is there another machine to test on?
 
+## Owner answers
+
+Recorded 2026-12-05 [S86], relayed by the coordinating orchestrator. Numbers match the questions above. The dated decision is in [brief.md](../brief.md).
+
+| Q | Answer | Status |
+|---|---|---|
+| 1 | No Reduced Security. The macFUSE kernel backend is dropped. | Decided |
+| 2 | Yes. A one-time System Settings or privacy toggle counts as not lowering protections. | Decided |
+| 3 | Defer the minimum macOS. It does not constrain the MVP. | Deferred |
+| 4 | Paid Apple Developer account, and Developer ID versus App Store. Owner to answer. Blocks FSKit signing and Phase 6. | Open |
+| 5 | Sold or bundled, and so whether the macFUSE license applies. Owner to answer. | Open |
+| 6 | V.1 approved for loopback NFS mounts in disposable directories only. Installing an FSKit extension or macFUSE still needs separate explicit approval. | Decided |
+| 7 | Yes. A loopback listener is acceptable with access limited to the local user. | Decided |
+| 8 | Fixed before the V.1 run: `git status` at most 1.5x plain Git, real build at most 1.3x plain Git. Editor-style scan: not set by the owner. Provisionally 1.5x, an orchestrator proposal for the owner to confirm. | Decided for two of three |
+| 9 | Hang until restart (hard mount), plus a visible service-down banner. | Decided |
+| 10 | Case-insensitive and case-preserving, like default APFS. | Decided |
+| 11 | This machine on macOS 26.6.2 only, for the first run. | Decided |
+
+The recommendation (NFS first, FSKit second, drop macFUSE kernel, park macFUSE FSKit) is owner-accepted. The relayed answers did not mention the FUSE-T note, which stays a study inference.
+
+What the answers change for V.1 [inferred]:
+
+- Q1 and Q2: FSKit direct stays eligible for gate test 1 because its extension toggle is accepted. Its signing path is blocked on Q4.
+- Q6: V.1 starts with loopback NFS only. An FSKit measurement needs a separate approval first.
+- Q7: the NFS server binds to loopback and must reject other local users. This is also a V.1 item to measure.
+- Q8: the build and `git status` limits are fixed numbers. The editor-scan limit is a placeholder until the owner confirms it.
+- Q9: the default hard mount is the behavior to test, not `soft`. The service-down banner is a requirement for the app phases and not part of V.1.
+- Q10: the server must present case-insensitive, case-preserving names, and V.1 tests that.
+- Q11: V.1 results are valid for macOS 26.6.2 on arm64 only.
+
 ## Gaps this study could not close
 
 - Whether Apple grants the FSKit entitlement for Developer ID distribution.
@@ -237,7 +269,7 @@ These are inferences from the evidence above. The owner decides.
 
 ## Sources
 
-Retrieved 2026-12-05. These are entries S60 to S85 in the [source register](../sources.md). An earlier draft of this file used file-local IDs. The old ID is shown in parentheses.
+Retrieved 2026-12-05. These are entries S60 to S86 in the [source register](../sources.md). An earlier draft of this file used file-local IDs. The old ID is shown in parentheses.
 
 - [S60] (was M1) macFUSE 5.1.0 release notes.
 - [S61] (was M2) macFUSE home page.
@@ -265,3 +297,4 @@ Retrieved 2026-12-05. These are entries S60 to S85 in the [source register](../s
 - [S83] (was N8-search) FUSE-T project page, search-result summary only.
 - [S84] (was F1) FUSE-T README.
 - [S85] (was F2) FUSE-T wiki home.
+- [S86] Owner answers to the questions above, relayed by the orchestrator. Added after the first version of this file.
