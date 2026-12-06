@@ -317,7 +317,9 @@ pub enum BackendError {
     Busy,
     /// Out of space. Whatever was started is journaled and visible.
     NoSpace,
-    /// Both sides of a re-share changed. The newer one is kept and nothing is lost.
+    /// Both the original and the shared copy changed during a re-share. Both
+    /// copies are preserved and the newer one is kept (spec: MVP design,
+    /// Re-sharing step 3). Nothing is lost; the conflict is reported, not hidden.
     Conflict { path: PathBuf },
     /// An operation did not finish. Partial state exists and is visible;
     /// run `recover`.
