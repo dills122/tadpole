@@ -1,0 +1,31 @@
+# tpv1-bench A/B, 2026-12-06, macOS 26.6.2 arm64, machine load average 34 to 41 (other workers compiling). base = unpatched nfsserve 0.11.0, patched = vfs/vendor/nfsserve. Runs alternate base/patched.
+## base run 1
+ 1 conn stat-walk (LOOKUP+GETATTR) ops 8600 wall 0.963s 112.0 us/op wall 48.8 us/op process CPU (client+server) p50 56us p99 847us max 3739us
+ 1 conn full read (LOOKUP+GETATTR+READ) ops 12900 wall 3.801s 294.6 us/op wall 111.0 us/op process CPU (client+server) p50 130us p99 2068us max 237702
+10 conn stat-walk (LOOKUP+GETATTR) ops 86000 wall 26.133s 3038.8 us/op wall 253.3 us/op process CPU (client+server) p50 1848us p99 19756us max 125830u
+10 conn full read (LOOKUP+GETATTR+READ) ops 129000 wall 102.518s 7947.1 us/op wall 513.6 us/op process CPU (client+server) p50 4732us p99 56867us max 
+## patched run 1
+ 1 conn stat-walk (LOOKUP+GETATTR) ops 8600 wall 1.930s 224.4 us/op wall 43.2 us/op process CPU (client+server) p50 52us p99 2821us max 30838us
+ 1 conn full read (LOOKUP+GETATTR+READ) ops 12900 wall 2.934s 227.4 us/op wall 68.2 us/op process CPU (client+server) p50 102us p99 2027us max 18036us
+10 conn stat-walk (LOOKUP+GETATTR) ops 86000 wall 2.619s 304.5 us/op wall 43.7 us/op process CPU (client+server) p50 153us p99 2484us max 137724us
+10 conn full read (LOOKUP+GETATTR+READ) ops 129000 wall 3.719s 288.3 us/op wall 51.0 us/op process CPU (client+server) p50 157us p99 2127us max 59813u
+## base run 2
+ 1 conn stat-walk (LOOKUP+GETATTR) ops 8600 wall 2.001s 232.6 us/op wall 60.1 us/op process CPU (client+server) p50 87us p99 2341us max 18895us
+ 1 conn full read (LOOKUP+GETATTR+READ) ops 12900 wall 4.042s 313.3 us/op wall 129.5 us/op process CPU (client+server) p50 218us p99 1735us max 17449u
+10 conn stat-walk (LOOKUP+GETATTR) ops 86000 wall 19.292s 2243.2 us/op wall 240.8 us/op process CPU (client+server) p50 1606us p99 10239us max 99082us
+10 conn full read (LOOKUP+GETATTR+READ) ops 129000 wall 88.223s 6839.0 us/op wall 527.4 us/op process CPU (client+server) p50 4335us p99 50881us max 3
+## patched run 2
+ 1 conn stat-walk (LOOKUP+GETATTR) ops 8600 wall 0.369s 43.0 us/op wall 30.4 us/op process CPU (client+server) p50 37us p99 120us max 576us
+ 1 conn full read (LOOKUP+GETATTR+READ) ops 12900 wall 0.694s 53.8 us/op wall 44.5 us/op process CPU (client+server) p50 45us p99 134us max 507us
+10 conn stat-walk (LOOKUP+GETATTR) ops 86000 wall 1.145s 133.2 us/op wall 59.7 us/op process CPU (client+server) p50 115us p99 372us max 14571us
+10 conn full read (LOOKUP+GETATTR+READ) ops 129000 wall 1.756s 136.2 us/op wall 64.1 us/op process CPU (client+server) p50 116us p99 421us max 12743us
+## base run 3
+ 1 conn stat-walk (LOOKUP+GETATTR) ops 8600 wall 0.370s 43.0 us/op wall 35.1 us/op process CPU (client+server) p50 37us p99 132us max 575us
+ 1 conn full read (LOOKUP+GETATTR+READ) ops 12900 wall 1.559s 120.8 us/op wall 88.4 us/op process CPU (client+server) p50 85us p99 699us max 12077us
+10 conn stat-walk (LOOKUP+GETATTR) ops 86000 wall 36.385s 4230.8 us/op wall 251.1 us/op process CPU (client+server) p50 1730us p99 43281us max 498516u
+10 conn full read (LOOKUP+GETATTR+READ) ops 129000 wall 94.868s 7354.1 us/op wall 480.1 us/op process CPU (client+server) p50 4477us p99 52243us max 3
+## patched run 3
+ 1 conn stat-walk (LOOKUP+GETATTR) ops 8600 wall 0.776s 90.3 us/op wall 36.4 us/op process CPU (client+server) p50 47us p99 634us max 8318us
+ 1 conn full read (LOOKUP+GETATTR+READ) ops 12900 wall 1.329s 103.0 us/op wall 62.8 us/op process CPU (client+server) p50 75us p99 564us max 8211us
+10 conn stat-walk (LOOKUP+GETATTR) ops 86000 wall 1.824s 212.0 us/op wall 42.6 us/op process CPU (client+server) p50 148us p99 1115us max 16887us
+10 conn full read (LOOKUP+GETATTR+READ) ops 129000 wall 2.643s 204.9 us/op wall 51.9 us/op process CPU (client+server) p50 152us p99 993us max 19271us

@@ -24,3 +24,13 @@ path = "src/bin/tpvfs.rs"
 [[bin]]
 name = "tp-scan"
 path = "src/bin/tp-scan.rs"
+
+[[bin]]
+name = "tpv1-bench"
+path = "src/bin/tpv1-bench.rs"
+
+# nfsserve 0.11.0 with one patch (docs/gates/vfs-v1.md, vfs/DIAGNOSIS.md): the
+# transaction tracker swept every transaction of the last 60 s on every request.
+# Vendored from the crates.io source with its BSD-3-Clause LICENSE kept.
+[patch.crates-io]
+nfsserve = { path = "vendor/nfsserve" }

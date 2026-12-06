@@ -6,6 +6,7 @@
                         start server, mount 10 views, measure, probe, unmount
                         --dry-run: no mounts; plain arm only, one trial (timing estimate)
                         --probe-only: mount one view, read it, unmount (permission check)
+                        --diagnose: bounded 3 min: one view, git status with server tracing
 
 `setup` touches only ROOT (a fresh temp dir) and never mounts. `run` mounts
 inside ROOT only, on 127.0.0.1 only, and always unmounts: a finally block,
@@ -37,6 +38,10 @@ MOUNT_OPTS = "ro,vers=3,tcp,soft,timeo=50,retrans=3,locallocks,port={p},mountpor
 FULL_TRIALS = {"status": 9, "scan": 9, "build": 5}
 FULL_WARMUPS = {"status": 2, "scan": 2, "build": 1}
 TIMEOUT = {"status": 300, "scan": 300, "build": 900}
+# Harness safety rule (added after the first run stalled for 39 minutes): if one NFS pass
+# takes longer than this, stop that workload and record it as too slow. The targets are
+# not touched; a workload stopped this way is reported as NOT MET (too slow), not passed.
+SLOW_ABORT_S = 100
 M64 = (1 << 64) - 1
 
 
@@ -149,7 +154,7 @@ def tool_versions():
 
 # ------------------------------------------------------------------ setup ---
 
-def cmd_setup(root: Path):
+def cmd_setup(root: Path, light: bool = False):
     root.mkdir(parents=True, exist_ok=True)
     (root / ".tpv1-root").write_text("treepool V.1 disposable run root\n")
     repo = root / "repo"
@@ -174,8 +179,9 @@ def cmd_setup(root: Path):
     # plain worktrees
     (root / "plain").mkdir()
     (root / "nfs").mkdir()
-    for i in range(NVIEWS):
-        git(repo, "worktree", "add", "-q", "--detach", str(root / "plain" / f"p{i}"), commit)
+    for i in range(1 if light else NVIEWS):
+        if not light:
+            git(repo, "worktree", "add", "-q", "--detach", str(root / "plain" / f"p{i}"), commit)
         git(repo, "worktree", "add", "-q", "--detach", "--no-checkout", str(root / "nfs" / f"n{i}"), commit)
         # index for the view lives in its linked-worktree admin dir, outside the mount
         git(root / "nfs" / f"n{i}", "read-tree", commit)
@@ -206,6 +212,7 @@ class Run:
         out.mkdir(parents=True, exist_ok=True)
         self.jl = open(out / "results.jsonl", "a")
         self.t0 = time.monotonic()
+        self.nviews = 1 if mode == "diag" else NVIEWS
         quick = mode == "dry"
         self.trials = {k: 1 for k in FULL_TRIALS} if quick else dict(FULL_TRIALS)
         self.warmups = {k: 1 for k in FULL_WARMUPS} if quick else dict(FULL_WARMUPS)
@@ -225,6 +232,14 @@ class Run:
         self.jl.write(json.dumps({"t": round(time.monotonic() - self.t0, 2), "kind": kind, **d}) + "\n")
         self.jl.flush()
 
+    def checkpoint(self):
+        """Partial results survive an interrupt: rewritten after every trial."""
+        self.res["status"] = "partial"
+        for name, text in (("results.json", json.dumps(self.res, indent=1)), ("summary.md", summarize(self.res))):
+            tmp = self.out / (name + ".tmp")
+            tmp.write_text(text)
+            tmp.rename(self.out / name)
+
     def fail(self, what, detail):
         self.res["failures"].append({"what": what, "detail": str(detail)[:400]})
         self.emit("failure", what=what, detail=str(detail)[:400])
@@ -243,10 +258,11 @@ class Run:
 
     # server / mounts ----------------------------------------------------
     def start_server(self):
-        views = [f"nfs-{i}={self.root/'pinned'}|{self.root/'repo'/'.git'/'worktrees'/f'n{i}'}" for i in range(NVIEWS)]
+        views = [f"nfs-{i}={self.root/'pinned'}|{self.root/'repo'/'.git'/'worktrees'/f'n{i}'}" for i in range(self.nviews)]
         views.append(f"probe={self.root / 'probesrc'}")
         ready = self.root / "server.ready"
-        args = [str(BIN / "tpvfs"), "--ready-file", str(ready)]
+        self.stats_file = self.root / "server-stats.json"
+        args = [str(BIN / "tpvfs"), "--ready-file", str(ready), "--stats-file", str(self.stats_file)]
         for v in views:
             args += ["--view", v]
         t0 = time.monotonic()
@@ -258,6 +274,8 @@ class Run:
         self.res["server_start_s"] = round(time.monotonic() - t0, 4)
         kv = dict(l.split("=", 1) for l in ready.read_text().split())
         self.port, self.token, self.pid = kv["port"], kv["token"], int(kv["pid"])
+        self.res["server_nofile_soft_before_after_hard"] = kv.get("nofile")
+        self.res["server_threads"] = kv.get("threads")
         lsof = subprocess.run(["lsof", "-nP", "-a", "-p", str(self.pid), "-iTCP"], capture_output=True, text=True).stdout
         self.res["listeners"] = lsof.strip().splitlines()
         bad = [l for l in self.res["listeners"][1:] if "LISTEN" in l and "127.0.0.1" not in l]
@@ -350,8 +368,10 @@ class Run:
     def check(self, work, arm, i, p, out, err):
         if p.returncode != 0:
             return f"rc={p.returncode} {err.decode(errors='replace')[:200]}"
-        if work == "status" and out.strip():
-            return f"status not clean: {out.decode(errors='replace')[:200]}"
+        if work == "status" and (out.strip() or err.strip()):
+            n = len(out.decode(errors="replace").splitlines())
+            return (f"status not clean: {n} lines, first: {out.decode(errors='replace')[:200]!r}; "
+                    f"stderr: {err.decode(errors='replace')[:300]!r}")
         if work == "scan":
             r = out.decode().strip()
             if r != self.scan_ref:
@@ -410,6 +430,8 @@ class Run:
                     if k == 0:
                         rec["first_pass"][arm] = round(dt, 3)
                     self.emit("warmup", work=work, mode=mode, arm=arm, k=k, seconds=round(dt, 3))
+                    if arm == "nfs" and dt > SLOW_ABORT_S:
+                        return self.slow_abort(work, mode, out, rec, dt)
                     for e in errs:
                         self.fail(f"{work}/{mode}/{arm}/warmup", e)
             for t in range(n):
@@ -423,15 +445,28 @@ class Run:
                         srv = self.sampler_stop()
                         rec["server"].append(srv)
                     rec[arm].append(round(dt, 3))
+                    if arm == "nfs" and dt > SLOW_ABORT_S:
+                        self.emit("trial", work=work, mode=mode, arm=arm, trial=t, seconds=round(dt, 3), server=srv)
+                        return self.slow_abort(work, mode, out, rec, dt)
                     self.emit("trial", work=work, mode=mode, arm=arm, trial=t, seconds=round(dt, 3), server=srv)
                     for e in errs:
                         self.fail(f"{work}/{mode}/{arm}/trial{t}", e)
                     if self.server and self.server.poll() is not None:
                         raise RuntimeError("server died")
+                self.res["workloads"][work] = {"trials": n, "warmups": w, "modes": {**out["modes"], mode: rec}}
+                self.checkpoint()
                 self.log(f"{work} mode {mode} trial {t + 1}/{n}: plain={rec['plain'][-1] if rec['plain'] else '-'}s"
                          f" nfs={rec['nfs'][-1] if rec['nfs'] else '-'}s")
             out["modes"][mode] = rec
         self.res["workloads"][work] = out
+
+    def slow_abort(self, work, mode, out, rec, dt):
+        out["modes"][mode] = rec
+        out["slow_abort"] = f"mode {mode}: one NFS pass took {dt:.0f} s (limit {SLOW_ABORT_S} s)"
+        self.res["workloads"][work] = out
+        self.fail(f"{work}/{mode}/nfs/too-slow", out["slow_abort"])
+        self.log(f"{work}: stopped, too slow ({dt:.0f} s per NFS pass). Recorded as not met.")
+        self.checkpoint()
 
     # semantics probes -----------------------------------------------------
     def make_probe_src(self):
@@ -577,7 +612,7 @@ class Run:
 
     def mount_views(self, first_only=False):
         times = []
-        for i in range(1 if first_only else NVIEWS):
+        for i in range(1 if first_only else self.nviews):
             p, dt = self.mount(f"nfs-{i}", self.root / "nfs" / f"n{i}")
             if p.returncode != 0:
                 raise RuntimeError(f"mount nfs-{i} failed rc={p.returncode}: {p.stderr.strip()}")
@@ -642,8 +677,76 @@ class Run:
         self.res["disk_mb"] = round(sum(f.stat().st_blocks * 512 for f in self.root.rglob("*") if f.is_file() and not f.is_symlink()) / 1e6)
         self.log(f"estimated full run: about {self.res['estimate_minutes']} min; disk in use now {self.res['disk_mb']} MB")
 
+    def run_diagnose(self):
+        """Bounded to 180 s after setup: one view, one `git status`, server tracing."""
+        deadline = time.monotonic() + 180
+        r = self.res
+        r["diag"] = {}
+        d = r["diag"]
+        d["harness_ulimit_n"] = run(["/bin/sh", "-c", "ulimit -n"], check=False).stdout.decode().strip()
+        d["kern_maxfilesperproc"] = run(["sysctl", "-n", "kern.maxfilesperproc"], check=False).stdout.decode().strip()
+        d["launchctl_maxfiles"] = run(["launchctl", "limit", "maxfiles"], check=False).stdout.decode().strip()
+        d["cpus"] = os.cpu_count()
+        self.prepare()
+        d["server_nofile"] = r.get("server_nofile_soft_before_after_hard")
+        d["server_threads"] = r.get("server_threads")
+        nf = lambda: run(["nfsstat", "-c"], check=False).stdout.decode(errors="replace")
+        d["nfsstat_before"] = nf()
+        self.mount_views(first_only=True)
+        mp = self.root / "nfs" / "n0"
+        trace = self.out / "git-trace2-perf.txt"
+        env = genv({"GIT_TRACE2_PERF": str(trace)})
+        runs = []
+        for k in range(2):
+            left = deadline - time.monotonic()
+            limit = min(150, left - 15) if k == 0 else min(60, left - 15)
+            if limit < 20:
+                d["note_second_status"] = "skipped: not enough of the 3-minute budget left"
+                break
+            t0 = time.monotonic()
+            p = subprocess.Popen(["git", "-C", str(mp), "status", "--porcelain"], env=env if k == 0 else genv(),
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            sampled = None
+            if k == 0:
+                try:
+                    p.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    sampled = subprocess.Popen(["sample", str(self.pid), "10", "-file", str(self.out / "server-sample.txt")],
+                                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                out, err = p.communicate(timeout=max(1, limit - (time.monotonic() - t0)))
+                timed_out = False
+            except subprocess.TimeoutExpired:
+                p.kill()
+                out, err = p.communicate()
+                timed_out = True
+            secs = round(time.monotonic() - t0, 2)
+            if sampled:
+                try:
+                    sampled.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    sampled.kill()
+            lines = out.decode(errors="replace").splitlines()
+            runs.append({"which": k + 1, "seconds": secs, "timed_out": timed_out, "rc": p.returncode,
+                         "modified_lines": len(lines), "first_lines": lines[:5],
+                         "stderr": err.decode(errors="replace")[:2000], "sampled_server": bool(sampled)})
+            self.log(f"diagnose: git status #{k + 1}: {secs}s, rc={p.returncode}, {len(lines)} lines, timed_out={timed_out}")
+            if timed_out or secs > 60:
+                break
+        d["status_runs"] = runs
+        d["nfsstat_after"] = nf()
+        try:
+            d["server_stats"] = json.loads(self.stats_file.read_text())
+        except Exception as e:  # noqa: BLE001
+            d["server_stats"] = f"unreadable: {e}"
+        self.unmount_all()
+        try:
+            d["server_stats_final"] = json.loads(self.stats_file.read_text())
+        except Exception:  # noqa: BLE001
+            pass
+
     def main(self):
-        {"full": self.run_full, "probe": self.run_probe_only, "dry": self.run_dry}[self.mode]()
+        {"full": self.run_full, "probe": self.run_probe_only, "dry": self.run_dry, "diag": self.run_diagnose}[self.mode]()
 
     def finish(self, status):
         self.res["status"] = status
@@ -655,7 +758,42 @@ def med(xs):
     return statistics.median(xs) if xs else None
 
 
+def summarize_diag(res) -> str:
+    d = res.get("diag", {})
+    L = ["# V.1 diagnose run\n", "Bounded run: one NFS view, up to two `git status` calls, server tracing. "
+         "Targets are not involved. Setup: " + ", ".join(f"{k} {x}" for k, x in res.get("versions", {}).items()) + "\n"]
+    L.append(f"- harness `ulimit -n`: {d.get('harness_ulimit_n')}; kern.maxfilesperproc: {d.get('kern_maxfilesperproc')}; "
+             f"launchctl maxfiles: {d.get('launchctl_maxfiles')}")
+    L.append(f"- server RLIMIT_NOFILE soft before, after, hard: {d.get('server_nofile')}; server runtime threads: {d.get('server_threads')}; CPUs: {d.get('cpus')}")
+    for r in d.get("status_runs", []):
+        L.append(f"- git status #{r['which']}: {r['seconds']} s, rc {r['rc']}, timed out {r['timed_out']}, "
+                 f"{r['modified_lines']} lines of output (first: {r['first_lines']}), server sampled: {r['sampled_server']}")
+        if r["stderr"].strip():
+            L.append(f"  - stderr: {r['stderr'][:600]!r}")
+    st = d.get("server_stats_final") or d.get("server_stats")
+    if isinstance(st, dict):
+        L.append("\n## Server operations (from tpvfs --stats-file)\n")
+        L.append("| op | count | mean us | max us | total ms |\n|---|---|---|---|---|")
+        total = 0
+        for k, o in st["ops"].items():
+            total += o["count"]
+            L.append(f"| {k} | {o['count']} | {o['mean_us']} | {o['max_us']} | {o['total_ms']} |")
+        L.append(f"\nTotal operations: {total}. Errors by NFS status: {st['errors'] or 'none'}. "
+                 f"File-open failures: {st['fd_open_failures']} (last errno {st['fd_last_errno']}). "
+                 f"Descriptor-cache clears after EMFILE: {st['fd_cache_clears']}. Bytes read: {st['read_bytes']}.")
+    L.append("\n## Raw `nfsstat -c`\n\nBefore:\n```\n" + str(d.get("nfsstat_before", ""))[:3000] + "\n```\nAfter:\n```\n"
+             + str(d.get("nfsstat_after", ""))[:3000] + "\n```")
+    L.append("\nFiles in this folder: `server-sample.txt` (10 s `sample` of the server, if the run lasted 15 s), "
+             "`git-trace2-perf.txt` (Git's own timing of the first status), `results.json`.")
+    if res.get("aborted"):
+        L.append(f"\n**Run aborted:** {res['aborted']}")
+    L.append(f"\nFailures: {res['failures']}")
+    return "\n".join(L) + "\n"
+
+
 def summarize(res) -> str:
+    if res.get("mode") == "diag":
+        return summarize_diag(res)
     L = []
     mode = res["mode"]
     v = res.get("versions", {})
@@ -689,7 +827,9 @@ def summarize(res) -> str:
             else:
                 L.append(f"| {work} | {m} | {med(p):.3f} ({min(p):.3f}-{max(p):.3f}) | (not run) | | | {lim}x | |")
         fails = [f for f in res["failures"] if f["what"].startswith(work + "/")]
-        if res["workloads"][work]["modes"].get("S", {}).get("nfs"):
+        if w.get("slow_abort"):
+            verdicts[work] = f"NOT MET (stopped as too slow: {w['slow_abort']})"
+        elif res["workloads"][work]["modes"].get("S", {}).get("nfs"):
             verdicts[work] = "MET" if ok_all and not fails else ("NOT MET (correctness failure)" if fails else "NOT MET")
     if verdicts:
         L.append("\n## Result per target\n")
@@ -752,10 +892,11 @@ def cmd_run(root: Path, out: Path, mode: str):
 if __name__ == "__main__":
     a = sys.argv[1:]
     if len(a) >= 2 and a[0] == "setup":
-        cmd_setup(Path(a[1]))
+        cmd_setup(Path(a[1]), light="--light" in a[2:])
     elif len(a) >= 4 and a[0] == "run" and a[2] == "--out":
         flags = a[4:]
-        mode = "dry" if "--dry-run" in flags else "probe" if "--probe-only" in flags else "full"
+        mode = ("dry" if "--dry-run" in flags else "probe" if "--probe-only" in flags
+                else "diag" if "--diagnose" in flags else "full")
         sys.exit(cmd_run(Path(a[1]), Path(a[3]), mode))
     else:
         sys.exit(__doc__)

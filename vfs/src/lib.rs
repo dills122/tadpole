@@ -8,15 +8,16 @@
 //! Git works in the view with its index and lock files outside the mount.
 //!
 //! This is a first-cut passthrough. It makes no attempt to be fast beyond
-//! caching attributes and open file descriptors. See docs/gates/vfs-v1.md.
+//! caching attributes and a bounded set of open file descriptors. See
+//! docs/gates/vfs-v1.md and vfs/DIAGNOSIS.md.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use async_trait::async_trait;
@@ -29,7 +30,8 @@ use nfsserve::vfs::{DirEntry, NFSFileSystem, ReadDirResult, VFSCapabilities};
 pub const ROOT_ID: fileid3 = 1;
 const FSID: u64 = 0x7470_7631; // "tpv1"
 const GIT_FILE_BIT: u64 = 1 << 55;
-const MAX_FD_CACHE: usize = 2048;
+/// macOS refuses a soft RLIMIT_NOFILE above OPEN_MAX even when the hard limit is higher.
+const OPEN_MAX: u64 = 10240;
 
 /// One exported view.
 #[derive(Clone, Debug)]
@@ -66,22 +68,161 @@ pub struct PassthroughFs {
     views: Vec<ViewSpec>,
     git_files: Vec<Option<Vec<u8>>>,
     nodes: RwLock<HashMap<fileid3, Arc<Node>>>,
-    fds: Mutex<HashMap<fileid3, Arc<File>>>,
+    fds: Mutex<FdCache>,
+    fd_cap: usize,
     secret: [u8; 16],
     uid: u32,
     gid: u32,
     started: nfstime3,
     /// Counts of protocol-level calls, for the results file.
-    pub stats: Stats,
+    pub stats: Arc<Stats>,
 }
 
+/// Protocol operations that are counted and timed.
+#[derive(Clone, Copy, Debug)]
+pub enum Op {
+    Lookup,
+    Getattr,
+    Read,
+    Readdir,
+    Readlink,
+}
+const OP_NAMES: [&str; 5] = ["lookup", "getattr", "read", "readdir", "readlink"];
+
+#[derive(Default)]
+struct OpStat {
+    count: AtomicU64,
+    total_ns: AtomicU64,
+    max_ns: AtomicU64,
+}
+
+/// Per-operation counts and latency, errors by NFS status, and descriptor
+/// failures. Cheap enough to leave on: a few atomic adds per operation.
 #[derive(Default)]
 pub struct Stats {
-    pub lookups: AtomicU64,
-    pub getattrs: AtomicU64,
-    pub readdirs: AtomicU64,
-    pub reads: AtomicU64,
+    ops: [OpStat; 5],
+    errors: Mutex<BTreeMap<String, u64>>,
     pub read_bytes: AtomicU64,
+    pub fd_open_failures: AtomicU64,
+    pub fd_last_errno: AtomicI64,
+    pub fd_cache_clears: AtomicU64,
+}
+
+impl Stats {
+    pub fn record<T>(&self, op: Op, t0: std::time::Instant, r: &Result<T, nfsstat3>) {
+        let ns = t0.elapsed().as_nanos() as u64;
+        let o = &self.ops[op as usize];
+        o.count.fetch_add(1, Ordering::Relaxed);
+        o.total_ns.fetch_add(ns, Ordering::Relaxed);
+        o.max_ns.fetch_max(ns, Ordering::Relaxed);
+        if let Err(e) = r {
+            *self
+                .errors
+                .lock()
+                .unwrap()
+                .entry(format!("{}:{:?}", OP_NAMES[op as usize], e))
+                .or_default() += 1;
+        }
+    }
+
+    fn write_attempt(&self) {
+        *self
+            .errors
+            .lock()
+            .unwrap()
+            .entry("write_op:NFS3ERR_ROFS".to_string())
+            .or_default() += 1;
+    }
+
+    /// Total operations counted so far.
+    pub fn total_ops(&self) -> u64 {
+        self.ops
+            .iter()
+            .map(|o| o.count.load(Ordering::Relaxed))
+            .sum()
+    }
+
+    /// Count of one operation.
+    pub fn count(&self, op: Op) -> u64 {
+        self.ops[op as usize].count.load(Ordering::Relaxed)
+    }
+
+    /// Stats as one JSON object (hand-written; no serde dependency).
+    pub fn to_json(&self) -> String {
+        let mut ops = Vec::new();
+        for (i, name) in OP_NAMES.iter().enumerate() {
+            let o = &self.ops[i];
+            let c = o.count.load(Ordering::Relaxed);
+            let t = o.total_ns.load(Ordering::Relaxed);
+            let mean_us = if c == 0 {
+                0.0
+            } else {
+                t as f64 / c as f64 / 1000.0
+            };
+            ops.push(format!(
+                "\"{name}\":{{\"count\":{c},\"mean_us\":{mean_us:.2},\"max_us\":{:.2},\"total_ms\":{:.1}}}",
+                o.max_ns.load(Ordering::Relaxed) as f64 / 1000.0,
+                t as f64 / 1e6
+            ));
+        }
+        let errs: Vec<String> = self
+            .errors
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| format!("\"{k}\":{v}"))
+            .collect();
+        format!(
+            "{{\"ops\":{{{}}},\"errors\":{{{}}},\"read_bytes\":{},\"fd_open_failures\":{},\"fd_last_errno\":{},\"fd_cache_clears\":{}}}",
+            ops.join(","),
+            errs.join(","),
+            self.read_bytes.load(Ordering::Relaxed),
+            self.fd_open_failures.load(Ordering::Relaxed),
+            self.fd_last_errno.load(Ordering::Relaxed),
+            self.fd_cache_clears.load(Ordering::Relaxed),
+        )
+    }
+}
+
+/// Bounded cache of open files: first in, first out.
+#[derive(Default)]
+struct FdCache {
+    map: HashMap<fileid3, Arc<File>>,
+    order: VecDeque<fileid3>,
+}
+
+/// Current soft and hard RLIMIT_NOFILE.
+pub fn nofile_limits() -> (u64, u64) {
+    let mut rl = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: valid pointer to a rlimit struct.
+    unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) };
+    (rl.rlim_cur, rl.rlim_max)
+}
+
+/// Raises the soft RLIMIT_NOFILE to `min(hard, OPEN_MAX)` (never lowers it).
+/// Returns (soft before, soft after, hard). The macOS default soft limit is 256.
+pub fn raise_nofile_limit() -> (u64, u64, u64) {
+    let (soft, hard) = nofile_limits();
+    let want = hard.min(OPEN_MAX);
+    if want > soft {
+        let rl = libc::rlimit {
+            rlim_cur: want,
+            rlim_max: hard,
+        };
+        // SAFETY: valid pointer to a rlimit struct.
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &rl) };
+    }
+    let (after, hard) = nofile_limits();
+    (soft, after, hard)
+}
+
+/// A quarter of the soft limit, between 8 and 1024: the rest is left for sockets
+/// and for directory walks.
+fn fd_cache_cap() -> usize {
+    ((nofile_limits().0 / 4) as usize).clamp(8, 1024)
 }
 
 /// Fills `buf` with cryptographically random bytes.
@@ -133,12 +274,13 @@ impl PassthroughFs {
             views,
             git_files,
             nodes: RwLock::new(HashMap::new()),
-            fds: Mutex::new(HashMap::new()),
+            fds: Mutex::new(FdCache::default()),
+            fd_cap: fd_cache_cap(),
             secret,
             uid,
             gid,
             started: to_time(now.as_secs() as i64, now.subsec_nanos() as i64),
-            stats: Stats::default(),
+            stats: Arc::new(Stats::default()),
         };
         let root_attr = fattr3 {
             ftype: ftype3::NF3DIR,
@@ -311,33 +453,51 @@ impl PassthroughFs {
     }
 
     fn open(&self, id: fileid3, node: &Node) -> Result<Arc<File>, nfsstat3> {
-        if let Some(f) = self.fds.lock().unwrap().get(&id) {
+        if let Some(f) = self.fds.lock().unwrap().map.get(&id) {
             return Ok(f.clone());
         }
-        let f = Arc::new(
-            File::open(self.views[node.view].src.join(&node.path)).map_err(|e| io_err(&e))?,
-        );
-        let mut fds = self.fds.lock().unwrap();
-        if fds.len() >= MAX_FD_CACHE {
-            fds.clear();
+        let path = self.views[node.view].src.join(&node.path);
+        let f = match File::open(&path) {
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) => {
+                // Out of descriptors: drop every cached one and try once more.
+                // Readers that already hold an Arc keep theirs until they finish.
+                self.stats.fd_cache_clears.fetch_add(1, Ordering::Relaxed);
+                let mut c = self.fds.lock().unwrap();
+                c.map.clear();
+                c.order.clear();
+                drop(c);
+                File::open(&path)
+            }
+            other => other,
+        };
+        let f = match f {
+            Ok(f) => Arc::new(f),
+            Err(e) => {
+                self.stats.fd_open_failures.fetch_add(1, Ordering::Relaxed);
+                self.stats
+                    .fd_last_errno
+                    .store(e.raw_os_error().unwrap_or(-1) as i64, Ordering::Relaxed);
+                return Err(io_err(&e));
+            }
+        };
+        let mut c = self.fds.lock().unwrap();
+        while c.map.len() >= self.fd_cap {
+            match c.order.pop_front() {
+                Some(old) => {
+                    c.map.remove(&old);
+                }
+                None => break,
+            }
         }
-        fds.insert(id, f.clone());
+        if c.map.insert(id, f.clone()).is_none() {
+            c.order.push_back(id);
+        }
         Ok(f)
     }
 }
 
-#[async_trait]
-impl NFSFileSystem for PassthroughFs {
-    fn capabilities(&self) -> VFSCapabilities {
-        VFSCapabilities::ReadOnly
-    }
-
-    fn root_dir(&self) -> fileid3 {
-        ROOT_ID
-    }
-
-    async fn lookup(&self, dirid: fileid3, filename: &filename3) -> Result<fileid3, nfsstat3> {
-        self.stats.lookups.fetch_add(1, Ordering::Relaxed);
+impl PassthroughFs {
+    fn lookup_impl(&self, dirid: fileid3, filename: &filename3) -> Result<fileid3, nfsstat3> {
         let dir = self.node(dirid)?;
         let name: &[u8] = filename.as_ref();
         if name == b"." {
@@ -382,22 +542,11 @@ impl NFSFileSystem for PassthroughFs {
         }
     }
 
-    async fn getattr(&self, id: fileid3) -> Result<fattr3, nfsstat3> {
-        self.stats.getattrs.fetch_add(1, Ordering::Relaxed);
+    fn getattr_impl(&self, id: fileid3) -> Result<fattr3, nfsstat3> {
         Ok(self.node(id)?.attr)
     }
 
-    async fn setattr(&self, _id: fileid3, _setattr: sattr3) -> Result<fattr3, nfsstat3> {
-        Err(nfsstat3::NFS3ERR_ROFS)
-    }
-
-    async fn read(
-        &self,
-        id: fileid3,
-        offset: u64,
-        count: u32,
-    ) -> Result<(Vec<u8>, bool), nfsstat3> {
-        self.stats.reads.fetch_add(1, Ordering::Relaxed);
+    fn read_impl(&self, id: fileid3, offset: u64, count: u32) -> Result<(Vec<u8>, bool), nfsstat3> {
         let node = self.node(id)?;
         match node.kind {
             Kind::GitFile => {
@@ -437,56 +586,12 @@ impl NFSFileSystem for PassthroughFs {
         Ok((buf, offset + got as u64 >= size))
     }
 
-    async fn write(&self, _id: fileid3, _offset: u64, _data: &[u8]) -> Result<fattr3, nfsstat3> {
-        Err(nfsstat3::NFS3ERR_ROFS)
-    }
-
-    async fn create(
-        &self,
-        _dirid: fileid3,
-        _filename: &filename3,
-        _attr: sattr3,
-    ) -> Result<(fileid3, fattr3), nfsstat3> {
-        Err(nfsstat3::NFS3ERR_ROFS)
-    }
-
-    async fn create_exclusive(
-        &self,
-        _dirid: fileid3,
-        _filename: &filename3,
-    ) -> Result<fileid3, nfsstat3> {
-        Err(nfsstat3::NFS3ERR_ROFS)
-    }
-
-    async fn mkdir(
-        &self,
-        _dirid: fileid3,
-        _dirname: &filename3,
-    ) -> Result<(fileid3, fattr3), nfsstat3> {
-        Err(nfsstat3::NFS3ERR_ROFS)
-    }
-
-    async fn remove(&self, _dirid: fileid3, _filename: &filename3) -> Result<(), nfsstat3> {
-        Err(nfsstat3::NFS3ERR_ROFS)
-    }
-
-    async fn rename(
-        &self,
-        _from_dirid: fileid3,
-        _from_filename: &filename3,
-        _to_dirid: fileid3,
-        _to_filename: &filename3,
-    ) -> Result<(), nfsstat3> {
-        Err(nfsstat3::NFS3ERR_ROFS)
-    }
-
-    async fn readdir(
+    fn readdir_impl(
         &self,
         dirid: fileid3,
         start_after: fileid3,
         max_entries: usize,
     ) -> Result<ReadDirResult, nfsstat3> {
-        self.stats.readdirs.fetch_add(1, Ordering::Relaxed);
         let dir = self.node(dirid)?;
         let entries = self.list(dirid, &dir)?;
         let start = if start_after == 0 {
@@ -512,17 +617,7 @@ impl NFSFileSystem for PassthroughFs {
         Ok(out)
     }
 
-    async fn symlink(
-        &self,
-        _dirid: fileid3,
-        _linkname: &filename3,
-        _symlink: &nfspath3,
-        _attr: &sattr3,
-    ) -> Result<(fileid3, fattr3), nfsstat3> {
-        Err(nfsstat3::NFS3ERR_ROFS)
-    }
-
-    async fn readlink(&self, id: fileid3) -> Result<nfspath3, nfsstat3> {
+    fn readlink_impl(&self, id: fileid3) -> Result<nfspath3, nfsstat3> {
         let node = self.node(id)?;
         if node.kind != Kind::Other {
             return Err(nfsstat3::NFS3ERR_INVAL);
@@ -530,6 +625,127 @@ impl NFSFileSystem for PassthroughFs {
         let t = std::fs::read_link(self.views[node.view].src.join(&node.path))
             .map_err(|e| io_err(&e))?;
         Ok(t.as_os_str().as_bytes().to_vec().into())
+    }
+}
+
+#[async_trait]
+impl NFSFileSystem for PassthroughFs {
+    fn capabilities(&self) -> VFSCapabilities {
+        VFSCapabilities::ReadOnly
+    }
+
+    fn root_dir(&self) -> fileid3 {
+        ROOT_ID
+    }
+
+    async fn lookup(&self, dirid: fileid3, filename: &filename3) -> Result<fileid3, nfsstat3> {
+        let t = std::time::Instant::now();
+        let r = self.lookup_impl(dirid, filename);
+        self.stats.record(Op::Lookup, t, &r);
+        r
+    }
+
+    async fn getattr(&self, id: fileid3) -> Result<fattr3, nfsstat3> {
+        let t = std::time::Instant::now();
+        let r = self.getattr_impl(id);
+        self.stats.record(Op::Getattr, t, &r);
+        r
+    }
+
+    async fn setattr(&self, _id: fileid3, _setattr: sattr3) -> Result<fattr3, nfsstat3> {
+        self.stats.write_attempt();
+        Err(nfsstat3::NFS3ERR_ROFS)
+    }
+
+    async fn read(
+        &self,
+        id: fileid3,
+        offset: u64,
+        count: u32,
+    ) -> Result<(Vec<u8>, bool), nfsstat3> {
+        let t = std::time::Instant::now();
+        let r = self.read_impl(id, offset, count);
+        self.stats.record(Op::Read, t, &r);
+        r
+    }
+
+    async fn write(&self, _id: fileid3, _offset: u64, _data: &[u8]) -> Result<fattr3, nfsstat3> {
+        self.stats.write_attempt();
+        Err(nfsstat3::NFS3ERR_ROFS)
+    }
+
+    async fn create(
+        &self,
+        _dirid: fileid3,
+        _filename: &filename3,
+        _attr: sattr3,
+    ) -> Result<(fileid3, fattr3), nfsstat3> {
+        self.stats.write_attempt();
+        Err(nfsstat3::NFS3ERR_ROFS)
+    }
+
+    async fn create_exclusive(
+        &self,
+        _dirid: fileid3,
+        _filename: &filename3,
+    ) -> Result<fileid3, nfsstat3> {
+        self.stats.write_attempt();
+        Err(nfsstat3::NFS3ERR_ROFS)
+    }
+
+    async fn mkdir(
+        &self,
+        _dirid: fileid3,
+        _dirname: &filename3,
+    ) -> Result<(fileid3, fattr3), nfsstat3> {
+        self.stats.write_attempt();
+        Err(nfsstat3::NFS3ERR_ROFS)
+    }
+
+    async fn remove(&self, _dirid: fileid3, _filename: &filename3) -> Result<(), nfsstat3> {
+        self.stats.write_attempt();
+        Err(nfsstat3::NFS3ERR_ROFS)
+    }
+
+    async fn rename(
+        &self,
+        _from_dirid: fileid3,
+        _from_filename: &filename3,
+        _to_dirid: fileid3,
+        _to_filename: &filename3,
+    ) -> Result<(), nfsstat3> {
+        self.stats.write_attempt();
+        Err(nfsstat3::NFS3ERR_ROFS)
+    }
+
+    async fn readdir(
+        &self,
+        dirid: fileid3,
+        start_after: fileid3,
+        max_entries: usize,
+    ) -> Result<ReadDirResult, nfsstat3> {
+        let t = std::time::Instant::now();
+        let r = self.readdir_impl(dirid, start_after, max_entries);
+        self.stats.record(Op::Readdir, t, &r);
+        r
+    }
+
+    async fn symlink(
+        &self,
+        _dirid: fileid3,
+        _linkname: &filename3,
+        _symlink: &nfspath3,
+        _attr: &sattr3,
+    ) -> Result<(fileid3, fattr3), nfsstat3> {
+        self.stats.write_attempt();
+        Err(nfsstat3::NFS3ERR_ROFS)
+    }
+
+    async fn readlink(&self, id: fileid3) -> Result<nfspath3, nfsstat3> {
+        let t = std::time::Instant::now();
+        let r = self.readlink_impl(id);
+        self.stats.record(Op::Readlink, t, &r);
+        r
     }
 
     // File handles carry a per-run random secret, so a local process that did
