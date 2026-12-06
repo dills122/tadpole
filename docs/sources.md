@@ -129,3 +129,61 @@ Live documentation below. Publication dates unverified. Project descriptions are
 [S58] Owner, private chat, 2026-12-05. Kickoff decisions: code lives in this repository, workers commit on `ao/` branches and open PRs to main with the owner merging, Phase 0 build authorized and later phases authorized at each gate, backlog patched (S6 item, board change, worker rules), and Track V item V.0 is research only with any mount tooling install needing separate explicit approval. No public URL.
 
 [S59] Owner, private chat, 2026-12-05, relayed to the worker by the coordinating orchestrator. Approved all nine Gate 0 review questions as recommended (six on the trait and types, three on the RPC) and decided how shared bytes are measured (backlog item 0.8). The `merge_target` `app_default` of `null` is an orchestrator call listed for owner awareness. Frozen commit and a local `scripts/check.sh` run are recorded in [gate-0.md](gates/gate-0.md). No public URL.
+
+## Mount mechanism study (V.0) · accessed 2026-12-05
+
+Entries S60 to S85 back [vfs-mounts.md](gates/vfs-mounts.md). S86 records the owner's answers to its questions. Forum posts by developers are user claims, not Apple statements, unless the entry says the reply came from Apple. Performance figures in them are one-off anecdotes and vendor claims. They are recorded as claims and were not adopted.
+
+[S60] [macFUSE 5.1.0 release notes](https://macfuse.github.io/2025/10/30/macfuse-5.1.0.html). Posted 2025-10-30.
+
+[S61] [macFUSE home page](https://macfuse.github.io). Version list and the 5.5.0 requirement line.
+
+[S62] [macFUSE wiki, FUSE Backends](https://github.com/macfuse/macfuse/wiki/FUSE-Backends). Page shows edited 2026-10-19.
+
+[S63] [macFUSE wiki, Getting Started](https://github.com/macfuse/macfuse/wiki/Getting-Started). Page shows edited 2026-02-17.
+
+[S64] [macFUSE wiki, Open Source Status](https://github.com/macfuse/macfuse/wiki/Open-Source-Status). Page shows edited 2025-07-10.
+
+[S65] [macFUSE wiki, Mount Options](https://github.com/macfuse/macfuse/wiki/Mount-Options). Page shows edited 2024-12-03 and is written for the kernel backend.
+
+[S66] [macFUSE LICENSE.txt](https://raw.githubusercontent.com/macfuse/macfuse/release/macfuse/LICENSE.txt). Condition 4 restricts binary redistribution bundled with commercial software. Not legal advice.
+
+[S67] [macFUSE wiki, Troubleshooting](https://github.com/macfuse/macfuse/wiki/Troubleshooting). Page shows edited 2026-11-09 and mentions a 5.6.0 release that was not matched to a release post.
+
+[S68] [macFUSE 5.5.0 release notes](https://macfuse.github.io/2026/10/17/macfuse-5.5.0.html). Posted 2026-10-17.
+
+[S69] [macFUSE wiki, FUSE Features](https://github.com/macfuse/macfuse/wiki/FUSE-Features). Page shows edited 2025-03-08, so it predates 5.5.0 and is stale on locking.
+
+[S70] [Apple Developer Forums, mounting FSKit with FSPathURLResource on macOS 26](https://developer.apple.com/forums/thread/799283). September 2025. Includes replies from Apple Developer Technical Support and a developer's CPU comparison of FSKit and macFUSE.
+
+[S71] [Apple Developer Forums, FUSE compat surface plans](https://developer.apple.com/forums/thread/831338). June to October 2026. A developer's list of missing operations with Apple replies.
+
+[S72] [Apple Developer Forums, FSKit and CI automation for filesystem development](https://developer.apple.com/forums/thread/838060). July 2026. Unanswered developer question.
+
+[S73] [Apple Developer Forums, failure to mount an FSKit volume sometimes](https://developer.apple.com/forums/thread/804432). October 2025 to July 2026. Developer reports with Apple replies.
+
+[S74] [Apple FSKit documentation overview](https://developer.apple.com/documentation/fskit). The fetched page returned only its title, so it is used only through a search-result summary.
+
+[S75] [Apple Developer Forums, FSKit entitlements, sandboxed mounting and unmounting for Mac App Store distribution](https://developer.apple.com/forums/thread/860680). Search-result summary only. The thread was not read.
+
+[S76] [Apple Developer Forums, FSKit volume mount fails with Permission denied](https://developer.apple.com/forums/thread/798328). The fetch returned HTTP 429, so the thread was not read. Only its title and a search-result summary were seen.
+
+[S77] Local read-only checks on the owner's machine, 2026-12-05: `sw_vers`, `uname -m`, `csrutil status`, `systemextensionsctl list`, `pkgutil --pkgs`, `man mount_nfs`, `man nfs.conf`, `/etc/nfs.conf`, directory listings of `/Library/Filesystems` and `/Library/Extensions`, the FSKit headers in the Xcode 26.6 SDK, and the Info.plist and entitlements of Apple's `com.apple.fskit.exfat.appex`. Nothing was installed or mounted. No public URL.
+
+[S78] [rclone serve nfs documentation](https://rclone.org/commands/rclone_serve_nfs/). Marked experimental, added in v1.65.
+
+[S79] [rclone forum, Mounting on macOS using NFS is now on master](https://forum.rclone.org/t/mounting-on-macos-using-nfs-is-now-on-master/42194). October 2023.
+
+[S80] [nfsserve README](https://github.com/huggingface/nfsserve). Rust NFSv3 server, BSD-3-Clause. The repository was fetched under the huggingface organization and the README calls it incomplete.
+
+[S81] [hf-mount README](https://github.com/huggingface/hf-mount). Apache-2.0. Maintainer claims.
+
+[S82] [OSNews, userspace FUSE for macOS](https://www.osnews.com/story/135263/userspace-fuse-for-macos/). Search-result summary only. The page was not read. Commenter opinion.
+
+[S83] [FUSE-T project page](https://github.com/macos-fuse-t/fuse-t), as described by a search-result summary on NFSv4 support for xattrs and locks. Maintainer claim. Same page as S84, which was read in full.
+
+[S84] [FUSE-T README](https://github.com/macos-fuse-t/fuse-t). Maintainer claims. License and latest release date could not be read.
+
+[S85] [FUSE-T wiki home](https://github.com/macos-fuse-t/fuse-t/wiki). Page shows edited 2026-04-02. The FUSE T wiki subpage failed to load.
+
+[S86] Owner, private chat, 2026-12-05, relayed to the worker by the coordinating orchestrator. Answers to the eleven V.0 questions in [vfs-mounts.md](gates/vfs-mounts.md): nine decided or deferred, two (the Apple Developer account and distribution route, and sale or bundling for the macFUSE license) still open. The relayed answers also accept the study's mount order. The editor-style scan multiple is an orchestrator proposal awaiting owner confirmation. No public URL.
