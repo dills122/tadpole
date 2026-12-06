@@ -25,9 +25,10 @@
 //!    is re-read at once: if it is not the file that was observed (a writer got
 //!    in between the last check and the swap), the swap is undone on the spot.
 //! 4. **Grace.** One wait for the whole batch.
-//! 5. **Check, per file.** One scan of every process's open files
-//!    (libproc, matching by device and inode, so renames and names do not
-//!    matter) says who holds the original and who holds the new copy. Then the
+//! 5. **Check, per file.** One scan of every process's open files and
+//!    writable file mappings (libproc, matching by device and inode, so
+//!    renames and names do not matter) says who holds the original and who
+//!    holds the new copy. Then the
 //!    original's size, mtime and ctime and the new copy's identity and stat data
 //!    are compared with what they were right after the swap:
 //!
@@ -56,9 +57,16 @@
 //! while its name is hidden, so nobody can open it afresh. Everything unlinked
 //! is identified by inode first.
 //!
-//! What it cannot see: a memory mapping whose descriptor is closed, a root or
-//! other-user process writing through permissions, and clock tampering. Item 1.9
-//! documents the same limits.
+//! A writable shared mapping counts as a holder even after its descriptor is
+//! closed: a store through it changes no size, mtime or ctime until much later
+//! and would otherwise land in the deleted original (the idle detector, item
+//! 1.9, documents that limit for itself; the scan here closes it for the swap).
+//! Walking every address space is the expensive part, so the processes are
+//! inspected on several threads.
+//!
+//! What it cannot see: a process the kernel will not describe (counted as
+//! unreadable: held under the strict policy, ignored under the lenient one), a
+//! root or other-user process writing through permissions, and clock tampering.
 //!
 //! # After a crash
 //!
@@ -637,10 +645,158 @@ fn owner_of(pid: i32) -> Option<u32> {
     (got == size).then_some(info.pbsi_uid)
 }
 
-/// Which of `ids` are open in some process. Processes of other users that
-/// cannot be inspected are skipped: they cannot write files only this user can
-/// write. A process of this user that cannot be inspected makes the scan
-/// incomplete.
+/// `struct proc_regioninfo` from `<sys/proc_info.h>` (not in `libc`).
+#[repr(C)]
+struct ProcRegionInfo {
+    _protection: u32,
+    max_protection: u32,
+    _inheritance: u32,
+    _flags: u32,
+    _offset: u64,
+    _behavior: u32,
+    _user_wired_count: u32,
+    _user_tag: u32,
+    _pages_resident: u32,
+    _pages_shared_now_private: u32,
+    _pages_swapped_out: u32,
+    _pages_dirtied: u32,
+    _ref_count: u32,
+    _shadow_depth: u32,
+    _share_mode: u32,
+    _private_pages_resident: u32,
+    _shared_pages_resident: u32,
+    _obj_id: u32,
+    _depth: u32,
+    address: u64,
+    size: u64,
+}
+
+/// `struct proc_regionwithpathinfo` (1272 bytes), asserted below.
+#[repr(C)]
+struct RegionWithPath {
+    pri: ProcRegionInfo,
+    vip: libc::vnode_info_path,
+}
+
+const _: () = assert!(std::mem::size_of::<ProcRegionInfo>() == 96);
+const _: () = assert!(std::mem::size_of::<RegionWithPath>() == 1272);
+
+const PROC_PIDREGIONPATHINFO: libc::c_int = 8;
+/// `VM_PROT_WRITE`.
+const VM_PROT_WRITE: u32 = 0x2;
+
+/// What one process contributed to a scan.
+#[derive(Default)]
+struct PidScan {
+    held: Vec<FileId>,
+    unreadable: usize,
+    broken: bool,
+}
+
+/// Open files and file mappings of one process, restricted to `ids`.
+///
+/// A file mapped writable and shared keeps working after its descriptor is
+/// closed and after the file is unlinked, and a store through it changes no
+/// size, mtime or ctime until much later. Such a mapping is a holder like an
+/// open descriptor. Read-only mappings only ever read the bytes the clone also
+/// has, and are ignored.
+fn scan_pid(pid: i32, ids: &HashSet<FileId>, me: u32) -> PidScan {
+    let mut out = PidScan::default();
+    let fds = match list_fds(pid) {
+        Ok(Some(f)) => f,
+        Ok(None) => return out,
+        Err(e) => {
+            // Another user's process cannot write files only we can write.
+            if owner_of(pid).is_none_or(|uid| uid == me) {
+                if matches!(e, libc::EPERM | libc::EACCES) {
+                    out.unreadable += 1;
+                } else {
+                    out.broken = true;
+                }
+            }
+            return out;
+        }
+    };
+    for fd in fds
+        .iter()
+        .filter(|f| f.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32)
+    {
+        // SAFETY: plain data; all-zero is valid.
+        let mut info: VnodeFdInfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<VnodeFdInfo>() as libc::c_int;
+        clear_errno();
+        // SAFETY: `info` is `size` writable bytes.
+        let got = unsafe {
+            libc::proc_pidfdinfo(
+                pid,
+                fd.proc_fd,
+                PROC_PIDFDVNODEINFO,
+                (&raw mut info).cast(),
+                size,
+            )
+        };
+        if got != size {
+            match libproc_errno() {
+                // Closed since the list was taken, or the process left.
+                libc::EBADF | libc::ENOENT | libc::ESRCH => {}
+                libc::EPERM | libc::EACCES => out.unreadable += 1,
+                _ => out.broken = true,
+            }
+            continue;
+        }
+        let id = (info.pvi.vi_stat.vst_dev, info.pvi.vi_stat.vst_ino);
+        if ids.contains(&id) {
+            out.held.push(id);
+        }
+    }
+
+    // Mappings: walk the address space region by region.
+    let mut addr: u64 = 0;
+    loop {
+        // SAFETY: plain data; all-zero is valid.
+        let mut info: RegionWithPath = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<RegionWithPath>() as libc::c_int;
+        clear_errno();
+        // SAFETY: `info` is `size` writable bytes.
+        let got = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                PROC_PIDREGIONPATHINFO,
+                addr,
+                (&raw mut info).cast(),
+                size,
+            )
+        };
+        if got != size {
+            // No more regions, or the process left. Permission is the one
+            // failure that says "there may be mappings I cannot see".
+            if matches!(libproc_errno(), libc::EPERM | libc::EACCES)
+                && owner_of(pid).is_none_or(|uid| uid == me)
+            {
+                out.unreadable += 1;
+            }
+            break;
+        }
+        let id = (
+            info.vip.vip_vi.vi_stat.vst_dev,
+            info.vip.vip_vi.vi_stat.vst_ino,
+        );
+        if info.pri.max_protection & VM_PROT_WRITE != 0 && ids.contains(&id) {
+            out.held.push(id);
+        }
+        let next = info.pri.address.saturating_add(info.pri.size);
+        if next <= addr {
+            break;
+        }
+        addr = next;
+    }
+    out
+}
+
+/// Which of `ids` are held by some process, as an open file or a writable
+/// mapping. Processes of other users that cannot be inspected are skipped: they
+/// cannot write files only this user can write. The processes are inspected on a
+/// few threads, because walking every address space on a busy machine is slow.
 fn scan_holders(ids: &HashSet<FileId>, ignore_unreadable: bool) -> HolderScan {
     let mut scan = HolderScan {
         held: HashSet::new(),
@@ -670,56 +826,42 @@ fn scan_holders(ids: &HashSet<FileId>, ignore_unreadable: bool) -> HolderScan {
         return scan;
     }
     pids.truncate(got as usize / std::mem::size_of::<i32>());
+    pids.retain(|&p| p > 0);
     // SAFETY: geteuid has no arguments.
     let me = unsafe { libc::geteuid() };
-    for pid in pids.into_iter().filter(|&p| p > 0) {
-        let fds = match list_fds(pid) {
-            Ok(Some(f)) => f,
-            Ok(None) => continue,
-            Err(e) => {
-                // Another user's process cannot write files only we can write.
-                if owner_of(pid).is_none_or(|uid| uid == me) {
-                    if matches!(e, libc::EPERM | libc::EACCES) {
-                        scan.unreadable += 1;
-                    } else {
-                        scan.broken = true;
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 12));
+    let parts: Vec<PidScan> = std::thread::scope(|sc| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                sc.spawn(|| {
+                    let mut mine = PidScan::default();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&pid) = pids.get(i) else { break };
+                        let one = scan_pid(pid, ids, me);
+                        mine.held.extend(one.held);
+                        mine.unreadable += one.unreadable;
+                        mine.broken |= one.broken;
                     }
-                }
-                continue;
-            }
-        };
-        for fd in fds
-            .iter()
-            .filter(|f| f.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32)
-        {
-            // SAFETY: plain data; all-zero is valid.
-            let mut info: VnodeFdInfo = unsafe { std::mem::zeroed() };
-            let size = std::mem::size_of::<VnodeFdInfo>() as libc::c_int;
-            clear_errno();
-            // SAFETY: `info` is `size` writable bytes.
-            let got = unsafe {
-                libc::proc_pidfdinfo(
-                    pid,
-                    fd.proc_fd,
-                    PROC_PIDFDVNODEINFO,
-                    (&raw mut info).cast(),
-                    size,
-                )
-            };
-            if got != size {
-                match libproc_errno() {
-                    // Closed since the list was taken, or the process left.
-                    libc::EBADF | libc::ENOENT | libc::ESRCH => {}
-                    libc::EPERM | libc::EACCES => scan.unreadable += 1,
-                    _ => scan.broken = true,
-                }
-                continue;
-            }
-            let id = (info.pvi.vi_stat.vst_dev, info.pvi.vi_stat.vst_ino);
-            if ids.contains(&id) {
-                scan.held.insert(id);
-            }
-        }
+                    mine
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join().unwrap_or(PidScan {
+                    broken: true,
+                    ..PidScan::default()
+                })
+            })
+            .collect()
+    });
+    for p in parts {
+        scan.held.extend(p.held);
+        scan.unreadable += p.unreadable;
+        scan.broken |= p.broken;
     }
     scan
 }

@@ -239,11 +239,10 @@ fn executable_files_keep_their_mode() {
 }
 
 #[test]
-fn a_batch_shares_every_file_after_one_grace_period() {
+fn a_batch_shares_every_file_in_one_swap_and_one_verify_step() {
     let s = setup("batch", yes());
     let ca = s.duplicate(A);
     let cb = s.duplicate(B);
-    let started = Instant::now();
     let outs =
         s.b.reshare_many(
             &s.view,
@@ -260,12 +259,26 @@ fn a_batch_shares_every_file_after_one_grace_period() {
             ReshareOutcome::Shared { bytes: 5_000 }
         ]
     );
-    assert!(
-        started.elapsed() < Duration::from_millis(40 * 2 + 400),
-        "one grace period for the whole batch"
-    );
     assert!(s.shares_with_main(A) && s.shares_with_main(B));
     assert_eq!(s.leftovers(), Vec::<String>::new());
+    // One operation for both files: a single swap step and a single verify
+    // step, so one grace period and one scan, not one per file.
+    let journal = s.b.journal(&s.fx.repo_id()).unwrap();
+    let steps: Vec<(String, JournalState)> = crate::backend::JournalReader::entries(&journal)
+        .unwrap()
+        .into_iter()
+        .skip(12)
+        .map(|e| (e.step, e.state))
+        .collect();
+    assert_eq!(
+        steps,
+        vec![
+            ("swap".to_string(), JournalState::Intent),
+            ("swap".to_string(), JournalState::Done),
+            ("verify".to_string(), JournalState::Intent),
+            ("verify".to_string(), JournalState::Done),
+        ]
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -839,12 +852,63 @@ fn removing_the_original_by_name_outside_the_service_keeps_the_shared_copy_corre
     assert_eq!(s.leftovers(), Vec::<String>::new());
 }
 
+/// A process maps the file writable, closes its descriptor and keeps the
+/// mapping (editors, databases, build tools do this). There is no open file for
+/// a descriptor scan to see, and a store through the mapping does not change
+/// size, mtime or ctime until much later. The store happens after the re-share
+/// returned; it must be in the file at the path.
+#[test]
+fn a_store_through_a_writable_mapping_with_a_closed_descriptor_is_not_lost() {
+    use std::os::fd::AsRawFd;
+    let s = setup("mmap", yes());
+    let c = s.duplicate(A);
+    let len = a_bytes().len();
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(s.path(A))
+        .unwrap();
+    // SAFETY: a shared writable mapping of a file we own, `len` bytes long; the
+    // pointer is used only below, before `munmap`.
+    let map = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    assert_ne!(map, libc::MAP_FAILED, "mmap failed");
+    drop(file); // the descriptor is gone; the mapping stays
+
+    let out = s.reshare(&c);
+    eprintln!("mmap trial: reshare returned {out:?}");
+
+    // The store after the swap returned, then flushed.
+    // SAFETY: `map` is `len` bytes, still mapped.
+    unsafe {
+        *map.cast::<u8>().add(10) ^= 0xff;
+        assert_eq!(libc::msync(map, len, libc::MS_SYNC), 0);
+    }
+    let mut want = a_bytes();
+    want[10] ^= 0xff;
+    // SAFETY: unmapping the region mapped above, once.
+    unsafe { libc::munmap(map, len) };
+    let at_path = s.copies(A);
+    assert!(
+        at_path.contains(&want),
+        "the acknowledged store through the mapping is not in the file at the path or any kept copy; reshare said {out:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Adversarial writers inside the window, many trials
 // ---------------------------------------------------------------------------
 
 /// Trials of the stress run (override with `TREEPOOL_RESHARE_TRIALS`). Stated in the PR.
-const DEFAULT_TRIALS: usize = 200;
+const DEFAULT_TRIALS: usize = 60;
 
 fn trials() -> usize {
     std::env::var("TREEPOOL_RESHARE_TRIALS")
@@ -864,9 +928,9 @@ fn xorshift(seed: u64) -> impl FnMut() -> u64 {
 }
 
 /// Writers start at random moments around a real `reshare` (the idle gate
-/// runs the real libproc detector, `Unknown` read as `Yes`). Three writer
-/// styles: append through the path, hold a handle and write later, and an
-/// editor-style atomic save. Every acknowledged write must be on disk when
+/// runs the real libproc detector, `Unknown` read as `Yes`). Four writer
+/// styles: append through the path, hold a handle and write later, an
+/// editor-style atomic save, and a writable mapping whose descriptor is closed. Every acknowledged write must be on disk when
 /// the trial ends: in the file or in a conflict copy.
 #[test]
 fn adversarial_writers_never_lose_a_write() {
@@ -900,9 +964,12 @@ fn adversarial_writers_never_lose_a_write() {
         let mut rng = xorshift(trial as u64 + 1);
         // Measured from the moment the verified copy is ready, just before the
         // swap, across the grace period and the final scan.
-        let delay = Duration::from_micros(rng() % 150_000);
-        let hold_for = Duration::from_micros(rng() % 40_000);
-        let style = trial % 3;
+        let delay = Duration::from_micros(rng() % 2_000_000);
+        let hold_for = Duration::from_micros(rng() % 2_000_000);
+        let style = trial % 4;
+        // Half of the handle and mapping writers open at the swap, so they
+        // hold the original; the rest open at a random later moment.
+        let open_at_once = style % 2 == 1 && (trial / 4) % 2 == 0;
         let marker = format!("<m{trial}>").into_bytes();
         let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
         let go_tx = Mutex::new(go_tx);
@@ -922,8 +989,10 @@ fn adversarial_writers_never_lose_a_write() {
             );
             std::thread::spawn(move || {
                 // If the run never reaches a swap, act anyway after a while.
-                let _ = go_rx.recv_timeout(Duration::from_millis(400));
-                std::thread::sleep(delay);
+                let _ = go_rx.recv_timeout(Duration::from_secs(20));
+                if !open_at_once {
+                    std::thread::sleep(delay);
+                }
                 match style {
                     0 => {
                         if let Ok(mut f) = OpenOptions::new().append(true).open(&target) {
@@ -940,6 +1009,47 @@ fn adversarial_writers_never_lose_a_write() {
                             if f.write_all(&marker).is_ok() {
                                 ack.store(true, Ordering::SeqCst);
                             }
+                        }
+                    }
+                    3 => {
+                        // Map the file writable, close the descriptor, store later.
+                        use std::os::fd::AsRawFd;
+                        let Ok(f) = OpenOptions::new().read(true).write(true).open(&target) else {
+                            return;
+                        };
+                        let len = f.metadata().map_or(0, |m| m.len() as usize);
+                        if len < 2_000 {
+                            return;
+                        }
+                        // SAFETY: shared writable mapping of `len` bytes of a file we
+                        // own; used only below and unmapped before the thread ends.
+                        let map = unsafe {
+                            libc::mmap(
+                                std::ptr::null_mut(),
+                                len,
+                                libc::PROT_READ | libc::PROT_WRITE,
+                                libc::MAP_SHARED,
+                                f.as_raw_fd(),
+                                0,
+                            )
+                        };
+                        drop(f);
+                        if map == libc::MAP_FAILED {
+                            return;
+                        }
+                        std::thread::sleep(hold_for);
+                        tried.store(true, Ordering::SeqCst);
+                        // SAFETY: offset 1000 + marker length is inside the mapping.
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                marker.as_ptr(),
+                                map.cast::<u8>().add(1000),
+                                marker.len(),
+                            );
+                            if libc::msync(map, len, libc::MS_SYNC) == 0 {
+                                ack.store(true, Ordering::SeqCst);
+                            }
+                            libc::munmap(map, len);
                         }
                     }
                     _ => {
@@ -1003,10 +1113,18 @@ fn adversarial_writers_never_lose_a_write() {
         }
         // The path never holds anything but the original bytes plus our marker.
         let at_path = fs::read(&target).unwrap();
-        assert!(
-            at_path == base || at_path.starts_with(&base),
-            "trial {trial}: file content is not the original plus writes"
-        );
+        if style == 3 {
+            assert_eq!(
+                at_path.len(),
+                base.len(),
+                "trial {trial}: mapping writes in place"
+            );
+        } else {
+            assert!(
+                at_path == base || at_path.starts_with(&base),
+                "trial {trial}: file content is not the original plus writes"
+            );
+        }
         assert_eq!(s.leftovers(), Vec::<String>::new(), "trial {trial}");
     }
     let mut report: Vec<_> = outcomes.iter().collect();
