@@ -1,5 +1,7 @@
 //! Treepool conformance: fixtures, oracle and scenario runner.
 
+pub mod fixtures;
+
 /// Crate name, used by the scaffold smoke test until real harness code lands.
 pub const CRATE_NAME: &str = "treepool-conformance";
 
