@@ -4,6 +4,7 @@ pub mod fixtures;
 pub mod oracle;
 pub mod physical;
 pub mod runner;
+pub mod swarm;
 
 /// Crate name, used by the scaffold smoke test until real harness code lands.
 pub const CRATE_NAME: &str = "treepool-conformance";
