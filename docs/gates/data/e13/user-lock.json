@@ -65,7 +65,7 @@
       "cwd": "$T/main",
       "rc": 0,
       "stderr": "",
-      "stdout": "worktree $T/main\nHEAD dd83c08434159ef165dfd3ae4db5371342a0e395\nbranch refs/heads/main\n\nworktree $T/bare\nHEAD dd83c08434159ef165dfd3ae4db5371342a0e395\nbranch refs/heads/bare\nlocked\n\nworktree $T/mine\nHEAD dd83c08434159ef165dfd3ae4db5371342a0e395\nbranch refs/heads/mine\nlocked my usb disk\n\n"
+      "stdout": "worktree $T/main\nHEAD 35f146acfe3f60bc63db0e527b85e63f1afe6c8a\nbranch refs/heads/main\n\nworktree $T/bare\nHEAD 35f146acfe3f60bc63db0e527b85e63f1afe6c8a\nbranch refs/heads/bare\nlocked\n\nworktree $T/mine\nHEAD 35f146acfe3f60bc63db0e527b85e63f1afe6c8a\nbranch refs/heads/mine\nlocked my usb disk\n\n"
     },
     {
       "cmd": "git worktree add -q -b free $T/free",

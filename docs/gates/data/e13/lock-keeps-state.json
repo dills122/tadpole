@@ -65,7 +65,7 @@
       "cwd": "$T/det",
       "rc": 0,
       "stderr": "",
-      "stdout": "2549a947f71fe79a7b4f69f393755ba4418f513c\n"
+      "stdout": "7f2f37d665512477a5a6193eeea29fe90a089195\n"
     },
     {
       "cmd": "git worktree lock --reason removable volume $T/wt1",
@@ -107,7 +107,7 @@
       "cwd": "$T/det",
       "rc": 0,
       "stderr": "",
-      "stdout": "2549a947f71fe79a7b4f69f393755ba4418f513c\n"
+      "stdout": "7f2f37d665512477a5a6193eeea29fe90a089195\n"
     }
   ],
   "note": "scratch directory is written as $T; times are not recorded"

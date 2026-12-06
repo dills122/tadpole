@@ -37,14 +37,14 @@
       "cwd": "$T/main",
       "rc": 0,
       "stderr": "",
-      "stdout": "worktree $T/main\nHEAD a63639a5c99be6fe3d0dc49f737b817a11230d43\nbranch refs/heads/main\n\nworktree $T/wt1\nHEAD a63639a5c99be6fe3d0dc49f737b817a11230d43\nbranch refs/heads/wt1\nprunable gitdir file points to non-existent location\n\n"
+      "stdout": "worktree $T/main\nHEAD d6f816a33b506cf918fc20258d4d7c4af34d112c\nbranch refs/heads/main\n\nworktree $T/wt1\nHEAD d6f816a33b506cf918fc20258d4d7c4af34d112c\nbranch refs/heads/wt1\nprunable gitdir file points to non-existent location\n\n"
     },
     {
       "cmd": "git worktree list --porcelain",
       "cwd": "$T/main",
       "rc": 0,
       "stderr": "",
-      "stdout": "worktree $T/main\nHEAD a63639a5c99be6fe3d0dc49f737b817a11230d43\nbranch refs/heads/main\n\nworktree $T/wt1\nHEAD a63639a5c99be6fe3d0dc49f737b817a11230d43\nbranch refs/heads/wt1\nprunable gitdir file points to non-existent location\n\n"
+      "stdout": "worktree $T/main\nHEAD d6f816a33b506cf918fc20258d4d7c4af34d112c\nbranch refs/heads/main\n\nworktree $T/wt1\nHEAD d6f816a33b506cf918fc20258d4d7c4af34d112c\nbranch refs/heads/wt1\nprunable gitdir file points to non-existent location\n\n"
     },
     {
       "cmd": "git worktree prune -n -v",
@@ -65,7 +65,7 @@
       "cwd": "$T/main",
       "rc": 0,
       "stderr": "",
-      "stdout": "a63639a5c99be6fe3d0dc49f737b817a11230d43\n"
+      "stdout": "d6f816a33b506cf918fc20258d4d7c4af34d112c\n"
     }
   ],
   "note": "scratch directory is written as $T; times are not recorded"

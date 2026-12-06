@@ -58,7 +58,7 @@
       "cwd": "$T/main",
       "rc": 0,
       "stderr": "",
-      "stdout": "worktree $T/main\nHEAD 25fd4c450c1c9b797cbe225d192dcad5aa548e44\nbranch refs/heads/main\n\nworktree $T/fresh\nHEAD 25fd4c450c1c9b797cbe225d192dcad5aa548e44\nbranch refs/heads/fresh\n\nworktree $T/gitdir-old\nHEAD 25fd4c450c1c9b797cbe225d192dcad5aa548e44\nbranch refs/heads/gitdir-old\n\nworktree $T/old\nHEAD 25fd4c450c1c9b797cbe225d192dcad5aa548e44\nbranch refs/heads/old\nprunable gitdir file points to non-existent location\n\nworktree $T/young\nHEAD 25fd4c450c1c9b797cbe225d192dcad5aa548e44\nbranch refs/heads/young\n\n"
+      "stdout": "worktree $T/main\nHEAD 1f9faf6434a4a02774e5fd1f230fb640cca9bdb9\nbranch refs/heads/main\n\nworktree $T/fresh\nHEAD 1f9faf6434a4a02774e5fd1f230fb640cca9bdb9\nbranch refs/heads/fresh\n\nworktree $T/gitdir-old\nHEAD 1f9faf6434a4a02774e5fd1f230fb640cca9bdb9\nbranch refs/heads/gitdir-old\n\nworktree $T/old\nHEAD 1f9faf6434a4a02774e5fd1f230fb640cca9bdb9\nbranch refs/heads/old\nprunable gitdir file points to non-existent location\n\nworktree $T/young\nHEAD 1f9faf6434a4a02774e5fd1f230fb640cca9bdb9\nbranch refs/heads/young\n\n"
     },
     {
       "cmd": "git worktree prune -n -v --expire 3.months.ago",

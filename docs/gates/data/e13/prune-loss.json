@@ -65,7 +65,7 @@
       "cwd": "$T/det",
       "rc": 0,
       "stderr": "",
-      "stdout": "323ca72bd80487f3e2d16c4a09652c7445ac450a\n"
+      "stdout": "75395f6aa12ca0ce52fed6cbbf7631992c0cd572\n"
     },
     {
       "cmd": "git worktree prune",
@@ -79,7 +79,7 @@
       "cwd": "$T/main",
       "rc": 0,
       "stderr": "",
-      "stdout": "5769052a48db9c91d20bf824ff6f91f20bb1672c\n"
+      "stdout": "55fb90a9df4ac9be0488863fc8961a91b8f6d84d\n"
     },
     {
       "cmd": "git status",
@@ -100,7 +100,7 @@
       "cwd": "$T/main",
       "rc": 0,
       "stderr": "",
-      "stdout": "dangling blob 8c1d459e6f18a7ae698ffbb5b72c7e534265a8a0\ndangling commit 323ca72bd80487f3e2d16c4a09652c7445ac450a\n"
+      "stdout": "dangling blob 8c1d459e6f18a7ae698ffbb5b72c7e534265a8a0\ndangling commit 75395f6aa12ca0ce52fed6cbbf7631992c0cd572\n"
     }
   ],
   "note": "scratch directory is written as $T; times are not recorded"

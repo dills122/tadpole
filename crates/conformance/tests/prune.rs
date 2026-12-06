@@ -711,6 +711,28 @@ fn a_lock_does_not_exclude_writes_it_only_guards_the_registration() {
     ]);
     lab.m_ok(&["worktree", "remove", lab.path("free2").to_str().unwrap()]);
 
+    // The locked worktree is now on branch `side` (checkout -b above); that
+    // branch is protected the same way.
+    let del_locked = lab.m(&["branch", "-D", "side"]);
+    assert_ne!(del_locked.rc, 0, "{}", del_locked.text());
+    assert!(
+        del_locked.text().contains("used by worktree"),
+        "{}",
+        del_locked.text()
+    );
+    let dup_locked = lab.m(&[
+        "worktree",
+        "add",
+        lab.path("dup-locked").to_str().unwrap(),
+        "side",
+    ]);
+    assert_ne!(dup_locked.rc, 0);
+    assert!(
+        dup_locked.text().contains("already used by worktree"),
+        "{}",
+        dup_locked.text()
+    );
+
     // Branch protection is NOT from the lock: it comes from registration alone.
     // The branch of an unlocked worktree is protected the same way.
     lab.add_worktree("unlocked-branch");

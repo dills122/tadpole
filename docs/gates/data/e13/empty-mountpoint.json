@@ -44,7 +44,7 @@
       "cwd": "$T/main",
       "rc": 0,
       "stderr": "",
-      "stdout": "worktree $T/main\nHEAD dd83c08434159ef165dfd3ae4db5371342a0e395\nbranch refs/heads/main\n\nworktree $T/wt1\nHEAD dd83c08434159ef165dfd3ae4db5371342a0e395\nbranch refs/heads/wt1\nprunable gitdir file points to non-existent location\n\nworktree $T/wt2\nHEAD dd83c08434159ef165dfd3ae4db5371342a0e395\nbranch refs/heads/wt2\nprunable gitdir file points to non-existent location\n\n"
+      "stdout": "worktree $T/main\nHEAD 1f9faf6434a4a02774e5fd1f230fb640cca9bdb9\nbranch refs/heads/main\n\nworktree $T/wt1\nHEAD 1f9faf6434a4a02774e5fd1f230fb640cca9bdb9\nbranch refs/heads/wt1\nprunable gitdir file points to non-existent location\n\nworktree $T/wt2\nHEAD 1f9faf6434a4a02774e5fd1f230fb640cca9bdb9\nbranch refs/heads/wt2\nprunable gitdir file points to non-existent location\n\n"
     },
     {
       "cmd": "git worktree prune -n -v",

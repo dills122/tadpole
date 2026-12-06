@@ -58,7 +58,7 @@
       "cwd": "$T/main",
       "rc": 0,
       "stderr": "",
-      "stdout": "$T/main   5cd884a [main]\n$T/old    a63639a [old] prunable\n$T/other  a63639a [other]\n"
+      "stdout": "$T/main   9dea5c3 [main]\n$T/old    d6f816a [old] prunable\n$T/other  d6f816a [other]\n"
     },
     {
       "cmd": "git worktree repair",

@@ -96,6 +96,20 @@
       "stdout": ""
     },
     {
+      "cmd": "git branch -D side",
+      "cwd": "$T/main",
+      "rc": 1,
+      "stderr": "error: cannot delete branch 'side' used by worktree at '$T/locked'\n",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add $T/dup-locked side",
+      "cwd": "$T/main",
+      "rc": 128,
+      "stderr": "Preparing worktree (checking out 'side')\nfatal: 'side' is already used by worktree at '$T/locked'\n",
+      "stdout": ""
+    },
+    {
       "cmd": "git worktree add -q -b unlocked-branch $T/unlocked-branch",
       "cwd": "$T/main",
       "rc": 0,
@@ -128,7 +142,7 @@
       "cwd": "$T/main",
       "rc": 0,
       "stderr": "",
-      "stdout": "worktree $T/main\nHEAD 8f8438f83f534dc450add4ec50a8b6ec5cfa8c8e\nbranch refs/heads/main\n\nworktree $T/locked\nHEAD 52fca55d26b38a99c91da4ce8432f76f76516cbb\nbranch refs/heads/side\nlocked removable volume\n\nworktree $T/unlocked-branch\nHEAD 8f8438f83f534dc450add4ec50a8b6ec5cfa8c8e\nbranch refs/heads/unlocked-branch\n\n"
+      "stdout": "worktree $T/main\nHEAD 3565be730305234ba1288f187b3fdecdda13387b\nbranch refs/heads/main\n\nworktree $T/locked\nHEAD 4c45e78c05fab45712d584ffb7e5b335b01c6825\nbranch refs/heads/side\nlocked removable volume\n\nworktree $T/unlocked-branch\nHEAD 3565be730305234ba1288f187b3fdecdda13387b\nbranch refs/heads/unlocked-branch\n\n"
     }
   ],
   "note": "scratch directory is written as $T; times are not recorded"
