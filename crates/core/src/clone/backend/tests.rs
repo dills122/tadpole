@@ -349,6 +349,50 @@ fn journal_records_every_step_as_intent_then_done() {
     }
 }
 
+/// The index must be fresh when creation returns: every entry's recorded ctime
+/// equals the file's current ctime, so the first `git status` rehashes nothing.
+/// (Staged hard links are dropped after publish, which changes ctime; a refresh
+/// that ran before that would leave every published entry stale.)
+#[test]
+fn index_stat_data_is_fresh_when_creation_returns() {
+    let fx = Fx::new("fresh-index");
+    let v = created(
+        fx.backend()
+            .create(&fx.detached("fresh"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let debug = fx.g(
+        &v.path,
+        &["-c", "core.quotepath=false", "ls-files", "--debug"],
+    );
+    let mut checked = 0;
+    let mut lines = debug.lines().peekable();
+    while let Some(path) = lines.next() {
+        if path.starts_with(' ') {
+            continue;
+        }
+        let mut ctime = None;
+        while let Some(next) = lines.peek() {
+            if !next.starts_with(' ') {
+                break;
+            }
+            if let Some(t) = next.trim().strip_prefix("ctime: ") {
+                ctime = Some(t.to_owned());
+            }
+            lines.next();
+        }
+        let meta = fs::symlink_metadata(v.path.join(path)).unwrap();
+        let want = format!("{}:{}", meta.ctime(), meta.ctime_nsec());
+        assert_eq!(
+            ctime.as_deref(),
+            Some(want.as_str()),
+            "stale index entry for {path}"
+        );
+        checked += 1;
+    }
+    assert!(checked >= 7, "checked {checked} entries");
+}
+
 #[test]
 fn trait_create_view_matches_create() {
     let fx = Fx::new("trait");

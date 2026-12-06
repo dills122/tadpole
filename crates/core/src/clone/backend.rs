@@ -925,7 +925,7 @@ impl Cx<'_> {
                 Err(RunError::Io(k)) => Err(Fail::Other(format!("git io error: {k}"))),
             }
         })?;
-        self.step("finish", || self.finish(wt, staging))
+        self.step("finish", || self.finish(wt))
     }
 
     /// Verified clones into private staging. Returns what may be published.
@@ -1072,6 +1072,15 @@ impl Cx<'_> {
                 Err(e) => return Err(Fail::Other(format!("publish: {}", e.kind()))),
             }
         }
+        // The staged names have done their job. Drop them now: unlinking a hard
+        // link changes the ctime of the published file, so doing it after the
+        // index refresh would leave every published entry stale. Staging is
+        // ours alone: private and created by this operation.
+        match fs::remove_dir_all(staging) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Fail::Other(format!("staging cleanup: {}", e.kind()))),
+        }
         Ok(published)
     }
 
@@ -1112,7 +1121,9 @@ impl Cx<'_> {
             // the partial file. If the volume cannot hold what was needed, that
             // is a full disk.
             return match wrote {
-                Err(Fail::Other(_)) if lacks_room(staging, needed) => Err(Fail::NoSpace),
+                Err(Fail::Other(_)) if lacks_room(staging.parent().unwrap_or(wt), needed) => {
+                    Err(Fail::NoSpace)
+                }
                 Err(e) => Err(e),
                 Ok(_) => Ok(()),
             };
@@ -1120,7 +1131,7 @@ impl Cx<'_> {
         Ok(())
     }
 
-    fn finish(&self, wt: &Path, staging: &Path) -> Result<(), Fail> {
+    fn finish(&self, wt: &Path) -> Result<(), Fail> {
         let admin = git_dir_of(wt).ok_or_else(|| Fail::Other("worktree .git unreadable".into()))?;
         fs::write(
             admin.join(MARKER),
@@ -1133,9 +1144,7 @@ impl Cx<'_> {
                 Fail::Other(format!("marker: {}", e.kind()))
             }
         })?;
-        // Staging is ours alone: private, created by this operation.
-        fs::remove_dir_all(staging)
-            .map_err(|e| Fail::Other(format!("staging cleanup: {}", e.kind())))?;
+        // Staging was removed after publish (see `publish`).
         fs::remove_file(op_record(&self.common, &self.op))
             .map_err(|e| Fail::Other(format!("operation record: {}", e.kind())))?;
         Ok(())
