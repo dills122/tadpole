@@ -61,6 +61,14 @@
 //!   is not: where the inventory believes a file owns `P` private bytes and
 //!   the kernel says `K < P`, exactly `P - K` bytes are held elsewhere.
 //!
+//! - **Hard links.** A hard link changes neither attribute. The scan counts
+//!   the names it meets for each multiply-linked inode; if `st_nlink` is
+//!   larger, a name exists outside the scan (a package store linked into a
+//!   view) and all bytes of that file are reported `external_reference_bytes`.
+//!   This is conservative where the other name is in a scanned tree but not
+//!   listed (for example an untracked file when owners use explicit file
+//!   lists).
+//!
 //! Not detectable: a partly edited copy outside the scan of blocks that are
 //! already shared by two or more scanned files. The kernel gives no signal for
 //! it (no file's private size changes). `SelectionReport::caveats` says so
@@ -266,6 +274,8 @@ pub struct ScanStats {
     pub signatures: u64,
     /// Clone families the kernel says have holders outside the scan.
     pub external_families: u64,
+    /// Hard-linked inodes with more names than the scan met.
+    pub external_hard_links: u64,
     /// Files whose kernel private size exceeded the inventory's. Should be
     /// zero; a nonzero value means the two views of "private" disagree.
     pub kernel_private_exceeds_inventory: u64,
@@ -424,6 +434,9 @@ enum LinkOutcome {
 struct LinkRec {
     owners: Vec<u32>,
     outcome: LinkOutcome,
+    /// `st_nlink` when first seen, and how many of those names the scan met.
+    nlink: u64,
+    seen: u64,
 }
 
 #[derive(Default)]
@@ -758,6 +771,7 @@ impl Builder {
 
         if meta.nlink() > 1 {
             if let Some(rec) = self.links.get_mut(&inode) {
+                rec.seen += 1;
                 if !rec.owners.contains(&owner) {
                     rec.owners.push(owner);
                     if let LinkOutcome::Unmeasurable(reason, alloc) = &rec.outcome {
@@ -796,6 +810,8 @@ impl Builder {
                 LinkRec {
                     owners: vec![owner],
                     outcome,
+                    nlink: meta.nlink(),
+                    seen: 1,
                 },
             );
         }
@@ -963,8 +979,14 @@ impl Builder {
         // Hard-linked inodes: one reference for the whole owner group.
         let links = std::mem::take(&mut self.links);
         let mut groups: Vec<(u32, u32)> = Vec::new();
+        let mut linked_outside: Vec<u32> = Vec::new();
         for rec in links.values() {
             if let LinkOutcome::Class(c) = rec.outcome {
+                if rec.nlink > rec.seen {
+                    // A name outside the scan keeps the data alive.
+                    linked_outside.push(c);
+                    self.stats.external_hard_links += 1;
+                }
                 let mut owners = rec.owners.clone();
                 owners.sort_unstable();
                 owners.dedup();
@@ -1003,6 +1025,10 @@ impl Builder {
                 external[fam.class as usize] = true;
                 self.stats.external_families += 1;
             }
+        }
+
+        for c in linked_outside {
+            external[c as usize] = true;
         }
 
         // Cut the device into segments by sorting every class's range ends.
@@ -1738,6 +1764,30 @@ mod tests {
         // Selecting one view reports the same external bytes as retained.
         let v2 = inv.report(&["v2"]).unwrap();
         assert_eq!(v2.external_reference_bytes, f0);
+    }
+
+    #[test]
+    fn a_hard_link_whose_other_name_is_outside_the_scan_is_external_not_reclaimed() {
+        // Neither kernel signal sees this: a hard link changes neither the
+        // clone refcount nor the private size. Only st_nlink exceeding the
+        // names the scan met gives it away.
+        let (world, outside) = external_world();
+        fs::hard_link(world.path("v1/unique.bin"), outside.join("store-link")).unwrap();
+        fs::hard_link(world.path("v1/f1.bin"), outside.join("store-link-shared")).unwrap();
+        let inv = world.scan();
+        let rep = inv.report(&["v1"]).unwrap();
+        let unique = file_bytes(&world.path("v1/unique.bin"));
+        let f1 = file_bytes(&world.path("v1/f1.bin"));
+        assert_eq!(rep.external_reference_bytes, unique + f1, "{rep:?}");
+        assert_eq!(rep.private_bytes, 0, "{rep:?}");
+        assert_eq!(rep.reclaim_bytes(), 0, "{rep:?}");
+        assert!(inv.stats().external_hard_links >= 2);
+        // All names inside the scan is not external (no false positive).
+        let (world, _) = external_world();
+        fs::hard_link(world.path("v1/unique.bin"), world.path("v1/second-name")).unwrap();
+        let rep = world.scan().report(&["v1"]).unwrap();
+        assert_eq!(rep.external_reference_bytes, 0, "{rep:?}");
+        assert!(rep.private_bytes > 0);
     }
 
     #[test]
