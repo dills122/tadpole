@@ -1,0 +1,77 @@
+"""Verdict rules of summarize(): MET or NOT MET only for a complete workload.
+
+Run: python3 -B -m unittest discover -s vfs/harness -p "test_*.py"   (from the repo root)
+"""
+import importlib.util
+import unittest
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("v1", Path(__file__).with_name("v1.py"))
+v1 = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(v1)
+
+
+def mode(plain, nfs):
+    return {"plain": plain, "nfs": nfs, "first_pass": {}, "server": []}
+
+
+def res(modes, trials=3, failures=(), slow=None):
+    w = {"trials": trials, "warmups": 1, "modes": modes}
+    if slow:
+        w["slow_abort"] = slow
+    return {"mode": "full", "status": "partial", "versions": {}, "meta": {"commit": "x" * 12, "tracked_files": 1, "pinned_bytes": 1},
+            "failures": list(failures), "mount": {}, "workloads": {"status": w}, "probes": {}}
+
+
+GOOD = [1.0, 1.0, 1.0]
+FAST = [1.2, 1.2, 1.2]   # ratio 1.2, within 1.5
+SLOW = [9.0, 9.0, 9.0]   # ratio 9, over 1.5
+
+
+def verdict(r):
+    text = v1.summarize(r)
+    line = [l for l in text.splitlines() if l.startswith("- status:")]
+    return line[0] if line else ""
+
+
+class VerdictTests(unittest.TestCase):
+    def test_complete_within_limit_is_met(self):
+        r = res({"S": mode(GOOD, FAST), "C": mode(GOOD, FAST)})
+        self.assertIn("**MET**", verdict(r))
+
+    def test_complete_over_limit_is_not_met(self):
+        r = res({"S": mode(GOOD, FAST), "C": mode(GOOD, SLOW)})
+        self.assertIn("**NOT MET**", verdict(r))
+
+    def test_interrupted_after_good_s_trials_is_incomplete_not_met(self):
+        r = res({"S": mode(GOOD[:2], FAST[:2])})
+        self.assertIn("INCOMPLETE", verdict(r))
+        self.assertNotIn("**MET**", verdict(r))
+
+    def test_s_complete_c_not_started_is_incomplete(self):
+        r = res({"S": mode(GOOD, FAST)})
+        self.assertIn("INCOMPLETE", verdict(r))
+
+    def test_s_complete_c_partial_is_incomplete(self):
+        r = res({"S": mode(GOOD, FAST), "C": mode(GOOD, FAST[:1])})
+        self.assertIn("INCOMPLETE", verdict(r))
+
+    def test_plain_missing_trials_is_incomplete(self):
+        r = res({"S": mode(GOOD, FAST), "C": mode(GOOD[:2], FAST)})
+        self.assertIn("INCOMPLETE", verdict(r))
+
+    def test_correctness_failure_stays_not_met_even_if_incomplete(self):
+        r = res({"S": mode(GOOD[:1], FAST[:1])}, failures=[{"what": "status/S/nfs/trial0", "detail": "x"}])
+        self.assertIn("NOT MET (correctness failure)", verdict(r))
+
+    def test_slow_abort_stays_not_met(self):
+        r = res({"S": mode(GOOD[:1], SLOW[:1])}, slow="mode S: one NFS pass took 130 s (limit 100 s)")
+        self.assertIn("NOT MET (stopped as too slow", verdict(r))
+
+    def test_dry_run_has_no_verdict(self):
+        r = res({"S": mode(GOOD, []), "C": mode(GOOD, [])})
+        self.assertEqual(verdict(r), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

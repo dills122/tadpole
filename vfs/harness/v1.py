@@ -827,14 +827,25 @@ def summarize(res) -> str:
             else:
                 L.append(f"| {work} | {m} | {med(p):.3f} ({min(p):.3f}-{max(p):.3f}) | (not run) | | | {lim}x | |")
         fails = [f for f in res["failures"] if f["what"].startswith(work + "/")]
+        # A target is met only if both modes ran every trial on both arms and are within
+        # the limit (docs/gates/vfs-v1-targets.md). An unfinished workload gets no verdict.
+        complete = all(
+            len(w["modes"].get(m, {}).get("nfs", [])) == len(w["modes"].get(m, {}).get("plain", [])) == w["trials"]
+            for m in ("S", "C")
+        )
+        has_nfs = any(w["modes"].get(m, {}).get("nfs") for m in ("S", "C"))
         if w.get("slow_abort"):
             verdicts[work] = f"NOT MET (stopped as too slow: {w['slow_abort']})"
-        elif res["workloads"][work]["modes"].get("S", {}).get("nfs"):
-            verdicts[work] = "MET" if ok_all and not fails else ("NOT MET (correctness failure)" if fails else "NOT MET")
+        elif fails and has_nfs:
+            verdicts[work] = "NOT MET (correctness failure)"
+        elif has_nfs and not complete:
+            verdicts[work] = "INCOMPLETE (not a verdict)"
+        elif has_nfs:
+            verdicts[work] = "MET" if ok_all else "NOT MET"
     if verdicts:
         L.append("\n## Result per target\n")
         for work, vd in verdicts.items():
-            L.append(f"- {work}: **{vd}** (limit {LIMITS[work]}x, {LIMIT_NOTE[work]}). A target is met only if both the sequential (S) and concurrent (C) ratios of medians are within the limit and no trial failed.")
+            L.append(f"- {work}: **{vd}** (limit {LIMITS[work]}x, {LIMIT_NOTE[work]}). A target is met only if both the sequential (S) and concurrent (C) ratios of medians are within the limit over the full set of trials and no trial failed. INCOMPLETE means the run stopped before every trial ran.")
         L.append("\nPlain-language result: " + "; ".join(f"{k} {vd.lower()}" for k, vd in verdicts.items())
                  + ". Targets were not tuned. A miss is a result.")
     if res.get("estimate_minutes") is not None:
