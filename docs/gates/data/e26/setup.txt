@@ -1,0 +1,6 @@
+date: 2026-12-06T21:07:37Z
+ProductName:		macOS ProductVersion:		26.6.2 BuildVersion:		25G83 
+machine: Apple M1 Max
+git version 2.50.1 (Apple Git-155)
+load at run (uptime): 6.49 5.33 3.75 [no timing taken; the load rule applies to timed pairs only]
+git env: HOME, GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM scrubbed; fresh directory per run; Git from /usr/bin/git

@@ -1,0 +1,26 @@
+main-top exit=0
+  RAN: cwd=<scratch>/w-main-top
+main-subdir exit=0
+  RAN: cwd=<scratch>/w-main-subdir
+no-checkout exit=0
+  not run
+from-linked exit=0
+  not run
+dashC exit=0
+  RAN: cwd=<scratch>/w-dashC
+linked-with-own exit=0
+  RAN: cwd=<scratch>/w-own
+ingitdir exit=0
+  not run: 
+tracked-deleted-in-invoker exit=0
+  not run
+noexec exit=0
+  not run
+exec-in-invoker exit=0
+  RAN: cwd=<scratch>/w-exec
+missing-dir exit=0
+  not run
+dotdot exit=0
+  RAN: cwd=<scratch>/w-dotdot
+dotdot-subdir exit=0
+  RAN: cwd=<scratch>/w-dotdot-sub

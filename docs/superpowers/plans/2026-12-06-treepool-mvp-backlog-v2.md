@@ -130,6 +130,12 @@ Item format as in v1, plus **Done check** (what a reviewer or the orchestrator v
 - **Done check:** evidence `e23.md` records the policy chosen and the measurements; `parity` shows no ignored xattr case.
 - **E23b (re-share half, same policy).** Owns `crates/core/src/clone/reshare.rs`; applies the same policy to the copy that re-share makes. Depends on E23 and E18; runs in the re-share lane (Section 6).
 
+#### E26 Relative `core.hooksPath` resolved from the invoking worktree (new, found by E0)
+- **Owns:** `crates/core/src/clone/eligibility.rs` (and its tests), `crates/conformance/traces/parity/hooks-path.toml`. Added for its evidence and runner: `docs/gates/evidence/e26.md`, `docs/gates/data/e26/`, `crates/conformance/tests/hooks_path.rs` (new, so `tests/parity.rs` stays with E23).
+- **Problem:** E0 finding F1. The engine read a relative `core.hooksPath` from the new worktree's tracked files; Git reads it from the top of the worktree it is invoked in (husky v9: a generated, ignored `.husky/_`). The engine said Eligible while plain Git ran `post-checkout`, which the `--no-checkout` registration skips: a silent difference from plain Git.
+- **Produces:** Git's resolution measured on Apple Git 2.50.1 (evidence `e26.md`); the engine reads a relative path on disk, in the invoking worktree and every other registered worktree (the request cannot name its invoker; over-delegating, never skipping); `..` is followed; a dangling link is not a hook; no worktree to read is unknown. **Done 2026-12-06 (worker PR).**
+- **Open follow-ups (not in this item's paths):** `scripts/census/tests/census.rs` pins the old answer (two assertions flip); `clone/backend.rs` passes the main worktree as `repo_dir`, which the all-worktrees read covers, but a request that carries the invoking directory needs a frozen-type change.
+
 #### E13 Git prune on an offline volume
 - **Owns:** `crates/conformance/tests/prune.rs` (new), `docs/gates/evidence/e13.md`.
 - **Produces:** a test on a disposable repo with the common directory still mounted and a worktree path missing (an unmounted external volume): does `git worktree prune` or `gc` remove the registration, after what expiry (default `gc.worktreePruneExpire` is [unverified] until tested), and does `git worktree lock` prevent it? Preserve any user-set lock. Distinguish pruning protection from write exclusion. Recommend whether Treepool should lock worktrees on removable volumes.
