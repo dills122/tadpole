@@ -243,6 +243,26 @@ struct SettingsView: Codable {
     let repoOverrides: [RepoOverride]
 }
 
+/// One setting that supports a per-repo override. `repoOverride` is nil (JSON null)
+/// when the repository inherits, or when settings.get had no repo_id.
+struct ResolvedSetting<V: Codable>: Codable {
+    let effective: V?
+    let appDefault: V?
+    let repoOverride: V?
+}
+
+struct ResolvedSettings: Codable {
+    let inactivityDays: ResolvedSetting<Int>
+    let mergeTarget: ResolvedSetting<String>
+}
+
+struct SettingsGetResult: Codable {
+    let app: AppSettings
+    let repoOverrides: [RepoOverride]
+    let repoId: String?
+    let resolved: ResolvedSettings
+}
+
 struct AttentionItem: Codable {
     let kind: AttentionKind
     let repoId, worktreeId, volumeId: String?
@@ -256,6 +276,7 @@ struct LauncherCoverage: Codable { let launcher: String; let coverage: Coverage 
 // MARK: - Params and results
 
 struct Empty: Codable {}
+struct SettingsGetParams: Codable { let repoId: String? }
 struct ReposListParams: Codable { let volumeId: String? }
 struct ReposListResult: Codable { let repos: [Repo]; let volumes: [Volume] }
 struct RepoIdParams: Codable { let repoId: String }
@@ -342,7 +363,7 @@ final class GoldenDecodingTests: XCTestCase {
         "worktrees.forceRemove": pair(ForceRemoveParams.self, ForceRemoveResult.self),
         "cleanup.candidates": pair(CandidatesParams.self, CandidatesResult.self),
         "cleanup.remove": pair(CleanupRemoveParams.self, CleanupRemoveResult.self),
-        "settings.get": pair(Empty.self, SettingsView.self),
+        "settings.get": pair(SettingsGetParams.self, SettingsGetResult.self),
         "settings.set": pair(SettingsSetParams.self, SettingsView.self),
         "diagnostics.status": pair(Empty.self, StatusResult.self),
         "events.subscribe": pair(SubscribeParams.self, SubscribeResult.self),
@@ -385,6 +406,12 @@ final class GoldenDecodingTests: XCTestCase {
             return (String(stem.dropLast(kind.count + 1)), kind)
         }
         if let range = stem.range(of: ".error.") { return (String(stem[..<range.lowerBound]), "error") }
+        // Variants: `<method>.request.<variant>.json` and `<method>.response.<variant>.json`.
+        for kind in ["request", "response"] {
+            if let range = stem.range(of: "." + kind + ".", options: .backwards) {
+                return (String(stem[..<range.lowerBound]), kind)
+            }
+        }
         return nil
     }
 
@@ -429,6 +456,67 @@ final class GoldenDecodingTests: XCTestCase {
         for name in Self.notifications.keys {
             XCTAssertTrue(files.contains("\(name).notification.json"), name)
         }
+    }
+
+    func settingsGet(_ name: String) throws -> Response<SettingsGetResult> {
+        let data = try Data(contentsOf: goldenDir.appendingPathComponent(name))
+        return try Self.decoder.decode(Response<SettingsGetResult>.self, from: data)
+    }
+
+    func testSettingsGetWithoutRepoIdHasNoOverride() throws {
+        let request = try Self.decoder.decode(
+            Request<SettingsGetParams>.self,
+            from: Data(contentsOf: goldenDir.appendingPathComponent("settings.get.request.json")))
+        XCTAssertNil(request.params.repoId)
+        let r = try settingsGet("settings.get.response.json").result
+        XCTAssertNil(r.repoId)
+        XCTAssertEqual(r.resolved.inactivityDays.effective, 30)
+        XCTAssertEqual(r.resolved.inactivityDays.appDefault, 30)
+        XCTAssertNil(r.resolved.inactivityDays.repoOverride)
+        XCTAssertNil(r.resolved.mergeTarget.repoOverride)
+    }
+
+    func testSettingsGetForRepoWithOverrideCarriesEffectiveDefaultAndOverride() throws {
+        let request = try Self.decoder.decode(
+            Request<SettingsGetParams>.self,
+            from: Data(contentsOf: goldenDir.appendingPathComponent("settings.get.request.repo_override.json")))
+        XCTAssertEqual(request.params.repoId, "repo_d4e5f6")
+        let r = try settingsGet("settings.get.response.repo_override.json").result
+        XCTAssertEqual(r.repoId, "repo_d4e5f6")
+        XCTAssertEqual(r.resolved.inactivityDays.effective, 14)
+        XCTAssertEqual(r.resolved.inactivityDays.appDefault, 30)
+        XCTAssertEqual(r.resolved.inactivityDays.repoOverride, 14)
+        XCTAssertEqual(r.resolved.mergeTarget.effective, "origin/develop")
+        XCTAssertNil(r.resolved.mergeTarget.appDefault)
+        XCTAssertEqual(r.resolved.mergeTarget.repoOverride, "origin/develop")
+    }
+
+    func testSettingsGetForRepoInheritingTheDefaultHasNullOverrides() throws {
+        let r = try settingsGet("settings.get.response.repo_inherits.json").result
+        XCTAssertEqual(r.repoId, "repo_a1b2c3")
+        XCTAssertEqual(r.resolved.inactivityDays.effective, r.resolved.inactivityDays.appDefault)
+        XCTAssertNil(r.resolved.inactivityDays.repoOverride)
+        XCTAssertNil(r.resolved.mergeTarget.repoOverride)
+        // The override must be an explicit null on the wire, not an omitted key.
+        let doc = try json(goldenDir.appendingPathComponent("settings.get.response.repo_inherits.json")) as! [String: Any]
+        let resolved = (doc["result"] as! [String: Any])["resolved"] as! [String: Any]
+        for name in ["inactivity_days", "merge_target"] {
+            let setting = resolved[name] as! [String: Any]
+            XCTAssertTrue(setting["repo_override"] is NSNull, name)
+        }
+    }
+
+    func testSettingsGetUnknownRepoIdIsTheTypedRepoNotFoundError() throws {
+        let data = try Data(contentsOf: goldenDir.appendingPathComponent("settings.get.error.repo_not_found.json"))
+        let e = try Self.decoder.decode(ErrorResponse.self, from: data)
+        XCTAssertEqual(e.error.code, -32003)
+        XCTAssertEqual(e.error.data.kind, "repo_not_found")
+        XCTAssertEqual(e.error.data.details?.repoId, "repo_zzzzzz")
+        XCTAssertEqual(e.error.data.details?.field, "repo_id")
+        let request = try Self.decoder.decode(
+            Request<SettingsGetParams>.self,
+            from: Data(contentsOf: goldenDir.appendingPathComponent("settings.get.request.repo_not_found.json")))
+        XCTAssertEqual(request.params.repoId, "repo_zzzzzz")
     }
 
     func testDecodingRejectsAnUnknownEnumValue() throws {

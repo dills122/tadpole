@@ -21,17 +21,23 @@ pub fn default_golden_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../api/golden")
 }
 
-/// Golden file kinds, from the file name `<method>.<kind>.json`.
+/// Golden file kinds, from the file name `<method>.<kind>.json`. A method may also
+/// carry named request and response variants, `<method>.request.<variant>.json` and
+/// `<method>.response.<variant>.json`. The stub answers a variant request with the
+/// matching variant response, or with the method error whose kind equals the variant.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Hash)]
 pub enum Kind {
     Request,
     Response,
+    RequestVariant(String),
+    ResponseVariant(String),
     Error(String),
     Notification,
 }
 
 /// Split `repos.list.request.json` into `("repos.list", Request)`. Error files are
-/// `<method>.error.<kind>.json`, and `rpc` stands for transport-level errors.
+/// `<method>.error.<kind>.json`, and `rpc` stands for transport-level errors. Variant
+/// files are `<method>.request.<variant>.json` and `<method>.response.<variant>.json`.
 pub fn parse_name(file: &str) -> Option<(String, Kind)> {
     let stem = file.strip_suffix(".json")?;
     for (suffix, kind) in [
@@ -43,19 +49,41 @@ pub fn parse_name(file: &str) -> Option<(String, Kind)> {
             return Some((method.to_string(), kind));
         }
     }
-    let at = stem.rfind(".error.")?;
-    Some((
-        stem[..at].to_string(),
-        Kind::Error(stem[at + 7..].to_string()),
-    ))
+    if let Some(at) = stem.rfind(".error.") {
+        return Some((
+            stem[..at].to_string(),
+            Kind::Error(stem[at + 7..].to_string()),
+        ));
+    }
+    for (marker, request) in [(".request.", true), (".response.", false)] {
+        if let Some(at) = stem.rfind(marker) {
+            let method = stem[..at].to_string();
+            let variant = stem[at + marker.len()..].to_string();
+            if method.is_empty() || variant.is_empty() {
+                return None;
+            }
+            return Some((
+                method,
+                if request {
+                    Kind::RequestVariant(variant)
+                } else {
+                    Kind::ResponseVariant(variant)
+                },
+            ));
+        }
+    }
+    None
 }
 
 /// Answers `treepool/0` requests from golden files. It checks the envelope and the
-/// version, then returns the golden for the method. It does not interpret params.
+/// version, then returns the golden for the method. It does not interpret params,
+/// except that params equal to a variant request golden select that variant's reply.
 pub struct Stub {
     responses: HashMap<String, Value>,
     errors: HashMap<(String, String), Value>,
     notifications: Vec<(String, Value)>,
+    /// `(method, request params, reply)` from the variant goldens.
+    variants: Vec<(String, Value, Value)>,
 }
 
 impl Stub {
@@ -65,7 +93,10 @@ impl Stub {
             responses: HashMap::new(),
             errors: HashMap::new(),
             notifications: Vec::new(),
+            variants: Vec::new(),
         };
+        let mut variant_requests: Vec<(String, String, Value)> = Vec::new();
+        let mut variant_responses: HashMap<(String, String), Value> = HashMap::new();
         let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         for entry in entries {
             let path = entry.map_err(|e| e.to_string())?.path();
@@ -80,6 +111,10 @@ impl Stub {
             let doc: Value = serde_json::from_str(&text).map_err(|e| format!("{name}: {e}"))?;
             match kind {
                 Kind::Request => {}
+                Kind::RequestVariant(v) => variant_requests.push((method, v, doc)),
+                Kind::ResponseVariant(v) => {
+                    variant_responses.insert((method, v), doc);
+                }
                 Kind::Response => {
                     stub.responses.insert(method, doc);
                 }
@@ -90,6 +125,18 @@ impl Stub {
             }
         }
         stub.notifications.sort_by(|a, b| a.0.cmp(&b.0));
+        for (method, variant, request) in variant_requests {
+            let key = (method.clone(), variant.clone());
+            let reply = variant_responses
+                .remove(&key)
+                .or_else(|| stub.errors.get(&key).cloned())
+                .ok_or_else(|| format!("{method}.request.{variant} has no reply golden"))?;
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            stub.variants.push((method, params, reply));
+        }
+        if let Some(((method, variant), _)) = variant_responses.into_iter().next() {
+            return Err(format!("{method}.response.{variant} has no request golden"));
+        }
         for needed in [
             "parse_error",
             "invalid_request",
@@ -151,7 +198,15 @@ impl Stub {
                 self.error_reply("rpc", "invalid_request", &id)
             });
         }
-        let Some(golden) = self.responses.get(method) else {
+        let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+        let variant = self
+            .variants
+            .iter()
+            .find(|(m, p, _)| m == method && *p == params);
+        let Some(golden) = variant
+            .map(|(_, _, reply)| reply)
+            .or_else(|| self.responses.get(method))
+        else {
             return reply(self.error_reply("rpc", "method_not_found", &id));
         };
         let mut doc = golden.clone();
@@ -262,6 +317,13 @@ mod tests {
         "events.subscribe",
     ];
 
+    /// Named `settings.get` variants: no repo_id is the base golden pair.
+    const SETTINGS_GET_VARIANTS: [(&str, &str); 3] = [
+        ("settings.get", "repo_override"),
+        ("settings.get", "repo_inherits"),
+        ("settings.get", "repo_not_found"),
+    ];
+
     fn schema_path() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../api/schema.json")
     }
@@ -333,12 +395,12 @@ mod tests {
             );
         };
         match kind {
-            Kind::Request => {
+            Kind::Request | Kind::RequestVariant(_) => {
                 let m = &s["x-methods"][method];
                 check(json!({"$ref": "#/$defs/Request",
                              "properties": {"method": {"const": method}, "params": m["params"]}}));
             }
-            Kind::Response => {
+            Kind::Response | Kind::ResponseVariant(_) => {
                 let m = &s["x-methods"][method];
                 check(json!({"$ref": "#/$defs/Response", "properties": {"result": m["result"]}}));
             }
@@ -470,6 +532,22 @@ mod tests {
         m["params"]["worktree_ids"] = json!([]);
         bad("cleanup.remove", Kind::Request, m, "empty worktree_ids");
 
+        let mut m = get("settings.get", Kind::Response);
+        m["result"]["resolved"]["inactivity_days"]
+            .as_object_mut()
+            .unwrap()
+            .remove("repo_override");
+        bad(
+            "settings.get",
+            Kind::Response,
+            m,
+            "resolved setting without an explicit repo_override",
+        );
+
+        let mut m = get("settings.get", Kind::Response);
+        m["result"].as_object_mut().unwrap().remove("resolved");
+        bad("settings.get", Kind::Response, m, "result without resolved");
+
         let mut m = get("settings.set", Kind::Request);
         m["params"] = json!({});
         bad("settings.set", Kind::Request, m, "empty settings patch");
@@ -480,6 +558,14 @@ mod tests {
         let s = schema();
         let have: BTreeSet<(String, Kind)> = goldens().into_keys().collect();
         let mut want: BTreeSet<(String, Kind)> = BTreeSet::new();
+        for (method, variant) in SETTINGS_GET_VARIANTS {
+            let m = method.to_string();
+            want.insert((m.clone(), Kind::RequestVariant(variant.to_string())));
+            if variant == "repo_not_found" {
+                continue; // answered by settings.get.error.repo_not_found
+            }
+            want.insert((m, Kind::ResponseVariant(variant.to_string())));
+        }
         for (method, def) in s["x-methods"].as_object().unwrap() {
             want.insert((method.clone(), Kind::Request));
             want.insert((method.clone(), Kind::Response));
@@ -629,21 +715,128 @@ mod tests {
     }
 
     #[test]
-    fn unknown_repo_override_is_a_settings_set_error_not_a_settings_get_error() {
+    fn unknown_repo_id_is_a_typed_repo_not_found_error_for_get_and_set() {
         let s = schema();
         let errors = |m: &str| s["x-methods"][m]["errors"].clone();
-        assert!(errors("settings.set")
-            .as_array()
-            .unwrap()
-            .contains(&json!("repo_not_found")));
-        assert!(!errors("settings.get")
-            .as_array()
-            .unwrap()
-            .contains(&json!("repo_not_found")));
+        for method in ["settings.get", "settings.set"] {
+            assert!(
+                errors(method)
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("repo_not_found")),
+                "{method}"
+            );
+        }
         let line = r#"{"jsonrpc":"2.0","treepool":"treepool/0","id":6,"method":"settings.set","params":{"repo_override":{"repo_id":"repo_zzzzzz"}},"stub_error":"repo_not_found"}"#;
         let reply = one(stub().handle(line));
         assert_eq!(reply["id"], 6);
         assert_eq!(reply["error"]["data"]["kind"], "repo_not_found");
+    }
+
+    #[test]
+    fn settings_get_accepts_an_optional_repo_id_and_nothing_else() {
+        let s = schema();
+        let g = goldens();
+        let req = |kind: Kind| g[&("settings.get".to_string(), kind)].clone();
+        assert_eq!(req(Kind::Request)["params"], json!({}));
+        let with_id = req(Kind::RequestVariant("repo_override".into()));
+        assert!(with_id["params"]["repo_id"].is_string());
+
+        let mut m = with_id.clone();
+        m["params"]["repo_id"] = json!("not-a-repo-id");
+        let k = Kind::RequestVariant("repo_override".into());
+        assert!(
+            !problems(&s, "settings.get", &k, &m).is_empty(),
+            "accepted a malformed repo_id"
+        );
+        let mut m = with_id;
+        m["params"]["extra"] = json!(1);
+        assert!(
+            !problems(&s, "settings.get", &k, &m).is_empty(),
+            "accepted an unknown param"
+        );
+    }
+
+    #[test]
+    fn settings_get_result_layers_default_and_override_for_every_overridable_setting() {
+        let g = goldens();
+        let pairs = [
+            (Kind::Request, Kind::Response, None),
+            (
+                Kind::RequestVariant("repo_override".into()),
+                Kind::ResponseVariant("repo_override".into()),
+                Some(true),
+            ),
+            (
+                Kind::RequestVariant("repo_inherits".into()),
+                Kind::ResponseVariant("repo_inherits".into()),
+                Some(false),
+            ),
+        ];
+        for (rk, sk, overridden) in pairs {
+            let req = &g[&("settings.get".to_string(), rk)];
+            let res = &g[&("settings.get".to_string(), sk)]["result"];
+            // repo_id echoes the request, and is null when none was given.
+            assert_eq!(
+                res["repo_id"],
+                req["params"].get("repo_id").cloned().unwrap_or(Value::Null)
+            );
+            // Every setting that supports a per-repo override is layered.
+            let layered = res["resolved"].as_object().unwrap();
+            let names: BTreeSet<&str> = layered.keys().map(String::as_str).collect();
+            assert_eq!(names, BTreeSet::from(["inactivity_days", "merge_target"]));
+            for (name, v) in layered {
+                let over = &v["repo_override"];
+                if overridden != Some(true) {
+                    assert!(over.is_null(), "{name}: override must be null");
+                } else {
+                    assert!(!over.is_null(), "{name}: golden should show an override");
+                }
+                // effective is the override when present, else the app default.
+                if !over.is_null() {
+                    assert_eq!(&v["effective"], over, "{name}");
+                } else if name == "inactivity_days" {
+                    assert_eq!(v["effective"], v["app_default"], "{name}");
+                }
+            }
+            // The app default equals the app settings the same result carries.
+            assert_eq!(
+                layered["inactivity_days"]["app_default"],
+                res["app"]["inactivity_days"]
+            );
+        }
+    }
+
+    #[test]
+    fn stub_selects_the_settings_get_variant_by_params() {
+        let stub = stub();
+        let g = goldens();
+        for (method, variant) in SETTINGS_GET_VARIANTS {
+            let mut req = g[&(
+                method.to_string(),
+                Kind::RequestVariant(variant.to_string()),
+            )]
+                .clone();
+            req["id"] = json!(77);
+            let mut want = g
+                .get(&(
+                    method.to_string(),
+                    Kind::ResponseVariant(variant.to_string()),
+                ))
+                .or_else(|| g.get(&(method.to_string(), Kind::Error(variant.to_string()))))
+                .unwrap_or_else(|| panic!("no reply golden for {variant}"))
+                .clone();
+            want["id"] = json!(77);
+            assert_eq!(one(stub.handle(&req.to_string())), want, "{variant}");
+        }
+        assert_eq!(
+            one(stub.handle(
+                &json!({"jsonrpc":"2.0","treepool":"treepool/0","id":78,
+                        "method":"settings.get","params":{"repo_id":"repo_zzzzzz"}})
+                .to_string()
+            ))["error"]["data"]["kind"],
+            "repo_not_found"
+        );
     }
 
     #[test]

@@ -441,15 +441,21 @@
     "settings.get": {
       "params": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "repo_id": {
+            "$ref": "#/$defs/RepoId"
+          }
+        },
         "required": [],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Optional repo_id selects one repository. Without it the result carries the app default and a null override for every per-repo setting."
       },
       "result": {
-        "$ref": "#/$defs/SettingsView"
+        "$ref": "#/$defs/SettingsGetResult"
       },
       "errors": [
-        "registry_unavailable"
+        "registry_unavailable",
+        "repo_not_found"
       ]
     },
     "settings.set": {
@@ -2038,6 +2044,146 @@
         "repo_overrides"
       ],
       "additionalProperties": false
+    },
+    "ResolvedInactivityDays": {
+      "type": "object",
+      "properties": {
+        "effective": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "app_default": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repo_override": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "effective",
+        "app_default",
+        "repo_override"
+      ],
+      "additionalProperties": false,
+      "description": "effective is the value in force: repo_override when set, otherwise app_default. repo_override is null when the repository inherits or when no repo_id was given."
+    },
+    "ResolvedMergeTarget": {
+      "type": "object",
+      "properties": {
+        "effective": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "app_default": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repo_override": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "effective",
+        "app_default",
+        "repo_override"
+      ],
+      "additionalProperties": false,
+      "description": "effective is repo_override when set, otherwise app_default, otherwise the merge target the daemon detects for the repository (null with no repo_id or none detected). app_default is null because treepool/0 has no app-wide merge target. repo_override is null when the repository inherits or when no repo_id was given."
+    },
+    "ResolvedSettings": {
+      "type": "object",
+      "properties": {
+        "inactivity_days": {
+          "$ref": "#/$defs/ResolvedInactivityDays"
+        },
+        "merge_target": {
+          "$ref": "#/$defs/ResolvedMergeTarget"
+        }
+      },
+      "required": [
+        "inactivity_days",
+        "merge_target"
+      ],
+      "additionalProperties": false,
+      "description": "One entry for every setting that supports a per-repo override. Adding an overridable setting adds a key here and to RepoOverride."
+    },
+    "SettingsGetResult": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/AppSettings"
+        },
+        "repo_overrides": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RepoOverride"
+          }
+        },
+        "repo_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Echo of the requested repo_id, null when none was given."
+        },
+        "resolved": {
+          "$ref": "#/$defs/ResolvedSettings"
+        }
+      },
+      "required": [
+        "app",
+        "repo_overrides",
+        "repo_id",
+        "resolved"
+      ],
+      "additionalProperties": false,
+      "description": "SettingsView plus the effective, app default and per-repo override values for the requested repository."
     },
     "AttentionKind": {
       "type": "string",

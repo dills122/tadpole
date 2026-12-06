@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "treepool": "treepool/0",
+  "id": 12,
+  "method": "settings.get",
+  "params": {
+    "repo_id": "repo_d4e5f6"
+  }
+}
