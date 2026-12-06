@@ -1,0 +1,10 @@
+attention items: 0
+VOLUME / | 182.4 GB free
+  REPO acme-web | paused | moved
+    path /Users/dev/code/acme-web
+    5 worktrees, 2 managed
+    coverage: 1 pending, 1 missed, 1 unmanaged
+    cleanup: 1 ready to remove, 1 needs review
+  REPO renderer | paused
+    path /Volumes/Work/renderer
+    0 worktrees
