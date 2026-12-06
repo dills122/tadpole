@@ -31,7 +31,7 @@ The orchestrator merges a PR **only when all of these hold**; it records each ch
 1. The native review **approved the exact head commit** being merged (a later push resets this).
 2. CI is **green** on that head.
 3. The diff touches **only the item's owned paths** (plus the path exemption). The orchestrator checks the file list, not the description.
-4. **No frozen file is touched**: `crates/core/src/backend.rs`, `crates/core/src/types.rs`, `api/schema.json`, `api/golden/*`, and any file the owner names frozen at a later gate. **Frozen contracts change only at a gate, through a change request the owner approves.** The one planned change is D3c at Gate 1 (backlog v2), whose approval is the owner's decision 6 plus the exact types in the change request.
+4. **No frozen file is touched**: `crates/core/src/backend.rs`, `crates/core/src/types.rs`, `api/schema.json`, `api/golden/*`, and any file the owner names frozen at a later gate. **Frozen contracts change only at a gate, through a change request the owner approves.** The one planned change is D3c at Gate 1 (backlog v2). Decision 6 says only that the change happens at Gate 1; it does not name the types. **The owner approves the exact types in writing before D3c starts**; the orchestrator never writes the types and treats decision 6 as sufficient. With that written approval, W4 is an approved gate window for this one change, and merging D3c is allowed in it. A D3c PR whose types differ from the approved ones is not mergeable.
 5. For items with numbers: the evidence file and raw data are in the diff (section 7).
 6. The PR is not paused by a gate (section 1) and no hard stop (section 6) is open.
 
@@ -52,7 +52,7 @@ A hard stop **pauses the whole swarm**: no new spawns, no merges, in-flight work
 1. **Red CI on main.**
 2. **Any lost-write or safety test fails**, on any branch that is a candidate for merge or on main.
 3. A worker reports that **an acceptance test cannot pass**.
-4. A **frozen-contract change request** (section 4, rule 4) outside an approved gate window.
+4. A **frozen-contract change request** (section 4, rule 4) outside an approved gate window, or any frozen-file edit that is not the owner-approved D3c change.
 5. Anything **outside the repository**, or requiring **an install**, **signing**, **publishing**, **sandbox-off beyond the approved V.1 mount commands**, **system settings** or **global Git config**. Examples: `sudo`, `purge`, editing System Settings, installing macFUSE or an FSKit extension, `git config --global`, pushing to another remote, publishing an artifact.
 6. **Two review rejections on one item.**
 7. A worker is **unresponsive after the interrupt procedure**: the orchestrator sends an interrupt, waits a stated time (default 15 minutes), sends a second, and if there is still no reply, stops that worker and reports.
@@ -92,4 +92,4 @@ The swarm never does these; each needs the owner or a person:
 - **The Network Volumes privacy approval** (the owner performs it in System Settings; V.1 resumes after the owner confirms).
 - **The real-workflow pilot (6.3)**, which needs the owner's machine and agents.
 - **Signing, notarization and publishing** of any build or artifact.
-- Confirming the final census list; enabling re-share or adoption by default; changing a frozen contract; approving a gate.
+- Confirming the final census list; enabling re-share or adoption by default; approving the exact types of a frozen-contract change (D3c) and any later one; approving a gate.
