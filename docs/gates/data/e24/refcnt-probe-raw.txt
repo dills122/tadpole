@@ -1,0 +1,17 @@
+a len=24 priv=65536 cloneid=226814134 refcnt=1
+a len=24 priv=0 cloneid=226814134 refcnt=2
+b len=24 priv=0 cloneid=226814134 refcnt=2
+a len=24 priv=0 cloneid=226814134 refcnt=2
+e len=24 priv=0 cloneid=226814134 refcnt=3
+after partial edit of b:
+a len=24 priv=0 cloneid=226814134 refcnt=2
+b len=24 priv=16384 cloneid=226814139 refcnt=1
+e len=24 priv=0 cloneid=226814134 refcnt=2
+after partial edit of e:
+a len=24 priv=16384 cloneid=226814134 refcnt=1
+b len=24 priv=16384 cloneid=226814139 refcnt=1
+e len=24 priv=16384 cloneid=226814140 refcnt=1
+after unlink h,e:
+a len=24 priv=16384 cloneid=226814134 refcnt=1
+b len=24 priv=16384 cloneid=226814139 refcnt=1
+dir <tmp>/
