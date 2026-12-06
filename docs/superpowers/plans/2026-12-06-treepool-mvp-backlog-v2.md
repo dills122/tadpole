@@ -1,0 +1,462 @@
+# Treepool MVP Backlog v2
+
+2026-12-06 · supersedes [backlog v1](2026-12-05-treepool-mvp-backlog.md) · for the autonomous implementation swarm
+
+> **For agentic workers:** read [AGENTS.md](../../../AGENTS.md) and the [swarm charter](../../swarm-charter.md) first. The charter holds the rules; this file holds the work. One item per worker. Write the failing test first. Commit only on your own `ao/` branch and open one PR to main. Never merge: the orchestrator merges under the charter's merge rule.
+
+**What changed from v1.** v1 stays as written and is marked superseded at its top. Item ids carry over. v2 adds the items that the four design reviews and the owner's decisions of 2026-12-06 created, fixes the Gate 1 numbers, reworks the remaining phases around re-share being **off**, and adds a wave plan. Where v1 and v2 disagree, v2 wins. Sources: [tech design](../../design/tech-design.md) (revision 3, updated 2026-12-06), [MVP design](../specs/2026-12-05-treepool-mvp-design.md), [use cases](../../use-cases.md), [Gate 0](../../gates/gate-0.md), [brief](../../brief.md) entry "2026-12-06 swarm preparation decisions" [S87].
+
+## Carried unchanged from v1
+
+These sections of [v1](2026-12-05-treepool-mvp-backlog.md) apply as written: **Global Constraints**, **Review Focus** (items 1 to 5), **Repository layout**, **Contracts frozen at Gate 0** and **Parallel lanes**. Two additions:
+
+- **Review Focus, added in v2.** 6. An early writer or a staged change landing in a worktree between registration and publication must never be overwritten [E20]. 7. A journal entry must survive a crash or full disk, and a torn tail must never block replay or hide a half-built worktree [E21, 1.11]. 8. A killed shim must not orphan a Git child or leave a path that looks finished [E22]. 9. Mode, group, ACL and extended attributes of a created file must equal what plain Git writes [E23]. 10. Every number used at a gate comes from raw data in the repository, from fresh paired images, with the arm order alternated [E1, 1.8r, G1].
+- **Path exemption.** Adding one `pub mod x;` line to a parent `mod.rs`, `lib.rs` or `main.rs`, and adding a dependency to the item's own crate `Cargo.toml`, does not count as sharing a path. Two items in one wave may both do so; the second rebases. Nothing else is exempt. `Cargo.lock` follows v1 worker rule 7.
+- **Evidence paths.** Results go in `docs/gates/evidence/<id>.md`. Raw data goes in `docs/gates/data/<id>/`. Aggregates only; no private repository content or paths (charter, data rules).
+
+## Owner decisions of 2026-12-06 (summary)
+
+Recorded in the [brief](../../brief.md) [S87] and the tech design's [Decided 2026-12-06](../../design/tech-design.md#decisions). Numbered as the owner listed them.
+
+1. PR 39 (1.10, re-share engine) is merged dormant. Re-share is **off by default**; strict idle policy stays the default; Unknown never means Yes. Adoption that depends on re-share is unavailable until E4 and E5 resolve.
+2. D8: Gate 1 is creation-only numbers with re-share off; S2's idle-disk return is reported separately.
+3. D9: before Gate 1 fix E21, E22 and E20.
+4. D1: prototype the hidden creation path plus `git worktree move`; adopt it or relabel S3 (rule in E20).
+5. D4: test `CLONE_NOXATTR`; one policy for creation and re-share (E23).
+6. D3: typed Delegate outcome and an "unmeasurable" slot, a frozen-trait change at Gate 1, before any space number is published.
+7. D5: Network Volumes privacy approval granted; the owner performs it in System Settings; V.1 resumes after the owner confirms.
+8. D6: editor-scan multiple 1.5× with an absolute floor. Q4 and Q5 stay open and block only Phase 6 signing and notarization.
+9. D7: Tier A in the MVP app; a Tier B spike after Gate 1, conditional on writer safety; no Tier C.
+10. D10: lock the worktree's `index.lock` only for the index-refresh step; decide whole-batch locking after E19 and E4.
+11. Gate 1 numbers: see [Gate 1](#3-gate-1-fixed-pass-lines).
+12. The owner confirms the final census list.
+
+**Swarm scope (owner, 2026-12-06).** The swarm may implement the remaining phases, **pausing and reporting to the owner at Gate 1, Gate 2 (VFS promotion decision) and Gate 5**. At most 6 concurrent workers. No heartbeat: the orchestrator is woken by worker reports. **Done** = Gate 5 passed plus a pilot-ready build (packaging and notarization wait on Q4; the pilot 6.3 needs the owner's machine and agents and is a human-involved step).
+
+---
+
+## 1. Status of every v1 item
+
+"Merged" gives the PR on main (`ebb65d0`). "Open" means no merged PR. Notes mark partial work.
+
+| v1 item | Status | Notes |
+|---|---|---|
+| 0.1 Workspace scaffold | Merged #2 | CI workflow #6, Swift tests in check #7, APFS volume required in CI #20 |
+| 0.2 Domain types and trait | Merged #3 | `ContractOptions` pre-freeze #11. Frozen at Gate 0 |
+| 0.3 RPC schema, golden, stub | Merged #5 | `settings.get` repo id #12, `not_implemented` kind #31, `settings.set` transaction #32 |
+| 0.4 Fixture generator | Merged #4 | |
+| 0.5 Oracle harness | Merged #8 | Flake fixes #33, #36 |
+| 0.6 Scenario runner, S1, S2 | Merged #9 | |
+| 0.7 Gate 0 review | Done 2026-12-05 | Record merged #14 |
+| 0.8 Physical extent measurement | Merged #13 | #20, #36 |
+| 1.1 Volume probe | Merged #15 | |
+| 1.2 Verified clone primitive | Merged #23 | Xattr gap: E23 |
+| 1.3 Git inspector | Merged #19 | |
+| 1.4 Eligibility engine | Merged #25 | |
+| 1.5 Clone backend `create_view` | Merged #34 | Early-writer exposure: E20. Journal: E21 |
+| 1.6 `git-shim` | Merged #29 | Passthrough with a dispatch seam; create dispatch not wired. Signals: E22 |
+| 1.7 Parity suite on the clone arm | Merged #38 | 14 of 15 parity cases. Two cases `#[ignore]`d: xattr (→ E23) and S2 idle-disk return (→ 1.7b) |
+| 1.8 Burst, conflicting edits, parallel writers | **Open** | WIP harness on `origin/ao/swarm-conformance/swarm-s3-s5` (commit `f51f4d5`), no PR, numbers unreviewed. → 1.8r |
+| 1.9 Idle detector | Merged #27 | Policy and typed Unknown reason #37 |
+| 1.10 Reversible re-share | Merged #39 | **Dormant, off by default** (decision 1). Follow-ups E18, E19, E25, E23b |
+| 1.11 Creation journal and recovery | **Open** | File journal exists in `backend.rs`; replay not done. Hardened by E21 first |
+| 1.12 Build-heavy scenario (S6) | **Open** | |
+| Gate 1 | **Open** | Fixed pass lines below. Record: G1 |
+| 2.1 Registry and journal store | Merged #17 | |
+| 2.2 Daemon skeleton and RPC server | Merged #26 | 3 of 15 methods real; the rest answer `not_implemented` and are wired by the items that own them |
+| 2.3 Enrollment, pause, resume | Merged #35 | |
+| 2.4 Reconcile loop | **Open** | |
+| 2.5 CLI | **Open** | Stub `main.rs` only |
+| 2.6 Launcher coverage reporting | **Open** | |
+| 2.7 Adoption engine | **Open** | Reworked as 2.7r |
+| 2.8 Restart recovery | **Open** | |
+| 2.9 Release and remove-from-app | **Open** | |
+| Gate 2 | **Open** | |
+| 3.1 App skeleton and client | Merged #18 | |
+| 3.2 All repositories view | Merged #24 | Wiring #28 |
+| 3.3 Repository and worktree view | Merged #30 | |
+| 3.4 Enroll, coverage, pause, resume, remove dialogs | **Open** | |
+| 3.5 Settings and attention | **Open** | |
+| 4.1 Space accounting | **Open** | Needs E24 and D3 |
+| 4.2 Low-space policy | **Open** | |
+| 4.3 Merge target and ancestry | **Open** | |
+| 4.4 Activity and inactivity | **Open** | |
+| 4.5 Cleanup classification | **Open** | |
+| 4.6 Space and cleanup screens | **Open** | |
+| 5.1 to 5.5 Removal | **Open** | |
+| Gate 5 | **Open** | |
+| 6.1 to 6.5 Release | **Open** | 6.1 split in v2 |
+| V.0 Mount mechanism study | Merged #16 | Sources and owner answers #21 [S86] |
+| V.1 Read-only passthrough, 10-worktree measurement | **Open** | Targets merged #22. Passthrough server and harness on `origin/ao/nfs-loopback-v1/passthrough`, no PR. Blocked until the owner confirms D5 |
+| V.2 to V.6 | **Open** | |
+
+---
+
+## 2. New and reworked items
+
+Item format as in v1, plus **Done check** (what a reviewer or the orchestrator verifies before merge). Every item's common done check is: `scripts/check.sh` exits 0, the PR diff stays inside **Owns** (plus the path exemption), no frozen file is touched, and the native review approved the exact head. Item-specific checks are listed in addition. "Evidence" means a file under `docs/gates/evidence/` with raw data committed under `docs/gates/data/`.
+
+### Pre-Gate-1 fixes (decision 3, D9)
+
+#### E21 File-journal durability and torn-tail tolerance
+- **Owns:** `crates/core/src/clone/journal.rs` (new), `crates/core/src/clone/backend.rs`, `crates/core/src/clone/backend/tests.rs`. Moves `FileJournal` and the op-record code out of `backend.rs` into `journal.rs`; no behaviour change besides the fixes.
+- **Produces:** per the 2026-12-06 state of the code, the journal now fsyncs each entry (PR 39, [worker-reported]); verify that on the creation steps and fix what remains. A torn final line is ignored and repaired on the next append; damage in the middle is still rejected. An op record that fails to parse is surfaced as Unknown, never dropped. A step Done with no next Intent is reported as an unfinished operation, never as completed. The op record lists the files of the operation. The file journal is the authority for shim operations; SQLite mirrors it by operation id (answers U10). Process-crash and power-loss guarantees are stated separately.
+- **Test:** kill between steps and inside steps; a torn tail; a full volume on append; two restarts; an unparsable op record; a registered, empty worktree with `register Done` and no `stage Intent`. **Pins review focus 7, 2.**
+- **Depends on:** none (1.5 and PR 39 are merged).
+- **Done check:** a test per case above exists and passes; `recover` on the repaired journal never reports an unfinished creation as complete.
+
+#### E22 Shim signal handling and process groups
+- **Owns:** `crates/git-shim/`, `crates/core/src/git/command.rs`.
+- **Produces:** SIGINT and SIGTERM in the shim set the existing cancel token; Git children run in their own process group and are killed with it; a retry after a kill sees a Pending, recoverable state, never a finished-looking path. Behaviour for passthrough (exec) is unchanged.
+- **Test:** kill the shim at every journal step and retry; a timed-out harness kill does not orphan `git checkout-index`; exit status and output of passthrough still equal real Git. **Pins review focus 8.**
+- **Depends on:** none.
+- **Done check:** the kill-at-each-step test passes with no leftover child process (checked by process listing in the test).
+
+#### E20 Creation publication that cannot overwrite an early writer, with the D1 prototype
+- **Owns:** `crates/core/src/clone/backend.rs`, `crates/core/src/clone/backend/tests.rs`, `crates/core/src/clone/publish.rs` (new), `crates/conformance/traces/parity/early-writer.toml` (new).
+- **Produces:** an occupied destination is a preservation failure, never silently handed to `checkout-index -f`. Prototype of D1's hidden creation path: build in an operation-owned directory, register and fill there, then `git worktree move` into place, publishing without replacing anything. Exercise an editor save and a separately staged change between registration and fill; keep the case-only and Unicode collision fixtures against Git passing. Also test whether plain Git has the same exposure (a labelled [measured] result either way).
+- **Decision rule (owner, decision 4).** Adopt the hidden path if, across interruption (kill at every step, then retry), Git registration and the caller's final path stay correct and no worktree is visible under the final name until complete, **and** creation latency at 2,000 files holds the Gate 1 line (≤ max(1.5 × Git median, Git median + 250 ms)). Otherwise do not adopt it: keep the in-place path with the preservation failure, and relabel S3 as "no worse than plain Git, flagged Pending until complete". The worker reports the measured result; the orchestrator applies the rule and records the outcome in the evidence file. A latency miss measured on the prototype is a result, not a reason to loosen the rule.
+- **Test:** early editor save and early staged change survive; occupied destination fails visibly; kill-at-each-step leaves a recoverable state; collision fixtures pass; parity suite unchanged. **Pins review focus 6, 2, 1.**
+- **Depends on:** E21 (shares `backend.rs`).
+- **Done check:** evidence `docs/gates/evidence/e20.md` states the rule's outcome with numbers and raw data; both early-writer tests pass; the S3 wording is updated to match the outcome in the same PR (`docs/use-cases.md` is not edited here; the orchestrator opens a docs change).
+
+### Cheap checks and parity
+
+#### E23 Xattr and metadata parity (`CLONE_NOXATTR`)
+- **Owns:** `crates/core/src/clone/primitive.rs`, `crates/conformance/traces/parity/xattr.toml`, `crates/conformance/tests/parity.rs`.
+- **Produces:** test of `clonefile` with `CLONE_NOXATTR` (flag behaviour is [unverified] until tested): no source xattrs, no data blocks allocated. Compare full mode, gid, inherited ACL and xattrs against plain Git under the same umask. If parity holds, the primitive uses the flag. Otherwise any file whose metadata cannot be matched is left for Git to fill. Blob verification on mutable sources stays. The ignored xattr parity test is un-ignored and passes (15 of 15).
+- **Test:** the parity suite at 15 of 15; a read-only peer file; a file with a group or ACL difference. **Pins review focus 9.**
+- **Depends on:** none.
+- **Done check:** evidence `e23.md` records the policy chosen and the measurements; `parity` shows no ignored xattr case.
+- **E23b (re-share half, same policy).** Owns `crates/core/src/clone/reshare.rs`; applies the same policy to the copy that re-share makes. Depends on E23 and E18; runs in the re-share lane (Section 6).
+
+#### E13 Git prune on an offline volume
+- **Owns:** `crates/conformance/tests/prune.rs` (new), `docs/gates/evidence/e13.md`.
+- **Produces:** a test on a disposable repo with the common directory still mounted and a worktree path missing (an unmounted external volume): does `git worktree prune` or `gc` remove the registration, after what expiry (default `gc.worktreePruneExpire` is [unverified] until tested), and does `git worktree lock` prevent it? Preserve any user-set lock. Distinguish pruning protection from write exclusion. Recommend whether Treepool should lock worktrees on removable volumes.
+- **Test:** the cases above, against Apple Git 2.50.1.
+- **Depends on:** none.
+- **Done check:** evidence states the observed behaviour and the recommendation; no repository state outside the disposable directory is touched.
+
+#### E0 Census
+- **Owns:** `scripts/census/` (new), `docs/gates/evidence/e0.md`, `docs/gates/data/e0/`.
+- **Produces:** for each repository on the owner's census candidate list (kept outside Git; the owner confirms the final list, decision 12): tracked files, tracked bytes T, ignored bytes G, existing worktree count, and the Delegate rate and reason from the real eligibility engine. Tests the claims that Git LFS (a `post-checkout` hook plus a filter) and husky v9 force a whole-request Delegate [unverified]. Needs one synthetic LFS case (no LFS install). If coverage is low, evaluates cloning the rest and letting Git write only the transforming paths (a proposal only). Also reads, read-only, how much byte-identical duplication existing multi-worktree repos already carry (informs E8, E12, E16).
+- **Data rules:** originals are never modified or built in. Anything that creates worktrees, installs or builds works on a disposable `git clone` into a fresh temp directory, on an isolated APFS image where possible, deleted afterwards. No `.env`, credentials or untracked private files are copied. **Aggregates only** (bytes, counts, timings). The evidence file and data use class labels ("npm, mid-size") and repo numbers (R1, R2, …), **never repository names or paths**. The mapping from numbers to names stays in the owner's outside-Git list.
+- **Test:** the scripts run on a synthetic fixture and on one disposable copy; output contains no path outside the temp directory.
+- **Depends on:** the owner's list (available); decision 12 for the final set.
+- **Done check:** evidence has per-class aggregates for at least 5 repos including one npm, one Rust, one submodule case and the synthetic LFS case; a grep of the diff for the names on the outside-Git list returns nothing (the orchestrator runs this against its own copy of the list).
+
+### Measurements
+
+#### 1.8r Burst, conflicting edits and parallel writers (rework of 1.8)
+- **Owns:** `crates/conformance/src/swarm.rs` (new), `crates/conformance/traces/swarm/`, `crates/conformance/tests/swarm.rs` (new). Starts from the WIP branch `origin/ao/swarm-conformance/swarm-s3-s5`.
+- **Produces:** S3, S4 and S5 on the clone arm at 10 worktrees, reviewed. The harness reports **winners and rejected requests separately** (winner median and p95, rejected-request latency, last-agent-ready, CPU, peak bytes), never one pooled latency; it times agent-visible readiness (time to first clean `git status`), not backend calls; it records whether plain Git ran 10-wide; observer-on correctness runs are separate from observer-off timing runs (cadence 0 disables the observer). Fresh paired images, arm order alternated, at least 5 pairs, warm and cold, raw values committed. The unreviewed "17.8 s versus 2.9 s" figure is not cited anywhere.
+- **Test:** v1 1.8 tests (ten requests in one second at two revisions while main moves; ten agents on overlapping files; editor, build and formatter writing at once including mmap and atomic saves). A rival-request test shows one winner and clear errors for the rest. `backend_contract` with `ContractOptions::real_backend()`. **Scenarios:** S3, S4, S5. **Pins review focus 3, 10.**
+- **Acceptance (S3).** S3's "no half-built tree" wording is evaluated after E20's decision rule; until then S3 results are reported as "Pending until complete" cases.
+- **Depends on:** 1.5, 1.6, 0.8 (merged).
+- **Done check:** evidence `1.8r.md` with raw data; winners and rejected requests in separate columns; PR description lists every number with its label ([measured] and the setup).
+
+#### E1 Creation-speed reconciliation
+- **Owns:** `crates/conformance/tests/latency.rs` (new), `docs/gates/evidence/e1.md`, `docs/gates/data/e1/`.
+- **Produces:** reconciles the two sources (committed spike: 0.43 to 0.86× Git for direct clone; one unreviewed run: about 6× slower) using the 1.8r harness: both arms, 2,000 and 20,000 files, concurrency stated, plain Git run at the same width, cache state stated, raw `latency_ms` committed. Then a phase profile (clone, hash, link, checkout-index, refresh). If "trust a matching source stat" is tried, it carries Git's own rule (accept only if the stat equals the index entry and is not racy-clean; otherwise hash) and a dirty-source test.
+- **Test:** the harness reproduces itself within the stated spread on repeat; the report states which figure holds and why.
+- **Depends on:** 1.8r.
+- **Done check:** evidence names the cause of the disagreement with raw data; no unsupported number remains in docs. E1's data informs Gate 1; the Gate 1 numbers themselves come from G1.
+
+#### E17 Cold versus warm cache
+- **Owns:** `crates/conformance/tests/latency_cold.rs` (new), `docs/gates/evidence/e17.md`, `docs/gates/data/e17/`.
+- **Produces:** paired runs with purged cache for both arms on the E1 harness. If purging needs privilege, the worker stops and reports exactly what is needed (hard stop: no sudo, no system settings). Otherwise a fresh image per pair gives the cold arm, and the method is described.
+- **Depends on:** E1. **Done check:** warm and cold columns for both arms with raw data.
+
+#### E15 Indexer load during a burst
+- **Owns:** `crates/conformance/tests/indexer.rs` (new), `docs/gates/evidence/e15.md`, `docs/gates/data/e15/`.
+- **Produces:** CPU of Spotlight (`mds`), FSEvents consumers and similar during the 10-wide burst, with and without a `.metadata_never_index` marker; whether agents slow down.
+- **Depends on:** 1.8r. **Done check:** evidence with sampled CPU series and the setup.
+
+#### E6-lite Metadata slope at 1, 10 and 25 worktrees of a 100,000-file repo
+- **Owns:** `crates/conformance/tests/metadata_scale.rs` (new), `docs/gates/evidence/e6-lite.md`, `docs/gates/data/e6-lite/`.
+- **Produces:** per-file metadata and Git-index slopes by free-space delta per rung on an isolated image, both arms. (The 50 and 200 rungs stay in 6.4 and E6.)
+- **Depends on:** 0.8 (merged). **Done check:** per-rung table with raw deltas and the noise-floor rule applied.
+
+#### E16a Convergent-update decay, no re-share arm
+- **Owns:** `crates/conformance/tests/convergent.rs` (new), `docs/gates/evidence/e16.md`, `docs/gates/data/e16/`.
+- **Produces:** 10 worktrees; `main` advances 20 commits; all rebase; physical growth measured **without** re-share; D(t) modeled separately from edits; states whether N is concurrent or cumulative. **E16b** (with re-share) runs after E4 passes.
+- **Depends on:** 0.8. **Done check:** growth curve with raw data.
+
+#### 1.7b S2 idle-disk return, reported separately
+- **Owns:** `crates/conformance/tests/s2_idle_disk.rs` (new), `docs/gates/evidence/s2-idle-disk.md`.
+- **Produces:** the S2 return-to-baseline measurement at 10 worktrees (with 0.8), re-share **off**: the expected result is that disk does not return, reported as such. A second, clearly labelled experiment turns re-share on with the lenient test policy and reports the result as an experiment, not a product claim. The `#[ignore]`d assertion in `parity.rs` stays ignored with its reason updated by whoever next owns that file.
+- **Depends on:** 0.8, 1.10 (merged). **Done check:** both results with raw data; no pass line is implied.
+
+### Scenarios and recovery
+
+#### 1.11 Creation journal and recovery
+- **Owns:** `crates/core/src/clone/recovery.rs` (new), `crates/core/src/clone/backend.rs`.
+- **Produces:** `recover` on `CloneBackend` from the file journal: classify each interrupted creation (finish, leave Pending, or report), no duplicate registration, no lost edit; re-share batches recover as "each file either untouched or both copies on disk".
+- **Test (S8):** kill at each step of creation (and of a re-share batch), restart twice. **Scenarios:** S8. **Pins review focus 2, 4, 7.**
+- **Depends on:** E21, E20 (shares `backend.rs`; creation flow changes with E20), 1.10 (merged).
+- **Done check:** restart-twice test passes at every step; recovery never deletes without proof.
+
+#### 1.12 Build-heavy scenario on the clone arm
+- **Owns:** `crates/conformance/traces/build/`, `crates/conformance/tests/build.rs` (new). As v1 1.12.
+- **Acceptance:** build output correct against the oracle in every worktree at 10; no stale artifact after edit and rebuild; generated files private; physical disk recorded as a range with the setup (shared compiler cache). The S6 fixture has no external dependencies, so the result says nothing about npm economics. **Scenarios:** S6.
+- **Depends on:** 1.5, 1.8r. **Done check:** evidence `1.12.md`.
+
+#### D3c Contract change: typed Delegate outcome and an "unmeasurable" slot
+- **Owns (frozen files, via the owner-approved change request at Gate 1):** `crates/core/src/backend.rs`, `crates/core/src/types.rs`, `api/schema.json`, `api/golden/*`, plus the compile fixes in consumers (`crates/core/src/clone/`, `crates/conformance/`, `crates/daemon/`, `app/Sources/Client/Models.swift` and its decoding tests).
+- **Produces:** a typed outcome for Delegate (reason, not an error string) and an `Unmeasurable` slot in the space report so that unmappable files are never counted as zero or charged to private. Both in one change. The change request states the exact types before work starts; the owner already decided that the change happens at Gate 1 and before any space number is published.
+- **Test:** `backend_contract` extended; golden files and Swift decoding tests updated; the Delegate rate in coverage reports comes from the typed reason.
+- **Depends on:** all pre-Gate-1 code items merged (E20, E21, E22, E23, 1.11). Runs **alone** among code items (wave 4).
+- **Done check:** the owner-approved change request is linked in the PR; `check.sh` green on Rust and Swift.
+
+#### G1 Gate 1 run and record
+- **Owns:** `docs/gates/gate-1.md`, `docs/gates/data/g1/`.
+- **Produces:** the Gate 1 run by the method below against the fixed pass lines, on a frozen commit, plus the record. The record states every number with its label and the raw data path, and which lines passed or missed. A miss is a result.
+- **Depends on:** E0, E1, E15, E17, E20, E21, E22, E23, E6-lite, 1.7b, 1.8r, 1.11, 1.12, D3c.
+- **Done check:** `gate-1.md` lists each line with pass or miss and raw data; the orchestrator reports to the owner and **pauses** (charter).
+
+---
+
+## 3. Gate 1: fixed pass lines
+
+Fixed by the owner on 2026-12-06 [S87], before any run. They are not changed after numbers exist. A miss is a result.
+
+| # | Line | Fixed value |
+|---|---|---|
+| 1 | Scope | Creation-only numbers with re-share off (D8). S2's idle-disk return reported separately, not a pass line. S1 to S6 and S8 correctness stays required on the creation path (v1 Gate 1, narrowed by D8). |
+| 2 | Creation latency | Median time to first clean `git status`, at 2,000 and at 20,000 files: **≤ max(1.5 × plain Git median, plain Git median + 250 ms)**. Also report whether the brief's 1.2× is met. |
+| 3 | One added worktree | Incremental cost **≤ 2 MiB** on the tracked-only 160 MiB fixture. |
+| 4 | Real repos | **At least 50% less incremental physical space than plain Git on each of at least 3 real repos from the census**, after the S6 workload. The list is the owner's census candidate list (kept outside Git); the owner confirms the final list. Results per repo number, no names. |
+| 5 | Coverage | Delegate and Unmanaged rates reported per repo and per delegate reason. **No pass line.** |
+| 6 | Peak, retained, byte-hours | Recorded, with failed and delegated runs visible. No pass line. |
+
+**Method (all lines):** fresh paired images; arm order alternated; at least 5 pairs; warm and cold both reported; raw values committed; observer-on correctness separate from observer-off timing. Space numbers use the extent measurement of item 0.8 and the free-space delta on an isolated image, with the noise-floor rule (a measured reclaim is claimed only above the floor; 64 MiB is [PROPOSED] and the owner has not set it, so the record shows estimates below any floor and says so).
+
+**Not fixed (do not treat as pass lines):** the proposed burst line (winner p95, rejected latency, last-agent-ready), "peak on clone ≤ peak on plain Git", and "plain Git's payload ≥ 90%". They are reported where the harness measures them, with no pass or fail.
+
+**Before the run:** E20, E21, E22 (decision 3). **Contract change:** D3c, before any space number is published. **Code freeze during the run:** while G1 measures, nothing merges that touches `crates/core/src/clone/`, `crates/core/src/git/`, `crates/git-shim/` or `crates/conformance/` (charter).
+
+## 4. Gate 2 and Gate 5 (retained from v1)
+
+### Gate 2 · VFS promotion decision (retained)
+Track V results are compared with the clone arm on S3, S4, S5, S8 and S12 at 10 worktrees. The decision, in `docs/gates/gate-2.md`: clone stays primary or VFS becomes primary. The rest of the backlog then adjusts only the items marked **[backend-dependent]** (4.1, 5.4, 6.4). The four promotion tests of the MVP design apply, with the editor-scan multiple 1.5× plus an absolute floor (decision 8; the floor value is set in the V.1 targets file before the V.1 run). **Pause rule:** when V.6 and 2.9 are merged, the orchestrator writes the comparison and **pauses for the owner's decision**. Until then backend-dependent items proceed on the clone arm and are adjusted afterwards.
+
+### Gate 5 (retained)
+S9, S10, S11 and S12 pass on the clone arm (or the promoted backend), recorded in `docs/gates/gate-5.md` (item G5). **Clarifications from decision 1:** the adoption half of S9 ("adopt busy existing worktrees later") is not available while re-share is off; for Gate 5, S9 means pause, remove-from-app, leave and uninstall paths plus "uncertain cases stay untouched", and the record states that adoption is deferred. **Pause rule:** when G5 is recorded the orchestrator reports to the owner and **pauses**; Phase 6 starts only after the owner replies.
+
+---
+
+## 5. Revised remaining phases
+
+Items keep their v1 ids, owned paths, dependencies and tests except where stated.
+
+### Phase 2 · Service (revised)
+
+- **2.4 Reconcile loop** (v1 as written). Owns `crates/daemon/src/reconcile.rs`. Test S10. Adds: the reconcile pass records, per worktree, whether it was created through the shim (journal evidence) or found later. Depends on 2.3 (merged).
+- **2.5 CLI** (v1 as written). Owns `crates/cli/`. Depends on 2.2 (merged). Adds `treepool coverage` output from 2.6 when merged.
+- **2.6 Launcher coverage reporting** (v1 as written; **coverage reporting**). Owns `crates/daemon/src/coverage.rs`. `Missed` until observed. Coverage rates (Delegate and Unmanaged by reason) are served from the typed Delegate outcome (D3c) once merged; until then it reports Missed only. Test S10. Depends on 2.4, 1.6; D3c for the typed reasons.
+- **2.7r Adoption (reworked; decision 1).** Owns `crates/daemon/src/adopt.rs`. **Adoption of existing worktrees is unavailable while re-share is off.** What ships instead: **detect** existing worktrees of an enrolled repository, **report them as Missed** (with the reason, for example `ReshareOff`), and **retry quietly**: re-detect on state change and restart, and update the record. It never calls `reshare`, never touches a worktree, and never moves bytes. If re-share is later switched on by an owner decision (after E4 and E5), a follow-up item re-adds the quiet adoption path of v1 item 2.7. Test (S9, reduced): an existing worktree is shown Missed; a held writer changes nothing; staged, unstaged, ignored and untracked content is identical before and after; restart repeats the same answer. Depends on 2.4, 2.6.
+- **2.8 Restart recovery** (v1). Owns `crates/daemon/src/recovery.rs`. Replays creation (and re-share batches if any exist). Test S8. Depends on 1.11, 2.7r.
+- **2.9 Release and remove-from-app** (v1). Owns `crates/daemon/src/leave.rs`. Test S9 (leave half). Depends on 2.7r.
+
+### Phase 3 · App shell
+- **3.4** (v1; shows coverage honestly, including "Missed because re-share is off"). **3.5** (v1). Unchanged otherwise. Depend on 3.3 and 2.3 (merged); 3.4 reads coverage from the stub until 2.6 lands.
+
+### Phase 4 · Space and guidance (revised)
+- **E24 Device-scoped extent inventory** (prerequisite of 4.1). Owns `crates/core/src/space/inventory.rs` (new) and `docs/gates/evidence/e24.md`. One inventory per measurement epoch per device; reclaim computed for the *selected set* (blocks shared only by the selected owners are counted as freed together); unmapped coverage and external-reference uncertainty (a renamed clone, a copy outside the cohort) are exposed, not hidden; **accounting must not be quadratic in views**: the test measures scan time and memory at 10, 50 and 200 views of a synthetic 100,000-file tree and asserts growth is no worse than linear in views × files. Depends on 0.8. Done check: the benchmark table with raw data; a synthetic renamed-clone case is reported as uncertain.
+- **4.1 Space accounting [backend-dependent]** (v1) consumes E24 and D3c (an `Unmeasurable` file is its own count). Shows three labelled numbers (apparent size, physical estimate with timestamp and unmeasured count, volume free) and applies the noise-floor rule for measured reclaim. Test S11. Depends on E24, D3c, 2.1.
+- **E7 Snapshots and purgeable space.** Owns `crates/conformance/tests/snapshots.rs` (new), `docs/gates/evidence/e7.md`. Free-space delta runs with local snapshots and purgeable space on, to see where "freed X" diverges; keeps the noise-floor rule. Depends on 0.8.
+- **4.2** Low-space policy (v1; warn by default; optional per-volume minimum; admission counts a whole checkout as a worst case for a delegated or missed file). Depends on 4.1, 1.6.
+- **4.3, 4.4, 4.5** (v1). Merge target and ancestry; activity (30 days default); classification. 4.5 never yields Ready from age alone or from unknown state.
+- **4.6** Space and cleanup screens (v1; Tier A: ignored bytes per worktree by directory, package manager and import method detection, logical size shown separately from incremental physical bytes; the screen says what is estimated).
+
+### Phase 5 · Removal (v1, with notes)
+- 5.1, 5.2, 5.3, 5.4 **[backend-dependent]**, 5.5 as in v1. 5.4 includes E13's finding: if Git prunes the registration of a missing path, the collection step must not treat that as Treepool deletion, and removable-volume worktrees follow E13's recommendation (lock or not).
+
+### Phase 6 · Release (revised)
+- **6.1a Packaging and service lifecycle, unsigned.** Owns `packaging/` (new). A pilot-ready install: bundle, launchd agent, login item, shim install instructions, all **unsigned and not notarized**. Test on a clean user account on the owner's machine is human-involved; the worker produces and verifies the build locally. Depends on Phases 3 to 5 and the owner's reply at Gate 5.
+- **6.1b Signing and notarization.** Human-only: blocked on Q4 (Apple Developer account) and Q5 (sold or bundled). No worker starts it.
+- **6.2 Upgrade and uninstall** (v1). Depends on 6.1a, 2.9.
+- **6.3 Launcher and workload pilot** (v1). Human-involved: needs the owner's machine and agents. The worker prepares the **pilot kit**: a runbook, collection scripts and a results template (`docs/gates/pilot/`, aggregates only). The pilot itself is not part of "done".
+- **6.4 Scale ladder [backend-dependent]** and **6.5 Support matrix and go/no-go** (v1). Outside "done"; they need the pilot.
+
+### Track V (revised)
+- **V.1 Read-only passthrough and 10-worktree measurement.** Owns `vfs/` (the passthrough server, the harness) and `docs/gates/vfs-v1.md`. **Resumes only after the owner confirms the Network Volumes privacy approval (D5).** Sandbox-off for the V.1 mount commands stays limited as already approved (loopback NFS mounts in disposable directories only, per the [spike rules](../../spikes/README.md)); any other mount tooling or install still needs separate explicit approval. Targets are in [vfs-v1-targets.md](../../gates/vfs-v1-targets.md) (`git status` 1.5×, build 1.3×, editor-style scan 1.5× **plus an absolute floor** [D6]). The floor's value is set in that file by an owner-approved change before the run; the worker does not pick it. Starts from the branch `origin/ao/nfs-loopback-v1/passthrough`.
+- **V.2** `vfs/write/`, **V.3** `vfs/export/`, **V.4** `vfs/reshare/`, **V.5** `vfs/backend/`, **V.6** the promotion run (writes `docs/gates/gate-2.md` inputs). Dependencies as v1. Each sub-path is owned by one item so V.3 and V.4 can run together. Track V never touches `crates/core/src/clone/`.
+
+### Re-share lane (optional for "done"; items stay dormant until the owner enables)
+- **E18 Mapping regression, verified.** Owns `crates/core/src/clone/reshare.rs`, `crates/core/src/clone/reshare/tests.rs`, `crates/conformance/tests/mmap.rs` (new). Deterministic test: map writable, close the fd, write the marker only after the operation returns, assert the bytes survive at the named path after the writer exits, for forward swap and rollback, with and without `msync`, against plain Git. An `mmap` style joins the stress test. States which processes libproc cannot describe on a stock Mac and what the strict default does about them. Depends on 1.10 (merged).
+- **E19 Index refresh after a batch.** Same owned paths as E18 (so after it). Re-share, then `reset --hard`, then compare extents, with and without the refresh; time the next `git status` after a 10,000-file batch; file-watcher rebuilds. Verifies PR 39's refresh [worker-reported].
+- **E25 `index.lock` policy, with the explicit switch (R1).** Owns `crates/core/src/clone/reshare.rs`, `crates/core/src/clone/backend.rs`. Per decision 10: lock the worktree's `index.lock` only for the index-refresh step and skip any worktree whose `index.lock` exists; whole-batch locking is decided after E19 and E4 with evidence on how often agents hit it. **Also adds the explicit re-share switch**: a setting that defaults to off and makes `reshare` return a typed `Skipped` when off, so "off by default" is a visible state and not an accident of the strict idle policy. (R1 is an addition by this backlog to make decision 1 testable; the owner may fold or drop it.)
+- **E23b** (see E23).
+- **E4 Zero-loss trials.** Owns `crates/core/src/clone/reshare/trials.rs` (new). At least 10,000 trials with randomized grace and CPU load plus the deterministic mapping test; publish the count with the verdict (200 trials bound the loss rate only to about 1.5%; 150 to about 2%). Depends on E18, E19, E25.
+- **E5 Other idle blind spots.** A running binary inside the worktree, fd passing, another user's process, a process opening a file after the scan. Lenient policy only for other users' processes. Depends on E18.
+- **E8, E16b, E12** after E4. E12 (Tier B spike) only if writer safety holds and a private-duplicate-volume measurement says it pays (decision 9). No Tier C.
+- Enabling re-share or adoption by default is an owner decision, not a swarm decision.
+
+### Other evidence items
+- **E9** (every launcher reaches the shim): per-launcher PATH setup and Missed detection in 2.6; the live Codex desktop GUI check is human-involved.
+- **E10** (cost of unsupported repos): read from E0 and 2.6 coverage.
+- **E14** Backup, sync and indexer tools treat each clone as a full copy? Owns `docs/gates/evidence/e14.md`, `scripts/e14/` (new). Time Machine, iCloud, Dropbox, Spotlight and IDE indexers, `.metadata_never_index` guidance, `cp -R` and rsync de-share. Disposable data only; no installs; anything needing an install is a hard stop.
+- **E6** (50 and 200 rungs) is inside 6.4.
+
+---
+
+## 6. Dependency graph
+
+```mermaid
+flowchart TD
+  subgraph pre[Pre-Gate-1]
+    E21 --> E20
+    E22
+    E23
+    E0
+    E13
+    W18[1.8r] --> E1
+    W18 --> E15
+    E1 --> E17
+    E6L[E6-lite]
+    E16a
+    E20 --> R11[1.11]
+    W18 --> R12[1.12]
+    S2b[1.7b]
+  end
+  R11 --> D3c
+  R12 --> D3c
+  E20 --> D3c
+  E22 --> D3c
+  E23 --> D3c
+  D3c --> G1
+  E0 --> G1
+  E1 --> G1
+  E17 --> G1
+  E15 --> G1
+  E6L --> G1
+  S2b --> G1
+  G1 --> P1{{Gate 1 pause}}
+  P1 --> E24b[4.1]
+  E24[E24] --> E24b
+  D3c --> E24b
+  P1 --> R45[4.5]
+  R43[4.3] --> R45
+  R44[4.4] --> R45
+  R45 --> R51[5.1]
+  R24[2.4] --> R26[2.6] --> R27[2.7r] --> R29[2.9]
+  R27 --> R28[2.8]
+  R11 --> R28
+  E24b --> R42[4.2]
+  R45 --> R46[4.6]
+  R51 --> R52[5.2]
+  R51 --> R53[5.3]
+  R51 --> R54[5.4]
+  R46 --> R55[5.5]
+  R52 --> R55
+  R53 --> R55
+  R29 --> G2{{Gate 2 pause}}
+  V1[V.1 after D5] --> V2[V.2] --> V3[V.3]
+  V2 --> V4[V.4]
+  V3 --> V5[V.5]
+  V4 --> V5
+  V5 --> V6[V.6]
+  V6 --> G2
+  R55 --> G5{{Gate 5 pause}}
+  R54 --> G5
+  R42 --> G5
+  R28 --> G5
+  R29 --> G5
+  G5 --> R61[6.1a] --> R62[6.2]
+  R62 --> Done([pilot-ready build])
+```
+
+Re-share lane (optional for done): `E18 → E19 → E25 → E23b → E4 → {E8, E16b, E12}`, all in `reshare.rs` and `backend.rs`, so strictly one at a time.
+
+## 7. Wave plan
+
+**Rules.** At most **6 concurrent workers**: 5 main slots and 1 **flex slot** per wave. The flex slot runs the next Track V item when one is runnable (V.1 only after the owner confirms D5), otherwise the next item from the **overflow queue** in order: E13, 2.5, 3.5, E16a, E7, E14. An item already scheduled in a wave leaves the queue when it starts. In a wave, no two items share an owned path (the path exemption in "Carried unchanged" aside). The orchestrator starts a wave when the "must be merged first" list of the previous wave is merged, or starts an item early when its own dependencies are merged and its paths are free and the cap allows. Merge requires the charter's merge rule. "Pause" rows follow the charter.
+
+| Wave | Main items (owned paths) | Flex slot | Must be merged before the next wave |
+|---|---|---|---|
+| **W1** | **E21** (`clone/journal.rs`, `clone/backend.rs`, `backend/tests.rs`) · **E22** (`crates/git-shim/`, `core/src/git/command.rs`) · **E23** (`clone/primitive.rs`, `traces/parity/xattr.toml`, `tests/parity.rs`) · **E0** (`scripts/census/`, `evidence/e0.md`, `data/e0/`) · **1.8r** (`conformance/src/swarm.rs`, `traces/swarm/`, `tests/swarm.rs`) | V.1 (`vfs/`, `docs/gates/vfs-v1.md`) if D5 confirmed, else E13 (`tests/prune.rs`, `evidence/e13.md`) | E21, E22, E23, 1.8r (E0 and the flex item may continue) |
+| **W2** | **E20** (`clone/backend.rs`, `backend/tests.rs`, `clone/publish.rs`, `traces/parity/early-writer.toml`) · **E1** (`tests/latency.rs`, `evidence/e1.md`) · **E15** (`tests/indexer.rs`, `evidence/e15.md`) · **E6-lite** (`tests/metadata_scale.rs`, `evidence/e6-lite.md`) · **E24** (`core/src/space/inventory.rs`, `evidence/e24.md`) | next V item, else 2.5 (`crates/cli/`) | E20, E1, E0 (E15, E6-lite, E24 may continue) |
+| **W3** | **1.11** (`clone/recovery.rs`, `clone/backend.rs`) · **1.12** (`traces/build/`, `tests/build.rs`) · **E17** (`tests/latency_cold.rs`, `evidence/e17.md`) · **1.7b** (`tests/s2_idle_disk.rs`, `evidence/s2-idle-disk.md`) · **2.4** (`daemon/src/reconcile.rs`) | next V item, else 3.5 (`app/Sources/Settings/`) | 1.11, 1.12, E17, E15, E6-lite, 1.7b |
+| **W4** (contract wave) | **D3c** alone among code items (frozen files and consumers: see its Owns) | a V item that does not depend on the trait (not V.5), else a docs-only evidence item (E16a, E7, E14) | D3c |
+| **W5** (Gate 1 window; code freeze on measured paths) | **G1** (`docs/gates/gate-1.md`, `data/g1/`) · **2.6** (`daemon/src/coverage.rs`) · **4.3** (`core/src/classify/merge.rs`) · **4.4** (`core/src/classify/activity.rs`) · **3.4** (`app/Sources/Enroll/`) | a V item, else 3.5 or E16a | G1 recorded. **PAUSE: report Gate 1 to the owner and wait.** |
+| **W6** (after the owner approves Gate 1) | **4.1** (`core/src/space/`, excluding `inventory.rs`) · **4.5** (`core/src/classify/groups.rs`) · **2.7r** (`daemon/src/adopt.rs`) · **E7** (`tests/snapshots.rs`, `evidence/e7.md`) · **E18** (`clone/reshare.rs`, `reshare/tests.rs`, `tests/mmap.rs`) | a V item, else E14 | 4.1, 4.5, 2.7r |
+| **W7** | **4.2** (`daemon/src/space_policy.rs`) · **4.6** (`app/Sources/Space/`, `app/Sources/Cleanup/`) · **5.1** (`daemon/src/remove.rs`) · **2.8** (`daemon/src/recovery.rs`) · **E19** (`clone/reshare.rs`, `reshare/tests.rs`) | a V item | 5.1, 2.8, 4.6 |
+| **W8** | **5.2** (`daemon/src/cleanup.rs`) · **5.3** (`daemon/src/force.rs`) · **5.4** (`daemon/src/collect.rs`) · **2.9** (`daemon/src/leave.rs`) · **E25** (`clone/reshare.rs`, `clone/backend.rs`) | a V item | 5.2, 5.3, 5.4, 2.9. If V.6 is merged: **Gate 2 comparison and PAUSE** |
+| **W9** | **5.5** (`app/Sources/Remove/`) · **E23b** (`clone/reshare.rs`) · **E4** (`clone/reshare/trials.rs`; optional, after E23b if the path is shared) | a V item | 5.5 |
+| **W10** | **G5** (`docs/gates/gate-5.md`, `data/g5/`) | none | G5 recorded. **PAUSE: report Gate 5 and wait for the owner.** |
+| **W11** (after the owner replies) | **6.1a** (`packaging/`) · **6.3 pilot kit** (`docs/gates/pilot/`) | | 6.1a |
+| **W12** | **6.2** (`daemon/src/upgrade.rs`, `packaging/uninstall/`) | | 6.2. **Done:** Gate 5 passed and a pilot-ready build exists. Report. |
+
+Notes. W1 holds `clone/backend.rs` in E21 only; E20 waits for it (W2); 1.11 waits for E20 (W3); E25 and E23b follow E18 and E19 on `reshare.rs` (W6 to W9). **V items:** V.1 and later share only `vfs/` sub-paths named per item, run one at a time except V.3 with V.4, and V.6 needs Gate 1 and 2.9. W4 allows only items that do not touch the trait or its consumers. Overflow items not yet started when their slot closes move to the next wave's flex slot.
+
+## 8. Worker rules (updated)
+
+The rules live in the [swarm charter](../../swarm-charter.md). v2 differences from the v1 rules, which are superseded where they conflict (the v1 text is kept in v1):
+
+1. Take the item the orchestrator assigns; one item per worker; work only inside **Owns**.
+2. Write the failing test first. Run it. Implement. Run `scripts/check.sh`.
+3. A needed change outside Owns, and any change to a frozen file, is a **change request**, not an edit. Frozen contracts change only at a gate, with the owner's approval.
+4. Report measurements with ranges, labels and the setup. Raw data is committed for any number used at a gate. Never paste file contents into logs. Never invent a number. Never weaken a test.
+5. Commit only on your own `ao/` branch and open one PR to main. **Never merge.** The orchestrator merges under the charter's merge rule (this supersedes v1 rule 5, "the owner merges", per the owner's 2026-12-06 authorization).
+6. If an acceptance test cannot pass, stop and report (a hard stop in the charter). Do not weaken the test.
+7. `Cargo.lock` and the root `Cargo.toml` follow v1 rule 7. Each worktree builds in its own target directory.
+8. Anything outside the repository, any install, signing, publishing, system setting or global Git config is a hard stop.
+
+## 9. Self-review
+
+### Scenarios S1 to S12
+| Scenario | Item(s) |
+|---|---|
+| S1 Manual flow | 1.7 (merged #38), re-checked in G1 |
+| S2 Restore and rewrite | Git-visible equality 1.7 (merged); idle-disk return 1.7b (reported separately) |
+| S3 Burst creation | 1.8r, E20 (decision rule decides the wording) |
+| S4 Conflicting edits | 1.8r |
+| S5 Parallel writers | 1.8r |
+| S6 Build-heavy | 1.12; rerun on real repositories in 6.3 and used in Gate 1 line 4 |
+| S7 Long accumulation | 6.4 (outside "done"), E16a, E8 |
+| S8 Service failure | 1.11, E21, E22, 2.8 |
+| S9 Adopt and leave | 2.7r (detect, Missed, retry), 2.9; the adoption half deferred by decision 1 |
+| S10 Inventory truth | 2.4, 2.6, 5.4, E13 |
+| S11 Space truth | E24, 4.1, E7, D3c |
+| S12 Cleanup safety | 4.3, 4.4, 4.5, 5.1 to 5.3 |
+
+### E-items and U-items
+| Id | Item | Id | Item |
+|---|---|---|---|
+| E0 | E0 | E14 | E14 |
+| E1 | E1 | E15 | E15 |
+| E2 | E20 (decision rule) | E16 | E16a, E16b |
+| E3 | E23 | E17 | E17 |
+| E4 | E4 | E18 | E18 |
+| E5 | E5 | E19 | E19 |
+| E6 | 6.4 | E20 | E20 |
+| E6-lite | E6-lite | E21 | E21 |
+| E7 | E7 | E22 | E22 |
+| E8 | E8 (after E4) | E23 | E23, E23b |
+| E9 | 2.6 plus human GUI check | E24 | E24 |
+| E10 | E0, 2.6 | E25 | E25 |
+| E12 | E12 (after Gate 1 and E4) | U4 | Track V, Gate 2 |
+| E13 | E13 | U10 | E21 |
+
+### Owner decisions of 2026-12-06
+| Decision | Item(s) |
+|---|---|
+| 1 Re-share dormant | 2.7r, E25 (R1 switch), E18, E19, E4, E5 |
+| 2 D8 | Gate 1 section, 1.7b, G1 |
+| 3 D9 | E21, E22, E20 |
+| 4 D1 | E20 (decision rule) |
+| 5 D4 | E23, E23b |
+| 6 D3 | D3c (wave 4), used by 2.6 and 4.1 |
+| 7 D5 | V.1 (blocked until confirmed) |
+| 8 D6 | V.1 floor; Q4 and Q5 block 6.1b only |
+| 9 D7 | 4.6 (Tier A), E12 (Tier B spike after Gate 1), no Tier C |
+| 10 D10 | E25, whole-batch locking decided after E19 and E4 |
+| 11 Gate 1 numbers | Section 3, G1 |
+| 12 Census list | E0 (final set confirmed by the owner) |
+
+### Checks
+- Every v1 item has a status in Section 1; every new item has Owns, Produces, Depends on, a test or acceptance and a Done check.
+- Every wave lists items with disjoint owned paths; the largest wave is 5 main items plus 1 flex slot = 6.
+- Review Focus 6 to 10 are pinned by E20, E21, E22, E23 and the Gate 1 method.
+- Not decided by the owner and flagged in the PR: D2 (in-process shim, kept as the working assumption), the final census list, the V.1 editor-scan floor value, the noise-floor value.

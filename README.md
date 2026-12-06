@@ -6,7 +6,7 @@ Treepool is a proposed background tray app for developers running parallel codin
 
 ## Where the project stands
 
-The owner chose **Treepool** as the working title on 2026-12-05. The first-release scope is defined and the sprint sequence is a draft. Phase 0 of the [backlog](docs/superpowers/plans/2026-12-05-treepool-mvp-backlog.md) is authorized as of 2026-12-05. There is no installable app yet. The Python scripts are research experiments for disposable repositories.
+The owner chose **Treepool** as the working title on 2026-12-05. The first-release scope is defined. Phases 0 and part of 1 to 3 are built and merged (clone backend creation path, registry, RPC server, enrollment, app shell, conformance harness); re-share is merged but off by default. On 2026-12-06 the owner prepared an implementation swarm: [backlog v2](docs/superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md) and the [swarm charter](docs/swarm-charter.md) govern the remaining work, which pauses for the owner at Gates 1, 2 and 5. There is no installable app yet. The Python scripts are research experiments for disposable repositories.
 
 ## Start here
 

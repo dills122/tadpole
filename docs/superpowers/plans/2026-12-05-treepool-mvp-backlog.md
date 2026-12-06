@@ -1,5 +1,7 @@
 # Treepool MVP Implementation Plan
 
+> **Superseded 2026-12-06 by [backlog v2](2026-12-06-treepool-mvp-backlog-v2.md).** This file is kept as written for history. v2 holds the status of every item below, the new items, the fixed Gate 1 numbers and the wave plan; where the two disagree, v2 wins. The swarm rules are in the [swarm charter](../../swarm-charter.md). Owner decisions of 2026-12-06 are recorded in the [brief](../../brief.md) [S87].
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan item by item. Each item below is one task. Work in the item's own worktree or branch. Write the failing test first, then the code. Commit only on your own `ao/` branch and open a PR to main; never merge (see Worker rules and AGENTS.md). ~~Do not stage or commit unless the owner has authorized that slice.~~ Superseded 2026-12-05 [S58].
 
 **Goal:** Ship a macOS menu bar app and local service that lets many Git worktrees share disk on APFS clones, with a parallel VFS track that can become the primary backend if it clears a promotion gate.
