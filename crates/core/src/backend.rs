@@ -69,8 +69,10 @@ pub trait StorageBackend: Send + Sync {
     /// with `ViewNotFound` or reports a coverage other than `Managed`.
     fn release(&self, view: &ViewHandle) -> Result<ReleaseReport, BackendError>;
 
-    /// Settle operations left in `journal`. Idempotent: running it again changes
-    /// nothing. A journal read failure is returned as an error, never swallowed.
+    /// Settle operations left in `journal`, judging each step by its latest entry
+    /// (the journal is append-only, so `Intent` then `Done` means the step finished).
+    /// Idempotent: running it again changes nothing. A journal read failure is
+    /// returned as an error, never swallowed.
     fn recover(&self, journal: &dyn JournalReader) -> Result<RecoveryReport, BackendError>;
 }
 
@@ -269,18 +271,22 @@ impl StorageBackend for MockBackend {
 
     fn recover(&self, journal: &dyn JournalReader) -> Result<RecoveryReport, BackendError> {
         let entries = journal.entries()?;
+        // The journal is append-only: the last entry per (op, step) is that step's state.
         let mut order: Vec<&OpId> = Vec::new();
-        let mut states: HashMap<&OpId, Vec<JournalState>> = HashMap::new();
+        let mut steps: HashMap<&OpId, HashMap<&str, JournalState>> = HashMap::new();
         for e in &entries {
-            if !states.contains_key(&e.op_id) {
+            if !steps.contains_key(&e.op_id) {
                 order.push(&e.op_id);
             }
-            states.entry(&e.op_id).or_default().push(e.state);
+            steps
+                .entry(&e.op_id)
+                .or_default()
+                .insert(e.step.as_str(), e.state);
         }
         let mut report = RecoveryReport::default();
         for op in order {
-            let s = &states[op];
-            let has = |x| s.contains(&x);
+            let latest: Vec<JournalState> = steps[op].values().copied().collect();
+            let has = |x| latest.contains(&x);
             if has(JournalState::Intent) {
                 report.rolled_back.push(op.clone());
             } else if has(JournalState::Done) && has(JournalState::Undone) {
@@ -804,6 +810,45 @@ mod tests {
         assert_eq!(report.completed, vec![OpId::new("done")]);
         assert_eq!(report.rolled_back, vec![OpId::new("torn")]);
         assert!(report.needs_attention.is_empty());
+    }
+
+    #[test]
+    fn mock_recover_uses_the_latest_state_per_step() {
+        struct J(Vec<JournalEntry>);
+        impl JournalReader for J {
+            fn entries(&self) -> Result<Vec<JournalEntry>, BackendError> {
+                Ok(self.0.clone())
+            }
+        }
+        let e = |op: &str, step: &str, state| JournalEntry {
+            op_id: OpId::new(op),
+            step: step.to_string(),
+            state,
+        };
+        use JournalState::{Done, Intent, Undone};
+        let journal = J(vec![
+            // Normal append-only history of a finished operation.
+            e("finished", "register", Intent),
+            e("finished", "register", Done),
+            e("finished", "publish", Intent),
+            e("finished", "publish", Done),
+            // Second step started but never finished.
+            e("torn", "register", Intent),
+            e("torn", "register", Done),
+            e("torn", "publish", Intent),
+            // One step finished, another was rolled back: cannot be settled.
+            e("mixed", "register", Intent),
+            e("mixed", "register", Done),
+            e("mixed", "publish", Intent),
+            e("mixed", "publish", Undone),
+            // Fully rolled back already: nothing to report.
+            e("gone", "register", Intent),
+            e("gone", "register", Undone),
+        ]);
+        let report = MockBackend::new().recover(&journal).unwrap();
+        assert_eq!(report.completed, vec![OpId::new("finished")]);
+        assert_eq!(report.rolled_back, vec![OpId::new("torn")]);
+        assert_eq!(report.needs_attention, vec![OpId::new("mixed")]);
     }
 
     #[test]

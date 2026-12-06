@@ -270,6 +270,9 @@ pub enum JournalState {
 }
 
 /// One journal record. Holds ids and step names only, never file contents.
+///
+/// The journal is append-only: a step normally appears as `Intent` then `Done`.
+/// The latest entry for an (`op_id`, `step`) pair is that step's current state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalEntry {
     pub op_id: OpId,
