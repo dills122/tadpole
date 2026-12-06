@@ -1,0 +1,158 @@
+# S1 Manual flow (docs/use-cases.md): add, edit, stage, commit, switch, merge,
+# rebase, remove with ordinary Git. Every step runs on the oracle worktree and
+# on the backend's worktree; bytes, modes, index, diffs, status, branch, head,
+# exit code and output must match after each one. Text is synthetic.
+
+name = "s01-manual-flow"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+branch = "s01"
+
+[[step]]
+op = "write"
+path = "notes/plan.txt"
+text = "plan v1\n"
+
+[[step]]
+op = "git"
+args = ["status", "--short"]
+
+[[step]]
+op = "git"
+args = ["add", "notes/plan.txt"]
+
+[[step]]
+op = "append"
+path = "data/d00/f0000.txt"
+text = "edited once\n"
+
+[[step]]
+op = "git"
+args = ["diff", "--stat"]
+
+[[step]]
+op = "git"
+args = ["add", "data/d00/f0000.txt"]
+
+[[step]]
+op = "hook"
+name = "pre-commit"
+script = "#!/bin/sh\necho ran > hook-ran.marker\n"
+
+[[step]]
+op = "git"
+args = ["commit", "--no-gpg-sign", "-q", "-m", "add plan"]
+
+[[step]]
+op = "git"
+args = ["switch", "-c", "feature"]
+
+[[step]]
+op = "write"
+path = "feature.txt"
+text = "feature work\n"
+
+[[step]]
+op = "git"
+args = ["add", "feature.txt"]
+
+[[step]]
+op = "git"
+args = ["commit", "--no-gpg-sign", "-q", "-m", "feature work"]
+
+[[step]]
+op = "git"
+args = ["switch", "s01"]
+
+[[step]]
+op = "write"
+path = "main.txt"
+text = "main work\n"
+
+[[step]]
+op = "git"
+args = ["add", "main.txt"]
+
+[[step]]
+op = "git"
+args = ["commit", "--no-gpg-sign", "-q", "-m", "main work"]
+
+[[step]]
+op = "git"
+args = ["merge", "--no-ff", "--no-edit", "--no-gpg-sign", "feature"]
+
+[[step]]
+op = "git"
+args = ["switch", "-c", "topic"]
+
+[[step]]
+op = "write"
+path = "topic.txt"
+text = "topic work\n"
+
+[[step]]
+op = "git"
+args = ["add", "topic.txt"]
+
+[[step]]
+op = "git"
+args = ["commit", "--no-gpg-sign", "-q", "-m", "topic work"]
+
+[[step]]
+op = "git"
+args = ["switch", "s01"]
+
+[[step]]
+op = "write"
+path = "more.txt"
+text = "more main work\n"
+
+[[step]]
+op = "git"
+args = ["add", "more.txt"]
+
+[[step]]
+op = "git"
+args = ["commit", "--no-gpg-sign", "-q", "-m", "more main work"]
+
+[[step]]
+op = "git"
+args = ["switch", "topic"]
+
+[[step]]
+op = "git"
+args = ["rebase", "s01"]
+
+[[step]]
+op = "git"
+args = ["switch", "s01"]
+
+[[step]]
+op = "git"
+args = ["merge", "--ff-only", "topic"]
+
+[[step]]
+op = "git"
+args = ["switch", "no-such-branch"]
+expect_exit = 128
+
+[[step]]
+op = "git"
+args = ["worktree", "add", "../extra", "-b", "extra"]
+
+[[step]]
+op = "git"
+args = ["worktree", "list", "--porcelain"]
+
+[[step]]
+op = "git"
+args = ["worktree", "remove", "../extra"]
+
+[[step]]
+op = "git"
+args = ["branch", "-d", "extra", "topic", "feature"]
+
+[[step]]
+op = "git"
+args = ["log", "--oneline", "--graph", "--all"]
