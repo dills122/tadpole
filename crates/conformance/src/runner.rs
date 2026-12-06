@@ -790,6 +790,11 @@ fn run_git(
     if let Some(program) = program {
         command.envs(program.env.iter().map(|(k, v)| (k, v)));
     }
+    // Git shows a progress meter on a non-terminal stderr once a checkout
+    // outlasts this many seconds (2 by default). Whether an arm crosses that
+    // line depends on machine load, so it must never reach the comparison. Set
+    // last so a program's own environment cannot undo it.
+    command.env("GIT_PROGRESS_DELAY", "3600");
     let out = command
         .output()
         .map_err(|e| format!("spawn git {}: {e}", args.first().map_or("", String::as_str)))?;
@@ -973,6 +978,19 @@ mod tests {
             hits.lines().all(|l| l.contains("/subject/")),
             "oracle arm used the program: {hits}"
         );
+    }
+
+    #[test]
+    fn git_progress_meter_timing_cannot_make_the_arms_differ() {
+        // Git prints "Updating files: N%" to a non-terminal stderr once a
+        // checkout outlasts GIT_PROGRESS_DELAY (2 s by default). On a loaded
+        // machine one arm can cross that line and the other not. A delay of 0
+        // makes every checkout cross it; the runner must not let that show.
+        let options = RunOptions {
+            subject_git: Some(GitProgram::new("/usr/bin/git").with_env("GIT_PROGRESS_DELAY", "0")),
+        };
+        let report = run_trace_with(&PlainGit, &Trace::s01(), &options);
+        assert!(report.passed(), "{report}");
     }
 
     #[test]

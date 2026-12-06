@@ -68,6 +68,10 @@ fn run_with(
     for (k, v) in extra {
         cmd.env(k, v);
     }
+    // Git shows a progress meter on a non-terminal stderr once a checkout
+    // outlasts this many seconds (2 by default); whether it does depends on
+    // machine load. Pinned last so a slow run cannot change what is compared.
+    cmd.env("GIT_PROGRESS_DELAY", "3600");
     let mut child = cmd
         .spawn()
         .unwrap_or_else(|e| panic!("spawn {program}: {e}"));
@@ -417,6 +421,36 @@ fn no_checkout_matches() {
 fn an_unknown_worktree_add_option_matches() {
     let (_, _, out) = assert_same(&["worktree", "add", "--made-up", "{root}/wt", "{head}"], "");
     assert_ne!(out.code, Some(0));
+}
+
+#[test]
+fn git_progress_meter_timing_cannot_make_a_comparison_differ() {
+    // Git prints "Updating files: N%" to a non-terminal stderr once a checkout
+    // outlasts GIT_PROGRESS_DELAY (2 s by default), so a slow machine can add
+    // stderr to one side only. A delay of 0 forces it on the shim side; the
+    // helper must pin the delay so the comparison is load-independent.
+    let real = Side::new();
+    let shim = Side::new();
+    let wt = |s: &Side| s.root.join("wt").to_string_lossy().into_owned();
+    let (a, b) = (wt(&real), wt(&shim));
+    let expected = real.real(
+        &real.repo(),
+        &["worktree", "add", "--detach", &a, &real.head],
+    );
+    let zero = OsString::from("0");
+    let cfg = shim.config.clone().into_os_string();
+    let got = shim.normalize(run_with(
+        SHIM,
+        &shim.repo(),
+        &["worktree", "add", "--detach", &b, &shim.head],
+        "/usr/bin:/bin",
+        &[
+            ("TREEPOOL_GIT_SHIM_CONFIG", &cfg),
+            ("GIT_PROGRESS_DELAY", &zero),
+        ],
+        None,
+    ));
+    assert_eq!(got, expected);
 }
 
 // --- the argument shapes recorded in docs/launcher-check.md ----------------
