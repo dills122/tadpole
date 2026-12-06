@@ -87,7 +87,7 @@ impl Git {
 
     /// Reads `treeish` into a fresh index file at `index_file` (absolute path)
     /// without touching the repository's own index or working tree. Refuses
-    /// any path that is an index Git uses for this repository or one of its
+    /// any symlink and any path that is an index Git uses for this repository or one of its
     /// worktrees.
     pub fn read_tree_into(
         &self,
@@ -99,9 +99,16 @@ impl Git {
         if !index_file.is_absolute() {
             return Err(GitError::Refused("index file path must be absolute"));
         }
-        // Compare through the file system so `..` and symlink spellings of a
-        // real index are caught. The target may not exist yet: resolve its
-        // directory instead.
+        // Git's lockfile follows symlinks, so a link with an innocent name could
+        // lead `read-tree` into a real index. Refuse any link, even a dangling one.
+        if index_file
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Err(GitError::Refused("target is a symlink"));
+        }
+        // Compare through the file system so `..` spellings of a real index are
+        // caught. The target may not exist yet: resolve its directory instead.
         let resolve = |p: &Path| -> PathBuf {
             let name = p.file_name().map(PathBuf::from).unwrap_or_default();
             match p.parent().and_then(|d| d.canonicalize().ok()) {
@@ -260,6 +267,24 @@ mod tests {
                 "{target:?}"
             );
             assert_eq!(std::fs::read(&target).ok(), before);
+        }
+        // A symlink with an innocent name that points at a real index is refused too,
+        // for the main worktree and a linked one, and the index stays intact.
+        for (i, real) in [r.dir.join(".git/index"), g.git_path(&w, "index").unwrap()]
+            .into_iter()
+            .enumerate()
+        {
+            let link = r.scratch.path().join(format!("private-{i}.index"));
+            symlink(&real, &link).unwrap();
+            let before = std::fs::read(&real).unwrap();
+            assert!(
+                matches!(
+                    g.read_tree_into(&r.dir, "HEAD", &link),
+                    Err(GitError::Refused(_))
+                ),
+                "symlink to {real:?}"
+            );
+            assert_eq!(std::fs::read(&real).unwrap(), before);
         }
         // Also refused when reached through a different spelling of the same file.
         let alias = r.dir.join(".git/../.git/index");
