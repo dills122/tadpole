@@ -1,0 +1,26 @@
+[package]
+name = "treepool-vfs-v1"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.97"
+license = "UNLICENSED"
+publish = false
+description = "V.1: read-only NFSv3 loopback passthrough and measurement harness. Research only."
+
+# Own workspace: not a member of the root workspace, so the root Cargo.toml,
+# Cargo.lock and scripts/check.sh are untouched.
+[workspace]
+
+[dependencies]
+nfsserve = "=0.11.0"
+async-trait = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "sync", "time"] }
+libc = "0.2"
+
+[[bin]]
+name = "tpvfs"
+path = "src/bin/tpvfs.rs"
+
+[[bin]]
+name = "tp-scan"
+path = "src/bin/tp-scan.rs"
