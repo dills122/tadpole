@@ -7,6 +7,7 @@ final class TestDaemon: @unchecked Sendable {
     enum Reply {
         case golden(String)  // file name under api/golden; its id is replaced by the request id
         case silence
+        case drop  // close this connection without answering
     }
     typealias Handler = @Sendable (_ method: String) -> Reply
 
@@ -113,7 +114,9 @@ final class TestDaemon: @unchecked Sendable {
         guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
               let method = obj["method"] as? String else { return }
         lock.lock(); methods.append(method); rawRequests.append(line); lock.unlock()
-        guard case .golden(let name) = handler(method),
+        let reply = handler(method)
+        if case .drop = reply { shutdown(fd, SHUT_RDWR); return }
+        guard case .golden(let name) = reply,
               let data = try? Data(contentsOf: Self.goldenDir.appendingPathComponent(name)),
               var reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         reply["id"] = obj["id"]

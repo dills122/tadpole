@@ -321,6 +321,38 @@ final class DaemonClientTests: XCTestCase {
         daemon.stop()
     }
 
+    func testDaemonClosingDuringTheHandshakeFailsFastNotAfterTheRequestTimeout() async throws {
+        let daemon = try TestDaemon { method in
+            method == "diagnostics.status" ? .drop : TestDaemon.defaultHandler(method)
+        }
+        try daemon.start()
+        // A 30 s request timeout: only failing the pending call on EOF can pass in time.
+        let client = makeClient(daemon.path, timeout: .seconds(30))
+        await client.start()
+        let reason = try await first(of: client.stateUpdates(), timeout: .seconds(2)) { state -> DownReason? in
+            if case .daemonDown(.handshakeFailed(let why), _) = state { return .handshakeFailed(why) }
+            return nil
+        }
+        guard case .handshakeFailed = reason else { return XCTFail("got \(reason)") }
+        await client.stop()
+        daemon.stop()
+    }
+
+    func testStopDuringAStalledHandshakeReturnsPromptly() async throws {
+        let daemon = try TestDaemon { method in
+            method == "diagnostics.status" ? .silence : TestDaemon.defaultHandler(method)
+        }
+        try daemon.start()
+        let client = makeClient(daemon.path, timeout: .seconds(30))
+        await client.start()
+        while !daemon.receivedMethods.contains("diagnostics.status") { try await Task.sleep(for: .milliseconds(5)) }
+        let started = ContinuousClock.now
+        await client.stop()
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(2))
+        XCTAssertEqual(client.state, .idle)
+        daemon.stop()
+    }
+
     // MARK: Pure pieces
 
     func testBackoffDoublesUntilTheCap() {

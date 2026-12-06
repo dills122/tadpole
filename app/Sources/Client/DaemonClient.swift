@@ -106,6 +106,7 @@ public actor DaemonClient {
         connection = conn
         let reader = Task { [weak self] in
             for await line in conn.lines { await self?.receive(line) }
+            await self?.readerEnded(conn)
         }
 
         let connectedState: ConnectionState
@@ -190,6 +191,12 @@ public actor DaemonClient {
         }
         let _: SubscribeResult = try await rawCall("events.subscribe", SubscribeParams(topics: Self.allTopics))
         return state
+    }
+
+    /// The peer closed (or we did). Requests in flight on this connection can never be
+    /// answered, so fail them now instead of waiting for the request timeout.
+    private func readerEnded(_ conn: UnixSocketConnection) {
+        if connection === conn { failPending(with: ClientError.connectionLost) }
     }
 
     private func teardown(_ conn: UnixSocketConnection) {
