@@ -21,7 +21,8 @@
 //! [`IdlePolicy::IgnoreUnreadableOtherUid`] through [`is_idle_with_policy`]. It ignores a
 //! process that was refused with a permission error **and** whose owner uid, real uid
 //! and saved uid all differ from the caller's effective uid. A refused process that
-//! shares any uid with the caller, or whose owner cannot be read, still gives Unknown,
+//! shares any uid with the caller, or whose owner cannot be read, still gives Unknown
+//! (one that has exited since it was refused holds nothing and is ignored),
 //! and so does any non-permission failure.
 //!
 //! "Nothing changed during the settle period" is a look-back: no entry in the worktree
@@ -350,13 +351,16 @@ fn refused(
     );
 }
 
-/// True only when the owner could be read and none of its uids is the caller's.
+/// True when the process is known to belong to another uid, or has exited since it was
+/// refused (it holds nothing). False when the owner cannot be read for any other reason,
+/// or when any of its uids is the caller's.
 fn belongs_to_other_uid(procs: &dyn ProcessSource, pid: i32) -> bool {
     let me = procs.self_uid();
-    matches!(
-        procs.owner(pid),
-        Ok(o) if o.euid != me && o.ruid != me && o.svuid != me
-    )
+    match procs.owner(pid) {
+        Ok(o) => o.euid != me && o.ruid != me && o.svuid != me,
+        Err(ProcError::Gone) => true,
+        Err(ProcError::Denied | ProcError::Failed) => false,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1168,6 +1172,32 @@ mod tests {
         assert_eq!(
             check_with(&wt, OLD, &f, LENIENT),
             Idle::Unknown(UnknownReason::Permission)
+        );
+    }
+
+    #[test]
+    fn lenient_ignores_a_refused_process_that_exits_before_its_owner_is_read() {
+        // Refused at the cwd query, gone by the time the owner is looked up: it holds
+        // nothing, exactly like any process that exits mid-scan.
+        let (_tmp, wt, _file) = worktree();
+        let f = table(vec![(10, proc_denied(), Err(ProcError::Gone))]);
+        assert_eq!(check_with(&wt, OLD, &f, LENIENT), Idle::Yes);
+    }
+
+    #[test]
+    fn lenient_gone_owner_does_not_hide_a_readable_busy_process() {
+        let (_tmp, wt, _file) = worktree();
+        let mut f = table(vec![(10, proc_denied(), Err(ProcError::Gone))]);
+        f.procs.insert(
+            11,
+            FakeProc {
+                cwd: Some(Ok(Some(vp(&wt)))),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            check_with(&wt, OLD, &f, LENIENT),
+            Idle::No(Busy::Cwd { pid: 11 })
         );
     }
 
