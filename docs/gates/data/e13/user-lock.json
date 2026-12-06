@@ -1,0 +1,86 @@
+{
+  "case": "user-lock",
+  "commands": [
+    {
+      "cmd": "git --version",
+      "cwd": "$T",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "git version 2.50.1 (Apple Git-155)\n"
+    },
+    {
+      "git_version": "git version 2.50.1 (Apple Git-155)"
+    },
+    {
+      "cmd": "git init -q -b main",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git commit -q --allow-empty -m init",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add -q -b mine $T/mine",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add -q -b bare $T/bare",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree lock --reason my usb disk $T/mine",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree lock $T/bare",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree lock --reason treepool: removable volume $T/mine",
+      "cwd": "$T/main",
+      "rc": 128,
+      "stderr": "fatal: '$T/mine' is already locked, reason: my usb disk\n",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree list --porcelain",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "worktree $T/main\nHEAD baf9ab810c92f7f37e92c2ca977fed92f915a27b\nbranch refs/heads/main\n\nworktree $T/bare\nHEAD baf9ab810c92f7f37e92c2ca977fed92f915a27b\nbranch refs/heads/bare\nlocked\n\nworktree $T/mine\nHEAD baf9ab810c92f7f37e92c2ca977fed92f915a27b\nbranch refs/heads/mine\nlocked my usb disk\n\n"
+    },
+    {
+      "cmd": "git worktree add -q -b free $T/free",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree unlock $T/free",
+      "cwd": "$T/main",
+      "rc": 128,
+      "stderr": "fatal: '$T/free' is not locked\n",
+      "stdout": ""
+    }
+  ],
+  "note": "scratch directory is written as $T; times are not recorded"
+}

@@ -1,0 +1,135 @@
+{
+  "case": "lock-not-exclusion",
+  "commands": [
+    {
+      "cmd": "git --version",
+      "cwd": "$T",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "git version 2.50.1 (Apple Git-155)\n"
+    },
+    {
+      "git_version": "git version 2.50.1 (Apple Git-155)"
+    },
+    {
+      "cmd": "git init -q -b main",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git commit -q --allow-empty -m init",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add -q -b locked $T/locked",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add -q -b free $T/free",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree lock --reason removable volume $T/locked",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git add x.txt",
+      "cwd": "$T/locked",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git commit -q -m work",
+      "cwd": "$T/locked",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git checkout -q -b side",
+      "cwd": "$T/locked",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree remove $T/locked",
+      "cwd": "$T/main",
+      "rc": 128,
+      "stderr": "fatal: cannot remove a locked working tree, lock reason: removable volume\nuse 'remove -f -f' to override or unlock first\n",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree move $T/locked $T/moved",
+      "cwd": "$T/main",
+      "rc": 128,
+      "stderr": "fatal: cannot move a locked working tree, lock reason: removable volume\nuse 'move -f -f' to override or unlock first\n",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree move $T/free $T/free2",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree remove $T/free2",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add -q -b unlocked-branch $T/unlocked-branch",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git branch -D unlocked-branch",
+      "cwd": "$T/main",
+      "rc": 1,
+      "stderr": "error: cannot delete branch 'unlocked-branch' used by worktree at '$T/unlocked-branch'\n",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add $T/dup unlocked-branch",
+      "cwd": "$T/main",
+      "rc": 128,
+      "stderr": "Preparing worktree (checking out 'unlocked-branch')\nfatal: 'unlocked-branch' is already used by worktree at '$T/unlocked-branch'\n",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree prune",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree list --porcelain",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "worktree $T/main\nHEAD 51ccc8fd2aeed0a31242a748abe08d9c5fad612c\nbranch refs/heads/main\n\nworktree $T/locked\nHEAD 39057f1faf7b3d18b0f3d8840278ec010b490f94\nbranch refs/heads/side\nlocked removable volume\n\nworktree $T/unlocked-branch\nHEAD 51ccc8fd2aeed0a31242a748abe08d9c5fad612c\nbranch refs/heads/unlocked-branch\n\n"
+    }
+  ],
+  "note": "scratch directory is written as $T; times are not recorded"
+}

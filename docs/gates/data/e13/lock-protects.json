@@ -1,0 +1,86 @@
+{
+  "case": "lock-protects",
+  "commands": [
+    {
+      "cmd": "git --version",
+      "cwd": "$T",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "git version 2.50.1 (Apple Git-155)\n"
+    },
+    {
+      "git_version": "git version 2.50.1 (Apple Git-155)"
+    },
+    {
+      "cmd": "git init -q -b main",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git commit -q --allow-empty -m init",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add -q -b plain $T/plain",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add -q -b locked $T/locked",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree lock --reason removable volume $T/locked",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree list --porcelain",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "worktree $T/main\nHEAD c3eaf415c3a5cc870afa0f91226ab2f6f722451a\nbranch refs/heads/main\n\nworktree $T/locked\nHEAD c3eaf415c3a5cc870afa0f91226ab2f6f722451a\nbranch refs/heads/locked\nlocked removable volume\n\nworktree $T/plain\nHEAD c3eaf415c3a5cc870afa0f91226ab2f6f722451a\nbranch refs/heads/plain\nprunable gitdir file points to non-existent location\n\n"
+    },
+    {
+      "cmd": "git worktree prune",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git gc -q",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree unlock $T/locked",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git gc -q",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ],
+  "note": "scratch directory is written as $T; times are not recorded"
+}

@@ -1,0 +1,51 @@
+{
+  "case": "expiry-reset",
+  "commands": [
+    {
+      "cmd": "git --version",
+      "cwd": "$T",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "git version 2.50.1 (Apple Git-155)\n"
+    },
+    {
+      "git_version": "git version 2.50.1 (Apple Git-155)"
+    },
+    {
+      "cmd": "git init -q -b main",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git commit -q --allow-empty -m init",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add -q -b wt1 $T/wt1",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git add f.txt",
+      "cwd": "$T/wt1",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree list --porcelain --expire 3.months.ago",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "worktree $T/main\nHEAD c24802ce50bbb3015fd9ab6b8e5986e5597bc46a\nbranch refs/heads/main\n\nworktree $T/wt1\nHEAD c24802ce50bbb3015fd9ab6b8e5986e5597bc46a\nbranch refs/heads/wt1\n\n"
+    }
+  ],
+  "note": "scratch directory is written as $T; times are not recorded"
+}

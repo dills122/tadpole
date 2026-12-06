@@ -1,0 +1,100 @@
+{
+  "case": "real-unmount",
+  "commands": [
+    {
+      "cmd": "git --version",
+      "cwd": "$T",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "git version 2.50.1 (Apple Git-155)\n"
+    },
+    {
+      "git_version": "git version 2.50.1 (Apple Git-155)"
+    },
+    {
+      "cmd": "git init -q -b main",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git commit -q --allow-empty -m init",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add -q -b locked $T/mnt/locked",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git add staged.txt",
+      "cwd": "$T/mnt/locked",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add -q -b plain $T/mnt/plain",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git add staged.txt",
+      "cwd": "$T/mnt/plain",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree lock --reason removable volume $T/mnt/locked",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree list --porcelain",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "worktree $T/main\nHEAD a7b20579f9d8bf1d17ba135d1b69f59aacafe851\nbranch refs/heads/main\n\nworktree $T/mnt/locked\nHEAD a7b20579f9d8bf1d17ba135d1b69f59aacafe851\nbranch refs/heads/locked\nlocked removable volume\n\nworktree $T/mnt/plain\nHEAD a7b20579f9d8bf1d17ba135d1b69f59aacafe851\nbranch refs/heads/plain\nprunable gitdir file points to non-existent location\n\n"
+    },
+    {
+      "cmd": "git status -s",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree prune",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git status --porcelain",
+      "cwd": "$T/mnt/locked",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "A  staged.txt\n"
+    },
+    {
+      "cmd": "git status",
+      "cwd": "$T/mnt/plain",
+      "rc": 128,
+      "stderr": "fatal: not a git repository: $T/main/.git/worktrees/plain\n",
+      "stdout": ""
+    }
+  ],
+  "note": "scratch directory is written as $T; times are not recorded"
+}
