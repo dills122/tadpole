@@ -1,0 +1,9 @@
+frsize=4096 bsize=1048576
+size=5 blocks*512=4096 priv=4096 rc=1
+size=4096 blocks*512=4096 priv=4096 rc=1
+size=4097 blocks*512=8192 priv=8192 rc=1
+size=16384 blocks*512=16384 priv=16384 rc=1
+size=16385 blocks*512=20480 priv=20480 rc=1
+size=100000 blocks*512=102400 priv=102400 rc=1
+size=300000 blocks*512=303104 priv=303104 rc=1
+<tmp>/
