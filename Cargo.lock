@@ -878,6 +878,7 @@ name = "treepool-daemon"
 version = "0.0.0"
 dependencies = [
  "jsonschema",
+ "libc",
  "rusqlite",
  "serde_json",
  "tempfile",

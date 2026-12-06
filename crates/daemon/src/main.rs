@@ -1,24 +1,165 @@
 //! The `treepoold` background service.
 
-#[allow(dead_code)] // Wired into the server by item 2.2.
+#[allow(dead_code)] // Wired into the server by item 2.2; handlers use more of it over time.
 mod registry;
+mod server;
 
-/// Message printed by the scaffold binary until the real implementation lands.
-fn banner() -> &'static str {
-    "treepoold: not implemented"
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Where the daemon keeps its files.
+#[derive(Debug, PartialEq, Eq)]
+struct Config {
+    socket: PathBuf,
+    database: PathBuf,
+}
+
+const USAGE: &str = "usage: treepoold [--socket <path>] [--db <path>]";
+
+/// `~/Library/Application Support/Treepool`, the per-user location the API docs show.
+fn default_dir(home: Option<PathBuf>) -> Result<PathBuf, String> {
+    let home = home.ok_or("HOME is not set; pass --socket and --db")?;
+    Ok(home.join("Library/Application Support/Treepool"))
+}
+
+fn parse_args(
+    args: impl IntoIterator<Item = String>,
+    home: Option<PathBuf>,
+) -> Result<Config, String> {
+    let (mut socket, mut database) = (None, None);
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let value = args.next().map(PathBuf::from);
+        match (arg.as_str(), value) {
+            ("--socket", Some(v)) => socket = Some(v),
+            ("--db", Some(v)) => database = Some(v),
+            _ => return Err(USAGE.to_owned()),
+        }
+    }
+    let defaults = || default_dir(home.clone());
+    Ok(Config {
+        socket: match socket {
+            Some(s) => s,
+            None => defaults()?.join("treepool.sock"),
+        },
+        database: match database {
+            Some(d) => d,
+            None => defaults()?.join("registry.db"),
+        },
+    })
+}
+
+/// Bind the socket and open the registry. Split from `run` so tests can start a daemon
+/// without blocking in `serve`.
+fn prepare(
+    config: &Config,
+) -> Result<(std::os::unix::net::UnixListener, registry::Registry), String> {
+    // Bind first: a second daemon learns the socket is taken before it touches the
+    // database. Both directories are created private (0700), never with the umask.
+    let listener = server::bind(&config.socket)
+        .map_err(|e| format!("socket {}: {e}", config.socket.display()))?;
+    if let Some(dir) = config
+        .database
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+    {
+        server::ensure_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let registry = registry::Registry::open(&config.database)
+        .map_err(|e| format!("registry {}: {e}", config.database.display()))?;
+    Ok((listener, registry))
+}
+
+fn run(config: Config) -> Result<(), String> {
+    let (listener, registry) = prepare(&config)?;
+    eprintln!(
+        "treepoold: serving {} on {}",
+        server::API_VERSION,
+        config.socket.display()
+    );
+    Arc::new(server::Server::new(registry)).serve(listener);
+    Ok(())
 }
 
 fn main() -> std::process::ExitCode {
-    eprintln!("{}", banner());
-    std::process::ExitCode::FAILURE
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let config = match parse_args(std::env::args().skip(1), home) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("treepoold: {e}");
+            return std::process::ExitCode::from(2);
+        }
+    };
+    match run(config) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("treepoold: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
     #[test]
-    fn banner_names_the_binary() {
-        assert!(banner().starts_with("treepoold"));
+    fn explicit_paths_need_no_home() {
+        let c = parse_args(args(&["--socket", "/t/s.sock", "--db", "/t/r.db"]), None).unwrap();
+        assert_eq!(c.socket, PathBuf::from("/t/s.sock"));
+        assert_eq!(c.database, PathBuf::from("/t/r.db"));
+    }
+
+    #[test]
+    fn defaults_live_under_application_support() {
+        let c = parse_args(args(&[]), Some(PathBuf::from("/Users/u"))).unwrap();
+        assert_eq!(
+            c.socket,
+            PathBuf::from("/Users/u/Library/Application Support/Treepool/treepool.sock")
+        );
+        assert!(c.database.ends_with("Treepool/registry.db"));
+    }
+
+    #[test]
+    fn startup_creates_private_directories_and_a_second_daemon_stops_early() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            socket: dir.path().join("run/d/t.sock"),
+            database: dir.path().join("data/x/r.db"),
+        };
+        let first = prepare(&config).expect("first daemon starts");
+        for d in ["run", "run/d", "data", "data/x"] {
+            assert_eq!(mode(&dir.path().join(d)), 0o700, "{d}");
+        }
+        let other = Config {
+            socket: config.socket.clone(),
+            database: dir.path().join("other/r.db"),
+        };
+        let Err(err) = prepare(&other) else {
+            panic!("second daemon must be refused");
+        };
+        assert!(err.contains("already listening"), "{err}");
+        assert!(
+            !dir.path().join("other").exists(),
+            "database path untouched"
+        );
+        drop(first);
+    }
+
+    #[test]
+    fn missing_home_without_paths_is_an_error() {
+        assert!(parse_args(args(&[]), None).is_err());
+    }
+
+    #[test]
+    fn unknown_or_dangling_flags_print_usage() {
+        assert_eq!(parse_args(args(&["--bogus", "x"]), None), Err(USAGE.into()));
+        assert_eq!(parse_args(args(&["--socket"]), None), Err(USAGE.into()));
     }
 }
