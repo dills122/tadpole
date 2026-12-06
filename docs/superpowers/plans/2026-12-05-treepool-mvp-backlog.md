@@ -1,6 +1,6 @@
 # Treepool MVP Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan item by item. Each item below is one task. Work in the item's own worktree or branch. Write the failing test first, then the code. Do not stage or commit unless the owner has authorized that slice (see AGENTS.md).
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan item by item. Each item below is one task. Work in the item's own worktree or branch. Write the failing test first, then the code. Commit only on your own `ao/` branch and open a PR to main; never merge (see Worker rules and AGENTS.md). ~~Do not stage or commit unless the owner has authorized that slice.~~ Superseded 2026-12-05 [S58].
 
 **Goal:** Ship a macOS menu bar app and local service that lets many Git worktrees share disk on APFS clones, with a parallel VFS track that can become the primary backend if it clears a promotion gate.
 
@@ -32,7 +32,7 @@ Each line is pinned by a test in the item named in brackets.
 4. `rm -rf`, `git worktree remove` or a branch switch happening outside our service while reconcile or re-share is running [2.4, 1.10].
 5. A worktree on a different volume, an unmounted volume, or a repository moved after enrollment [1.1, 2.3, 2.4].
 
-## Repository layout (my call, move before Phase 0 if you disagree)
+## Repository layout (proposed; confirmed by the owner 2026-12-05 [S58]: code lives in this repository)
 
 | Path | Owner item | Responsibility |
 |---|---|---|
@@ -81,7 +81,7 @@ RPC methods (JSON-RPC 2.0, schema in `api/schema.json`, version string `treepool
 |---|---|---|
 | A · Core clone backend | 1.1–1.5, 1.9–1.11 | Gate 0 |
 | B · Shim | 1.6 | 0.2, 1.3 |
-| C · Conformance | 0.4–0.6, 1.7, 1.8 | 0.2 |
+| C · Conformance | 0.4–0.6, 1.7, 1.8, 1.12 | 0.2 |
 | D · Daemon | 2.1–2.9 | 0.3, then per item |
 | E · App | 3.x, 4.6, 5.5 | 0.3 (builds against the stub daemon) |
 | F · Guidance | 4.1–4.5 | 1.3, 2.1 |
@@ -92,6 +92,8 @@ RPC methods (JSON-RPC 2.0, schema in `api/schema.json`, version string `treepool
 ---
 
 ## Phase 0 · Foundations (0.1 first, then 0.2–0.6 in parallel where dependencies allow, then Gate 0)
+
+Phase 0 build is authorized by the owner as of 2026-12-05 [S58]. Later phases are authorized at each gate.
 
 ### 0.1 Workspace scaffold and check script
 - **Owns:** root `Cargo.toml`, `rust-toolchain.toml`, `crates/*/Cargo.toml`, `scripts/check.sh`, `app/Package.swift`.
@@ -197,8 +199,13 @@ RPC methods (JSON-RPC 2.0, schema in `api/schema.json`, version string `treepool
 - **Test (S8):** kill at each step of creation and re-share, restart twice, no duplicate enrollment and no lost edit.
 - **Depends on:** 1.5, 1.10. It writes through the `JournalReader` trait and a file-backed journal in `core`. Item 2.1 later persists the same entries in SQLite without changing the trait.
 
+### 1.12 Build-heavy scenario on the clone arm
+- **Owns:** `crates/conformance/traces/build/`. **Produces:** S6 on the clone arm using the `BuildHeavy` fixture (item 0.4): a real build in each worktree at 10 worktrees, with the compiler cache shared.
+- **Test:** build output is correct against the oracle in every worktree. No stale artifact after an edit and rebuild. Generated files stay private to their worktree. Physical disk is recorded with the compiler cache shared, as a range with the setup used. **Scenarios:** S6.
+- **Depends on:** 1.5, 1.8.
+
 ### Gate 1
-Scenarios S1–S5 and S8 (creation, re-share) pass on the clone arm. Record the 10-worktree numbers in `docs/gates/gate-1.md`.
+Scenarios S1–S6 and S8 (creation, re-share) pass on the clone arm. Record the 10-worktree numbers in `docs/gates/gate-1.md`.
 
 ---
 
@@ -341,7 +348,7 @@ Signing, notarization, launchd agent, login item. Test on a clean machine. **Dep
 Never strand a dependent worktree. **Test:** upgrade with running worktrees, uninstall with managed ones. **Depends on:** 6.1, 2.9.
 
 ### 6.3 Launcher and workload pilot
-Orchestrator with both agents, Claude CLI, Codex desktop creation. Compare against plain Git on large tracked and build-heavy repos. Record bypasses, peak and retained disk, latency and recovery. **Depends on:** 6.1, Gate 5.
+Orchestrator with both agents, Claude CLI, Codex desktop creation. Compare against plain Git on large tracked and build-heavy repos. Rerun S6 (build-heavy, shared compiler cache) on those real repositories. Record bypasses, peak and retained disk, latency and recovery. **Depends on:** 6.1, Gate 5.
 
 ### 6.4 Scale ladder **[backend-dependent]**
 Run S3, S7, S11 at 1, 10, 50 and 200 worktrees on both arms. **Depends on:** 6.3.
@@ -356,7 +363,7 @@ Publish supported routes, known limits and the clone re-sharing limit. Block rel
 All work lives under `vfs/`. Each item writes its numbers to `docs/gates/`.
 
 ### V.0 Mount mechanism study
-Compare FSKit, macFUSE (both backends) and an NFS loopback mount: permissions, install steps, OS version needs, known limits. Output `docs/gates/vfs-mounts.md`. **Depends on:** Gate 0.
+Compare FSKit, macFUSE (both backends) and an NFS loopback mount: permissions, install steps, OS version needs, known limits. Output `docs/gates/vfs-mounts.md`. **Research only.** Installing any mount tooling (macFUSE, an FSKit extension or similar) needs separate explicit owner approval [S58]. **Depends on:** Gate 0.
 
 ### V.1 Read-only passthrough and 10-worktree measurement
 Mount a pinned tree at ten paths. Measure `git status`, a real build and an editor-style scan against plain Git. Targets set before the run. **Depends on:** V.0.
@@ -380,16 +387,22 @@ Run the four tests from the design on the 10-worktree fixture. Write the decisio
 
 ## Worker rules
 
-1. Pick an item whose dependencies are done and whose owned paths nobody else holds. Mark it claimed in `docs/gates/board.md`.
+1. Pick an item whose dependencies are done and whose owned paths nobody else holds. Claims and state are tracked in Orchestrator by the coordinating orchestrator, not in Git: take an item as the orchestrator assigns it and report state changes to it. Do not edit `docs/gates/board.md` to claim.
 2. Write the failing test first. Run it. Implement. Run `scripts/check.sh`.
 3. Stay inside the item's owned paths. A needed change elsewhere is a change request, not an edit.
 4. Report measurements with ranges and the setup used. Never paste file contents into logs.
-5. Do not stage, commit or publish without the owner authorizing that slice.
+5. Commit only on your own `ao/` branch and open a PR to main. Never merge and never push elsewhere. The owner merges. Phase 0 is authorized. Later-phase slices are authorized by the owner at each gate.
 6. If an acceptance test cannot pass, stop and record why. Do not weaken the test.
+7. Parallel branches must not edit `Cargo.lock` or the root `Cargo.toml` outside item 0.1, except to add dependencies their own crate needs. Resolve a `Cargo.lock` conflict by rebasing onto main and regenerating the lockfile with Cargo, never by hand-merging it. Each worktree builds in its own target directory.
+
+### Superseded worker rules (kept for history, 2026-12-05 [S58])
+
+- Old rule 1: "Mark it claimed in `docs/gates/board.md`." Replaced by Orchestrator-tracked claims. The board file no longer holds a claim table.
+- Old rule 5: "Do not stage, commit or publish without the owner authorizing that slice." Replaced by rule 5 above.
 
 ## Self-review notes
 
 - Spec coverage: every design section has an item. Goals map to 1.x, 2.7, 3–5. Re-sharing limits map to 1.9, 1.10 and the support matrix. The gate is V.6 and Gate 2.
-- Use-case coverage: UC1 to 1.7, UC2 to 1.8, UC3 to 2.7, 6.4, UC4 to 2.4, 4.x, 5.x. S1–S12 each appear in an item.
+- Use-case coverage: UC1 to 1.7, UC2 to 1.8, UC3 to 2.7, 6.4, UC4 to 2.4, 4.x, 5.x. S1–S12 each appear in an item. S6 (build-heavy) is built in 1.12 and rerun on real repositories in 6.3. Earlier text of this note claimed full coverage while S6 had no item. Item 1.12 closes that gap.
 - Contract names are consistent across items (`create_view`, `reshare`, `Coverage`, `Decision`).
 - Items marked backend-dependent: only 4.1, 5.4 and 6.4 may change after Gate 2.

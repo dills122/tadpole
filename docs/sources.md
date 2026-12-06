@@ -125,3 +125,5 @@ Live documentation below. Publication dates unverified. Project descriptions are
 [S56] Owner, private chat, 2026-12-05. Main use cases are normal Git worktree flows with pnpm-like disk savings, agent swarms and app-building agent flows producing many worktrees over time, several agents on the same repo and files, and an app that is the source of truth for reclaiming disk. No public URL.
 
 [S57] Owner, private chat, 2026-12-05. Approved the MVP design with both tracks and asked for the full backlog of sprints and work items. No public URL.
+
+[S58] Owner, private chat, 2026-12-05. Kickoff decisions: code lives in this repository, workers commit on `ao/` branches and open PRs to main with the owner merging, Phase 0 build authorized and later phases authorized at each gate, backlog patched (S6 item, board change, worker rules), and Track V item V.0 is research only with any mount tooling install needing separate explicit approval. No public URL.
