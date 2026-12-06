@@ -141,14 +141,14 @@ fn claims_cover_lfs_and_husky() {
     // Husky v8 layout: hooksPath .husky with a tracked executable post-checkout.
     assert_eq!(by_name("husky-v8")["engine"], "Delegate:PostCheckoutHook");
     assert_eq!(by_name("husky-v8")["plain_git_hook_ran"], true);
-    // Husky v9 layout: hooksPath .husky/_ is generated and untracked. The engine
-    // answers Eligible, yet plain Git runs the hook when `worktree add` is run
-    // from a worktree that holds `.husky/_` (relative hooksPath resolves from the
-    // invoking worktree's top, not the new one): a gap in the engine, reported in
-    // e0.md. Pinned here as the measured behaviour; flip these when it is fixed.
-    assert_eq!(by_name("husky-v9")["engine"], "Eligible");
+    // Husky v9 layout: hooksPath .husky/_ is generated and untracked. Plain Git
+    // runs the hook when `worktree add` is run from a worktree that holds
+    // `.husky/_` (relative hooksPath resolves from the invoking worktree's top,
+    // not the new one), and since E26 the engine reads that directory on disk
+    // and delegates. The first E0 run pinned the old answer (Eligible, a gap).
+    assert_eq!(by_name("husky-v9")["engine"], "Delegate:PostCheckoutHook");
     assert_eq!(by_name("husky-v9")["plain_git_hook_ran"], true);
-    assert_eq!(by_name("husky-v9")["engine_misses_hook"], true);
+    assert_eq!(by_name("husky-v9")["engine_misses_hook"], false);
     assert_eq!(by_name("husky-v9")["plain_git_hook_ran_from_subdir"], true);
     assert_eq!(
         by_name("husky-v9")["plain_git_hook_ran_from_linked_worktree"],
@@ -265,12 +265,12 @@ fn census_runs_on_a_disposable_clone() {
 #[test]
 fn relative_hooks_path_reports_what_the_invoking_worktree_holds() {
     use treepool_census::fixtures::Husky;
-    // v9: `.husky/_/post-checkout` exists in the main worktree only. The engine
-    // answers Eligible, the report says plain Git would find a hook.
+    // v9: `.husky/_/post-checkout` exists in the main worktree only. Since E26
+    // the engine reads it there and delegates; the report shows the on-disk fact.
     let fx = Fixture::husky(Husky::V9);
     let r = report(&fx);
     assert_eq!(r["hooks_path"], "relative");
-    assert_eq!(r["head_decision"], "Eligible");
+    assert_eq!(r["head_decision"], "Delegate:PostCheckoutHook");
     assert_eq!(
         r["relative_hooks_dir_in_invoking_worktree"]["post_checkout"],
         true

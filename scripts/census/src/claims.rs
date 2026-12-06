@@ -193,17 +193,18 @@ pub fn run_all(base: &Path) -> Vec<Value> {
         },
     ));
 
-    // Measured, not assumed: the first guess (the hook is absent in the new
-    // worktree, so Git runs nothing) was wrong. Git resolves a relative
-    // core.hooksPath from the top of the worktree it is invoked in, which for
-    // an agent working in the main checkout still holds `.husky/_`.
+    // Measured, not assumed: Git resolves a relative core.hooksPath from the top
+    // of the worktree it is invoked in, so an agent working in the main checkout
+    // still finds `.husky/_`. The first E0 run found the engine answering
+    // Eligible here (a gap, superseded); since E26 it reads the invoking
+    // worktree on disk and delegates.
     let fx = Fixture::husky_in(b, Husky::V9);
     out.push(record(
         "husky-v9",
         "core.hooksPath=.husky/_ (generated, ignored); user hooks tracked in .husky/",
         &probe(&fx),
         &Expect {
-            engine: "Eligible",
+            engine: "Delegate:PostCheckoutHook",
             hook_ran: Some(true),
         },
     ));
