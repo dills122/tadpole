@@ -27,6 +27,7 @@ run_step "cargo clippy --workspace --all-targets -- -D warnings" \
     cargo clippy --workspace --all-targets -- -D warnings
 run_step "cargo test --workspace" cargo test --workspace
 run_step "swift build (app/)" bash -c 'cd "$1/app" && swift build' _ "$ROOT"
+run_step "swift test (app/)" bash -c 'cd "$1/app" && swift test' _ "$ROOT"
 
 CURRENT="(done)"
 echo "check.sh OK"
