@@ -2,6 +2,7 @@
 
 pub mod backend;
 pub mod clone;
+pub mod git;
 pub mod types;
 
 /// Crate name, used by the scaffold smoke test until real types land (item 0.2).
