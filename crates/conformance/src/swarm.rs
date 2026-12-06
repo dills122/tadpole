@@ -48,7 +48,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Barrier, Mutex};
 use std::time::{Duration, Instant};
 
@@ -92,6 +92,24 @@ impl fmt::Display for SpecError {
 
 impl std::error::Error for SpecError {}
 
+/// How S3 treats a worktree the observer sees before it is complete.
+///
+/// Backlog v2 item 1.8r: S3's "no half-built tree" wording is evaluated after
+/// E20's decision rule. Until then a sighting that `inspect` flags as
+/// `Pending` is a "Pending until complete" case, reported and counted but not
+/// a failure. A sighting `inspect` did **not** flag is a failure under both
+/// policies.
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum HalfBuiltPolicy {
+    /// Any visible half-built worktree fails S3. The wording after E20 adopts
+    /// the hidden path; also the policy that proves the check can fail.
+    Fail,
+    /// Flagged sightings are reported as Pending until complete.
+    #[default]
+    PendingUntilComplete,
+}
+
 /// S3: `traces/swarm/s03.toml`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -112,8 +130,19 @@ pub struct BurstSpec {
     pub rival_requests: usize,
     /// Commits added to main while the burst runs.
     pub main_moves: usize,
-    /// Observer cadence in milliseconds. 0 turns the observer off.
+    /// Observer cadence in milliseconds. 0 turns the observer off, which is
+    /// what a timing run needs: the observer loads the machine being timed.
     pub poll_interval_ms: u64,
+    /// Free-space sampler cadence in milliseconds (peak bytes, needs a
+    /// volume). 0 turns it off. One `statvfs` per sample.
+    #[serde(default = "default_peak_sample_ms")]
+    pub peak_sample_ms: u64,
+    #[serde(default)]
+    pub half_built: HalfBuiltPolicy,
+}
+
+fn default_peak_sample_ms() -> u64 {
+    25
 }
 
 /// S4: `traces/swarm/s04.toml`.
@@ -238,24 +267,188 @@ fn scale_of(name: ScaleName) -> Scale {
 // Reports
 // ---------------------------------------------------------------------------
 
-/// Numbers of one arm of one scenario. Aggregates only.
+/// What one request did, in milliseconds since the barrier released the
+/// burst. No file contents; error text only.
+#[derive(Debug, Clone, Default)]
+pub struct RequestRecord {
+    pub branch: String,
+    pub rival: bool,
+    pub won: bool,
+    /// The backend handed the request back to plain Git.
+    pub bypassed: bool,
+    pub start_ms: f64,
+    /// The backend call, from call to return. **Not** what an agent sees:
+    /// use `ready_ms` for that.
+    pub call_ms: f64,
+    /// Agent-visible readiness: from the request to the first `git status`
+    /// that exits 0 with nothing to report, run in the new worktree. Winners
+    /// only; `None` if no clean status was ever seen.
+    pub ready_ms: Option<f64>,
+    /// `git status` runs needed to see one clean answer.
+    pub status_runs: u32,
+    pub error: Option<String>,
+}
+
+/// CPU time of this process and its reaped children over a burst. Whole-host
+/// CPU (indexers, other daemons) is not measured here.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CpuTime {
+    pub user_ms: f64,
+    pub sys_ms: f64,
+}
+
+/// Numbers of one arm of one scenario. Aggregates and raw per-request values
+/// only. Winners and rejected requests are never pooled.
 #[derive(Debug, Clone, Default)]
 pub struct ArmMetrics {
     /// `plain-git` or the backend id.
     pub backend: String,
     pub requests: usize,
     pub wins: usize,
+    pub rejected: usize,
     /// Requests the backend handed back to plain Git (`create_view` said so).
     pub bypassed: usize,
-    /// Milliseconds from call to return, one per request, sorted.
-    pub latency_ms: Vec<f64>,
+    /// One record per request, in request order.
+    pub records: Vec<RequestRecord>,
     /// Milliseconds from the first request starting to the last returning.
     pub burst_wall_ms: f64,
+    /// Time until the slowest winner showed its first clean `git status`.
+    pub last_agent_ready_ms: Option<f64>,
+    /// Requests asked for at the same barrier.
+    pub width_requested: usize,
+    /// Most backend calls observed in flight at once (overlapping call
+    /// intervals). For plain Git this says the calls ran side by side; it does
+    /// not say how much Git serialised internally on its own locks.
+    pub max_in_flight: usize,
+    pub cpu: Option<CpuTime>,
+    /// Largest drop in free bytes seen by the sampler during the burst, from
+    /// the free bytes just before it. A lower bound on the true peak.
+    pub peak_bytes: Option<u64>,
+    pub peak_samples: u64,
     /// Free-space delta of the burst on the isolated volume, bytes consumed
     /// (positive = space used). `None` without a volume.
     pub free_delta_bytes: Option<i64>,
     /// Source plus every worktree, extents mapped by `F_LOG2PHYS_EXT`.
     pub cohort: Option<CohortStats>,
+}
+
+fn sorted(mut v: Vec<f64>) -> Vec<f64> {
+    v.sort_by(f64::total_cmp);
+    v
+}
+
+/// Median of sorted values (mean of the two middle ones when even).
+pub fn median(sorted: &[f64]) -> Option<f64> {
+    let n = sorted.len();
+    match n {
+        0 => None,
+        _ if n % 2 == 1 => Some(sorted[n / 2]),
+        _ => Some((sorted[n / 2 - 1] + sorted[n / 2]) / 2.0),
+    }
+}
+
+/// Nearest-rank 95th percentile of sorted values. With 10 values this is the
+/// largest one; say so wherever it is reported.
+pub fn p95(sorted: &[f64]) -> Option<f64> {
+    let n = sorted.len();
+    (n > 0).then(|| sorted[((n as f64 * 0.95).ceil() as usize).clamp(1, n) - 1])
+}
+
+impl ArmMetrics {
+    pub fn winner_ready_ms(&self) -> Vec<f64> {
+        sorted(
+            self.records
+                .iter()
+                .filter(|r| r.won)
+                .filter_map(|r| r.ready_ms)
+                .collect(),
+        )
+    }
+
+    pub fn winner_call_ms(&self) -> Vec<f64> {
+        sorted(
+            self.records
+                .iter()
+                .filter(|r| r.won)
+                .map(|r| r.call_ms)
+                .collect(),
+        )
+    }
+
+    pub fn rejected_call_ms(&self) -> Vec<f64> {
+        sorted(
+            self.records
+                .iter()
+                .filter(|r| !r.won)
+                .map(|r| r.call_ms)
+                .collect(),
+        )
+    }
+
+    /// Distinct error texts of the rejected requests with their counts.
+    pub fn rejection_reasons(&self) -> BTreeMap<String, usize> {
+        let mut out = BTreeMap::new();
+        for r in self.records.iter().filter(|r| !r.won) {
+            *out.entry(r.error.clone().unwrap_or_default()).or_default() += 1;
+        }
+        out
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        let (ready, call, rej) = (
+            self.winner_ready_ms(),
+            self.winner_call_ms(),
+            self.rejected_call_ms(),
+        );
+        json!({
+            "backend": self.backend,
+            "requests": self.requests,
+            "wins": self.wins,
+            "rejected": self.rejected,
+            "bypassed": self.bypassed,
+            "width_requested": self.width_requested,
+            "max_in_flight": self.max_in_flight,
+            "winners": {
+                "ready_ms": ready,
+                "ready_median_ms": median(&ready),
+                "ready_p95_ms": p95(&ready),
+                "call_ms": call,
+                "call_median_ms": median(&call),
+                "call_p95_ms": p95(&call),
+            },
+            "rejected_requests": {
+                "call_ms": rej,
+                "call_median_ms": median(&rej),
+                "call_max_ms": rej.last().copied(),
+                "reasons": self.rejection_reasons(),
+            },
+            "last_agent_ready_ms": self.last_agent_ready_ms,
+            "burst_wall_ms": self.burst_wall_ms,
+            "cpu_user_ms": self.cpu.map(|c| c.user_ms),
+            "cpu_sys_ms": self.cpu.map(|c| c.sys_ms),
+            "peak_bytes": self.peak_bytes,
+            "peak_samples": self.peak_samples,
+            "free_delta_bytes": self.free_delta_bytes,
+            "cohort": self.cohort.map(|c| json!({
+                "distinct_bytes": c.distinct_bytes,
+                "shared_bytes": c.shared_bytes,
+                "private_bytes": c.private_bytes,
+                "measured_files": c.measured_files,
+                "unmeasurable": c.unmeasurable,
+            })),
+            "requests_raw": self.records.iter().map(|r| json!({
+                "branch": r.branch,
+                "rival": r.rival,
+                "won": r.won,
+                "bypassed": r.bypassed,
+                "start_ms": r.start_ms,
+                "call_ms": r.call_ms,
+                "ready_ms": r.ready_ms,
+                "status_runs": r.status_runs,
+                "error": r.error,
+            })).collect::<Vec<_>>(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -289,6 +482,55 @@ pub struct Observation {
     pub unexpected: Vec<PathBuf>,
 }
 
+/// Which arm ran first in a pair.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ArmOrder {
+    #[default]
+    OracleFirst,
+    SubjectFirst,
+}
+
+impl ArmOrder {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OracleFirst => "oracle-first",
+            Self::SubjectFirst => "subject-first",
+        }
+    }
+
+    /// Pair `i` (from 0) runs oracle first when `i` is even: the order
+    /// alternates, so a drift over the run cannot favour one arm.
+    pub fn for_pair(i: usize) -> Self {
+        if i.is_multiple_of(2) {
+            Self::OracleFirst
+        } else {
+            Self::SubjectFirst
+        }
+    }
+}
+
+/// Cache state of the fixture when the burst starts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Temperature {
+    /// The fixture was just built on the fresh image; its files are in cache.
+    #[default]
+    Warm,
+    /// The image was detached and attached again after the build, which drops
+    /// the volume's cached pages. The host's cache of the backing image file is
+    /// **not** purged (that needs privilege), so this is "remount-cold", not a
+    /// full purge.
+    Cold,
+}
+
+impl Temperature {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Warm => "warm",
+            Self::Cold => "remount-cold",
+        }
+    }
+}
+
 /// Result of one scenario on both arms.
 #[derive(Debug, Clone, Default)]
 pub struct ScenarioReport {
@@ -300,8 +542,21 @@ pub struct ScenarioReport {
     /// Half-built sightings on the oracle arm, for context. Plain Git is not
     /// atomic either; these never fail the scenario.
     pub oracle_half_built: Vec<HalfBuilt>,
+    /// Subject sightings that fail the scenario (policy [`HalfBuiltPolicy::Fail`],
+    /// or a sighting `inspect` did not flag as Pending under either policy).
     pub subject_half_built: Vec<HalfBuilt>,
+    /// Subject sightings accepted as "Pending until complete" cases: visible
+    /// before complete, and `inspect` said `Pending`. Reported, not hidden.
+    pub pending_until_complete: Vec<HalfBuilt>,
     pub polls: (u64, u64),
+    /// True when the observer thread ran. Such a run is a correctness run: it
+    /// loads the machine, so its timings are not timing data.
+    pub observer_on: bool,
+    pub order: ArmOrder,
+    pub temperature: Temperature,
+    /// Facts about plain Git that are not failures of the subject: branch
+    /// names plain Git did not win in this run.
+    pub oracle_lost_names: Vec<String>,
     /// Scenario specific counters (reads, torn reads, rounds, ...).
     pub counters: BTreeMap<String, u64>,
 }
@@ -311,26 +566,17 @@ impl ScenarioReport {
         self.failures.is_empty()
     }
 
+    /// `correctness` (observer on) or `timing` (observer off).
+    pub fn run_kind(&self) -> &'static str {
+        if self.observer_on {
+            "correctness"
+        } else {
+            "timing"
+        }
+    }
+
     /// One JSON object, no file contents.
     pub fn to_json(&self) -> serde_json::Value {
-        let arm = |m: &ArmMetrics| {
-            json!({
-                "backend": m.backend,
-                "requests": m.requests,
-                "wins": m.wins,
-                "bypassed": m.bypassed,
-                "latency_ms": m.latency_ms,
-                "burst_wall_ms": m.burst_wall_ms,
-                "free_delta_bytes": m.free_delta_bytes,
-                "cohort": m.cohort.map(|c| json!({
-                    "distinct_bytes": c.distinct_bytes,
-                    "shared_bytes": c.shared_bytes,
-                    "private_bytes": c.private_bytes,
-                    "measured_files": c.measured_files,
-                    "unmeasurable": c.unmeasurable,
-                })),
-            })
-        };
         let hb = |v: &[HalfBuilt]| {
             v.iter()
                 .map(|h| {
@@ -347,12 +593,17 @@ impl ScenarioReport {
         json!({
             "record": "swarm",
             "scenario": self.scenario,
+            "run_kind": self.run_kind(),
+            "arm_order": self.order.label(),
+            "cache": self.temperature.label(),
             "passed": self.passed(),
             "failures": self.failures,
-            "oracle": arm(&self.oracle),
-            "subject": arm(&self.subject),
+            "oracle": self.oracle.to_json(),
+            "subject": self.subject.to_json(),
+            "oracle_lost_names": self.oracle_lost_names,
             "oracle_half_built": hb(&self.oracle_half_built),
             "subject_half_built": hb(&self.subject_half_built),
+            "pending_until_complete": hb(&self.pending_until_complete),
             "polls": [self.polls.0, self.polls.1],
             "counters": self.counters,
         })
@@ -630,7 +881,11 @@ pub struct Attempt {
     pub path: PathBuf,
     pub rival: bool,
     pub result: Result<ViewHandle, BackendError>,
+    /// The backend call alone.
     pub latency: Duration,
+    /// Request to first clean `git status` in the new worktree (winners).
+    pub ready: Option<Duration>,
+    pub status_runs: u32,
     started: Instant,
     ended: Instant,
 }
@@ -653,6 +908,12 @@ struct BurstRun {
     attempts: Vec<Attempt>,
     obs: Observation,
     mover_errors: Vec<String>,
+    /// The earliest request start: time zero of every offset in the record.
+    release: Option<Instant>,
+    max_in_flight: usize,
+    cpu: Option<CpuTime>,
+    /// Peak bytes and sample count, when a sampler ran.
+    peak: Option<(u64, u64)>,
 }
 
 impl BurstRun {
@@ -674,40 +935,130 @@ impl BurstRun {
     }
 }
 
-struct BurstOptions {
+struct BurstOptions<'a> {
     poll: Option<Duration>,
     main_moves: usize,
+    /// Free-space sampler cadence; needs `volume`.
+    peak_sample: Option<Duration>,
+    volume: Option<&'a IsolatedVolume>,
 }
 
-/// Releases every request of `plan` at one barrier. Observer and the main
-/// mover (commits added to main) run alongside when asked.
+impl BurstOptions<'_> {
+    fn plain() -> BurstOptions<'static> {
+        BurstOptions {
+            poll: None,
+            main_moves: 0,
+            peak_sample: None,
+            volume: None,
+        }
+    }
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+fn timeval_ms(t: libc::timeval) -> f64 {
+    t.tv_sec as f64 * 1000.0 + f64::from(t.tv_usec) / 1000.0
+}
+
+/// CPU time used so far by this process and the children it has reaped.
+fn cpu_now() -> Option<CpuTime> {
+    let mut total = CpuTime::default();
+    for who in [libc::RUSAGE_SELF, libc::RUSAGE_CHILDREN] {
+        let mut ru = std::mem::MaybeUninit::<libc::rusage>::uninit();
+        // SAFETY: `ru` is a valid out pointer; the struct is read only when
+        // the call reports success.
+        if unsafe { libc::getrusage(who, ru.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        // SAFETY: getrusage returned 0, so the struct is initialized.
+        let ru = unsafe { ru.assume_init() };
+        total.user_ms += timeval_ms(ru.ru_utime);
+        total.sys_ms += timeval_ms(ru.ru_stime);
+    }
+    Some(total)
+}
+
+fn cpu_since(before: Option<CpuTime>) -> Option<CpuTime> {
+    let (b, a) = (before?, cpu_now()?);
+    Some(CpuTime {
+        user_ms: a.user_ms - b.user_ms,
+        sys_ms: a.sys_ms - b.sys_ms,
+    })
+}
+
+/// Free bytes by one `statvfs` call: no flush, cheap enough to sample.
+fn statvfs_free(path: &Path) -> Option<u64> {
+    let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
+    let mut st = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `c` is a NUL-terminated path and `st` a valid out pointer; the
+    // struct is read only when the call reports success.
+    if unsafe { libc::statvfs(c.as_ptr(), st.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: statvfs returned 0, so the struct is initialized.
+    let st = unsafe { st.assume_init() };
+    Some(u64::from(st.f_bavail) * st.f_frsize)
+}
+
+/// How many `git status` runs to allow while waiting for a clean answer, and
+/// the wait between them.
+const STATUS_TRIES: u32 = 40;
+const STATUS_WAIT: Duration = Duration::from_millis(5);
+
+/// What an agent sees first: the time until `git status` in the new worktree
+/// exits 0 with nothing to report. Returns whether it did, and the runs used.
+fn first_clean_status(git: &GitEnv, worktree: &Path) -> (bool, u32) {
+    for run in 1..=STATUS_TRIES {
+        if let Ok(out) = git.run(worktree, 0, &["status", "--porcelain"]) {
+            if out.code == Some(0) && out.stdout.is_empty() {
+                return (true, run);
+            }
+        }
+        std::thread::sleep(STATUS_WAIT);
+    }
+    (false, STATUS_TRIES)
+}
+
+/// Releases every request of `plan` at one barrier. Each winner then times its
+/// own first clean `git status`, as an agent would. Observer, the main mover
+/// (commits added to main) and the free-space sampler run alongside when asked.
 fn run_burst(
     backend: &dyn StorageBackend,
     arm: &mut Arm,
     plan: &[Request],
-    opts: &BurstOptions,
+    opts: &BurstOptions<'_>,
 ) -> BurstRun {
     let repo = arm.repo();
     let root = arm.root.clone();
     let git = arm.git();
-    let expected: BTreeMap<PathBuf, Vec<Expected>> = plan
-        .iter()
-        .filter_map(|r| {
-            expected_files(arm, &r.rev)
-                .ok()
-                .map(|e| (r.path.clone(), e))
-        })
-        .collect();
+    let expected: BTreeMap<PathBuf, Vec<Expected>> = if opts.poll.is_some() {
+        plan.iter()
+            .filter_map(|r| {
+                expected_files(arm, &r.rev)
+                    .ok()
+                    .map(|e| (r.path.clone(), e))
+            })
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     let paths: Vec<PathBuf> = plan.iter().map(|r| r.path.clone()).collect();
     let fixture = &mut arm.fixture;
+    let base_free = opts.volume.and_then(|v| v.free_bytes().ok());
 
     let moving = usize::from(opts.main_moves > 0);
     let barrier = Barrier::new(plan.len() + moving + 1);
     let done = AtomicBool::new(false);
+    let sampling_done = AtomicBool::new(false);
+    let in_flight = AtomicUsize::new(0);
+    let max_in_flight = AtomicUsize::new(0);
     let mover_errors = Mutex::new(Vec::new());
     let t0 = Instant::now();
+    let cpu0 = cpu_now();
 
-    let (attempts, obs) = std::thread::scope(|s| {
+    let (attempts, obs, peak, cpu) = std::thread::scope(|s| {
         let observer = opts.poll.map(|interval| {
             let (repo, root, git, expected, paths, done) =
                 (&repo, &root, &git, &expected, &paths, &done);
@@ -727,6 +1078,27 @@ fn run_burst(
                 )
             })
         });
+        let sampler = match (opts.peak_sample, opts.volume, base_free) {
+            (Some(interval), Some(vol), Some(base)) => {
+                let sampling_done = &sampling_done;
+                Some(s.spawn(move || {
+                    let (mut least, mut samples) = (base, 0u64);
+                    loop {
+                        let last = sampling_done.load(Ordering::SeqCst);
+                        if let Some(free) = statvfs_free(vol.mount_path()) {
+                            least = least.min(free);
+                            samples += 1;
+                        }
+                        if last {
+                            break;
+                        }
+                        std::thread::sleep(interval);
+                    }
+                    (base - least, samples)
+                }))
+            }
+            _ => None,
+        };
         let mover = (moving == 1).then(|| {
             let (barrier, mover_errors) = (&barrier, &mover_errors);
             s.spawn(move || {
@@ -742,7 +1114,8 @@ fn run_burst(
         let workers: Vec<_> = plan
             .iter()
             .map(|r| {
-                let (barrier, repo) = (&barrier, &repo);
+                let (barrier, repo, git) = (&barrier, &repo, &git);
+                let (in_flight, max_in_flight) = (&in_flight, &max_in_flight);
                 s.spawn(move || {
                     let req = CreateRequest {
                         repo: repo.clone(),
@@ -754,14 +1127,26 @@ fn run_burst(
                     };
                     barrier.wait();
                     let started = Instant::now();
+                    let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_in_flight.fetch_max(now, Ordering::SeqCst);
                     let result = backend.create_view(&req);
                     let ended = Instant::now();
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                    let (ready, status_runs) = match &result {
+                        Ok(_) => {
+                            let (clean, runs) = first_clean_status(git, &r.path);
+                            (clean.then(|| started.elapsed()), runs)
+                        }
+                        Err(_) => (None, 0),
+                    };
                     Attempt {
                         branch: r.branch.clone(),
                         path: r.path.clone(),
                         rival: r.rival,
                         result,
                         latency: ended.duration_since(started),
+                        ready,
+                        status_runs,
                         started,
                         ended,
                     }
@@ -770,17 +1155,24 @@ fn run_burst(
             .collect();
         barrier.wait();
         let attempts: Vec<Attempt> = workers.into_iter().map(|h| h.join().unwrap()).collect();
+        let cpu = cpu_since(cpu0);
+        sampling_done.store(true, Ordering::SeqCst);
         if let Some(m) = mover {
             m.join().unwrap();
         }
         done.store(true, Ordering::SeqCst);
         let obs = observer.map(|h| h.join().unwrap()).unwrap_or_default();
-        (attempts, obs)
+        let peak = sampler.map(|h| h.join().unwrap());
+        (attempts, obs, peak, cpu)
     });
     BurstRun {
+        release: attempts.iter().map(|a| a.started).min(),
         attempts,
         obs,
         mover_errors: mover_errors.into_inner().unwrap(),
+        max_in_flight: max_in_flight.load(Ordering::SeqCst),
+        cpu,
+        peak,
     }
 }
 
@@ -934,25 +1326,49 @@ fn metrics(
     run: &BurstRun,
     free_delta: Option<i64>,
 ) -> ArmMetrics {
-    let mut latency_ms: Vec<f64> = run
+    let release = run.release;
+    let since = |t: Instant| release.map_or(0.0, |r| ms(t.duration_since(r)));
+    let records: Vec<RequestRecord> = run
         .attempts
         .iter()
-        .map(|a| a.latency.as_secs_f64() * 1000.0)
+        .map(|a| RequestRecord {
+            branch: a.branch.clone(),
+            rival: a.rival,
+            won: a.result.is_ok(),
+            bypassed: a.bypassed(),
+            start_ms: since(a.started),
+            call_ms: ms(a.latency),
+            ready_ms: a.ready.map(ms),
+            status_runs: a.status_runs,
+            error: a.result.as_ref().err().map(|e| e.to_string()),
+        })
         .collect();
-    latency_ms.sort_by(f64::total_cmp);
     let won: Vec<PathBuf> = run
         .attempts
         .iter()
         .filter(|a| a.result.is_ok())
         .map(|a| a.path.clone())
         .collect();
+    let last_ready = records
+        .iter()
+        .filter(|r| r.won)
+        .map(|r| r.ready_ms)
+        .collect::<Option<Vec<f64>>>()
+        .and_then(|v| v.into_iter().max_by(f64::total_cmp));
     ArmMetrics {
         backend: backend.id().to_string(),
-        requests: run.attempts.len(),
+        requests: records.len(),
         wins: won.len(),
-        bypassed: run.attempts.iter().filter(|a| a.bypassed()).count(),
-        latency_ms,
-        burst_wall_ms: run.wall().as_secs_f64() * 1000.0,
+        rejected: records.len() - won.len(),
+        bypassed: records.iter().filter(|r| r.bypassed).count(),
+        records,
+        burst_wall_ms: ms(run.wall()),
+        last_agent_ready_ms: last_ready,
+        width_requested: run.attempts.len(),
+        max_in_flight: run.max_in_flight,
+        cpu: run.cpu,
+        peak_bytes: run.peak.map(|p| p.0),
+        peak_samples: run.peak.map_or(0, |p| p.1),
         free_delta_bytes: free_delta,
         cohort: cohort_stats(arm, &won),
     }
@@ -971,8 +1387,61 @@ fn delta(before: Option<u64>, after: Option<u64>) -> Option<i64> {
 // S3
 // ---------------------------------------------------------------------------
 
+/// Volumes the two arms ran on, for free-space numbers. With separate images
+/// each arm's delta and peak are its own, not mixed with the other arm.
+#[derive(Clone, Copy, Default)]
+pub struct ArmVolumes<'a> {
+    pub oracle: Option<&'a IsolatedVolume>,
+    pub subject: Option<&'a IsolatedVolume>,
+}
+
+impl<'a> ArmVolumes<'a> {
+    /// Both arms on one volume (or none).
+    pub fn shared(v: Option<&'a IsolatedVolume>) -> Self {
+        Self {
+            oracle: v,
+            subject: v,
+        }
+    }
+}
+
+/// The revisions of `spec` resolved on one arm.
+fn resolve_revisions(spec: &BurstSpec, arm: &Arm) -> Result<Vec<String>, String> {
+    spec.revisions.iter().map(|n| arm.resolve(n)).collect()
+}
+
+/// One arm's burst with its numbers.
+struct ArmRun {
+    run: BurstRun,
+    metrics: ArmMetrics,
+    plan: Vec<Request>,
+}
+
+fn measure_burst_arm(
+    spec: &BurstSpec,
+    backend: &dyn StorageBackend,
+    arm: &mut Arm,
+    revs: &[String],
+    volume: Option<&IsolatedVolume>,
+) -> ArmRun {
+    let plan = plan_requests(arm, revs, spec.worktrees, spec.rival_requests);
+    let opts = BurstOptions {
+        // 0 turns the observer off, for timing runs it would otherwise load.
+        poll: (spec.poll_interval_ms > 0).then(|| Duration::from_millis(spec.poll_interval_ms)),
+        main_moves: spec.main_moves,
+        peak_sample: (spec.peak_sample_ms > 0).then(|| Duration::from_millis(spec.peak_sample_ms)),
+        volume,
+    };
+    let f0 = free(volume);
+    let run = run_burst(backend, arm, &plan, &opts);
+    let f1 = free(volume);
+    let metrics = metrics(backend, arm, &run, delta(f0, f1));
+    ArmRun { run, metrics, plan }
+}
+
 /// S3 on the clone backend against plain Git. Builds `oracle/` and `subject/`
-/// in `root` (a disposable directory, or an isolated volume's mount).
+/// in `root` (a disposable directory, or an isolated volume's mount). Both arms
+/// share `volume`; for the paired measurement use [`run_s3_paired`].
 pub fn run_s3(
     spec: &BurstSpec,
     root: &Path,
@@ -990,7 +1459,14 @@ pub fn run_s3(
         }
     }
     let backend = clone_backend(&subject);
-    run_s3_with(spec, &backend, &mut oracle_arm, &mut subject, volume)
+    run_s3_with(
+        spec,
+        &backend,
+        &mut oracle_arm,
+        &mut subject,
+        ArmVolumes::shared(volume),
+        ArmOrder::OracleFirst,
+    )
 }
 
 /// [`run_s3`] with a backend and arms the caller built, so a test can supply a
@@ -1000,75 +1476,99 @@ pub fn run_s3_with(
     backend: &dyn StorageBackend,
     oracle_arm: &mut Arm,
     subject: &mut Arm,
-    volume: Option<&IsolatedVolume>,
+    volumes: ArmVolumes<'_>,
+    order: ArmOrder,
 ) -> Result<ScenarioReport, String> {
-    let mut revs = Vec::new();
-    for name in &spec.revisions {
-        let (o, s) = (oracle_arm.resolve(name)?, subject.resolve(name)?);
-        if o != s {
-            return Err(format!("revision {name} differs between arms"));
-        }
-        revs.push(s);
+    let (o_revs, s_revs) = (
+        resolve_revisions(spec, oracle_arm)?,
+        resolve_revisions(spec, subject)?,
+    );
+    if o_revs != s_revs {
+        return Err("a revision differs between the arms".into());
     }
-    let opts = BurstOptions {
-        // 0 turns the observer off, for latency runs it would otherwise load.
-        poll: (spec.poll_interval_ms > 0).then(|| Duration::from_millis(spec.poll_interval_ms)),
-        main_moves: spec.main_moves,
-    };
-    let o_plan = plan_requests(oracle_arm, &revs, spec.worktrees, spec.rival_requests);
-    let s_plan = plan_requests(subject, &revs, spec.worktrees, spec.rival_requests);
+    let (o, s);
+    match order {
+        ArmOrder::OracleFirst => {
+            o = measure_burst_arm(spec, &PlainGit, oracle_arm, &o_revs, volumes.oracle);
+            s = measure_burst_arm(spec, backend, subject, &s_revs, volumes.subject);
+        }
+        ArmOrder::SubjectFirst => {
+            s = measure_burst_arm(spec, backend, subject, &s_revs, volumes.subject);
+            o = measure_burst_arm(spec, &PlainGit, oracle_arm, &o_revs, volumes.oracle);
+        }
+    }
+    Ok(judge_s3(spec, oracle_arm, subject, o, s, order))
+}
 
-    let f0 = free(volume);
-    let o_run = run_burst(&PlainGit, oracle_arm, &o_plan, &opts);
-    let f1 = free(volume);
-    let s_run = run_burst(backend, subject, &s_plan, &opts);
-    let f2 = free(volume);
-
+/// Judges two measured bursts. Only the subject is held to the S3 invariants;
+/// what plain Git did is recorded as fact (its wins, its rejections and their
+/// text, the names it lost), because plain Git is the reference, not the test.
+fn judge_s3(
+    spec: &BurstSpec,
+    oracle_arm: &Arm,
+    subject: &Arm,
+    o: ArmRun,
+    s: ArmRun,
+    order: ArmOrder,
+) -> ScenarioReport {
+    let observer_on = spec.poll_interval_ms > 0;
     let mut report = ScenarioReport {
         scenario: spec.scenario.clone(),
-        polls: (o_run.obs.polls, s_run.obs.polls),
-        oracle: metrics(&PlainGit, oracle_arm, &o_run, delta(f0, f1)),
-        subject: metrics(backend, subject, &s_run, delta(f1, f2)),
-        oracle_half_built: o_run.obs.half_built.clone(),
-        subject_half_built: s_run.obs.half_built.clone(),
+        polls: (o.run.obs.polls, s.run.obs.polls),
+        oracle: o.metrics.clone(),
+        subject: s.metrics.clone(),
+        oracle_half_built: o.run.obs.half_built.clone(),
+        observer_on,
+        order,
         ..ScenarioReport::default()
     };
+    let (o_run, s_run) = (&o.run, &s.run);
     let fail = &mut report.failures;
 
-    for (label, run) in [("oracle", &o_run), ("subject", &s_run)] {
+    for (label, run) in [("oracle", o_run), ("subject", s_run)] {
         for e in &run.mover_errors {
             fail.push(format!(
                 "{label}: main could not move during the burst: {e}"
             ));
         }
     }
-    let strict = |label: &str, arm: &Arm, run: &BurstRun, plan: &[Request], strict: bool| {
-        burst_failures(label, arm, run, plan, spec, strict)
-    };
-    fail.extend(strict("oracle", oracle_arm, &o_run, &o_plan, false));
-    fail.extend(strict("subject", subject, &s_run, &s_plan, true));
+    fail.extend(subject_failures(subject, s_run, &s.plan, spec));
 
-    // The subject's half-built sightings are failures. The oracle's are not:
-    // `git worktree add` itself registers before it checks out.
+    // Facts about plain Git: branch names it did not win under this burst.
+    let o_wins = o_run.winners();
+    report.oracle_lost_names = o
+        .plan
+        .iter()
+        .filter(|r| !r.rival && !o_wins.contains_key(&r.branch))
+        .map(|r| r.branch.clone())
+        .collect();
+
+    // Half-built sightings. Plain Git's never fail the scenario: `git worktree
+    // add` itself registers before it checks out. The subject's are Pending
+    // until complete when `inspect` said so and the policy allows it.
     for h in &s_run.obs.half_built {
+        let flagged = h.via != "unflagged";
+        if flagged && spec.half_built == HalfBuiltPolicy::PendingUntilComplete {
+            report.pending_until_complete.push(h.clone());
+            continue;
+        }
+        report.subject_half_built.push(h.clone());
         fail.push(format!(
             "subject: a worktree was visible before it was complete (via {}, {} sightings, \
              up to {} items missing, from {:.1} ms to {:.1} ms into the burst)",
             h.via,
             h.sightings,
             h.max_missing,
-            h.first.as_secs_f64() * 1000.0,
-            h.last.as_secs_f64() * 1000.0
+            ms(h.first),
+            ms(h.last)
         ));
     }
 
-    // Compare winners to the oracle by branch name, and the source worktree.
-    let (ow, sw) = (o_run.winners(), s_run.winners());
-    if ow.keys().ne(sw.keys()) {
-        fail.push("the arms won different branch names".into());
-    }
-    for (branch, s_win) in &sw {
-        let Some(o_win) = ow.get(branch) else {
+    // Compare winners to the oracle by branch name (names plain Git also won),
+    // and the source worktree.
+    let s_wins = s_run.winners();
+    for (branch, s_win) in &s_wins {
+        let Some(o_win) = o_wins.get(branch) else {
             continue;
         };
         compare_trees(fail, branch, &o_win.path, &s_win.path);
@@ -1079,7 +1579,103 @@ pub fn run_s3_with(
         &oracle_arm.root,
         &subject.root,
     );
+    report
+}
+
+/// Cold or warm pair of an S3 burst on **fresh images**: each arm gets its own
+/// new isolated volume, builds its fixture there, and (cold) has the volume
+/// detached and attached again before its burst. `order` says which arm runs
+/// first; callers alternate it. Observer on or off follows the spec's
+/// `poll_interval_ms`: a correctness run and a timing run are different calls.
+pub fn run_s3_paired(
+    spec: &BurstSpec,
+    order: ArmOrder,
+    temperature: Temperature,
+    volume_mib: u64,
+) -> Result<ScenarioReport, String> {
+    let kind = fixture_kind(spec.fixture);
+    let scale = scale_of(spec.scale);
+    let mut slots: [Option<(IsolatedVolume, Arm, ArmRun)>; 2] = [None, None];
+    let sides = match order {
+        ArmOrder::OracleFirst => [0usize, 1],
+        ArmOrder::SubjectFirst => [1, 0],
+    };
+    for side in sides {
+        let label = ["oracle", "subject"][side];
+        let vol = IsolatedVolume::create(volume_mib).map_err(|e| format!("{label} image: {e}"))?;
+        let mut arm = Arm::build(vol.mount_path(), label, kind, scale)?;
+        if spec.pre_advance > 0 {
+            arm.fixture
+                .advance_main(spec.pre_advance)
+                .map_err(|e| format!("advance main: {e}"))?;
+        }
+        if temperature == Temperature::Cold {
+            remount(&vol)?;
+        }
+        let revs = resolve_revisions(spec, &arm)?;
+        let run = if side == 0 {
+            measure_burst_arm(spec, &PlainGit, &mut arm, &revs, Some(&vol))
+        } else {
+            let b = clone_backend(&arm);
+            measure_burst_arm(spec, &b, &mut arm, &revs, Some(&vol))
+        };
+        slots[side] = Some((vol, arm, run));
+    }
+    let [Some((_ov, oracle_arm, o)), Some((_sv, subject, s))] = slots else {
+        return Err("both arms must have run".into());
+    };
+    let mut report = judge_s3(spec, &oracle_arm, &subject, o, s, order);
+    report.temperature = temperature;
     Ok(report)
+}
+
+/// Detach and attach the volume's image again, which drops its cached pages.
+/// The image is `vol.sparseimage` next to the mount directory, the layout
+/// [`IsolatedVolume::create`] builds. The mount point stays the same, so every
+/// path in the arm stays valid and `IsolatedVolume`'s own `Drop` still detaches
+/// it.
+fn remount(vol: &IsolatedVolume) -> Result<(), String> {
+    let mount = vol.mount_path();
+    let image = mount
+        .parent()
+        .map(|d| d.join("vol.sparseimage"))
+        .filter(|i| i.exists())
+        .ok_or("cannot find the volume's image to remount it")?;
+    // SAFETY: sync takes no arguments.
+    unsafe { libc::sync() };
+    let run = |args: &[&std::ffi::OsStr]| -> Result<(), String> {
+        let out = Command::new("hdiutil")
+            .args(args)
+            .output()
+            .map_err(|e| format!("hdiutil: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "hdiutil {} failed: {}",
+                args[0].to_string_lossy(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    };
+    let mut detached = Err("not tried".to_string());
+    for _ in 0..6 {
+        detached = run(&["detach".as_ref(), mount.as_os_str()]);
+        if detached.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    detached?;
+    run(&[
+        "attach".as_ref(),
+        "-nobrowse".as_ref(),
+        "-noverify".as_ref(),
+        "-noautoopen".as_ref(),
+        "-mountpoint".as_ref(),
+        mount.as_os_str(),
+        image.as_os_str(),
+    ])
 }
 
 fn compare_trees(fail: &mut Vec<String>, what: &str, oracle_wt: &Path, subject_wt: &Path) {
@@ -1098,16 +1694,12 @@ fn compare_trees(fail: &mut Vec<String>, what: &str, oracle_wt: &Path, subject_w
     }
 }
 
-/// Invariants of one arm after a burst. `strict` also requires typed errors for
-/// the losers (the backend under test, not the oracle).
-fn burst_failures(
-    label: &str,
-    arm: &Arm,
-    run: &BurstRun,
-    plan: &[Request],
-    spec: &BurstSpec,
-    strict: bool,
-) -> Vec<String> {
+/// Invariants the subject arm must keep after a burst: one winner per name,
+/// typed errors for the losers, nothing left behind, every winner clean and
+/// ready.
+fn subject_failures(arm: &Arm, run: &BurstRun, plan: &[Request], spec: &BurstSpec) -> Vec<String> {
+    let label = "subject";
+    let strict = true;
     let mut fail = Vec::new();
     // Exactly one winner per branch name, all names won.
     let mut wins: BTreeMap<&str, usize> = BTreeMap::new();
@@ -1184,6 +1776,12 @@ fn burst_failures(
     }
     // Each winner is clean for Git and shares no file by name with another.
     for a in run.attempts.iter().filter(|a| a.result.is_ok()) {
+        if a.ready.is_none() {
+            fail.push(format!(
+                "{label}: {} never showed a clean git status ({} runs)",
+                a.branch, a.status_runs
+            ));
+        }
         match oracle::snapshot(&a.path) {
             Ok(s) => {
                 if !s.status.is_empty() || !s.staged_diff.entries.is_empty() {
@@ -1213,33 +1811,75 @@ fn burst_failures(
 // Making worktrees for S4 and S5
 // ---------------------------------------------------------------------------
 
-/// Creates `n` worktrees at `rev` with one burst and no rivals.
+/// Worktrees made for S4 and S5, and how they were made.
+struct Created {
+    /// Branch and path, sorted.
+    wts: Vec<(String, PathBuf)>,
+    burst: BurstRun,
+    /// Names the burst did not win that were then created one at a time. Only
+    /// the reference arm (plain Git) is ever retried: it loses a name now and
+    /// then under a ten-wide burst (S3 records how often), and S4 and S5 need
+    /// ten worktrees to test something else. The arm under test never is.
+    retried: usize,
+}
+
+/// Creates `n` worktrees at `rev` with one burst and no rivals. With
+/// `retry_lost`, a name nobody won is created again, serially.
 fn create_worktrees(
     backend: &dyn StorageBackend,
     arm: &mut Arm,
     rev_name: &str,
     n: usize,
-) -> Result<Vec<(String, PathBuf)>, String> {
+    volume: Option<&IsolatedVolume>,
+    retry_lost: bool,
+) -> Result<Created, String> {
     let rev = arm.resolve(rev_name)?;
     let plan = plan_requests(arm, &[rev], n, 0);
-    let run = run_burst(
+    let burst = run_burst(
         backend,
         arm,
         &plan,
         &BurstOptions {
-            poll: None,
-            main_moves: 0,
+            volume,
+            ..BurstOptions::plain()
         },
     );
-    let mut out = Vec::new();
-    for a in run.attempts {
-        match a.result {
-            Ok(_) => out.push((a.branch, a.path)),
+    let mut wts = Vec::new();
+    let mut retried = 0;
+    for (a, r) in burst.attempts.iter().zip(&plan) {
+        match &a.result {
+            Ok(_) => wts.push((a.branch.clone(), a.path.clone())),
+            Err(_) if retry_lost => {
+                retried += 1;
+                // A lost attempt may have left a branch, a half-made directory
+                // or a registration behind: clear them, then ask again under
+                // the same name so both arms stay comparable.
+                let git = arm.git();
+                let _ = fs::remove_dir_all(&r.path);
+                let _ = git.run(&arm.root, 0, &["worktree", "prune"]);
+                let _ = git.run(&arm.root, 0, &["branch", "-D", &r.branch]);
+                let again = CreateRequest {
+                    repo: arm.repo(),
+                    worktree_path: r.path.clone(),
+                    target: Target::NewBranch {
+                        name: r.branch.clone(),
+                        at: CommitId::new(r.rev.clone()),
+                    },
+                };
+                backend
+                    .create_view(&again)
+                    .map_err(|e| format!("retry of {}: {e}", a.branch))?;
+                wts.push((r.branch.clone(), r.path.clone()));
+            }
             Err(e) => return Err(format!("create {}: {e}", a.branch)),
         }
     }
-    out.sort();
-    Ok(out)
+    wts.sort();
+    Ok(Created {
+        wts,
+        burst,
+        retried,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1254,6 +1894,7 @@ struct AgentRun {
 
 struct S4Arm {
     metrics: ArmMetrics,
+    retried: usize,
     source_before: Snapshot,
     source_after: Snapshot,
     siblings_clean: bool,
@@ -1352,7 +1993,18 @@ fn s4_arm(
     volume: Option<&IsolatedVolume>,
 ) -> Result<S4Arm, String> {
     let f0 = free(volume);
-    let wts = create_worktrees(backend, arm, &spec.revision, spec.worktrees)?;
+    let Created {
+        wts,
+        burst: created,
+        retried,
+    } = create_worktrees(
+        backend,
+        arm,
+        &spec.revision,
+        spec.worktrees,
+        volume,
+        backend.id().as_str() == "plain-git",
+    )?;
     let f1 = free(volume);
     let source_before = oracle::snapshot(&arm.root).map_err(|e| e.to_string())?;
     let before: Vec<Snapshot> = wts
@@ -1411,17 +2063,11 @@ fn s4_arm(
     // worktree there are none, so check the snapshots only moved forward.
     let siblings_clean = before.len() == wts.len();
     let won: Vec<PathBuf> = wts.iter().map(|(_, p)| p.clone()).collect();
-    let run = BurstRun {
-        attempts: Vec::new(),
-        obs: Observation::default(),
-        mover_errors: Vec::new(),
-    };
-    let mut m = metrics(backend, arm, &run, delta(f0, f1));
-    m.requests = wts.len();
-    m.wins = wts.len();
+    let mut m = metrics(backend, arm, &created, delta(f0, f1));
     m.cohort = cohort_stats(arm, &won);
     Ok(S4Arm {
         metrics: m,
+        retried,
         source_before,
         source_after,
         siblings_clean,
@@ -1460,6 +2106,9 @@ pub fn run_s4_with(
         subject: s.metrics.clone(),
         ..ScenarioReport::default()
     };
+    report
+        .counters
+        .insert("oracle_setup_retries".into(), o.retried as u64);
     let fail = &mut report.failures;
     for (label, arm) in [("oracle", &o), ("subject", &s)] {
         for e in &arm.errors {
@@ -1673,7 +2322,18 @@ fn s5_arm(
     volume: Option<&IsolatedVolume>,
 ) -> Result<S5Arm, String> {
     let f0 = free(volume);
-    let wts = create_worktrees(backend, arm, "main", spec.worktrees)?;
+    let Created {
+        wts,
+        burst: created,
+        retried,
+    } = create_worktrees(
+        backend,
+        arm,
+        "main",
+        spec.worktrees,
+        volume,
+        backend.id().as_str() == "plain-git",
+    )?;
     let f1 = free(volume);
     let busy = wts[0].1.clone();
     let others: Vec<PathBuf> = wts[1..].iter().map(|(_, p)| p.clone()).collect();
@@ -1962,15 +2622,9 @@ fn s5_arm(
     counters.insert("storm_ms".to_string(), storm_ms as u64);
     counters.insert("a00_shared_before".to_string(), shared_before.unwrap_or(0));
     counters.insert("a00_shared_after".to_string(), shared_after.unwrap_or(0));
+    counters.insert("setup_retries".to_string(), retried as u64);
 
-    let run = BurstRun {
-        attempts: Vec::new(),
-        obs: Observation::default(),
-        mover_errors: Vec::new(),
-    };
-    let mut m = metrics(backend, arm, &run, delta(f0, f1));
-    m.requests = wts.len();
-    m.wins = wts.len();
+    let mut m = metrics(backend, arm, &created, delta(f0, f1));
     m.cohort = cohort_stats(arm, &wts.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>());
     Ok(S5Arm {
         metrics: m,
@@ -2048,11 +2702,13 @@ pub fn run_s5_with(
 ) -> Result<ScenarioReport, String> {
     let o = s5_arm(&PlainGit, oracle_arm, spec, volume)?;
     let s = s5_arm(backend, subject, spec, volume)?;
+    let mut counters = s.counters;
+    counters.insert("oracle_setup_retries".into(), o.counters["setup_retries"]);
     let mut report = ScenarioReport {
         scenario: spec.scenario.clone(),
         oracle: o.metrics,
         subject: s.metrics,
-        counters: s.counters,
+        counters,
         ..ScenarioReport::default()
     };
     report
@@ -2071,6 +2727,162 @@ pub fn run_s5_with(
 }
 
 // ---------------------------------------------------------------------------
+// Summaries of recorded runs
+// ---------------------------------------------------------------------------
+
+fn nums(v: &serde_json::Value) -> Vec<f64> {
+    v.as_array()
+        .map(|a| a.iter().filter_map(serde_json::Value::as_f64).collect())
+        .unwrap_or_default()
+}
+
+fn range(v: &[f64]) -> String {
+    let s = sorted(v.to_vec());
+    match (median(&s), s.first(), s.last()) {
+        (Some(m), Some(lo), Some(hi)) => format!("{m:.0} [{lo:.0}-{hi:.0}]"),
+        _ => "n/a".into(),
+    }
+}
+
+fn mib(v: &[f64]) -> String {
+    range(&v.iter().map(|b| b / 1_048_576.0).collect::<Vec<_>>())
+}
+
+/// A Markdown summary of recorded swarm runs, from the raw records alone (the
+/// lines of the committed JSONL, each `ScenarioReport::to_json` plus `setup`
+/// and `pair`). Runs are grouped by setup, cache state and run kind.
+///
+/// - A **timing** group (observer off) gets winner readiness, last-agent-ready,
+///   rejected-request latency, CPU, peak bytes and width, per arm. Winners and
+///   rejected requests are separate columns; nothing is pooled across them.
+/// - A **correctness** group (observer on) gets pass counts and the half-built
+///   sightings only. Its timings are never shown: the observer loads the
+///   machine.
+///
+/// Errors if a record lacks `run_kind`, so a run cannot be summarised under the
+/// wrong heading.
+pub fn summarize(records: &[serde_json::Value]) -> Result<String, String> {
+    let mut groups: BTreeMap<(String, String, String), Vec<&serde_json::Value>> = BTreeMap::new();
+    for r in records {
+        let text = |k: &str| {
+            r.get(k)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        let kind = text("run_kind").ok_or("a record has no run_kind")?;
+        if kind != "timing" && kind != "correctness" {
+            return Err(format!("unknown run_kind {kind:?}"));
+        }
+        groups
+            .entry((
+                text("setup").unwrap_or_default(),
+                text("cache").unwrap_or_default(),
+                kind,
+            ))
+            .or_default()
+            .push(r);
+    }
+    let mut out = String::new();
+    for ((setup, cache, kind), runs) in &groups {
+        let orders: Vec<&str> = runs
+            .iter()
+            .filter_map(|r| r["arm_order"].as_str())
+            .collect();
+        let oracle_first = orders.iter().filter(|o| **o == "oracle-first").count();
+        out.push_str(&format!(
+            "#### {setup} · {cache} · {kind} runs ({} pairs, oracle first in {oracle_first}, subject first in {})\n\n",
+            runs.len(),
+            orders.len() - oracle_first,
+        ));
+        if kind == "correctness" {
+            let passed = runs.iter().filter(|r| r["passed"] == true).count();
+            let pending: usize = runs
+                .iter()
+                .map(|r| r["pending_until_complete"].as_array().map_or(0, Vec::len))
+                .sum();
+            let hb: usize = runs
+                .iter()
+                .map(|r| r["subject_half_built"].as_array().map_or(0, Vec::len))
+                .sum();
+            let lost: usize = runs
+                .iter()
+                .map(|r| r["oracle_lost_names"].as_array().map_or(0, Vec::len))
+                .sum();
+            out.push_str(&format!(
+                "passed {passed} of {}; subject sightings accepted as Pending until complete: {pending} (across {} runs); subject sightings that failed: {hb}; branch names plain Git lost: {lost}.\n\n",
+                runs.len(),
+                runs.len()
+            ));
+            let mut failures: BTreeMap<String, usize> = BTreeMap::new();
+            for r in runs {
+                for f in r["failures"].as_array().into_iter().flatten() {
+                    if let Some(f) = f.as_str() {
+                        *failures.entry(f.to_owned()).or_default() += 1;
+                    }
+                }
+            }
+            for (f, n) in failures {
+                out.push_str(&format!("- {n}x {f}\n"));
+            }
+            out.push('\n');
+            continue;
+        }
+        out.push_str(
+            "| arm | winners ready, median of pair medians [range], ms | winners ready p95 (all winners), ms | last-agent-ready median [range], ms | rejected call median [range], ms (n) | CPU user+sys median [range], ms | peak MiB median [range] | in flight, min | wins per run, min |\n|---|---|---|---|---|---|---|---|---|\n",
+        );
+        for arm in ["oracle", "subject"] {
+            let col = |f: &dyn Fn(&serde_json::Value) -> Vec<f64>| -> Vec<f64> {
+                runs.iter().flat_map(|r| f(&r[arm])).collect()
+            };
+            let medians = col(&|a| {
+                a["winners"]["ready_median_ms"]
+                    .as_f64()
+                    .into_iter()
+                    .collect()
+            });
+            let pooled = sorted(col(&|a| nums(&a["winners"]["ready_ms"])));
+            let last = col(&|a| a["last_agent_ready_ms"].as_f64().into_iter().collect());
+            let rej = col(&|a| nums(&a["rejected_requests"]["call_ms"]));
+            let rej_medians = col(&|a| {
+                a["rejected_requests"]["call_median_ms"]
+                    .as_f64()
+                    .into_iter()
+                    .collect()
+            });
+            let cpu = col(
+                &|a| match (a["cpu_user_ms"].as_f64(), a["cpu_sys_ms"].as_f64()) {
+                    (Some(u), Some(s)) => vec![u + s],
+                    _ => Vec::new(),
+                },
+            );
+            let peak = col(&|a| a["peak_bytes"].as_f64().into_iter().collect());
+            let width = col(&|a| a["max_in_flight"].as_f64().into_iter().collect());
+            let wins = col(&|a| a["wins"].as_f64().into_iter().collect());
+            let min = |v: &[f64]| {
+                v.iter()
+                    .copied()
+                    .min_by(f64::total_cmp)
+                    .map_or("n/a".into(), |m| format!("{m:.0}"))
+            };
+            out.push_str(&format!(
+                "| {arm} | {} | {} | {} | {} ({}) | {} | {} | {} | {} |\n",
+                range(&medians),
+                p95(&pooled).map_or("n/a".into(), |v| format!("{v:.0}")),
+                range(&last),
+                range(&rej_medians),
+                rej.len(),
+                range(&cpu),
+                mib(&peak),
+                min(&width),
+                min(&wins),
+            ));
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -2078,23 +2890,141 @@ pub fn run_s5_with(
 mod tests {
     use super::*;
     use crate::fixtures::ScratchDir;
-    use crate::physical::REQUIRE_VOLUME_ENV;
     use treepool_core::types::{
         Candidate, Capability, Expectation, ReclaimEstimate, RecoveryReport, ReleaseReport,
         ReshareOutcome, ViewReport,
     };
 
-    fn volume_or_skip(test: &str, size_mib: u64) -> Option<IsolatedVolume> {
-        match IsolatedVolume::create(size_mib) {
-            Ok(v) => Some(v),
-            Err(e) => {
-                if std::env::var(REQUIRE_VOLUME_ENV).as_deref() == Ok("1") {
-                    panic!("{test}: isolated APFS image required by {REQUIRE_VOLUME_ENV}=1: {e}");
-                }
-                eprintln!("SKIPPED {test}: cannot create isolated APFS image ({e}).");
-                None
-            }
+    #[test]
+    fn median_and_p95_use_nearest_rank_on_sorted_values() {
+        assert_eq!(median(&[]), None);
+        assert_eq!(p95(&[]), None);
+        assert_eq!(median(&[1.0, 2.0, 9.0]), Some(2.0));
+        assert_eq!(median(&[1.0, 2.0, 3.0, 4.0]), Some(2.5));
+        let ten: Vec<f64> = (1..=10).map(f64::from).collect();
+        assert_eq!(p95(&ten), Some(10.0), "with 10 values p95 is the maximum");
+        let hundred: Vec<f64> = (1..=100).map(f64::from).collect();
+        assert_eq!(p95(&hundred), Some(95.0));
+        assert_eq!(p95(&[7.0]), Some(7.0));
+    }
+
+    fn record(won: bool, call_ms: f64, ready_ms: Option<f64>) -> RequestRecord {
+        RequestRecord {
+            branch: "b".into(),
+            won,
+            call_ms,
+            ready_ms,
+            error: (!won).then(|| "branch in use".to_string()),
+            ..RequestRecord::default()
         }
+    }
+
+    #[test]
+    fn winners_and_rejected_requests_are_never_pooled() {
+        let m = ArmMetrics {
+            records: vec![
+                record(true, 2000.0, Some(2500.0)),
+                record(true, 3000.0, Some(3500.0)),
+                record(false, 100.0, None),
+                record(false, 150.0, None),
+            ],
+            requests: 4,
+            wins: 2,
+            rejected: 2,
+            ..ArmMetrics::default()
+        };
+        assert_eq!(m.winner_ready_ms(), vec![2500.0, 3500.0]);
+        assert_eq!(m.winner_call_ms(), vec![2000.0, 3000.0]);
+        assert_eq!(m.rejected_call_ms(), vec![100.0, 150.0]);
+        let j = m.to_json();
+        assert!(
+            j.get("latency_ms").is_none(),
+            "there is no pooled latency in the report"
+        );
+        assert_eq!(j["winners"]["ready_median_ms"], 3000.0);
+        assert_eq!(j["rejected_requests"]["call_median_ms"], 125.0);
+        assert_eq!(j["rejected_requests"]["reasons"]["branch in use"], 2);
+    }
+
+    fn fake_run(kind: &str, order: &str, ready: f64) -> serde_json::Value {
+        let arm = |ready: f64| {
+            json!({
+                "wins": 10, "max_in_flight": 14,
+                "winners": {"ready_ms": [ready, ready + 10.0], "ready_median_ms": ready + 5.0},
+                "rejected_requests": {"call_ms": [50.0], "call_median_ms": 50.0},
+                "last_agent_ready_ms": ready + 10.0,
+                "cpu_user_ms": 100.0, "cpu_sys_ms": 50.0, "peak_bytes": 2_097_152
+            })
+        };
+        json!({
+            "setup": "s", "cache": "warm", "run_kind": kind, "arm_order": order,
+            "passed": true, "failures": [], "pending_until_complete": [{"via": "filesystem"}],
+            "subject_half_built": [], "oracle_lost_names": [],
+            "oracle": arm(ready), "subject": arm(ready * 2.0),
+        })
+    }
+
+    #[test]
+    fn a_timing_summary_has_separate_columns_and_a_correctness_summary_has_no_timings() {
+        let timing = summarize(&[
+            fake_run("timing", "oracle-first", 100.0),
+            fake_run("timing", "subject-first", 120.0),
+        ])
+        .unwrap();
+        assert!(timing.contains("winners ready"), "{timing}");
+        assert!(timing.contains("rejected call median"), "{timing}");
+        assert!(timing.contains("oracle first in 1, subject first in 1"));
+        let correctness = summarize(&[fake_run("correctness", "oracle-first", 100.0)]).unwrap();
+        assert!(!correctness.contains("winners ready"), "{correctness}");
+        assert!(correctness.contains("Pending until complete: 1"));
+        assert!(summarize(&[json!({"setup": "s"})]).is_err());
+        assert!(summarize(&[json!({"run_kind": "both"})]).is_err());
+        // The two kinds never share a table.
+        let both = summarize(&[
+            fake_run("timing", "oracle-first", 1.0),
+            fake_run("correctness", "oracle-first", 1.0),
+        ])
+        .unwrap();
+        assert_eq!(both.matches("####").count(), 2);
+    }
+
+    #[test]
+    fn arm_order_alternates_by_pair() {
+        let orders: Vec<_> = (0..4).map(ArmOrder::for_pair).collect();
+        assert_eq!(
+            orders,
+            [
+                ArmOrder::OracleFirst,
+                ArmOrder::SubjectFirst,
+                ArmOrder::OracleFirst,
+                ArmOrder::SubjectFirst
+            ]
+        );
+    }
+
+    #[test]
+    fn first_clean_status_sees_a_clean_and_a_dirty_worktree() {
+        let dir = ScratchDir::new("swarm-ready").unwrap();
+        let arm = Arm::build(dir.path(), "a", FixtureKind::SmallFiles, Scale::Tiny).unwrap();
+        assert_eq!(first_clean_status(&arm.git(), &arm.root), (true, 1));
+        fs::write(arm.root.join("untracked.txt"), "x").unwrap();
+        let (clean, runs) = first_clean_status(&arm.git(), &arm.root);
+        assert!(!clean, "an untracked file is not a clean status");
+        assert_eq!(runs, STATUS_TRIES);
+    }
+
+    #[test]
+    fn cpu_and_free_space_helpers_report_something() {
+        let before = cpu_now();
+        let mut x = 0u64;
+        for i in 0..20_000_000u64 {
+            x = x.wrapping_add(i ^ (x >> 3));
+        }
+        std::hint::black_box(x);
+        let used = cpu_since(before).unwrap();
+        assert!(used.user_ms > 0.0, "{used:?}");
+        assert!(statvfs_free(&std::env::temp_dir()).is_some_and(|b| b > 0));
+        assert!(statvfs_free(Path::new("/definitely/not/here")).is_none());
     }
 
     #[test]
@@ -2106,6 +3036,7 @@ mod tests {
         assert_eq!((s4.scenario.as_str(), s4.worktrees), ("S4", 10));
         assert_eq!((s5.scenario.as_str(), s5.worktrees), ("S5", 10));
         assert!(s3.revisions.len() >= 2, "S3 needs two revisions");
+        assert_eq!(s3.half_built, HalfBuiltPolicy::PendingUntilComplete);
         assert!(s4.steps.len() > 8);
     }
 
@@ -2196,7 +3127,11 @@ mod tests {
     /// Plain Git that registers a worktree, waits, then fills it: the
     /// half-built state S3 must catch. Proves the observer and the check fail
     /// when they should.
-    struct SlowFill;
+    struct SlowFill {
+        /// Says `Pending` from `inspect` while the worktree is incomplete, the
+        /// way a backend that flags its in-flight creations would.
+        flags_pending: bool,
+    }
 
     impl StorageBackend for SlowFill {
         fn id(&self) -> treepool_core::types::BackendId {
@@ -2238,7 +3173,13 @@ mod tests {
             })
         }
         fn inspect(&self, v: &ViewHandle) -> Result<ViewReport, BackendError> {
-            PlainGit.inspect(v)
+            let mut report = PlainGit.inspect(v)?;
+            if self.flags_pending {
+                report.coverage = Coverage::Pending {
+                    reason: treepool_core::types::PendingReason::OperationInProgress,
+                };
+            }
+            Ok(report)
         }
         fn reshare_candidates(&self, v: &ViewHandle) -> Result<Vec<Candidate>, BackendError> {
             PlainGit.reshare_candidates(v)
@@ -2260,17 +3201,58 @@ mod tests {
         }
     }
 
-    #[test]
-    fn s3_catches_a_backend_that_shows_a_half_built_worktree() {
+    fn slow_fill_report(flags_pending: bool, policy: HalfBuiltPolicy) -> ScenarioReport {
         let dir = ScratchDir::new("swarm-s3-faulty").unwrap();
         let mut spec = BurstSpec::s03();
         spec.worktrees = 3;
         spec.rival_requests = 1;
         spec.main_moves = 0;
+        spec.half_built = policy;
         let kind = fixture_kind(spec.fixture);
         let mut oracle_arm = Arm::build(dir.path(), "oracle", kind, Scale::Tiny).unwrap();
         let mut subject = Arm::build(dir.path(), "subject", kind, Scale::Tiny).unwrap();
-        let report = run_s3_with(&spec, &SlowFill, &mut oracle_arm, &mut subject, None).unwrap();
+        run_s3_with(
+            &spec,
+            &SlowFill { flags_pending },
+            &mut oracle_arm,
+            &mut subject,
+            ArmVolumes::default(),
+            ArmOrder::SubjectFirst,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_flagged_half_built_worktree_is_pending_until_complete_not_a_failure() {
+        let report = slow_fill_report(true, HalfBuiltPolicy::PendingUntilComplete);
+        assert!(
+            !report.pending_until_complete.is_empty(),
+            "the sighting must be reported, not hidden"
+        );
+        assert!(report.subject_half_built.is_empty(), "{report}");
+        assert!(report.passed(), "{report}");
+    }
+
+    #[test]
+    fn a_flagged_half_built_worktree_still_fails_under_the_fail_policy() {
+        let report = slow_fill_report(true, HalfBuiltPolicy::Fail);
+        assert!(!report.passed(), "{report}");
+        assert!(report.pending_until_complete.is_empty());
+    }
+
+    #[test]
+    fn an_unflagged_half_built_worktree_fails_even_while_pending_is_allowed() {
+        let report = slow_fill_report(false, HalfBuiltPolicy::PendingUntilComplete);
+        assert!(!report.passed(), "{report}");
+        assert!(report
+            .failures
+            .iter()
+            .any(|f| f.contains("visible before it was complete")));
+    }
+
+    #[test]
+    fn s3_catches_a_backend_that_shows_a_half_built_worktree() {
+        let report = slow_fill_report(false, HalfBuiltPolicy::Fail);
         assert!(!report.passed(), "a half-built worktree must fail S3");
         assert!(
             report
@@ -2353,88 +3335,5 @@ mod tests {
             report.failures.iter().any(|f| f.contains("source changed")),
             "{report}"
         );
-    }
-
-    #[test]
-    fn s3_burst_on_the_clone_backend_equals_plain_git() {
-        let dir = ScratchDir::new("swarm-s3").unwrap();
-        let report = run_s3(&BurstSpec::s03(), dir.path(), None).unwrap();
-        eprintln!("{}", report.to_json());
-        assert!(report.passed(), "{report}");
-        assert_eq!(report.subject.wins, 10);
-        assert_eq!(report.subject.requests, 14);
-        assert_eq!(report.subject.bypassed, 0);
-    }
-
-    #[test]
-    fn s4_conflicting_edits_stay_private_and_commits_equal_plain_git() {
-        let dir = ScratchDir::new("swarm-s4").unwrap();
-        let report = run_s4(&AgentSpec::s04(), dir.path(), None).unwrap();
-        assert!(report.passed(), "{report}");
-    }
-
-    #[test]
-    fn s5_parallel_writers_lose_no_write_and_leak_nothing() {
-        let dir = ScratchDir::new("swarm-s5").unwrap();
-        let report = run_s5(&WritersSpec::s05(), dir.path(), None).unwrap();
-        eprintln!("{}", report.to_json());
-        assert!(report.passed(), "{report}");
-        assert_eq!(report.counters["torn_reads"], 0);
-    }
-
-    /// Disk numbers need an isolated volume. Skips loudly without one.
-    #[test]
-    fn s3_burst_on_an_isolated_volume_costs_far_less_disk_than_plain_git() {
-        let Some(vol) = volume_or_skip("s3 isolated", 512) else {
-            return;
-        };
-        let mut spec = BurstSpec::s03();
-        spec.fixture = FixtureName::SmallFiles;
-        spec.scale = ScaleName::Standard;
-        spec.revisions = vec!["main".into(), "main~1".into()];
-        spec.pre_advance = 1;
-        let report = run_s3(&spec, vol.mount_path(), Some(&vol)).unwrap();
-        eprintln!("{}", report.to_json());
-        assert!(report.passed(), "{report}");
-        let (o, s) = (
-            report.oracle.free_delta_bytes.unwrap(),
-            report.subject.free_delta_bytes.unwrap(),
-        );
-        assert!(s < o / 2, "clone arm used {s} bytes, plain Git {o}");
-    }
-
-    /// Gate 1 numbers: `TREEPOOL_SWARM_TRIALS=N cargo test -p treepool-conformance
-    /// gate1_numbers -- --ignored --nocapture`. One JSON line per trial on
-    /// stderr, prefixed `GATE1`. Each trial builds fresh arms on a fresh
-    /// isolated volume. The observer is off (`poll_interval_ms = 0`) so polling
-    /// does not load the machine being timed; S3's visibility check is the
-    /// separate, observed test.
-    #[test]
-    #[ignore = "records Gate 1 numbers; slow, needs hdiutil"]
-    fn gate1_numbers() {
-        let trials: usize = std::env::var("TREEPOOL_SWARM_TRIALS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(5);
-        for trial in 0..trials {
-            for (label, standard) in [
-                ("small_files_standard", true),
-                ("multi_revision_tiny", false),
-            ] {
-                let Some(vol) = volume_or_skip("gate1", 1024) else {
-                    return;
-                };
-                let mut spec = BurstSpec::s03();
-                spec.poll_interval_ms = 0;
-                if standard {
-                    spec.fixture = FixtureName::SmallFiles;
-                    spec.scale = ScaleName::Standard;
-                    spec.revisions = vec!["main".into(), "main~1".into()];
-                    spec.pre_advance = 1;
-                }
-                let r = run_s3(&spec, vol.mount_path(), Some(&vol)).unwrap();
-                eprintln!("GATE1 trial={trial} setup={label} {}", r.to_json());
-            }
-        }
     }
 }

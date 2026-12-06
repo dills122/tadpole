@@ -22,3 +22,11 @@ rival_requests = 4
 main_moves = 4
 # Observer cadence for `git worktree list`, the filesystem and `inspect`.
 poll_interval_ms = 1
+# Free-space sampler cadence for peak bytes (0 turns it off; needs a volume).
+peak_sample_ms = 25
+# S3's "no half-built tree" wording is evaluated after E20's decision rule
+# (backlog v2, item 1.8r). Until then a worktree that is visible before it is
+# complete but flagged Pending by `inspect` is reported as a "Pending until
+# complete" case. One that is not flagged still fails. Set to "fail" to make any
+# sighting a failure.
+half_built = "pending-until-complete"
