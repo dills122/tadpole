@@ -5,7 +5,7 @@ use super::*;
 use crate::backend::StorageBackend;
 use crate::clone::backend::tests::{created, noise, volume_or_skip, Fx};
 use crate::clone::backend::{expectation_of, CloneBackend, CreateOptions};
-use crate::clone::idle::{self, Busy, Idle};
+use crate::clone::idle::{self, Busy, Idle, IdlePolicy, UnknownReason};
 use crate::types::{BackendError, Candidate, JournalState, ReshareOutcome, SkipReason, ViewHandle};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -35,12 +35,18 @@ fn yes() -> IdleCheck {
     Arc::new(|_, _| Idle::Yes)
 }
 
-/// The real detector with its `Unknown` read as `Yes` (what the lenient policy
-/// does for unreadable other-user processes): a positive `No` still wins.
+/// The real detector with `IdlePolicy::IgnoreUnreadableOtherUid`, and what is
+/// still `Unknown` read as `Yes`. The policy alone still answers `Unknown`
+/// on a Mac where system agents of the same user hold files in protected
+/// caches (see `lenient_policy_alone_is_unknown_on_this_machine`); a positive
+/// `No` still wins. The per-file scan, run with `ignore_unreadable`, is what
+/// guards each swap.
 fn lenient() -> IdleCheck {
-    Arc::new(|wt, settle| match idle::is_idle(wt, settle) {
-        Idle::No(b) => Idle::No(b),
-        _ => Idle::Yes,
+    Arc::new(|wt, settle| {
+        match idle::is_idle_with_policy(wt, settle, IdlePolicy::IgnoreUnreadableOtherUid) {
+            Idle::No(b) => Idle::No(b),
+            _ => Idle::Yes,
+        }
     })
 }
 
@@ -291,7 +297,7 @@ fn a_busy_or_unreadable_worktree_is_never_touched() {
         b: s.fx
             .backend()
             .with_reshare_config(fast())
-            .with_idle_check(Arc::new(|_, _| Idle::Unknown)),
+            .with_idle_check(Arc::new(|_, _| Idle::Unknown(UnknownReason::Permission))),
         ..s
     };
     assert_eq!(
@@ -1138,4 +1144,21 @@ fn resharing_returns_the_duplicated_bytes_to_the_volume() {
         r.shared_bytes >= 8 * 1024 * 1024 && r.private_bytes < 64 * 1024,
         "{r:?}"
     );
+}
+
+/// Records what the real detector says about an idle worktree here, with each
+/// policy. Not an assertion about the machine: it pins that the answer is never
+/// `No` for an idle worktree, and prints the rest for the PR.
+#[test]
+fn lenient_policy_alone_is_unknown_on_this_machine() {
+    let s = setup("policy", yes());
+    std::thread::sleep(Duration::from_millis(20));
+    let strict = idle::is_idle(&s.view.path, Duration::ZERO);
+    let lenient = idle::is_idle_with_policy(
+        &s.view.path,
+        Duration::ZERO,
+        IdlePolicy::IgnoreUnreadableOtherUid,
+    );
+    eprintln!("idle policy probe on an idle worktree: strict {strict:?}, lenient {lenient:?}");
+    assert!(!matches!(strict, Idle::No(_)) && !matches!(lenient, Idle::No(_)));
 }

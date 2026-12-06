@@ -86,7 +86,7 @@ use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
 use crate::clone::backend::{extents, overlap_bytes, span_bytes, FileJournal};
-use crate::clone::idle::{self, Idle};
+use crate::clone::idle::{self, Idle, IdlePolicy};
 use crate::clone::primitive::{clone_file, BlobExpect, CloneError, Dir, Oid};
 use crate::git::{Attr, AttrEntry};
 use crate::types::{BackendError, Expectation, JournalState, OpId, SkipReason};
@@ -126,6 +126,16 @@ pub type IdleCheck = Arc<dyn Fn(&Path, Duration) -> Idle + Send + Sync>;
 /// The strict detector: an unreadable process makes the answer `Unknown`.
 pub fn strict_idle() -> IdleCheck {
     Arc::new(idle::is_idle)
+}
+
+/// The detector with [`IdlePolicy::IgnoreUnreadableOtherUid`]: processes of
+/// other users that libproc refuses to describe are ignored. Meant for this
+/// module, which has its own later safety net (the per-file scan and the stat
+/// checks).
+pub fn lenient_idle() -> IdleCheck {
+    Arc::new(|wt, settle| {
+        idle::is_idle_with_policy(wt, settle, IdlePolicy::IgnoreUnreadableOtherUid)
+    })
 }
 
 /// Points inside a run where tests act as a concurrent writer.
@@ -747,7 +757,7 @@ pub(crate) fn run(env: &Env<'_>, jobs: &[Job], bases: &[PathBuf]) -> Vec<Outcome
         let refusal = match (env.idle)(env.wt, env.cfg.settle) {
             Idle::Yes => None,
             Idle::No(_) => Some(SkipReason::NotIdle),
-            Idle::Unknown => Some(SkipReason::IdleUnknown),
+            Idle::Unknown(_) => Some(SkipReason::IdleUnknown),
         };
         if let Some(reason) = refusal {
             for slot in out.iter_mut().filter(|o| o.is_none()) {
