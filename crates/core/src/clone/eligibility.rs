@@ -242,12 +242,14 @@ pub fn gather_facts(
 
     let mut files: Vec<CloneEntry> = Vec::new();
     let mut submodules: Vec<PathBuf> = Vec::new();
+    let mut symlinks: Vec<PathBuf> = Vec::new();
     for e in &tree {
         match (e.kind, e.mode) {
             (ObjectKind::Blob, 0o100644) => files.push(clone_entry(e, FileMode::Regular)),
             (ObjectKind::Blob, 0o100755) => files.push(clone_entry(e, FileMode::Executable)),
             (ObjectKind::Commit, _) => submodules.push(e.path.clone()),
-            // Symlinks and anything unusual: Git writes them.
+            // Git writes symlinks itself. Kept only to see symlinked hooks.
+            (ObjectKind::Blob, 0o120000) => symlinks.push(e.path.clone()),
             _ => {}
         }
     }
@@ -287,7 +289,8 @@ pub fn gather_facts(
         .map(|f| f.path.clone())
         .collect();
 
-    let (enabled_hooks, hooks_unresolved) = enabled_hooks(&config, &paths.common_dir, &files);
+    let (enabled_hooks, hooks_unresolved) =
+        enabled_hooks(&config, &paths.common_dir, &files, &symlinks);
     Ok(RepoFacts {
         commit: commit.clone(),
         add_flags: flags,
@@ -399,12 +402,15 @@ fn is_partial_clone(config: &EffectiveConfig, common_dir: &Path) -> bool {
 ///
 /// `core.hooksPath` unset: the shared `hooks` directory. Absolute (or `~/`):
 /// that directory. Relative: Git resolves it from the new worktree's root, so
-/// only executable files tracked at the commit exist there. Anything else is
-/// unknown.
+/// only executable files and symlinks tracked at the commit exist there. A
+/// symlink counts as enabled without resolving it: Git follows the link and
+/// runs the target, and a dangling or non-executable target is cheap to
+/// over-delegate. Anything else is unknown.
 fn enabled_hooks(
     config: &EffectiveConfig,
     common_dir: &Path,
     files: &[CloneEntry],
+    symlinks: &[PathBuf],
 ) -> (Vec<String>, bool) {
     let dir = match config.get_str("core.hooksPath") {
         None => common_dir.join("hooks"),
@@ -434,12 +440,14 @@ fn enabled_hooks(
                         _ => return (Vec::new(), true),
                     }
                 }
+                let in_dir = |p: &Path| p.parent() == Some(rel.as_path());
                 let names = files
                     .iter()
-                    .filter(|f| {
-                        f.mode == FileMode::Executable && f.path.parent() == Some(rel.as_path())
-                    })
-                    .filter_map(|f| f.path.file_name()?.to_str().map(str::to_string))
+                    .filter(|f| f.mode == FileMode::Executable)
+                    .map(|f| &f.path)
+                    .chain(symlinks.iter())
+                    .filter(|p| in_dir(p))
+                    .filter_map(|p| p.file_name()?.to_str().map(str::to_string))
                     .filter(|n| !n.ends_with(".sample"))
                     .collect();
                 return (names, false);
@@ -1153,6 +1161,36 @@ mod tests {
         n.commit("hooks");
         n.g(&["config", "core.hooksPath", "githooks"]);
         assert!(matches!(n.decision(), Decision::Eligible { .. }));
+    }
+
+    #[test]
+    fn tracked_symlink_hook_under_a_relative_hooks_path_delegates() {
+        let r = Repo::new("hook-symlink");
+        hook(&r.dir.join("scripts/post-checkout.sh"), true);
+        fs::create_dir_all(r.dir.join(".githooks")).unwrap();
+        symlink(
+            "../scripts/post-checkout.sh",
+            r.dir.join(".githooks/post-checkout"),
+        )
+        .unwrap();
+        r.commit("symlinked hook");
+        r.g(&["config", "core.hooksPath", ".githooks"]);
+        // Plain `git worktree add` follows the link and runs it, so we must not skip it.
+        assert_eq!(r.decision(), delegate(DelegateReason::PostCheckoutHook));
+
+        // Over-delegating on a dangling link is deliberate; a `.sample` link is not a hook.
+        let d = Repo::new("hook-symlink-dangling");
+        fs::create_dir_all(d.dir.join(".githooks")).unwrap();
+        symlink("nowhere", d.dir.join(".githooks/post-checkout")).unwrap();
+        d.commit("dangling");
+        d.g(&["config", "core.hooksPath", ".githooks"]);
+        assert_eq!(d.decision(), delegate(DelegateReason::PostCheckoutHook));
+        let s = Repo::new("hook-symlink-sample");
+        fs::create_dir_all(s.dir.join(".githooks")).unwrap();
+        symlink("nowhere", s.dir.join(".githooks/post-checkout.sample")).unwrap();
+        s.commit("sample");
+        s.g(&["config", "core.hooksPath", ".githooks"]);
+        assert!(matches!(s.decision(), Decision::Eligible { .. }));
     }
 
     #[test]
