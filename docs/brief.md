@@ -169,3 +169,7 @@ The owner made twelve decisions on 2026-12-06 [S87] so the implementation swarm 
 **Merging.** The owner authorized the orchestrator to merge worker PRs after the native review approves the exact head, CI is green, the diff stays in the item's owned paths and no frozen file is touched. Gates stay with the owner. This supersedes "The owner merges" in the 2026-12-05 kickoff decisions [S58]; the rest of [S58] stands.
 
 **Not decided on 2026-12-06:** D2 (the shim creates in-process or through the daemon; in-process stays the working assumption), the final census list, the editor-scan floor value, and the noise-floor value for measured reclaim. Earlier text stays.
+
+## 2026-12-06 self-mend for red CI on main
+
+The owner decided on 2026-12-06 [S88]: if CI on main is failing and the fix looks small and easy, the orchestrator self-mends it without asking; if the failure is odd and its cause is not understood, it stops and asks. The [swarm charter](swarm-charter.md#6-hard-stops) section 6 turns this into a self-mend exception to the red-CI hard stop, with conditions, procedure and a stop-and-ask list. Those details are the worker's drafting, not the owner's wording. Earlier text stays.
