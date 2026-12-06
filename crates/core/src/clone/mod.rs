@@ -1,5 +1,6 @@
 //! Clone backend building blocks (Track 1).
 
+pub mod backend;
 pub mod eligibility;
 pub mod idle;
 pub mod primitive;

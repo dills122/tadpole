@@ -17,3 +17,4 @@ sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
+treepool-conformance = { path = "../conformance" }
