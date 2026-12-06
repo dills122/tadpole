@@ -1,0 +1,1045 @@
+//! JSON-RPC 2.0 server over a Unix socket (backlog item 2.2).
+//!
+//! Speaks `treepool/0` as pinned by `api/schema.json` and `api/golden/`. Newline-delimited
+//! JSON, one message per line. Every request carries a `treepool` member; any other value
+//! is refused with a typed `unsupported_version` error.
+//!
+//! **Handlers are wired one at a time.** [`HANDLERS`] lists all 15 methods. A method with
+//! no real handler yet answers with a typed not-implemented error ([`RpcError::not_implemented`]),
+//! never a made-up success. Today the real handlers are `settings.get`, `settings.set` and
+//! `events.subscribe`; they need only the registry. The others (repository and worktree
+//! views, cleanup, diagnostics) need data that later items produce (volume probing, activity,
+//! merge status, enrollment), and their results cannot be built honestly without it.
+//!
+//! **Events.** `events.subscribe` registers a subscription on the connection. Each
+//! notification carries the subscription id and a strictly increasing `seq`. Every
+//! connection has a bounded outbound queue: when a slow client lets it fill, events are
+//! dropped (their `seq` is consumed, so the client sees a gap) and the next delivery is
+//! preceded by `events.resync`, which tells the client to refetch everything.
+//!
+//! **Socket.** [`bind`] creates the socket in a directory the user owns that is not
+//! writable by anyone else, replaces a stale socket but never another kind of file or a
+//! live daemon's socket, and sets mode 0600. The caller chooses the path; tests use
+//! temporary directories only.
+
+use std::collections::BTreeSet;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use serde_json::{json, Map, Value};
+use treepool_core::types::RepoId;
+
+use crate::registry::{Registry, RegistryError};
+
+#[cfg(test)]
+mod tests;
+
+/// Wire version string. Must equal `x-version` in `api/schema.json`.
+pub const API_VERSION: &str = "treepool/0";
+
+/// Longest request line accepted, in bytes.
+const MAX_LINE: u64 = 1024 * 1024;
+
+/// Outbound messages queued per connection before events start being dropped.
+const DEFAULT_QUEUE: usize = 256;
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+/// Error kinds of `treepool/0`, with the JSON-RPC codes `api/schema.json` assigns.
+/// A test compares this table with `x-errors` so the two cannot drift.
+// Not every kind is produced yet; later handlers use the rest.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    ParseError,
+    InvalidRequest,
+    MethodNotFound,
+    InvalidParams,
+    InternalError,
+    UnsupportedVersion,
+    RegistryUnavailable,
+    RepoNotFound,
+    WorktreeNotFound,
+    NotARepository,
+    VolumeUnsupported,
+    VolumeUnavailable,
+    Busy,
+    LowSpace,
+    Protected,
+    Changed,
+    ConfirmationMismatch,
+}
+
+impl ErrorKind {
+    /// Every kind, for tests.
+    #[cfg(test)]
+    const ALL: [ErrorKind; 17] = [
+        ErrorKind::ParseError,
+        ErrorKind::InvalidRequest,
+        ErrorKind::MethodNotFound,
+        ErrorKind::InvalidParams,
+        ErrorKind::InternalError,
+        ErrorKind::UnsupportedVersion,
+        ErrorKind::RegistryUnavailable,
+        ErrorKind::RepoNotFound,
+        ErrorKind::WorktreeNotFound,
+        ErrorKind::NotARepository,
+        ErrorKind::VolumeUnsupported,
+        ErrorKind::VolumeUnavailable,
+        ErrorKind::Busy,
+        ErrorKind::LowSpace,
+        ErrorKind::Protected,
+        ErrorKind::Changed,
+        ErrorKind::ConfirmationMismatch,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ParseError => "parse_error",
+            Self::InvalidRequest => "invalid_request",
+            Self::MethodNotFound => "method_not_found",
+            Self::InvalidParams => "invalid_params",
+            Self::InternalError => "internal_error",
+            Self::UnsupportedVersion => "unsupported_version",
+            Self::RegistryUnavailable => "registry_unavailable",
+            Self::RepoNotFound => "repo_not_found",
+            Self::WorktreeNotFound => "worktree_not_found",
+            Self::NotARepository => "not_a_repository",
+            Self::VolumeUnsupported => "volume_unsupported",
+            Self::VolumeUnavailable => "volume_unavailable",
+            Self::Busy => "busy",
+            Self::LowSpace => "low_space",
+            Self::Protected => "protected",
+            Self::Changed => "changed",
+            Self::ConfirmationMismatch => "confirmation_mismatch",
+        }
+    }
+
+    pub fn code(self) -> i64 {
+        match self {
+            Self::ParseError => -32700,
+            Self::InvalidRequest => -32600,
+            Self::MethodNotFound => -32601,
+            Self::InvalidParams => -32602,
+            Self::InternalError => -32603,
+            Self::UnsupportedVersion => -32001,
+            Self::RegistryUnavailable => -32002,
+            Self::RepoNotFound => -32003,
+            Self::WorktreeNotFound => -32004,
+            Self::NotARepository => -32005,
+            Self::VolumeUnsupported => -32006,
+            Self::VolumeUnavailable => -32007,
+            Self::Busy => -32008,
+            Self::LowSpace => -32009,
+            Self::Protected => -32010,
+            Self::Changed => -32011,
+            Self::ConfirmationMismatch => -32012,
+        }
+    }
+}
+
+/// A typed error answer. `details` follows the `ErrorDetails` definition in the schema.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RpcError {
+    pub kind: ErrorKind,
+    pub message: String,
+    pub details: Option<Value>,
+}
+
+impl RpcError {
+    fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            details: None,
+        }
+    }
+
+    fn with_details(mut self, details: Value) -> Self {
+        self.details = Some(details);
+        self
+    }
+
+    fn invalid_params(field: &str, message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::InvalidParams, message).with_details(json!({ "field": field }))
+    }
+
+    fn repo_not_found(repo_id: &str) -> Self {
+        Self::new(ErrorKind::RepoNotFound, "The repository id is unknown.")
+            .with_details(json!({ "repo_id": repo_id, "field": "repo_id" }))
+    }
+
+    /// The method is part of `treepool/0` but has no real handler yet.
+    ///
+    /// `treepool/0` has no dedicated error kind for this (a change request, see the PR),
+    /// so it travels as `internal_error` with a message naming the method. It is never a
+    /// success and never `method_not_found`, which would claim the method does not exist.
+    pub fn not_implemented(method: &str) -> Self {
+        Self::new(
+            ErrorKind::InternalError,
+            format!("Method {method} is not implemented yet."),
+        )
+    }
+
+    fn registry(e: RegistryError) -> Self {
+        // The detail stays out of the reply: it can carry paths and SQL text.
+        eprintln!("treepoold: registry error: {e}");
+        Self::new(
+            ErrorKind::RegistryUnavailable,
+            "The registry is unavailable.",
+        )
+    }
+
+    fn to_response(&self, id: &Value) -> Value {
+        let mut data = json!({ "kind": self.kind.name() });
+        if let Some(d) = &self.details {
+            data["details"] = d.clone();
+        }
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": self.kind.code(), "message": self.message, "data": data },
+        })
+    }
+}
+
+impl From<RegistryError> for RpcError {
+    fn from(e: RegistryError) -> Self {
+        Self::registry(e)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Topics and the subscription hub
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Topic {
+    Repos,
+    Worktrees,
+    Attention,
+    Settings,
+}
+
+impl Topic {
+    fn parse(s: &str) -> Option<Topic> {
+        Some(match s {
+            "repos" => Topic::Repos,
+            "worktrees" => Topic::Worktrees,
+            "attention" => Topic::Attention,
+            "settings" => Topic::Settings,
+            _ => return None,
+        })
+    }
+}
+
+struct Subscription {
+    id: String,
+    conn: u64,
+    topics: BTreeSet<Topic>,
+    tx: SyncSender<String>,
+    /// Last `seq` used. Dropped events still consume one.
+    seq: u64,
+    /// Events fired before the subscribe response was queued, held back so the response
+    /// always arrives first. `None` once active.
+    held: Option<Vec<String>>,
+    /// Events were dropped since the last resync.
+    dropped: bool,
+}
+
+struct Hub {
+    subs: Vec<Subscription>,
+    next_sub: u64,
+    queue: usize,
+}
+
+impl Hub {
+    fn new(queue: usize) -> Self {
+        Self {
+            subs: Vec::new(),
+            next_sub: 1,
+            queue,
+        }
+    }
+
+    fn notification(method: &str, sub: &str, seq: u64, fields: &Value) -> String {
+        let mut params = json!({ "subscription_id": sub, "seq": seq });
+        if let Some(extra) = fields.as_object() {
+            for (k, v) in extra {
+                params[k] = v.clone();
+            }
+        }
+        json!({ "jsonrpc": "2.0", "method": method, "params": params }).to_string()
+    }
+
+    fn publish(&mut self, topic: Topic, method: &str, fields: &Value) {
+        let queue = self.queue;
+        self.subs.retain_mut(|sub| {
+            if !sub.topics.contains(&topic) {
+                return true;
+            }
+            if let Some(held) = &mut sub.held {
+                sub.seq += 1;
+                if held.len() < queue {
+                    held.push(Self::notification(method, &sub.id, sub.seq, fields));
+                } else {
+                    sub.dropped = true;
+                }
+                return true;
+            }
+            // When events were lost, a resync goes first, then the current event. A resync
+            // that cannot be queued yet does not use up a seq.
+            if sub.dropped {
+                let seq = sub.seq + 1;
+                let resync = json!({
+                    "jsonrpc": "2.0",
+                    "method": "events.resync",
+                    "params": { "subscription_id": sub.id, "seq": seq,
+                                "reason": "events_dropped" },
+                });
+                match sub.tx.try_send(resync.to_string()) {
+                    Ok(()) => {
+                        sub.seq = seq;
+                        sub.dropped = false;
+                    }
+                    Err(TrySendError::Full(_)) => {
+                        sub.seq += 1; // this event is lost; its seq leaves a gap
+                        return true;
+                    }
+                    Err(TrySendError::Disconnected(_)) => return false,
+                }
+            }
+            sub.seq += 1;
+            let msg = Self::notification(method, &sub.id, sub.seq, fields);
+            match sub.tx.try_send(msg) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => sub.dropped = true,
+                Err(TrySendError::Disconnected(_)) => return false,
+            }
+            true
+        });
+    }
+
+    /// Flush what was held while the subscribe response was being queued.
+    fn activate(&mut self, id: &str) {
+        let Some(sub) = self.subs.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        for msg in sub.held.take().unwrap_or_default() {
+            if let Err(TrySendError::Full(_)) = sub.tx.try_send(msg) {
+                sub.dropped = true;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Handlers
+// ---------------------------------------------------------------------------
+
+/// One client connection as the handlers see it.
+pub struct Conn {
+    id: u64,
+    tx: SyncSender<String>,
+}
+
+/// What a handler decided: a result, and optionally a subscription to activate once the
+/// response has been queued.
+struct Reply {
+    result: Value,
+    activate: Option<String>,
+}
+
+impl Reply {
+    fn ok(result: Value) -> Self {
+        Self {
+            result,
+            activate: None,
+        }
+    }
+}
+
+struct Call<'a> {
+    conn: &'a Conn,
+    params: &'a Map<String, Value>,
+}
+
+type Handler = fn(&Server, &Call<'_>) -> Result<Reply, RpcError>;
+
+/// All 15 `treepool/0` methods. Replace `None` (typed not-implemented) with a real
+/// handler one method at a time. A test pins this list to `x-methods` in the schema.
+const HANDLERS: [(&str, Option<Handler>); 15] = [
+    ("repos.list", None),
+    ("repos.enroll", None),
+    ("repos.pause", None),
+    ("repos.resume", None),
+    ("repos.remove", None),
+    ("worktrees.list", None),
+    ("worktrees.inspect", None),
+    ("worktrees.remove", None),
+    ("worktrees.forceRemove", None),
+    ("cleanup.candidates", None),
+    ("cleanup.remove", None),
+    ("settings.get", Some(Server::settings_get)),
+    ("settings.set", Some(Server::settings_set)),
+    ("diagnostics.status", None),
+    ("events.subscribe", Some(Server::events_subscribe)),
+];
+
+/// Methods that have a real handler.
+#[cfg(test)]
+fn implemented_methods() -> Vec<&'static str> {
+    HANDLERS
+        .iter()
+        .filter(|(_, h)| h.is_some())
+        .map(|(m, _)| *m)
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Validation helpers
+// ---------------------------------------------------------------------------
+
+fn id_with_prefix(value: &str, prefix: &str) -> bool {
+    value
+        .strip_prefix(prefix)
+        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+fn unknown_keys(
+    obj: &Map<String, Value>,
+    allowed: &[&str],
+    field_prefix: &str,
+) -> Result<(), RpcError> {
+    for key in obj.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(RpcError::invalid_params(
+                &format!("{field_prefix}{key}"),
+                "Unknown parameter.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn positive_int(v: &Value, field: &str, what: &str) -> Result<i64, RpcError> {
+    match v.as_i64() {
+        Some(n) if n >= 1 => Ok(n),
+        Some(_) => Err(RpcError::invalid_params(
+            field,
+            format!("{what} must be at least 1."),
+        )),
+        None => Err(RpcError::invalid_params(
+            field,
+            format!("{what} must be an integer."),
+        )),
+    }
+}
+
+fn exact_bool_object(v: &Value, field: &str, keys: &[&str]) -> Result<(), RpcError> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| RpcError::invalid_params(field, "Must be an object."))?;
+    unknown_keys(obj, keys, &format!("{field}."))?;
+    for key in keys {
+        if !obj.get(*key).is_some_and(Value::is_boolean) {
+            return Err(RpcError::invalid_params(
+                &format!("{field}.{key}"),
+                "Must be true or false.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_low_space(v: &Value) -> Result<(), RpcError> {
+    let field = "app.low_space";
+    let obj = v
+        .as_object()
+        .ok_or_else(|| RpcError::invalid_params(field, "Must be an object."))?;
+    unknown_keys(obj, &["mode", "volume_minimums"], "app.low_space.")?;
+    if !matches!(
+        obj.get("mode").and_then(Value::as_str),
+        Some("warn" | "decline")
+    ) {
+        return Err(RpcError::invalid_params(
+            "app.low_space.mode",
+            "Mode must be warn or decline.",
+        ));
+    }
+    let mins = obj
+        .get("volume_minimums")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            RpcError::invalid_params("app.low_space.volume_minimums", "Must be a list.")
+        })?;
+    for m in mins {
+        let ok = m.as_object().is_some_and(|o| {
+            o.len() == 2
+                && o.get("volume_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| id_with_prefix(s, "vol_"))
+                && o.get("minimum_free_bytes").is_some_and(Value::is_u64)
+        });
+        if !ok {
+            return Err(RpcError::invalid_params(
+                "app.low_space.volume_minimums",
+                "Each entry needs a volume_id and a whole minimum_free_bytes.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validate the `app` patch and return its present fields.
+fn validate_app_patch(v: &Value) -> Result<Vec<(&'static str, Value)>, RpcError> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| RpcError::invalid_params("app", "Must be an object."))?;
+    unknown_keys(
+        obj,
+        &[
+            "inactivity_days",
+            "launch_at_login",
+            "notifications",
+            "low_space",
+        ],
+        "app.",
+    )?;
+    let mut out = Vec::new();
+    if let Some(v) = obj.get("inactivity_days") {
+        positive_int(v, "app.inactivity_days", "inactivity_days")?;
+        out.push(("inactivity_days", v.clone()));
+    }
+    if let Some(v) = obj.get("launch_at_login") {
+        if !v.is_boolean() {
+            return Err(RpcError::invalid_params(
+                "app.launch_at_login",
+                "Must be true or false.",
+            ));
+        }
+        out.push(("launch_at_login", v.clone()));
+    }
+    if let Some(v) = obj.get("notifications") {
+        exact_bool_object(v, "app.notifications", &["attention", "cleanup"])?;
+        out.push(("notifications", v.clone()));
+    }
+    if let Some(v) = obj.get("low_space") {
+        validate_low_space(v)?;
+        out.push(("low_space", v.clone()));
+    }
+    Ok(out)
+}
+
+/// A per-repository change: `Some(None)` clears the override, `Some(Some(v))` sets it.
+struct RepoPatch {
+    repo_id: String,
+    inactivity_days: Option<Option<Value>>,
+    merge_target: Option<Option<Value>>,
+}
+
+fn validate_repo_patch(v: &Value) -> Result<RepoPatch, RpcError> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| RpcError::invalid_params("repo_override", "Must be an object."))?;
+    unknown_keys(
+        obj,
+        &["repo_id", "inactivity_days", "merge_target"],
+        "repo_override.",
+    )?;
+    let repo_id = obj
+        .get("repo_id")
+        .and_then(Value::as_str)
+        .filter(|s| id_with_prefix(s, "repo_"))
+        .ok_or_else(|| RpcError::invalid_params("repo_override.repo_id", "Needs a repo id."))?
+        .to_owned();
+    let inactivity_days = match obj.get("inactivity_days") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(v) => {
+            positive_int(v, "repo_override.inactivity_days", "inactivity_days")?;
+            Some(Some(v.clone()))
+        }
+    };
+    let merge_target = match obj.get("merge_target") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(v) if v.as_str().is_some_and(|s| !s.is_empty()) => Some(Some(v.clone())),
+        Some(_) => {
+            return Err(RpcError::invalid_params(
+                "repo_override.merge_target",
+                "Must be a non-empty string or null.",
+            ))
+        }
+    };
+    Ok(RepoPatch {
+        repo_id,
+        inactivity_days,
+        merge_target,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Settings defaults
+// ---------------------------------------------------------------------------
+
+/// App settings and their defaults. Inactivity 30 days [S49] and low-space `warn` [S43]
+/// are owner decisions. `launch_at_login` defaults to off so the daemon never creates a
+/// login item on its own. Notification defaults follow the golden files.
+fn app_defaults() -> [(&'static str, Value); 4] {
+    [
+        ("inactivity_days", json!(30)),
+        ("launch_at_login", json!(false)),
+        (
+            "notifications",
+            json!({"attention": true, "cleanup": false}),
+        ),
+        ("low_space", json!({"mode": "warn", "volume_minimums": []})),
+    ]
+}
+
+fn app_settings_value(reg: &Registry) -> Result<Value, RpcError> {
+    let mut app = Map::new();
+    for (key, default) in app_defaults() {
+        let value = reg.app_setting(key)?.unwrap_or(default);
+        app.insert(key.to_owned(), value);
+    }
+    Ok(Value::Object(app))
+}
+
+fn repo_overrides_value(reg: &Registry) -> Result<Value, RpcError> {
+    let mut out = Vec::new();
+    for repo in reg.repos()? {
+        let settings = reg.repo_settings(&repo.id)?;
+        let inactivity = settings.get("inactivity_days");
+        let merge = settings.get("merge_target");
+        if inactivity.is_none() && merge.is_none() {
+            continue;
+        }
+        out.push(json!({
+            "repo_id": repo.id.as_str(),
+            "inactivity_days": inactivity.cloned().unwrap_or(Value::Null),
+            "merge_target": merge.cloned().unwrap_or(Value::Null),
+        }));
+    }
+    Ok(Value::Array(out))
+}
+
+// ---------------------------------------------------------------------------
+// Server
+// ---------------------------------------------------------------------------
+
+/// The daemon's RPC endpoint. Cheap to share: wrap in an `Arc`.
+pub struct Server {
+    registry: Mutex<Registry>,
+    hub: Mutex<Hub>,
+    next_conn: Mutex<u64>,
+    queue: usize,
+}
+
+/// The lines to send for one request, in order, and a subscription to activate after.
+pub struct Outcome {
+    pub lines: Vec<String>,
+    activate: Option<String>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Server {
+    pub fn new(registry: Registry) -> Self {
+        Self::with_queue(registry, DEFAULT_QUEUE)
+    }
+
+    /// Like [`Server::new`] with a chosen per-connection queue length, for tests.
+    pub fn with_queue(registry: Registry, queue: usize) -> Self {
+        Self {
+            registry: Mutex::new(registry),
+            hub: Mutex::new(Hub::new(queue)),
+            next_conn: Mutex::new(1),
+            queue,
+        }
+    }
+
+    /// Register a connection. Returns its handle and the receiving end of its outbound
+    /// queue; the transport writes what comes out of it.
+    pub fn connect(&self) -> (Conn, Receiver<String>) {
+        let (tx, rx) = sync_channel(self.queue);
+        let mut next = lock(&self.next_conn);
+        let id = *next;
+        *next += 1;
+        (Conn { id, tx }, rx)
+    }
+
+    /// Forget a connection's subscriptions.
+    pub fn disconnect(&self, conn: &Conn) {
+        lock(&self.hub).subs.retain(|s| s.conn != conn.id);
+    }
+
+    /// Handle one request line. A request without an `id` is a notification and gets no
+    /// reply. Does no I/O; the transport sends `lines` and then calls [`Server::activate`].
+    pub fn handle_line(&self, conn: &Conn, line: &str) -> Outcome {
+        let none = |lines| Outcome {
+            lines,
+            activate: None,
+        };
+        let err = |e: RpcError, id: &Value| none(vec![e.to_response(id).to_string()]);
+
+        let Ok(msg) = serde_json::from_str::<Value>(line) else {
+            return err(
+                RpcError::new(ErrorKind::ParseError, "Invalid JSON."),
+                &Value::Null,
+            );
+        };
+        let id = msg.get("id").cloned();
+        let id_ok = match &id {
+            None => true,
+            Some(Value::String(s)) => !s.is_empty(),
+            Some(Value::Number(n)) => n.is_i64() || n.is_u64(),
+            Some(_) => false,
+        };
+        let method = msg.get("method").and_then(Value::as_str);
+        let params = msg.get("params").and_then(Value::as_object);
+        let (Some(method), Some(params), true, true) = (
+            method,
+            params,
+            msg.get("jsonrpc") == Some(&json!("2.0")),
+            id_ok,
+        ) else {
+            // An invalid request has no usable id to echo, except a valid one we can read.
+            let echo = id.filter(|_| id_ok).unwrap_or(Value::Null);
+            return err(
+                RpcError::new(ErrorKind::InvalidRequest, "Not a JSON-RPC 2.0 request."),
+                &echo,
+            );
+        };
+        let Some(id) = id else {
+            return none(Vec::new());
+        };
+
+        if msg.get("treepool") != Some(&json!(API_VERSION)) {
+            let requested = msg
+                .get("treepool")
+                .filter(|v| v.is_string())
+                .cloned()
+                .unwrap_or(Value::Null);
+            return err(
+                RpcError::new(ErrorKind::UnsupportedVersion, "Unsupported API version.")
+                    .with_details(json!({ "supported": [API_VERSION], "requested": requested })),
+                &id,
+            );
+        }
+        let Some((_, handler)) = HANDLERS.iter().find(|(m, _)| *m == method) else {
+            return err(
+                RpcError::new(ErrorKind::MethodNotFound, "Unknown method."),
+                &id,
+            );
+        };
+        let call = Call { conn, params };
+        let result = match handler {
+            Some(h) => h(self, &call),
+            None => Err(RpcError::not_implemented(method)),
+        };
+        match result {
+            Ok(reply) => Outcome {
+                lines: vec![json!({"jsonrpc": "2.0", "id": id, "result": reply.result}).to_string()],
+                activate: reply.activate,
+            },
+            Err(e) => err(e, &id),
+        }
+    }
+
+    /// Start delivering events to a subscription whose response is now queued.
+    pub fn activate(&self, outcome: &Outcome) {
+        if let Some(id) = &outcome.activate {
+            lock(&self.hub).activate(id);
+        }
+    }
+
+    fn registry(&self) -> MutexGuard<'_, Registry> {
+        lock(&self.registry)
+    }
+
+    // ---- settings.get -------------------------------------------------------
+
+    fn settings_get(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
+        unknown_keys(call.params, &["repo_id"], "")?;
+        let repo_id = match call.params.get("repo_id") {
+            None => None,
+            Some(Value::String(s)) if id_with_prefix(s, "repo_") => Some(s.clone()),
+            Some(_) => return Err(RpcError::invalid_params("repo_id", "Needs a repo id.")),
+        };
+        let reg = self.registry();
+        let app = app_settings_value(&reg)?;
+        let overrides = repo_overrides_value(&reg)?;
+        let (days_override, merge_override) = match &repo_id {
+            None => (Value::Null, Value::Null),
+            Some(id) => {
+                let id = RepoId::new(id.clone());
+                if reg.repo(&id)?.is_none() {
+                    return Err(RpcError::repo_not_found(id.as_str()));
+                }
+                let s = reg.repo_settings(&id)?;
+                (
+                    s.get("inactivity_days").cloned().unwrap_or(Value::Null),
+                    s.get("merge_target").cloned().unwrap_or(Value::Null),
+                )
+            }
+        };
+        let app_days = app["inactivity_days"].clone();
+        let effective_days = if days_override.is_null() {
+            app_days.clone()
+        } else {
+            days_override.clone()
+        };
+        Ok(Reply::ok(json!({
+            "app": app,
+            "repo_overrides": overrides,
+            "repo_id": repo_id,
+            "resolved": {
+                "inactivity_days": {
+                    "effective": effective_days,
+                    "app_default": app_days,
+                    "repo_override": days_override,
+                },
+                // No merge target is detected yet (a later item), so none is in force
+                // unless the repository has an override.
+                "merge_target": {
+                    "effective": merge_override,
+                    "app_default": Value::Null,
+                    "repo_override": merge_override,
+                },
+            },
+        })))
+    }
+
+    // ---- settings.set -------------------------------------------------------
+
+    fn settings_set(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
+        unknown_keys(call.params, &["app", "repo_override"], "")?;
+        if call.params.is_empty() {
+            return Err(RpcError::invalid_params(
+                "params",
+                "Give app, repo_override or both.",
+            ));
+        }
+        // Validate everything before writing anything.
+        let app_patch = call.params.get("app").map(validate_app_patch).transpose()?;
+        let repo_patch = call
+            .params
+            .get("repo_override")
+            .map(validate_repo_patch)
+            .transpose()?;
+
+        let mut events = Vec::new();
+        let result = {
+            let mut reg = self.registry();
+            let repo_id = match &repo_patch {
+                Some(p) => {
+                    let id = RepoId::new(p.repo_id.clone());
+                    if reg.repo(&id)?.is_none() {
+                        return Err(RpcError::repo_not_found(&p.repo_id));
+                    }
+                    Some(id)
+                }
+                None => None,
+            };
+            if let Some(fields) = &app_patch {
+                for (key, value) in fields {
+                    reg.set_app_setting(key, value)?;
+                }
+                if !fields.is_empty() {
+                    events.push(json!({"scope": "app", "repo_id": Value::Null}));
+                }
+            }
+            if let (Some(p), Some(id)) = (&repo_patch, &repo_id) {
+                let mut changed = false;
+                for (key, change) in [
+                    ("inactivity_days", &p.inactivity_days),
+                    ("merge_target", &p.merge_target),
+                ] {
+                    match change {
+                        None => {}
+                        Some(None) => {
+                            reg.clear_repo_setting(id, key)?;
+                            changed = true;
+                        }
+                        Some(Some(v)) => {
+                            reg.set_repo_setting(id, key, v)?;
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    events.push(json!({"scope": "repo", "repo_id": id.as_str()}));
+                }
+            }
+            json!({
+                "app": app_settings_value(&reg)?,
+                "repo_overrides": repo_overrides_value(&reg)?,
+            })
+        };
+        // Publish after the registry lock is released.
+        let mut hub = lock(&self.hub);
+        for fields in &events {
+            hub.publish(Topic::Settings, "events.settingsChanged", fields);
+        }
+        Ok(Reply::ok(result))
+    }
+
+    // ---- events.subscribe ---------------------------------------------------
+
+    fn events_subscribe(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
+        unknown_keys(call.params, &["topics"], "")?;
+        let list = call
+            .params
+            .get("topics")
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty())
+            .ok_or_else(|| RpcError::invalid_params("topics", "Give at least one topic."))?;
+        let mut topics = BTreeSet::new();
+        for t in list {
+            let topic = t
+                .as_str()
+                .and_then(Topic::parse)
+                .ok_or_else(|| RpcError::invalid_params("topics", "Unknown topic."))?;
+            if !topics.insert(topic) {
+                return Err(RpcError::invalid_params("topics", "Topics must be unique."));
+            }
+        }
+        let mut hub = lock(&self.hub);
+        let id = format!("sub_{:x}", hub.next_sub);
+        hub.next_sub += 1;
+        hub.subs.push(Subscription {
+            id: id.clone(),
+            conn: call.conn.id,
+            topics,
+            tx: call.conn.tx.clone(),
+            seq: 0,
+            held: Some(Vec::new()),
+            dropped: false,
+        });
+        Ok(Reply {
+            result: json!({ "subscription_id": id, "topics": list, "seq": 0 }),
+            activate: Some(id),
+        })
+    }
+
+    // ---- transport ------------------------------------------------------------
+
+    fn serve_connection(self: &Arc<Self>, stream: UnixStream) {
+        let Ok(write_half) = stream.try_clone() else {
+            return;
+        };
+        let (conn, rx) = self.connect();
+        let writer = std::thread::spawn(move || {
+            let mut out = write_half;
+            for line in rx {
+                if writeln!(out, "{line}").is_err() {
+                    break;
+                }
+            }
+        });
+        let mut reader = BufReader::new(stream);
+        loop {
+            let mut line = String::new();
+            let n = match reader.by_ref().take(MAX_LINE + 1).read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            if n as u64 > MAX_LINE {
+                let e = RpcError::new(ErrorKind::InvalidRequest, "The request is too large.");
+                let _ = conn.tx.send(e.to_response(&Value::Null).to_string());
+                break;
+            }
+            if line.trim().is_empty() {
+                continue;
+            }
+            let outcome = self.handle_line(&conn, line.trim_end());
+            for out in &outcome.lines {
+                if conn.tx.send(out.clone()).is_err() {
+                    break;
+                }
+            }
+            self.activate(&outcome);
+        }
+        self.disconnect(&conn);
+        drop(conn);
+        let _ = writer.join();
+    }
+
+    /// Accept connections until the listener fails. One thread per connection.
+    pub fn serve(self: Arc<Self>, listener: UnixListener) {
+        for stream in listener.incoming().flatten() {
+            let server = Arc::clone(&self);
+            std::thread::spawn(move || server.serve_connection(stream));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Socket
+// ---------------------------------------------------------------------------
+
+fn geteuid() -> u32 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// Create the listening socket at `socket`.
+///
+/// The parent directory is created with mode 0700 if missing. An existing parent must be
+/// owned by the current user and not writable by group or others, otherwise this fails
+/// with `PermissionDenied`: a socket in a directory others can write to could be swapped.
+/// A stale socket file is replaced; a socket something still answers on fails with
+/// `AddrInUse`; any other kind of file fails with `AlreadyExists`. The socket gets 0600.
+pub fn bind(socket: &Path) -> io::Result<UnixListener> {
+    let parent = socket
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "socket path has no directory")
+        })?;
+    if !parent.exists() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)?;
+    }
+    let meta = std::fs::metadata(parent)?;
+    if meta.uid() != geteuid() || meta.mode() & 0o022 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "socket directory must be owned by the user and not writable by others",
+        ));
+    }
+    match std::fs::symlink_metadata(socket) {
+        Ok(m) if m.file_type().is_socket() => {
+            if UnixStream::connect(socket).is_ok() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    "another daemon is already listening",
+                ));
+            }
+            std::fs::remove_file(socket)?;
+        }
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "path exists and is not a socket",
+            ))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let listener = UnixListener::bind(socket)?;
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
