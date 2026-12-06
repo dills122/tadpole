@@ -1,5 +1,8 @@
 //! The `treepoold` background service.
 
+#[allow(dead_code)] // Wired into the server by item 2.2.
+mod registry;
+
 /// Message printed by the scaffold binary until the real implementation lands.
 fn banner() -> &'static str {
     "treepoold: not implemented"
