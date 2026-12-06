@@ -758,7 +758,8 @@
     "invalid_request",
     "method_not_found",
     "unsupported_version",
-    "internal_error"
+    "internal_error",
+    "not_implemented"
   ],
   "x-errors": {
     "parse_error": {
@@ -811,6 +812,9 @@
     },
     "confirmation_mismatch": {
       "code": -32012
+    },
+    "not_implemented": {
+      "code": -32013
     }
   },
   "$defs": {
@@ -1004,7 +1008,8 @@
         "low_space",
         "protected",
         "changed",
-        "confirmation_mismatch"
+        "confirmation_mismatch",
+        "not_implemented"
       ]
     },
     "ErrorData": {
