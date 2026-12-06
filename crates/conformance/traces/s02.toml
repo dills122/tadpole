@@ -1,0 +1,96 @@
+# S2 Restore and rewrite (docs/use-cases.md, docs/lifecycle.md): edit, stage,
+# save again by atomic rename, restore from the index. Atomic saves replace the
+# directory entry (new file, default mode), so a restore must also bring the
+# mode back. Text is synthetic.
+
+name = "s02-restore-and-rewrite"
+scenario = "S2"
+fixture = "small_files"
+scale = "tiny"
+branch = "s02"
+
+[[step]]
+op = "append"
+path = "data/d01/f0001.txt"
+text = "edit one\n"
+
+[[step]]
+op = "git"
+args = ["add", "data/d01/f0001.txt"]
+
+[[step]]
+op = "atomic_write"
+path = "data/d01/f0001.txt"
+text = "saved again by rename\n"
+
+[[step]]
+op = "git"
+args = ["status", "--short"]
+
+[[step]]
+op = "git"
+args = ["diff"]
+
+[[step]]
+op = "git"
+args = ["restore", "data/d01/f0001.txt"]
+
+[[step]]
+op = "git"
+args = ["diff", "--cached", "--stat"]
+
+[[step]]
+op = "git"
+args = ["restore", "--staged", "data/d01/f0001.txt"]
+
+[[step]]
+op = "git"
+args = ["restore", "data/d01/f0001.txt"]
+
+[[step]]
+op = "atomic_write"
+path = "scripts/run.sh"
+text = "#!/bin/sh\necho changed\n"
+mode = "0644"
+
+[[step]]
+op = "git"
+args = ["diff", "--summary"]
+
+[[step]]
+op = "git"
+args = ["restore", "scripts/run.sh"]
+
+[[step]]
+op = "delete"
+path = "data/d02/f0002.txt"
+
+[[step]]
+op = "git"
+args = ["restore", "data/d02/f0002.txt"]
+
+[[step]]
+op = "atomic_write"
+path = "data/d03/f0003.txt"
+text = "rewrite then stage\n"
+
+[[step]]
+op = "git"
+args = ["add", "data/d03/f0003.txt"]
+
+[[step]]
+op = "atomic_write"
+path = "data/d03/f0003.txt"
+text = "rewrite after stage\n"
+
+[[step]]
+op = "git"
+args = ["restore", "data/d03/f0003.txt"]
+
+[[step]]
+op = "git"
+args = ["reset", "--hard", "-q", "HEAD"]
+
+[[step]]
+op = "git"
+args = ["status", "--short"]
