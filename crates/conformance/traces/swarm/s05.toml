@@ -1,0 +1,29 @@
+# S5 Parallel writers (docs/use-cases.md): in one worktree an editor, a build
+# and a formatter write at once, including atomic-rename saves and an mmap
+# writer. No lost or torn write, open handles keep working, and the sibling
+# worktrees and the source stay byte-identical (clone copy-on-write must not
+# leak). Fixture `large_assets` (tracked README.txt and assets/a00..a03.bin).
+#
+# Roles, all in worktree 0:
+#   editor     atomic-rename saves of README.txt, one atomic replace of
+#              assets/a02.bin (an open read handle must keep the old bytes)
+#   formatter  in-place and truncate-and-rewrite passes over assets/a01.bin
+#   mmap       MAP_SHARED writes to every 512-byte slot of assets/a00.bin
+#   build      atomic-rename object files under ignored out/
+#   handle     pwrite through a descriptor opened before the storm on a03.bin
+#   all three of editor, formatter and build append fixed-size lines to the
+#   shared ignored out/shared.log with O_APPEND
+# A verifier reads README.txt and the objects throughout; a read that is not a
+# complete version is a torn read.
+
+name = "s05-parallel-writers"
+scenario = "S5"
+fixture = "large_assets"
+scale = "tiny"
+worktrees = 10
+editor_saves = 80
+formatter_rounds = 40
+mmap_rounds = 40
+build_objects = 60
+handle_rounds = 40
+log_lines = 100

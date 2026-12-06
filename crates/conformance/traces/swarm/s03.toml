@@ -1,0 +1,32 @@
+# S3 Burst creation (docs/use-cases.md): ten worktrees requested at one
+# instant at two revisions while main moves. All must appear complete, no
+# half-built tree may be visible to Git or to an agent at any instant, exactly
+# one request wins each branch name, and nothing leaks between worktrees.
+# Plain Git (the oracle arm) runs the same plan; the final worktrees must match.
+#
+# Driven through the backend API with threads. The git-shim is not wired to the
+# backend yet (item 1.6 stands alone), so no shim is involved.
+
+name = "s03-burst-creation"
+scenario = "S3"
+fixture = "multi_revision"
+scale = "tiny"
+# Distinct branch names, one request each, spread over `revisions` in turn.
+worktrees = 10
+# Revisions as `git rev-parse` names, resolved on the fixture repository.
+revisions = ["main", "release/1"]
+# Extra requests for the first N branch names, on other paths. Each branch name
+# must still have exactly one winner.
+rival_requests = 4
+# Commits added to main while the burst runs (main is the clone source).
+main_moves = 4
+# Observer cadence for `git worktree list`, the filesystem and `inspect`.
+poll_interval_ms = 1
+# Free-space sampler cadence for peak bytes (0 turns it off; needs a volume).
+peak_sample_ms = 25
+# S3's "no half-built tree" wording is evaluated after E20's decision rule
+# (backlog v2, item 1.8r). Until then a worktree that is visible before it is
+# complete but flagged Pending by `inspect` is reported as a "Pending until
+# complete" case. One that is not flagged still fails. Set to "fail" to make any
+# sighting a failure.
+half_built = "pending-until-complete"
