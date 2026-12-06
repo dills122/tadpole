@@ -38,7 +38,7 @@ The why, in the owner's terms: keep unfinished work in place, start the next tas
 - macOS on APFS, single volume per repository and its store [S53]. Apple Git is the baseline. Same-volume restriction applies to clones [S2].
 - Clones are decided at creation. Later restores allocate new blocks, so lifetime sharing needs a safe replacement step (see Re-sharing).
 - Launch paths differ. Orchestrator (both agents) and Claude CLI reached a scoped `git` wrapper in tests. Codex desktop was conditional on worker PATH [S12–S16]. Coverage is reported, never assumed.
-- Private planning workspace. Each implementation slice needs separate build authorization. No commit or publish without the owner.
+- Private planning workspace. Each implementation slice needs separate build authorization. No commit or publish without the owner. Superseded in part 2026-12-05 [S58]: Phase 0 is authorized, and workers commit on their own `ao/` branch and open a PR to main. The owner merges.
 
 ## Use cases
 
