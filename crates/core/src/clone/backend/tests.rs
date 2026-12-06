@@ -2609,3 +2609,63 @@ fn e20_creation_latency_pairs() {
         }
     }
 }
+
+#[test]
+fn colliding_names_of_different_sizes_or_kinds_equal_plain_git() {
+    // Review of PR 54: a name that is only another spelling of a file this run
+    // already published is not an early writer's. The pair below never reaches
+    // the staging collision check (the sizes differ, and a symlink is never in
+    // the clone set), so the second spelling is left to Git while the first is
+    // already in the worktree.
+    for mode in MODES {
+        let fx = Fx::new("collide-sizes");
+        let home = fx.home.clone();
+        raw(&home, &fx.main, &["config", "core.ignorecase", "false"]);
+        let blob = |text: &str| {
+            let tmp = fx.root.join("blob.tmp");
+            fs::write(&tmp, text).unwrap();
+            raw(
+                &home,
+                &fx.main,
+                &["hash-object", "-w", tmp.to_str().unwrap()],
+            )
+        };
+        for (path, text, kind) in [
+            ("Size.txt", "short\n", "100644"),
+            (
+                "size.txt",
+                "a rather longer text than the first\n",
+                "100644",
+            ),
+            ("Kind.txt", "kind file\n", "100644"),
+            ("kind.txt", "Size.txt", "120000"),
+        ] {
+            let oid = blob(text);
+            raw(
+                &home,
+                &fx.main,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("{kind},{oid},{path}"),
+                ],
+            );
+        }
+        raw(&home, &fx.main, &["commit", "-q", "-m", "collide"]);
+        // The source checkout holds one spelling of each pair.
+        fs::write(fx.main.join("Size.txt"), "short\n").unwrap();
+        fs::write(fx.main.join("Kind.txt"), "kind file\n").unwrap();
+        let fx = Fx {
+            commit: CommitId::new(raw(&home, &fx.main, &["rev-parse", "HEAD"])),
+            ..fx
+        };
+        let b = fx.backend_with(mode);
+        let view = created(
+            b.create(&fx.detached("sizes"), &CreateOptions::default())
+                .unwrap(),
+        );
+        assert_same_as_plain_git(&fx, &view.path);
+        assert_no_leftovers(&fx);
+    }
+}

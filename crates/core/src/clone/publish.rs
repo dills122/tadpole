@@ -126,6 +126,29 @@ pub(crate) fn occupied(wt: &Path, paths: &[PathBuf]) -> HashSet<PathBuf> {
         .collect()
 }
 
+/// Removes from `occupied` the names that are only another spelling of a file
+/// this operation already published (same device and inode, found through the
+/// volume's own case or normalization folding). Those are not somebody else's:
+/// they are a collision inside the tree, which Git orders itself.
+pub(crate) fn without_aliases_of_published(
+    wt: &Path,
+    mut occupied: HashSet<PathBuf>,
+    published: &HashSet<PathBuf>,
+) -> HashSet<PathBuf> {
+    if occupied.is_empty() {
+        return occupied;
+    }
+    let ours: HashSet<(u64, u64)> = published
+        .iter()
+        .filter_map(|p| fs::symlink_metadata(wt.join(p)).ok())
+        .map(|m| (m.dev(), m.ino()))
+        .collect();
+    occupied.retain(|p| {
+        fs::symlink_metadata(wt.join(p)).map_or(true, |m| !ours.contains(&(m.dev(), m.ino())))
+    });
+    occupied
+}
+
 /// Paths Git refused to write because the name existed, from `checkout-index`'s
 /// stderr (`<path> already exists, no checkout`, one per line).
 pub(crate) fn refused_paths(stderr: &str) -> (Vec<PathBuf>, bool) {

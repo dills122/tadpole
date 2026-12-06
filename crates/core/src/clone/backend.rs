@@ -1409,7 +1409,11 @@ impl Cx<'_> {
         if wanted.is_empty() {
             return Ok(());
         }
-        let before = publish::occupied(wt, &wanted);
+        let before =
+            publish::without_aliases_of_published(wt, publish::occupied(wt, &wanted), published);
+        // Everything this run may have written: the collision check below must
+        // see a published spelling as well as a wanted one.
+        let ours: Vec<PathBuf> = wanted.iter().chain(published.iter()).cloned().collect();
         let out = match run_git(
             self.git,
             wt,
@@ -1429,7 +1433,7 @@ impl Cx<'_> {
             return Ok(());
         }
         let (refused, other) = publish::refused_paths(&out.stderr);
-        let sorted = publish::classify_refusals(wt, &refused, &before, &wanted);
+        let sorted = publish::classify_refusals(wt, &refused, &before, &ours);
         // Another spelling of a file Git just wrote in this very run: plain
         // Git's own order, for these names only.
         if !sorted.collisions.is_empty() {
