@@ -25,6 +25,7 @@
 //! of every run. `CreateRequest::repo` is, for this runner, the path of the
 //! fixture repository (`RepoId::new(path)`); `PlainGit` reads it as a path.
 
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::io::Write as _;
@@ -363,9 +364,53 @@ impl fmt::Display for TraceReport {
 // Running
 // ---------------------------------------------------------------------------
 
+/// A Git executable and the extra environment it needs.
+#[derive(Debug, Clone)]
+pub struct GitProgram {
+    /// Executable run instead of `git` from `PATH`.
+    pub path: PathBuf,
+    /// Variables added to the runner's scrubbed environment for this program
+    /// only (for example the shim's config location).
+    pub env: Vec<(OsString, OsString)>,
+}
+
+impl GitProgram {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        GitProgram {
+            path: path.into(),
+            env: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
+        self.env.push((key.into(), value.into()));
+        self
+    }
+}
+
+/// Options for [`run_trace_with`]. The default is what [`run_trace`] uses.
+#[derive(Debug, Clone, Default)]
+pub struct RunOptions {
+    /// Run every Git command of the subject arm (trace steps and the hook
+    /// lookup) through this program, for example the `git-shim` binary. The
+    /// oracle arm, the snapshots and `create_view` are unaffected: the backend
+    /// under test owns how it creates the worktree.
+    pub subject_git: Option<GitProgram>,
+}
+
 /// Runs `trace` against `backend` and compares every step to plain Git.
 /// Never panics on a backend or Git failure: those become the report.
 pub fn run_trace(backend: &dyn StorageBackend, trace: &Trace) -> TraceReport {
+    run_trace_with(backend, trace, &RunOptions::default())
+}
+
+/// [`run_trace`] with options.
+pub fn run_trace_with(
+    backend: &dyn StorageBackend,
+    trace: &Trace,
+    options: &RunOptions,
+) -> TraceReport {
     let mut report = TraceReport {
         trace: trace.name.clone(),
         scenario: trace.scenario.clone(),
@@ -374,7 +419,7 @@ pub fn run_trace(backend: &dyn StorageBackend, trace: &Trace) -> TraceReport {
         steps: Vec::new(),
         setup_error: None,
     };
-    if let Err(e) = run_inner(backend, trace, &mut report) {
+    if let Err(e) = run_inner(backend, trace, options, &mut report) {
         report.setup_error = Some(e);
     }
     report
@@ -389,6 +434,8 @@ struct Arm {
     wt: PathBuf,
     view: Option<ViewHandle>,
     fixture: Fixture,
+    /// Git used for this arm's steps; `None` is `git` from `PATH`.
+    program: Option<GitProgram>,
 }
 
 impl Arm {
@@ -408,6 +455,7 @@ impl Arm {
             dir,
             view: None,
             fixture,
+            program: None,
         })
     }
 
@@ -423,7 +471,7 @@ impl Arm {
     }
 
     fn git(&self, tick: u64, args: &[String]) -> Result<RunOutput, String> {
-        run_git(&self.wt, &self.home, tick, args)
+        run_git(self.program.as_ref(), &self.wt, &self.home, tick, args)
     }
 
     /// Replaces this arm's directory in Git output so arms compare equal.
@@ -492,6 +540,7 @@ impl Arm {
             }
             Step::Hook { name, script } => {
                 let common = run_git(
+                    self.program.as_ref(),
                     &self.wt,
                     &self.home,
                     tick,
@@ -532,11 +581,13 @@ struct Normalized {
 fn run_inner(
     backend: &dyn StorageBackend,
     trace: &Trace,
+    options: &RunOptions,
     report: &mut TraceReport,
 ) -> Result<(), String> {
     let scratch = ScratchDir::new("trace").map_err(|e| format!("scratch dir: {e}"))?;
     let mut oracle_arm = Arm::build(trace, scratch.path().join("oracle"))?;
     let mut subject = Arm::build(trace, scratch.path().join("subject"))?;
+    subject.program = options.subject_git.clone();
     if oracle_arm.fixture.head != subject.fixture.head {
         return Err("fixtures differ between arms; seed is not deterministic here".into());
     }
@@ -704,9 +755,19 @@ struct RunOutput {
 
 /// Ordinary Git with a clean environment: no user or system config, fixed
 /// identity, and a clock fixed per `tick` so equal work gives equal ids.
-fn run_git(cwd: &Path, home: &Path, tick: u64, args: &[String]) -> Result<RunOutput, String> {
+///
+/// `program` replaces `git` from `PATH` and may add variables of its own.
+fn run_git(
+    program: Option<&GitProgram>,
+    cwd: &Path,
+    home: &Path,
+    tick: u64,
+    args: &[String],
+) -> Result<RunOutput, String> {
     let stamp = format!("{} +0000", BASE_EPOCH + 60 * tick);
-    let out = Command::new("git")
+    let exe: &OsStr = program.map_or(OsStr::new("git"), |p| p.path.as_os_str());
+    let mut command = Command::new(exe);
+    command
         .current_dir(cwd)
         .args(args)
         .env_clear()
@@ -725,7 +786,11 @@ fn run_git(cwd: &Path, home: &Path, tick: u64, args: &[String]) -> Result<RunOut
         .env("GIT_AUTHOR_DATE", &stamp)
         .env("GIT_COMMITTER_DATE", &stamp)
         .env("LC_ALL", "C")
-        .env("TZ", "UTC")
+        .env("TZ", "UTC");
+    if let Some(program) = program {
+        command.envs(program.env.iter().map(|(k, v)| (k, v)));
+    }
+    let out = command
         .output()
         .map_err(|e| format!("spawn git {}: {e}", args.first().map_or("", String::as_str)))?;
     Ok(RunOutput {
@@ -775,7 +840,7 @@ impl StorageBackend for PlainGit {
         let tmp = std::env::temp_dir();
         let git = |args: &[&str]| {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-            run_git(repo, &tmp, 0, &args)
+            run_git(None, repo, &tmp, 0, &args)
         };
         let internal = |m: String| BackendError::Internal(m);
         let path = req.worktree_path.to_string_lossy().into_owned();
@@ -869,6 +934,50 @@ mod tests {
         let report = run_trace(&PlainGit, &Trace::s01());
         assert!(report.passed(), "{report}");
         assert_eq!(report.steps.len(), report.total_steps);
+    }
+
+    #[test]
+    fn subject_git_option_routes_only_the_subject_arm_through_the_program() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = ScratchDir::new("subject-git-test").unwrap();
+        let log = scratch.path().join("hits.log");
+        let wrapper = scratch.path().join("git");
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$PWD\" >> '{}'\nexec /usr/bin/git \"$@\"\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let trace = Trace::s01();
+        let report = run_trace_with(
+            &PlainGit,
+            &trace,
+            &RunOptions {
+                subject_git: Some(GitProgram::new(&wrapper)),
+            },
+        );
+        assert!(report.passed(), "{report}");
+
+        let hits = fs::read_to_string(&log).expect("subject arm never used the program");
+        let git_steps = trace
+            .steps
+            .iter()
+            .filter(|s| matches!(s, Step::Git { .. }))
+            .count();
+        assert!(hits.lines().count() >= git_steps, "{hits}");
+        assert!(
+            hits.lines().all(|l| l.contains("/subject/")),
+            "oracle arm used the program: {hits}"
+        );
+    }
+
+    #[test]
+    fn default_options_leave_run_trace_unchanged() {
+        assert!(RunOptions::default().subject_git.is_none());
     }
 
     #[test]

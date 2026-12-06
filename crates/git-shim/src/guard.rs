@@ -1,0 +1,88 @@
+//! Recursion guard.
+//!
+//! The shim sets [`MARKER_ENV`] in the environment of the Git it executes. A
+//! shim that finds the marker is nested (a hook, an alias or a child process
+//! of Git calling `git` through `PATH`): it parses nothing, dispatches nothing
+//! and executes the pinned Git directly. The value is a depth counter so a
+//! misconfigured chain of shims ends in an error instead of a loop.
+
+use std::ffi::{OsStr, OsString};
+
+/// Environment variable marking a process started by the shim.
+pub const MARKER_ENV: &str = "TREEPOOL_GIT_SHIM_ACTIVE";
+
+/// Nesting depth at which the shim refuses to continue.
+pub const MAX_DEPTH: u32 = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Guard {
+    depth: u32,
+}
+
+impl Guard {
+    /// `marker` is the value of [`MARKER_ENV`], if set. Any value means
+    /// nested; one that is not a number counts as depth 1.
+    pub fn from_marker(marker: Option<&OsStr>) -> Guard {
+        let depth = marker.map_or(0, |m| {
+            m.to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(1)
+                .max(1)
+        });
+        Guard { depth }
+    }
+
+    pub fn depth(&self) -> u32 {
+        self.depth
+    }
+
+    /// True when another shim started this process.
+    pub fn nested(&self) -> bool {
+        self.depth > 0
+    }
+
+    pub fn too_deep(&self) -> bool {
+        self.depth >= MAX_DEPTH
+    }
+
+    /// Value to set for the Git this process executes.
+    pub fn child_marker(&self) -> OsString {
+        OsString::from((self.depth + 1).to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn no_marker_is_depth_zero_and_not_nested() {
+        let g = Guard::from_marker(None);
+        assert_eq!(g.depth(), 0);
+        assert!(!g.nested());
+    }
+
+    #[test]
+    fn a_marker_means_nested_and_counts_up() {
+        let g = Guard::from_marker(Some(OsStr::new("1")));
+        assert!(g.nested());
+        assert_eq!(g.depth(), 1);
+        assert_eq!(g.child_marker(), "2");
+    }
+
+    #[test]
+    fn a_garbage_marker_still_means_nested() {
+        let g = Guard::from_marker(Some(OsStr::new("yes please")));
+        assert!(g.nested());
+        assert_eq!(g.child_marker(), "2");
+    }
+
+    #[test]
+    fn too_deep_is_refused() {
+        let ok = Guard::from_marker(Some(OsStr::new("15")));
+        assert!(!ok.too_deep());
+        let deep = Guard::from_marker(Some(OsStr::new("16")));
+        assert!(deep.too_deep());
+    }
+}

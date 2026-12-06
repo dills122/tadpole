@@ -1,0 +1,577 @@
+//! Argument parser.
+//!
+//! Recognizes repeated `-C` and `-c`, a short list of harmless global flags,
+//! and exactly two `worktree add` forms:
+//!
+//! - `worktree add --detach|-d <path> <commit>`
+//! - `worktree add -b <branch> <path> <commit>`
+//!
+//! Anything else is [`Parsed::Passthrough`]: unknown or repository-changing
+//! global options (`--git-dir`, `--work-tree`, `--bare`, ...), other
+//! subcommands, `--force`, `-B`, `--no-checkout` (the Codex restore path),
+//! `--no-track`, checkout of an existing branch (`add <path> <branch>`), a
+//! missing commit (implicit `HEAD`), abbreviated long options, `--`, and
+//! empty or option-looking values. Git permutes options and positionals, so
+//! options may follow the positionals.
+
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+/// Global options the shim understood before the subcommand.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Globals {
+    /// Every `-C <path>` value in the order given.
+    pub dirs: Vec<OsString>,
+    /// Every `-c <name=value>` value in the order given.
+    pub config: Vec<OsString>,
+}
+
+impl Globals {
+    /// Directory Git would work in: each `-C` applied in order from `cwd`
+    /// (an absolute one replaces what came before it). Lexical; nothing is
+    /// canonicalized or touched.
+    pub fn base_dir(&self, cwd: &Path) -> PathBuf {
+        let mut dir = cwd.to_path_buf();
+        for d in &self.dirs {
+            dir.push(d);
+        }
+        dir
+    }
+}
+
+/// What a supported `worktree add` creates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddTarget {
+    /// `--detach <path> <commit>`.
+    Detached { commit: OsString },
+    /// `-b <name> <path> <commit>`.
+    NewBranch { name: OsString, commit: OsString },
+}
+
+/// A supported `worktree add`. `path` and the commit are exactly as typed:
+/// relative paths are relative to [`Globals::base_dir`], and the commit-ish is
+/// not resolved here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeAdd {
+    pub path: OsString,
+    pub target: AddTarget,
+}
+
+/// Why an invocation is not ours. For diagnostics and tests only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// Another subcommand, or none.
+    NotWorktreeAdd,
+    /// A global option the shim does not model.
+    UnknownGlobal,
+    /// `-C` or `-c` without its value.
+    MalformedGlobal,
+    /// `worktree add` in a shape outside the two supported forms.
+    UnsupportedAddForm,
+    /// Repository-local variables in the environment may redirect Git.
+    RedirectedEnvironment,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Parsed {
+    WorktreeAdd { globals: Globals, add: WorktreeAdd },
+    Passthrough(Reason),
+}
+
+/// Global flags that take no value and do not change which repository or
+/// configuration Git uses.
+const HARMLESS_FLAGS: &[&str] = &[
+    "--no-pager",
+    "-P",
+    "--no-optional-locks",
+    "--no-lazy-fetch",
+    "--no-advice",
+];
+
+/// Parses `args` (argv without the program name).
+pub fn parse(args: &[OsString]) -> Parsed {
+    let mut globals = Globals::default();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_os_str();
+        if arg == "-C" || arg == "-c" {
+            let Some(value) = args.get(i + 1) else {
+                return Parsed::Passthrough(Reason::MalformedGlobal);
+            };
+            if arg == "-C" {
+                globals.dirs.push(value.clone());
+            } else {
+                globals.config.push(value.clone());
+            }
+            i += 2;
+        } else if HARMLESS_FLAGS.iter().any(|f| arg == *f) {
+            i += 1;
+        } else if arg.as_bytes().first() == Some(&b'-') {
+            return Parsed::Passthrough(Reason::UnknownGlobal);
+        } else {
+            break;
+        }
+    }
+    if args.get(i).map(OsString::as_os_str) != Some(OsStr::new("worktree"))
+        || args.get(i + 1).map(OsString::as_os_str) != Some(OsStr::new("add"))
+    {
+        return Parsed::Passthrough(Reason::NotWorktreeAdd);
+    }
+    match parse_add(&args[i + 2..]) {
+        Some(add) => Parsed::WorktreeAdd { globals, add },
+        None => Parsed::Passthrough(Reason::UnsupportedAddForm),
+    }
+}
+
+/// `None` unless the arguments after `worktree add` are exactly a supported form.
+fn parse_add(args: &[OsString]) -> Option<WorktreeAdd> {
+    let mut detach = false;
+    let mut branch: Option<&OsString> = None;
+    let mut positionals: Vec<&OsString> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--detach" || arg == "-d" {
+            if detach {
+                return None;
+            }
+            detach = true;
+            i += 1;
+        } else if arg == "-b" {
+            if branch.is_some() {
+                return None;
+            }
+            branch = Some(args.get(i + 1)?);
+            i += 2;
+        } else if arg.as_bytes().first() == Some(&b'-') {
+            return None;
+        } else {
+            positionals.push(arg);
+            i += 1;
+        }
+    }
+    let [path, commit] = positionals[..] else {
+        return None;
+    };
+    if path.is_empty() || commit.is_empty() {
+        return None;
+    }
+    let target = match (detach, branch) {
+        (true, None) => AddTarget::Detached {
+            commit: commit.clone(),
+        },
+        (false, Some(name)) => {
+            if name.is_empty() || name.as_bytes().first() == Some(&b'-') {
+                return None;
+            }
+            AddTarget::NewBranch {
+                name: name.clone(),
+                commit: commit.clone(),
+            }
+        }
+        _ => return None,
+    };
+    Some(WorktreeAdd {
+        path: path.clone(),
+        target,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn argv(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    fn supported(args: &[&str]) -> Parsed {
+        let parsed = parse(&argv(args));
+        assert!(
+            matches!(parsed, Parsed::WorktreeAdd { .. }),
+            "expected a supported form for {args:?}, got {parsed:?}"
+        );
+        parsed
+    }
+
+    fn passes_through(args: &[&str]) -> Reason {
+        match parse(&argv(args)) {
+            Parsed::Passthrough(reason) => reason,
+            other => panic!("expected passthrough for {args:?}, got {other:?}"),
+        }
+    }
+
+    // --- shapes recorded in docs/launcher-check.md -------------------------
+
+    #[test]
+    fn orchestrator_new_branch_at_base_is_supported() {
+        // `-C repo worktree add -b branch path base`
+        let Parsed::WorktreeAdd { globals, add } = supported(&[
+            "-C",
+            "/repo",
+            "worktree",
+            "add",
+            "-b",
+            "feature",
+            "/wt/feature",
+            "abc123",
+        ]) else {
+            unreachable!()
+        };
+        assert_eq!(globals.dirs, argv(&["/repo"]));
+        assert!(globals.config.is_empty());
+        assert_eq!(
+            add,
+            WorktreeAdd {
+                path: "/wt/feature".into(),
+                target: AddTarget::NewBranch {
+                    name: "feature".into(),
+                    commit: "abc123".into()
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn orchestrator_existing_branch_checkout_passes_through() {
+        // `-C repo worktree add path branch`: no -b, no --detach.
+        assert_eq!(
+            passes_through(&["-C", "/repo", "worktree", "add", "/wt/x", "main"]),
+            Reason::UnsupportedAddForm
+        );
+    }
+
+    #[test]
+    fn orchestrator_force_passes_through() {
+        assert_eq!(
+            passes_through(&[
+                "-C", "/repo", "worktree", "add", "--force", "-b", "b", "/wt/x", "abc"
+            ]),
+            Reason::UnsupportedAddForm
+        );
+    }
+
+    #[test]
+    fn codex_detach_at_revision_with_overrides_is_supported() {
+        let Parsed::WorktreeAdd { globals, add } = supported(&[
+            "-c",
+            "safe.bareRepository=explicit",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "worktree",
+            "add",
+            "--detach",
+            "/wt/codex",
+            "abc123",
+        ]) else {
+            unreachable!()
+        };
+        assert_eq!(
+            globals.config,
+            argv(&[
+                "safe.bareRepository=explicit",
+                "core.hooksPath=/dev/null",
+                "core.fsmonitor=false"
+            ])
+        );
+        assert_eq!(
+            add.target,
+            AddTarget::Detached {
+                commit: "abc123".into()
+            }
+        );
+        assert_eq!(add.path, OsString::from("/wt/codex"));
+    }
+
+    #[test]
+    fn codex_restore_form_passes_through() {
+        // `-d --no-checkout`: the restore path must be untouched.
+        assert_eq!(
+            passes_through(&[
+                "-c",
+                "core.hooksPath=/dev/null",
+                "worktree",
+                "add",
+                "-d",
+                "--no-checkout",
+                "/wt/r",
+                "abc"
+            ]),
+            Reason::UnsupportedAddForm
+        );
+    }
+
+    #[test]
+    fn claude_reset_branch_form_passes_through() {
+        // `-c ... -c checkout.workers=10 worktree add --no-track -B b path HEAD^{commit}`
+        assert_eq!(
+            passes_through(&[
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "checkout.workers=10",
+                "worktree",
+                "add",
+                "--no-track",
+                "-B",
+                "worktree-probe",
+                "/fx/.claude/worktrees/probe",
+                "HEAD^{commit}"
+            ]),
+            Reason::UnsupportedAddForm
+        );
+    }
+
+    // --- global options ----------------------------------------------------
+
+    #[test]
+    fn bare_git_passes_through() {
+        assert_eq!(passes_through(&[]), Reason::NotWorktreeAdd);
+    }
+
+    #[test]
+    fn other_subcommands_pass_through() {
+        assert_eq!(passes_through(&["status"]), Reason::NotWorktreeAdd);
+        assert_eq!(
+            passes_through(&["-C", "/r", "worktree", "list"]),
+            Reason::NotWorktreeAdd
+        );
+        assert_eq!(passes_through(&["worktree"]), Reason::NotWorktreeAdd);
+    }
+
+    #[test]
+    fn repeated_dash_c_keeps_order_and_each_value() {
+        let Parsed::WorktreeAdd { globals, .. } = supported(&[
+            "-C", "/a", "-C", "b", "-C", "../c", "worktree", "add", "-d", "/wt", "abc",
+        ]) else {
+            unreachable!()
+        };
+        assert_eq!(globals.dirs, argv(&["/a", "b", "../c"]));
+    }
+
+    #[test]
+    fn a_missing_value_for_dash_c_or_dash_capital_c_passes_through() {
+        assert_eq!(passes_through(&["-C"]), Reason::MalformedGlobal);
+        assert_eq!(
+            passes_through(&["-c", "k=v", "-C"]),
+            Reason::MalformedGlobal
+        );
+        assert_eq!(passes_through(&["-c"]), Reason::MalformedGlobal);
+    }
+
+    #[test]
+    fn harmless_global_flags_are_skipped() {
+        supported(&[
+            "--no-pager",
+            "--no-optional-locks",
+            "-P",
+            "worktree",
+            "add",
+            "-d",
+            "/wt",
+            "abc",
+        ]);
+    }
+
+    #[test]
+    fn unknown_or_repo_changing_globals_pass_through() {
+        for opt in [
+            "--git-dir=/x/.git",
+            "--work-tree=/x",
+            "--bare",
+            "--namespace=n",
+            "--exec-path=/e",
+            "--config-env=a.b=ENV",
+            "--super-prefix=p",
+            "--made-up-option",
+            "-X",
+            "--version",
+            "-h",
+        ] {
+            assert_eq!(
+                passes_through(&[opt, "worktree", "add", "-d", "/wt", "abc"]),
+                Reason::UnknownGlobal,
+                "{opt}"
+            );
+        }
+        // A separated value form must not be mistaken for a subcommand.
+        assert_eq!(
+            passes_through(&["--git-dir", "/x", "worktree", "add", "-d", "/wt", "abc"]),
+            Reason::UnknownGlobal
+        );
+    }
+
+    // --- worktree add forms ------------------------------------------------
+
+    #[test]
+    fn long_and_short_detach_are_both_supported() {
+        for flag in ["--detach", "-d"] {
+            let Parsed::WorktreeAdd { add, .. } =
+                supported(&["worktree", "add", flag, "/wt", "abc"])
+            else {
+                unreachable!()
+            };
+            assert_eq!(
+                add.target,
+                AddTarget::Detached {
+                    commit: "abc".into()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn options_after_the_positionals_are_still_understood() {
+        let Parsed::WorktreeAdd { add, .. } =
+            supported(&["worktree", "add", "/wt", "abc", "--detach"])
+        else {
+            unreachable!()
+        };
+        assert_eq!(add.path, OsString::from("/wt"));
+        assert_eq!(
+            add.target,
+            AddTarget::Detached {
+                commit: "abc".into()
+            }
+        );
+    }
+
+    #[test]
+    fn no_explicit_commit_passes_through() {
+        // Implicit HEAD is not an explicit commit.
+        assert_eq!(
+            passes_through(&["worktree", "add", "--detach", "/wt"]),
+            Reason::UnsupportedAddForm
+        );
+        assert_eq!(
+            passes_through(&["worktree", "add", "-b", "b", "/wt"]),
+            Reason::UnsupportedAddForm
+        );
+    }
+
+    #[test]
+    fn no_checkout_quiet_lock_orphan_track_and_unknown_options_pass_through() {
+        for extra in [
+            &["--no-checkout"][..],
+            &["--checkout"],
+            &["-q"],
+            &["--quiet"],
+            &["--lock"],
+            &["--lock", "--reason", "x"],
+            &["--orphan"],
+            &["--track"],
+            &["--no-track"],
+            &["--guess-remote"],
+            &["--force"],
+            &["-f"],
+            &["-B", "b2"],
+            &["--relative-paths"],
+            &["--made-up"],
+            &["--det"], // abbreviation of --detach: uncertain, not ours
+            &["-bfoo"],
+        ] {
+            let mut args = vec!["worktree", "add", "--detach"];
+            args.extend_from_slice(extra);
+            args.extend_from_slice(&["/wt", "abc"]);
+            assert_eq!(
+                passes_through(&args),
+                Reason::UnsupportedAddForm,
+                "{extra:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn detach_and_branch_together_or_repeated_pass_through() {
+        assert_eq!(
+            passes_through(&["worktree", "add", "-d", "-b", "b", "/wt", "abc"]),
+            Reason::UnsupportedAddForm
+        );
+        assert_eq!(
+            passes_through(&["worktree", "add", "-b", "a", "-b", "b", "/wt", "abc"]),
+            Reason::UnsupportedAddForm
+        );
+    }
+
+    #[test]
+    fn extra_positionals_the_double_dash_and_empty_values_pass_through() {
+        assert_eq!(
+            passes_through(&["worktree", "add", "-d", "/wt", "abc", "extra"]),
+            Reason::UnsupportedAddForm
+        );
+        assert_eq!(
+            passes_through(&["worktree", "add", "-d", "--", "/wt", "abc"]),
+            Reason::UnsupportedAddForm
+        );
+        assert_eq!(
+            passes_through(&["worktree", "add", "-b", "", "/wt", "abc"]),
+            Reason::UnsupportedAddForm
+        );
+        assert_eq!(
+            passes_through(&["worktree", "add", "-d", "", "abc"]),
+            Reason::UnsupportedAddForm
+        );
+        assert_eq!(
+            passes_through(&["worktree", "add", "-d", "/wt", ""]),
+            Reason::UnsupportedAddForm
+        );
+        // A branch name or a path that looks like an option is not ours.
+        assert_eq!(
+            passes_through(&["worktree", "add", "-b", "-x", "/wt", "abc"]),
+            Reason::UnsupportedAddForm
+        );
+        // Missing -b value.
+        assert_eq!(
+            passes_through(&["worktree", "add", "/wt", "abc", "-b"]),
+            Reason::UnsupportedAddForm
+        );
+    }
+
+    #[test]
+    fn non_utf8_arguments_are_kept_byte_exact() {
+        use std::os::unix::ffi::OsStringExt;
+        let path = OsString::from_vec(b"/wt/caf\xe9".to_vec());
+        let args = vec![
+            OsString::from("worktree"),
+            OsString::from("add"),
+            OsString::from("-d"),
+            path.clone(),
+            OsString::from("abc"),
+        ];
+        let Parsed::WorktreeAdd { add, .. } = parse(&args) else {
+            panic!("non-UTF-8 path must still parse");
+        };
+        assert_eq!(add.path, path);
+    }
+
+    // --- path resolution for a handler -------------------------------------
+
+    #[test]
+    fn base_dir_applies_dash_capital_c_in_order() {
+        let g = Globals {
+            dirs: argv(&["/a", "b", "../c"]),
+            config: vec![],
+        };
+        assert_eq!(
+            g.base_dir(std::path::Path::new("/cwd")),
+            std::path::PathBuf::from("/a/b/../c")
+        );
+        let g = Globals {
+            dirs: argv(&["rel"]),
+            config: vec![],
+        };
+        assert_eq!(
+            g.base_dir(std::path::Path::new("/cwd")),
+            std::path::PathBuf::from("/cwd/rel")
+        );
+        let g = Globals::default();
+        assert_eq!(
+            g.base_dir(std::path::Path::new("/cwd")),
+            std::path::PathBuf::from("/cwd")
+        );
+    }
+}
