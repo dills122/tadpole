@@ -315,7 +315,7 @@ fn facts_for(found: &Found, volume: VolumeId) -> Result<RepoFacts, EnrollError> 
 /// Normally `derive_repo_id(common_dir)`. A repository keeps its id when it moves, so a
 /// different repository later created at the old location would derive the same id and
 /// overwrite it. Then a counter is mixed into the hashed text until the id is free.
-fn unused_repo_id(reg: &Registry, common_dir: &Path) -> Result<RepoId, EnrollError> {
+pub fn unused_repo_id(reg: &Registry, common_dir: &Path) -> Result<RepoId, EnrollError> {
     let base = derive_repo_id(common_dir);
     if reg.repo(&base)?.is_none() {
         return Ok(base);
@@ -361,6 +361,24 @@ impl Enroller {
     fn defaults(&self) -> RebuildDefaults {
         RebuildDefaults {
             backend: self.backend.clone(),
+        }
+    }
+
+    /// The volume `common_dir` lives on, if it can host clones. Used by enrollment and by
+    /// a confirmed move, so a repository that moved to another volume is judged (and
+    /// recorded) on the volume it is on now.
+    fn probe_volume(&self, common_dir: &Path) -> Result<VolumeId, EnrollError> {
+        let cap = (self.probe)(common_dir).map_err(|e| match e {
+            BackendError::VolumeOffline => EnrollError::VolumeOffline,
+            other => EnrollError::Git(other.to_string()),
+        })?;
+        match cap.support {
+            Support::Supported => Ok(cap.volume),
+            Support::Unsupported(reason) => Err(EnrollError::VolumeUnsupported {
+                volume: cap.volume,
+                reason,
+            }),
+            Support::Unknown => Err(EnrollError::VolumeUnknown { volume: cap.volume }),
         }
     }
 
@@ -424,22 +442,8 @@ impl Enroller {
             });
         }
 
-        let cap = (self.probe)(&found.common_dir).map_err(|e| match e {
-            BackendError::VolumeOffline => EnrollError::VolumeOffline,
-            other => EnrollError::Git(other.to_string()),
-        })?;
-        match cap.support {
-            Support::Supported => {}
-            Support::Unsupported(reason) => {
-                return Err(EnrollError::VolumeUnsupported {
-                    volume: cap.volume,
-                    reason,
-                })
-            }
-            Support::Unknown => return Err(EnrollError::VolumeUnknown { volume: cap.volume }),
-        }
-
-        let facts = facts_for(&found, cap.volume)?;
+        let volume = self.probe_volume(&found.common_dir)?;
+        let facts = facts_for(&found, volume)?;
         // Create the entry under an id nothing else holds, then mirror the worktrees.
         // Starting `Paused` means a half-finished enrollment never adopts anything.
         let id = unused_repo_id(reg, &found.common_dir)?;
@@ -452,7 +456,7 @@ impl Enroller {
                 .unwrap_or_default(),
             common_dir: found.common_dir.clone(),
             primary_path: found.primary_path.clone(),
-            volume: cap.volume,
+            volume,
             backend: self.backend.clone(),
             management: Management::Paused,
             availability: Availability::Available,
@@ -535,8 +539,10 @@ impl Enroller {
             Some(_) => {}
             None => return Err(not_moved()),
         }
+        // The new location may be on another volume: judge it, and record it, as enroll does.
+        let volume = self.probe_volume(&found.common_dir)?;
+        let facts = facts_for(&found, volume)?;
         reg.move_repo(id, &found.common_dir, &found.primary_path)?;
-        let facts = facts_for(&found, old.volume)?;
         reg.apply_facts(&GitFacts { repos: vec![facts] }, &self.defaults())?;
         reg.repo(id)?
             .ok_or_else(|| EnrollError::RepoNotFound { repo: id.clone() })

@@ -740,3 +740,94 @@ fn a_new_repository_at_the_old_path_of_a_moved_one_gets_its_own_id() {
     assert_eq!(reg.worktrees(&repo.id).unwrap().len(), 1);
     assert_eq!(reg.worktrees(&old.id).unwrap().len(), 1);
 }
+
+/// A moved repository with a flagged record, ready for `confirm_move`.
+fn flagged_move(sb: &Sandbox, reg: &mut Registry) -> (RepoRecord, PathBuf) {
+    let main = sb.repo("a/proj");
+    let old = repo_of(&enroll(sb, reg, &main)).clone();
+    let new_main = sb.root.join("b/proj");
+    std::fs::create_dir_all(new_main.parent().unwrap()).unwrap();
+    std::fs::rename(&main, &new_main).unwrap();
+    enroll(sb, reg, &new_main);
+    (old, new_main)
+}
+
+#[test]
+fn confirm_move_records_the_volume_the_repository_now_lives_on() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let (old, new_main) = flagged_move(&sb, &mut reg);
+    // The new location reports another volume, as after a move to an external drive.
+    let elsewhere = Enroller::with_probe(
+        sb.git(),
+        Box::new(|_| {
+            Ok(Capability {
+                volume: VolumeId(31_337),
+                support: Support::Supported,
+            })
+        }),
+    );
+    let repo = elsewhere
+        .confirm_move(&mut reg, &old.id, &new_main)
+        .unwrap();
+    assert_eq!(repo.volume, VolumeId(31_337), "not the old volume id");
+    assert_eq!(reg.repo(&old.id).unwrap().unwrap().volume, VolumeId(31_337));
+    assert_eq!(repo.availability, Availability::Available);
+}
+
+#[test]
+fn confirm_move_refuses_a_volume_that_cannot_host_clones_and_changes_nothing() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let (old, new_main) = flagged_move(&sb, &mut reg);
+    let before = reg.snapshot().unwrap();
+    let with = |f: fn() -> Result<Capability, BackendError>| {
+        Enroller::with_probe(sb.git(), Box::new(move |_| f()))
+    };
+
+    let e = with(|| {
+        Ok(Capability {
+            volume: VolumeId(77),
+            support: Support::Unsupported(UnsupportedReason::NotApfs),
+        })
+    })
+    .confirm_move(&mut reg, &old.id, &new_main);
+    assert!(
+        matches!(
+            e,
+            Err(EnrollError::VolumeUnsupported {
+                volume: VolumeId(77),
+                reason: UnsupportedReason::NotApfs
+            })
+        ),
+        "{e:?}"
+    );
+    let e = with(|| {
+        Ok(Capability {
+            volume: VolumeId(77),
+            support: Support::Unknown,
+        })
+    })
+    .confirm_move(&mut reg, &old.id, &new_main);
+    assert!(
+        matches!(
+            e,
+            Err(EnrollError::VolumeUnknown {
+                volume: VolumeId(77)
+            })
+        ),
+        "{e:?}"
+    );
+    let e = with(|| Err(BackendError::VolumeOffline)).confirm_move(&mut reg, &old.id, &new_main);
+    assert!(matches!(e, Err(EnrollError::VolumeOffline)), "{e:?}");
+
+    assert_eq!(
+        reg.snapshot().unwrap(),
+        before,
+        "still flagged Moved at the old location"
+    );
+    assert_eq!(
+        reg.repo(&old.id).unwrap().unwrap().availability,
+        Availability::Moved
+    );
+}
