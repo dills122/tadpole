@@ -169,3 +169,18 @@ The owner made twelve decisions on 2026-12-06 [S87] so the implementation swarm 
 **Merging.** The owner authorized the orchestrator to merge worker PRs after the native review approves the exact head, CI is green, the diff stays in the item's owned paths and no frozen file is touched. Gates stay with the owner. This supersedes "The owner merges" in the 2026-12-05 kickoff decisions [S58]; the rest of [S58] stands.
 
 **Not decided on 2026-12-06:** D2 (the shim creates in-process or through the daemon; in-process stays the working assumption), the final census list, the editor-scan floor value, and the noise-floor value for measured reclaim. Earlier text stays.
+
+## 2026-12-06 self-mend for red CI on main
+
+The owner decided on 2026-12-06 [S88]: if CI on main is failing and the fix looks small and easy, the orchestrator self-mends it without asking; if the failure is odd and its cause is not understood, it stops and asks. The [swarm charter](swarm-charter.md#6-hard-stops) section 6 turns this into a self-mend exception to the red-CI hard stop, with conditions, procedure and a stop-and-ask list. Those details are the worker's drafting, not the owner's wording. Earlier text stays.
+
+## 2026-12-06 owner approvals: D2, V.1 floor, noise floor, census copies
+
+Later on 2026-12-06 the owner approved four more items [S88], relayed by the orchestrator. They resolve items the [swarm preparation decisions](#2026-12-06-swarm-preparation-decisions) left open.
+
+- **D2.** The shim creates worktrees in-process, not through the daemon, with the D9 fixes (E20 to E22) as prerequisites.
+- **V.1 editor-scan floor: 250 ms.** The 1.5x multiple was already decided. V.1 passes if the scan median is at most max(1.5 x plain Git median, plain Git median + 250 ms). `docs/gates/vfs-v1-targets.md` is not edited: it states the multiple as provisional but says nothing about a floor, so there is no open floor to replace there, and it carries a rule that a change is recorded with its date elsewhere. This entry is that record.
+- **Reclaim noise floor: 64 MiB.** The app claims a measured reclaim only above it; below it shows the estimate and says it cannot be confirmed.
+- **Census copies.** The owner confirmed the census list may be cloned into disposable temp directories (copies only). The list stays outside Git; no names, paths or contents appear in a commit, PR or log. The final list itself is still not recorded here.
+
+[Backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md) and the [tech design](design/tech-design.md) now say "decided 2026-12-06" where they had these as proposed or open. Their earlier text stays and is marked superseded. Earlier text in this brief stays.
