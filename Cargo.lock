@@ -682,6 +682,10 @@ dependencies = [
 [[package]]
 name = "treepool-core"
 version = "0.0.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
 
 [[package]]
 name = "treepool-daemon"
