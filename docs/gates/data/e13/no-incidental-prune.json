@@ -1,0 +1,72 @@
+{
+  "case": "no-incidental-prune",
+  "commands": [
+    {
+      "cmd": "git --version",
+      "cwd": "$T",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "git version 2.50.1 (Apple Git-155)\n"
+    },
+    {
+      "git_version": "git version 2.50.1 (Apple Git-155)"
+    },
+    {
+      "cmd": "git init -q -b main",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git commit -q --allow-empty -m init",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add -q -b old $T/old",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add -q -b other $T/other",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git status -s",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git commit -q --allow-empty -m more",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree list",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "$T/main   9dea5c3 [main]\n$T/old    d6f816a [old] prunable\n$T/other  d6f816a [other]\n"
+    },
+    {
+      "cmd": "git worktree repair",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ],
+  "note": "scratch directory is written as $T; times are not recorded"
+}

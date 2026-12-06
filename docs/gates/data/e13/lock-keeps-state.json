@@ -1,0 +1,114 @@
+{
+  "case": "lock-keeps-state",
+  "commands": [
+    {
+      "cmd": "git --version",
+      "cwd": "$T",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "git version 2.50.1 (Apple Git-155)\n"
+    },
+    {
+      "git_version": "git version 2.50.1 (Apple Git-155)"
+    },
+    {
+      "cmd": "git init -q -b main",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git commit -q --allow-empty -m init",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add -q -b wt1 $T/wt1",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add -q --detach $T/det",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git add staged.txt",
+      "cwd": "$T/wt1",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git add d.txt",
+      "cwd": "$T/det",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git commit -q -m detached only",
+      "cwd": "$T/det",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git rev-parse HEAD",
+      "cwd": "$T/det",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "7f2f37d665512477a5a6193eeea29fe90a089195\n"
+    },
+    {
+      "cmd": "git worktree lock --reason removable volume $T/wt1",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree lock --reason removable volume $T/det",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree prune",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git gc -q",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git status --porcelain",
+      "cwd": "$T/wt1",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "A  staged.txt\n"
+    },
+    {
+      "cmd": "git rev-parse HEAD",
+      "cwd": "$T/det",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "7f2f37d665512477a5a6193eeea29fe90a089195\n"
+    }
+  ],
+  "note": "scratch directory is written as $T; times are not recorded"
+}

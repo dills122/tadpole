@@ -1,0 +1,65 @@
+{
+  "case": "empty-mountpoint",
+  "commands": [
+    {
+      "cmd": "git --version",
+      "cwd": "$T",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "git version 2.50.1 (Apple Git-155)\n"
+    },
+    {
+      "git_version": "git version 2.50.1 (Apple Git-155)"
+    },
+    {
+      "cmd": "git init -q -b main",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git commit -q --allow-empty -m init",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add -q -b wt1 $T/wt1",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree add -q -b wt2 $T/wt2",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree list --porcelain",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": "worktree $T/main\nHEAD 1f9faf6434a4a02774e5fd1f230fb640cca9bdb9\nbranch refs/heads/main\n\nworktree $T/wt1\nHEAD 1f9faf6434a4a02774e5fd1f230fb640cca9bdb9\nbranch refs/heads/wt1\nprunable gitdir file points to non-existent location\n\nworktree $T/wt2\nHEAD 1f9faf6434a4a02774e5fd1f230fb640cca9bdb9\nbranch refs/heads/wt2\nprunable gitdir file points to non-existent location\n\n"
+    },
+    {
+      "cmd": "git worktree prune -n -v",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "Removing worktrees/wt2: gitdir file points to non-existent location\nRemoving worktrees/wt1: gitdir file points to non-existent location\n",
+      "stdout": ""
+    },
+    {
+      "cmd": "git worktree prune",
+      "cwd": "$T/main",
+      "rc": 0,
+      "stderr": "",
+      "stdout": ""
+    }
+  ],
+  "note": "scratch directory is written as $T; times are not recorded"
+}
