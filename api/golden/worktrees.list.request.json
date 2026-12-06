@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "treepool": "treepool/0",
+  "id": 6,
+  "method": "worktrees.list",
+  "params": {
+    "repo_id": "repo_a1b2c3"
+  }
+}

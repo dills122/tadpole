@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "error": {
+    "code": -32007,
+    "message": "The repository volume is offline. Nothing was changed.",
+    "data": {
+      "kind": "volume_unavailable",
+      "details": {
+        "repo_id": "repo_d4e5f6",
+        "volume_id": "vol_external"
+      }
+    }
+  }
+}

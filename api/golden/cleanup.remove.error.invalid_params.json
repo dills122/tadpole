@@ -1,0 +1,14 @@
+{
+  "jsonrpc": "2.0",
+  "id": 11,
+  "error": {
+    "code": -32602,
+    "message": "worktree_ids must not be empty.",
+    "data": {
+      "kind": "invalid_params",
+      "details": {
+        "field": "worktree_ids"
+      }
+    }
+  }
+}

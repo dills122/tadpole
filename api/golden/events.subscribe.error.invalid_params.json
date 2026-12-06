@@ -1,0 +1,14 @@
+{
+  "jsonrpc": "2.0",
+  "id": 15,
+  "error": {
+    "code": -32602,
+    "message": "Unknown topic.",
+    "data": {
+      "kind": "invalid_params",
+      "details": {
+        "field": "topics"
+      }
+    }
+  }
+}

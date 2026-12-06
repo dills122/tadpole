@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "treepool": "treepool/0",
+  "id": 2,
+  "method": "repos.enroll",
+  "params": {
+    "path": "/Users/dev/code/acme-web-worktrees/fix-login"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": 13,
+  "error": {
+    "code": -32003,
+    "message": "The repo override names an unknown repository.",
+    "data": {
+      "kind": "repo_not_found",
+      "details": {
+        "repo_id": "repo_zzzzzz",
+        "field": "repo_override.repo_id"
+      }
+    }
+  }
+}

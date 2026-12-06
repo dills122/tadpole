@@ -1,0 +1,16 @@
+{
+  "jsonrpc": "2.0",
+  "id": 8,
+  "error": {
+    "code": -32010,
+    "message": "The main checkout and locked worktrees cannot be removed.",
+    "data": {
+      "kind": "protected",
+      "details": {
+        "worktree_ids": [
+          "wt_main01"
+        ]
+      }
+    }
+  }
+}

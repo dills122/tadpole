@@ -1,0 +1,10 @@
+{
+  "jsonrpc": "2.0",
+  "method": "events.settingsChanged",
+  "params": {
+    "subscription_id": "sub_01",
+    "seq": 4,
+    "scope": "repo",
+    "repo_id": "repo_a1b2c3"
+  }
+}

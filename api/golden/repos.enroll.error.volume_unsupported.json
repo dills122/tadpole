@@ -1,0 +1,14 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "error": {
+    "code": -32006,
+    "message": "The volume is not APFS, so clones are not available.",
+    "data": {
+      "kind": "volume_unsupported",
+      "details": {
+        "volume_id": "vol_usbstick"
+      }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "treepool": "treepool/0",
+  "id": 7,
+  "method": "worktrees.inspect",
+  "params": {
+    "worktree_id": "wt_feat01"
+  }
+}

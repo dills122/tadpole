@@ -1,0 +1,14 @@
+{
+  "jsonrpc": "2.0",
+  "id": 6,
+  "error": {
+    "code": -32003,
+    "message": "No such repository.",
+    "data": {
+      "kind": "repo_not_found",
+      "details": {
+        "repo_id": "repo_zzzzzz"
+      }
+    }
+  }
+}

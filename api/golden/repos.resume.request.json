@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "treepool": "treepool/0",
+  "id": 4,
+  "method": "repos.resume",
+  "params": {
+    "repo_id": "repo_a1b2c3"
+  }
+}

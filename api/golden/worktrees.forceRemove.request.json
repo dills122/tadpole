@@ -1,0 +1,10 @@
+{
+  "jsonrpc": "2.0",
+  "treepool": "treepool/0",
+  "id": 9,
+  "method": "worktrees.forceRemove",
+  "params": {
+    "worktree_id": "wt_feat04",
+    "confirm_path": "/Users/dev/code/acme-web-worktrees/hand-made"
+  }
+}

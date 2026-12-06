@@ -1,0 +1,14 @@
+{
+  "jsonrpc": "2.0",
+  "id": 16,
+  "error": {
+    "code": -32601,
+    "message": "Unknown method.",
+    "data": {
+      "kind": "method_not_found",
+      "details": {
+        "field": "method"
+      }
+    }
+  }
+}

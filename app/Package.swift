@@ -9,5 +9,8 @@ let package = Package(
     ],
     targets: [
         .target(name: "TreepoolApp"),
+        // Item 0.3: decodes the shared golden files in ../api/golden. Item 3.1 will
+        // replace the test-local models with the generated client models.
+        .testTarget(name: "TreepoolAPITests", path: "Tests/TreepoolAPITests"),
     ]
 )

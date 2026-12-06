@@ -1,0 +1,14 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "error": {
+    "code": -32005,
+    "message": "The path is not inside a Git repository.",
+    "data": {
+      "kind": "not_a_repository",
+      "details": {
+        "path": "/Users/dev/Documents"
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "jsonrpc": "2.0",
+  "id": 5,
+  "result": {
+    "repo_id": "repo_a1b2c3",
+    "released_worktrees": 3
+  }
+}

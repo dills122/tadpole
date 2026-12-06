@@ -1,0 +1,17 @@
+{
+  "jsonrpc": "2.0",
+  "id": 5,
+  "error": {
+    "code": -32009,
+    "message": "Not enough free space to return worktrees to ordinary files. The repository stays registered.",
+    "data": {
+      "kind": "low_space",
+      "details": {
+        "repo_id": "repo_a1b2c3",
+        "volume_id": "vol_internal",
+        "needed_bytes": 9600000000,
+        "available_bytes": 3200000000
+      }
+    }
+  }
+}

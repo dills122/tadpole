@@ -1,0 +1,16 @@
+{
+  "jsonrpc": "2.0",
+  "method": "events.attentionChanged",
+  "params": {
+    "subscription_id": "sub_01",
+    "seq": 3,
+    "attention": [
+      {
+        "kind": "low_space",
+        "repo_id": null,
+        "worktree_id": null,
+        "volume_id": "vol_internal"
+      }
+    ]
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "repos": [
+      {
+        "id": "repo_a1b2c3",
+        "display_name": "acme-web",
+        "common_dir": "/Users/dev/code/acme-web/.git",
+        "primary_path": "/Users/dev/code/acme-web",
+        "volume_id": "vol_internal",
+        "backend": "clone",
+        "management": "enabled",
+        "availability": "available",
+        "counts": {
+          "worktrees": 5,
+          "managed": 2,
+          "pending": 1,
+          "missed": 1,
+          "unmanaged": 1,
+          "unknown": 0,
+          "needs_review": 1,
+          "ready_to_remove": 1
+        },
+        "merge_target": "origin/main",
+        "inactivity_days_override": null
+      },
+      {
+        "id": "repo_d4e5f6",
+        "display_name": "renderer",
+        "common_dir": "/Volumes/Work/renderer/.git",
+        "primary_path": "/Volumes/Work/renderer",
+        "volume_id": "vol_external",
+        "backend": "clone",
+        "management": "paused",
+        "availability": "volume_offline",
+        "counts": {
+          "worktrees": 0,
+          "managed": 0,
+          "pending": 0,
+          "missed": 0,
+          "unmanaged": 0,
+          "unknown": 0,
+          "needs_review": 0,
+          "ready_to_remove": 0
+        },
+        "merge_target": null,
+        "inactivity_days_override": 14
+      }
+    ],
+    "volumes": [
+      {
+        "id": "vol_internal",
+        "mount_path": "/",
+        "online": true,
+        "apfs": true,
+        "free_bytes": 182400000000
+      },
+      {
+        "id": "vol_external",
+        "mount_path": "/Volumes/Work",
+        "online": false,
+        "apfs": null,
+        "free_bytes": null
+      }
+    ]
+  }
+}

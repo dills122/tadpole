@@ -1,0 +1,22 @@
+{
+  "jsonrpc": "2.0",
+  "id": 8,
+  "result": {
+    "dry_run": true,
+    "preview": {
+      "worktree_id": "wt_feat01",
+      "path": "/Users/dev/code/acme-web-worktrees/fix-login",
+      "local_data": {
+        "staged_files": 0,
+        "unstaged_files": 0,
+        "untracked_files": 0,
+        "ignored_files": 0
+      },
+      "commits_at_risk": 0,
+      "blockers": [],
+      "nested_repositories": [],
+      "estimated_reclaimable_bytes": 48000000
+    },
+    "result": null
+  }
+}

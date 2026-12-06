@@ -1,0 +1,80 @@
+{
+  "jsonrpc": "2.0",
+  "id": 14,
+  "result": {
+    "api_version": "treepool/0",
+    "daemon": {
+      "version": "0.0.0",
+      "pid": 4242,
+      "started_at": "2026-12-05T08:00:00Z",
+      "uptime_seconds": 23400
+    },
+    "socket_path": "/Users/dev/Library/Application Support/Treepool/treepool.sock",
+    "registry": {
+      "state": "ok",
+      "schema_version": 1
+    },
+    "volumes": [
+      {
+        "id": "vol_internal",
+        "mount_path": "/",
+        "online": true,
+        "apfs": true,
+        "free_bytes": 182400000000
+      },
+      {
+        "id": "vol_external",
+        "mount_path": "/Volumes/Work",
+        "online": false,
+        "apfs": null,
+        "free_bytes": null
+      }
+    ],
+    "counts": {
+      "repos": 2,
+      "worktrees": 5,
+      "managed": 2,
+      "pending": 1,
+      "missed": 1,
+      "unmanaged": 1,
+      "unknown": 0
+    },
+    "launchers": [
+      {
+        "launcher": "orchestrator",
+        "coverage": {
+          "state": "managed",
+          "reason": null
+        }
+      },
+      {
+        "launcher": "claude-cli",
+        "coverage": {
+          "state": "managed",
+          "reason": null
+        }
+      },
+      {
+        "launcher": "codex-desktop",
+        "coverage": {
+          "state": "missed",
+          "reason": null
+        }
+      }
+    ],
+    "attention": [
+      {
+        "kind": "missed_coverage",
+        "repo_id": "repo_a1b2c3",
+        "worktree_id": "wt_feat04",
+        "volume_id": null
+      },
+      {
+        "kind": "volume_offline",
+        "repo_id": "repo_d4e5f6",
+        "worktree_id": null,
+        "volume_id": "vol_external"
+      }
+    ]
+  }
+}

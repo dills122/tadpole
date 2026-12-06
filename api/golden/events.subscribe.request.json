@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "treepool": "treepool/0",
+  "id": 15,
+  "method": "events.subscribe",
+  "params": {
+    "topics": [
+      "repos",
+      "worktrees",
+      "attention"
+    ]
+  }
+}

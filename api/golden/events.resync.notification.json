@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "method": "events.resync",
+  "params": {
+    "subscription_id": "sub_01",
+    "seq": 5,
+    "reason": "events_dropped"
+  }
+}

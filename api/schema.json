@@ -1,0 +1,2235 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Treepool daemon API",
+  "description": "JSON-RPC 2.0 over a user-owned Unix socket. Encoding: UTF-8 JSON, one message per line (newline-delimited), no pretty printing on the wire. Every request carries \"treepool\": \"treepool/0\". events.subscribe turns on server notifications for that connection; closing the connection unsubscribes. Notifications are hints: they carry ids, never state. Clients refetch. Payloads hold ids, paths already visible to Git and aggregate numbers, never file contents. Each x-methods entry lists its params schema, result schema and the method-specific error kinds. Generic transport errors are listed in x-transport-errors and may follow any request.",
+  "x-version": "treepool/0",
+  "x-methods": {
+    "repos.list": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "volume_id": {
+            "$ref": "#/$defs/VolumeId"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Repo"
+            }
+          },
+          "volumes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Volume"
+            }
+          }
+        },
+        "required": [
+          "repos",
+          "volumes"
+        ],
+        "additionalProperties": false
+      },
+      "errors": [
+        "registry_unavailable"
+      ]
+    },
+    "repos.enroll": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "$ref": "#/$defs/AbsolutePath"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "$ref": "#/$defs/Repo"
+          },
+          "already_enrolled": {
+            "type": "boolean"
+          },
+          "resolved_from": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AbsolutePath"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "repo",
+          "already_enrolled",
+          "resolved_from"
+        ],
+        "additionalProperties": false
+      },
+      "errors": [
+        "not_a_repository",
+        "volume_unsupported"
+      ]
+    },
+    "repos.pause": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "repo_id": {
+            "$ref": "#/$defs/RepoId"
+          }
+        },
+        "required": [
+          "repo_id"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "$ref": "#/$defs/Repo"
+          }
+        },
+        "required": [
+          "repo"
+        ],
+        "additionalProperties": false
+      },
+      "errors": [
+        "repo_not_found"
+      ]
+    },
+    "repos.resume": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "repo_id": {
+            "$ref": "#/$defs/RepoId"
+          }
+        },
+        "required": [
+          "repo_id"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "$ref": "#/$defs/Repo"
+          },
+          "reconcile_started": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "repo",
+          "reconcile_started"
+        ],
+        "additionalProperties": false
+      },
+      "errors": [
+        "volume_unavailable"
+      ]
+    },
+    "repos.remove": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "repo_id": {
+            "$ref": "#/$defs/RepoId"
+          }
+        },
+        "required": [
+          "repo_id"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "repo_id": {
+            "$ref": "#/$defs/RepoId"
+          },
+          "released_worktrees": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "repo_id",
+          "released_worktrees"
+        ],
+        "additionalProperties": false
+      },
+      "errors": [
+        "busy",
+        "low_space"
+      ]
+    },
+    "worktrees.list": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "repo_id": {
+            "$ref": "#/$defs/RepoId"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "worktrees": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Worktree"
+            }
+          }
+        },
+        "required": [
+          "worktrees"
+        ],
+        "additionalProperties": false
+      },
+      "errors": [
+        "repo_not_found"
+      ]
+    },
+    "worktrees.inspect": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "worktree_id": {
+            "$ref": "#/$defs/WorktreeId"
+          }
+        },
+        "required": [
+          "worktree_id"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "worktree": {
+            "$ref": "#/$defs/Worktree"
+          },
+          "details": {
+            "$ref": "#/$defs/WorktreeDetails"
+          }
+        },
+        "required": [
+          "worktree",
+          "details"
+        ],
+        "additionalProperties": false
+      },
+      "errors": [
+        "worktree_not_found"
+      ]
+    },
+    "worktrees.remove": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "worktree_id": {
+            "$ref": "#/$defs/WorktreeId"
+          },
+          "dry_run": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "worktree_id"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "preview": {
+            "$ref": "#/$defs/RemovalPreview"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RemovalResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "dry_run",
+          "preview",
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "errors": [
+        "protected",
+        "changed"
+      ]
+    },
+    "worktrees.forceRemove": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "worktree_id": {
+            "$ref": "#/$defs/WorktreeId"
+          },
+          "confirm_path": {
+            "$ref": "#/$defs/AbsolutePath"
+          }
+        },
+        "required": [
+          "worktree_id",
+          "confirm_path"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "$ref": "#/$defs/RemovalResult"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "errors": [
+        "confirmation_mismatch"
+      ]
+    },
+    "cleanup.candidates": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "repo_id": {
+            "$ref": "#/$defs/RepoId"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/CleanupGroup"
+            },
+            "uniqueItems": true
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "generated_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/CleanupCandidate"
+            }
+          },
+          "combined_estimate_bytes": {
+            "$ref": "#/$defs/Bytes"
+          }
+        },
+        "required": [
+          "generated_at",
+          "candidates",
+          "combined_estimate_bytes"
+        ],
+        "additionalProperties": false
+      },
+      "errors": [
+        "invalid_params"
+      ]
+    },
+    "cleanup.remove": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "worktree_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/WorktreeId"
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "dry_run": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "worktree_ids"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/RemovalResult"
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/RemovalResult"
+            }
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/RemovalResult"
+            }
+          },
+          "combined_estimate_bytes": {
+            "$ref": "#/$defs/Bytes"
+          },
+          "measured_reclaimed_bytes": {
+            "$ref": "#/$defs/Bytes"
+          }
+        },
+        "required": [
+          "dry_run",
+          "removed",
+          "skipped",
+          "failed",
+          "combined_estimate_bytes",
+          "measured_reclaimed_bytes"
+        ],
+        "additionalProperties": false
+      },
+      "errors": [
+        "invalid_params"
+      ]
+    },
+    "settings.get": {
+      "params": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "$ref": "#/$defs/SettingsView"
+      },
+      "errors": [
+        "registry_unavailable"
+      ]
+    },
+    "settings.set": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "$ref": "#/$defs/AppSettingsPatch"
+          },
+          "repo_override": {
+            "$ref": "#/$defs/RepoOverridePatch"
+          }
+        },
+        "required": [],
+        "additionalProperties": false,
+        "minProperties": 1
+      },
+      "result": {
+        "$ref": "#/$defs/SettingsView"
+      },
+      "errors": [
+        "invalid_params",
+        "repo_not_found"
+      ]
+    },
+    "diagnostics.status": {
+      "params": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "$ref": "#/$defs/ApiVersion"
+          },
+          "daemon": {
+            "$ref": "#/$defs/DaemonInfo"
+          },
+          "socket_path": {
+            "$ref": "#/$defs/AbsolutePath"
+          },
+          "registry": {
+            "$ref": "#/$defs/RegistryInfo"
+          },
+          "volumes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Volume"
+            }
+          },
+          "counts": {
+            "$ref": "#/$defs/StatusCounts"
+          },
+          "launchers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/LauncherCoverage"
+            }
+          },
+          "attention": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/AttentionItem"
+            }
+          }
+        },
+        "required": [
+          "api_version",
+          "daemon",
+          "socket_path",
+          "registry",
+          "volumes",
+          "counts",
+          "launchers",
+          "attention"
+        ],
+        "additionalProperties": false
+      },
+      "errors": [
+        "registry_unavailable"
+      ]
+    },
+    "events.subscribe": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "topics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Topic"
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "topics"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "subscription_id": {
+            "$ref": "#/$defs/SubscriptionId"
+          },
+          "topics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Topic"
+            }
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "subscription_id",
+          "topics",
+          "seq"
+        ],
+        "additionalProperties": false
+      },
+      "errors": [
+        "invalid_params"
+      ]
+    }
+  },
+  "x-notifications": {
+    "events.repoChanged": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "subscription_id": {
+            "$ref": "#/$defs/SubscriptionId"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Strictly increasing per subscription. A gap means resync."
+          },
+          "change": {
+            "$ref": "#/$defs/Change"
+          },
+          "repo_id": {
+            "$ref": "#/$defs/RepoId"
+          }
+        },
+        "required": [
+          "subscription_id",
+          "seq",
+          "change",
+          "repo_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "events.worktreeChanged": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "subscription_id": {
+            "$ref": "#/$defs/SubscriptionId"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Strictly increasing per subscription. A gap means resync."
+          },
+          "change": {
+            "$ref": "#/$defs/Change"
+          },
+          "repo_id": {
+            "$ref": "#/$defs/RepoId"
+          },
+          "worktree_id": {
+            "$ref": "#/$defs/WorktreeId"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/WorktreeField"
+            },
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "subscription_id",
+          "seq",
+          "change",
+          "repo_id",
+          "worktree_id",
+          "fields"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "events.attentionChanged": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "subscription_id": {
+            "$ref": "#/$defs/SubscriptionId"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Strictly increasing per subscription. A gap means resync."
+          },
+          "attention": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/AttentionItem"
+            }
+          }
+        },
+        "required": [
+          "subscription_id",
+          "seq",
+          "attention"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "events.settingsChanged": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "subscription_id": {
+            "$ref": "#/$defs/SubscriptionId"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Strictly increasing per subscription. A gap means resync."
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "app",
+              "repo"
+            ]
+          },
+          "repo_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RepoId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "subscription_id",
+          "seq",
+          "scope",
+          "repo_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "events.resync": {
+      "params": {
+        "type": "object",
+        "properties": {
+          "subscription_id": {
+            "$ref": "#/$defs/SubscriptionId"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Strictly increasing per subscription. A gap means resync."
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "events_dropped",
+              "daemon_restarted"
+            ]
+          }
+        },
+        "required": [
+          "subscription_id",
+          "seq",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Always delivered, whatever the topics. The client refetches everything."
+    }
+  },
+  "x-transport-errors": [
+    "parse_error",
+    "invalid_request",
+    "method_not_found",
+    "unsupported_version",
+    "internal_error"
+  ],
+  "x-errors": {
+    "parse_error": {
+      "code": -32700
+    },
+    "invalid_request": {
+      "code": -32600
+    },
+    "method_not_found": {
+      "code": -32601
+    },
+    "invalid_params": {
+      "code": -32602
+    },
+    "internal_error": {
+      "code": -32603
+    },
+    "unsupported_version": {
+      "code": -32001
+    },
+    "registry_unavailable": {
+      "code": -32002
+    },
+    "repo_not_found": {
+      "code": -32003
+    },
+    "worktree_not_found": {
+      "code": -32004
+    },
+    "not_a_repository": {
+      "code": -32005
+    },
+    "volume_unsupported": {
+      "code": -32006
+    },
+    "volume_unavailable": {
+      "code": -32007
+    },
+    "busy": {
+      "code": -32008
+    },
+    "low_space": {
+      "code": -32009
+    },
+    "protected": {
+      "code": -32010
+    },
+    "changed": {
+      "code": -32011
+    },
+    "confirmation_mismatch": {
+      "code": -32012
+    }
+  },
+  "$defs": {
+    "RequestId": {
+      "description": "JSON-RPC id chosen by the client.",
+      "oneOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "string",
+          "minLength": 1
+        }
+      ]
+    },
+    "RepoId": {
+      "type": "string",
+      "pattern": "^repo_[A-Za-z0-9]+$",
+      "description": "Opaque repository id, derived from the Git common dir."
+    },
+    "WorktreeId": {
+      "type": "string",
+      "pattern": "^wt_[A-Za-z0-9]+$",
+      "description": "Opaque worktree id."
+    },
+    "VolumeId": {
+      "type": "string",
+      "pattern": "^vol_[A-Za-z0-9]+$"
+    },
+    "SubscriptionId": {
+      "type": "string",
+      "pattern": "^sub_[A-Za-z0-9]+$"
+    },
+    "AbsolutePath": {
+      "type": "string",
+      "pattern": "^/",
+      "description": "Absolute path already visible to Git. Never file contents."
+    },
+    "Timestamp": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$",
+      "description": "RFC 3339 UTC."
+    },
+    "Bytes": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Allocated bytes as measured from the filesystem, or an explicitly named estimate."
+    },
+    "CommitId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "ApiVersion": {
+      "const": "treepool/0"
+    },
+    "Request": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "treepool": {
+          "const": "treepool/0",
+          "description": "API version. Required on every request. Any other value is refused with unsupported_version."
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object"
+        },
+        "stub_error": {
+          "$ref": "#/$defs/ErrorKind",
+          "description": "Stub daemon only. Forces the golden error of this kind for the method. The real daemon ignores it."
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "treepool",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false
+    },
+    "Response": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "result": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    "ErrorResponse": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "null when the request id could not be read."
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "integer"
+            },
+            "message": {
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/ErrorData"
+            }
+          },
+          "required": [
+            "code",
+            "message",
+            "data"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "error"
+      ],
+      "additionalProperties": false
+    },
+    "Notification": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false,
+      "description": "Server push. Has no id and is never answered."
+    },
+    "ErrorKind": {
+      "type": "string",
+      "enum": [
+        "parse_error",
+        "invalid_request",
+        "method_not_found",
+        "invalid_params",
+        "internal_error",
+        "unsupported_version",
+        "registry_unavailable",
+        "repo_not_found",
+        "worktree_not_found",
+        "not_a_repository",
+        "volume_unsupported",
+        "volume_unavailable",
+        "busy",
+        "low_space",
+        "protected",
+        "changed",
+        "confirmation_mismatch"
+      ]
+    },
+    "ErrorData": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ErrorKind"
+        },
+        "details": {
+          "$ref": "#/$defs/ErrorDetails"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "ErrorDetails": {
+      "type": "object",
+      "properties": {
+        "supported": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ApiVersion"
+          }
+        },
+        "requested": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "field": {
+          "type": "string"
+        },
+        "repo_id": {
+          "$ref": "#/$defs/RepoId"
+        },
+        "worktree_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorktreeId"
+          }
+        },
+        "volume_id": {
+          "$ref": "#/$defs/VolumeId"
+        },
+        "path": {
+          "$ref": "#/$defs/AbsolutePath"
+        },
+        "needed_bytes": {
+          "$ref": "#/$defs/Bytes"
+        },
+        "available_bytes": {
+          "$ref": "#/$defs/Bytes"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "Volume": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/VolumeId"
+        },
+        "mount_path": {
+          "$ref": "#/$defs/AbsolutePath"
+        },
+        "online": {
+          "type": "boolean"
+        },
+        "apfs": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "free_bytes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bytes"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "mount_path",
+        "online",
+        "apfs",
+        "free_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "RepoCounts": {
+      "type": "object",
+      "properties": {
+        "worktrees": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "managed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pending": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unmanaged": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "needs_review": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ready_to_remove": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "worktrees",
+        "managed",
+        "pending",
+        "missed",
+        "unmanaged",
+        "unknown",
+        "needs_review",
+        "ready_to_remove"
+      ],
+      "additionalProperties": false
+    },
+    "Repo": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RepoId"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "common_dir": {
+          "$ref": "#/$defs/AbsolutePath"
+        },
+        "primary_path": {
+          "$ref": "#/$defs/AbsolutePath"
+        },
+        "volume_id": {
+          "$ref": "#/$defs/VolumeId"
+        },
+        "backend": {
+          "type": "string",
+          "enum": [
+            "clone",
+            "vfs"
+          ]
+        },
+        "management": {
+          "type": "string",
+          "enum": [
+            "enabled",
+            "paused"
+          ]
+        },
+        "availability": {
+          "type": "string",
+          "enum": [
+            "available",
+            "moved",
+            "volume_offline",
+            "unknown"
+          ]
+        },
+        "counts": {
+          "$ref": "#/$defs/RepoCounts"
+        },
+        "merge_target": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inactivity_days_override": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "display_name",
+        "common_dir",
+        "primary_path",
+        "volume_id",
+        "backend",
+        "management",
+        "availability",
+        "counts",
+        "merge_target",
+        "inactivity_days_override"
+      ],
+      "additionalProperties": false
+    },
+    "PendingReason": {
+      "type": "string",
+      "enum": [
+        "busy_process",
+        "recent_change",
+        "awaiting_settle",
+        "permission_unknown"
+      ]
+    },
+    "Coverage": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "managed",
+            "pending",
+            "missed",
+            "unmanaged",
+            "unknown"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PendingReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "description": "reason is set exactly when state is pending.",
+      "if": {
+        "properties": {
+          "state": {
+            "const": "pending"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reason": {
+            "$ref": "#/$defs/PendingReason"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "reason": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "LocalChanges": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "clean",
+            "changes",
+            "unknown"
+          ]
+        },
+        "staged": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unstaged": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "untracked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ignored": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "staged",
+        "unstaged",
+        "untracked",
+        "ignored"
+      ],
+      "additionalProperties": false
+    },
+    "MergeStatus": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "included",
+            "not_confirmed",
+            "unknown"
+          ]
+        },
+        "target": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "checked_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stale": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "state",
+        "target",
+        "checked_at",
+        "stale"
+      ],
+      "additionalProperties": false
+    },
+    "Activity": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "active",
+            "idle",
+            "unknown"
+          ]
+        },
+        "last_observed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inactive_days": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "last_observed",
+        "inactive_days"
+      ],
+      "additionalProperties": false
+    },
+    "CleanupGroup": {
+      "type": "string",
+      "enum": [
+        "current",
+        "needs_review",
+        "ready_to_remove"
+      ]
+    },
+    "CleanupReason": {
+      "type": "string",
+      "enum": [
+        "recently_active",
+        "idle_beyond_threshold",
+        "integration_confirmed",
+        "integration_unconfirmed",
+        "integration_unknown",
+        "local_data",
+        "commits_at_risk",
+        "activity_unknown",
+        "busy",
+        "unavailable",
+        "new_branch_at_old_commit",
+        "protected"
+      ]
+    },
+    "Cleanup": {
+      "type": "object",
+      "properties": {
+        "group": {
+          "$ref": "#/$defs/CleanupGroup"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CleanupReason"
+          }
+        }
+      },
+      "required": [
+        "group",
+        "reasons"
+      ],
+      "additionalProperties": false
+    },
+    "Protection": {
+      "type": "string",
+      "enum": [
+        "main",
+        "locked"
+      ]
+    },
+    "WorktreeSpace": {
+      "type": "object",
+      "properties": {
+        "shared_bytes": {
+          "$ref": "#/$defs/Bytes"
+        },
+        "private_bytes": {
+          "$ref": "#/$defs/Bytes"
+        },
+        "estimated_reclaimable_bytes": {
+          "$ref": "#/$defs/Bytes"
+        }
+      },
+      "required": [
+        "shared_bytes",
+        "private_bytes",
+        "estimated_reclaimable_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "Worktree": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/WorktreeId"
+        },
+        "repo_id": {
+          "$ref": "#/$defs/RepoId"
+        },
+        "path": {
+          "$ref": "#/$defs/AbsolutePath"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "main",
+            "linked"
+          ]
+        },
+        "branch": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "head": {
+          "$ref": "#/$defs/CommitId"
+        },
+        "detached": {
+          "type": "boolean"
+        },
+        "presence": {
+          "type": "string",
+          "enum": [
+            "present",
+            "missing",
+            "volume_offline",
+            "unknown"
+          ]
+        },
+        "coverage": {
+          "$ref": "#/$defs/Coverage"
+        },
+        "local_changes": {
+          "$ref": "#/$defs/LocalChanges"
+        },
+        "merge": {
+          "$ref": "#/$defs/MergeStatus"
+        },
+        "activity": {
+          "$ref": "#/$defs/Activity"
+        },
+        "protections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Protection"
+          },
+          "uniqueItems": true
+        },
+        "cleanup": {
+          "$ref": "#/$defs/Cleanup"
+        },
+        "space": {
+          "$ref": "#/$defs/WorktreeSpace"
+        }
+      },
+      "required": [
+        "id",
+        "repo_id",
+        "path",
+        "kind",
+        "branch",
+        "head",
+        "detached",
+        "presence",
+        "coverage",
+        "local_changes",
+        "merge",
+        "activity",
+        "protections",
+        "cleanup",
+        "space"
+      ],
+      "additionalProperties": false,
+      "description": "missing never means deleted and is never auto-pruned. volume_offline is distinct from missing."
+    },
+    "LocalData": {
+      "type": "object",
+      "properties": {
+        "staged_files": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unstaged_files": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "untracked_files": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ignored_files": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "staged_files",
+        "unstaged_files",
+        "untracked_files",
+        "ignored_files"
+      ],
+      "additionalProperties": false,
+      "description": "Counts only. No file names or contents."
+    },
+    "WorktreeDetails": {
+      "type": "object",
+      "properties": {
+        "admin_id": {
+          "type": "string"
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "lock_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nested_repositories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AbsolutePath"
+          }
+        },
+        "commits_at_risk": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "local_data": {
+          "$ref": "#/$defs/LocalData"
+        }
+      },
+      "required": [
+        "admin_id",
+        "locked",
+        "lock_reason",
+        "nested_repositories",
+        "commits_at_risk",
+        "local_data"
+      ],
+      "additionalProperties": false
+    },
+    "RemovalBlocker": {
+      "type": "string",
+      "enum": [
+        "main",
+        "locked",
+        "busy",
+        "changing",
+        "unavailable"
+      ]
+    },
+    "RemovalPreview": {
+      "type": "object",
+      "properties": {
+        "worktree_id": {
+          "$ref": "#/$defs/WorktreeId"
+        },
+        "path": {
+          "$ref": "#/$defs/AbsolutePath"
+        },
+        "local_data": {
+          "$ref": "#/$defs/LocalData"
+        },
+        "commits_at_risk": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "blockers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RemovalBlocker"
+          }
+        },
+        "nested_repositories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AbsolutePath"
+          }
+        },
+        "estimated_reclaimable_bytes": {
+          "$ref": "#/$defs/Bytes"
+        }
+      },
+      "required": [
+        "worktree_id",
+        "path",
+        "local_data",
+        "commits_at_risk",
+        "blockers",
+        "nested_repositories",
+        "estimated_reclaimable_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "RemovalReason": {
+      "type": "string",
+      "enum": [
+        "protected",
+        "busy",
+        "changed",
+        "unavailable",
+        "git_refused",
+        "error"
+      ]
+    },
+    "RemovalResult": {
+      "type": "object",
+      "properties": {
+        "worktree_id": {
+          "$ref": "#/$defs/WorktreeId"
+        },
+        "path": {
+          "$ref": "#/$defs/AbsolutePath"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "removed",
+            "skipped",
+            "failed"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RemovalReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "estimated_bytes": {
+          "$ref": "#/$defs/Bytes"
+        },
+        "measured_reclaimed_bytes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bytes"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pending_free_bytes": {
+          "$ref": "#/$defs/Bytes"
+        }
+      },
+      "required": [
+        "worktree_id",
+        "path",
+        "status",
+        "reason",
+        "estimated_bytes",
+        "measured_reclaimed_bytes",
+        "pending_free_bytes"
+      ],
+      "additionalProperties": false,
+      "description": "Estimate, measured reclamation and pending frees are separate numbers. The branch is always left intact."
+    },
+    "CleanupCandidate": {
+      "type": "object",
+      "properties": {
+        "worktree": {
+          "$ref": "#/$defs/Worktree"
+        },
+        "selectable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "worktree",
+        "selectable"
+      ],
+      "additionalProperties": false
+    },
+    "VolumeMinimum": {
+      "type": "object",
+      "properties": {
+        "volume_id": {
+          "$ref": "#/$defs/VolumeId"
+        },
+        "minimum_free_bytes": {
+          "$ref": "#/$defs/Bytes"
+        }
+      },
+      "required": [
+        "volume_id",
+        "minimum_free_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "Notifications": {
+      "type": "object",
+      "properties": {
+        "attention": {
+          "type": "boolean"
+        },
+        "cleanup": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "attention",
+        "cleanup"
+      ],
+      "additionalProperties": false
+    },
+    "LowSpace": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "warn",
+            "decline"
+          ]
+        },
+        "volume_minimums": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VolumeMinimum"
+          }
+        }
+      },
+      "required": [
+        "mode",
+        "volume_minimums"
+      ],
+      "additionalProperties": false
+    },
+    "AppSettings": {
+      "type": "object",
+      "properties": {
+        "inactivity_days": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "launch_at_login": {
+          "type": "boolean"
+        },
+        "notifications": {
+          "$ref": "#/$defs/Notifications"
+        },
+        "low_space": {
+          "$ref": "#/$defs/LowSpace"
+        }
+      },
+      "required": [
+        "inactivity_days",
+        "launch_at_login",
+        "notifications",
+        "low_space"
+      ],
+      "additionalProperties": false
+    },
+    "AppSettingsPatch": {
+      "type": "object",
+      "properties": {
+        "inactivity_days": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "launch_at_login": {
+          "type": "boolean"
+        },
+        "notifications": {
+          "$ref": "#/$defs/Notifications"
+        },
+        "low_space": {
+          "$ref": "#/$defs/LowSpace"
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "description": "Present fields replace the stored value. Absent fields are unchanged."
+    },
+    "RepoOverride": {
+      "type": "object",
+      "properties": {
+        "repo_id": {
+          "$ref": "#/$defs/RepoId"
+        },
+        "inactivity_days": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "merge_target": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "repo_id",
+        "inactivity_days",
+        "merge_target"
+      ],
+      "additionalProperties": false
+    },
+    "RepoOverridePatch": {
+      "type": "object",
+      "properties": {
+        "repo_id": {
+          "$ref": "#/$defs/RepoId"
+        },
+        "inactivity_days": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "merge_target": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "repo_id"
+      ],
+      "additionalProperties": false,
+      "description": "null clears the override so the repository inherits the app default."
+    },
+    "SettingsView": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/AppSettings"
+        },
+        "repo_overrides": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RepoOverride"
+          }
+        }
+      },
+      "required": [
+        "app",
+        "repo_overrides"
+      ],
+      "additionalProperties": false
+    },
+    "AttentionKind": {
+      "type": "string",
+      "enum": [
+        "missed_coverage",
+        "daemon_trouble",
+        "low_space",
+        "volume_offline",
+        "repo_moved"
+      ]
+    },
+    "AttentionItem": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AttentionKind"
+        },
+        "repo_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "worktree_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorktreeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "volume_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VolumeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "repo_id",
+        "worktree_id",
+        "volume_id"
+      ],
+      "additionalProperties": false
+    },
+    "DaemonInfo": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "pid": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "started_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "uptime_seconds": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "version",
+        "pid",
+        "started_at",
+        "uptime_seconds"
+      ],
+      "additionalProperties": false
+    },
+    "RegistryInfo": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "rebuilding",
+            "error"
+          ]
+        },
+        "schema_version": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "state",
+        "schema_version"
+      ],
+      "additionalProperties": false
+    },
+    "StatusCounts": {
+      "type": "object",
+      "properties": {
+        "repos": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "worktrees": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "managed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pending": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unmanaged": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "repos",
+        "worktrees",
+        "managed",
+        "pending",
+        "missed",
+        "unmanaged",
+        "unknown"
+      ],
+      "additionalProperties": false
+    },
+    "LauncherCoverage": {
+      "type": "object",
+      "properties": {
+        "launcher": {
+          "type": "string"
+        },
+        "coverage": {
+          "$ref": "#/$defs/Coverage"
+        }
+      },
+      "required": [
+        "launcher",
+        "coverage"
+      ],
+      "additionalProperties": false,
+      "description": "Missed until observed."
+    },
+    "Topic": {
+      "type": "string",
+      "enum": [
+        "repos",
+        "worktrees",
+        "attention",
+        "settings"
+      ]
+    },
+    "Change": {
+      "type": "string",
+      "enum": [
+        "added",
+        "updated",
+        "removed"
+      ]
+    },
+    "WorktreeField": {
+      "type": "string",
+      "enum": [
+        "presence",
+        "coverage",
+        "local_changes",
+        "merge",
+        "activity",
+        "cleanup",
+        "space"
+      ]
+    }
+  }
+}
