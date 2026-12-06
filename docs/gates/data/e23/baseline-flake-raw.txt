@@ -1,0 +1,39 @@
+# E23 baseline: crates/core/src/clone/primitive.rs at HEAD (0356cd1) with this branch's tests/parity.rs. Load average about 20-28. The three new E23 cases fail as expected (the primitive is unchanged); creation_cost_on_an_isolated_volume_clone_arm_against_plain_git ALSO fails here at parity.rs:493 (free space rose between two readings, unsigned subtraction overflows), so that failure does not come from the E23 change.
+test bad_cases_are_rejected ... ok
+test bundled_cases_are_the_fifteen_of_the_spike_in_order ... ok
+test an_oracle_that_exits_unexpectedly_is_a_case_bug_not_a_pass ... ok
+test a_case_that_expects_the_wrong_decision_fails_and_says_so ... ok
+test collision ... ok
+test clone_backend_passes_backend_contract_with_real_backend_options ... ok
+test eol ... ok
+test claude ... ok
+test disabled ... ok
+test disabled_dir_clones_with_hooks_overridden ... ok
+test dirty ... ok
+test filter ... ok
+test build ... ok
+test hidden ... ok
+test read_only_peer_file_gets_the_mode_plain_git_writes ... FAILED
+test s2_disk_returns_toward_baseline_after_idle_reshare ... ignored, needs re-share (item 1.10, not merged): CloneBackend::reshare declines with SkipReason::Unsupported, so disk cannot return toward baseline
+test hook ... ok
+test hookfail ... ok
+test no_checkout ... ok
+test other ... ok
+test reports_never_carry_file_contents ... ok
+test xattr ... FAILED
+test source_acl_does_not_reach_the_clone_and_the_file_is_still_shared ... ok
+test submodule_fixture_delegates_and_still_equals_plain_git ... ok
+test source_group_difference_still_clones_with_the_destination_group ... ok
+test transforming_fixture_delegates_and_still_equals_plain_git ... ok
+test xattr_read_only_and_acl_together_leave_exactly_two_files_to_git ... FAILED
+test parallel ... ok
+test s2_restore_and_rewrite_equals_plain_git_on_the_clone_arm ... ok
+test creation_cost_on_an_isolated_volume_clone_arm_against_plain_git ... FAILED
+test lifecycle ... ok
+test s1_manual_flow_equals_plain_git_on_the_clone_arm ... ok
+thread 'read_only_peer_file_gets_the_mode_plain_git_writes' (4841139) panicked at crates/conformance/tests/parity.rs:149:5:
+thread 'xattr' (4875858) panicked at crates/conformance/tests/parity.rs:149:5:
+thread 'xattr_read_only_and_acl_together_leave_exactly_two_files_to_git' (4895231) panicked at crates/conformance/tests/parity.rs:387:5:
+thread 'creation_cost_on_an_isolated_volume_clone_arm_against_plain_git' (4809215) panicked at crates/conformance/tests/parity.rs:493:22:
+attempt to subtract with overflow
+test result: FAILED. 27 passed; 4 failed; 1 ignored; 0 measured; 0 filtered out; finished in 56.05s
