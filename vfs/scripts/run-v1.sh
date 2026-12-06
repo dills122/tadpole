@@ -38,6 +38,9 @@
 #   run-v1.sh --probe-only    under a minute: start, mount one view, read it, unmount
 #   run-v1.sh                 full measurement (see the printed estimate)
 #   run-v1.sh --dry-run       no mounts: build, fixture, server check, plain-Git arm only
+#   run-v1.sh --diagnose      at most 3 minutes after setup: ONE view, up to two "git status" calls,
+#                             server tracing, a 10 s sample of the server, nfsstat before/after.
+#                             Explains why a run is slow. Run this before the full run.
 #   options: --yes (skip the y/N question), --help
 # EXIT CODES
 #   0 done, 1 error, 2 refused (preflight), 3 macOS blocked reading the mount,
@@ -51,6 +54,7 @@ for a in "$@"; do
   case "$a" in
     --dry-run) MODE=dry ;;
     --probe-only) MODE=probe ;;
+    --diagnose) MODE=diag ;;
     --yes|-y) YES=1 ;;
     -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
     *) echo "run-v1: unknown option $a (try --help)" >&2; exit 2 ;;
@@ -60,7 +64,9 @@ done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 VFS_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 CLEANUP="$SCRIPT_DIR/cleanup-v1.sh"
-ESTIMATE_MIN="${TPV1_ESTIMATE_MIN:-10}"
+# The dry run cannot see the NFS arm, so this is a guess, not a measurement. The first
+# full run took 2 minutes per git status pass and was stopped after 39 minutes.
+ESTIMATE_MIN="${TPV1_ESTIMATE_MIN:-30}"
 PEAK_DISK_MB="${TPV1_PEAK_DISK_MB:-1000}"
 
 say() { printf '%s\n' "$*"; }
@@ -109,6 +115,7 @@ if ! mkdir "$LOCK" 2>/dev/null; then LOCK=""; die "another run seems active (loc
 # ---- summary + confirmation ---------------------------------------------
 case "$MODE" in
   probe) WHAT="PROBE ONLY (about 1 minute): start the server, mount ONE view, read it, unmount." ;;
+  diag)  WHAT="DIAGNOSE (about 4 minutes in total, 3 of them mounted): one NFS view, up to two git status calls, server tracing." ;;
   dry)   WHAT="DRY RUN (no mounts): build, fixture, server check, plain-Git arm only, about 5 minutes." ;;
   full)  WHAT="FULL RUN (about $ESTIMATE_MIN minutes): ten NFS views vs ten plain Git worktrees, 3 workloads, probes." ;;
 esac
@@ -138,12 +145,15 @@ SUFFIX=""; [ "$MODE" = full ] || SUFFIX="-$MODE"
 OUT="$VFS_DIR/out/v1-$STAMP$SUFFIX"
 mkdir -p "$OUT"
 say "Setting up the test repository and ten plain worktrees in $ROOT ..."
-python3 -I "$VFS_DIR/harness/v1.py" setup "$ROOT" >"$OUT/setup.json" || die "setup failed" 1
+SETUP_FLAG=""; [ "$MODE" = diag ] && SETUP_FLAG="--light"
+# shellcheck disable=SC2086
+python3 -I "$VFS_DIR/harness/v1.py" setup "$ROOT" $SETUP_FLAG >"$OUT/setup.json" || die "setup failed" 1
 
 # ---- run ----------------------------------------------------------------
 FLAG=""
 [ "$MODE" = dry ] && FLAG="--dry-run"
 [ "$MODE" = probe ] && FLAG="--probe-only"
+[ "$MODE" = diag ] && FLAG="--diagnose"
 # shellcheck disable=SC2086
 python3 -I "$VFS_DIR/harness/v1.py" run "$ROOT" --out "$OUT" $FLAG
 HRC=$?
@@ -164,5 +174,9 @@ say ""
 say "Output folder: $OUT"
 say "  summary.md   human summary"
 say "  results.jsonl, results.json   raw results"
-[ -f "$OUT/summary.md" ] && sed -n '/Result per target/,/Plain-language result/p' "$OUT/summary.md"
+if [ "$MODE" = diag ]; then
+  say "Please send back the whole folder: $OUT"
+elif [ -f "$OUT/summary.md" ]; then
+  sed -n '/Result per target/,/Plain-language result/p' "$OUT/summary.md"
+fi
 exit "$HRC"

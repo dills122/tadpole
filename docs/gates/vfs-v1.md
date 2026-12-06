@@ -2,7 +2,7 @@
 
 Date: 2026-12-06. Backlog item V.1. Targets and protocol: [vfs-v1-targets.md](vfs-v1-targets.md), fixed before the run and **not changed**. Mechanism: [vfs-mounts.md](vfs-mounts.md). Raw data: [full run](../../vfs/results/v1-20261206-124851.jsonl), [setup](../../vfs/results/v1-20261206-124851.setup.json), [first probe](../../vfs/results/v1-20261206-124537-probe.jsonl).
 
-**Verdict.** This run is **not a valid measurement of NFS loopback**. The owner stopped it with Ctrl-C because it was far too slow. Only `git status` ran. It was thousands of times slower than plain Git **and** wrong: every file in every NFS view was reported modified, in every one of 21 passes. Build and editor scan were never run. Nothing here shows whether the NFS mechanism can meet the targets. What it shows is that this implementation, as run, did not work. Why is analysed separately (see Diagnosis status below).
+**Verdict.** This run is **not a valid measurement of NFS loopback**. The owner stopped it with Ctrl-C because it was far too slow. Only `git status` ran. It was thousands of times slower than plain Git **and** wrong: every file in every NFS view was reported modified, in every one of 21 passes. Build and editor scan were never run. Nothing here shows whether the NFS mechanism can meet the targets. What it shows is that this implementation, as run, did not work. Why is analysed in the Diagnosis section below.
 
 Labels: **[measured]** read from the raw files above. **[inferred]** my reasoning, not directly observed.
 
@@ -57,11 +57,16 @@ No number in the targets file was changed after seeing these results.
 - **The permission wait was too short.** The first probe (`v1-20261206-124537-probe`) timed out after 120 s with exit 4. [measured] The macOS Network Volumes prompt appeared at 12:45:52 and Terminal's entry was created at 12:47:53, just after the wait ended (times from the owner, relayed). Terminal is allowed now. The full run's first read then passed. [inferred] A hidden prompt window needs a wait longer than 120 s.
 - The fixture, targets, and protocol are unchanged and as described in the targets file. The `git` view for each NFS mount used a per-view git dir outside the mount, with the index built from `git read-tree` (zero stat data), as in the targets file.
 
-## Diagnosis status
+## Diagnosis
 
-Candidate causes, **all unverified** by this run: (1) server per-operation cost, (2) descriptor limit, (3) index stat data, (4) soft-mount errors, (5) client attribute caching. The analysis, in-process measurements and a bounded `--diagnose` run for the owner are tracked in a follow-up change. Until a corrected run exists, this file is a record of an aborted run and must not be read as a verdict on NFS loopback as a mechanism.
+Full analysis, hypothesis by hypothesis, with the in-process measurements: [vfs/DIAGNOSIS.md](../../vfs/DIAGNOSIS.md). Summary:
+
+- [measured, in-process] **Descriptor-limit bug in our server.** It cached open files and hit the macOS default limit of 256 descriptors, so reads failed with an NFS I/O error. A test with a low limit failed 335 of 400 reads before the fix and 0 after. The first run's failure point (the 237th file in view 0, every pass) matches this. That the I/O error shows up as ` M` in Git is [inferred] and not yet confirmed on a real mount.
+- [measured, in-process] **Quadratic cost in `nfsserve` 0.11.0.** Its transaction tracker swept the last 60 s of transactions on every request under one lock. With ten connections, unpatched: 241 to 253 us CPU per operation and 19 to 36 s wall for 86,000 stat operations. Patched (vendored, one change): 43 to 60 us and 1.1 to 2.6 s. Our own code costs 0.14 to 18 us per operation.
+- [inferred] Even fixed, a clean `git status` over NFS loopback is likely several times plain Git: plain Git needs 25 ms per view, while one READDIRPLUS pass over the tree alone took 49 to 123 ms in-process. The 1.5x target for `git status` may therefore be out of reach for this stack. That is a prediction, not a result. A corrected run decides it, and the target is unchanged.
+- [unverified] Index stat data, soft-mount errors and client attribute caching need a real mount. `run-v1.sh --diagnose` (about 4 minutes) records what is needed.
 
 ## What V.2 needs next
 
 - Nothing from this run supports starting V.2 on NFS loopback. V.2 (write layer) depends on a read-only passthrough that is correct and measured, and this one was neither.
-- A corrected, measured V.1 run, once the cause of the failures is found and fixed: stderr captured in the harness, the descriptor limit handled, a time estimate that accounts for the NFS arm, and an abort-safe results file. The protocol and targets stay as fixed.
+- A corrected, measured V.1 run: first `run-v1.sh --diagnose`, then, if that shows a clean status with no errors, the full run. The harness now captures stderr, raises the descriptor limit, writes partial results after every trial and stops a workload when one NFS pass exceeds 100 s (recorded as too slow, not passed). The protocol and targets stay as fixed. The time estimate printed by the script is a guess, because the dry run cannot see the NFS arm.
