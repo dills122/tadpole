@@ -6,4 +6,5 @@ pub mod idle;
 pub mod journal;
 pub mod primitive;
 pub mod probe;
+pub mod publish;
 pub mod reshare;

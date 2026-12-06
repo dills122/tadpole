@@ -287,6 +287,12 @@ pub(crate) fn volume_or_skip(test: &str, size_mib: u64) -> Option<IsolatedVolume
 
 #[test]
 fn passes_backend_contract_with_real_backend_options() {
+    for mode in MODES {
+        passes_backend_contract_with_real_backend_options_in(mode);
+    }
+}
+
+fn passes_backend_contract_with_real_backend_options_in(mode: Publication) {
     let fx = Fx::new("contract");
     let fixture = ContractFixture {
         volume: fx.root.clone(),
@@ -294,7 +300,11 @@ fn passes_backend_contract_with_real_backend_options() {
         commit: fx.commit.clone(),
         worktrees: fx.root.join("wts"),
     };
-    backend_contract::run_all(&fx.backend(), &fixture, &ContractOptions::real_backend());
+    backend_contract::run_all(
+        &fx.backend_with(mode),
+        &fixture,
+        &ContractOptions::real_backend(),
+    );
 }
 
 #[test]
@@ -307,8 +317,14 @@ fn probe_reports_the_volume() {
 
 #[test]
 fn created_worktree_equals_plain_git_and_leaves_no_scaffolding() {
+    for mode in MODES {
+        created_worktree_equals_plain_git_and_leaves_no_scaffolding_in(mode);
+    }
+}
+
+fn created_worktree_equals_plain_git_and_leaves_no_scaffolding_in(mode: Publication) {
     let fx = Fx::new("plain");
-    let b = fx.backend();
+    let b = fx.backend_with(mode);
     let req = fx.branch("wt-one", "feat/one");
     let view = created(b.create(&req, &CreateOptions::default()).unwrap());
     assert_eq!(view.path, req.worktree_path);
@@ -691,8 +707,14 @@ fn a_start_point_that_moved_since_the_shim_resolved_it_delegates() {
 
 #[test]
 fn concurrent_requests_for_one_branch_name_have_one_winner_and_clear_errors() {
+    for mode in MODES {
+        concurrent_requests_for_one_branch_name_have_one_winner_and_clear_errors_in(mode);
+    }
+}
+
+fn concurrent_requests_for_one_branch_name_have_one_winner_and_clear_errors_in(mode: Publication) {
     let fx = Fx::new("race");
-    let b = Arc::new(fx.backend());
+    let b = Arc::new(fx.backend_with(mode));
     let results: Vec<Result<ViewHandle, BackendError>> = std::thread::scope(|s| {
         let hs: Vec<_> = (0..8)
             .map(|i| {
@@ -724,8 +746,14 @@ fn concurrent_requests_for_one_branch_name_have_one_winner_and_clear_errors() {
 
 #[test]
 fn concurrent_requests_for_one_path_have_one_winner() {
+    for mode in MODES {
+        concurrent_requests_for_one_path_have_one_winner_in(mode);
+    }
+}
+
+fn concurrent_requests_for_one_path_have_one_winner_in(mode: Publication) {
     let fx = Fx::new("race-path");
-    let b = Arc::new(fx.backend());
+    let b = Arc::new(fx.backend_with(mode));
     let results: Vec<Result<ViewHandle, BackendError>> = std::thread::scope(|s| {
         let hs: Vec<_> = (0..6)
             .map(|i| {
@@ -751,8 +779,14 @@ fn concurrent_requests_for_one_path_have_one_winner() {
 
 #[test]
 fn a_burst_of_distinct_requests_all_succeed_and_equal_plain_git() {
+    for mode in MODES {
+        a_burst_of_distinct_requests_all_succeed_and_equal_plain_git_in(mode);
+    }
+}
+
+fn a_burst_of_distinct_requests_all_succeed_and_equal_plain_git_in(mode: Publication) {
     let fx = Fx::new("burst");
-    let b = Arc::new(fx.backend());
+    let b = Arc::new(fx.backend_with(mode));
     let views: Vec<ViewHandle> = std::thread::scope(|s| {
         let hs: Vec<_> = (0..6)
             .map(|i| {
@@ -831,6 +865,12 @@ fn a_half_built_worktree_is_never_chosen_as_a_clone_source() {
 
 #[test]
 fn spaces_unicode_and_collisions_in_names_equal_plain_git() {
+    for mode in MODES {
+        spaces_unicode_and_collisions_in_names_equal_plain_git_in(mode);
+    }
+}
+
+fn spaces_unicode_and_collisions_in_names_equal_plain_git_in(mode: Publication) {
     let fx = Fx::new("names");
     let home = fx.home.clone();
     // The volume may fold case and normalization, so write the colliding names
@@ -901,7 +941,7 @@ fn spaces_unicode_and_collisions_in_names_equal_plain_git() {
         commit: CommitId::new(raw(&home, &fx.main, &["rev-parse", "HEAD"])),
         ..fx
     };
-    let b = fx.backend();
+    let b = fx.backend_with(mode);
     // A worktree path with spaces, Unicode and a leading dot.
     let req = CreateRequest {
         worktree_path: fx.root.join("wts").join("my tree ü .hidden"),
@@ -914,9 +954,15 @@ fn spaces_unicode_and_collisions_in_names_equal_plain_git() {
 
 #[test]
 fn a_sibling_created_from_a_worktree_with_collisions_still_equals_plain_git() {
+    for mode in MODES {
+        a_sibling_created_from_a_worktree_with_collisions_still_equals_plain_git_in(mode);
+    }
+}
+
+fn a_sibling_created_from_a_worktree_with_collisions_still_equals_plain_git_in(mode: Publication) {
     // Second-generation worktrees pick the first view as a source.
     let fx = Fx::new("names2");
-    let b = fx.backend();
+    let b = fx.backend_with(mode);
     let first = created(
         b.create(&fx.detached("g1"), &CreateOptions::default())
             .unwrap(),
@@ -1417,7 +1463,11 @@ fn e21_child_create() {
     let parts: Vec<&str> = spec.split(';').collect();
     let fx = Fx::reopen(Path::new(parts[0]));
     let (name, step, when) = (parts[1], parts[2].to_owned(), parts[3]);
-    let b = fx.backend();
+    let mode = match parts.get(4) {
+        Some(&"hidden") => Publication::Hidden,
+        _ => Publication::InPlace,
+    };
+    let b = fx.backend().with_publication(mode);
     let die = move |s: &str| {
         if s == step {
             // SAFETY: killing our own process.
@@ -1444,7 +1494,17 @@ fn e21_child_create() {
 }
 
 /// Runs the child and returns how it ended.
-fn run_child(fx: &Fx, name: &str, step: &str, when: &str) -> std::process::ExitStatus {
+fn run_child_in(
+    fx: &Fx,
+    name: &str,
+    step: &str,
+    when: &str,
+    mode: Publication,
+) -> std::process::ExitStatus {
+    let mode = match mode {
+        Publication::InPlace => "in-place",
+        Publication::Hidden => "hidden",
+    };
     Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -1454,7 +1514,7 @@ fn run_child(fx: &Fx, name: &str, step: &str, when: &str) -> std::process::ExitS
         ])
         .env(
             CHILD_ENV,
-            format!("{};{name};{step};{when}", fx.root.display()),
+            format!("{};{name};{step};{when};{mode}", fx.root.display()),
         )
         .output()
         .expect("spawn child")
@@ -1462,7 +1522,11 @@ fn run_child(fx: &Fx, name: &str, step: &str, when: &str) -> std::process::ExitS
 }
 
 fn killed(fx: &Fx, name: &str, step: &str, when: &str) {
-    let st = run_child(fx, name, step, when);
+    killed_in(fx, name, step, when, Publication::InPlace);
+}
+
+fn killed_in(fx: &Fx, name: &str, step: &str, when: &str, mode: Publication) {
+    let st = run_child_in(fx, name, step, when, mode);
     assert_eq!(
         st.signal(),
         Some(libc::SIGKILL),
@@ -1965,4 +2029,583 @@ fn the_journal_name_is_flushed_even_if_the_first_append_failed() {
     // Once the journal has content, appends no longer flush the directory.
     j.append(&op, "register", JournalState::Done).unwrap();
     assert!(!journal::seam::take_syncs().contains(&"journal-dir"));
+}
+
+// ---------------------------------------------------------------------------
+// E20: an early writer is never overwritten; hidden creation (review focus 6)
+// ---------------------------------------------------------------------------
+
+const MODES: [Publication; 2] = [Publication::InPlace, Publication::Hidden];
+const EARLY: &str = "EARLY WRITER\n";
+
+impl Fx {
+    fn backend_with(&self, mode: Publication) -> CloneBackend {
+        self.backend().with_publication(mode)
+    }
+
+    /// The worktree under construction: the one Git lists besides the main one.
+    fn building(&self) -> PathBuf {
+        let all = self.listed();
+        assert_eq!(all.len(), 2, "one worktree under construction: {all:?}");
+        all.into_iter()
+            .find(|p| canon(p) != canon(&self.main))
+            .unwrap()
+    }
+
+    fn view_at(&self, path: &Path) -> ViewHandle {
+        ViewHandle {
+            backend: self.backend().id(),
+            repo: self.repo_id(),
+            path: path.to_path_buf(),
+        }
+    }
+}
+
+/// An editor's atomic save: a temporary sibling, then a rename over the name.
+fn save_atomically(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let tmp = path.with_extension("editor-tmp");
+    fs::write(&tmp, text).unwrap();
+    fs::rename(&tmp, path).unwrap();
+}
+
+/// Runs `act` once, right after `step`'s `Intent`.
+fn at_step(b: &CloneBackend, step: &'static str, act: impl Fn() + Send + Sync + 'static) {
+    let fired = AtomicBool::new(false);
+    b.set_step_hook(Box::new(move |s| {
+        if s == step && !fired.swap(true, Ordering::SeqCst) {
+            act();
+        }
+    }));
+}
+
+fn last_entry(b: &CloneBackend, fx: &Fx) -> (String, JournalState) {
+    let e = b.journal(&fx.repo_id()).unwrap().entries().unwrap();
+    let l = e.last().unwrap();
+    (l.step.clone(), l.state)
+}
+
+#[test]
+fn an_early_editor_save_is_never_overwritten() {
+    // (step the writer acts after, file it saves, whether the source is edited
+    // so that Git, not a clone, must write that file)
+    let cases = [
+        ("stage", "src/a.txt", false),
+        ("publish", "src/a.txt", false),
+        ("fill", "src/b.txt", true),
+        ("stage", "README", false),
+    ];
+    for mode in MODES {
+        for (step, file, edit_source) in cases {
+            let tag = format!("{mode:?}/{step}/{file}");
+            let fx = Fx::new("early-editor");
+            if edit_source {
+                fs::write(fx.main.join(file), b"locally edited, uncommitted\n").unwrap();
+            }
+            let b = fx.backend_with(mode);
+            let (root, home, main) = (fx.root.clone(), fx.home.clone(), fx.main.clone());
+            at_step(&b, step, move || {
+                let building = Fx::reopen(&root).building();
+                let _ = (&home, &main);
+                save_atomically(&building.join(file), EARLY);
+            });
+            let req = fx.detached("early");
+            let err = b.create(&req, &CreateOptions::default()).unwrap_err();
+            assert!(
+                matches!(err, BackendError::NeedsRecovery { .. }),
+                "{tag}: {err:?}"
+            );
+            let building = fx.building();
+            assert_eq!(
+                fs::read_to_string(building.join(file)).unwrap(),
+                EARLY,
+                "{tag}: the early save must survive"
+            );
+            // Visible and recoverable, never finished.
+            assert_eq!(
+                last_entry(&b, &fx),
+                ("fill".into(), JournalState::Intent),
+                "{tag}"
+            );
+            assert_eq!(
+                b.inspect(&fx.view_at(&building)).unwrap().coverage,
+                Coverage::Pending {
+                    reason: PendingReason::OperationInProgress
+                },
+                "{tag}"
+            );
+            // Everything else Git was to write is there; the source is untouched.
+            assert_eq!(
+                fs::read(building.join("sp ace/f g.txt")).unwrap(),
+                b"spaced name\n",
+                "{tag}"
+            );
+            if !edit_source {
+                assert_eq!(fx.g(&fx.main, &["status", "--porcelain=v1"]), "", "{tag}");
+            }
+            match mode {
+                Publication::InPlace => assert_eq!(building, req.worktree_path, "{tag}"),
+                Publication::Hidden => assert!(!exists(&req.worktree_path), "{tag}: final name"),
+            }
+        }
+    }
+}
+
+#[test]
+fn an_early_editor_save_over_a_published_file_is_kept_as_an_edit() {
+    // After publish the file is ours to hand over: a save then looks like any
+    // edit of a new worktree. It must survive, and status must show it.
+    for mode in MODES {
+        let fx = Fx::new("early-edit-published");
+        let b = fx.backend_with(mode);
+        let root = fx.root.clone();
+        at_step(&b, "fill", move || {
+            save_atomically(&Fx::reopen(&root).building().join("src/a.txt"), EARLY);
+        });
+        let v = created(
+            b.create(&fx.detached("edited"), &CreateOptions::default())
+                .unwrap(),
+        );
+        assert_eq!(
+            fs::read_to_string(v.path.join("src/a.txt")).unwrap(),
+            EARLY,
+            "{mode:?}"
+        );
+        assert_eq!(
+            fx.g(&v.path, &["status", "--porcelain=v1"]),
+            " M src/a.txt",
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn an_early_staged_change_is_never_reset() {
+    for mode in MODES {
+        for step in ["stage", "publish", "fill"] {
+            let tag = format!("{mode:?}/{step}");
+            let fx = Fx::new("early-staged");
+            let b = fx.backend_with(mode);
+            let root = fx.root.clone();
+            at_step(&b, step, move || {
+                let f = Fx::reopen(&root);
+                let building = f.building();
+                fs::write(building.join("early.txt"), EARLY).unwrap();
+                f.g(&building, &["add", "early.txt"]);
+            });
+            let err = b
+                .create(&fx.detached("staged"), &CreateOptions::default())
+                .unwrap_err();
+            assert!(
+                matches!(err, BackendError::NeedsRecovery { .. }),
+                "{tag}: {err:?}"
+            );
+            let building = fx.building();
+            // The writer's index is still the writer's index.
+            let staged = fx.g(&building, &["ls-files", "-s"]);
+            assert_eq!(staged.lines().count(), 1, "{tag}: {staged}");
+            assert!(staged.ends_with("early.txt"), "{tag}: {staged}");
+            assert_eq!(
+                fs::read_to_string(building.join("early.txt")).unwrap(),
+                EARLY,
+                "{tag}"
+            );
+            assert_eq!(
+                last_entry(&b, &fx),
+                ("fill".into(), JournalState::Intent),
+                "{tag}"
+            );
+            // No private index left lying around.
+            let admin = git_dir_of(&building).unwrap();
+            let strays: Vec<_> = fs::read_dir(&admin)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("index."))
+                .collect();
+            assert!(strays.is_empty(), "{tag}: {strays:?}");
+        }
+    }
+}
+
+#[test]
+fn a_file_saved_where_a_directory_is_needed_is_preserved() {
+    for mode in MODES {
+        let fx = Fx::new("early-dirfile");
+        let b = fx.backend_with(mode);
+        let root = fx.root.clone();
+        at_step(&b, "stage", move || {
+            fs::write(Fx::reopen(&root).building().join("src"), EARLY).unwrap();
+        });
+        let err = b
+            .create(&fx.detached("dirfile"), &CreateOptions::default())
+            .unwrap_err();
+        assert!(
+            matches!(err, BackendError::NeedsRecovery { .. }),
+            "{mode:?}: {err:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(fx.building().join("src")).unwrap(),
+            EARLY,
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn an_occupied_destination_fails_visibly_and_keeps_what_is_there() {
+    for mode in MODES {
+        let fx = Fx::new("occupied");
+        let b = fx.backend_with(mode);
+        let req = fx.detached("taken");
+        fs::create_dir_all(&req.worktree_path).unwrap();
+        fs::write(req.worktree_path.join("keep"), b"keep").unwrap();
+        let err = b.create(&req, &CreateOptions::default()).unwrap_err();
+        assert!(
+            matches!(err, BackendError::PathExists { .. }),
+            "{mode:?}: {err:?}"
+        );
+        assert_eq!(fs::read(req.worktree_path.join("keep")).unwrap(), b"keep");
+        assert_eq!(fx.listed().len(), 1, "{mode:?}: nothing registered");
+        assert_no_leftovers(&fx);
+    }
+}
+
+#[test]
+fn a_name_taken_during_a_hidden_build_is_never_replaced() {
+    let fx = Fx::new("taken-late");
+    let b = fx.backend_with(Publication::Hidden);
+    let req = fx.detached("late");
+    let wt = req.worktree_path.clone();
+    at_step(&b, "stage", move || {
+        fs::create_dir_all(&wt).unwrap();
+        fs::write(wt.join("keep"), b"keep").unwrap();
+    });
+    let err = b.create(&req, &CreateOptions::default()).unwrap_err();
+    assert!(matches!(err, BackendError::NeedsRecovery { .. }), "{err:?}");
+    // The occupant is untouched and nothing was merged into it.
+    assert_eq!(fs::read(req.worktree_path.join("keep")).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(&req.worktree_path).unwrap().count(), 1);
+    // The finished build waits, complete and registered, under the operation's
+    // name; the journal says the move was not done.
+    let building = fx.building();
+    assert!(building.starts_with(fx.root.join("wts")));
+    assert_ne!(building, req.worktree_path);
+    assert_eq!(fx.g(&building, &["status", "--porcelain=v1"]), "");
+    assert_eq!(last_entry(&b, &fx), ("move".into(), JournalState::Intent));
+}
+
+#[test]
+fn hidden_creation_keeps_the_final_name_unused_until_the_worktree_is_complete() {
+    let fx = Fx::new("hidden-visible");
+    let b = fx.backend_with(Publication::Hidden);
+    let seen: Arc<std::sync::Mutex<Vec<(String, bool, bool)>>> = Arc::default();
+    let req = fx.branch("visible", "vis-branch");
+    let (wt, root) = (req.worktree_path.clone(), fx.root.clone());
+    let record = {
+        let seen = Arc::clone(&seen);
+        move |tag: &str| {
+            let listed = Fx::reopen(&root).listed();
+            seen.lock()
+                .unwrap()
+                .push((tag.to_owned(), exists(&wt), listed.contains(&wt)));
+        }
+    };
+    let rec2 = record.clone();
+    b.set_step_hook(Box::new(move |s| record(&format!("{s}:intent"))));
+    b.set_done_hook(Box::new(move |s| rec2(&format!("{s}:done"))));
+    let v = created(b.create(&req, &CreateOptions::default()).unwrap());
+    for (tag, on_disk, registered) in seen.lock().unwrap().iter() {
+        let after_move = matches!(tag.as_str(), "move:done" | "finish:intent" | "finish:done");
+        assert_eq!(*on_disk, after_move, "{tag}: final name on disk");
+        assert_eq!(*registered, after_move, "{tag}: final name registered");
+    }
+    let steps: Vec<_> = fx.journal_text().lines().map(|l| l.to_owned()).collect();
+    let pos = |needle: &str| steps.iter().position(|l| l.contains(needle)).unwrap();
+    assert!(
+        pos("refresh") < pos("move") && pos("move") < pos("finish"),
+        "{steps:?}"
+    );
+    assert_eq!(fx.listed().len(), 2);
+    assert_eq!(
+        fx.g(&v.path, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "vis-branch"
+    );
+    assert_eq!(b.inspect(&v).unwrap().coverage, Coverage::Managed);
+    assert_no_leftovers(&fx);
+    // Git's admin directory carries the final name, not the operation's.
+    let admin = git_dir_of(&v.path).unwrap();
+    assert_eq!(admin.file_name().unwrap(), "visible");
+    assert_same_as_plain_git(&fx, &v.path);
+}
+
+#[test]
+fn a_process_killed_at_any_step_of_a_hidden_creation_leaves_a_recoverable_state() {
+    let steps = [
+        "register", "stage", "publish", "fill", "refresh", "move", "finish",
+    ];
+    for step in steps {
+        for when in ["inside", "between"] {
+            let tag = format!("hidden {step}/{when}");
+            let fx = Fx::new("kill-hidden");
+            killed_in(&fx, "killed", step, when, Publication::Hidden);
+            let b = fx.backend_with(Publication::Hidden);
+            let j = b.journal(&fx.repo_id()).unwrap();
+            let entries = j.entries().unwrap();
+            let last = entries.last().unwrap();
+            let want = if when == "inside" {
+                JournalState::Intent
+            } else {
+                JournalState::Done
+            };
+            assert_eq!((last.step.as_str(), last.state), (step, want), "{tag}");
+            let op = last.op_id.clone();
+            let finished = step == "finish" && when == "between";
+            let report = b.recover(&j).unwrap();
+            if finished {
+                assert_eq!(report.completed, vec![op.clone()], "{tag}");
+            } else {
+                assert_eq!(
+                    report.needs_attention,
+                    vec![op.clone()],
+                    "{tag}: {report:?}"
+                );
+                assert!(report.completed.is_empty(), "{tag}");
+            }
+
+            // Where the caller's name stands. It is taken only by a worktree that
+            // is complete and registered under that very name.
+            let final_path = fx.wt("killed");
+            let moved = matches!((step, when), ("move", "between") | ("finish", _));
+            assert_eq!(exists(&final_path), moved, "{tag}: final name");
+            let listed = fx.listed();
+            let registered_here = listed.contains(&final_path);
+            assert_eq!(
+                registered_here, moved,
+                "{tag}: registration at the final name"
+            );
+            if (step, when) == ("register", "inside") {
+                assert_eq!(listed.len(), 1, "{tag}: nothing registered yet");
+            } else if !moved {
+                // Registered under the operation's own directory, never half way.
+                assert_eq!(listed.len(), 2, "{tag}");
+                let hidden = fx.building();
+                assert!(
+                    hidden
+                        .parent()
+                        .and_then(Path::parent)
+                        .and_then(|d| d.file_name())
+                        .is_some_and(|n| n.to_string_lossy().starts_with(".treepool-stage-")),
+                    "{tag}: {hidden:?}"
+                );
+                assert_eq!(
+                    b.inspect(&fx.view_at(&hidden)).unwrap().coverage,
+                    Coverage::Pending {
+                        reason: PendingReason::OperationInProgress
+                    },
+                    "{tag}"
+                );
+            }
+            if moved {
+                let cov = b.inspect(&fx.view_at(&final_path)).unwrap().coverage;
+                if finished {
+                    assert_eq!(cov, Coverage::Managed, "{tag}");
+                } else {
+                    assert_eq!(
+                        cov,
+                        Coverage::Pending {
+                            reason: PendingReason::OperationInProgress
+                        },
+                        "{tag}"
+                    );
+                }
+                assert_eq!(
+                    fx.g(&final_path, &["status", "--porcelain=v1"]),
+                    "",
+                    "{tag}"
+                );
+            }
+
+            // The record names the final path, the retry never re-runs add, and
+            // the half-built tree is never a source for the next worktree.
+            let record = fx.ops_dir().join(op.as_str());
+            if finished {
+                assert!(!record.exists(), "{tag}");
+            } else {
+                let RecordState::Known(r) = read_op_record(&record) else {
+                    panic!("{tag}: op record unreadable");
+                };
+                assert_eq!(canon(&r.worktree), canon(&final_path), "{tag}");
+                assert!(r.files.contains(&PathBuf::from("README")), "{tag}");
+            }
+            let retry = b.create(&fx.detached("killed"), &CreateOptions::default());
+            if (step, when) == ("register", "inside") {
+                created(retry.unwrap());
+            } else {
+                assert!(
+                    matches!(retry, Err(BackendError::PathExists { .. })),
+                    "{tag}: {retry:?}"
+                );
+            }
+            let next = created(
+                b.create(&fx.detached("after"), &CreateOptions::default())
+                    .unwrap(),
+            );
+            assert_eq!(fx.g(&next.path, &["status", "--porcelain=v1"]), "", "{tag}");
+            assert_eq!(fx.g(&fx.main, &["status", "--porcelain=v1"]), "", "{tag}");
+        }
+    }
+}
+
+#[test]
+fn the_early_writer_trace_parses_and_both_modes_equal_plain_git_after_the_edits() {
+    use treepool_conformance::clone_arm::CloneArm;
+    use treepool_conformance::parity::{run_parity, ParityCase};
+    let case = ParityCase::from_toml_str(include_str!(
+        "../../../../conformance/traces/parity/early-writer.toml"
+    ))
+    .expect("trace parses");
+    let report = run_parity(&CloneArm::new(), &case);
+    assert!(report.passed(), "{report}");
+}
+
+// ---------------------------------------------------------------------------
+// E20 measurement: creation latency of plain Git, in-place and hidden
+// ---------------------------------------------------------------------------
+
+/// 1-minute load average of the host.
+fn load1() -> f64 {
+    let mut l = [0f64; 3];
+    // SAFETY: `l` has room for three samples.
+    let n = unsafe { libc::getloadavg(l.as_mut_ptr(), 3) };
+    if n >= 1 {
+        l[0]
+    } else {
+        f64::NAN
+    }
+}
+
+/// Waits up to five minutes for the 1-minute load average to fall below 4.
+/// Returns the load seen and whether it settled.
+fn settle_load() -> (f64, bool) {
+    let start = std::time::Instant::now();
+    loop {
+        let l = load1();
+        if l < 4.0 {
+            return (l, true);
+        }
+        if start.elapsed() > Duration::from_secs(300) {
+            return (l, false);
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
+}
+
+/// Paired creation-latency run (E20 decision rule). Not a test of behaviour:
+/// it writes `TREEPOOL_E20_OUT` (CSV) and does nothing without it.
+///
+/// `TREEPOOL_E20_FILES` (default 2000) files; `TREEPOOL_E20_PAIRS` (default 6)
+/// fresh isolated APFS images, one round of the three arms per image, the arm
+/// order rotating and then reversing from image to image. Every timed
+/// creation is preceded by a load-average read (the run waits up to five
+/// minutes for it to fall below 4 and marks the row noisy if it did not). The
+/// created worktree is removed outside the timer, so each arm sees only the
+/// main checkout as a source.
+#[test]
+#[ignore = "measurement; run with --ignored and TREEPOOL_E20_OUT"]
+fn e20_creation_latency_pairs() {
+    use std::io::Write as _;
+    let Ok(out_path) = std::env::var("TREEPOOL_E20_OUT") else {
+        return;
+    };
+    let files: usize = std::env::var("TREEPOOL_E20_FILES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2000);
+    let pairs: usize = std::env::var("TREEPOOL_E20_PAIRS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(6);
+    let mut out = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&out_path)
+        .unwrap();
+    if out.metadata().unwrap().len() == 0 {
+        writeln!(
+            out,
+            "pair,round,position,arm,files,ms,load1_before,settled,noisy"
+        )
+        .unwrap();
+    }
+    let arms = ["git", "clone-in-place", "clone-hidden"];
+    for pair in 0..pairs {
+        let Some(vol) = volume_or_skip("e20_creation_latency_pairs", 400) else {
+            return;
+        };
+        let extra: Vec<(String, Vec<u8>)> = (0..files)
+            .map(|i| {
+                (
+                    format!("tree/d{:02}/f{i:05}.txt", i % 40),
+                    noise(100 + i as u64, 1500 + (i % 7) * 300),
+                )
+            })
+            .collect();
+        let extra_ref: Vec<(&str, Vec<u8>)> =
+            extra.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
+        let fx = Fx::on(vol.mount_path(), &extra_ref);
+        // One round per image: the first order rotates every image and the
+        // second set of three images runs it backwards, so over six images
+        // every arm holds every position twice.
+        for round in 0..1 {
+            let mut order: Vec<&str> = (0..3).map(|k| arms[(pair + k) % 3]).collect();
+            if (pair / 3) % 2 == 1 {
+                order.reverse();
+            }
+            for (position, arm) in order.into_iter().enumerate() {
+                let name = format!("m-{pair}-{round}-{position}");
+                let path = fx.wt(&name);
+                let (load, settled) = settle_load();
+                let t = std::time::Instant::now();
+                match arm {
+                    "git" => {
+                        fx.g(
+                            &fx.main,
+                            &[
+                                "worktree",
+                                "add",
+                                "-q",
+                                "--detach",
+                                path.to_str().unwrap(),
+                                fx.commit.as_str(),
+                            ],
+                        );
+                    }
+                    other => {
+                        let mode = if other == "clone-hidden" {
+                            Publication::Hidden
+                        } else {
+                            Publication::InPlace
+                        };
+                        let b = fx.backend_with(mode);
+                        created(
+                            b.create(&fx.detached(&name), &CreateOptions::default())
+                                .unwrap(),
+                        );
+                    }
+                }
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                writeln!(
+                    out,
+                    "{pair},{round},{position},{arm},{files},{ms:.1},{load:.2},{settled},{}",
+                    !settled
+                )
+                .unwrap();
+                out.flush().unwrap();
+                fx.g(
+                    &fx.main,
+                    &["worktree", "remove", "--force", path.to_str().unwrap()],
+                );
+            }
+        }
+    }
 }

@@ -90,10 +90,12 @@ use crate::clone::eligibility::{
 };
 use crate::clone::journal::{
     classify, ensure_state_dirs, in_progress_paths, new_op_id, op_record, remove_op_record,
-    scan_op_records, state_dir, write_durable, write_op_record, OpScan,
+    scan_op_records, state_dir, write_durable, write_op_record, OpScan, RecordState,
 };
 use crate::clone::primitive::{clone_file, BlobExpect, CloneError, Dir, Oid};
 use crate::clone::probe;
+pub use crate::clone::publish::Publication;
+use crate::clone::publish::{self, Layout};
 use crate::clone::reshare::{self, IdleCheck, ReshareConfig};
 use crate::git::{Git, GitError, Worktree};
 use crate::types::{
@@ -226,6 +228,7 @@ pub struct CloneBackend {
     git: Git,
     reshare_cfg: ReshareConfig,
     idle: IdleCheck,
+    publication: Publication,
     #[cfg(test)]
     reshare_hook: std::sync::Mutex<Option<ReshareHook>>,
     #[cfg(test)]
@@ -256,6 +259,7 @@ impl CloneBackend {
             git: Git::new(),
             reshare_cfg: ReshareConfig::default(),
             idle: reshare::strict_idle(),
+            publication: Publication::default(),
             #[cfg(test)]
             reshare_hook: std::sync::Mutex::new(None),
             #[cfg(test)]
@@ -271,6 +275,14 @@ impl CloneBackend {
     #[must_use]
     pub fn with_git(mut self, git: Git) -> Self {
         self.git = git;
+        self
+    }
+
+    /// Where creations are built when the request does not say. See
+    /// [`Publication`].
+    #[must_use]
+    pub fn with_publication(mut self, publication: Publication) -> Self {
+        self.publication = publication;
         self
     }
 
@@ -391,6 +403,19 @@ impl CloneBackend {
             .worktree_list(&anchor)
             .map_err(|e| map_git("list worktrees", &e))?;
         let scan = scan_op_records(&common);
+        // A final name another unfinished operation is building toward is taken,
+        // even while nothing exists under it yet (hidden publication).
+        // (An operation that was killed before it registered anything has no
+        // directory yet and reserves nothing.)
+        let want = canon(&req.worktree_path);
+        if scan.records.iter().any(|(_, r)| match r {
+            RecordState::Known(r) => canon(&r.worktree) == want && exists(&r.staging),
+            RecordState::Unknown => false,
+        }) {
+            return Err(BackendError::PathExists {
+                path: req.worktree_path.clone(),
+            });
+        }
         let sources = rank_sources(&listed, commit, &scan, &common, cap.volume.0);
         if sources.is_empty() {
             return Ok(delegate(DelegateCause::NoSource));
@@ -398,13 +423,19 @@ impl CloneBackend {
 
         let op = new_op_id();
         let journal = FileJournal::at(state_dir(&common).join("journal.log"));
-        let staging = req
-            .worktree_path
-            .parent()
-            .unwrap_or(&dst_anchor)
-            .join(format!(".treepool-stage-{op}"));
+        let parent = req.worktree_path.parent().unwrap_or(&dst_anchor);
+        let layout = Layout::new(self.publication, &req.worktree_path, parent, op.as_str());
         let files: Vec<&Path> = clone_set.iter().map(|c| c.path.as_path()).collect();
-        write_op_record(&common, &op, &req.worktree_path, &staging, "create", &files)?;
+        // The record names the caller's final path and the operation's own
+        // directory, which holds the staging area and, when hidden, the tree.
+        write_op_record(
+            &common,
+            &op,
+            &req.worktree_path,
+            &layout.op_dir,
+            "create",
+            &files,
+        )?;
         let cx = Cx {
             backend: self,
             git: &git,
@@ -412,6 +443,7 @@ impl CloneBackend {
             journal,
             common: common.clone(),
             cancel: opts.cancel.clone(),
+            layout: layout.clone(),
         };
         if let Err(e) = cx.intent("register") {
             // Nothing was registered and nothing is journaled: do not leave a
@@ -420,22 +452,24 @@ impl CloneBackend {
             return Err(e);
         }
         let start = opts.start_point.as_deref().unwrap_or(commit.as_str());
-        let reg = cx.register(&anchor, &req.worktree_path, branch, start, commit);
+        let reg = cx.register(&anchor, &layout.worktree, branch, start, commit);
         if let Err(fail) = reg {
-            return Err(cx.fail_registration(&anchor, &req.worktree_path, branch, fail));
+            return Err(cx.fail_registration(&anchor, &layout.worktree, branch, fail));
         }
         cx.done("register")?;
         drop(lock);
 
         // 3 to 6. Everything below runs without the repository lock.
-        match cx.populate(&req.worktree_path, &staging, &clone_set, &sources) {
+        match cx.populate(&anchor, &req.worktree_path, &clone_set, &sources) {
             Ok(()) => Ok(CreateOutcome::Created(ViewHandle {
                 backend: self.id(),
                 repo: req.repo.clone(),
                 path: req.worktree_path.clone(),
             })),
             Err(Fail::NoSpace) => Err(BackendError::NoSpace),
-            Err(Fail::Cancelled | Fail::Other(_)) => Err(BackendError::NeedsRecovery { op_id: op }),
+            Err(Fail::Cancelled | Fail::Other(_) | Fail::Preserved(_)) => {
+                Err(BackendError::NeedsRecovery { op_id: op })
+            }
         }
     }
 
@@ -681,7 +715,10 @@ impl CloneBackend {
         // An operation record that cannot be read may belong to this very
         // worktree. Until it is dealt with, an unmarked worktree is pending,
         // never "not ours".
-        if scan.busy_paths().contains(&want) || (!managed && scan.has_unknown()) {
+        if scan.busy_paths().contains(&want)
+            || inside_operation_dir(&scan, &want)
+            || (!managed && scan.has_unknown())
+        {
             return Ok(Located {
                 common,
                 admin,
@@ -899,6 +936,11 @@ enum Fail {
     Cancelled,
     NoSpace,
     Other(String),
+    /// Something this operation did not write occupies a name it needed
+    /// (E20). Those names are untouched; the operation stops and stays
+    /// visible as unfinished. The names are kept for the day `BackendError`
+    /// (frozen) can carry them; today the caller learns only `NeedsRecovery`.
+    Preserved(#[allow(dead_code)] Vec<PathBuf>),
 }
 
 impl From<BackendError> for Fail {
@@ -918,6 +960,7 @@ struct Cx<'a> {
     journal: FileJournal,
     common: PathBuf,
     cancel: Option<CancelToken>,
+    layout: Layout,
 }
 
 impl Cx<'_> {
@@ -965,7 +1008,17 @@ impl Cx<'_> {
 
     /// Runs Git; a kill on cancel, `NoSpace` on a full disk.
     fn git(&self, cwd: &Path, args: &[&OsStr], stdin: Option<&[u8]>) -> Result<Vec<u8>, Fail> {
-        match run_git(self.git, cwd, args, stdin, self.cancel.as_deref()) {
+        self.git_as(self.git, cwd, args, stdin)
+    }
+
+    fn git_as(
+        &self,
+        git: &Git,
+        cwd: &Path,
+        args: &[&OsStr],
+        stdin: Option<&[u8]>,
+    ) -> Result<Vec<u8>, Fail> {
+        match run_git(git, cwd, args, stdin, self.cancel.as_deref()) {
             Ok(out) if out.code == Some(0) => Ok(out.stdout),
             Ok(out) if out.stderr.contains("No space left on device") => Err(Fail::NoSpace),
             Ok(out) => Err(Fail::Other(format!(
@@ -990,6 +1043,25 @@ impl Cx<'_> {
         commit: &CommitId,
     ) -> Result<(), Fail> {
         self.check()?;
+        if let Some(holder) = &self.layout.holder {
+            // Hidden publication: the operation's own directory exists before
+            // Git is asked to register anything inside it.
+            let io = |e: io::Error| {
+                if is_enospc(&e) {
+                    Fail::NoSpace
+                } else {
+                    Fail::Other(format!("operation directory: {}", e.kind()))
+                }
+            };
+            if let Some(parent) = self.layout.op_dir.parent() {
+                fs::create_dir_all(parent).map_err(io)?;
+            }
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&self.layout.op_dir)
+                .map_err(io)?;
+            fs::create_dir(holder).map_err(io)?;
+        }
         let mut args: Vec<&OsStr> = vec![
             OsStr::new("worktree"),
             OsStr::new("add"),
@@ -1034,28 +1106,41 @@ impl Cx<'_> {
             let _ = self
                 .journal
                 .append(&self.op, "register", JournalState::Undone);
+            if let Some(holder) = &self.layout.holder {
+                // Ours, empty: nothing of anyone else's is removed.
+                let _ = fs::remove_dir(holder);
+                let _ = fs::remove_dir(&self.layout.op_dir);
+            }
             let _ = remove_op_record(&self.common, &self.op);
             return match fail {
                 Fail::NoSpace => BackendError::NoSpace,
                 Fail::Cancelled => BackendError::Busy,
                 Fail::Other(m) => registration_error(m, branch),
+                Fail::Preserved(_) => BackendError::NeedsRecovery {
+                    op_id: self.op.clone(),
+                },
             };
         }
         match fail {
             Fail::NoSpace => BackendError::NoSpace,
-            Fail::Cancelled | Fail::Other(_) => BackendError::NeedsRecovery {
+            Fail::Cancelled | Fail::Other(_) | Fail::Preserved(_) => BackendError::NeedsRecovery {
                 op_id: self.op.clone(),
             },
         }
     }
 
+    /// Steps 3 to 6. `final_path` is the caller's name; the tree is built at
+    /// `self.layout.worktree`, which is the same path unless publication is
+    /// hidden.
     fn populate(
         &self,
-        wt: &Path,
-        staging: &Path,
+        anchor: &Path,
+        final_path: &Path,
         clone_set: &[CloneEntry],
         sources: &[PathBuf],
     ) -> Result<(), Fail> {
+        let wt = self.layout.worktree.as_path();
+        let staging = self.layout.stage.as_path();
         let staged = self.step("stage", || self.stage(wt, staging, clone_set, sources))?;
         let published = self.step("publish", || self.publish(wt, staging, &staged))?;
         self.step("fill", || self.fill(wt, staging, &published, &staged.sizes))?;
@@ -1081,7 +1166,42 @@ impl Cx<'_> {
                 Err(RunError::Io(k)) => Err(Fail::Other(format!("git io error: {k}"))),
             }
         })?;
-        self.step("finish", || self.finish(wt))
+        if self.layout.holder.is_some() {
+            self.step("move", || self.relocate(anchor, final_path))?;
+        }
+        self.step("finish", || self.finish(final_path))
+    }
+
+    /// Hidden publication, last step: take the caller's name with
+    /// `git worktree move`. Nothing is replaced: an existing name, even an empty
+    /// directory, fails the step and is left as found. The finished tree stays
+    /// where it was built, registered and complete, until recovery moves it.
+    fn relocate(&self, anchor: &Path, final_path: &Path) -> Result<(), Fail> {
+        let holder = self.layout.holder.as_deref().expect("hidden publication");
+        let _lock = RepoLock::acquire(&self.common)?;
+        if exists(final_path) {
+            return Err(Fail::Preserved(vec![final_path.to_path_buf()]));
+        }
+        self.git(
+            anchor,
+            &[
+                OsStr::new("worktree"),
+                OsStr::new("move"),
+                self.layout.worktree.as_os_str(),
+                final_path.as_os_str(),
+            ],
+            None,
+        )?;
+        // Scaffolding is ours and empty by now. `remove_dir` never removes
+        // anything with content.
+        for dir in [holder, self.layout.op_dir.as_path()] {
+            match fs::remove_dir(dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(Fail::Other(format!("scaffolding: {}", e.kind()))),
+            }
+        }
+        Ok(())
     }
 
     /// Verified clones into private staging. Returns what may be published.
@@ -1241,6 +1361,10 @@ impl Cx<'_> {
     }
 
     /// Git builds the index, then writes every path we did not publish.
+    ///
+    /// Nothing here replaces a name that is not ours (E20, see
+    /// [`crate::clone::publish`]): the index is built privately and published
+    /// with an exclusive link, and files are written without `-f`.
     fn fill(
         &self,
         wt: &Path,
@@ -1248,22 +1372,68 @@ impl Cx<'_> {
         published: &HashSet<PathBuf>,
         sizes: &HashMap<PathBuf, u64>,
     ) -> Result<(), Fail> {
-        self.git(wt, &[OsStr::new("read-tree"), OsStr::new("HEAD")], None)?;
+        let admin = git_dir_of(wt).ok_or_else(|| Fail::Other("worktree .git unreadable".into()))?;
+        let private = admin.join(format!("index.treepool-{}", self.op));
+        let _ = fs::remove_file(&private);
+        let git = self.git.clone().env("GIT_INDEX_FILE", &private);
+        let built = self
+            .git_as(
+                &git,
+                wt,
+                &[OsStr::new("read-tree"), OsStr::new("HEAD")],
+                None,
+            )
+            .and_then(
+                |_| match publish::link_exclusive(&private, &admin.join("index")) {
+                    Ok(()) => Ok(()),
+                    // Somebody staged something here first. It is theirs.
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        Err(Fail::Preserved(vec![admin.join("index")]))
+                    }
+                    Err(e) if is_enospc(&e) => Err(Fail::NoSpace),
+                    Err(e) => Err(Fail::Other(format!("publish index: {}", e.kind()))),
+                },
+            );
+        let _ = fs::remove_file(&private);
+        built?;
         let listing = self.git(wt, &[OsStr::new("ls-files"), OsStr::new("-z")], None)?;
-        let mut remaining: Vec<u8> = Vec::new();
-        let mut any = false;
+        let mut wanted: Vec<PathBuf> = Vec::new();
         let mut needed = 0u64;
         for path in listing.split(|b| *b == 0).filter(|p| !p.is_empty()) {
             let rel = Path::new(OsStr::from_bytes(path));
             if !published.contains(rel) {
-                remaining.extend_from_slice(path);
-                remaining.push(0);
+                wanted.push(rel.to_path_buf());
                 needed += sizes.get(rel).copied().unwrap_or(0);
-                any = true;
             }
         }
-        if any {
-            let wrote = self.git(
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let before = publish::occupied(wt, &wanted);
+        let out = match run_git(
+            self.git,
+            wt,
+            &[
+                OsStr::new("checkout-index"),
+                OsStr::new("-z"),
+                OsStr::new("--stdin"),
+            ],
+            Some(&nul_list(&wanted)),
+            self.cancel.as_deref(),
+        ) {
+            Ok(o) => o,
+            Err(RunError::Cancelled) => return Err(Fail::Cancelled),
+            Err(RunError::Io(k)) => return Err(Fail::Other(format!("git io error: {k}"))),
+        };
+        if out.code == Some(0) {
+            return Ok(());
+        }
+        let (refused, other) = publish::refused_paths(&out.stderr);
+        let sorted = publish::classify_refusals(wt, &refused, &before, &wanted);
+        // Another spelling of a file Git just wrote in this very run: plain
+        // Git's own order, for these names only.
+        if !sorted.collisions.is_empty() {
+            self.git(
                 wt,
                 &[
                     OsStr::new("checkout-index"),
@@ -1271,18 +1441,31 @@ impl Cx<'_> {
                     OsStr::new("-z"),
                     OsStr::new("--stdin"),
                 ],
-                Some(&remaining),
-            );
+                Some(&nul_list(&sorted.collisions)),
+            )?;
+        }
+        let mut kept = sorted.preserved;
+        let extra: Vec<PathBuf> = before.into_iter().filter(|p| !kept.contains(p)).collect();
+        kept.extend(extra);
+        if !kept.is_empty() {
+            return Err(Fail::Preserved(kept));
+        }
+        if out.stderr.contains("No space left on device") {
+            return Err(Fail::NoSpace);
+        }
+        if other {
             // Git reports a failed write without the system error and removes
             // the partial file. If the volume cannot hold what was needed, that
             // is a full disk.
-            return match wrote {
-                Err(Fail::Other(_)) if lacks_room(staging.parent().unwrap_or(wt), needed) => {
-                    Err(Fail::NoSpace)
-                }
-                Err(e) => Err(e),
-                Ok(_) => Ok(()),
-            };
+            return Err(if lacks_room(staging.parent().unwrap_or(wt), needed) {
+                Fail::NoSpace
+            } else {
+                Fail::Other(format!(
+                    "checkout-index exited {:?}: {}",
+                    out.code,
+                    out.stderr.lines().next().unwrap_or_default()
+                ))
+            });
         }
         Ok(())
     }
@@ -1326,6 +1509,16 @@ enum LocatedState {
     Pending,
     /// Registered and ours, but the directory is gone or offline.
     Missing,
+}
+
+/// `path NUL path NUL ...` for `-z --stdin`.
+fn nul_list(paths: &[PathBuf]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for p in paths {
+        out.extend_from_slice(p.as_os_str().as_bytes());
+        out.push(0);
+    }
+    out
 }
 
 /// The name the volume gives a staged entry that collides with `rel`: the entry
@@ -1601,13 +1794,22 @@ fn settled(
     busy: &HashSet<PathBuf>,
     common: &Path,
 ) -> bool {
-    if busy.contains(&canon(&w.path)) {
+    if busy.contains(&canon(&w.path)) || inside_operation_dir(scan, &canon(&w.path)) {
         return false;
     }
     if idx == 0 || !scan.has_unknown() {
         return true;
     }
     admin_dir(&w.path, common).is_some_and(|a| a.join(MARKER).is_file())
+}
+
+/// Whether `path` lies inside the scratch directory of an unfinished operation.
+/// A hidden build is registered there, under a name that is not the caller's.
+fn inside_operation_dir(scan: &OpScan, path: &Path) -> bool {
+    scan.records.iter().any(|(_, r)| match r {
+        RecordState::Known(r) => path.starts_with(canon(&r.staging)),
+        RecordState::Unknown => false,
+    })
 }
 
 fn rank_sources(
