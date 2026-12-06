@@ -29,7 +29,7 @@ jobs:
 
       # rustup reads rust-toolchain.toml (channel + rustfmt/clippy components).
       - name: Install Rust toolchain from rust-toolchain.toml
-        run: rustup show active-toolchain || rustup toolchain install
+        run: rustup toolchain install
 
       # Cache key includes Cargo.lock and the toolchain version. PRs restore
       # from main's cache; only main saves.
