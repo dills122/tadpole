@@ -1,5 +1,8 @@
 //! Treepool core: domain types and storage backends.
 
+pub mod backend;
+pub mod types;
+
 /// Crate name, used by the scaffold smoke test until real types land (item 0.2).
 pub const CRATE_NAME: &str = "treepool-core";
 
