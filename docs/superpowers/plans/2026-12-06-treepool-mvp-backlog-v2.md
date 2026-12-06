@@ -25,11 +25,11 @@ Recorded in the [brief](../../brief.md) [S87] and the tech design's [Decided 202
 5. D4: test `CLONE_NOXATTR`; one policy for creation and re-share (E23).
 6. D3: typed Delegate outcome and an "unmeasurable" slot, a frozen-trait change at Gate 1, before any space number is published.
 7. D5: Network Volumes privacy approval granted; the owner performs it in System Settings; V.1 resumes after the owner confirms.
-8. D6: editor-scan multiple 1.5× with an absolute floor. Q4 and Q5 stay open and block only Phase 6 signing and notarization.
+8. D6: editor-scan multiple 1.5× with an absolute floor of 250 ms (decided 2026-12-06 [S88]). Q4 and Q5 stay open and block only Phase 6 signing and notarization.
 9. D7: Tier A in the MVP app; a Tier B spike after Gate 1, conditional on writer safety; no Tier C.
 10. D10: lock the worktree's `index.lock` only for the index-refresh step; decide whole-batch locking after E19 and E4.
 11. Gate 1 numbers: see [Gate 1](#3-gate-1-fixed-pass-lines).
-12. The owner confirms the final census list.
+12. The owner confirms the final census list. The owner also confirmed (decided 2026-12-06 [S88]) that the listed repositories may be cloned into disposable temp directories: copies only, nothing from the list enters Git.
 
 **Swarm scope (owner, 2026-12-06).** The swarm may implement the remaining phases, **pausing and reporting to the owner at Gate 1, Gate 2 (VFS promotion decision) and Gate 5**. At most 6 concurrent workers. No heartbeat: the orchestrator is woken by worker reports. **Done** = Gate 5 passed plus a pilot-ready build (packaging and notarization wait on Q4; the pilot 6.3 needs the owner's machine and agents and is a human-involved step).
 
@@ -139,7 +139,7 @@ Item format as in v1, plus **Done check** (what a reviewer or the orchestrator v
 
 #### E0 Census
 - **Owns:** `scripts/census/` (new), `docs/gates/evidence/e0.md`, `docs/gates/data/e0/`.
-- **Produces:** for each repository on the owner's census candidate list (kept outside Git; the owner confirms the final list, decision 12): tracked files, tracked bytes T, ignored bytes G, existing worktree count, and the Delegate rate and reason from the real eligibility engine. Tests the claims that Git LFS (a `post-checkout` hook plus a filter) and husky v9 force a whole-request Delegate [unverified]. Needs one synthetic LFS case (no LFS install). If coverage is low, evaluates cloning the rest and letting Git write only the transforming paths (a proposal only). Also reads, read-only, how much byte-identical duplication existing multi-worktree repos already carry (informs E8, E12, E16).
+- **Produces:** for each repository on the owner's census candidate list (kept outside Git; the owner confirms the final list, decision 12; the owner confirmed on 2026-12-06 [S88] that these repositories may be cloned into disposable temp directories, copies only, with no names, paths or contents in a commit, PR or log): tracked files, tracked bytes T, ignored bytes G, existing worktree count, and the Delegate rate and reason from the real eligibility engine. Tests the claims that Git LFS (a `post-checkout` hook plus a filter) and husky v9 force a whole-request Delegate [unverified]. Needs one synthetic LFS case (no LFS install). If coverage is low, evaluates cloning the rest and letting Git write only the transforming paths (a proposal only). Also reads, read-only, how much byte-identical duplication existing multi-worktree repos already carry (informs E8, E12, E16).
 - **Data rules:** originals are never modified or built in. Anything that creates worktrees, installs or builds works on a disposable `git clone` into a fresh temp directory, on an isolated APFS image where possible, deleted afterwards. No `.env`, credentials or untracked private files are copied. **Aggregates only** (bytes, counts, timings). The evidence file and data use class labels ("npm, mid-size") and repo numbers (R1, R2, …), **never repository names or paths**. The mapping from numbers to names stays in the owner's outside-Git list.
 - **Test:** the scripts run on a synthetic fixture and on one disposable copy; output contains no path outside the temp directory.
 - **Depends on:** the owner's list (available); decision 12 for the final set.
@@ -263,7 +263,7 @@ Items keep their v1 ids, owned paths, dependencies and tests except where stated
 
 ### Phase 4 · Space and guidance (revised)
 - **E24 Device-scoped extent inventory** (prerequisite of 4.1). Owns `crates/core/src/space/inventory.rs` (new) and `docs/gates/evidence/e24.md`. One inventory per measurement epoch per device; reclaim computed for the *selected set* (blocks shared only by the selected owners are counted as freed together); unmapped coverage and external-reference uncertainty (a renamed clone, a copy outside the cohort) are exposed, not hidden; **accounting must not be quadratic in views**: the test measures scan time and memory at 10, 50 and 200 views of a synthetic 100,000-file tree and asserts growth is no worse than linear in views × files. Depends on 0.8. Done check: the benchmark table with raw data; a synthetic renamed-clone case is reported as uncertain.
-- **4.1 Space accounting [backend-dependent]** (v1) consumes E24 and D3c (an `Unmeasurable` file is its own count). Shows three labelled numbers (apparent size, physical estimate with timestamp and unmeasured count, volume free) and applies the noise-floor rule for measured reclaim. Test S11. Depends on E24, D3c, 2.1.
+- **4.1 Space accounting [backend-dependent]** (v1) consumes E24 and D3c (an `Unmeasurable` file is its own count). Shows three labelled numbers (apparent size, physical estimate with timestamp and unmeasured count, volume free) and applies the noise-floor rule for measured reclaim (64 MiB; a measured reclaim is claimed only above it; decided 2026-12-06 [S88]). Test S11. Depends on E24, D3c, 2.1.
 - **E7 Snapshots and purgeable space.** Owns `crates/conformance/tests/snapshots.rs` (new), `docs/gates/evidence/e7.md`. Free-space delta runs with local snapshots and purgeable space on, to see where "freed X" diverges; keeps the noise-floor rule. Depends on 0.8.
 - **4.2** Low-space policy (v1; warn by default; optional per-volume minimum; admission counts a whole checkout as a worst case for a delegated or missed file). Depends on 4.1, 1.6.
 - **4.3, 4.4, 4.5** (v1). Merge target and ancestry; activity (30 days default); classification. 4.5 never yields Ready from age alone or from unknown state.
@@ -280,7 +280,7 @@ Items keep their v1 ids, owned paths, dependencies and tests except where stated
 - **6.4 Scale ladder [backend-dependent]** and **6.5 Support matrix and go/no-go** (v1). Outside "done"; they need the pilot.
 
 ### Track V (revised)
-- **V.1 Read-only passthrough and 10-worktree measurement.** Owns `vfs/` (the passthrough server, the harness) and `docs/gates/vfs-v1.md`. **Resumes only after the owner confirms the Network Volumes privacy approval (D5).** Sandbox-off for the V.1 mount commands stays limited as already approved (loopback NFS mounts in disposable directories only, per the [spike rules](../../spikes/README.md)); any other mount tooling or install still needs separate explicit approval. Targets are in [vfs-v1-targets.md](../../gates/vfs-v1-targets.md) (`git status` 1.5×, build 1.3×, editor-style scan 1.5× **plus an absolute floor** [D6]). The floor's value is set in that file by an owner-approved change before the run; the worker does not pick it. Starts from the branch `origin/ao/nfs-loopback-v1/passthrough`.
+- **V.1 Read-only passthrough and 10-worktree measurement.** Owns `vfs/` (the passthrough server, the harness) and `docs/gates/vfs-v1.md`. **Resumes only after the owner confirms the Network Volumes privacy approval (D5).** Sandbox-off for the V.1 mount commands stays limited as already approved (loopback NFS mounts in disposable directories only, per the [spike rules](../../spikes/README.md)); any other mount tooling or install still needs separate explicit approval. Targets are in [vfs-v1-targets.md](../../gates/vfs-v1-targets.md) (`git status` 1.5×, build 1.3×, editor-style scan 1.5× **plus an absolute floor** [D6]). Floor value: **decided 2026-12-06 [S88], 250 ms**, pass if scan median ≤ max(1.5 × plain Git, plain Git + 250 ms). It is recorded in the [brief](../../brief.md) entry "owner approvals" and the worker does not pick it. That targets file does not state a floor and is not edited by this change. Starts from the branch `origin/ao/nfs-loopback-v1/passthrough`.
 - **V.2** `vfs/write/`, **V.3** `vfs/export/`, **V.4** `vfs/reshare/`, **V.5** `vfs/backend/`, **V.6** the promotion run (writes `docs/gates/gate-2.md` inputs). Dependencies as v1. Each sub-path is owned by one item so V.3 and V.4 can run together. Track V never touches `crates/core/src/clone/`.
 
 ### Re-share lane (optional for "done"; items stay dormant until the owner enables)
@@ -449,7 +449,7 @@ The rules live in the [swarm charter](../../swarm-charter.md). v2 differences fr
 | 5 D4 | E23, E23b |
 | 6 D3 | D3c (wave 4), used by 2.6 and 4.1 |
 | 7 D5 | V.1 (blocked until confirmed) |
-| 8 D6 | V.1 floor; Q4 and Q5 block 6.1b only |
+| 8 D6 | V.1 floor (250 ms, decided 2026-12-06 [S88]); Q4 and Q5 block 6.1b only |
 | 9 D7 | 4.6 (Tier A), E12 (Tier B spike after Gate 1), no Tier C |
 | 10 D10 | E25, whole-batch locking decided after E19 and E4 |
 | 11 Gate 1 numbers | Section 3, G1 |
@@ -459,4 +459,4 @@ The rules live in the [swarm charter](../../swarm-charter.md). v2 differences fr
 - Every v1 item has a status in Section 1; every new item has Owns, Produces, Depends on, a test or acceptance and a Done check.
 - Every wave lists items with disjoint owned paths; the largest wave is 5 main items plus 1 flex slot = 6.
 - Review Focus 6 to 10 are pinned by E20, E21, E22, E23 and the Gate 1 method.
-- Not decided by the owner and flagged in the PR: D2 (in-process shim, kept as the working assumption), the final census list, the V.1 editor-scan floor value, the noise-floor value.
+- Superseded 2026-12-06 [S88] (earlier text: D2, the V.1 floor and the noise floor flagged as undecided): decided 2026-12-06: D2 shim in-process with D9 as prerequisite; V.1 floor 250 ms; noise floor 64 MiB. Still open: the final census list.
