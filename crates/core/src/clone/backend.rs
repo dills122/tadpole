@@ -86,6 +86,7 @@ use crate::clone::eligibility::{
 };
 use crate::clone::primitive::{clone_file, BlobExpect, CloneError, Dir, Oid};
 use crate::clone::probe;
+use crate::clone::reshare::{self, IdleCheck, ReshareConfig};
 use crate::git::{Git, GitError, Worktree};
 use crate::types::{
     BackendError, BackendId, Candidate, Capability, CommitId, Coverage, CreateRequest, Expectation,
@@ -95,7 +96,7 @@ use crate::types::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -227,7 +228,12 @@ impl FileJournal {
         &self.path
     }
 
-    fn append(&self, op: &OpId, step: &str, state: JournalState) -> Result<(), BackendError> {
+    pub(crate) fn append(
+        &self,
+        op: &OpId,
+        step: &str,
+        state: JournalState,
+    ) -> Result<(), BackendError> {
         let word = match state {
             JournalState::Intent => "intent",
             JournalState::Done => "done",
@@ -288,6 +294,10 @@ impl JournalReader for FileJournal {
 pub struct CloneBackend {
     resolver: Arc<dyn RepoResolver>,
     git: Git,
+    reshare_cfg: ReshareConfig,
+    idle: IdleCheck,
+    #[cfg(test)]
+    reshare_hook: std::sync::Mutex<Option<ReshareHook>>,
     #[cfg(test)]
     step_hook: std::sync::Mutex<Option<StepHook>>,
 }
@@ -295,6 +305,9 @@ pub struct CloneBackend {
 /// Test seam: called with each step name right after its `Intent` is journaled.
 #[cfg(test)]
 type StepHook = Box<dyn Fn(&str) + Send + Sync>;
+
+#[cfg(test)]
+type ReshareHook = Box<dyn Fn(reshare::Phase, &Path) + Send + Sync>;
 
 static OP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -304,6 +317,10 @@ impl CloneBackend {
         Self {
             resolver,
             git: Git::new(),
+            reshare_cfg: ReshareConfig::default(),
+            idle: reshare::strict_idle(),
+            #[cfg(test)]
+            reshare_hook: std::sync::Mutex::new(None),
             #[cfg(test)]
             step_hook: std::sync::Mutex::new(None),
         }
@@ -314,6 +331,27 @@ impl CloneBackend {
     pub fn with_git(mut self, git: Git) -> Self {
         self.git = git;
         self
+    }
+
+    /// Settle and grace periods for re-sharing. See [`ReshareConfig`].
+    #[must_use]
+    pub fn with_reshare_config(mut self, cfg: ReshareConfig) -> Self {
+        self.reshare_cfg = cfg;
+        self
+    }
+
+    /// Replaces the idle check that gates re-sharing. The default is the
+    /// strict detector (`idle::is_idle`): anything it cannot read is `Unknown`
+    /// and nothing is touched.
+    #[must_use]
+    pub fn with_idle_check(mut self, idle: IdleCheck) -> Self {
+        self.idle = idle;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_reshare_hook(&self, hook: ReshareHook) {
+        *self.reshare_hook.lock().unwrap() = Some(hook);
     }
 
     /// The journal of `repo`. Pass it to [`StorageBackend::recover`].
@@ -414,7 +452,7 @@ impl CloneBackend {
             .parent()
             .unwrap_or(&dst_anchor)
             .join(format!(".treepool-stage-{op}"));
-        write_op_record(&common, &op, &req.worktree_path, &staging)?;
+        write_op_record(&common, &op, &req.worktree_path, &staging, "create")?;
         let cx = Cx {
             backend: self,
             git: &git,
@@ -442,6 +480,148 @@ impl CloneBackend {
             Err(Fail::NoSpace) => Err(BackendError::NoSpace),
             Err(Fail::Cancelled | Fail::Other(_)) => Err(BackendError::NeedsRecovery { op_id: op }),
         }
+    }
+
+    /// Re-shares several files of one view in one batch: one idle gate, every
+    /// swap, one grace period, then every check. Outcomes are in `items` order.
+    /// `Busy` if another operation is running on the view. See [`reshare`].
+    pub fn reshare_many(
+        &self,
+        view: &ViewHandle,
+        items: &[(PathBuf, Expectation)],
+    ) -> Result<Vec<ReshareOutcome>, BackendError> {
+        let l = self.locate_ready(view)?;
+        let op = new_op_id();
+        {
+            // One operation per view at a time; the record makes it visible.
+            let _lock = RepoLock::acquire(&l.common)?;
+            if in_progress_paths(&l.common).contains(&canon(&view.path)) {
+                return Err(BackendError::Busy);
+            }
+            write_op_record(&l.common, &op, &view.path, &view.path, "reshare")?;
+        }
+        let _record = RemoveOnDrop(op_record(&l.common, &op));
+        let journal = FileJournal::at(state_dir(&l.common).join("journal.log"));
+
+        let skipped = |reason| ReshareOutcome::Skipped { reason };
+        let mut results: Vec<Option<ReshareOutcome>> = items.iter().map(|_| None).collect();
+
+        // Which items can be tried at all.
+        let tracked = tracked_files(&self.git, &view.path)?;
+        let config = self
+            .git
+            .effective_config(&view.path)
+            .map_err(|e| map_git("read config", &e))?;
+        let config_transforms = config.get_bool("core.autocrlf") == Some(true)
+            || config
+                .get_str("core.eol")
+                .is_some_and(|v| v.eq_ignore_ascii_case("crlf"));
+        let mut tryable: Vec<usize> = Vec::new();
+        for (i, (rel, _)) in items.iter().enumerate() {
+            let safe = !rel.is_absolute()
+                && rel
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)));
+            if !safe || !tracked.iter().any(|f| f.rel == *rel) {
+                results[i] = Some(skipped(SkipReason::NotACandidate));
+            } else if config_transforms {
+                results[i] = Some(skipped(SkipReason::Transformed));
+            } else {
+                tryable.push(i);
+            }
+        }
+        if !tryable.is_empty() {
+            let paths: Vec<PathBuf> = tryable.iter().map(|&i| items[i].0.clone()).collect();
+            let attrs = self
+                .git
+                .check_attr_cached(&view.path, &reshare::CHECKOUT_ATTRS, &paths)
+                .map_err(|e| map_git("read attributes", &e))?;
+            let transformed = reshare::transformed_paths(&attrs);
+            tryable.retain(|&i| {
+                if transformed.contains(&items[i].0) {
+                    results[i] = Some(skipped(SkipReason::Transformed));
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+
+        // Bases: other finished checkouts of the repository.
+        let me = canon(&view.path);
+        let busy = in_progress_paths(&l.common);
+        let volume = fs::metadata(&view.path).map(|m| m.dev()).ok();
+        let others: Vec<&Worktree> = l
+            .all
+            .iter()
+            .filter(|w| {
+                !matches!(w.head, crate::git::WorktreeHead::Bare)
+                    && w.prunable.is_none()
+                    && canon(&w.path) != me
+                    && !busy.contains(&canon(&w.path))
+                    && w.path.is_dir()
+            })
+            .collect();
+        let bases: Vec<PathBuf> = others
+            .iter()
+            .filter(|w| fs::metadata(&w.path).map(|m| m.dev()).ok() == volume)
+            .map(|w| w.path.clone())
+            .collect();
+        if bases.is_empty() && !tryable.is_empty() {
+            let reason = if others.is_empty() {
+                SkipReason::NoMatchingBase
+            } else {
+                SkipReason::CrossVolume
+            };
+            for &i in &tryable {
+                results[i] = Some(skipped(reason));
+            }
+            tryable.clear();
+        }
+
+        if !tryable.is_empty() {
+            let jobs: Vec<reshare::Job> = tryable
+                .iter()
+                .map(|&i| reshare::Job {
+                    rel: items[i].0.clone(),
+                    expect: items[i].1,
+                    sha256: tracked
+                        .iter()
+                        .find(|f| f.rel == items[i].0)
+                        .is_some_and(|f| f.sha256),
+                })
+                .collect();
+            #[cfg(test)]
+            let hook_guard = self.reshare_hook.lock().unwrap();
+            let hook = |phase: reshare::Phase, rel: &Path| {
+                #[cfg(test)]
+                if let Some(h) = hook_guard.as_ref() {
+                    h(phase, rel);
+                }
+                #[cfg(not(test))]
+                let _ = (phase, rel);
+            };
+            let env = reshare::Env {
+                wt: &view.path,
+                cfg: self.reshare_cfg,
+                idle: &self.idle,
+                journal: &journal,
+                op: &op,
+                hook: &hook,
+            };
+            let outcomes = reshare::run(&env, &jobs, &bases);
+            for (&i, o) in tryable.iter().zip(outcomes) {
+                results[i] = Some(match o {
+                    reshare::Outcome::Shared(bytes) => ReshareOutcome::Shared { bytes },
+                    reshare::Outcome::Skipped(reason) => skipped(reason),
+                    reshare::Outcome::Conflict(path) => ReshareOutcome::Failed {
+                        error: BackendError::Conflict { path },
+                    },
+                    reshare::Outcome::Failed(error) => ReshareOutcome::Failed { error },
+                });
+            }
+        }
+        Ok(results.into_iter().flatten().collect())
     }
 
     /// `self.git` with `-c` values passed as `GIT_CONFIG_*` variables.
@@ -645,30 +825,8 @@ impl StorageBackend for CloneBackend {
     }
 
     fn reshare(&self, c: &Candidate, exp: &Expectation) -> Result<ReshareOutcome, BackendError> {
-        self.locate_ready(&c.view)?;
-        let skip = |reason| Ok(ReshareOutcome::Skipped { reason });
-        if c.rel_path.is_absolute()
-            || c.rel_path
-                .components()
-                .any(|p| matches!(p, std::path::Component::ParentDir))
-        {
-            return skip(SkipReason::NotACandidate);
-        }
-        let tracked = tracked_files(&self.git, &c.view.path)?;
-        if !tracked.iter().any(|f| f.rel == c.rel_path) {
-            return skip(SkipReason::NotACandidate);
-        }
-        match fs::symlink_metadata(c.view.path.join(&c.rel_path)) {
-            Ok(m) if m.is_file() => {
-                if expectation_of(&m) != *exp {
-                    return skip(SkipReason::ChangedSinceObserved);
-                }
-            }
-            Ok(_) => return skip(SkipReason::NotRegularFile),
-            Err(_) => return skip(SkipReason::ChangedSinceObserved),
-        }
-        // The reversible swap is item 1.10. Until then the original stays.
-        skip(SkipReason::Unsupported)
+        let mut out = self.reshare_many(&c.view, &[(c.rel_path.clone(), *exp)])?;
+        Ok(out.remove(0))
     }
 
     fn estimate_reclaim(&self, view: &ViewHandle) -> Result<ReclaimEstimate, BackendError> {
@@ -1249,18 +1407,23 @@ fn op_record(common: &Path, op: &OpId) -> PathBuf {
     state_dir(common).join("ops").join(op.as_str())
 }
 
-/// `worktree NUL <path> NUL staging NUL <path> NUL`.
+/// `worktree NUL <path> NUL staging NUL <path> NUL kind NUL create|reshare NUL`.
 fn write_op_record(
     common: &Path,
     op: &OpId,
     wt: &Path,
     staging: &Path,
+    kind: &str,
 ) -> Result<(), BackendError> {
     let mut bytes = Vec::new();
-    for (k, v) in [("worktree", wt), ("staging", staging)] {
+    for (k, v) in [
+        ("worktree", wt.as_os_str().as_bytes()),
+        ("staging", staging.as_os_str().as_bytes()),
+        ("kind", kind.as_bytes()),
+    ] {
         bytes.extend_from_slice(k.as_bytes());
         bytes.push(0);
-        bytes.extend_from_slice(v.as_os_str().as_bytes());
+        bytes.extend_from_slice(v);
         bytes.push(0);
     }
     fs::write(op_record(common, op), bytes).map_err(|e| BackendError::Io {
@@ -1464,8 +1627,10 @@ fn branch_exists(git: &Git, cwd: &Path, name: &str) -> Result<bool, BackendError
     Ok(out.code == Some(0))
 }
 
-struct Tracked {
-    rel: PathBuf,
+pub(crate) struct Tracked {
+    pub(crate) rel: PathBuf,
+    /// The repository uses SHA-256 object ids.
+    pub(crate) sha256: bool,
 }
 
 /// Regular files (`100644`, `100755`) in the index of the worktree at `wt`.
@@ -1488,8 +1653,10 @@ fn tracked_files(git: &Git, wt: &Path) -> Result<Vec<Tracked>, BackendError> {
         };
         let meta = &rec[..tab];
         if meta.starts_with(b"100644 ") || meta.starts_with(b"100755 ") {
+            let oid_len = meta.split(|b| *b == b' ').nth(1).map_or(0, <[u8]>::len);
             files.push(Tracked {
                 rel: PathBuf::from(OsStr::from_bytes(&rec[tab + 1..])),
+                sha256: oid_len == 64,
             });
         }
     }
@@ -1553,7 +1720,7 @@ fn exists(p: &Path) -> bool {
 }
 
 /// The path with symlinks resolved as far as it exists.
-fn canon(p: &Path) -> PathBuf {
+pub(crate) fn canon(p: &Path) -> PathBuf {
     if let Ok(c) = p.canonicalize() {
         return c;
     }
@@ -1605,7 +1772,7 @@ fn is_enospc(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT))
 }
 
-fn expectation_of(m: &fs::Metadata) -> Expectation {
+pub(crate) fn expectation_of(m: &fs::Metadata) -> Expectation {
     Expectation {
         size: m.len(),
         mtime_ns: m.mtime() * 1_000_000_000 + m.mtime_nsec(),
@@ -1620,7 +1787,7 @@ fn expectation_of(m: &fs::Metadata) -> Expectation {
 /// Device byte ranges of a regular file's data, merged and sorted, or `None`
 /// when they cannot be trusted (compressed, sparse, unmappable). Reads sizes
 /// and offsets only, never contents.
-fn extents(path: &Path) -> Option<Vec<Range<u64>>> {
+pub(crate) fn extents(path: &Path) -> Option<Vec<Range<u64>>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -1684,7 +1851,7 @@ fn extents(path: &Path) -> Option<Vec<Range<u64>>> {
     Some(merge(ranges))
 }
 
-fn merge(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
+pub(crate) fn merge(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
     ranges.retain(|r| r.start < r.end);
     ranges.sort_by_key(|r| (r.start, r.end));
     let mut out: Vec<Range<u64>> = Vec::with_capacity(ranges.len());
@@ -1697,12 +1864,12 @@ fn merge(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
     out
 }
 
-fn span_bytes(a: &[Range<u64>]) -> u64 {
+pub(crate) fn span_bytes(a: &[Range<u64>]) -> u64 {
     a.iter().map(|r| r.end - r.start).sum()
 }
 
 /// Bytes covered by both sorted, merged range lists.
-fn overlap_bytes(a: &[Range<u64>], b: &[Range<u64>]) -> u64 {
+pub(crate) fn overlap_bytes(a: &[Range<u64>], b: &[Range<u64>]) -> u64 {
     let (mut i, mut j, mut total) = (0, 0, 0);
     while i < a.len() && j < b.len() {
         let lo = a[i].start.max(b[j].start);
@@ -1731,5 +1898,14 @@ mod unit {
         assert_eq!(overlap_bytes(&a, &b), 5 + 5);
         assert_eq!(span_bytes(&a), 30);
         assert_eq!(overlap_bytes(&a, &[]), 0);
+    }
+}
+
+/// Removes a file when dropped, whatever path leaves the scope.
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
     }
 }
