@@ -376,8 +376,8 @@ impl std::error::Error for VolumeError {}
 
 static VOLUMES: AtomicU64 = AtomicU64::new(0);
 
-fn hdiutil(args: &[&std::ffi::OsStr]) -> Result<(), VolumeError> {
-    let out = Command::new("hdiutil")
+fn hdiutil(tool: &str, args: &[&std::ffi::OsStr]) -> Result<(), VolumeError> {
+    let out = Command::new(tool)
         .args(args)
         .output()
         .map_err(|e| VolumeError(format!("cannot run hdiutil: {e}")))?;
@@ -402,6 +402,8 @@ fn hdiutil(args: &[&std::ffi::OsStr]) -> Result<(), VolumeError> {
 /// is told to skip the volume so background indexing does not move free space.
 pub struct IsolatedVolume {
     dir: PathBuf,
+    /// Empty until `attach` has succeeded, so `Drop` never tries to detach an
+    /// image that was not attached.
     mount: PathBuf,
 }
 
@@ -409,44 +411,60 @@ impl IsolatedVolume {
     /// Create and attach an APFS volume of `size_mib` MiB under the system
     /// temp dir. Needs no privileges.
     pub fn create(size_mib: u64) -> Result<Self, VolumeError> {
+        let base = fs::canonicalize(std::env::temp_dir())
+            .map_err(|e| VolumeError(format!("temp dir: {e}")))?;
+        Self::create_in(&base, size_mib, "hdiutil")
+    }
+
+    /// `create` with an explicit parent directory and `hdiutil` program, so
+    /// failure paths can be tested without a real failing disk image.
+    fn create_in(base: &Path, size_mib: u64, tool: &str) -> Result<Self, VolumeError> {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
         let n = VOLUMES.fetch_add(1, Ordering::Relaxed);
-        let base = fs::canonicalize(std::env::temp_dir())
-            .map_err(|e| VolumeError(format!("temp dir: {e}")))?;
         let dir = base.join(format!(
             "treepool-volume-{}-{n}-{nanos}",
             std::process::id()
         ));
         let mount = dir.join("mnt");
         let image = dir.join("vol.sparseimage");
+        // The guard owns the directory from here (it is removed on every
+        // failure path) but holds no mount until `attach` succeeds.
+        let mut vol = Self {
+            dir,
+            mount: PathBuf::new(),
+        };
         fs::create_dir_all(&mount).map_err(|e| VolumeError(format!("{}: {e}", mount.display())))?;
-        // From here the guard owns the directory: any failure path drops it.
-        let mut vol = Self { dir, mount };
         let size = format!("{size_mib}m");
-        hdiutil(&[
-            "create".as_ref(),
-            "-size".as_ref(),
-            size.as_ref(),
-            "-fs".as_ref(),
-            "APFS".as_ref(),
-            "-volname".as_ref(),
-            "treepool-oracle".as_ref(),
-            "-type".as_ref(),
-            "SPARSE".as_ref(),
-            image.as_os_str(),
-        ])?;
-        hdiutil(&[
-            "attach".as_ref(),
-            "-nobrowse".as_ref(),
-            "-noverify".as_ref(),
-            "-noautoopen".as_ref(),
-            "-mountpoint".as_ref(),
-            vol.mount.as_os_str(),
-            image.as_os_str(),
-        ])
-        .inspect_err(|_| vol.mount = PathBuf::new())?;
+        hdiutil(
+            tool,
+            &[
+                "create".as_ref(),
+                "-size".as_ref(),
+                size.as_ref(),
+                "-fs".as_ref(),
+                "APFS".as_ref(),
+                "-volname".as_ref(),
+                "treepool-oracle".as_ref(),
+                "-type".as_ref(),
+                "SPARSE".as_ref(),
+                image.as_os_str(),
+            ],
+        )?;
+        hdiutil(
+            tool,
+            &[
+                "attach".as_ref(),
+                "-nobrowse".as_ref(),
+                "-noverify".as_ref(),
+                "-noautoopen".as_ref(),
+                "-mountpoint".as_ref(),
+                mount.as_os_str(),
+                image.as_os_str(),
+            ],
+        )?;
+        vol.mount = mount;
         File::create(vol.mount.join(".metadata_never_index"))
             .map_err(|e| VolumeError(format!("marker file: {e}")))?;
         Ok(vol)
@@ -491,7 +509,7 @@ impl Drop for IsolatedVolume {
                 let mut args: Vec<&std::ffi::OsStr> = vec!["detach".as_ref()];
                 args.extend_from_slice(force);
                 args.push(self.mount.as_os_str());
-                if hdiutil(&args).is_ok() {
+                if hdiutil("hdiutil", &args).is_ok() {
                     detached = true;
                     break;
                 }
@@ -519,6 +537,7 @@ mod tests {
     use std::fs::{self, File, OpenOptions};
     use std::io::{Seek, SeekFrom, Write};
     use std::os::unix::ffi::OsStrExt;
+    use std::time::Duration;
 
     /// Deterministic incompressible-looking bytes (xorshift), no real data.
     fn noise(len: usize, seed: u64) -> Vec<u8> {
@@ -837,6 +856,23 @@ mod tests {
         drop(v);
         assert!(!is_mount_point(&mount));
         assert!(!mount.exists(), "mount dir should be deleted");
+    }
+
+    #[test]
+    fn failed_create_cleans_up_without_trying_to_detach() {
+        let base = ScratchDir::new("phys-failed-create").unwrap();
+        let t = std::time::Instant::now();
+        // `false` stands in for an hdiutil that fails before anything attaches.
+        let err = IsolatedVolume::create_in(base.path(), 64, "/usr/bin/false");
+        assert!(err.is_err());
+        let left: Vec<_> = fs::read_dir(base.path()).unwrap().collect();
+        assert!(left.is_empty(), "failed create leaked {left:?}");
+        // No detach retries (each sleeps 250 ms).
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "took {:?}",
+            t.elapsed()
+        );
     }
 
     #[test]
