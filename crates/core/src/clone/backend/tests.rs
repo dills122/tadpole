@@ -1332,3 +1332,34 @@ fn unsupported_volume_is_reported_by_probe_not_hidden() {
         Err(BackendError::VolumeOffline)
     ));
 }
+
+#[test]
+fn a_torn_journal_tail_is_ignored_and_the_next_append_starts_a_new_line() {
+    let fx = Fx::new("torn");
+    let path = fx.root.join("torn.log");
+    // A crash or a full disk left half a line at the end.
+    fs::write(
+        &path,
+        "op1\tregister\tintent\nop1\tregister\tdone\nop2\tstag",
+    )
+    .unwrap();
+    let j = FileJournal::at(path.clone());
+    let entries = j.entries().unwrap();
+    assert_eq!(
+        entries.len(),
+        2,
+        "the torn tail is dropped, the rest is replayed"
+    );
+    j.append(&OpId::new("op3"), "register", JournalState::Intent)
+        .unwrap();
+    let entries = j.entries().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[2].op_id, OpId::new("op3"));
+    // Damage in the middle is still an error: nothing is guessed.
+    fs::write(
+        &path,
+        "op1\tregister\tintent\ngarbage\nop1\tregister\tdone\n",
+    )
+    .unwrap();
+    assert!(matches!(j.entries(), Err(BackendError::Journal(_))));
+}

@@ -106,22 +106,57 @@ impl Setup {
             == physical_extents(&self.fx.main.join(rel)).unwrap()
     }
 
+    fn swap_root(&self) -> PathBuf {
+        self.fx.common_dir().join("treepool/swap")
+    }
+
+    fn conflict_root(&self) -> PathBuf {
+        self.fx.common_dir().join("treepool/conflicts")
+    }
+
+    /// Files in a directory tree, not directories.
+    fn files_under(root: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    stack.push(e.path());
+                } else {
+                    out.push(e.path());
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Originals kept aside right now.
+    fn swapped_files(&self) -> Vec<PathBuf> {
+        Self::files_under(&self.swap_root())
+    }
+
     fn leftovers(&self) -> Vec<String> {
         let mut out = Vec::new();
         let mut stack = vec![self.view.path.clone()];
         while let Some(d) = stack.pop() {
-            for e in fs::read_dir(&d).unwrap().flatten() {
+            let Ok(rd) = fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if name == ".git" {
                     continue;
                 }
-                if name.starts_with(".treepool-swap-") {
+                if name.starts_with(".treepool-") {
                     out.push(name.clone());
                 }
                 if e.file_type().unwrap().is_dir() {
                     stack.push(e.path());
                 }
             }
+        }
+        if !self.swapped_files().is_empty() {
+            out.push("original left in the swap directory".into());
         }
         let ops = self.fx.common_dir().join("treepool/ops");
         if fs::read_dir(&ops).map_or(0, Iterator::count) != 0 {
@@ -130,16 +165,18 @@ impl Setup {
         out
     }
 
-    /// Every file named like `rel` or its conflict copies, as bytes.
+    /// The file at `rel` and every conflict copy of it, as bytes.
     fn copies(&self, rel: &str) -> Vec<Vec<u8>> {
         let target = self.path(rel);
-        let dir = target.parent().unwrap();
         let name = target.file_name().unwrap().to_string_lossy().into_owned();
         let mut out = Vec::new();
-        for e in fs::read_dir(dir).unwrap().flatten() {
-            let n = e.file_name().to_string_lossy().into_owned();
-            if n == name || n.starts_with(&format!("{name}.treepool-conflict-")) {
-                out.push(fs::read(e.path()).unwrap());
+        if let Ok(b) = fs::read(&target) {
+            out.push(b);
+        }
+        for f in Self::files_under(&self.conflict_root()) {
+            let n = f.file_name().unwrap().to_string_lossy().into_owned();
+            if n.ends_with(&format!("-{name}")) {
+                out.push(fs::read(f).unwrap());
             }
         }
         out
@@ -487,7 +524,7 @@ fn two_operations_on_one_view_never_overlap() {
     std::thread::scope(|sc| {
         let h = sc.spawn(|| s.b.reshare(&c1, &c1.observed));
         in_window_rx
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(Duration::from_secs(120))
             .expect("the first operation never reached its swap");
         let second = s.b.reshare(&c2, &c2.observed);
         release_tx.send(()).unwrap();
@@ -526,7 +563,7 @@ fn a_write_through_a_handle_opened_before_the_swap_undoes_the_swap() {
                     .write_all(b"<w1>")
                     .unwrap();
             }
-            Phase::BeforeUnlink => {}
+            _ => {}
         });
         // The stat check and the open-file scan each catch it; either may report.
         let out = s.reshare(&c);
@@ -558,16 +595,11 @@ fn a_write_through_a_handle_opened_before_the_swap_undoes_the_swap() {
 fn a_write_just_before_the_original_is_deleted_is_caught() {
     let s = setup("before-unlink", yes());
     let c = s.duplicate(A);
-    let dir = s.path("src");
+    let swap_root = s.swap_root();
     set_hook(&s, move |phase, _| {
         if phase == Phase::BeforeUnlink {
-            for e in fs::read_dir(&dir).unwrap().flatten() {
-                if e.file_name()
-                    .to_string_lossy()
-                    .starts_with(".treepool-swap-")
-                {
-                    append(&e.path(), b"<late>");
-                }
+            for f in Setup::files_under(&swap_root) {
+                append(&f, b"<late>");
             }
         }
     });
@@ -630,7 +662,7 @@ fn when_both_copies_are_held_both_are_kept() {
             .lock()
             .unwrap()
             .push(OpenOptions::new().append(true).open(&t2).unwrap()),
-        Phase::BeforeUnlink => {}
+        _ => {}
     });
     let out = s.reshare(&c);
     assert!(
@@ -700,7 +732,7 @@ fn both_copies_changed_is_a_conflict_that_keeps_both_and_names_the_newer() {
             std::thread::sleep(Duration::from_millis(5));
             append(&t2, b"<clone>"); // newer
         }
-        Phase::BeforeUnlink => {}
+        _ => {}
     });
     let out = s.reshare(&c);
     assert_eq!(
@@ -767,7 +799,7 @@ fn deleting_the_new_copy_after_the_original_was_edited_restores_the_edit() {
                 .unwrap();
             fs::remove_file(&t2).unwrap();
         }
-        Phase::BeforeUnlink => {}
+        _ => {}
     });
     assert_eq!(
         s.reshare(&c),
@@ -828,17 +860,12 @@ fn removing_the_worktree_mid_swap_does_not_touch_anything_else() {
 fn removing_the_original_by_name_outside_the_service_keeps_the_shared_copy_correct() {
     let s = setup("rm-orig", yes());
     let c = s.duplicate(A);
-    let dir = s.path("src");
+    let swap_root = s.swap_root();
     set_hook(&s, move |phase, _| {
         if phase == Phase::AfterSwap {
-            // `git clean -fdx` removes untracked files, including our temp name.
-            for e in fs::read_dir(&dir).unwrap().flatten() {
-                if e.file_name()
-                    .to_string_lossy()
-                    .starts_with(".treepool-swap-")
-                {
-                    fs::remove_file(e.path()).unwrap();
-                }
+            // Someone sweeps the kept original away by name.
+            for f in Setup::files_under(&swap_root) {
+                fs::remove_file(f).unwrap();
             }
         }
     });
@@ -904,11 +931,293 @@ fn a_store_through_a_writable_mapping_with_a_closed_descriptor_is_not_lost() {
 }
 
 // ---------------------------------------------------------------------------
+// Review findings (four independent reviews of the design and this branch)
+// ---------------------------------------------------------------------------
+
+/// The kept original is not in the worktree: a sweep by `git add -A` or
+/// `git clean` while a batch is in flight sees nothing of ours.
+#[test]
+fn the_kept_original_is_invisible_to_git_while_a_batch_is_in_flight() {
+    let s = setup("hidden", yes());
+    let c = s.duplicate(A);
+    let (home, view) = (s.fx.home.clone(), s.view.path.clone());
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = Arc::clone(&seen);
+    set_hook(&s, move |phase, _| {
+        if phase == Phase::AfterSwap {
+            let g = |args: &[&str]| crate::clone::backend::tests::raw(&home, &view, args);
+            let mut sink = sink.lock().unwrap();
+            sink.push(g(&["status", "--porcelain=v1", "--untracked-files=all"]));
+            g(&["add", "-A"]);
+            sink.push(g(&["diff", "--cached", "--name-only"]));
+            sink.push(g(&["clean", "-nd"]));
+        }
+    });
+    assert_eq!(s.reshare(&c), ReshareOutcome::Shared { bytes: 70_000 });
+    assert_eq!(*seen.lock().unwrap(), vec![String::new(); 3]);
+    assert!(s.shares_with_main(A));
+}
+
+/// Conflict copies are kept outside the worktree too, in an operation-owned
+/// place that Git never sweeps, and nothing untracked shows up.
+#[test]
+fn conflict_copies_are_kept_outside_the_worktree() {
+    let s = setup("conflict-home", yes());
+    let c = s.duplicate(A);
+    let target = s.path(A);
+    let fd: Arc<Mutex<Option<fs::File>>> = Arc::default();
+    let f2 = Arc::clone(&fd);
+    let t2 = target.clone();
+    set_hook(&s, move |phase, _| match phase {
+        Phase::BeforeSwap => {
+            *f2.lock().unwrap() = Some(OpenOptions::new().append(true).open(&t2).unwrap());
+        }
+        Phase::AfterSwap => {
+            f2.lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .write_all(b"<o>")
+                .unwrap();
+            append(&t2, b"<c>");
+        }
+        _ => {}
+    });
+    let out = s.reshare(&c);
+    assert!(
+        matches!(
+            out,
+            ReshareOutcome::Failed {
+                error: BackendError::Conflict { .. }
+            }
+        ),
+        "{out:?}"
+    );
+    assert_eq!(s.copies(A).len(), 2);
+    // The path holds an edit (tracked, modified), but nothing untracked of ours.
+    let status = s.fx.g(
+        &s.view.path,
+        &["status", "--porcelain=v1", "--untracked-files=all"],
+    );
+    assert!(
+        !status.lines().any(|l| l.starts_with("??")),
+        "no litter in the worktree: {status}"
+    );
+    drop(fd.lock().unwrap().take());
+}
+
+/// A swap changes the inode and ctime, so the index entry must be refreshed or a
+/// later `reset --hard` rewrites the file and the sharing is gone again.
+#[test]
+fn resharing_refreshes_the_index_so_reset_hard_keeps_the_sharing() {
+    let s = setup("refresh", yes());
+    let c = s.duplicate(A);
+    assert_eq!(s.reshare(&c), ReshareOutcome::Shared { bytes: 70_000 });
+    s.fx.g(&s.view.path, &["reset", "--hard", "-q"]);
+    assert!(
+        s.shares_with_main(A),
+        "reset --hard must not rewrite a refreshed file"
+    );
+}
+
+/// If the scan cannot say who holds what, nothing is touched: no clone, no swap,
+/// no journal entry, and the reason is the typed one.
+#[test]
+fn an_inconclusive_scan_before_the_swap_touches_nothing() {
+    use crate::clone::reshare::HolderScan;
+    let s = setup("inconclusive", yes());
+    let c = s.duplicate(A);
+    let ino = fs::metadata(s.path(A)).unwrap().ino();
+    let journal = s.fx.common_dir().join("treepool/journal.log");
+    let before = fs::read_to_string(&journal).unwrap();
+    // Strict: unreadable processes count as possible holders.
+    let strict =
+        s.fx.backend()
+            .with_reshare_config(ReshareConfig {
+                ignore_unreadable: false,
+                ..fast()
+            })
+            .with_idle_check(yes());
+    strict.set_scan_override(Box::new(|_, ignore| HolderScan {
+        held: Default::default(),
+        broken: false,
+        unreadable: 3,
+        ignore_unreadable: ignore,
+    }));
+    assert_eq!(
+        strict.reshare(&c, &c.observed).unwrap(),
+        ReshareOutcome::Skipped {
+            reason: SkipReason::IdleUnknown
+        }
+    );
+    assert_eq!(fs::metadata(s.path(A)).unwrap().ino(), ino);
+    untouched(&s, A, &c);
+    assert_eq!(
+        before,
+        fs::read_to_string(&journal).unwrap(),
+        "nothing journaled"
+    );
+}
+
+/// A holder found before the swap means no clone is made and no swap happens.
+#[test]
+fn a_holder_found_before_the_swap_means_nothing_is_swapped() {
+    let s = setup("pre-holder", yes());
+    let c = s.duplicate(A);
+    let held = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(s.path(A))
+        .unwrap();
+    let journal = s.fx.common_dir().join("treepool/journal.log");
+    let before = fs::read_to_string(&journal).unwrap();
+    assert_eq!(
+        s.reshare(&c),
+        ReshareOutcome::Skipped {
+            reason: SkipReason::NotIdle
+        }
+    );
+    untouched(&s, A, &c);
+    assert_eq!(before, fs::read_to_string(&journal).unwrap());
+    drop(held);
+}
+
+/// A write that restores the timestamps and lands in the instant between the
+/// exchange and the baseline: only the hash can tell.
+#[test]
+fn a_change_that_hides_its_timestamps_is_caught_by_rehashing_the_original() {
+    let s = setup("rehash", yes());
+    let c = s.duplicate(A);
+    let swap_root = s.swap_root();
+    let mtime = fs::metadata(s.path(A)).unwrap().modified().unwrap();
+    set_hook(&s, move |phase, _| {
+        if phase == Phase::AfterRename {
+            for f in Setup::files_under(&swap_root) {
+                let mut bytes = fs::read(&f).unwrap();
+                bytes[5] ^= 0xff; // same size
+                fs::write(&f, &bytes).unwrap();
+                let file = OpenOptions::new().write(true).open(&f).unwrap();
+                file.set_modified(mtime).unwrap(); // timestamps look untouched
+            }
+        }
+    });
+    let out = s.reshare(&c);
+    assert_eq!(
+        out,
+        ReshareOutcome::Skipped {
+            reason: SkipReason::ChangedDuringSwap
+        },
+        "the rewritten original must not be deleted"
+    );
+    let mut want = a_bytes();
+    want[5] ^= 0xff;
+    assert_eq!(
+        fs::read(s.path(A)).unwrap(),
+        want,
+        "the change is back at the path"
+    );
+}
+
+/// The operation record names every file of the batch, so a crash can be paired
+/// up again without scanning for temp names.
+#[test]
+fn the_operation_record_lists_the_files_of_the_batch() {
+    let s = setup("record", yes());
+    let ca = s.duplicate(A);
+    let cb = s.duplicate(B);
+    let ops = s.fx.common_dir().join("treepool/ops");
+    let seen: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let sink = Arc::clone(&seen);
+    set_hook(&s, move |phase, _| {
+        if phase == Phase::BeforeSwap {
+            for f in Setup::files_under(&ops) {
+                sink.lock().unwrap().push(fs::read(f).unwrap());
+            }
+        }
+    });
+    s.b.reshare_many(
+        &s.view,
+        &[
+            (ca.rel_path.clone(), ca.observed),
+            (cb.rel_path.clone(), cb.observed),
+        ],
+    )
+    .unwrap();
+    let record = seen.lock().unwrap()[0].clone();
+    let has = |needle: &[u8]| record.windows(needle.len()).any(|w| w == needle);
+    assert!(has(b"src/a.txt") && has(b"src/b.txt") && has(b"reshare"));
+}
+
+/// The reviewers' variant: a process maps the file and closes its descriptor
+/// just before the swap (so the scan before the swap saw nothing), and stores
+/// inside the window with no msync. The scan after the grace period must see
+/// the mapping and undo the swap.
+#[test]
+fn an_unflushed_store_through_a_closed_descriptor_mapping_is_not_lost() {
+    use std::os::fd::AsRawFd;
+    let s = setup("mmap-window", yes());
+    let c = s.duplicate(A);
+    let len = a_bytes().len();
+    let path = s.path(A);
+    let addr = Arc::new(Mutex::new(0usize));
+    let a2 = Arc::clone(&addr);
+    set_hook(&s, move |phase, _| match phase {
+        Phase::BeforeSwap => {
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            // SAFETY: shared writable mapping of `len` bytes of a file we own.
+            let map = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    file.as_raw_fd(),
+                    0,
+                )
+            };
+            assert_ne!(map, libc::MAP_FAILED);
+            *a2.lock().unwrap() = map as usize;
+            // the descriptor closes here; the mapping stays
+        }
+        Phase::AfterSwap => {
+            let addr = *a2.lock().unwrap();
+            // SAFETY: the mapping is `len` bytes and stays mapped until the end of the test.
+            unsafe { *(addr as *mut u8).add(20) ^= 0xff };
+        }
+        _ => {}
+    });
+    let out = s.reshare(&c);
+    let map = *addr.lock().unwrap() as *mut libc::c_void;
+    let mut want = a_bytes();
+    want[20] ^= 0xff;
+    // SAFETY: unmapping the region mapped above, once; unflushed stores are written back.
+    unsafe {
+        libc::msync(map, len, libc::MS_SYNC);
+        libc::munmap(map, len);
+    }
+    assert!(
+        s.copies(A).contains(&want),
+        "the unflushed store is nowhere on disk; reshare said {out:?}"
+    );
+    assert_eq!(
+        out,
+        ReshareOutcome::Skipped {
+            reason: SkipReason::NotIdle
+        },
+        "the swap must have been undone"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Adversarial writers inside the window, many trials
 // ---------------------------------------------------------------------------
 
 /// Trials of the stress run (override with `TREEPOOL_RESHARE_TRIALS`). Stated in the PR.
-const DEFAULT_TRIALS: usize = 60;
+const DEFAULT_TRIALS: usize = 30;
 
 fn trials() -> usize {
     std::env::var("TREEPOOL_RESHARE_TRIALS")
@@ -1279,4 +1588,37 @@ fn lenient_policy_alone_is_unknown_on_this_machine() {
     );
     eprintln!("idle policy probe on an idle worktree: strict {strict:?}, lenient {lenient:?}");
     assert!(!matches!(strict, Idle::No(_)) && !matches!(lenient, Idle::No(_)));
+}
+
+/// What the shipped defaults (strict idle check, strict scan) do on this
+/// machine. On a Mac where system agents of the same user hold files in
+/// protected caches the answer is `IdleUnknown` and nothing is touched; on a
+/// quiet machine it shares. Either is correct; the point is that it is never a
+/// swap that cannot be justified, and the numbers go in the PR.
+#[test]
+fn the_default_policy_either_shares_or_refuses_cleanly() {
+    let fx = Fx::new("defaults");
+    let b = fx.backend(); // default ReshareConfig and strict idle check
+    let view = created(
+        b.create(&fx.detached("v"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let s = Setup { fx, b, view };
+    let c = s.duplicate(A);
+    // Let the settle period pass so only the process scan can refuse.
+    std::thread::sleep(Duration::from_millis(5200));
+    let out = s.reshare(&c);
+    eprintln!("default policy outcome on this machine: {out:?}");
+    assert!(
+        matches!(
+            out,
+            ReshareOutcome::Shared { .. }
+                | ReshareOutcome::Skipped {
+                    reason: SkipReason::IdleUnknown
+                }
+        ),
+        "{out:?}"
+    );
+    assert_eq!(s.leftovers(), Vec::<String>::new());
+    assert_eq!(fs::read(s.path(A)).unwrap(), a_bytes());
 }

@@ -151,6 +151,8 @@ pub fn lenient_idle() -> IdleCheck {
 pub(crate) enum Phase {
     /// The verified temp copy exists; the swap has not happened.
     BeforeSwap,
+    /// The exchange has happened; nothing has been read about it yet.
+    AfterRename,
     /// Just after the swap of one file.
     AfterSwap,
     /// Every check passed; the original is about to be deleted.
@@ -176,11 +178,16 @@ pub(crate) enum Outcome {
 
 pub(crate) struct Env<'a> {
     pub wt: &'a Path,
+    /// `<common>/treepool`: where kept originals and conflict copies live, out
+    /// of reach of anything that sweeps the worktree.
+    pub state: &'a Path,
     pub cfg: ReshareConfig,
     pub idle: &'a IdleCheck,
     pub journal: &'a FileJournal,
     pub op: &'a OpId,
     pub hook: &'a dyn Fn(Phase, &Path),
+    /// Who holds which files. The real scan, or a fake in tests.
+    pub scan: &'a dyn Fn(&HashSet<FileId>, bool) -> HolderScan,
 }
 
 /// Attributes that decide whether a checkout writes different bytes than the
@@ -303,11 +310,25 @@ impl DirFd {
         Ok(Self(owned))
     }
 
-    fn rename(&self, from: &OsStr, to: &OsStr, flags: libc::c_uint) -> io::Result<()> {
+    /// `renameatx_np` from a name in this directory to a name in `to_dir`.
+    fn rename_to(
+        &self,
+        from: &OsStr,
+        to_dir: &DirFd,
+        to: &OsStr,
+        flags: libc::c_uint,
+    ) -> io::Result<()> {
         let (f, t) = (cstr(from)?, cstr(to)?);
-        let fd = self.0.as_raw_fd();
-        // SAFETY: valid descriptor and NUL-terminated names.
-        let rc = unsafe { libc::renameatx_np(fd, f.as_ptr(), fd, t.as_ptr(), flags) };
+        // SAFETY: valid descriptors and NUL-terminated names.
+        let rc = unsafe {
+            libc::renameatx_np(
+                self.0.as_raw_fd(),
+                f.as_ptr(),
+                to_dir.0.as_raw_fd(),
+                t.as_ptr(),
+                flags,
+            )
+        };
         if rc == 0 {
             Ok(())
         } else {
@@ -315,14 +336,14 @@ impl DirFd {
         }
     }
 
-    /// Atomically exchanges two names in this directory.
-    fn swap(&self, a: &OsStr, b: &OsStr) -> io::Result<()> {
-        self.rename(a, b, libc::RENAME_SWAP)
+    /// Atomically exchanges a name here with a name in `other` (same volume).
+    fn swap_with(&self, a: &OsStr, other: &DirFd, b: &OsStr) -> io::Result<()> {
+        self.rename_to(a, other, b, libc::RENAME_SWAP)
     }
 
-    /// Renames, refusing to replace an existing name.
-    fn rename_excl(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
-        self.rename(from, to, libc::RENAME_EXCL)
+    /// Moves a name to `to_dir`, refusing to replace an existing name.
+    fn move_excl(&self, from: &OsStr, to_dir: &DirFd, to: &OsStr) -> io::Result<()> {
+        self.rename_to(from, to_dir, to, libc::RENAME_EXCL)
     }
 
     fn unlink(&self, name: &OsStr) -> io::Result<()> {
@@ -485,6 +506,11 @@ fn copy_attributes(tmp: &Path, original: &Path, from: &fs::Metadata) -> io::Resu
     if unsafe { libc::fchmod(fd, (from.mode() & 0o7777) as libc::mode_t) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    // The group too: a clone is created with the directory's group.
+    // SAFETY: valid descriptor; an owner of u32::MAX (-1) is left unchanged.
+    if unsafe { libc::fchown(fd, u32::MAX, from.gid()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
     let times = [
         libc::timespec {
             tv_sec: from.atime(),
@@ -543,33 +569,37 @@ const PROC_ALL_PIDS: u32 = 1;
 const PROC_PIDFDVNODEINFO: libc::c_int = 1;
 
 /// Device and inode: how the scan names a file.
-type FileId = (u32, u64);
+pub(crate) type FileId = (u32, u64);
 
 fn file_id(s: &Snap) -> FileId {
     (s.dev as u32, s.ino)
 }
 
 /// Result of one scan of all processes' open files.
-struct HolderScan {
-    held: HashSet<FileId>,
+pub(crate) struct HolderScan {
+    pub(crate) held: HashSet<FileId>,
     /// The scan failed for a reason other than permission (the process list, a
     /// listing that errored): nothing can be said about any file.
-    broken: bool,
+    pub(crate) broken: bool,
     /// Open files the kernel refused to describe (permission). They belong to
     /// processes of this user in protected locations, or to processes of
     /// others; the scan cannot tell whether one is ours.
-    unreadable: usize,
+    pub(crate) unreadable: usize,
     /// The policy: count unreadable files as not ours (lenient) or as possibly
     /// ours (strict, the default).
-    ignore_unreadable: bool,
+    pub(crate) ignore_unreadable: bool,
 }
 
 impl HolderScan {
+    /// The scan cannot say who holds what: it broke, or it met files it may not
+    /// look at and the policy is strict.
+    pub(crate) fn inconclusive(&self) -> bool {
+        self.broken || (self.unreadable > 0 && !self.ignore_unreadable)
+    }
+
     /// Is the file possibly open somewhere?
     fn holds(&self, s: &Snap) -> bool {
-        self.broken
-            || (self.unreadable > 0 && !self.ignore_unreadable)
-            || self.held.contains(&file_id(s))
+        self.inconclusive() || self.held.contains(&file_id(s))
     }
 }
 
@@ -797,7 +827,7 @@ fn scan_pid(pid: i32, ids: &HashSet<FileId>, me: u32) -> PidScan {
 /// mapping. Processes of other users that cannot be inspected are skipped: they
 /// cannot write files only this user can write. The processes are inspected on a
 /// few threads, because walking every address space on a busy machine is slow.
-fn scan_holders(ids: &HashSet<FileId>, ignore_unreadable: bool) -> HolderScan {
+pub(crate) fn scan_holders(ids: &HashSet<FileId>, ignore_unreadable: bool) -> HolderScan {
     let mut scan = HolderScan {
         held: HashSet::new(),
         broken: false,
@@ -877,12 +907,36 @@ struct Swapped {
     parent: PathBuf,
     parent_id: (u64, u64),
     name: OsString,
+    /// Where the original is kept: `<state>/swap/<op>/<idx>`.
+    swap_dir: PathBuf,
+    swap_id: (u64, u64),
     tmp: OsString,
     expect: Expectation,
+    /// Git blob id of the original's bytes, to rehash before it is deleted.
+    oid: Oid,
+    sha256: bool,
     /// The original, at the temp name, right after the swap.
     orig: Snap,
     /// The new copy, at the path, right after the swap.
     clone: Snap,
+}
+
+impl Swapped {
+    fn tmp_path(&self) -> PathBuf {
+        self.swap_dir.join(&self.tmp)
+    }
+
+    fn target(&self) -> PathBuf {
+        self.parent.join(&self.name)
+    }
+
+    /// The worktree directory and the swap directory, opened for one action.
+    fn dirs(&self) -> io::Result<(DirFd, DirFd)> {
+        Ok((
+            DirFd::open(&self.parent, self.parent_id)?,
+            DirFd::open(&self.swap_dir, self.swap_id)?,
+        ))
+    }
 }
 
 /// Re-shares `jobs` against `bases` (other checkouts of the repository on the
@@ -907,6 +961,8 @@ pub(crate) fn run(env: &Env<'_>, jobs: &[Job], bases: &[PathBuf]) -> Vec<Outcome
             }
         }
     }
+    pre_swap_scan(env, jobs, &mut out);
+
     let mut swapped: Vec<Swapped> = Vec::new();
     let mut started = false;
     for (idx, job) in jobs.iter().enumerate() {
@@ -940,9 +996,39 @@ pub(crate) fn run(env: &Env<'_>, jobs: &[Job], bases: &[PathBuf]) -> Vec<Outcome
             let _ = env.journal.append(env.op, "verify", JournalState::Done);
         }
     }
+    // The operation's swap directory is empty when everything was settled.
+    let _ = fs::remove_dir(env.state.join("swap").join(env.op.as_str()));
     out.into_iter()
         .map(|o| o.unwrap_or(Outcome::Failed(BackendError::Internal("no outcome".into()))))
         .collect()
+}
+
+/// One scan before anything is cloned or swapped. If it cannot say who holds
+/// what, every pending file is `IdleUnknown`; a file somebody holds is
+/// `NotIdle`. Nothing has been touched or journaled yet.
+fn pre_swap_scan(env: &Env<'_>, jobs: &[Job], out: &mut [Option<Outcome>]) {
+    let pending: Vec<(usize, Snap)> = jobs
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| out[*i].is_none())
+        .filter_map(|(i, j)| snap(&env.wt.join(&j.rel)).map(|s| (i, s)))
+        .collect();
+    if pending.is_empty() {
+        return;
+    }
+    let ids: HashSet<FileId> = pending.iter().map(|(_, s)| file_id(s)).collect();
+    let scan = (env.scan)(&ids, env.cfg.ignore_unreadable);
+    if scan.inconclusive() {
+        for (i, _) in &pending {
+            out[*i] = Some(Outcome::Skipped(SkipReason::IdleUnknown));
+        }
+        return;
+    }
+    for (i, s) in &pending {
+        if scan.held.contains(&file_id(s)) {
+            out[*i] = Some(Outcome::Skipped(SkipReason::NotIdle));
+        }
+    }
 }
 
 fn check_all(env: &Env<'_>, swapped: Vec<Swapped>) -> Vec<(usize, Outcome)> {
@@ -951,7 +1037,7 @@ fn check_all(env: &Env<'_>, swapped: Vec<Swapped>) -> Vec<(usize, Outcome)> {
         .iter()
         .flat_map(|sw| [file_id(&sw.orig), file_id(&sw.clone)])
         .collect();
-    let holders = scan_holders(&ids, env.cfg.ignore_unreadable);
+    let holders = (env.scan)(&ids, env.cfg.ignore_unreadable);
     swapped
         .into_iter()
         .map(|sw| {
@@ -1020,13 +1106,7 @@ fn prepare_and_swap(
     let Ok(meta) = fs::symlink_metadata(&target) else {
         return skip(SkipReason::ChangedSinceObserved);
     };
-    if !meta.is_file() {
-        return skip(SkipReason::NotRegularFile);
-    }
     let observed = |m: &fs::Metadata| crate::clone::backend::expectation_of(m);
-    if observed(&meta) != job.expect {
-        return skip(SkipReason::ChangedSinceObserved);
-    }
     precheck(env, job, bases)?;
     let Ok(parent_meta) = fs::symlink_metadata(parent) else {
         return skip(SkipReason::ChangedSinceObserved);
@@ -1044,27 +1124,45 @@ fn prepare_and_swap(
         return skip(SkipReason::ChangedSinceObserved);
     }
 
-    // First mutation: the temp file. Journal the intent before it exists.
+    // First mutation: the swap directory. Journal the intent before it exists.
     if !*started {
         if let Err(e) = env.journal.append(env.op, "swap", JournalState::Intent) {
             return Err(Outcome::Failed(e));
         }
         *started = true;
     }
-    let tmp_name = OsString::from(format!(".treepool-swap-{}-{idx}", env.op));
-    let tmp_path = parent.join(&tmp_name);
+    let swap_dir = env.state.join("swap").join(env.op.as_str());
+    let made = fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&swap_dir);
+    if let Err(e) = made {
+        return Err(io_failed("create swap directory", &e));
+    }
+    let swap_meta = match fs::symlink_metadata(&swap_dir) {
+        Ok(m) if m.is_dir() => m,
+        _ => return skip(SkipReason::ChangedSinceObserved),
+    };
+    // The exchange needs both names on one volume.
+    if swap_meta.dev() != parent_meta.dev() {
+        let _ = fs::remove_dir(&swap_dir);
+        return skip(SkipReason::CrossVolume);
+    }
+    let swap_id = (swap_meta.dev(), swap_meta.ino());
+    let tmp_name = OsString::from(idx.to_string());
+    let tmp_path = swap_dir.join(&tmp_name);
     let expect_blob = BlobExpect {
         oid,
         size: meta.len(),
         executable: meta.mode() & 0o111 != 0,
     };
-    let cloned = clone_into_temp(bases, &job.rel, parent, &tmp_name, &expect_blob);
+    let cloned = clone_into_temp(bases, &job.rel, &swap_dir, &tmp_name, &expect_blob);
     if let Err(o) = cloned {
-        remove_quietly(parent, parent_id, &tmp_name);
+        remove_quietly(&swap_dir, swap_id, &tmp_name);
         return Err(o);
     }
     if let Err(e) = copy_attributes(&tmp_path, &target, &meta) {
-        remove_quietly(parent, parent_id, &tmp_name);
+        remove_quietly(&swap_dir, swap_id, &tmp_name);
         return Err(io_failed("prepare shared copy", &e));
     }
 
@@ -1072,22 +1170,26 @@ fn prepare_and_swap(
 
     // Last look before the swap.
     if fs::symlink_metadata(&target).map(|m| observed(&m)).ok() != Some(job.expect) {
-        remove_quietly(parent, parent_id, &tmp_name);
+        remove_quietly(&swap_dir, swap_id, &tmp_name);
         return skip(SkipReason::ChangedSinceObserved);
     }
-    let dir = match DirFd::open(parent, parent_id) {
+    let dirs = DirFd::open(parent, parent_id)
+        .and_then(|p| DirFd::open(&swap_dir, swap_id).map(|s| (p, s)));
+    let (pdir, sdir) = match dirs {
         Ok(d) => d,
         Err(e) => {
-            remove_quietly(parent, parent_id, &tmp_name);
+            remove_quietly(&swap_dir, swap_id, &tmp_name);
             return Err(io_failed("open directory", &e));
         }
     };
-    if let Err(e) = dir.swap(&tmp_name, name) {
-        drop(dir);
-        remove_quietly(parent, parent_id, &tmp_name);
+    if let Err(e) = pdir.swap_with(name, &sdir, &tmp_name) {
+        drop((pdir, sdir));
+        remove_quietly(&swap_dir, swap_id, &tmp_name);
         return Err(io_failed("swap", &e));
     }
-    // After the swap the original is at the temp name.
+    drop((pdir, sdir));
+    (env.hook)(Phase::AfterRename, &job.rel);
+    // After the swap the original is in the swap directory.
     let (Some(orig), Some(clone)) = (snap(&tmp_path), snap(&target)) else {
         // Something removed a name already. Nothing more to do safely.
         return Err(Outcome::Skipped(SkipReason::ChangedDuringSwap));
@@ -1098,8 +1200,12 @@ fn prepare_and_swap(
         parent: parent.to_path_buf(),
         parent_id,
         name: name.to_os_string(),
+        swap_dir,
+        swap_id,
         tmp: tmp_name,
         expect: job.expect,
+        oid,
+        sha256: job.sha256,
         orig,
         clone,
     };
@@ -1109,10 +1215,8 @@ fn prepare_and_swap(
         || orig.size != job.expect.size
         || orig.mtime_ns != job.expect.mtime_ns
     {
-        drop(dir);
         return Err(swap_back(env, &sw, SkipReason::ChangedDuringSwap));
     }
-    drop(dir);
     (env.hook)(Phase::AfterSwap, &job.rel);
     Ok(sw)
 }
@@ -1183,50 +1287,65 @@ fn clone_from_bases(
     }))
 }
 
-/// Removes our own temp file, if it is still there.
-fn remove_quietly(parent: &Path, id: (u64, u64), name: &OsStr) {
-    if let Ok(dir) = DirFd::open(parent, id) {
+/// Removes our own temp file from the swap directory, if it is still there.
+fn remove_quietly(swap_dir: &Path, id: (u64, u64), name: &OsStr) {
+    if let Ok(dir) = DirFd::open(swap_dir, id) {
         let _ = dir.unlink(name);
     }
 }
 
-/// Name beside the path for a copy that is kept.
-fn conflict_name(env: &Env<'_>, sw: &Swapped) -> OsString {
-    let mut name = sw.name.clone();
-    name.push(format!(".treepool-conflict-{}-{}", env.op, sw.idx));
-    name
-}
-
-/// Keeps the file at the temp name beside the path under a conflict name.
+/// Keeps the file in the swap directory beside nothing the worktree can see: it
+/// moves to `<state>/conflicts/<op>/<idx>-<name>`, with `<idx>.rel` naming the
+/// path it belongs to. Git never sweeps it; the outcome says a conflict exists.
 fn keep_aside(env: &Env<'_>, sw: &Swapped) -> Outcome {
-    let target = sw.parent.join(&sw.name);
-    let dir = match DirFd::open(&sw.parent, sw.parent_id) {
-        Ok(d) => d,
-        Err(e) => return io_failed("reopen directory", &e),
+    let target = sw.target();
+    let cdir_path = env.state.join("conflicts").join(env.op.as_str());
+    if let Err(e) = fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&cdir_path)
+    {
+        return io_failed("create conflicts directory", &e);
+    }
+    let Ok(cmeta) = fs::symlink_metadata(&cdir_path) else {
+        return Outcome::Failed(BackendError::Internal(
+            "conflicts directory vanished".into(),
+        ));
     };
-    match dir.rename_excl(&sw.tmp, &conflict_name(env, sw)) {
+    let (sdir, cdir) = match DirFd::open(&sw.swap_dir, sw.swap_id)
+        .and_then(|s| DirFd::open(&cdir_path, (cmeta.dev(), cmeta.ino())).map(|c| (s, c)))
+    {
+        Ok(d) => d,
+        Err(e) => return io_failed("open directory", &e),
+    };
+    let mut name = OsString::from(format!("{}-", sw.idx));
+    name.push(&sw.name);
+    // Say where it belongs before it moves, so it is never anonymous.
+    let _ = fs::write(
+        cdir_path.join(format!("{}.rel", sw.idx)),
+        sw.rel.as_os_str().as_bytes(),
+    );
+    match sdir.move_excl(&sw.tmp, &cdir, &name) {
         Ok(()) => Outcome::Conflict(target),
-        // It stays at the temp name: nothing is lost, and the failure says so.
+        // It stays in the swap directory: nothing is lost, and the failure says so.
         Err(e) => io_failed("keep a copy aside", &e),
     }
 }
 
-/// Puts the original back. The new copy, now hidden at the temp name, is
-/// deleted only if a fresh scan shows nobody holds it and it is unchanged;
-/// otherwise it is kept beside the path. `reason` is the skip reported when
-/// everything is clean.
+/// Puts the original back. The new copy, now in the swap directory, is deleted
+/// only if a fresh scan shows nobody holds it and it is unchanged; otherwise it
+/// is kept aside. `reason` is the skip reported when everything is clean.
 fn swap_back(env: &Env<'_>, sw: &Swapped, reason: SkipReason) -> Outcome {
-    let dir = match DirFd::open(&sw.parent, sw.parent_id) {
+    let (pdir, sdir) = match sw.dirs() {
         Ok(d) => d,
         Err(e) => return io_failed("reopen directory", &e),
     };
-    if let Err(e) = dir.swap(&sw.tmp, &sw.name) {
+    if let Err(e) = pdir.swap_with(&sw.name, &sdir, &sw.tmp) {
         return io_failed("swap back", &e);
     }
-    drop(dir);
-    let tmp_path = sw.parent.join(&sw.tmp);
+    drop((pdir, sdir));
     // The new copy is unreachable by name now; whoever held it already does.
-    let now = snap(&tmp_path);
+    let now = snap(&sw.tmp_path());
     // A rename changes ctime by itself, so compare identity, size and mtime.
     let unchanged = now.is_some_and(|n| {
         (n.dev, n.ino, n.regular, n.size, n.mtime_ns)
@@ -1239,10 +1358,8 @@ fn swap_back(env: &Env<'_>, sw: &Swapped, reason: SkipReason) -> Outcome {
             )
     });
     let ids: HashSet<FileId> = [file_id(&sw.clone)].into();
-    if unchanged && !scan_holders(&ids, env.cfg.ignore_unreadable).holds(&sw.clone) {
-        if let Ok(dir) = DirFd::open(&sw.parent, sw.parent_id) {
-            let _ = dir.unlink(&sw.tmp);
-        }
+    if unchanged && !(env.scan)(&ids, env.cfg.ignore_unreadable).holds(&sw.clone) {
+        remove_quietly(&sw.swap_dir, sw.swap_id, &sw.tmp);
         return Outcome::Skipped(reason);
     }
     if now.is_some() {
@@ -1253,8 +1370,8 @@ fn swap_back(env: &Env<'_>, sw: &Swapped, reason: SkipReason) -> Outcome {
 
 /// Decides one swapped file after the grace period. See the module docs.
 fn settle(env: &Env<'_>, sw: Swapped, holders: &HolderScan) -> Outcome {
-    let target = sw.parent.join(&sw.name);
-    let tmp_path = sw.parent.join(&sw.tmp);
+    let target = sw.target();
+    let tmp_path = sw.tmp_path();
     let (o2, t2) = (snap(&tmp_path), snap(&target));
 
     // The original is gone (deleted outside the service). Whatever sits at the
@@ -1279,11 +1396,15 @@ fn settle(env: &Env<'_>, sw: Swapped, holders: &HolderScan) -> Outcome {
             if snap(&tmp_path) != Some(o2) {
                 return swap_back(env, &sw, SkipReason::ChangedDuringSwap);
             }
-            let dir = match DirFd::open(&sw.parent, sw.parent_id) {
-                Ok(d) => d,
-                Err(e) => return io_failed("reopen directory", &e),
+            // The stat data says nothing changed; the bytes must say so too.
+            // This makes the check independent of timestamps.
+            if blob_oid(&tmp_path, sw.expect.size, sw.sha256).ok() != Some(sw.oid) {
+                return swap_back(env, &sw, SkipReason::ChangedDuringSwap);
+            }
+            let Ok((_pdir, sdir)) = sw.dirs() else {
+                return Outcome::Failed(BackendError::Internal("reopen directory".into()));
             };
-            match dir.unlink(&sw.tmp) {
+            match sdir.unlink(&sw.tmp) {
                 Ok(()) => Outcome::Shared(sw.expect.size),
                 Err(e) => io_failed("delete the original", &e),
             }
@@ -1292,50 +1413,35 @@ fn settle(env: &Env<'_>, sw: Swapped, holders: &HolderScan) -> Outcome {
         (true, _, false) => swap_back(env, &sw, SkipReason::ChangedDuringSwap),
         // The new copy was edited, replaced or deleted. The original is the
         // observed bytes: a stale duplicate, unless a writer still holds it.
-        (false, None, true) => {
-            // The path is empty (deleted outside the service): the user's delete
-            // stands, but a held original is not ours to unlink.
+        (false, _, true) => {
             if orig_held {
                 return keep_aside(env, &sw);
             }
-            if let Ok(dir) = DirFd::open(&sw.parent, sw.parent_id) {
-                let _ = dir.unlink(&sw.tmp);
-            }
-            Outcome::Skipped(SkipReason::ChangedDuringSwap)
-        }
-        (false, Some(_), true) => {
-            if orig_held {
-                return keep_aside(env, &sw);
-            }
-            if let Ok(dir) = DirFd::open(&sw.parent, sw.parent_id) {
-                let _ = dir.unlink(&sw.tmp);
-            }
+            remove_quietly(&sw.swap_dir, sw.swap_id, &sw.tmp);
             Outcome::Skipped(SkipReason::ChangedDuringSwap)
         }
         // The original has an edit and the new copy is gone: put the edit back.
         (true, None, true) => {
-            if let Ok(dir) = DirFd::open(&sw.parent, sw.parent_id) {
-                let _ = dir.rename_excl(&sw.tmp, &sw.name);
+            if let Ok((pdir, sdir)) = sw.dirs() {
+                let _ = sdir.move_excl(&sw.tmp, &pdir, &sw.name);
             }
             Outcome::Skipped(SkipReason::ChangedDuringSwap)
         }
-        // Both changed: keep the newer at the path, the other beside it.
+        // Both changed: keep the newer at the path, the other aside.
         (true, Some(t2), true) => conflict(env, &sw, &o2, &t2),
     }
 }
 
 fn conflict(env: &Env<'_>, sw: &Swapped, o2: &Snap, t2: &Snap) -> Outcome {
-    let dir = match DirFd::open(&sw.parent, sw.parent_id) {
-        Ok(d) => d,
-        Err(e) => return io_failed("reopen directory", &e),
-    };
     // Ties keep the original: it is the file the user's tools were writing.
     if o2.mtime_ns >= t2.mtime_ns {
-        if let Err(e) = dir.swap(&sw.tmp, &sw.name) {
+        let swapped = sw
+            .dirs()
+            .and_then(|(p, s)| p.swap_with(&sw.name, &s, &sw.tmp));
+        if let Err(e) = swapped {
             return io_failed("keep the newer copy", &e);
         }
     }
-    drop(dir);
     keep_aside(env, sw)
 }
 

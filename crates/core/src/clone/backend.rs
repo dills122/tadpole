@@ -228,6 +228,10 @@ impl FileJournal {
         &self.path
     }
 
+    /// Appends one entry and makes it durable (`fsync`) before returning, so an
+    /// `Intent` is on disk before the step it announces runs. A previous torn
+    /// tail (a crash or a full disk left an unterminated line) is closed with a
+    /// newline first, so the new entry never glues onto it.
     pub(crate) fn append(
         &self,
         op: &OpId,
@@ -239,15 +243,46 @@ impl FileJournal {
             JournalState::Done => "done",
             JournalState::Undone => "undone",
         };
-        let line = format!("{op}\t{step}\t{word}\n");
+        let io = |what: &'static str| {
+            move |e: io::Error| BackendError::Journal(format!("{what}: {}", e.kind()))
+        };
         let mut f = OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
             .open(&self.path)
-            .map_err(|e| BackendError::Journal(format!("open: {}", e.kind())))?;
-        // One write call: appends from several processes do not interleave.
-        f.write_all(line.as_bytes())
-            .map_err(|e| BackendError::Journal(format!("append: {}", e.kind())))
+            .map_err(io("open"))?;
+        // Appenders take turns (and so can repair a torn tail without cutting
+        // off each other's entries).
+        loop {
+            // SAFETY: valid descriptor owned by `f`.
+            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                break;
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(io("lock")(e));
+            }
+        }
+        let len = f.metadata().map_err(io("stat"))?.len();
+        if len > 0 {
+            let mut last = [0u8; 1];
+            // `read_at` leaves the append offset alone.
+            let got = std::os::unix::fs::FileExt::read_at(&f, &mut last, len - 1)
+                .map_err(io("read tail"))?;
+            if got == 1 && last[0] != b'\n' {
+                // A crash or a full disk cut the last line. It was never
+                // acknowledged: drop it so the new entry starts a clean line.
+                let mut all = Vec::new();
+                f.read_to_end(&mut all).map_err(io("read"))?;
+                let keep = all.iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
+                f.set_len(keep as u64).map_err(io("repair tail"))?;
+            }
+        }
+        let line = format!("{op}\t{step}\t{word}\n");
+        // One write call: an entry is whole or absent.
+        f.write_all(line.as_bytes()).map_err(io("append"))?;
+        f.sync_all().map_err(io("sync"))
     }
 }
 
@@ -259,9 +294,13 @@ impl JournalReader for FileJournal {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(BackendError::Journal(format!("read: {}", e.kind()))),
         };
-        let text = String::from_utf8(text)
-            .map_err(|_| BackendError::Journal("journal is not UTF-8".into()))?;
-        text.lines()
+        let text = String::from_utf8_lossy(&text);
+        let mut lines: Vec<&str> = text.split('\n').collect();
+        // The text after the last newline is a torn tail (or empty): a crash or
+        // a full disk cut the line. It was never acknowledged, so it is dropped.
+        lines.pop();
+        lines
+            .into_iter()
             .enumerate()
             .map(|(n, line)| {
                 let bad = || BackendError::Journal(format!("malformed journal line {}", n + 1));
@@ -299,12 +338,18 @@ pub struct CloneBackend {
     #[cfg(test)]
     reshare_hook: std::sync::Mutex<Option<ReshareHook>>,
     #[cfg(test)]
+    scan_override: std::sync::Mutex<Option<ScanOverride>>,
+    #[cfg(test)]
     step_hook: std::sync::Mutex<Option<StepHook>>,
 }
 
 /// Test seam: called with each step name right after its `Intent` is journaled.
 #[cfg(test)]
 type StepHook = Box<dyn Fn(&str) + Send + Sync>;
+
+#[cfg(test)]
+type ScanOverride =
+    Box<dyn Fn(&HashSet<reshare::FileId>, bool) -> reshare::HolderScan + Send + Sync>;
 
 #[cfg(test)]
 type ReshareHook = Box<dyn Fn(reshare::Phase, &Path) + Send + Sync>;
@@ -321,6 +366,8 @@ impl CloneBackend {
             idle: reshare::strict_idle(),
             #[cfg(test)]
             reshare_hook: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            scan_override: std::sync::Mutex::new(None),
             #[cfg(test)]
             step_hook: std::sync::Mutex::new(None),
         }
@@ -347,6 +394,11 @@ impl CloneBackend {
     pub fn with_idle_check(mut self, idle: IdleCheck) -> Self {
         self.idle = idle;
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_scan_override(&self, f: ScanOverride) {
+        *self.scan_override.lock().unwrap() = Some(f);
     }
 
     #[cfg(test)]
@@ -452,7 +504,7 @@ impl CloneBackend {
             .parent()
             .unwrap_or(&dst_anchor)
             .join(format!(".treepool-stage-{op}"));
-        write_op_record(&common, &op, &req.worktree_path, &staging, "create")?;
+        write_op_record(&common, &op, &req.worktree_path, &staging, "create", &[])?;
         let cx = Cx {
             backend: self,
             git: &git,
@@ -498,7 +550,7 @@ impl CloneBackend {
             if in_progress_paths(&l.common).contains(&canon(&view.path)) {
                 return Err(BackendError::Busy);
             }
-            write_op_record(&l.common, &op, &view.path, &view.path, "reshare")?;
+            write_op_record(&l.common, &op, &view.path, &view.path, "reshare", &[])?;
         }
         let _record = RemoveOnDrop(op_record(&l.common, &op));
         let journal = FileJournal::at(state_dir(&l.common).join("journal.log"));
@@ -580,6 +632,23 @@ impl CloneBackend {
         }
 
         if !tryable.is_empty() {
+            // Name every file of the batch before anything moves, so a crash can
+            // be paired up again.
+            let rels: Vec<&Path> = tryable.iter().map(|&i| items[i].0.as_path()).collect();
+            match write_op_record(&l.common, &op, &view.path, &view.path, "reshare", &rels) {
+                Ok(()) => {}
+                // No room even for bookkeeping: nothing was touched.
+                Err(BackendError::Io {
+                    kind: io::ErrorKind::StorageFull,
+                    ..
+                }) => {
+                    for &i in &tryable {
+                        results[i] = Some(skipped(SkipReason::InsufficientSpace));
+                    }
+                    tryable.clear();
+                }
+                Err(e) => return Err(e),
+            }
             let jobs: Vec<reshare::Job> = tryable
                 .iter()
                 .map(|&i| reshare::Job {
@@ -601,13 +670,25 @@ impl CloneBackend {
                 #[cfg(not(test))]
                 let _ = (phase, rel);
             };
+            #[cfg(test)]
+            let scan_guard = self.scan_override.lock().unwrap();
+            let scan = |ids: &HashSet<reshare::FileId>, ignore: bool| {
+                #[cfg(test)]
+                if let Some(f) = scan_guard.as_ref() {
+                    return f(ids, ignore);
+                }
+                reshare::scan_holders(ids, ignore)
+            };
+            let state = state_dir(&l.common);
             let env = reshare::Env {
                 wt: &view.path,
+                state: &state,
                 cfg: self.reshare_cfg,
                 idle: &self.idle,
                 journal: &journal,
                 op: &op,
                 hook: &hook,
+                scan: &scan,
             };
             let outcomes = reshare::run(&env, &jobs, &bases);
             for (&i, o) in tryable.iter().zip(outcomes) {
@@ -620,6 +701,26 @@ impl CloneBackend {
                     reshare::Outcome::Failed(error) => ReshareOutcome::Failed { error },
                 });
             }
+        }
+        // A swap gives the file a new inode and ctime. Refresh Git's stat data so
+        // a later `reset --hard` keeps the shared file instead of rewriting it.
+        // Best effort, and not while another Git holds the index.
+        if results
+            .iter()
+            .any(|r| matches!(r, Some(ReshareOutcome::Shared { .. })))
+            && !l.admin.join("index.lock").exists()
+        {
+            let _ = run_git(
+                &self.git,
+                &view.path,
+                &[
+                    OsStr::new("update-index"),
+                    OsStr::new("-q"),
+                    OsStr::new("--refresh"),
+                ],
+                None,
+                None,
+            );
         }
         Ok(results.into_iter().flatten().collect())
     }
@@ -1407,29 +1508,46 @@ fn op_record(common: &Path, op: &OpId) -> PathBuf {
     state_dir(common).join("ops").join(op.as_str())
 }
 
-/// `worktree NUL <path> NUL staging NUL <path> NUL kind NUL create|reshare NUL`.
+/// `worktree NUL <path> NUL staging NUL <path> NUL kind NUL create|reshare NUL`,
+/// then any `file NUL <relative path> NUL` pairs a re-share batch adds. Written
+/// to a temporary name, synced and renamed into place, so a reader sees the old
+/// record or the new one and never half of one.
 fn write_op_record(
     common: &Path,
     op: &OpId,
     wt: &Path,
     staging: &Path,
     kind: &str,
+    files: &[&Path],
 ) -> Result<(), BackendError> {
     let mut bytes = Vec::new();
-    for (k, v) in [
-        ("worktree", wt.as_os_str().as_bytes()),
-        ("staging", staging.as_os_str().as_bytes()),
-        ("kind", kind.as_bytes()),
-    ] {
+    let mut put = |k: &str, v: &[u8]| {
         bytes.extend_from_slice(k.as_bytes());
         bytes.push(0);
         bytes.extend_from_slice(v);
         bytes.push(0);
+    };
+    put("worktree", wt.as_os_str().as_bytes());
+    put("staging", staging.as_os_str().as_bytes());
+    put("kind", kind.as_bytes());
+    for f in files {
+        put("file", f.as_os_str().as_bytes());
     }
-    fs::write(op_record(common, op), bytes).map_err(|e| BackendError::Io {
+    let io = |e: io::Error| BackendError::Io {
         kind: e.kind(),
         context: "write operation record".into(),
-    })
+    };
+    let dir = state_dir(common).join("ops");
+    let tmp = dir.join(format!(".tmp-{op}"));
+    let written = File::create(&tmp).and_then(|mut f| {
+        f.write_all(&bytes)?;
+        f.sync_all()
+    });
+    let result = written.and_then(|()| fs::rename(&tmp, op_record(common, op)));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result.map_err(io)
 }
 
 fn parse_op_record(bytes: &[u8]) -> Option<(PathBuf, PathBuf)> {
@@ -1452,6 +1570,7 @@ fn in_progress_paths(common: &Path) -> HashSet<PathBuf> {
         return HashSet::new();
     };
     rd.filter_map(|e| e.ok())
+        .filter(|e| !e.file_name().to_string_lossy().starts_with(".tmp-"))
         .filter_map(|e| fs::read(e.path()).ok())
         .filter_map(|b| parse_op_record(&b))
         .map(|(wt, _)| canon(&wt))
