@@ -525,6 +525,13 @@ impl Registry {
     }
 
     #[cfg(test)]
+    fn pragma_int(&self, name: &str) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))?)
+    }
+
+    #[cfg(test)]
     fn table_exists(&self, name: &str) -> Result<bool> {
         let n: i64 = self.conn.query_row(
             "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",

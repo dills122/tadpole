@@ -142,6 +142,29 @@ fn open_creates_latest_schema_in_wal_mode() {
 }
 
 #[test]
+fn journal_commits_are_fully_synced() {
+    // The journal is a write-ahead intent log: a committed Intent must survive power loss.
+    let dir = tempfile::tempdir().unwrap();
+    let reg = open(dir.path());
+    assert_eq!(reg.pragma_int("synchronous").unwrap(), 2, "FULL");
+    assert_eq!(reg.pragma_int("fullfsync").unwrap(), 1);
+    assert_eq!(reg.pragma_int("checkpoint_fullfsync").unwrap(), 1);
+}
+
+#[test]
+fn migrate_up_is_a_no_op_when_another_connection_already_migrated() {
+    // Two opens race: the second must not fail on CREATE TABLE.
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("registry.db");
+    let a = rusqlite::Connection::open(&db).unwrap();
+    let b = rusqlite::Connection::open(&db).unwrap();
+    schema::migrate_up(&a, &schema::MIGRATIONS, schema::LATEST).unwrap();
+    // `b` has not read the version yet; it must see the finished schema.
+    schema::migrate_up(&b, &schema::MIGRATIONS, schema::LATEST).unwrap();
+    assert_eq!(schema::user_version(&b).unwrap(), schema::LATEST);
+}
+
+#[test]
 fn migrate_down_removes_everything_and_up_again_works() {
     let dir = tempfile::tempdir().unwrap();
     let mut reg = open(dir.path());

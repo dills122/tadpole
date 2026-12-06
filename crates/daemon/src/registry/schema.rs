@@ -113,12 +113,21 @@ DROP TABLE worktree;
 DROP TABLE repository;
 ";
 
-/// Connection settings every open applies: WAL, enforced foreign keys, a busy timeout.
+/// Connection settings every open applies: busy timeout first (so the later pragmas wait
+/// for a concurrent opener instead of failing), WAL, enforced foreign keys.
+///
+/// Durability: the journal is a write-ahead intent log (append `Intent`, do the step,
+/// append `Done`), so a committed row must survive power loss. WAL with
+/// `synchronous=NORMAL` does not sync the log on commit and could lose an `Intent` whose
+/// step already ran. `FULL` syncs on every commit; on macOS plain `fsync` does not reach
+/// the platter, so `fullfsync` and `checkpoint_fullfsync` ask for `F_FULLFSYNC`.
 pub fn configure(conn: &Connection) -> Result<(), RegistryError> {
-    conn.pragma_update(None, "journal_mode", "WAL")?;
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
-    conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "FULL")?;
+    conn.pragma_update(None, "fullfsync", "ON")?;
+    conn.pragma_update(None, "checkpoint_fullfsync", "ON")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
     Ok(())
 }
 
@@ -140,17 +149,23 @@ fn check_known(current: u32, migrations: &[Migration]) -> Result<(), RegistryErr
 }
 
 /// Apply `up` scripts until the database is at `target`. A no-op when already there or
-/// newer than `target`.
+/// newer than `target`. Each step re-reads the version inside a write transaction, so two
+/// connections opening at once cannot both run the same step.
 pub fn migrate_up(
     conn: &Connection,
     migrations: &[Migration],
     target: u32,
 ) -> Result<(), RegistryError> {
-    let current = user_version(conn)?;
-    check_known(current, migrations)?;
+    check_known(user_version(conn)?, migrations)?;
     let target = target.min(migrations.len() as u32);
-    for version in current..target {
-        run_step(conn, migrations[version as usize].up, version + 1)?;
+    for version in 0..target {
+        run_step(
+            conn,
+            migrations,
+            version,
+            migrations[version as usize].up,
+            version + 1,
+        )?;
     }
     Ok(())
 }
@@ -162,18 +177,36 @@ pub fn migrate_down(
     migrations: &[Migration],
     target: u32,
 ) -> Result<(), RegistryError> {
-    let current = user_version(conn)?;
-    check_known(current, migrations)?;
-    for version in (target..current).rev() {
-        run_step(conn, migrations[version as usize].down, version)?;
+    check_known(user_version(conn)?, migrations)?;
+    for version in (target..migrations.len() as u32).rev() {
+        run_step(
+            conn,
+            migrations,
+            version + 1,
+            migrations[version as usize].down,
+            version,
+        )?;
     }
     Ok(())
 }
 
-fn run_step(conn: &Connection, script: &str, new_version: u32) -> Result<(), RegistryError> {
-    let tx = conn.unchecked_transaction()?;
+/// Run `script` if the database is at `from`, moving it to `to`. If another connection
+/// already moved it (the version is no longer `from`) the step is skipped.
+fn run_step(
+    conn: &Connection,
+    migrations: &[Migration],
+    from: u32,
+    script: &str,
+    to: u32,
+) -> Result<(), RegistryError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let current = user_version(&tx)?;
+    check_known(current, migrations)?;
+    if current != from {
+        return Ok(());
+    }
     tx.execute_batch(script)?;
-    tx.execute_batch(&format!("PRAGMA user_version = {new_version}"))?;
+    tx.execute_batch(&format!("PRAGMA user_version = {to}"))?;
     tx.commit()?;
     Ok(())
 }
