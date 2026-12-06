@@ -127,3 +127,5 @@ Live documentation below. Publication dates unverified. Project descriptions are
 [S57] Owner, private chat, 2026-12-05. Approved the MVP design with both tracks and asked for the full backlog of sprints and work items. No public URL.
 
 [S58] Owner, private chat, 2026-12-05. Kickoff decisions: code lives in this repository, workers commit on `ao/` branches and open PRs to main with the owner merging, Phase 0 build authorized and later phases authorized at each gate, backlog patched (S6 item, board change, worker rules), and Track V item V.0 is research only with any mount tooling install needing separate explicit approval. No public URL.
+
+[S59] Owner, private chat, 2026-12-05, relayed to the worker by the coordinating orchestrator. Approved all nine Gate 0 review questions as recommended (six on the trait and types, three on the RPC) and decided how shared bytes are measured (backlog item 0.8). The `merge_target` `app_default` of `null` is an orchestrator call listed for owner awareness. Frozen commit and a local `scripts/check.sh` run are recorded in [gate-0.md](gates/gate-0.md). No public URL.
