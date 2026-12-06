@@ -47,11 +47,28 @@ not parse or dispatch; it executes the pinned Git. A pin that resolves to the
 shim itself is refused (exit 127), and a chain deeper than 16 stops with exit
 126.
 
+## Signals and child processes (E22)
+
+A passthrough is an `exec`: the shim is gone and signals reach real Git as they
+would without it. When a supported `worktree add` goes to a handler, the shim
+installs SIGINT and SIGTERM handlers and hands the handler a cancel token
+(`Context::cancel`, the clone backend's `CancelToken`). A signal sets the token.
+The handler gives the same token to its Git runner (`Git::with_cancel` in
+`treepool-core`), which runs each Git child in its own process group and, on
+cancel, sends the group SIGTERM, then SIGKILL after two seconds. The backend
+keeps what exists, journaled, so a retry sees Pending and `PathExists`, never a
+finished-looking path. When the handler returns, the shim dies by the same
+signal (default disposition), so a harness sees an ordinary signal status. A
+signal that arrives while a handler declines is honoured before the `exec`.
+
+The creation path is not wired into the shipped binary yet; `tests/signals.rs`
+drives `entry::run_args` with a handler that runs the clone backend.
+
 ## Tests
 
 `cargo test -p treepool-git-shim`. Unit tests cover parsing, dispatch, config
 and guard. `tests/shim.rs` runs the built binary against real Git on twin
 temporary repositories and compares exit status and output on every
 passthrough, using the argument shapes in `docs/launcher-check.md`.
-`tests/conformance.rs` drives scenarios S1 and S2 through the shim as the
+`tests/signals.rs` kills a shim running the clone backend at every Git call and at every journal step and checks for leftover children and a recoverable state. `tests/conformance.rs` drives scenarios S1 and S2 through the shim as the
 runner's subject-arm Git.
