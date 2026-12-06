@@ -24,8 +24,27 @@ fn probe() {
     let mut log = String::new();
     log += &run(&["id", "-u"]);
     log += &run(&["sw_vers", "-productVersion"]);
-    log += &run(&["hdiutil", "create", "-size", "64m", "-fs", "APFS", "-volname", "tpprobe", dmg.to_str().unwrap()]);
-    log += &run(&["hdiutil", "attach", "-nobrowse", "-noverify", "-noautoopen", "-mountpoint", mnt.to_str().unwrap(), dmg.to_str().unwrap()]);
+    log += &run(&[
+        "hdiutil",
+        "create",
+        "-size",
+        "64m",
+        "-fs",
+        "APFS",
+        "-volname",
+        "tpprobe",
+        dmg.to_str().unwrap(),
+    ]);
+    log += &run(&[
+        "hdiutil",
+        "attach",
+        "-nobrowse",
+        "-noverify",
+        "-noautoopen",
+        "-mountpoint",
+        mnt.to_str().unwrap(),
+        dmg.to_str().unwrap(),
+    ]);
     log += &run(&["df", "-k", mnt.to_str().unwrap()]);
     log += &run(&["hdiutil", "detach", mnt.to_str().unwrap()]);
     panic!("PROBE OUTPUT\n{log}");
