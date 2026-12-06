@@ -7,10 +7,22 @@
 //!   has its working directory inside, a process has a file open inside, or something
 //!   inside changed within the settle period.
 //! * [`Idle::Yes`] only when every check ran to completion and found nothing.
-//! * [`Idle::Unknown`] when a check could not run to completion: the worktree cannot be
-//!   examined, a directory in it cannot be read, or libproc refused to describe a process
-//!   (a process owned by another user, typically). **Unknown is never read as Yes.** A
-//!   definite `No` found anywhere wins over an incomplete scan.
+//! * [`Idle::Unknown`] with an [`UnknownReason`] when a check could not run to
+//!   completion: the worktree cannot be examined, a directory in it cannot be read, or
+//!   libproc refused to describe a process (a process owned by another user, typically).
+//!   **Unknown is never read as Yes.** A definite `No` found anywhere wins over an
+//!   incomplete scan. When several things went wrong the most telling reason is kept:
+//!   permission over vanished over other.
+//!
+//! [`IdlePolicy`] decides what an unreadable process means. [`IdlePolicy::Strict`], the
+//! default and what [`is_idle`] uses, treats every one as Unknown. On a normal user
+//! account that is common (about a quarter of all processes are root-owned and refuse
+//! the query), so a caller that has its own later safety net may pick
+//! [`IdlePolicy::IgnoreUnreadableOtherUid`] through [`is_idle_with_policy`]. It ignores a
+//! process that was refused with a permission error **and** whose owner uid, real uid
+//! and saved uid all differ from the caller's effective uid. A refused process that
+//! shares any uid with the caller, or whose owner cannot be read, still gives Unknown,
+//! and so does any non-permission failure.
 //!
 //! "Nothing changed during the settle period" is a look-back: no entry in the worktree
 //! has an mtime or ctime newer than `now - settle`. The call itself does not sleep. A
@@ -51,7 +63,34 @@ pub enum Idle {
     /// Something is using the worktree.
     No(Busy),
     /// A check could not complete. Never to be treated as `Yes`.
-    Unknown,
+    Unknown(UnknownReason),
+}
+
+/// Why the answer is `Unknown`. Ordered by how telling it is: when several apply, the
+/// greatest is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum UnknownReason {
+    /// Any other failure: an unexpected libproc or filesystem error, or a worktree path
+    /// that is not a directory.
+    Other,
+    /// Something being examined was no longer there: the worktree path does not exist.
+    /// A process that exits mid-scan is not this: it holds nothing and is skipped.
+    Vanished,
+    /// The system refused: a process libproc would not describe, or a directory that
+    /// cannot be read.
+    Permission,
+}
+
+/// What to do about processes libproc refuses to describe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IdlePolicy {
+    /// Every refused process makes the answer Unknown. The default.
+    #[default]
+    Strict,
+    /// A refused process that belongs to another uid (root included) is ignored. A
+    /// refused process of the caller's own uid, or any other failure, still gives
+    /// Unknown. Only for callers with their own later safety net.
+    IgnoreUnreadableOtherUid,
 }
 
 /// Why a worktree is not idle. Carries ids only, never paths.
@@ -65,9 +104,15 @@ pub enum Busy {
     RecentChange,
 }
 
-/// Checks `worktree` against the live process table and the clock.
+/// Checks `worktree` against the live process table and the clock, with
+/// [`IdlePolicy::Strict`].
 pub fn is_idle(worktree: &Path, settle: Duration) -> Idle {
-    is_idle_with(worktree, settle, &LibprocSource, SystemTime::now())
+    is_idle_with_policy(worktree, settle, IdlePolicy::default())
+}
+
+/// Like [`is_idle`] with an explicit [`IdlePolicy`].
+pub fn is_idle_with_policy(worktree: &Path, settle: Duration, policy: IdlePolicy) -> Idle {
+    is_idle_with(worktree, settle, &LibprocSource, SystemTime::now(), policy)
 }
 
 /// Why a process could not be described.
@@ -75,8 +120,18 @@ pub fn is_idle(worktree: &Path, settle: Duration) -> Idle {
 enum ProcError {
     /// The process exited between listing and inspection. Nothing to report.
     Gone,
-    /// Permission denied or any other failure. The answer is not known.
-    Unreadable,
+    /// Permission denied (EPERM, EACCES). The answer is not known.
+    Denied,
+    /// Any other failure. The answer is not known.
+    Failed,
+}
+
+/// The uids a process runs as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Owner {
+    euid: u32,
+    ruid: u32,
+    svuid: u32,
 }
 
 /// A path the kernel reports for a vnode, plus the device it lives on when known.
@@ -93,6 +148,8 @@ trait ProcessSource {
     fn cwd(&self, pid: i32) -> Result<Option<VnodePath>, ProcError>;
     /// Paths of the process's open vnode descriptors.
     fn open_files(&self, pid: i32) -> Result<Vec<VnodePath>, ProcError>;
+    fn owner(&self, pid: i32) -> Result<Owner, ProcError>;
+    fn self_uid(&self) -> u32;
 }
 
 fn is_idle_with(
@@ -100,21 +157,24 @@ fn is_idle_with(
     settle: Duration,
     procs: &dyn ProcessSource,
     now: SystemTime,
+    policy: IdlePolicy,
 ) -> Idle {
-    let Ok(root) = fs::canonicalize(worktree) else {
-        return Idle::Unknown;
+    let root = match fs::canonicalize(worktree) {
+        Ok(r) => r,
+        Err(e) => return Idle::Unknown(reason_of(&e)),
     };
-    let Ok(root_meta) = fs::metadata(&root) else {
-        return Idle::Unknown;
+    let root_meta = match fs::metadata(&root) {
+        Ok(m) => m,
+        Err(e) => return Idle::Unknown(reason_of(&e)),
     };
     if !root_meta.is_dir() {
-        return Idle::Unknown;
+        return Idle::Unknown(UnknownReason::Other);
     }
 
-    let mut incomplete = false;
+    let mut incomplete: Option<UnknownReason> = None;
     match scan_changes(&root, &root_meta, settle, now) {
         Scan::Busy => return Idle::No(Busy::RecentChange),
-        Scan::Incomplete => incomplete = true,
+        Scan::Incomplete(r) => note(&mut incomplete, r),
         Scan::Clear => {}
     }
 
@@ -124,16 +184,28 @@ fn is_idle_with(
         root_id: (root_meta.dev(), root_meta.ino()),
         cache: HashMap::new(),
     };
-    match scan_processes(procs, &mut matcher) {
+    match scan_processes(procs, &mut matcher, policy) {
         Ok(Some(busy)) => return Idle::No(busy),
         Ok(None) => {}
-        Err(Incomplete) => incomplete = true,
+        Err(r) => note(&mut incomplete, r),
     }
 
-    if incomplete {
-        Idle::Unknown
-    } else {
-        Idle::Yes
+    match incomplete {
+        Some(r) => Idle::Unknown(r),
+        None => Idle::Yes,
+    }
+}
+
+/// Keeps the most telling reason seen so far.
+fn note(slot: &mut Option<UnknownReason>, r: UnknownReason) {
+    *slot = Some(slot.map_or(r, |old| old.max(r)));
+}
+
+fn reason_of(e: &io::Error) -> UnknownReason {
+    match e.kind() {
+        io::ErrorKind::PermissionDenied => UnknownReason::Permission,
+        io::ErrorKind::NotFound => UnknownReason::Vanished,
+        _ => UnknownReason::Other,
     }
 }
 
@@ -142,7 +214,7 @@ fn is_idle_with(
 enum Scan {
     Clear,
     Busy,
-    Incomplete,
+    Incomplete(UnknownReason),
 }
 
 /// Walks the worktree without following symlinks, looking for a recent mtime or ctime.
@@ -151,28 +223,31 @@ fn scan_changes(root: &Path, root_meta: &fs::Metadata, settle: Duration, now: Sy
     if recent(root_meta, settle, now) {
         return Scan::Busy;
     }
-    let mut incomplete = false;
+    let mut incomplete: Option<UnknownReason> = None;
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let entries = match fs::read_dir(&dir) {
             Ok(e) => e,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Scan::Busy,
-            Err(_) => {
-                incomplete = true;
+            Err(e) => {
+                note(&mut incomplete, reason_of(&e));
                 continue;
             }
         };
         for entry in entries {
-            let Ok(entry) = entry else {
-                incomplete = true;
-                continue;
+            let entry = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    note(&mut incomplete, reason_of(&e));
+                    continue;
+                }
             };
             // DirEntry::metadata does not follow symlinks.
             let meta = match entry.metadata() {
                 Ok(m) => m,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Scan::Busy,
-                Err(_) => {
-                    incomplete = true;
+                Err(e) => {
+                    note(&mut incomplete, reason_of(&e));
                     continue;
                 }
             };
@@ -184,10 +259,9 @@ fn scan_changes(root: &Path, root_meta: &fs::Metadata, settle: Duration, now: Sy
             }
         }
     }
-    if incomplete {
-        Scan::Incomplete
-    } else {
-        Scan::Clear
+    match incomplete {
+        Some(r) => Scan::Incomplete(r),
+        None => Scan::Clear,
     }
 }
 
@@ -211,48 +285,78 @@ fn recent(meta: &fs::Metadata, settle: Duration, now: SystemTime) -> bool {
 
 // ---- process scan ----------------------------------------------------------------
 
-/// The scan could not see everything.
-struct Incomplete;
-
 /// `Ok(Some(_))`: positively busy. `Ok(None)`: saw everything, nothing found.
-/// `Err(Incomplete)`: nothing found, but not everything could be seen.
+/// `Err(reason)`: nothing found, but not everything could be seen.
 fn scan_processes(
     procs: &dyn ProcessSource,
     matcher: &mut Matcher<'_>,
-) -> Result<Option<Busy>, Incomplete> {
+    policy: IdlePolicy,
+) -> Result<Option<Busy>, UnknownReason> {
     let Ok(pids) = procs.pids() else {
-        return Err(Incomplete);
+        return Err(UnknownReason::Other);
     };
-    let mut incomplete = false;
+    let mut incomplete: Option<UnknownReason> = None;
     for pid in pids.into_iter().filter(|&p| p > 0) {
         match procs.cwd(pid) {
             Ok(Some(v)) => match matcher.classify(&v) {
                 Verdict::Inside => return Ok(Some(Busy::Cwd { pid })),
-                Verdict::Undetermined => incomplete = true,
+                Verdict::Undetermined(r) => note(&mut incomplete, r),
                 Verdict::Outside => {}
             },
             Ok(None) | Err(ProcError::Gone) => {}
-            Err(ProcError::Unreadable) => incomplete = true,
+            Err(e) => refused(procs, pid, e, policy, &mut incomplete),
         }
         match procs.open_files(pid) {
             Ok(files) => {
                 for v in &files {
                     match matcher.classify(v) {
                         Verdict::Inside => return Ok(Some(Busy::OpenFile { pid })),
-                        Verdict::Undetermined => incomplete = true,
+                        Verdict::Undetermined(r) => note(&mut incomplete, r),
                         Verdict::Outside => {}
                     }
                 }
             }
             Err(ProcError::Gone) => {}
-            Err(ProcError::Unreadable) => incomplete = true,
+            Err(e) => refused(procs, pid, e, policy, &mut incomplete),
         }
     }
-    if incomplete {
-        Err(Incomplete)
-    } else {
-        Ok(None)
+    match incomplete {
+        Some(r) => Err(r),
+        None => Ok(None),
     }
+}
+
+/// Records that process `pid` could not be described (`err` is never `Gone`), unless the
+/// policy lets it be ignored.
+fn refused(
+    procs: &dyn ProcessSource,
+    pid: i32,
+    err: ProcError,
+    policy: IdlePolicy,
+    incomplete: &mut Option<UnknownReason>,
+) {
+    if err == ProcError::Denied
+        && policy == IdlePolicy::IgnoreUnreadableOtherUid
+        && belongs_to_other_uid(procs, pid)
+    {
+        return;
+    }
+    note(
+        incomplete,
+        match err {
+            ProcError::Denied => UnknownReason::Permission,
+            ProcError::Failed | ProcError::Gone => UnknownReason::Other,
+        },
+    );
+}
+
+/// True only when the owner could be read and none of its uids is the caller's.
+fn belongs_to_other_uid(procs: &dyn ProcessSource, pid: i32) -> bool {
+    let me = procs.self_uid();
+    matches!(
+        procs.owner(pid),
+        Ok(o) if o.euid != me && o.ruid != me && o.svuid != me
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,7 +364,7 @@ enum Verdict {
     Inside,
     Outside,
     /// A directory on the way could not be examined.
-    Undetermined,
+    Undetermined(UnknownReason),
 }
 
 struct Matcher<'a> {
@@ -299,7 +403,7 @@ impl Matcher<'_> {
                 Ok(_) => cur = p.parent(),
                 // Gone: it cannot be inside a worktree that exists.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => break Verdict::Outside,
-                Err(_) => break Verdict::Undetermined,
+                Err(e) => break Verdict::Undetermined(reason_of(&e)),
             }
         };
         for p in chain {
@@ -345,10 +449,10 @@ fn clear_errno() {
 
 /// Maps a failed libproc call to a [`ProcError`].
 fn proc_error(code: i32) -> ProcError {
-    if code == libc::ESRCH {
-        ProcError::Gone
-    } else {
-        ProcError::Unreadable
+    match code {
+        libc::ESRCH => ProcError::Gone,
+        libc::EPERM | libc::EACCES => ProcError::Denied,
+        _ => ProcError::Failed,
     }
 }
 
@@ -372,7 +476,7 @@ impl ProcessSource for LibprocSource {
         let mut need = unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
         for _ in 0..4 {
             if need <= 0 {
-                return Err(ProcError::Unreadable);
+                return Err(ProcError::Failed);
             }
             // Headroom: processes can start between the size query and the fill.
             let slots = need as usize / size_of::<i32>() + 128;
@@ -387,7 +491,7 @@ impl ProcessSource for LibprocSource {
                 )
             };
             if got <= 0 {
-                return Err(ProcError::Unreadable);
+                return Err(ProcError::Failed);
             }
             let count = got as usize / size_of::<i32>();
             if count < slots {
@@ -396,7 +500,7 @@ impl ProcessSource for LibprocSource {
             }
             need = got.saturating_mul(2); // buffer was full: it may have been cut short
         }
-        Err(ProcError::Unreadable)
+        Err(ProcError::Failed)
     }
 
     fn cwd(&self, pid: i32) -> Result<Option<VnodePath>, ProcError> {
@@ -421,6 +525,36 @@ impl ProcessSource for LibprocSource {
             path,
             dev: Some(info.pvi_cdir.vip_vi.vi_stat.vst_dev),
         }))
+    }
+
+    fn owner(&self, pid: i32) -> Result<Owner, ProcError> {
+        // SAFETY: proc_bsdshortinfo is plain data; all-zero is valid.
+        let mut info: libc::proc_bsdshortinfo = unsafe { zeroed() };
+        let size = size_of::<libc::proc_bsdshortinfo>() as c_int;
+        clear_errno();
+        // SAFETY: `info` is `size` writable bytes.
+        let got = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDT_SHORTBSDINFO,
+                0,
+                (&raw mut info).cast::<c_void>(),
+                size,
+            )
+        };
+        if got != size {
+            return Err(proc_error(errno()));
+        }
+        Ok(Owner {
+            euid: info.pbsi_uid,
+            ruid: info.pbsi_ruid,
+            svuid: info.pbsi_svuid,
+        })
+    }
+
+    fn self_uid(&self) -> u32 {
+        // SAFETY: geteuid has no preconditions.
+        unsafe { libc::geteuid() }
     }
 
     fn open_files(&self, pid: i32) -> Result<Vec<VnodePath>, ProcError> {
@@ -500,7 +634,7 @@ fn list_fds(pid: i32) -> Result<Vec<libc::proc_fdinfo>, ProcError> {
         }
         need = got.saturating_mul(2);
     }
-    Err(ProcError::Unreadable)
+    Err(ProcError::Failed)
 }
 
 #[cfg(test)]
@@ -528,6 +662,23 @@ mod tests {
         }
     }
 
+    /// Calls `f` until `ok` accepts its answer (at most about a second). Other tests in
+    /// this binary, and other modules' tests, fork children that briefly inherit
+    /// descriptors before they exec. The detector rightly reports such a child as holding
+    /// a file, so a real-process test polls until that transient is gone. The detector
+    /// is never softened: a wrong answer that persists still fails.
+    fn eventually(mut f: impl FnMut() -> Idle, ok: impl Fn(&Idle) -> bool) -> Idle {
+        let mut last = f();
+        for _ in 0..200 {
+            if ok(&last) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            last = f();
+        }
+        last
+    }
+
     fn sleeper() -> Command {
         let mut c = Command::new("sleep");
         c.arg("300")
@@ -552,6 +703,16 @@ mod tests {
     struct Fake {
         procs: HashMap<i32, FakeProc>,
         list_fails: bool,
+        owners: HashMap<i32, Result<Owner, ProcError>>,
+    }
+    /// The uid the fake "daemon" runs as.
+    const ME: u32 = 501;
+    fn uid(u: u32) -> Owner {
+        Owner {
+            euid: u,
+            ruid: u,
+            svuid: u,
+        }
     }
     #[derive(Default, Clone)]
     struct FakeProc {
@@ -567,7 +728,7 @@ mod tests {
     impl ProcessSource for Fake {
         fn pids(&self) -> Result<Vec<i32>, ProcError> {
             if self.list_fails {
-                return Err(ProcError::Unreadable);
+                return Err(ProcError::Failed);
             }
             Ok(self.procs.keys().copied().collect())
         }
@@ -583,6 +744,15 @@ mod tests {
                 None => Err(ProcError::Gone),
             }
         }
+        fn owner(&self, pid: i32) -> Result<Owner, ProcError> {
+            self.owners
+                .get(&pid)
+                .copied()
+                .unwrap_or(Err(ProcError::Failed))
+        }
+        fn self_uid(&self) -> u32 {
+            ME
+        }
     }
     fn fake_one(p: FakeProc) -> Fake {
         let mut f = Fake::default();
@@ -590,7 +760,10 @@ mod tests {
         f
     }
     fn check(wt: &Path, settle: Duration, f: &Fake) -> Idle {
-        is_idle_with(wt, settle, f, SystemTime::now())
+        check_with(wt, settle, f, IdlePolicy::Strict)
+    }
+    fn check_with(wt: &Path, settle: Duration, f: &Fake, policy: IdlePolicy) -> Idle {
+        is_idle_with(wt, settle, f, SystemTime::now(), policy)
     }
 
     // ---- real libproc -------------------------------------------------------------
@@ -599,17 +772,16 @@ mod tests {
     fn real_held_file_handle_is_no() {
         let (_tmp, wt, file) = worktree();
         let child = Guard(sleeper().stdin(File::open(&file).unwrap()).spawn().unwrap());
-        assert_eq!(
-            is_idle(&wt, OLD),
-            Idle::No(Busy::OpenFile { pid: child.pid() })
-        );
+        let want = Idle::No(Busy::OpenFile { pid: child.pid() });
+        assert_eq!(eventually(|| is_idle(&wt, OLD), |r| *r == want), want);
     }
 
     #[test]
     fn real_held_cwd_is_no() {
         let (_tmp, wt, _file) = worktree();
         let child = Guard(sleeper().current_dir(&wt).spawn().unwrap());
-        assert_eq!(is_idle(&wt, OLD), Idle::No(Busy::Cwd { pid: child.pid() }));
+        let want = Idle::No(Busy::Cwd { pid: child.pid() });
+        assert_eq!(eventually(|| is_idle(&wt, OLD), |r| *r == want), want);
     }
 
     #[test]
@@ -618,7 +790,8 @@ mod tests {
         let sub = wt.join("deep").join("er");
         fs::create_dir_all(&sub).unwrap();
         let child = Guard(sleeper().current_dir(&sub).spawn().unwrap());
-        assert_eq!(is_idle(&wt, OLD), Idle::No(Busy::Cwd { pid: child.pid() }));
+        let want = Idle::No(Busy::Cwd { pid: child.pid() });
+        assert_eq!(eventually(|| is_idle(&wt, OLD), |r| *r == want), want);
     }
 
     #[test]
@@ -633,7 +806,8 @@ mod tests {
         // On a normal user account some root-owned processes are unreadable, so the
         // honest answer here is Yes or Unknown. It must not be No.
         let (_tmp, wt, _file) = worktree();
-        assert!(matches!(is_idle(&wt, OLD), Idle::Yes | Idle::Unknown));
+        let r = eventually(|| is_idle(&wt, OLD), |r| !matches!(r, Idle::No(_)));
+        assert!(matches!(r, Idle::Yes | Idle::Unknown(_)), "{r:?}");
     }
 
     // ---- recent change ------------------------------------------------------------
@@ -642,7 +816,13 @@ mod tests {
     fn old_enough_change_is_not_recent() {
         let (_tmp, wt, _file) = worktree();
         let later = SystemTime::now() + Duration::from_secs(120);
-        let r = is_idle_with(&wt, Duration::from_secs(60), &Fake::default(), later);
+        let r = is_idle_with(
+            &wt,
+            Duration::from_secs(60),
+            &Fake::default(),
+            later,
+            IdlePolicy::Strict,
+        );
         assert_eq!(r, Idle::Yes);
     }
 
@@ -650,7 +830,13 @@ mod tests {
     fn change_inside_settle_window_is_recent() {
         let (_tmp, wt, _file) = worktree();
         let later = SystemTime::now() + Duration::from_secs(30);
-        let r = is_idle_with(&wt, Duration::from_secs(60), &Fake::default(), later);
+        let r = is_idle_with(
+            &wt,
+            Duration::from_secs(60),
+            &Fake::default(),
+            later,
+            IdlePolicy::Strict,
+        );
         assert_eq!(r, Idle::No(Busy::RecentChange));
     }
 
@@ -658,7 +844,7 @@ mod tests {
     fn modification_time_in_the_future_counts_as_recent() {
         let (_tmp, wt, _file) = worktree();
         let earlier = SystemTime::now() - Duration::from_secs(600);
-        let r = is_idle_with(&wt, OLD, &Fake::default(), earlier);
+        let r = is_idle_with(&wt, OLD, &Fake::default(), earlier, IdlePolicy::Strict);
         assert_eq!(r, Idle::No(Busy::RecentChange));
     }
 
@@ -669,7 +855,13 @@ mod tests {
         fs::create_dir_all(&sub).unwrap();
         fs::write(sub.join("f"), b"1").unwrap();
         let later = SystemTime::now() + Duration::from_secs(30);
-        let r = is_idle_with(&wt, Duration::from_secs(60), &Fake::default(), later);
+        let r = is_idle_with(
+            &wt,
+            Duration::from_secs(60),
+            &Fake::default(),
+            later,
+            IdlePolicy::Strict,
+        );
         assert_eq!(r, Idle::No(Busy::RecentChange));
     }
 
@@ -681,22 +873,25 @@ mod tests {
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
         let r = check(&wt, OLD, &Fake::default());
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(r, Idle::Unknown);
+        assert_eq!(r, Idle::Unknown(UnknownReason::Permission));
     }
 
     #[test]
-    fn missing_worktree_is_unknown() {
+    fn missing_worktree_is_unknown_vanished() {
         let tmp = tempfile::tempdir().unwrap();
         assert_eq!(
             check(&tmp.path().join("gone"), OLD, &Fake::default()),
-            Idle::Unknown
+            Idle::Unknown(UnknownReason::Vanished)
         );
     }
 
     #[test]
     fn file_instead_of_directory_is_unknown() {
         let (_tmp, _wt, file) = worktree();
-        assert_eq!(check(&file, OLD, &Fake::default()), Idle::Unknown);
+        assert_eq!(
+            check(&file, OLD, &Fake::default()),
+            Idle::Unknown(UnknownReason::Other)
+        );
     }
 
     // ---- scripted process table ---------------------------------------------------
@@ -794,20 +989,26 @@ mod tests {
     fn unreadable_cwd_is_unknown_never_yes() {
         let (_tmp, wt, _file) = worktree();
         let f = fake_one(FakeProc {
-            cwd: Some(Err(ProcError::Unreadable)),
+            cwd: Some(Err(ProcError::Denied)),
             ..Default::default()
         });
-        assert_eq!(check(&wt, OLD, &f), Idle::Unknown);
+        assert_eq!(
+            check(&wt, OLD, &f),
+            Idle::Unknown(UnknownReason::Permission)
+        );
     }
 
     #[test]
     fn unreadable_open_files_is_unknown_never_yes() {
         let (_tmp, wt, _file) = worktree();
         let f = fake_one(FakeProc {
-            files: Some(Err(ProcError::Unreadable)),
+            files: Some(Err(ProcError::Denied)),
             ..Default::default()
         });
-        assert_eq!(check(&wt, OLD, &f), Idle::Unknown);
+        assert_eq!(
+            check(&wt, OLD, &f),
+            Idle::Unknown(UnknownReason::Permission)
+        );
     }
 
     #[test]
@@ -817,7 +1018,7 @@ mod tests {
             list_fails: true,
             ..Default::default()
         };
-        assert_eq!(check(&wt, OLD, &f), Idle::Unknown);
+        assert_eq!(check(&wt, OLD, &f), Idle::Unknown(UnknownReason::Other));
     }
 
     #[test]
@@ -827,7 +1028,7 @@ mod tests {
         f.procs.insert(
             1,
             FakeProc {
-                cwd: Some(Err(ProcError::Unreadable)),
+                cwd: Some(Err(ProcError::Denied)),
                 ..Default::default()
             },
         );
@@ -858,11 +1059,241 @@ mod tests {
         f.procs.insert(
             0,
             FakeProc {
-                cwd: Some(Err(ProcError::Unreadable)),
+                cwd: Some(Err(ProcError::Denied)),
                 ..Default::default()
             },
         );
         assert_eq!(check(&wt, OLD, &f), Idle::Yes);
+    }
+
+    // ---- policy and reasons -------------------------------------------------------
+
+    fn proc_denied() -> FakeProc {
+        FakeProc {
+            cwd: Some(Err(ProcError::Denied)),
+            files: Some(Err(ProcError::Denied)),
+        }
+    }
+    fn proc_outside(dir: &Path) -> FakeProc {
+        FakeProc {
+            cwd: Some(Ok(Some(vp(dir)))),
+            files: Some(Ok(vec![])),
+        }
+    }
+    /// A table with one entry per `(pid, proc, owner)`.
+    fn table(entries: Vec<(i32, FakeProc, Result<Owner, ProcError>)>) -> Fake {
+        let mut f = Fake::default();
+        for (pid, p, o) in entries {
+            f.procs.insert(pid, p);
+            f.owners.insert(pid, o);
+        }
+        f
+    }
+    const LENIENT: IdlePolicy = IdlePolicy::IgnoreUnreadableOtherUid;
+
+    #[test]
+    fn the_default_policy_is_strict() {
+        assert_eq!(IdlePolicy::default(), IdlePolicy::Strict);
+    }
+
+    #[test]
+    fn strict_still_says_unknown_for_an_unreadable_other_uid_process() {
+        let (_tmp, wt, _file) = worktree();
+        let f = table(vec![(10, proc_denied(), Ok(uid(0)))]);
+        assert_eq!(
+            check_with(&wt, OLD, &f, IdlePolicy::Strict),
+            Idle::Unknown(UnknownReason::Permission)
+        );
+    }
+
+    #[test]
+    fn lenient_ignores_an_unreadable_root_process() {
+        let (_tmp, wt, _file) = worktree();
+        let f = table(vec![(10, proc_denied(), Ok(uid(0)))]);
+        assert_eq!(check_with(&wt, OLD, &f, LENIENT), Idle::Yes);
+    }
+
+    #[test]
+    fn lenient_ignores_an_unreadable_process_of_another_user() {
+        let (_tmp, wt, _file) = worktree();
+        let f = table(vec![(10, proc_denied(), Ok(uid(ME + 1)))]);
+        assert_eq!(check_with(&wt, OLD, &f, LENIENT), Idle::Yes);
+    }
+
+    #[test]
+    fn lenient_still_says_unknown_for_an_unreadable_process_of_the_same_uid() {
+        let (_tmp, wt, _file) = worktree();
+        let f = table(vec![(10, proc_denied(), Ok(uid(ME)))]);
+        assert_eq!(
+            check_with(&wt, OLD, &f, LENIENT),
+            Idle::Unknown(UnknownReason::Permission)
+        );
+    }
+
+    #[test]
+    fn lenient_treats_any_matching_uid_as_ours() {
+        // A setuid-style process: effective uid is root but it was started by us (or
+        // saved our uid). It is not "another user's" process.
+        let (_tmp, wt, _file) = worktree();
+        for owner in [
+            Owner {
+                euid: 0,
+                ruid: ME,
+                svuid: 0,
+            },
+            Owner {
+                euid: 0,
+                ruid: 0,
+                svuid: ME,
+            },
+        ] {
+            let f = table(vec![(10, proc_denied(), Ok(owner))]);
+            assert_eq!(
+                check_with(&wt, OLD, &f, LENIENT),
+                Idle::Unknown(UnknownReason::Permission),
+                "{owner:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn lenient_with_an_unknown_owner_is_unknown() {
+        let (_tmp, wt, _file) = worktree();
+        let f = table(vec![(10, proc_denied(), Err(ProcError::Denied))]);
+        assert_eq!(
+            check_with(&wt, OLD, &f, LENIENT),
+            Idle::Unknown(UnknownReason::Permission)
+        );
+        let f = table(vec![(10, proc_denied(), Err(ProcError::Failed))]);
+        assert_eq!(
+            check_with(&wt, OLD, &f, LENIENT),
+            Idle::Unknown(UnknownReason::Permission)
+        );
+    }
+
+    #[test]
+    fn lenient_does_not_ignore_a_non_permission_failure_of_another_uid() {
+        let (_tmp, wt, _file) = worktree();
+        let broken = FakeProc {
+            cwd: Some(Err(ProcError::Failed)),
+            ..Default::default()
+        };
+        let f = table(vec![(10, broken, Ok(uid(0)))]);
+        assert_eq!(
+            check_with(&wt, OLD, &f, LENIENT),
+            Idle::Unknown(UnknownReason::Other)
+        );
+    }
+
+    #[test]
+    fn mixed_table_strict_vs_lenient() {
+        let (tmp, wt, _file) = worktree();
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let mut f = table(vec![
+            (10, proc_outside(&elsewhere), Ok(uid(ME))), // readable, ours
+            (11, proc_denied(), Ok(uid(0))),             // unreadable, root
+            (12, proc_denied(), Ok(uid(ME + 7))),        // unreadable, another user
+        ]);
+        assert_eq!(
+            check_with(&wt, OLD, &f, IdlePolicy::Strict),
+            Idle::Unknown(UnknownReason::Permission)
+        );
+        assert_eq!(check_with(&wt, OLD, &f, LENIENT), Idle::Yes);
+
+        // One unreadable process of our own uid spoils the lenient answer.
+        f.procs.insert(13, proc_denied());
+        f.owners.insert(13, Ok(uid(ME)));
+        assert_eq!(
+            check_with(&wt, OLD, &f, LENIENT),
+            Idle::Unknown(UnknownReason::Permission)
+        );
+
+        // A definite No still beats everything.
+        f.procs.insert(
+            14,
+            FakeProc {
+                cwd: Some(Ok(Some(vp(&wt)))),
+                ..Default::default()
+            },
+        );
+        for policy in [IdlePolicy::Strict, LENIENT] {
+            assert_eq!(
+                check_with(&wt, OLD, &f, policy),
+                Idle::No(Busy::Cwd { pid: 14 })
+            );
+        }
+    }
+
+    #[test]
+    fn permission_outranks_other_when_both_happened() {
+        let (_tmp, wt, _file) = worktree();
+        let broken = FakeProc {
+            cwd: Some(Err(ProcError::Failed)),
+            ..Default::default()
+        };
+        let f = table(vec![
+            (10, broken, Ok(uid(0))),
+            (11, proc_denied(), Ok(uid(0))),
+        ]);
+        assert_eq!(
+            check(&wt, OLD, &f),
+            Idle::Unknown(UnknownReason::Permission)
+        );
+    }
+
+    #[test]
+    fn real_held_cwd_is_no_under_both_policies() {
+        let (_tmp, wt, _file) = worktree();
+        let child = Guard(sleeper().current_dir(&wt).spawn().unwrap());
+        for policy in [IdlePolicy::Strict, LENIENT] {
+            let want = Idle::No(Busy::Cwd { pid: child.pid() });
+            let r = eventually(|| is_idle_with_policy(&wt, OLD, policy), |r| *r == want);
+            assert_eq!(r, want);
+        }
+    }
+
+    #[test]
+    fn real_untouched_worktree_under_lenient_is_never_no() {
+        let (_tmp, wt, _file) = worktree();
+        let r = eventually(
+            || is_idle_with_policy(&wt, OLD, LENIENT),
+            |r| !matches!(r, Idle::No(_)),
+        );
+        assert!(matches!(r, Idle::Yes | Idle::Unknown(_)), "{r:?}");
+    }
+
+    #[test]
+    fn real_owner_lookup_reports_this_process_and_launchd() {
+        let src = LibprocSource;
+        let me = src.owner(std::process::id() as i32).unwrap();
+        assert_eq!(me.euid, src.self_uid());
+        // launchd runs as root and is readable by anyone.
+        assert_eq!(src.owner(1).unwrap().euid, 0);
+    }
+
+    #[test]
+    fn real_owner_lookup_of_a_missing_process_is_gone() {
+        // A child that has exited and been reaped: its pid is free.
+        let mut c = Command::new("true").spawn().unwrap();
+        let pid = c.id() as i32;
+        c.wait().unwrap();
+        assert_eq!(LibprocSource.owner(pid), Err(ProcError::Gone));
+    }
+
+    #[test]
+    fn real_other_uid_processes_can_be_told_apart_from_ours() {
+        // Every process the kernel refuses to describe to us must still have a readable
+        // owner; otherwise the lenient policy could never apply on this machine.
+        let src = LibprocSource;
+        for pid in src.pids().unwrap().into_iter().filter(|&p| p > 0) {
+            if matches!(src.cwd(pid), Err(ProcError::Denied)) {
+                match src.owner(pid) {
+                    Ok(_) | Err(ProcError::Gone) => {}
+                    Err(e) => panic!("pid {pid}: owner unreadable: {e:?}"),
+                }
+            }
+        }
     }
 
     #[test]
