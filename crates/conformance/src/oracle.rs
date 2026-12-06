@@ -243,6 +243,11 @@ pub fn volume_free_bytes(path: &Path) -> Result<u64, OracleError> {
 /// Volume delta as the spikes define it: `baseline_free` minus the bytes
 /// available now. Positive means space was used. Includes unrelated activity,
 /// metadata and delayed reclamation, so treat small values as noise.
+///
+/// On a machine's main volume that noise is large: measured with no writes of
+/// our own, 0.4 s windows moved free space from -55 MiB to +34 MiB. For exact
+/// numbers measure on `physical::IsolatedVolume`, where a 32 MiB write reads as
+/// 32 MiB less 8 KiB every time.
 pub fn volume_free_delta(path: &Path, baseline_free: u64) -> Result<i64, OracleError> {
     let now = volume_free_bytes(path)?;
     Ok(baseline_free as i64 - now as i64)
@@ -497,6 +502,7 @@ fn hex(h: u64) -> String {
 mod tests {
     use super::*;
     use crate::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
+    use crate::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
     use std::fs;
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
@@ -714,28 +720,123 @@ mod tests {
         assert!(v["index"].is_array());
     }
 
-    #[test]
-    fn volume_delta_sees_a_large_write() {
-        let dir = ScratchDir::new("oracle-volume").unwrap();
-        let before = volume_free_bytes(dir.path()).unwrap();
-        assert!(before > 0);
-        // 32 MiB of incompressible bytes, flushed to disk.
+    /// Allocates and frees 64 MiB in a loop on the shared temp volume until
+    /// dropped: stands in for other processes (builds, other tests) that move
+    /// free space on the machine's main volume.
+    struct Churn {
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+        _dir: ScratchDir,
+    }
+
+    impl Churn {
+        fn start() -> Self {
+            let dir = ScratchDir::new("oracle-churn").unwrap();
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (path, flag) = (dir.path().join("churn.bin"), stop.clone());
+            let thread = std::thread::spawn(move || {
+                let chunk = vec![0x5au8; 64 << 20];
+                while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+                    let mut f = fs::File::create(&path).unwrap();
+                    f.write_all(&chunk).unwrap();
+                    f.sync_all().unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(3));
+                    drop(f);
+                    fs::remove_file(&path).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(3));
+                }
+            });
+            Churn {
+                stop,
+                thread: Some(thread),
+                _dir: dir,
+            }
+        }
+    }
+
+    impl Drop for Churn {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    /// 32 MiB of incompressible bytes.
+    fn noise_32_mib() -> Vec<u8> {
         let mut x = 0x9e37_79b9_7f4a_7c15u64;
-        let buf: Vec<u8> = (0..(32usize << 20))
+        (0..(32usize << 20))
             .map(|_| {
                 x ^= x << 13;
                 x ^= x >> 7;
                 x ^= x << 17;
                 (x >> 32) as u8
             })
-            .collect();
-        let mut file = fs::File::create(dir.path().join("big.bin")).unwrap();
+            .collect()
+    }
+
+    /// The isolated image, or skip loudly, or fail when
+    /// `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` (as CI sets it). Same policy as the
+    /// physical-extent tests.
+    fn volume_or_skip(test: &str, size_mib: u64) -> Option<IsolatedVolume> {
+        match IsolatedVolume::create(size_mib) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                if std::env::var(REQUIRE_VOLUME_ENV).as_deref() == Ok("1") {
+                    panic!("{test}: isolated APFS image required by {REQUIRE_VOLUME_ENV}=1 but hdiutil failed: {e}");
+                }
+                eprintln!(
+                    "SKIPPED {test}: cannot create isolated APFS image ({e}). Set {REQUIRE_VOLUME_ENV}=1 to make this a failure."
+                );
+                None
+            }
+        }
+    }
+
+    /// Free-space deltas are only meaningful on a volume nothing else writes
+    /// to. The machine's main volume moves by tens of MiB in well under a
+    /// second (builds, other tests), so this runs on a fixed-size APFS image,
+    /// with churn on the shared volume proving the isolation.
+    #[test]
+    fn volume_delta_matches_a_large_write_despite_unrelated_churn() {
+        let Some(vol) = volume_or_skip(
+            "volume_delta_matches_a_large_write_despite_unrelated_churn",
+            256,
+        ) else {
+            return;
+        };
+        let _churn = Churn::start();
+        let buf = noise_32_mib();
+        let before = volume_free_bytes(vol.mount_path()).unwrap();
+        let mut file = fs::File::create(vol.mount_path().join("big.bin")).unwrap();
         file.write_all(&buf).unwrap();
         file.sync_all().unwrap();
-        let delta = volume_free_delta(dir.path(), before).unwrap();
+        let delta = volume_free_delta(vol.mount_path(), before).unwrap();
+        let written = buf.len() as i64;
+        // Measured: 33,546,240 B (32 MiB less 8 KiB) in 20 of 20 runs with
+        // churn running. +-1 MiB leaves room for APFS metadata and rounding
+        // while still catching a missing or doubled write.
         assert!(
-            delta >= 16 << 20,
-            "delta {delta} too small for a 32 MiB write"
+            (written - (1 << 20)..=written + (1 << 20)).contains(&delta),
+            "delta {delta} not within 1 MiB of the {written} B written"
         );
+    }
+
+    #[test]
+    fn volume_delta_is_quiet_on_an_idle_image_despite_unrelated_churn() {
+        let Some(vol) = volume_or_skip(
+            "volume_delta_is_quiet_on_an_idle_image_despite_unrelated_churn",
+            256,
+        ) else {
+            return;
+        };
+        let _churn = Churn::start();
+        let before = volume_free_bytes(vol.mount_path()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let delta = volume_free_delta(vol.mount_path(), before).unwrap();
+        // The shared volume moves by tens of MiB in this window; the image by
+        // none.
+        assert!(delta.abs() <= 1 << 20, "idle image moved by {delta} B");
     }
 }
