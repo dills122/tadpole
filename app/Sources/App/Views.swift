@@ -1,0 +1,116 @@
+import SwiftUI
+import TreepoolClient
+
+public struct ConnectionBannerView: View {
+    let banner: ConnectionBanner
+    let onAction: (ConnectionBanner.Action) -> Void
+
+    public init(banner: ConnectionBanner, onAction: @escaping (ConnectionBanner.Action) -> Void) {
+        self.banner = banner
+        self.onAction = onAction
+    }
+
+    public var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: symbol).foregroundStyle(tint)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(banner.title).font(.headline)
+                Text(banner.message).font(.caption).foregroundStyle(.secondary)
+                if let action = banner.action {
+                    Button(label(action)) { onAction(action) }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var symbol: String {
+        switch banner.severity {
+        case .info: return "info.circle"
+        case .warning: return "exclamationmark.triangle"
+        case .error: return "xmark.octagon"
+        }
+    }
+
+    private var tint: Color {
+        switch banner.severity {
+        case .info: return .blue
+        case .warning: return .orange
+        case .error: return .red
+        }
+    }
+
+    private func label(_ action: ConnectionBanner.Action) -> String {
+        switch action {
+        case .startService: return "Start service"
+        case .approveInSystemSettings: return "Open Login Items settings"
+        }
+    }
+}
+
+public struct MenuBarContentView: View {
+    let model: AppModel
+
+    public init(model: AppModel) { self.model = model }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Treepool").font(.title3.bold())
+            if let banner = model.banner {
+                ConnectionBannerView(banner: banner) { action in
+                    switch action {
+                    case .startService: model.startService()
+                    case .approveInSystemSettings:
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                }
+            }
+            if let error = model.actionError {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+            if let status = model.status {
+                Text("\(status.counts.repos) repositories, \(status.counts.worktrees) worktrees")
+                    .font(.callout)
+                if !status.attention.isEmpty {
+                    Label("\(status.attention.count) need attention", systemImage: "bell.badge")
+                        .font(.callout)
+                }
+            }
+            Divider()
+            Button("Quit Treepool") { NSApplication.shared.terminate(nil) }
+                .keyboardShortcut("q")
+        }
+        .padding(12)
+        .frame(width: 320)
+    }
+}
+
+/// The menu bar scene. The executable target owns `@main` and injects the real client
+/// and registrar; tests build `AppModel` with fakes and never create a scene.
+public struct TreepoolMenuBarScene: Scene {
+    let model: AppModel
+
+    public init(model: AppModel) { self.model = model }
+
+    public var body: some Scene {
+        MenuBarExtra {
+            MenuBarContentView(model: model)
+        } label: {
+            Image(systemName: symbol)
+        }
+        .menuBarExtraStyle(.window)
+    }
+
+    private var symbol: String {
+        switch model.connection {
+        case .connected: return "tree"
+        case .connecting, .idle: return "tree"
+        case .registryUnavailable, .incompatible, .daemonDown: return "exclamationmark.triangle"
+        }
+    }
+}

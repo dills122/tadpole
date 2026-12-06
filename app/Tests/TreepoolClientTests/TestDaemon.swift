@@ -1,0 +1,128 @@
+import Darwin
+import Foundation
+
+/// A throwaway JSON-RPC server on a Unix socket in a disposable temp directory.
+/// Replies come from the shared golden files. Never touches the real daemon socket.
+final class TestDaemon: @unchecked Sendable {
+    enum Reply {
+        case golden(String)  // file name under api/golden; its id is replaced by the request id
+        case silence
+    }
+    typealias Handler = @Sendable (_ method: String) -> Reply
+
+    static var goldenDir: URL {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { url.deleteLastPathComponent() }
+        return url.appendingPathComponent("api/golden")
+    }
+
+    static let defaultHandler: Handler = { .golden("\($0).response.json") }
+
+    let dir: String
+    let path: String
+    private let handler: Handler
+    private let lock = NSLock()
+    private var listenFd: Int32 = -1
+    private var conns: [Int32] = []
+    private var methods: [String] = []
+    private var rawRequests: [Data] = []
+
+    init(handler: @escaping Handler = TestDaemon.defaultHandler) throws {
+        var template = Array((NSTemporaryDirectory() + "tp-XXXXXX").utf8CString)
+        guard mkdtemp(&template) != nil else { throw POSIXError(.EIO) }
+        dir = String(decoding: template.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        path = dir + "/s.sock"
+        self.handler = handler
+    }
+
+    deinit { try? FileManager.default.removeItem(atPath: dir) }
+
+    var receivedMethods: [String] { lock.lock(); defer { lock.unlock() }; return methods }
+    var receivedRequests: [Data] { lock.lock(); defer { lock.unlock() }; return rawRequests }
+
+    func start() throws {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        precondition(bytes.count < MemoryLayout.size(ofValue: addr.sun_path))
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            for (i, b) in bytes.enumerated() { raw[i] = b }
+            raw[bytes.count] = 0
+        }
+        let rc = withUnsafePointer(to: &addr) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        guard rc == 0, listen(fd, 8) == 0 else { throw POSIXError(.EADDRINUSE) }
+        lock.lock(); listenFd = fd; lock.unlock()
+        Thread { [self] in acceptLoop(fd) }.start()
+    }
+
+    /// Stops listening and closes connections. `unlink: false` leaves a stale socket file.
+    func stop(unlink: Bool = true) {
+        lock.lock()
+        let fd = listenFd
+        listenFd = -1
+        lock.unlock()
+        if fd >= 0 { Darwin.close(fd) }
+        dropConnections()
+        if unlink { Darwin.unlink(path) }
+    }
+
+    func dropConnections() {
+        lock.lock()
+        let all = conns
+        conns = []
+        lock.unlock()
+        for fd in all { shutdown(fd, SHUT_RDWR) }
+    }
+
+    /// Sends a golden notification to every connection.
+    func push(_ goldenName: String) throws {
+        let data = try Data(contentsOf: Self.goldenDir.appendingPathComponent(goldenName))
+        let one = try JSONSerialization.data(withJSONObject: JSONSerialization.jsonObject(with: data))
+        lock.lock(); let all = conns; lock.unlock()
+        for fd in all { write(fd, one) }
+    }
+
+    private func acceptLoop(_ listenFd: Int32) {
+        while true {
+            let fd = accept(listenFd, nil, nil)
+            if fd < 0 { return }
+            lock.lock(); conns.append(fd); lock.unlock()
+            Thread { [self] in serve(fd) }.start()
+        }
+    }
+
+    private func serve(_ fd: Int32) {
+        var pending = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = chunk.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+            if n <= 0 { return }
+            pending.append(chunk, count: n)
+            while let nl = pending.firstIndex(of: 0x0A) {
+                let line = pending.subdata(in: pending.startIndex..<nl)
+                pending.removeSubrange(pending.startIndex...nl)
+                handle(line, on: fd)
+            }
+        }
+    }
+
+    private func handle(_ line: Data, on fd: Int32) {
+        guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+              let method = obj["method"] as? String else { return }
+        lock.lock(); methods.append(method); rawRequests.append(line); lock.unlock()
+        guard case .golden(let name) = handler(method),
+              let data = try? Data(contentsOf: Self.goldenDir.appendingPathComponent(name)),
+              var reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        reply["id"] = obj["id"]
+        if let out = try? JSONSerialization.data(withJSONObject: reply) { write(fd, out) }
+    }
+
+    private func write(_ fd: Int32, _ message: Data) {
+        var out = message
+        out.append(0x0A)
+        _ = out.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+    }
+}

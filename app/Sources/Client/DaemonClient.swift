@@ -1,0 +1,244 @@
+import Foundation
+
+/// JSON-RPC client for the Treepool daemon over its Unix socket.
+///
+/// `start()` runs a connect loop: connect, handshake with diagnostics.status, subscribe
+/// to all event topics, pump messages until the connection ends, then back off and retry.
+/// It never gives up until `stop()`. Calls made while down throw `ClientError.notConnected`.
+public actor DaemonClient {
+    public static let allTopics: [EventTopic] = [.repos, .worktrees, .attention, .settings]
+
+    private let socketPath: String
+    private let policy: ReconnectPolicy
+    private let requestTimeout: Duration
+    private let decoder = TreepoolCoding.makeDecoder()
+    private let encoder = TreepoolCoding.makeEncoder()
+
+    private let states = Broadcaster<ConnectionState>(initial: .idle, replayLatest: true)
+    private let events = Broadcaster<ClientEvent>(replayLatest: false)
+
+    private var runTask: Task<Void, Never>?
+    private var connection: UnixSocketConnection?
+    private var nextId = 1
+    private var pending: [RequestId: CheckedContinuation<Data, Error>] = [:]
+
+    public init(
+        socketPath: String,
+        policy: ReconnectPolicy = .standard,
+        requestTimeout: Duration = .seconds(10)
+    ) {
+        self.socketPath = socketPath
+        self.policy = policy
+        self.requestTimeout = requestTimeout
+    }
+
+    // MARK: Observation
+
+    /// Latest state, readable without awaiting.
+    public nonisolated var state: ConnectionState { states.current ?? .idle }
+
+    /// Yields the current state, then every change.
+    public nonisolated func stateUpdates() -> AsyncStream<ConnectionState> { states.stream() }
+
+    /// Yields `.connected` after each (re)subscription and every server notification.
+    public nonisolated func eventUpdates() -> AsyncStream<ClientEvent> { events.stream() }
+
+    // MARK: Lifecycle
+
+    public func start() {
+        guard runTask == nil else { return }
+        runTask = Task { [weak self] in await self?.runLoop() }
+    }
+
+    public func stop() async {
+        let task = runTask
+        runTask = nil
+        task?.cancel()
+        connection?.close()
+        await task?.value
+        failPending(with: ClientError.connectionLost)
+        states.yield(.idle)
+    }
+
+    private func runLoop() async {
+        var failures = 0
+        while !Task.isCancelled {
+            states.yield(.connecting(attempt: failures))
+            let outcome = await runSession()
+            if Task.isCancelled { return }
+            switch outcome {
+            case .ended(let sawConnected):
+                // A session that came up resets the backoff.
+                failures = sawConnected ? 1 : failures + 1
+                states.yield(.daemonDown(.connectionLost, attempt: failures))
+            case .down(let reason):
+                failures += 1
+                states.yield(.daemonDown(reason, attempt: failures))
+            case .incompatible(let supported):
+                failures += 1
+                states.yield(.incompatible(supported: supported))
+            }
+            try? await Task.sleep(for: policy.delay(forAttempt: failures))
+        }
+    }
+
+    private enum SessionOutcome {
+        case ended(sawConnected: Bool)
+        case down(DownReason)
+        case incompatible([String])
+    }
+
+    private func runSession() async -> SessionOutcome {
+        let conn: UnixSocketConnection
+        do {
+            conn = try UnixSocketConnection.connect(path: socketPath)
+        } catch let failure as ConnectFailure {
+            switch failure {
+            case .socketMissing: return .down(.socketMissing)
+            case .refused: return .down(.refused)
+            case .permissionDenied: return .down(.permissionDenied)
+            case .pathTooLong(let n): return .down(.unreachable(ClientError.socketPathTooLong(n).description))
+            case .other(let e): return .down(.unreachable("errno \(e)"))
+            }
+        } catch {
+            return .down(.unreachable("\(error)"))
+        }
+        connection = conn
+        let reader = Task { [weak self] in
+            for await line in conn.lines { await self?.receive(line) }
+        }
+
+        var connectedState: ConnectionState?
+        do {
+            connectedState = try await handshake()
+        } catch ClientError.rpc(let e) where e.data.kind == "unsupported_version" {
+            conn.close()
+            await reader.value
+            teardown(conn)
+            return .incompatible(e.data.details?.supported ?? [])
+        } catch ClientError.rpc(let e) where e.data.kind == "registry_unavailable" {
+            connectedState = .registryUnavailable
+        } catch {
+            conn.close()
+            await reader.value
+            teardown(conn)
+            if case .incompatible(let supported)? = connectedState { return .incompatible(supported) }
+            return .down(.handshakeFailed("\(error)"))
+        }
+
+        if case .connected(let status)? = connectedState, status.apiVersion != treepoolAPIVersion {
+            conn.close()
+            await reader.value
+            teardown(conn)
+            return .incompatible([status.apiVersion])
+        }
+
+        if let connectedState { states.yield(connectedState) }
+        events.yield(.connected)
+        await reader.value
+        teardown(conn)
+        return .ended(sawConnected: true)
+    }
+
+    /// diagnostics.status, then events.subscribe for every topic.
+    private func handshake() async throws -> ConnectionState {
+        let status: StatusResult = try await rawCall("diagnostics.status", NoParams())
+        let _: SubscribeResult = try await rawCall("events.subscribe", SubscribeParams(topics: Self.allTopics))
+        return .connected(status)
+    }
+
+    private func teardown(_ conn: UnixSocketConnection) {
+        if connection === conn { connection = nil }
+        failPending(with: ClientError.connectionLost)
+    }
+
+    // MARK: Calls
+
+    /// Sends one request and decodes its result. Throws `ClientError`.
+    public func call<P: Codable & Sendable, R: Codable & Sendable>(
+        _ method: String, _ params: P, as: R.Type = R.self
+    ) async throws -> R {
+        guard state.isConnected else { throw ClientError.notConnected }
+        return try await rawCall(method, params)
+    }
+
+    private func rawCall<P: Codable & Sendable, R: Codable & Sendable>(_ method: String, _ params: P) async throws -> R {
+        guard let conn = connection else { throw ClientError.notConnected }
+        let id = RequestId.int(nextId)
+        nextId += 1
+        let payload: Data
+        do {
+            payload = try encoder.encode(RPCRequest(id: id, method: method, params: params))
+        } catch {
+            throw ClientError.decoding("encode \(P.self)")
+        }
+
+        let timeout = requestTimeout
+        let data: Data = try await withCheckedThrowingContinuation { continuation in
+            pending[id] = continuation
+            do {
+                try conn.send(payload)
+            } catch {
+                pending[id] = nil
+                continuation.resume(throwing: ClientError.connectionLost)
+                return
+            }
+            Task { [weak self] in
+                try? await Task.sleep(for: timeout)
+                await self?.expire(id)
+            }
+        }
+        do {
+            return try decoder.decode(RPCResponse<R>.self, from: data).result
+        } catch {
+            throw ClientError.decoding(Self.describe(error, as: R.self))
+        }
+    }
+
+    private func expire(_ id: RequestId) {
+        pending.removeValue(forKey: id)?.resume(throwing: ClientError.timeout)
+    }
+
+    private func failPending(with error: ClientError) {
+        let all = pending
+        pending = [:]
+        for (_, c) in all { c.resume(throwing: error) }
+    }
+
+    // MARK: Incoming
+
+    private struct Probe: Decodable {
+        let id: RequestId?
+        let method: String?
+        let error: RPCError?
+    }
+
+    private func receive(_ line: Data) {
+        guard let probe = try? decoder.decode(Probe.self, from: line) else { return }
+        if let method = probe.method, probe.id == nil {
+            if let note = try? ServerNotification.decode(method: method, line: line, using: decoder) {
+                events.yield(.notification(note))
+            }
+            return
+        }
+        // An error with a null id (for example parse_error) matches no request.
+        guard let id = probe.id, let continuation = pending.removeValue(forKey: id) else { return }
+        if let error = probe.error {
+            continuation.resume(throwing: ClientError.rpc(error))
+        } else {
+            continuation.resume(returning: line)
+        }
+    }
+
+    /// Type and coding path only. Never the message content.
+    private static func describe(_ error: Error, as type: Any.Type) -> String {
+        guard let e = error as? DecodingError else { return "\(type)" }
+        let path: [CodingKey]
+        switch e {
+        case .typeMismatch(_, let c), .valueNotFound(_, let c), .keyNotFound(_, let c), .dataCorrupted(let c):
+            path = c.codingPath
+        @unknown default: path = []
+        }
+        return "\(type) at \(path.map(\.stringValue).joined(separator: "."))"
+    }
+}
