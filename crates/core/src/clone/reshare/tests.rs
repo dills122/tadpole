@@ -24,6 +24,9 @@ fn fast() -> ReshareConfig {
     ReshareConfig {
         settle: Duration::ZERO,
         grace: Duration::from_millis(40),
+        // The lenient policy: system agents of this user hold files in
+        // protected caches that the kernel will not describe.
+        ignore_unreadable: true,
     }
 }
 
@@ -868,6 +871,8 @@ fn adversarial_writers_never_lose_a_write() {
     let mut outcomes: HashMap<String, usize> = HashMap::new();
     let mut lost = 0usize;
     let mut acknowledged = 0usize;
+    let mut attempted = 0usize;
+    let (mut swap_backs, mut kept_copy, mut conflicts) = (0usize, 0usize, 0usize);
     let started = Instant::now();
 
     let total = trials();
@@ -884,6 +889,7 @@ fn adversarial_writers_never_lose_a_write() {
         fs::remove_file(&target).unwrap();
         fs::write(&target, &base).unwrap();
         let cand = s.candidate(rel);
+        let original_ino = fs::metadata(&target).unwrap().ino();
 
         let mut rng = xorshift(trial as u64 + 1);
         // Measured from the moment the verified copy is ready, just before the
@@ -900,8 +906,14 @@ fn adversarial_writers_never_lose_a_write() {
             }
         });
         let ack = Arc::new(AtomicBool::new(false));
+        let tried = Arc::new(AtomicBool::new(false));
         let writer = {
-            let (target, ack, marker) = (target.clone(), Arc::clone(&ack), marker.clone());
+            let (target, ack, tried, marker) = (
+                target.clone(),
+                Arc::clone(&ack),
+                Arc::clone(&tried),
+                marker.clone(),
+            );
             std::thread::spawn(move || {
                 // If the run never reaches a swap, act anyway after a while.
                 let _ = go_rx.recv_timeout(Duration::from_millis(400));
@@ -909,6 +921,7 @@ fn adversarial_writers_never_lose_a_write() {
                 match style {
                     0 => {
                         if let Ok(mut f) = OpenOptions::new().append(true).open(&target) {
+                            tried.store(true, Ordering::SeqCst);
                             if f.write_all(&marker).is_ok() {
                                 ack.store(true, Ordering::SeqCst);
                             }
@@ -917,6 +930,7 @@ fn adversarial_writers_never_lose_a_write() {
                     1 => {
                         if let Ok(mut f) = OpenOptions::new().append(true).open(&target) {
                             std::thread::sleep(hold_for);
+                            tried.store(true, Ordering::SeqCst);
                             if f.write_all(&marker).is_ok() {
                                 ack.store(true, Ordering::SeqCst);
                             }
@@ -925,6 +939,7 @@ fn adversarial_writers_never_lose_a_write() {
                     _ => {
                         if let Ok(mut old) = fs::read(&target) {
                             old.extend_from_slice(&marker);
+                            tried.store(true, Ordering::SeqCst);
                             let tmp = target.with_file_name(".save.tmp");
                             if fs::write(&tmp, &old).is_ok() && fs::rename(&tmp, &target).is_ok() {
                                 ack.store(true, Ordering::SeqCst);
@@ -949,10 +964,26 @@ fn adversarial_writers_never_lose_a_write() {
         };
         *outcomes.entry(key).or_default() += 1;
         assert!(
-            !matches!(out, Err(_)),
+            out.is_ok(),
             "trial {trial}: reshare must not error: {out:?}"
         );
 
+        if tried.load(Ordering::SeqCst) {
+            attempted += 1;
+        }
+        let now_ino = fs::metadata(&target).unwrap().ino();
+        match &out {
+            Ok(ReshareOutcome::Skipped {
+                reason: SkipReason::ChangedDuringSwap | SkipReason::NotIdle,
+            }) if now_ino == original_ino => swap_backs += 1,
+            Ok(ReshareOutcome::Skipped {
+                reason: SkipReason::ChangedDuringSwap,
+            }) => kept_copy += 1,
+            Ok(ReshareOutcome::Failed {
+                error: BackendError::Conflict { .. },
+            }) => conflicts += 1,
+            _ => {}
+        }
         if ack.load(Ordering::SeqCst) {
             acknowledged += 1;
             let present = s
@@ -975,7 +1006,7 @@ fn adversarial_writers_never_lose_a_write() {
     let mut report: Vec<_> = outcomes.iter().collect();
     report.sort();
     eprintln!(
-        "stress: {total} trials in {:.1?}, {acknowledged} acknowledged writes, {lost} lost; outcomes {report:?}",
+        "stress: {total} trials in {:.1?}; writes attempted {attempted}, acknowledged {acknowledged}, lost {lost}; swap-backs {swap_backs}, new copy kept after an edit {kept_copy}, conflicts {conflicts}; outcomes {report:?}",
         started.elapsed()
     );
     assert_eq!(lost, 0, "zero lost writes across {total} trials");

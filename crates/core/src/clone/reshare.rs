@@ -99,6 +99,13 @@ pub struct ReshareConfig {
     pub settle: Duration,
     /// How long a swapped original is kept before it is checked and deleted.
     pub grace: Duration,
+    /// Lenient policy for the per-file scan of open files: ignore open files
+    /// the kernel will not describe (permission) instead of treating them as
+    /// possibly ours. Strict (`false`) is the default; it matches the idle
+    /// detector's "unknown is never yes". On a normal Mac some system agents
+    /// of the same user hold files in protected cache directories, so strict
+    /// refuses to hold anything as certainly idle there.
+    pub ignore_unreadable: bool,
 }
 
 impl Default for ReshareConfig {
@@ -106,6 +113,7 @@ impl Default for ReshareConfig {
         Self {
             settle: Duration::from_secs(5),
             grace: Duration::from_secs(2),
+            ignore_unreadable: false,
         }
     }
 }
@@ -503,15 +511,18 @@ struct ProcFileInfo {
     _guardflags: u32,
 }
 
-/// `struct vnode_fdinfowithpath` from `<sys/proc_info.h>` (not in `libc`).
+/// `struct vnode_fdinfo` from `<sys/proc_info.h>` (not in `libc`): the
+/// identity of an open vnode, without its path. The path flavor needs access to
+/// the path, which the kernel refuses for files inside other apps' protected
+/// containers; identity is all this scan needs.
 #[repr(C)]
-struct VnodeFdInfoWithPath {
+struct VnodeFdInfo {
     _pfi: ProcFileInfo,
-    pvip: libc::vnode_info_path,
+    pvi: libc::vnode_info,
 }
 
 const PROC_ALL_PIDS: u32 = 1;
-const PROC_PIDFDVNODEPATHINFO: libc::c_int = 2;
+const PROC_PIDFDVNODEINFO: libc::c_int = 1;
 
 /// Device and inode: how the scan names a file.
 type FileId = (u32, u64);
@@ -523,14 +534,24 @@ fn file_id(s: &Snap) -> FileId {
 /// Result of one scan of all processes' open files.
 struct HolderScan {
     held: HashSet<FileId>,
-    /// Every process of this user could be inspected.
-    complete: bool,
+    /// The scan failed for a reason other than permission (the process list, a
+    /// listing that errored): nothing can be said about any file.
+    broken: bool,
+    /// Open files the kernel refused to describe (permission). They belong to
+    /// processes of this user in protected locations, or to processes of
+    /// others; the scan cannot tell whether one is ours.
+    unreadable: usize,
+    /// The policy: count unreadable files as not ours (lenient) or as possibly
+    /// ours (strict, the default).
+    ignore_unreadable: bool,
 }
 
 impl HolderScan {
-    /// Is the file possibly open somewhere? An incomplete scan says yes.
+    /// Is the file possibly open somewhere?
     fn holds(&self, s: &Snap) -> bool {
-        !self.complete || self.held.contains(&file_id(s))
+        self.broken
+            || (self.unreadable > 0 && !self.ignore_unreadable)
+            || self.held.contains(&file_id(s))
     }
 }
 
@@ -587,30 +608,40 @@ fn list_fds(pid: i32) -> Result<Option<Vec<libc::proc_fdinfo>>, i32> {
     Err(libc::EIO)
 }
 
-/// Owner of `pid`, if libproc will say.
+/// Owner of `pid`, if libproc will say. The short form of the process info is
+/// readable for processes of other users, where the full one is not.
 fn owner_of(pid: i32) -> Option<u32> {
-    // SAFETY: proc_bsdinfo is plain data; all-zero is valid.
-    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: proc_bsdshortinfo is plain data; all-zero is valid.
+    let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
     // SAFETY: `info` is `size` writable bytes.
-    let got =
-        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
-    (got == size).then_some(info.pbi_uid)
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    (got == size).then_some(info.pbsi_uid)
 }
 
 /// Which of `ids` are open in some process. Processes of other users that
 /// cannot be inspected are skipped: they cannot write files only this user can
 /// write. A process of this user that cannot be inspected makes the scan
 /// incomplete.
-fn scan_holders(ids: &HashSet<FileId>) -> HolderScan {
+fn scan_holders(ids: &HashSet<FileId>, ignore_unreadable: bool) -> HolderScan {
     let mut scan = HolderScan {
         held: HashSet::new(),
-        complete: true,
+        broken: false,
+        unreadable: 0,
+        ignore_unreadable,
     };
     // SAFETY: a null buffer with size 0 asks for the required size only.
     let need = unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
     if need <= 0 {
-        scan.complete = false;
+        scan.broken = true;
         return scan;
     }
     let slots = need as usize / std::mem::size_of::<i32>() + 256;
@@ -625,7 +656,7 @@ fn scan_holders(ids: &HashSet<FileId>) -> HolderScan {
         )
     };
     if got <= 0 {
-        scan.complete = false;
+        scan.broken = true;
         return scan;
     }
     pids.truncate(got as usize / std::mem::size_of::<i32>());
@@ -635,9 +666,14 @@ fn scan_holders(ids: &HashSet<FileId>) -> HolderScan {
         let fds = match list_fds(pid) {
             Ok(Some(f)) => f,
             Ok(None) => continue,
-            Err(_) => {
+            Err(e) => {
+                // Another user's process cannot write files only we can write.
                 if owner_of(pid).is_none_or(|uid| uid == me) {
-                    scan.complete = false;
+                    if matches!(e, libc::EPERM | libc::EACCES) {
+                        scan.unreadable += 1;
+                    } else {
+                        scan.broken = true;
+                    }
                 }
                 continue;
             }
@@ -647,15 +683,15 @@ fn scan_holders(ids: &HashSet<FileId>) -> HolderScan {
             .filter(|f| f.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32)
         {
             // SAFETY: plain data; all-zero is valid.
-            let mut info: VnodeFdInfoWithPath = unsafe { std::mem::zeroed() };
-            let size = std::mem::size_of::<VnodeFdInfoWithPath>() as libc::c_int;
+            let mut info: VnodeFdInfo = unsafe { std::mem::zeroed() };
+            let size = std::mem::size_of::<VnodeFdInfo>() as libc::c_int;
             clear_errno();
             // SAFETY: `info` is `size` writable bytes.
             let got = unsafe {
                 libc::proc_pidfdinfo(
                     pid,
                     fd.proc_fd,
-                    PROC_PIDFDVNODEPATHINFO,
+                    PROC_PIDFDVNODEINFO,
                     (&raw mut info).cast(),
                     size,
                 )
@@ -664,14 +700,12 @@ fn scan_holders(ids: &HashSet<FileId>) -> HolderScan {
                 match libproc_errno() {
                     // Closed since the list was taken, or the process left.
                     libc::EBADF | libc::ENOENT | libc::ESRCH => {}
-                    _ => scan.complete = false,
+                    libc::EPERM | libc::EACCES => scan.unreadable += 1,
+                    _ => scan.broken = true,
                 }
                 continue;
             }
-            let id = (
-                info.pvip.vip_vi.vi_stat.vst_dev,
-                info.pvip.vip_vi.vi_stat.vst_ino,
-            );
+            let id = (info.pvi.vi_stat.vst_dev, info.pvi.vi_stat.vst_ino);
             if ids.contains(&id) {
                 scan.held.insert(id);
             }
@@ -702,17 +736,31 @@ struct Swapped {
 /// Re-shares `jobs` against `bases` (other checkouts of the repository on the
 /// same volume). One outcome per job, in order. See the module docs.
 pub(crate) fn run(env: &Env<'_>, jobs: &[Job], bases: &[PathBuf]) -> Vec<Outcome> {
-    let all = |o: fn() -> Outcome| jobs.iter().map(|_| o()).collect::<Vec<_>>();
-    match (env.idle)(env.wt, env.cfg.settle) {
-        Idle::Yes => {}
-        Idle::No(_) => return all(|| Outcome::Skipped(SkipReason::NotIdle)),
-        Idle::Unknown => return all(|| Outcome::Skipped(SkipReason::IdleUnknown)),
-    }
-
     let mut out: Vec<Option<Outcome>> = jobs.iter().map(|_| None).collect();
+    // Read-only refusals first, whatever the worktree is doing.
+    for (idx, job) in jobs.iter().enumerate() {
+        if let Err(o) = precheck(env, job, bases) {
+            out[idx] = Some(o);
+        }
+    }
+    if out.iter().any(Option::is_none) {
+        let refusal = match (env.idle)(env.wt, env.cfg.settle) {
+            Idle::Yes => None,
+            Idle::No(_) => Some(SkipReason::NotIdle),
+            Idle::Unknown => Some(SkipReason::IdleUnknown),
+        };
+        if let Some(reason) = refusal {
+            for slot in out.iter_mut().filter(|o| o.is_none()) {
+                *slot = Some(Outcome::Skipped(reason));
+            }
+        }
+    }
     let mut swapped: Vec<Swapped> = Vec::new();
     let mut started = false;
     for (idx, job) in jobs.iter().enumerate() {
+        if out[idx].is_some() {
+            continue;
+        }
         match prepare_and_swap(env, job, idx, bases, &mut started) {
             Ok(sw) => swapped.push(sw),
             Err(o) => out[idx] = Some(o),
@@ -751,7 +799,7 @@ fn check_all(env: &Env<'_>, swapped: Vec<Swapped>) -> Vec<(usize, Outcome)> {
         .iter()
         .flat_map(|sw| [file_id(&sw.orig), file_id(&sw.clone)])
         .collect();
-    let holders = scan_holders(&ids);
+    let holders = scan_holders(&ids, env.cfg.ignore_unreadable);
     swapped
         .into_iter()
         .map(|sw| {
@@ -759,6 +807,48 @@ fn check_all(env: &Env<'_>, swapped: Vec<Swapped>) -> Vec<(usize, Outcome)> {
             (idx, settle(env, sw, &holders))
         })
         .collect()
+}
+
+/// Every refusal that needs only reading: not a regular file, not what the
+/// caller observed, something that makes a swap unsafe, nothing to share, or
+/// already sharing with a base. Run before the idle gate, so a stale request is
+/// answered as stale whatever the worktree is doing.
+fn precheck(env: &Env<'_>, job: &Job, bases: &[PathBuf]) -> Result<(), Outcome> {
+    let skip = |r| Err(Outcome::Skipped(r));
+    let target = env.wt.join(&job.rel);
+    if target.parent().is_none() || target.file_name().is_none() {
+        return skip(SkipReason::NotACandidate);
+    }
+    let Ok(meta) = fs::symlink_metadata(&target) else {
+        return skip(SkipReason::ChangedSinceObserved);
+    };
+    if !meta.is_file() {
+        return skip(SkipReason::NotRegularFile);
+    }
+    if crate::clone::backend::expectation_of(&meta) != job.expect {
+        return skip(SkipReason::ChangedSinceObserved);
+    }
+    // Swapping would change what other names, owners or flags see. (Extended
+    // attributes are copied onto the new file instead.)
+    // SAFETY: geteuid has no arguments.
+    if meta.nlink() > 1 || meta.uid() != unsafe { libc::geteuid() } || meta.st_flags() != 0 {
+        return skip(SkipReason::Unsupported);
+    }
+    if meta.len() == 0 {
+        return skip(SkipReason::NoMatchingBase);
+    }
+    // Already the same blocks as a base?
+    if let Some(mine) = extents(&target) {
+        let span = span_bytes(&mine);
+        for base in bases {
+            if let Some(theirs) = extents(&base.join(&job.rel)) {
+                if span > 0 && overlap_bytes(&mine, &theirs) == span {
+                    return skip(SkipReason::AlreadyShared);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Everything up to and including the swap of one file. `Err` is the file's
@@ -785,26 +875,7 @@ fn prepare_and_swap(
     if observed(&meta) != job.expect {
         return skip(SkipReason::ChangedSinceObserved);
     }
-    // Swapping would change what other names, owners or flags see. (Extended
-    // attributes are copied onto the new file instead.)
-    // SAFETY: geteuid has no arguments.
-    if meta.nlink() > 1 || meta.uid() != unsafe { libc::geteuid() } || meta.st_flags() != 0 {
-        return skip(SkipReason::Unsupported);
-    }
-    if meta.len() == 0 {
-        return skip(SkipReason::NoMatchingBase);
-    }
-    // Already the same blocks as a base?
-    if let Some(mine) = extents(&target) {
-        let span = span_bytes(&mine);
-        for base in bases {
-            if let Some(theirs) = extents(&base.join(&job.rel)) {
-                if span > 0 && overlap_bytes(&mine, &theirs) == span {
-                    return skip(SkipReason::AlreadyShared);
-                }
-            }
-        }
-    }
+    precheck(env, job, bases)?;
     let Ok(parent_meta) = fs::symlink_metadata(parent) else {
         return skip(SkipReason::ChangedSinceObserved);
     };
@@ -1004,9 +1075,19 @@ fn swap_back(env: &Env<'_>, sw: &Swapped, reason: SkipReason) -> Outcome {
     let tmp_path = sw.parent.join(&sw.tmp);
     // The new copy is unreachable by name now; whoever held it already does.
     let now = snap(&tmp_path);
-    let unchanged = now == Some(sw.clone);
+    // A rename changes ctime by itself, so compare identity, size and mtime.
+    let unchanged = now.is_some_and(|n| {
+        (n.dev, n.ino, n.regular, n.size, n.mtime_ns)
+            == (
+                sw.clone.dev,
+                sw.clone.ino,
+                sw.clone.regular,
+                sw.clone.size,
+                sw.clone.mtime_ns,
+            )
+    });
     let ids: HashSet<FileId> = [file_id(&sw.clone)].into();
-    if unchanged && !scan_holders(&ids).holds(&sw.clone) {
+    if unchanged && !scan_holders(&ids, env.cfg.ignore_unreadable).holds(&sw.clone) {
         if let Ok(dir) = DirFd::open(&sw.parent, sw.parent_id) {
             let _ = dir.unlink(&sw.tmp);
         }
