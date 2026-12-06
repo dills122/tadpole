@@ -45,7 +45,7 @@ Each line is pinned by a test in the item named in brackets.
 | `crates/daemon/` | 2.x | Service, registry, reconcile, RPC |
 | `crates/cli/` | 2.5 | `treepool` command |
 | `crates/git-shim/` | 1.6 | The scoped `git` wrapper |
-| `crates/conformance/` | 0.4–0.6 and scenario items | Fixtures, oracle, scenario runner |
+| `crates/conformance/` | 0.4–0.6, 0.8 and scenario items | Fixtures, oracle, scenario runner, physical measurement (0.8 added 2026-12-05 [S59]) |
 | `api/schema.json`, `api/golden/` | 0.3 | RPC schema and golden messages |
 | `app/` | 3.x, 4.6, 5.5 | SwiftUI app |
 | `vfs/` | V.x | Track V code. Never touches `crates/core/src/clone/` |
@@ -81,7 +81,7 @@ RPC methods (JSON-RPC 2.0, schema in `api/schema.json`, version string `treepool
 |---|---|---|
 | A · Core clone backend | 1.1–1.5, 1.9–1.11 | Gate 0 |
 | B · Shim | 1.6 | 0.2, 1.3 |
-| C · Conformance | 0.4–0.6, 1.7, 1.8, 1.12 | 0.2 |
+| C · Conformance | 0.4–0.6, 0.8, 1.7, 1.8, 1.12 | 0.2 (0.8 after 0.5) |
 | D · Daemon | 2.1–2.9 | 0.3, then per item |
 | E · App | 3.x, 4.6, 5.5 | 0.3 (builds against the stub daemon) |
 | F · Guidance | 4.1–4.5 | 1.3, 2.1 |
@@ -92,6 +92,8 @@ RPC methods (JSON-RPC 2.0, schema in `api/schema.json`, version string `treepool
 ---
 
 ## Phase 0 · Foundations (0.1 first, then 0.2–0.6 in parallel where dependencies allow, then Gate 0)
+
+Gate 0 ran 2026-12-05 ([gate-0.md](../../gates/gate-0.md)). Item 0.8 was added at that gate and is not part of it: it lands before 1.7 and 1.8.
 
 Phase 0 build is authorized by the owner as of 2026-12-05 [S58]. Later phases are authorized at each gate.
 
@@ -132,8 +134,16 @@ Phase 0 build is authorized by the owner as of 2026-12-05 [S58]. Later phases ar
 - **Depends on:** 0.2, 0.5.
 
 ### 0.7 Gate 0 review
+- **Status: Gate 0 done 2026-12-05.** Result, frozen commit `1feaec7aae92fc9316fe323750843b5fa3600c75`, evidence and the nine owner decisions are in [gate-0.md](../../gates/gate-0.md) [S59].
 - **Depends on:** 0.2, 0.3, 0.6.
 - **Action:** the owner reviews the trait, types and API schema. Record the result in `docs/gates/gate-0.md` with the frozen commit. Both tracks start only after this.
+
+### 0.8 Physical extent measurement (added 2026-12-05 [S59])
+- **Owns:** `crates/conformance/src/physical.rs`.
+- **Produces:** the measurement of shared bytes for the oracle and for conformance. Physical extents come from `F_LOG2PHYS_EXT`. A file whose extents cannot be mapped is classified `Unmeasurable`, never guessed. Ground truth is the free-space delta on an isolated `hdiutil` APFS volume. `st_blocks` is reported only as a labelled allocated-unshared upper bound, never as shared bytes. The measurement stays independent of the production space accounting in item 4.1.
+- **Test:** on an isolated `hdiutil` APFS volume, a clone pair and an independent copy of the same file give shared bytes and a free-space delta that agree within an error bound set before the run. An unmappable file reports `Unmeasurable`. Record whether `hdiutil` can create the volume on CI. If it cannot, record that and run the ground-truth test locally only.
+- **Depends on:** 0.5. **Lands before:** 1.7 and 1.8. Item 1.5's `inspect` test uses it.
+- **Refines, does not replace:** the `physical allocation` capture in item 0.5. Item 0.5's text stays as written.
 
 ---
 
@@ -142,6 +152,7 @@ Phase 0 build is authorized by the owner as of 2026-12-05 [S58]. Later phases ar
 ### 1.1 Volume probe
 - **Owns:** `crates/core/src/clone/probe.rs`. **Produces:** `probe(path) -> Capability { apfs: bool, clone_ok: bool, volume_id }`.
 - **Test:** real clone test in a scratch dir succeeds. A path on another volume or a non-APFS image reports `clone_ok: false`. An unmounted path returns `Unknown`, never an error that deletes anything. **Pins review focus 5.**
+- **Gate 0 note (2026-12-05 [S59]):** the trait returns the frozen `Capability { volume, support }`. This item keeps `{ apfs, clone_ok, volume_id }` internally and maps it onto that type. See [gate-0.md](../../gates/gate-0.md).
 - **Depends on:** 0.2.
 
 ### 1.2 Verified clone primitive
@@ -166,23 +177,28 @@ Phase 0 build is authorized by the owner as of 2026-12-05 [S58]. Later phases ar
 - **Owns:** `crates/core/src/clone/backend.rs`.
 - **Produces:** `CloneBackend: StorageBackend` implementing `probe`, `create_view`, `inspect`, `release`. Sequence from the design: register with `--no-checkout`, select a matching source, clone verified files into staging, publish only operation-owned paths, let Git fill the rest, refresh the index with Git. Per-repository lock. No half-built worktree visible.
 - **Test:** passes `backend_contract`. Disk full mid-clone leaves a recoverable, visible state. Two concurrent requests for the same branch name produce one winner and one clear error. **Pins review focus 2 and 3.**
-- **Depends on:** 1.2, 1.4, 0.2.
+- **Acceptance (added 2026-12-05 [S59]):** `backend_contract` runs with `ContractOptions::real_backend()` (`expect_candidates` true), so zero reshare candidates fails the contract instead of skipping the check. The `inspect` test measures shared bytes with item 0.8.
+- **Gate 0 note (2026-12-05 [S59]):** `CreateRequest.repo` is resolved by an injected `RepoResolver` (repo id to common dir) given to `CloneBackend` at construction. The conformance runner supplies a resolver that treats the id as a path. The trait is unchanged.
+- **Depends on:** 1.2, 1.4, 0.2, and 0.8 for the `inspect` test.
 
 ### 1.6 `git-shim`
 - **Owns:** `crates/git-shim/`.
 - **Produces:** binary named `git`. Parses repeated `-C`, `-c`, global options and only the supported `worktree add` forms. All else `exec`s the pinned real Git with original argv, cwd, stdio and environment. Recursion guard via env marker. Pinned path from config.
 - **Test:** bare git, `-C`, `-c`, `--detach`, `-b`, `--no-checkout`, absolute-path bypass and an unknown option all behave as documented. Exit status and output match real Git on every passthrough.
+- **Gate 0 note (2026-12-05 [S59]):** the scenario runner needs a shim arm option. It is added as a runner change request to the owner of item 0.6 when this item starts, not edited in place.
 - **Depends on:** 0.2, 1.3.
 
 ### 1.7 Parity suite on the clone arm
 - **Owns:** `crates/conformance/traces/parity/`. **Produces:** the 15 parity cases from [spikes/parity.py](../../spikes/parity.py) as traces, plus S1 and S2.
 - **Test:** the clone backend equals the oracle at every step. **Scenarios:** S1, S2.
-- **Depends on:** 0.6, 1.5.
+- **Acceptance (added 2026-12-05 [S59]):** the clone backend passes `backend_contract` with `ContractOptions::real_backend()`. S2 includes the idle-disk return: after the restore and rewrite, disk returns toward baseline once idle, measured with item 0.8. The S2 trace from item 0.6 has no such step, so it is added here.
+- **Depends on:** 0.6, 1.5, 0.8.
 
 ### 1.8 Burst, conflicting edits, parallel writers
 - **Owns:** `crates/conformance/traces/swarm/`. **Produces:** S3, S4, S5 on the clone arm at 10 worktrees.
 - **Test:** ten requests in one second at two revisions while main moves. Ten agents edit overlapping files. One worktree has an editor, a build and a formatter writing at once including mmap and atomic saves. **Pins review focus 3.**
-- **Depends on:** 1.5, 1.6.
+- **Acceptance (added 2026-12-05 [S59]):** the clone backend passes `backend_contract` with `ContractOptions::real_backend()`. The S2 idle-disk return (see item 1.7) is checked again at 10 worktrees, measured with item 0.8.
+- **Depends on:** 1.5, 1.6, 0.8.
 
 ### 1.9 Idle detector
 - **Owns:** `crates/core/src/clone/idle.rs`. **Produces:** `is_idle(worktree: &Path, settle: Duration) -> Idle` using libproc: no process cwd or open file in the worktree and no change during the settle period. `Idle::{Yes, No(reason), Unknown}`.
