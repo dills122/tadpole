@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde_json::{json, Map, Value};
 use treepool_core::types::RepoId;
 
-use crate::registry::{Registry, RegistryError};
+use crate::registry::{Registry, RegistryError, RepoSettingsChange, SettingsChange};
 
 #[cfg(test)]
 mod tests;
@@ -838,48 +838,48 @@ impl Server {
             .map(validate_repo_patch)
             .transpose()?;
 
-        let mut events = Vec::new();
-        let result = {
-            let mut reg = self.registry();
-            let repo_id = match &repo_patch {
-                Some(p) => {
-                    let id = RepoId::new(p.repo_id.clone());
-                    if reg.repo(&id)?.is_none() {
-                        return Err(RpcError::repo_not_found(&p.repo_id));
-                    }
-                    Some(id)
-                }
-                None => None,
-            };
-            if let Some(fields) = &app_patch {
-                for (key, value) in fields {
-                    reg.set_app_setting(key, value)?;
-                }
-                if !fields.is_empty() {
-                    events.push(json!({"scope": "app", "repo_id": Value::Null}));
+        let app_fields = app_patch.unwrap_or_default();
+        let repo_changes = repo_patch.as_ref().map(|p| {
+            let mut changes = Vec::new();
+            for (key, change) in [
+                ("inactivity_days", &p.inactivity_days),
+                ("merge_target", &p.merge_target),
+            ] {
+                if let Some(change) = change {
+                    changes.push((key.to_owned(), change.clone()));
                 }
             }
-            if let (Some(p), Some(id)) = (&repo_patch, &repo_id) {
-                let mut changed = false;
-                for (key, change) in [
-                    ("inactivity_days", &p.inactivity_days),
-                    ("merge_target", &p.merge_target),
-                ] {
-                    match change {
-                        None => {}
-                        Some(None) => {
-                            reg.clear_repo_setting(id, key)?;
-                            changed = true;
-                        }
-                        Some(Some(v)) => {
-                            reg.set_repo_setting(id, key, v)?;
-                            changed = true;
-                        }
-                    }
+            RepoSettingsChange {
+                repo: RepoId::new(p.repo_id.clone()),
+                changes,
+            }
+        });
+
+        let mut events = Vec::new();
+        if !app_fields.is_empty() {
+            events.push(json!({"scope": "app", "repo_id": Value::Null}));
+        }
+        if let Some(r) = repo_changes.as_ref().filter(|r| !r.changes.is_empty()) {
+            events.push(json!({"scope": "repo", "repo_id": r.repo.as_str()}));
+        }
+        let change = SettingsChange {
+            app: app_fields
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect(),
+            repo: repo_changes,
+        };
+
+        // One transaction: the app and repository parts land together or not at all.
+        let result = {
+            let mut reg = self.registry();
+            match reg.apply_settings(&change) {
+                Ok(()) => {}
+                Err(RegistryError::NotFound(_)) => {
+                    let id = change.repo.as_ref().map_or("", |r| r.repo.as_str());
+                    return Err(RpcError::repo_not_found(id));
                 }
-                if changed {
-                    events.push(json!({"scope": "repo", "repo_id": id.as_str()}));
-                }
+                Err(e) => return Err(e.into()),
             }
             json!({
                 "app": app_settings_value(&reg)?,

@@ -549,6 +549,100 @@ fn settings_inherit_override_and_clear() {
     ));
 }
 
+type RepoChanges<'a> = (&'a RepoId, Vec<(&'a str, Option<serde_json::Value>)>);
+
+fn change(app: Vec<(&str, serde_json::Value)>, repo: Option<RepoChanges<'_>>) -> SettingsChange {
+    SettingsChange {
+        app: app.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
+        repo: repo.map(|(id, changes)| RepoSettingsChange {
+            repo: id.clone(),
+            changes: changes
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect(),
+        }),
+    }
+}
+
+#[test]
+fn apply_settings_writes_app_and_repo_changes_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = open(dir.path());
+    let repo = repo_record("/a/.git");
+    reg.upsert_repo(&repo).unwrap();
+    reg.set_repo_setting(&repo.id, "inactivity_days", &json!(14))
+        .unwrap();
+
+    let c = change(
+        vec![
+            ("inactivity_days", json!(45)),
+            ("launch_at_login", json!(true)),
+        ],
+        Some((
+            &repo.id,
+            vec![
+                ("inactivity_days", None),
+                ("merge_target", Some(json!("origin/develop"))),
+            ],
+        )),
+    );
+    reg.apply_settings(&c).unwrap();
+
+    assert_eq!(reg.app_setting("inactivity_days").unwrap(), Some(json!(45)));
+    assert_eq!(
+        reg.app_setting("launch_at_login").unwrap(),
+        Some(json!(true))
+    );
+    let overrides = reg.repo_settings(&repo.id).unwrap();
+    assert_eq!(overrides.get("inactivity_days"), None, "cleared");
+    assert_eq!(
+        overrides.get("merge_target"),
+        Some(&json!("origin/develop"))
+    );
+}
+
+#[test]
+fn apply_settings_for_an_unknown_repo_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = open(dir.path());
+    let ghost = derive_repo_id(Path::new("/ghost/.git"));
+    let c = change(
+        vec![("inactivity_days", json!(99))],
+        Some((&ghost, vec![("merge_target", Some(json!("x")))])),
+    );
+    assert!(matches!(
+        reg.apply_settings(&c),
+        Err(RegistryError::NotFound(_))
+    ));
+    assert_eq!(reg.app_setting("inactivity_days").unwrap(), None);
+}
+
+#[test]
+fn apply_settings_rolls_back_every_write_when_one_fails_midway() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = open(dir.path());
+    let repo = repo_record("/a/.git");
+    reg.upsert_repo(&repo).unwrap();
+    reg.set_app_setting("inactivity_days", &json!(30)).unwrap();
+    // The app writes succeed, then the repository write hits a missing table.
+    reg.conn.execute_batch("DROP TABLE repo_setting").unwrap();
+
+    let c = change(
+        vec![
+            ("inactivity_days", json!(99)),
+            ("launch_at_login", json!(true)),
+        ],
+        Some((&repo.id, vec![("merge_target", Some(json!("x")))])),
+    );
+    assert!(reg.apply_settings(&c).is_err());
+    assert_eq!(
+        reg.app_setting("inactivity_days").unwrap(),
+        Some(json!(30)),
+        "earlier writes are rolled back"
+    );
+    assert_eq!(reg.app_setting("launch_at_login").unwrap(), None);
+}
+
 #[test]
 fn counters_add_and_persist() {
     let dir = tempfile::tempdir().unwrap();

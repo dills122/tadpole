@@ -224,6 +224,22 @@ pub struct ResolvedSetting {
     pub repo_override: Option<Value>,
 }
 
+/// A per-repository part of a [`SettingsChange`]: `Some(value)` sets an override,
+/// `None` clears it so the app value applies again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepoSettingsChange {
+    pub repo: RepoId,
+    pub changes: Vec<(String, Option<Value>)>,
+}
+
+/// Several settings written together by [`Registry::apply_settings`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SettingsChange {
+    /// App-level values to set.
+    pub app: Vec<(String, Value)>,
+    pub repo: Option<RepoSettingsChange>,
+}
+
 /// Everything in the registry that lives in the Git-derived tables, owner state included.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
@@ -772,6 +788,45 @@ impl Registry {
             "DELETE FROM repo_setting WHERE repo_id = ?1 AND key = ?2",
             params![repo.as_str(), key],
         )?;
+        Ok(())
+    }
+
+    /// Write app settings and one repository's overrides in a single transaction. Either
+    /// every change lands or none does. The repository must exist, otherwise nothing is
+    /// written and the error is [`RegistryError::NotFound`].
+    pub fn apply_settings(&mut self, change: &SettingsChange) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        if let Some(r) = &change.repo {
+            let n: i64 = tx.query_row(
+                "SELECT count(*) FROM repository WHERE repo_id = ?1",
+                [r.repo.as_str()],
+                |row| row.get(0),
+            )?;
+            require_one(n as usize, || format!("repository {}", r.repo))?;
+        }
+        for (key, value) in &change.app {
+            tx.execute(
+                "INSERT INTO app_setting (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = ?2",
+                params![key, value.to_string()],
+            )?;
+        }
+        if let Some(r) = &change.repo {
+            for (key, value) in &r.changes {
+                match value {
+                    Some(v) => tx.execute(
+                        "INSERT INTO repo_setting (repo_id, key, value) VALUES (?1, ?2, ?3)
+                         ON CONFLICT (repo_id, key) DO UPDATE SET value = ?3",
+                        params![r.repo.as_str(), key, v.to_string()],
+                    )?,
+                    None => tx.execute(
+                        "DELETE FROM repo_setting WHERE repo_id = ?1 AND key = ?2",
+                        params![r.repo.as_str(), key],
+                    )?,
+                };
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
