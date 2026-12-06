@@ -199,6 +199,30 @@ LIMIT_NOTE = {"status": "owner", "build": "owner", "scan": "PROVISIONAL (orchest
 FIRST_FILE_EXPECT = "target/\n*.log\nout/\n"
 
 
+def communicate_probing(p, first_wait, limit, on_first_timeout):
+    """communicate() that never leaves the pipes unread.
+
+    Waits up to `first_wait` s with the pipes being drained. If the process is still
+    running then, calls `on_first_timeout()` once and keeps waiting up to `limit` s in
+    total, then kills it. Returns (stdout, stderr, timed_out). A bare `p.wait()` here
+    would block a process that has filled a pipe and report that as slowness.
+    """
+    t0 = time.monotonic()
+    try:
+        out, err = p.communicate(timeout=first_wait)
+        return out, err, False
+    except subprocess.TimeoutExpired:
+        pass
+    on_first_timeout()
+    try:
+        out, err = p.communicate(timeout=max(1, limit - (time.monotonic() - t0)))
+        return out, err, False
+    except subprocess.TimeoutExpired:
+        p.kill()
+        out, err = p.communicate()
+        return out, err, True
+
+
 class PermissionBlocked(Exception):
     pass
 
@@ -430,10 +454,10 @@ class Run:
                     if k == 0:
                         rec["first_pass"][arm] = round(dt, 3)
                     self.emit("warmup", work=work, mode=mode, arm=arm, k=k, seconds=round(dt, 3))
-                    if arm == "nfs" and dt > SLOW_ABORT_S:
-                        return self.slow_abort(work, mode, out, rec, dt)
                     for e in errs:
                         self.fail(f"{work}/{mode}/{arm}/warmup", e)
+                    if arm == "nfs" and dt > SLOW_ABORT_S:
+                        return self.slow_abort(work, mode, out, rec, dt)
             for t in range(n):
                 order = ("plain", "nfs") if t % 2 == 0 else ("nfs", "plain")
                 for arm in [a for a in order if a in arms]:
@@ -445,12 +469,11 @@ class Run:
                         srv = self.sampler_stop()
                         rec["server"].append(srv)
                     rec[arm].append(round(dt, 3))
-                    if arm == "nfs" and dt > SLOW_ABORT_S:
-                        self.emit("trial", work=work, mode=mode, arm=arm, trial=t, seconds=round(dt, 3), server=srv)
-                        return self.slow_abort(work, mode, out, rec, dt)
                     self.emit("trial", work=work, mode=mode, arm=arm, trial=t, seconds=round(dt, 3), server=srv)
                     for e in errs:
                         self.fail(f"{work}/{mode}/{arm}/trial{t}", e)
+                    if arm == "nfs" and dt > SLOW_ABORT_S:
+                        return self.slow_abort(work, mode, out, rec, dt)
                     if self.server and self.server.poll() is not None:
                         raise RuntimeError("server died")
                 self.res["workloads"][work] = {"trials": n, "warmups": w, "modes": {**out["modes"], mode: rec}}
@@ -706,26 +729,20 @@ class Run:
             t0 = time.monotonic()
             p = subprocess.Popen(["git", "-C", str(mp), "status", "--porcelain"], env=env if k == 0 else genv(),
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            sampled = None
-            if k == 0:
-                try:
-                    p.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    sampled = subprocess.Popen(["sample", str(self.pid), "10", "-file", str(self.out / "server-sample.txt")],
-                                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            try:
-                out, err = p.communicate(timeout=max(1, limit - (time.monotonic() - t0)))
-                timed_out = False
-            except subprocess.TimeoutExpired:
-                p.kill()
-                out, err = p.communicate()
-                timed_out = True
+            sampled = []
+
+            def start_sample():
+                sampled.append(subprocess.Popen(["sample", str(self.pid), "10", "-file", str(self.out / "server-sample.txt")],
+                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            # Only the first status is sampled, and only if it is still running after 15 s
+            # (the pipes are drained meanwhile, so output size cannot look like slowness).
+            out, err, timed_out = communicate_probing(p, 15 if k == 0 else limit, limit, start_sample if k == 0 else (lambda: None))
             secs = round(time.monotonic() - t0, 2)
-            if sampled:
+            for sp in sampled:
                 try:
-                    sampled.wait(timeout=15)
+                    sp.wait(timeout=15)
                 except subprocess.TimeoutExpired:
-                    sampled.kill()
+                    sp.kill()
             lines = out.decode(errors="replace").splitlines()
             runs.append({"which": k + 1, "seconds": secs, "timed_out": timed_out, "rc": p.returncode,
                          "modified_lines": len(lines), "first_lines": lines[:5],
