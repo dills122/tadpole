@@ -1,353 +1,26 @@
 import Foundation
 import XCTest
+@testable import TreepoolClient
 
 // Backlog item 0.3. Decodes the same golden files the Rust schema test validates
 // (api/golden/*.json), re-encodes them, and requires the result to equal the file.
 // A field the models do not know, or a value they cannot represent, fails the test.
-// The models below are test-local. Item 3.1 replaces them with the app's client models.
-
-// MARK: - Envelopes
-
-enum RequestId: Codable, Equatable {
-    case int(Int)
-    case string(String)
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        if let i = try? c.decode(Int.self) { self = .int(i) }
-        else { self = .string(try c.decode(String.self)) }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
-        switch self {
-        case .int(let i): try c.encode(i)
-        case .string(let s): try c.encode(s)
-        }
-    }
-}
-
-struct Request<P: Codable>: Codable {
-    let jsonrpc: String
-    let treepool: String
-    let id: RequestId
-    let method: String
-    let params: P
-    let stubError: String?
-}
-
-struct Response<R: Codable>: Codable {
-    let jsonrpc: String
-    let id: RequestId
-    let result: R
-}
-
-struct Notification<P: Codable>: Codable {
-    let jsonrpc: String
-    let method: String
-    let params: P
-}
-
-struct ErrorDetails: Codable {
-    let supported: [String]?
-    let requested: String?
-    let field: String?
-    let repoId: String?
-    let worktreeIds: [String]?
-    let volumeId: String?
-    let path: String?
-    let neededBytes: Int?
-    let availableBytes: Int?
-}
-
-struct ErrorData: Codable {
-    let kind: String
-    let details: ErrorDetails?
-}
-
-struct RPCError: Codable {
-    let code: Int
-    let message: String
-    let data: ErrorData
-}
-
-struct ErrorResponse: Codable {
-    let jsonrpc: String
-    let id: RequestId?
-    let error: RPCError
-}
-
-// MARK: - Domain
-
-enum Backend: String, Codable { case clone, vfs }
-enum Management: String, Codable { case enabled, paused }
-enum Availability: String, Codable { case available, moved, volume_offline, unknown }
-enum CoverageState: String, Codable { case managed, pending, missed, unmanaged, unknown }
-enum PendingReason: String, Codable { case busy_process, recent_change, awaiting_settle, permission_unknown }
-enum WorktreeKind: String, Codable { case main, linked }
-enum Presence: String, Codable { case present, missing, volume_offline, unknown }
-enum ChangeState: String, Codable { case clean, changes, unknown }
-enum MergeState: String, Codable { case included, not_confirmed, unknown }
-enum ActivityState: String, Codable { case active, idle, unknown }
-enum CleanupGroup: String, Codable { case current, needs_review, ready_to_remove }
-enum CleanupReason: String, Codable {
-    case recently_active, idle_beyond_threshold, integration_confirmed, integration_unconfirmed
-    case integration_unknown, local_data, commits_at_risk, activity_unknown, busy, unavailable
-    case new_branch_at_old_commit, protected
-}
-enum Protection: String, Codable { case main, locked }
-enum RemovalBlocker: String, Codable { case main, locked, busy, changing, unavailable }
-enum RemovalStatus: String, Codable { case removed, skipped, failed }
-enum RemovalReason: String, Codable { case protected, busy, changed, unavailable, git_refused, error }
-enum LowSpaceMode: String, Codable { case warn, decline }
-enum AttentionKind: String, Codable { case missed_coverage, daemon_trouble, low_space, volume_offline, repo_moved }
-enum RegistryState: String, Codable { case ok, rebuilding, error }
-enum Topic: String, Codable { case repos, worktrees, attention, settings }
-enum Change: String, Codable { case added, updated, removed }
-enum WorktreeField: String, Codable { case presence, coverage, local_changes, merge, activity, cleanup, space }
-enum Scope: String, Codable { case app, repo }
-enum ResyncReason: String, Codable { case events_dropped, daemon_restarted }
-
-struct Volume: Codable {
-    let id: String
-    let mountPath: String
-    let online: Bool
-    let apfs: Bool?
-    let freeBytes: Int?
-}
-
-struct RepoCounts: Codable {
-    let worktrees, managed, pending, missed, unmanaged, unknown, needsReview, readyToRemove: Int
-}
-
-struct Repo: Codable {
-    let id, displayName, commonDir, primaryPath, volumeId: String
-    let backend: Backend
-    let management: Management
-    let availability: Availability
-    let counts: RepoCounts
-    let mergeTarget: String?
-    let inactivityDaysOverride: Int?
-}
-
-struct Coverage: Codable {
-    let state: CoverageState
-    let reason: PendingReason?
-}
-
-struct LocalChanges: Codable {
-    let state: ChangeState
-    let staged, unstaged, untracked, ignored: Bool?
-}
-
-struct MergeStatus: Codable {
-    let state: MergeState
-    let target: String?
-    let checkedAt: String?
-    let stale: Bool
-}
-
-struct Activity: Codable {
-    let state: ActivityState
-    let lastObserved: String?
-    let inactiveDays: Int?
-}
-
-struct Cleanup: Codable {
-    let group: CleanupGroup
-    let reasons: [CleanupReason]
-}
-
-struct WorktreeSpace: Codable {
-    let sharedBytes, privateBytes, estimatedReclaimableBytes: Int
-}
-
-struct Worktree: Codable {
-    let id, repoId, path: String
-    let kind: WorktreeKind
-    let branch: String?
-    let head: String
-    let detached: Bool
-    let presence: Presence
-    let coverage: Coverage
-    let localChanges: LocalChanges
-    let merge: MergeStatus
-    let activity: Activity
-    let protections: [Protection]
-    let cleanup: Cleanup
-    let space: WorktreeSpace
-}
-
-struct LocalData: Codable {
-    let stagedFiles, unstagedFiles, untrackedFiles, ignoredFiles: Int?
-}
-
-struct WorktreeDetails: Codable {
-    let adminId: String
-    let locked: Bool
-    let lockReason: String?
-    let nestedRepositories: [String]
-    let commitsAtRisk: Int?
-    let localData: LocalData
-}
-
-struct RemovalPreview: Codable {
-    let worktreeId, path: String
-    let localData: LocalData
-    let commitsAtRisk: Int?
-    let blockers: [RemovalBlocker]
-    let nestedRepositories: [String]
-    let estimatedReclaimableBytes: Int
-}
-
-struct RemovalResult: Codable {
-    let worktreeId, path: String
-    let status: RemovalStatus
-    let reason: RemovalReason?
-    let estimatedBytes: Int
-    let measuredReclaimedBytes: Int?
-    let pendingFreeBytes: Int
-}
-
-struct CleanupCandidate: Codable {
-    let worktree: Worktree
-    let selectable: Bool
-}
-
-struct VolumeMinimum: Codable { let volumeId: String; let minimumFreeBytes: Int }
-struct NotificationPrefs: Codable { let attention, cleanup: Bool }
-struct LowSpace: Codable { let mode: LowSpaceMode; let volumeMinimums: [VolumeMinimum] }
-
-struct AppSettings: Codable {
-    let inactivityDays: Int
-    let launchAtLogin: Bool
-    let notifications: NotificationPrefs
-    let lowSpace: LowSpace
-}
-
-struct AppSettingsPatch: Codable {
-    let inactivityDays: Int?
-    let launchAtLogin: Bool?
-    let notifications: NotificationPrefs?
-    let lowSpace: LowSpace?
-}
-
-struct RepoOverride: Codable {
-    let repoId: String
-    let inactivityDays: Int?
-    let mergeTarget: String?
-}
-
-struct SettingsView: Codable {
-    let app: AppSettings
-    let repoOverrides: [RepoOverride]
-}
-
-/// One setting that supports a per-repo override. `repoOverride` is nil (JSON null)
-/// when the repository inherits, or when settings.get had no repo_id.
-struct ResolvedSetting<V: Codable>: Codable {
-    let effective: V?
-    let appDefault: V?
-    let repoOverride: V?
-}
-
-struct ResolvedSettings: Codable {
-    let inactivityDays: ResolvedSetting<Int>
-    let mergeTarget: ResolvedSetting<String>
-}
-
-struct SettingsGetResult: Codable {
-    let app: AppSettings
-    let repoOverrides: [RepoOverride]
-    let repoId: String?
-    let resolved: ResolvedSettings
-}
-
-struct AttentionItem: Codable {
-    let kind: AttentionKind
-    let repoId, worktreeId, volumeId: String?
-}
-
-struct DaemonInfo: Codable { let version: String; let pid: Int; let startedAt: String; let uptimeSeconds: Int }
-struct RegistryInfo: Codable { let state: RegistryState; let schemaVersion: Int }
-struct StatusCounts: Codable { let repos, worktrees, managed, pending, missed, unmanaged, unknown: Int }
-struct LauncherCoverage: Codable { let launcher: String; let coverage: Coverage }
-
-// MARK: - Params and results
-
-struct Empty: Codable {}
-struct SettingsGetParams: Codable { let repoId: String? }
-struct ReposListParams: Codable { let volumeId: String? }
-struct ReposListResult: Codable { let repos: [Repo]; let volumes: [Volume] }
-struct RepoIdParams: Codable { let repoId: String }
-struct EnrollParams: Codable { let path: String }
-struct EnrollResult: Codable { let repo: Repo; let alreadyEnrolled: Bool; let resolvedFrom: String? }
-struct RepoResult: Codable { let repo: Repo }
-struct ResumeResult: Codable { let repo: Repo; let reconcileStarted: Bool }
-struct RepoRemoveResult: Codable { let repoId: String; let releasedWorktrees: Int }
-struct WorktreesListParams: Codable { let repoId: String? }
-struct WorktreesListResult: Codable { let worktrees: [Worktree] }
-struct WorktreeIdParams: Codable { let worktreeId: String }
-struct InspectResult: Codable { let worktree: Worktree; let details: WorktreeDetails }
-struct WorktreeRemoveParams: Codable { let worktreeId: String; let dryRun: Bool? }
-struct WorktreeRemoveResult: Codable { let dryRun: Bool; let preview: RemovalPreview; let result: RemovalResult? }
-struct ForceRemoveParams: Codable { let worktreeId: String; let confirmPath: String }
-struct ForceRemoveResult: Codable { let result: RemovalResult }
-struct CandidatesParams: Codable { let repoId: String?; let groups: [CleanupGroup]? }
-struct CandidatesResult: Codable { let generatedAt: String; let candidates: [CleanupCandidate]; let combinedEstimateBytes: Int }
-struct CleanupRemoveParams: Codable { let worktreeIds: [String]; let dryRun: Bool? }
-struct CleanupRemoveResult: Codable {
-    let dryRun: Bool
-    let removed, skipped, failed: [RemovalResult]
-    let combinedEstimateBytes, measuredReclaimedBytes: Int
-}
-struct SettingsSetParams: Codable { let app: AppSettingsPatch?; let repoOverride: RepoOverridePatch? }
-struct RepoOverridePatch: Codable { let repoId: String; let inactivityDays: Int?; let mergeTarget: String? }
-struct StatusResult: Codable {
-    let apiVersion: String
-    let daemon: DaemonInfo
-    let socketPath: String
-    let registry: RegistryInfo
-    let volumes: [Volume]
-    let counts: StatusCounts
-    let launchers: [LauncherCoverage]
-    let attention: [AttentionItem]
-}
-struct SubscribeParams: Codable { let topics: [Topic] }
-struct SubscribeResult: Codable { let subscriptionId: String; let topics: [Topic]; let seq: Int }
-
-struct RepoChanged: Codable { let subscriptionId: String; let seq: Int; let change: Change; let repoId: String }
-struct WorktreeChanged: Codable {
-    let subscriptionId: String; let seq: Int; let change: Change
-    let repoId, worktreeId: String
-    let fields: [WorktreeField]
-}
-struct AttentionChanged: Codable { let subscriptionId: String; let seq: Int; let attention: [AttentionItem] }
-struct SettingsChanged: Codable { let subscriptionId: String; let seq: Int; let scope: Scope; let repoId: String? }
-struct Resync: Codable { let subscriptionId: String; let seq: Int; let reason: ResyncReason }
+// Item 3.1: the models are now the real ones from the TreepoolClient module.
 
 // MARK: - Test
 
 final class GoldenDecodingTests: XCTestCase {
     typealias RoundTrip = @Sendable (Data) throws -> Data
 
-    static let decoder: JSONDecoder = {
-        let d = JSONDecoder()
-        d.keyDecodingStrategy = .convertFromSnakeCase
-        return d
-    }()
-    static let encoder: JSONEncoder = {
-        let e = JSONEncoder()
-        e.keyEncodingStrategy = .convertToSnakeCase
-        return e
-    }()
+    static let decoder = TreepoolCoding.makeDecoder()
+    static let encoder = TreepoolCoding.makeEncoder()
 
-    static func rt<T: Codable>(_ type: T.Type) -> RoundTrip {
+    static func rt<T: Codable & Sendable>(_ type: T.Type) -> RoundTrip {
         { data in try encoder.encode(try decoder.decode(T.self, from: data)) }
     }
 
-    static func pair<P: Codable, R: Codable>(_ p: P.Type, _ r: R.Type) -> (request: RoundTrip, response: RoundTrip) {
-        (rt(Request<P>.self), rt(Response<R>.self))
+    static func pair<P: Codable & Sendable, R: Codable & Sendable>(_ p: P.Type, _ r: R.Type) -> (request: RoundTrip, response: RoundTrip) {
+        (rt(RPCRequest<P>.self), rt(RPCResponse<R>.self))
     }
 
     /// One typed decoder pair per method. Keys must equal x-methods in api/schema.json.
@@ -365,16 +38,16 @@ final class GoldenDecodingTests: XCTestCase {
         "cleanup.remove": pair(CleanupRemoveParams.self, CleanupRemoveResult.self),
         "settings.get": pair(SettingsGetParams.self, SettingsGetResult.self),
         "settings.set": pair(SettingsSetParams.self, SettingsView.self),
-        "diagnostics.status": pair(Empty.self, StatusResult.self),
+        "diagnostics.status": pair(NoParams.self, StatusResult.self),
         "events.subscribe": pair(SubscribeParams.self, SubscribeResult.self),
     ]
 
     static let notifications: [String: RoundTrip] = [
-        "events.repoChanged": rt(Notification<RepoChanged>.self),
-        "events.worktreeChanged": rt(Notification<WorktreeChanged>.self),
-        "events.attentionChanged": rt(Notification<AttentionChanged>.self),
-        "events.settingsChanged": rt(Notification<SettingsChanged>.self),
-        "events.resync": rt(Notification<Resync>.self),
+        "events.repoChanged": rt(RPCNotification<RepoChanged>.self),
+        "events.worktreeChanged": rt(RPCNotification<WorktreeChanged>.self),
+        "events.attentionChanged": rt(RPCNotification<AttentionChanged>.self),
+        "events.settingsChanged": rt(RPCNotification<SettingsChanged>.self),
+        "events.resync": rt(RPCNotification<Resync>.self),
     ]
 
     var root: URL {
@@ -424,7 +97,7 @@ final class GoldenDecodingTests: XCTestCase {
 
     func testEveryGoldenFileDecodesAndRoundTrips() throws {
         let files = try FileManager.default.contentsOfDirectory(atPath: goldenDir.path).sorted()
-        XCTAssertGreaterThan(files.count, 40)
+        XCTAssertGreaterThanOrEqual(files.count, 59)
         var seen = 0
         for file in files {
             guard let (method, kind) = parse(file) else { return XCTFail("unexpected golden file \(file)") }
@@ -458,14 +131,14 @@ final class GoldenDecodingTests: XCTestCase {
         }
     }
 
-    func settingsGet(_ name: String) throws -> Response<SettingsGetResult> {
+    func settingsGet(_ name: String) throws -> RPCResponse<SettingsGetResult> {
         let data = try Data(contentsOf: goldenDir.appendingPathComponent(name))
-        return try Self.decoder.decode(Response<SettingsGetResult>.self, from: data)
+        return try Self.decoder.decode(RPCResponse<SettingsGetResult>.self, from: data)
     }
 
     func testSettingsGetWithoutRepoIdHasNoOverride() throws {
         let request = try Self.decoder.decode(
-            Request<SettingsGetParams>.self,
+            RPCRequest<SettingsGetParams>.self,
             from: Data(contentsOf: goldenDir.appendingPathComponent("settings.get.request.json")))
         XCTAssertNil(request.params.repoId)
         let r = try settingsGet("settings.get.response.json").result
@@ -478,7 +151,7 @@ final class GoldenDecodingTests: XCTestCase {
 
     func testSettingsGetForRepoWithOverrideCarriesEffectiveDefaultAndOverride() throws {
         let request = try Self.decoder.decode(
-            Request<SettingsGetParams>.self,
+            RPCRequest<SettingsGetParams>.self,
             from: Data(contentsOf: goldenDir.appendingPathComponent("settings.get.request.repo_override.json")))
         XCTAssertEqual(request.params.repoId, "repo_d4e5f6")
         let r = try settingsGet("settings.get.response.repo_override.json").result
@@ -514,7 +187,7 @@ final class GoldenDecodingTests: XCTestCase {
         XCTAssertEqual(e.error.data.details?.repoId, "repo_zzzzzz")
         XCTAssertEqual(e.error.data.details?.field, "repo_id")
         let request = try Self.decoder.decode(
-            Request<SettingsGetParams>.self,
+            RPCRequest<SettingsGetParams>.self,
             from: Data(contentsOf: goldenDir.appendingPathComponent("settings.get.request.repo_not_found.json")))
         XCTAssertEqual(request.params.repoId, "repo_zzzzzz")
     }
