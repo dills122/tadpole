@@ -1,0 +1,186 @@
+import Foundation
+import TreepoolClient
+import TreepoolRepos
+
+/// What the repository view shows for `worktrees.list`: a compact row per registered
+/// worktree (the primary checkout, linked, detached and unmanaged ones included) and
+/// detail lines to expand. Display only. Coverage, merge, activity, cleanup group and
+/// space are the daemon's answers; this type words them and decides nothing.
+public struct WorktreesPresentation: Equatable, Sendable {
+    public struct Detail: Equatable, Sendable {
+        public let label: String
+        public let value: String
+    }
+
+    public struct Row: Equatable, Sendable, Identifiable {
+        public let id: String
+        /// Branch name, or "detached at <short head>".
+        public let title: String
+        /// "primary" for the main checkout, otherwise "linked".
+        public let kindLabel: String
+        /// "managed", "pending (busy process)", "missed", "unmanaged" or "coverage unknown".
+        public let coverageText: String
+        /// "clean", "changes" or "changes unknown".
+        public let changesText: String
+        /// "current", "needs review" or "ready to remove".
+        public let cleanupText: String
+        /// "48.0 MB reclaimable", only when the daemon estimates more than zero.
+        public let reclaimText: String?
+        /// Set when the directory is not plainly present: "missing", "volume offline", "presence unknown".
+        public let presenceNote: String?
+        public let isMissed: Bool
+        /// The daemon marks it protected (main or locked).
+        public let isProtected: Bool
+        public let details: [Detail]
+    }
+
+    public let rows: [Row]
+
+    public static let empty = WorktreesPresentation(rows: [])
+
+    public static func make(worktrees: [Worktree]) -> WorktreesPresentation {
+        WorktreesPresentation(rows: worktrees.map(row))
+    }
+
+    // MARK: Rows
+
+    private static func row(_ w: Worktree) -> Row {
+        let reclaim = w.space.estimatedReclaimableBytes
+        return Row(
+            id: w.id,
+            title: w.branch ?? "detached at \(w.head.prefix(7))",
+            kindLabel: w.kind == .main ? "primary" : "linked",
+            coverageText: coverageRowText(w.coverage),
+            changesText: changesRowText(w.localChanges.state),
+            cleanupText: groupLabel(w.cleanup.group),
+            reclaimText: reclaim > 0 ? "\(ByteFormat.string(reclaim)) reclaimable" : nil,
+            presenceNote: presenceNote(w.presence),
+            isMissed: w.coverage.state == .missed,
+            isProtected: !w.protections.isEmpty,
+            details: details(w))
+    }
+
+    private static func details(_ w: Worktree) -> [Detail] {
+        var out = [
+            Detail(label: "path", value: w.path),
+            Detail(label: "branch", value: w.branch ?? "none (detached)"),
+            Detail(label: "head", value: w.head),
+            Detail(label: "coverage", value: coverageDetail(w.coverage)),
+            Detail(label: "local changes", value: changesDetail(w.localChanges)),
+            Detail(label: "merge", value: mergeDetail(w.merge)),
+            Detail(label: "activity", value: activityDetail(w.activity)),
+        ]
+        if !w.protections.isEmpty {
+            out.append(Detail(label: "protected", value: w.protections.map(\.rawValue).joined(separator: ", ")))
+        }
+        out.append(Detail(
+            label: "cleanup",
+            value: groupLabel(w.cleanup.group) + ": " + w.cleanup.reasons.map(reasonLabel).joined(separator: ", ")))
+        out.append(Detail(
+            label: "space",
+            value: "shared \(ByteFormat.string(w.space.sharedBytes)), private \(ByteFormat.string(w.space.privateBytes)), "
+                + "reclaimable \(ByteFormat.string(w.space.estimatedReclaimableBytes))"))
+        return out
+    }
+
+    // MARK: Wording
+
+    private static func coverageName(_ s: CoverageState) -> String {
+        switch s {
+        case .managed: return "managed"
+        case .pending: return "pending"
+        case .missed: return "missed"
+        case .unmanaged: return "unmanaged"
+        case .unknown: return "coverage unknown"
+        }
+    }
+
+    private static func coverageRowText(_ c: Coverage) -> String {
+        guard c.state == .pending, let reason = c.reason else { return coverageName(c.state) }
+        return "pending (\(reason.rawValue.replacingOccurrences(of: "_", with: " ")))"
+    }
+
+    private static func coverageDetail(_ c: Coverage) -> String {
+        guard c.state == .pending, let reason = c.reason else { return coverageName(c.state) }
+        let why: String
+        switch reason {
+        case .busyProcess: why = "a process is using it"
+        case .recentChange: why = "changed recently"
+        case .awaitingSettle: why = "waiting for it to settle"
+        case .permissionUnknown: why = "permission not confirmed"
+        }
+        return "pending, \(why)"
+    }
+
+    private static func changesRowText(_ s: ChangeState) -> String {
+        switch s {
+        case .clean: return "clean"
+        case .changes: return "changes"
+        case .unknown: return "changes unknown"
+        }
+    }
+
+    private static func changesDetail(_ c: LocalChanges) -> String {
+        switch c.state {
+        case .clean: return "clean"
+        case .unknown: return "unknown"
+        case .changes:
+            let kinds = [("staged", c.staged), ("unstaged", c.unstaged), ("untracked", c.untracked), ("ignored", c.ignored)]
+                .filter { $0.1 == true }.map(\.0)
+            return kinds.isEmpty ? "changes" : kinds.joined(separator: ", ")
+        }
+    }
+
+    private static func mergeDetail(_ m: MergeStatus) -> String {
+        var text: String
+        switch m.state {
+        case .included: text = m.target.map { "included in \($0)" } ?? "included"
+        case .notConfirmed: text = m.target.map { "not confirmed against \($0)" } ?? "not confirmed"
+        case .unknown: text = "unknown"
+        }
+        if let checked = m.checkedAt { text += ", checked \(TimestampFormat.string(checked))" }
+        if m.stale { text += ", stale" }
+        return text
+    }
+
+    private static func activityDetail(_ a: Activity) -> String {
+        var text = a.state.rawValue
+        if let seen = a.lastObserved { text += ", last observed \(TimestampFormat.string(seen))" }
+        if a.state == .idle, let days = a.inactiveDays { text += ", \(days) day\(days == 1 ? "" : "s") inactive" }
+        return text
+    }
+
+    private static func groupLabel(_ g: CleanupGroup) -> String {
+        switch g {
+        case .current: return "current"
+        case .needsReview: return "needs review"
+        case .readyToRemove: return "ready to remove"
+        }
+    }
+
+    private static func reasonLabel(_ r: CleanupReason) -> String {
+        switch r {
+        case .recentlyActive: return "recently active"
+        case .idleBeyondThreshold: return "idle beyond threshold"
+        case .integrationConfirmed: return "integration confirmed"
+        case .integrationUnconfirmed: return "integration not confirmed"
+        case .integrationUnknown: return "integration unknown"
+        case .localData: return "local data"
+        case .commitsAtRisk: return "commits at risk"
+        case .activityUnknown: return "activity unknown"
+        case .busy: return "busy"
+        case .unavailable: return "unavailable"
+        case .newBranchAtOldCommit: return "new branch at an old commit"
+        case .protected: return "protected"
+        }
+    }
+
+    private static func presenceNote(_ p: Presence) -> String? {
+        switch p {
+        case .present: return nil
+        case .missing: return "missing"
+        case .volumeOffline: return "volume offline"
+        case .unknown: return "presence unknown"
+        }
+    }
+}

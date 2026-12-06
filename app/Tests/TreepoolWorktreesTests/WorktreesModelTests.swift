@@ -1,0 +1,117 @@
+import Foundation
+import SwiftUI
+import XCTest
+import TreepoolClient
+@testable import TreepoolWorktrees
+
+/// Serves canned data and counts loads. No daemon, no socket, no launchd.
+final class FakeWorktreesSource: WorktreesSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var results: [Result<[Worktree], Error>]
+    private var _loads = 0
+    private var _repoIds: [String] = []
+
+    init(_ results: [Result<[Worktree], Error>]) { self.results = results }
+
+    var loads: Int { lock.lock(); defer { lock.unlock() }; return _loads }
+    var repoIds: [String] { lock.lock(); defer { lock.unlock() }; return _repoIds }
+
+    private func next(_ repoId: String) -> Result<[Worktree], Error> {
+        lock.lock()
+        defer { lock.unlock() }
+        _loads += 1
+        _repoIds.append(repoId)
+        return results.count > 1 ? results.removeFirst() : results[0]
+    }
+
+    func load(repoId: String) async throws -> [Worktree] { try next(repoId).get() }
+}
+
+struct SourceDown: Error {}
+
+@MainActor
+final class WorktreesModelTests: XCTestCase {
+    static var root: URL {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { url.deleteLastPathComponent() }
+        return url
+    }
+
+    func goldenWorktrees() throws -> [Worktree] {
+        try TreepoolCoding.makeDecoder().decode(
+            RPCResponse<WorktreesListResult>.self,
+            from: Data(contentsOf: Self.root.appendingPathComponent("api/golden/worktrees.list.response.json"))
+        ).result.worktrees
+    }
+
+    func notification<P: Codable & Sendable>(_ type: P.Type, _ name: String) throws -> P {
+        try TreepoolCoding.makeDecoder().decode(
+            RPCNotification<P>.self,
+            from: Data(contentsOf: Self.root.appendingPathComponent("api/golden/\(name)"))).params
+    }
+
+    func waitUntil(_ what: String, _ condition: @escaping () -> Bool) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition() {
+            if ContinuousClock.now > deadline { return XCTFail("timed out: \(what)") }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    func testRefreshLoadsTheRepoAndFillsTheRows() async throws {
+        let source = FakeWorktreesSource([.success(try goldenWorktrees())])
+        let model = WorktreesModel(repoId: "repo_a1b2c3", source: source)
+        XCTAssertFalse(model.hasLoaded)
+        await model.refresh()
+        XCTAssertTrue(model.hasLoaded)
+        XCTAssertEqual(model.presentation.rows.count, 5)
+        XCTAssertEqual(source.repoIds, ["repo_a1b2c3"])
+    }
+
+    func testAFailedRefreshKeepsWhatWasShownAndReportsTheError() async throws {
+        let model = WorktreesModel(
+            repoId: "r", source: FakeWorktreesSource([.success(try goldenWorktrees()), .failure(SourceDown())]))
+        await model.refresh()
+        await model.refresh()
+        XCTAssertEqual(model.presentation.rows.count, 5)
+        XCTAssertNotNil(model.loadError)
+    }
+
+    func testOnlyEventsForThisRepositoryTriggerARefetch() async throws {
+        let source = FakeWorktreesSource([.success(try goldenWorktrees())])
+        let model = WorktreesModel(repoId: "repo_a1b2c3", source: source)
+        let (events, continuation) = AsyncStream<ClientEvent>.makeStream()
+        model.observe(events)
+        await waitUntil("initial load") { source.loads == 1 }
+
+        let mine = try notification(WorktreeChanged.self, "events.worktreeChanged.notification.json")
+        XCTAssertEqual(mine.repoId, "repo_a1b2c3", "golden changed: pick a notification for repo_a1b2c3")
+        continuation.yield(.notification(.worktreeChanged(mine)))
+        await waitUntil("refetch on worktreeChanged") { source.loads == 2 }
+
+        let other = try notification(RepoChanged.self, "events.repoChanged.notification.json")
+        let otherJSON = try JSONSerialization.data(withJSONObject: [
+            "subscription_id": other.subscriptionId, "seq": other.seq, "change": "updated", "repo_id": "repo_other",
+        ])
+        let foreign = try TreepoolCoding.makeDecoder().decode(RepoChanged.self, from: otherJSON)
+        continuation.yield(.notification(.repoChanged(foreign)))
+        let settings = try notification(SettingsChanged.self, "events.settingsChanged.notification.json")
+        continuation.yield(.notification(.settingsChanged(settings)))
+        continuation.yield(.connected)  // marker: proves the two events above were already consumed
+        await waitUntil("marker refetch") { source.loads == 3 }
+        XCTAssertEqual(source.loads, 3)
+        model.stop()
+    }
+
+    func testTheViewRendersForEveryPresentationShape() throws {
+        let populated = WorktreesPresentation.make(worktrees: try goldenWorktrees())
+        let empty = ImageRenderer(content: WorktreesListView(presentation: .empty).frame(width: 320))
+        let full = ImageRenderer(content: WorktreesListView(presentation: populated).frame(width: 320))
+        empty.scale = 1
+        full.scale = 1
+        let emptyImage = try XCTUnwrap(empty.cgImage)
+        let fullImage = try XCTUnwrap(full.cgImage)
+        XCTAssertGreaterThan(fullImage.height, emptyImage.height)
+        XCTAssertNotNil(ImageRenderer(content: WorktreesListView(presentation: .empty, hasLoaded: false, loadError: "x")).cgImage)
+    }
+}

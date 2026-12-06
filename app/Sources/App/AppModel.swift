@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import TreepoolClient
 import TreepoolRepos
+import TreepoolWorktrees
 
 /// Connection state for the UI. Holds no business rules: it mirrors the client and the
 /// daemon's own status.
@@ -10,6 +11,8 @@ import TreepoolRepos
 public final class AppModel {
     public private(set) var connection: ConnectionState
     public private(set) var launchAgent: LaunchAgentStatus
+    /// The open repository's worktrees, or nil on the All repositories screen.
+    public private(set) var worktrees: WorktreesModel?
     /// Last diagnostics.status, as the daemon reported it.
     public private(set) var status: StatusResult?
     /// Set when a user-requested service action failed.
@@ -54,7 +57,29 @@ public final class AppModel {
         for t in tasks { t.cancel() }
         tasks = []
         repos.stop()
+        closeRepo()
         await client.stop()
+    }
+
+    /// Name of the open repository, as listed in All repositories.
+    public var selectedRepoName: String? {
+        guard let id = worktrees?.repoId else { return nil }
+        return repos.presentation.groups.flatMap(\.rows).first { $0.id == id }?.name
+    }
+
+    /// Opens a repository's worktrees.
+    public func selectRepo(_ repoId: String) {
+        worktrees?.stop()
+        let detail = WorktreesModel(repoId: repoId, source: DaemonWorktreesSource(client: client))
+        // Subscribe before the first fetch so no event between the two is missed.
+        detail.observe(client.eventUpdates())
+        worktrees = detail
+    }
+
+    /// Back to All repositories.
+    public func closeRepo() {
+        worktrees?.stop()
+        worktrees = nil
     }
 
     /// User clicked "Start service". The only path that registers the launchd agent.
