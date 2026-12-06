@@ -1,0 +1,15 @@
+[package]
+name = "treepool-daemon"
+description = "Treepool background service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "treepoold"
+path = "src/main.rs"
+
+[lints]
+workspace = true
