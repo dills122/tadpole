@@ -611,6 +611,10 @@ version = "0.0.0"
 [[package]]
 name = "treepool-conformance"
 version = "0.0.0"
+dependencies = [
+ "libc",
+ "serde_json",
+]
 
 [[package]]
 name = "treepool-core"
