@@ -4,7 +4,8 @@
 //! **Frozen at Gate 0** (backlog item 0.2). After the freeze, any change here is a
 //! change request to the owner of item 0.2, not an edit. The clone backend
 //! (item 1.5) and the VFS backend (item V.5) both implement this trait and both
-//! run `backend_contract::run_all`.
+//! run `backend_contract::run_all`. Real backends must pass
+//! `ContractOptions::real_backend()` (the default); see `ContractOptions`.
 //!
 //! Rules for every implementation:
 //!
@@ -304,7 +305,12 @@ impl StorageBackend for MockBackend {
 // ---------------------------------------------------------------------------
 
 /// The generic `backend_contract` suite. Public so other crates and lanes can run
-/// it against their backend: `backend_contract::run_all(&backend, &fixture)`.
+/// it against their backend:
+/// `backend_contract::run_all(&backend, &fixture, &ContractOptions::real_backend())`.
+///
+/// **Real backends must pass `expect_candidates = true`** (the `Default`): a
+/// real fixture always has at least one reshare candidate, and a backend that
+/// offers none must fail the stale-expectation check, not skip it.
 ///
 /// Each check panics with a stable message on violation. The suite only asserts
 /// behaviour the trait documents; it does not know how a backend stores data.
@@ -354,6 +360,42 @@ pub mod backend_contract {
         }
     }
 
+    /// Knobs for `run_all`. Build one with `ContractOptions::real_backend()`,
+    /// `ContractOptions::tolerate_no_candidates()` or `Default` (the strict one).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ContractOptions {
+        /// When true, the fixture view must offer at least one reshare candidate,
+        /// so the stale-expectation check always runs. A backend with zero
+        /// candidates then FAILS the contract instead of skipping the check.
+        /// **Every real backend must run with this set to true.** Set it to false
+        /// only for a stub that has no data to share.
+        pub expect_candidates: bool,
+    }
+
+    impl ContractOptions {
+        /// Strict options for real backends (clone, VFS): candidates are required.
+        pub const fn real_backend() -> Self {
+            Self {
+                expect_candidates: true,
+            }
+        }
+
+        /// Lenient options: a backend with zero candidates skips the
+        /// stale-expectation check. Not for real backends.
+        pub const fn tolerate_no_candidates() -> Self {
+            Self {
+                expect_candidates: false,
+            }
+        }
+    }
+
+    impl Default for ContractOptions {
+        /// Strict: same as `real_backend()`.
+        fn default() -> Self {
+            Self::real_backend()
+        }
+    }
+
     struct EmptyJournal;
     impl JournalReader for EmptyJournal {
         fn entries(&self) -> Result<Vec<JournalEntry>, BackendError> {
@@ -368,8 +410,9 @@ pub mod backend_contract {
         }
     }
 
-    /// Runs every check below against `backend`.
-    pub fn run_all<T: StorageBackend>(backend: &T, fx: &ContractFixture) {
+    /// Runs every check below against `backend`. Real backends pass
+    /// `&ContractOptions::real_backend()`.
+    pub fn run_all<T: StorageBackend>(backend: &T, fx: &ContractFixture, opts: &ContractOptions) {
         id_is_stable_and_non_empty(backend);
         probe_is_repeatable(backend, fx);
         create_reports_managed_view(backend, fx);
@@ -377,7 +420,7 @@ pub mod backend_contract {
         create_refuses_used_branch_name(backend, fx);
         unknown_view_is_not_found(backend, fx);
         candidates_belong_to_their_view(backend, fx);
-        stale_expectation_is_never_shared(backend, fx);
+        stale_expectation_is_never_shared(backend, fx, opts);
         release_ends_management(backend, fx);
         recover_is_repeatable_and_surfaces_journal_errors(backend);
     }
@@ -492,9 +535,14 @@ pub mod backend_contract {
         }
     }
 
-    /// Skipped if the backend offers no candidate on the fixture view; build real
-    /// fixtures so at least one exists.
-    pub fn stale_expectation_is_never_shared<T: StorageBackend>(b: &T, fx: &ContractFixture) {
+    /// With `opts.expect_candidates` the view must offer a candidate, so the check
+    /// always runs and zero candidates fails. Without it, zero candidates skips the
+    /// check; only stubs may use that.
+    pub fn stale_expectation_is_never_shared<T: StorageBackend>(
+        b: &T,
+        fx: &ContractFixture,
+        opts: &ContractOptions,
+    ) {
         let view = b
             .create_view(&fx.detached("contract-stale"))
             .expect("create_view must succeed");
@@ -504,6 +552,11 @@ pub mod backend_contract {
             .into_iter()
             .next()
         else {
+            assert!(
+                !opts.expect_candidates,
+                "backend offered no reshare candidate on the fixture view, but \
+                 expect_candidates is true (real backends must offer one)"
+            );
             return;
         };
         let stale = Expectation {
@@ -558,7 +611,7 @@ pub mod backend_contract {
 
 #[cfg(test)]
 mod tests {
-    use super::backend_contract::{self, ContractFixture};
+    use super::backend_contract::{self, ContractFixture, ContractOptions};
     use super::*;
     use crate::types::*;
     use std::path::{Path, PathBuf};
@@ -574,7 +627,39 @@ mod tests {
 
     #[test]
     fn mock_backend_passes_the_contract() {
-        backend_contract::run_all(&MockBackend::new(), &fixture());
+        backend_contract::run_all(&MockBackend::new(), &fixture(), &ContractOptions::default());
+    }
+
+    #[test]
+    fn mock_backend_passes_with_candidates_expected_explicitly() {
+        let opts = ContractOptions {
+            expect_candidates: true,
+        };
+        backend_contract::run_all(&MockBackend::new(), &fixture(), &opts);
+    }
+
+    #[test]
+    fn default_options_expect_candidates() {
+        assert!(ContractOptions::default().expect_candidates);
+        assert_eq!(ContractOptions::default(), ContractOptions::real_backend());
+        assert!(!ContractOptions::tolerate_no_candidates().expect_candidates);
+    }
+
+    #[test]
+    #[should_panic(expected = "backend offered no reshare candidate")]
+    fn contract_fails_a_backend_with_zero_candidates_when_candidates_are_expected() {
+        let none = MockBackend::with_candidate_sizes(&[]);
+        backend_contract::run_all(&none, &fixture(), &ContractOptions::real_backend());
+    }
+
+    #[test]
+    fn contract_tolerates_zero_candidates_only_when_not_expected() {
+        let none = MockBackend::with_candidate_sizes(&[]);
+        backend_contract::run_all(
+            &none,
+            &fixture(),
+            &ContractOptions::tolerate_no_candidates(),
+        );
     }
 
     /// A `MockBackend` with exactly one deliberate flaw. Each flaw must be caught
@@ -673,7 +758,7 @@ mod tests {
     }
 
     fn assert_contract_rejects(fault: Fault) {
-        backend_contract::run_all(&Faulty::new(fault), &fixture());
+        backend_contract::run_all(&Faulty::new(fault), &fixture(), &ContractOptions::default());
     }
 
     #[test]
