@@ -1886,6 +1886,15 @@ pub(crate) fn overlap_bytes(a: &[Range<u64>], b: &[Range<u64>]) -> u64 {
     total
 }
 
+/// Removes a file when dropped, whatever path leaves the scope.
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 #[cfg(test)]
 mod unit {
     use super::*;
@@ -1898,14 +1907,5 @@ mod unit {
         assert_eq!(overlap_bytes(&a, &b), 5 + 5);
         assert_eq!(span_bytes(&a), 30);
         assert_eq!(overlap_bytes(&a, &[]), 0);
-    }
-}
-
-/// Removes a file when dropped, whatever path leaves the scope.
-struct RemoveOnDrop(PathBuf);
-
-impl Drop for RemoveOnDrop {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
     }
 }
