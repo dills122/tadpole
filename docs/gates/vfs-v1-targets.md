@@ -10,9 +10,9 @@ Ratio = median of the NFS arm divided by median of the plain-Git arm, same workl
 
 | Workload | Limit | Status |
 |---|---|---|
-| `git status` | 1.5x plain Git | Owner number (authorization of 2026-12-05) |
-| Real build | 1.3x plain Git | Owner number (authorization of 2026-12-05) |
-| Editor-style scan | 1.5x plain Git | **Provisional.** Orchestrator proposal. Owner to confirm. It is applied as written until the owner changes it, and any change is recorded with its date rather than edited in here |
+| `git status` | 1.5x plain Git | Owner decision, 2026-12-05 [S86], recorded in the [brief](../brief.md) entry "V.0 mount study: owner answers" |
+| Real build | 1.3x plain Git | Owner decision, 2026-12-05 [S86], recorded in the [brief](../brief.md) entry "V.0 mount study: owner answers" |
+| Editor-style scan | 1.5x plain Git | **Provisional.** Orchestrator proposal, not an owner decision (see [S86] and the same brief entry). Owner to confirm. It is applied as written until the owner changes it, and any change is recorded with its date rather than edited in here |
 
 ## What is compared
 
@@ -53,7 +53,7 @@ The commit id, file count and byte count are recorded in `vfs-v1.md`.
 
 - **Loopback only.** The server binds `127.0.0.1` on a high port chosen at start. It is not reachable from other hosts.
 - **Mount options (fixed):** `ro,vers=3,tcp,soft,timeo=50,retrans=3,locallocks,port=<p>,mountport=<p>`, without `resvport`, so no privilege is needed. All other options (attribute cache timings, `rdirplus`, `rsize`) stay at the macOS defaults. They are not tuned to improve results. If `mount_nfs` rejects an option, the smallest change that lets it mount is made and recorded in "Deviations". It is not a performance change.
-- **Soft mounts differ from the production decision.** The owner's decision Q9 is a hard mount. Soft mounts are used here only so that a dead server cannot hang the tools in this measurement run. With `soft`, a stalled call returns an error after the retries instead of waiting, so a failure under load can appear that a hard mount would hide as a long wait. Hard-mount behaviour on server death is measured in V.3, not here.
+- **Soft mounts differ from the production decision.** The owner's decision Q9 is a hard mount with a visible service-down banner (2026-12-05 [S86], [brief](../brief.md)). Soft mounts are used here only so that a dead server cannot hang the tools in this measurement run. With `soft`, a stalled call returns an error after the retries instead of waiting, so a failure under load can appear that a hard mount would hide as a long wait. Hard-mount behaviour on server death is measured in V.3, not here.
 - **Privilege.** If `mount_nfs` asks for sudo, a password or any approval, the run stops and reports exactly what it asked for. Nothing is installed or reconfigured.
 - **Cleanup.** The mounts live only inside the disposable temp directory. The harness unmounts on normal exit, on panic and on signal, and a separate cleanup script removes any leftovers. The run ends with `mount | grep` showing none of its mounts.
 
