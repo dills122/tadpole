@@ -1,0 +1,690 @@
+//! Black-box tests: the built `git` shim against the real Git it pins.
+//!
+//! Every run happens in a temporary directory with a scrubbed environment and
+//! its own HOME. Mutating commands run on twin repositories (same commits,
+//! same ids) so the shim's result can be compared with plain Git's, field by
+//! field, without touching anything outside the temp directory.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::Write as _;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use tempfile::TempDir;
+
+const REAL_GIT: &str = "/usr/bin/git";
+const SHIM: &str = env!("CARGO_BIN_EXE_git");
+
+#[derive(Debug, PartialEq, Eq)]
+struct Out {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+/// Runs `program` in `cwd` with a clean, deterministic environment plus
+/// `extra`. `path` is the PATH given to the process.
+fn run_with(
+    program: &str,
+    cwd: &Path,
+    args: &[&str],
+    path: &str,
+    extra: &[(&str, &OsString)],
+    stdin: Option<&[u8]>,
+) -> Out {
+    let home = cwd
+        .ancestors()
+        .find(|p| p.join("home").is_dir())
+        .map_or_else(|| cwd.to_path_buf(), |p| p.join("home"));
+    let mut cmd = Command::new(program);
+    cmd.current_dir(cwd)
+        .args(args)
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", home)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_EDITOR", "true")
+        .env("GIT_PAGER", "cat")
+        .env("GIT_AUTHOR_NAME", "Shim Test")
+        .env("GIT_AUTHOR_EMAIL", "shim@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Shim Test")
+        .env("GIT_COMMITTER_EMAIL", "shim@example.invalid")
+        .env("GIT_AUTHOR_DATE", "1767225600 +0000")
+        .env("GIT_COMMITTER_DATE", "1767225600 +0000")
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+    for (k, v) in extra {
+        cmd.env(k, v);
+    }
+    let mut child = cmd
+        .spawn()
+        .unwrap_or_else(|e| panic!("spawn {program}: {e}"));
+    if let Some(bytes) = stdin {
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    Out {
+        code: out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+/// One half of a twin: a root directory with `home/` and `repo/`.
+struct Side {
+    _tmp: TempDir,
+    root: PathBuf,
+    config: PathBuf,
+    head: String,
+}
+
+impl Side {
+    fn new() -> Side {
+        let tmp = tempfile::Builder::new()
+            .prefix("shim-test")
+            .tempdir()
+            .unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        fs::create_dir_all(root.join("home")).unwrap();
+        let config = root.join("shim.conf");
+        fs::write(&config, format!("real_git = {REAL_GIT}\n")).unwrap();
+        let mut side = Side {
+            _tmp: tmp,
+            root,
+            config,
+            head: String::new(),
+        };
+        let repo = side.repo();
+        fs::create_dir_all(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "commit.gpgsign", "false"],
+        ] {
+            side.git(&repo, args);
+        }
+        fs::write(repo.join("a.txt"), "one\n").unwrap();
+        fs::create_dir_all(repo.join("sub")).unwrap();
+        fs::write(repo.join("sub/b.txt"), "two\n").unwrap();
+        side.git(&repo, &["add", "."]);
+        side.git(&repo, &["commit", "-q", "-m", "first"]);
+        side.git(&repo, &["branch", "existing"]);
+        side.head = side
+            .git(&repo, &["rev-parse", "HEAD"])
+            .stdout
+            .trim()
+            .to_string();
+        side
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.root.join("repo")
+    }
+
+    /// Plain Git, for setup and for the reference side.
+    fn git(&self, cwd: &Path, args: &[&str]) -> Out {
+        let out = run_with(REAL_GIT, cwd, args, "/usr/bin:/bin", &[], None);
+        assert_eq!(out.code, Some(0), "setup {args:?}: {}", out.stderr);
+        out
+    }
+
+    fn real(&self, cwd: &Path, args: &[&str]) -> Out {
+        self.normalize(run_with(REAL_GIT, cwd, args, "/usr/bin:/bin", &[], None))
+    }
+
+    fn shim(&self, cwd: &Path, args: &[&str]) -> Out {
+        let cfg = self.config.clone().into_os_string();
+        self.normalize(run_with(
+            SHIM,
+            cwd,
+            args,
+            "/usr/bin:/bin",
+            &[("TREEPOOL_GIT_SHIM_CONFIG", &cfg)],
+            None,
+        ))
+    }
+
+    fn normalize(&self, out: Out) -> Out {
+        let root = self.root.to_string_lossy();
+        let fix = |s: String| s.replace(&*root, "<root>");
+        Out {
+            code: out.code,
+            stdout: fix(out.stdout),
+            stderr: fix(out.stderr),
+        }
+    }
+}
+
+/// Substitutes `{root}` and `{head}` in an argument template.
+fn fill(side: &Side, template: &[&str]) -> Vec<String> {
+    template
+        .iter()
+        .map(|a| {
+            a.replace("{root}", &side.root.to_string_lossy())
+                .replace("{head}", &side.head)
+        })
+        .collect()
+}
+
+/// Runs `template` through plain Git on one twin and through the shim on the
+/// other, both from `cwd_rel` under their repo, and asserts equal exit status,
+/// stdout and stderr. Returns the pair for follow-up checks.
+fn assert_same(template: &[&str], cwd_rel: &str) -> (Side, Side, Out) {
+    let real = Side::new();
+    let shim = Side::new();
+    assert_eq!(real.head, shim.head, "twin fixtures must have equal ids");
+    let a = fill(&real, template);
+    let b = fill(&shim, template);
+    let a: Vec<&str> = a.iter().map(String::as_str).collect();
+    let b: Vec<&str> = b.iter().map(String::as_str).collect();
+    let expected = real.real(&real.repo().join(cwd_rel), &a);
+    let got = shim.shim(&shim.repo().join(cwd_rel), &b);
+    assert_eq!(got, expected, "shim differs from real git for {template:?}");
+    (real, shim, expected)
+}
+
+/// After a worktree add, both twins must agree on registration and checkout.
+fn assert_same_state(real: &Side, shim: &Side, wt: &str) {
+    for args in [
+        &["worktree", "list", "--porcelain"][..],
+        &["branch", "--list"],
+        &["status", "--porcelain=v2", "--branch"],
+        &["rev-parse", "HEAD"],
+        &["ls-files", "-s"],
+    ] {
+        let a = real.real(&real.root.join(wt), args);
+        let b = shim.real(&shim.root.join(wt), args);
+        assert_eq!(a, b, "state differs after worktree add: {args:?}");
+    }
+    let mut a: Vec<String> = fs::read_dir(real.root.join(wt))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    let mut b: Vec<String> = fs::read_dir(shim.root.join(wt))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    a.sort();
+    b.sort();
+    assert_eq!(a, b, "worktree contents differ");
+}
+
+// ---------------------------------------------------------------------------
+// Passthrough: output and exit status match real Git
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bare_git_prints_real_usage_and_status() {
+    let (_, _, out) = assert_same(&[], "");
+    assert_eq!(out.code, Some(1));
+    assert!(out.stdout.contains("usage: git"), "{out:?}");
+}
+
+#[test]
+fn version_and_help_match() {
+    assert_same(&["--version"], "");
+    assert_same(&["version"], "");
+    assert_same(&["help", "-a"], "");
+}
+
+#[test]
+fn dash_capital_c_matches_including_repeats_and_relative_paths() {
+    assert_same(&["-C", "{root}/repo", "rev-parse", "--show-toplevel"], "");
+    assert_same(
+        &[
+            "-C",
+            "{root}",
+            "-C",
+            "repo",
+            "-C",
+            "sub",
+            "rev-parse",
+            "--show-prefix",
+        ],
+        "",
+    );
+    // Missing directory: the same error and status.
+    let (_, _, out) = assert_same(&["-C", "{root}/nope", "status"], "");
+    assert_eq!(out.code, Some(128));
+}
+
+#[test]
+fn dash_lowercase_c_matches_and_is_repeatable() {
+    let (_, _, out) = assert_same(
+        &[
+            "-c",
+            "user.name=Zed",
+            "-c",
+            "user.name=Yan",
+            "config",
+            "user.name",
+        ],
+        "",
+    );
+    assert_eq!(out.stdout.trim(), "Yan");
+    assert_same(&["-c", "core.bogus", "config", "--list"], "");
+}
+
+#[test]
+fn unknown_global_option_and_unknown_command_match() {
+    let (_, _, out) = assert_same(&["--made-up-global", "status"], "");
+    assert_eq!(out.code, Some(129));
+    let (_, _, out) = assert_same(&["made-up-command"], "");
+    assert_eq!(out.code, Some(1));
+    assert_same(
+        &["--git-dir={root}/repo/.git", "rev-parse", "--git-dir"],
+        "",
+    );
+    assert_same(&["--bare", "status"], "");
+}
+
+#[test]
+fn failing_commands_keep_their_exit_status() {
+    let (_, _, out) = assert_same(&["rev-parse", "--verify", "no-such-ref"], "");
+    assert_ne!(out.code, Some(0));
+    assert_same(&["checkout", "no-such-branch"], "");
+}
+
+#[test]
+fn working_directory_is_preserved() {
+    let (_, _, out) = assert_same(&["rev-parse", "--show-prefix"], "sub");
+    assert_eq!(out.stdout.trim(), "sub/");
+}
+
+#[test]
+fn environment_is_preserved() {
+    // Identity comes only from the environment the shim was started with.
+    let (_, _, out) = assert_same(&["var", "GIT_AUTHOR_IDENT"], "");
+    assert!(out.stdout.starts_with("Shim Test <shim@example.invalid>"));
+}
+
+#[test]
+fn stdin_is_passed_through() {
+    let side = Side::new();
+    let cfg = side.config.clone().into_os_string();
+    let input = b"piped through\n";
+    let real = run_with(
+        REAL_GIT,
+        &side.repo(),
+        &["hash-object", "--stdin"],
+        "/usr/bin",
+        &[],
+        Some(input),
+    );
+    let got = run_with(
+        SHIM,
+        &side.repo(),
+        &["hash-object", "--stdin"],
+        "/usr/bin",
+        &[("TREEPOOL_GIT_SHIM_CONFIG", &cfg)],
+        Some(input),
+    );
+    assert_eq!(got, real);
+    assert_eq!(got.code, Some(0));
+}
+
+// ---------------------------------------------------------------------------
+// worktree add: with the default seam every form reaches real Git
+// ---------------------------------------------------------------------------
+
+#[test]
+fn detached_at_an_explicit_commit_matches() {
+    let (real, shim, out) = assert_same(
+        &[
+            "-C",
+            "{root}/repo",
+            "worktree",
+            "add",
+            "--detach",
+            "{root}/wt",
+            "{head}",
+        ],
+        "",
+    );
+    assert_eq!(out.code, Some(0));
+    assert_same_state(&real, &shim, "wt");
+}
+
+#[test]
+fn new_branch_at_an_explicit_commit_matches() {
+    let (real, shim, out) = assert_same(
+        &[
+            "-C",
+            "{root}/repo",
+            "worktree",
+            "add",
+            "-b",
+            "feat",
+            "{root}/wt",
+            "{head}",
+        ],
+        "",
+    );
+    assert_eq!(out.code, Some(0));
+    assert_same_state(&real, &shim, "wt");
+}
+
+#[test]
+fn a_branch_that_exists_fails_exactly_like_real_git() {
+    let (real, _, out) = assert_same(
+        &[
+            "-C",
+            "{root}/repo",
+            "worktree",
+            "add",
+            "-b",
+            "existing",
+            "{root}/wt",
+            "{head}",
+        ],
+        "",
+    );
+    assert_ne!(out.code, Some(0));
+    assert!(!real.root.join("wt").exists());
+}
+
+#[test]
+fn no_checkout_matches() {
+    let (real, shim, out) = assert_same(
+        &[
+            "-C",
+            "{root}/repo",
+            "worktree",
+            "add",
+            "--no-checkout",
+            "--detach",
+            "{root}/wt",
+            "{head}",
+        ],
+        "",
+    );
+    assert_eq!(out.code, Some(0));
+    assert_same_state(&real, &shim, "wt");
+}
+
+#[test]
+fn an_unknown_worktree_add_option_matches() {
+    let (_, _, out) = assert_same(&["worktree", "add", "--made-up", "{root}/wt", "{head}"], "");
+    assert_ne!(out.code, Some(0));
+}
+
+// --- the argument shapes recorded in docs/launcher-check.md ----------------
+
+#[test]
+fn orchestrator_shape_matches() {
+    let (real, shim, out) = assert_same(
+        &[
+            "-C",
+            "{root}/repo",
+            "worktree",
+            "add",
+            "-b",
+            "ao/session-1",
+            "{root}/wt",
+            "{head}",
+        ],
+        "",
+    );
+    assert_eq!(out.code, Some(0));
+    assert_same_state(&real, &shim, "wt");
+    // Its other shape, checkout of an existing branch.
+    let (real, shim, out) = assert_same(
+        &[
+            "-C",
+            "{root}/repo",
+            "worktree",
+            "add",
+            "{root}/wt",
+            "existing",
+        ],
+        "",
+    );
+    assert_eq!(out.code, Some(0));
+    assert_same_state(&real, &shim, "wt");
+}
+
+#[test]
+fn codex_creation_shape_with_overrides_matches() {
+    let (real, shim, out) = assert_same(
+        &[
+            "-c",
+            "safe.bareRepository=explicit",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "worktree",
+            "add",
+            "--detach",
+            "{root}/wt",
+            "{head}",
+        ],
+        "",
+    );
+    assert_eq!(out.code, Some(0));
+    assert_same_state(&real, &shim, "wt");
+}
+
+#[test]
+fn codex_restore_shape_matches() {
+    let (real, shim, out) = assert_same(
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "worktree",
+            "add",
+            "-d",
+            "--no-checkout",
+            "{root}/wt",
+            "{head}",
+        ],
+        "",
+    );
+    assert_eq!(out.code, Some(0));
+    assert_same_state(&real, &shim, "wt");
+}
+
+#[test]
+fn claude_shape_matches() {
+    let (real, shim, out) = assert_same(
+        &[
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "checkout.workers=10",
+            "worktree",
+            "add",
+            "--no-track",
+            "-B",
+            "worktree-probe",
+            "{root}/wt",
+            "HEAD^{commit}",
+        ],
+        "",
+    );
+    assert_eq!(out.code, Some(0));
+    assert_same_state(&real, &shim, "wt");
+}
+
+// ---------------------------------------------------------------------------
+// Absolute-path bypass, configuration, recursion
+// ---------------------------------------------------------------------------
+
+/// A directory holding a copy of the shim named `git`, for use on `PATH`.
+fn shim_dir(side: &Side, with_config: bool) -> PathBuf {
+    let dir = side.root.join("shimbin");
+    fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("git");
+    fs::copy(SHIM, &target).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+    if with_config {
+        fs::write(
+            dir.join("git-shim.conf"),
+            format!("real_git = {REAL_GIT}\n"),
+        )
+        .unwrap();
+    }
+    dir
+}
+
+#[test]
+fn an_absolute_path_to_real_git_bypasses_the_shim() {
+    let side = Side::new();
+    // A shim with no configuration fails closed, so reaching it is observable.
+    let dir = shim_dir(&side, false);
+    let path = format!("{}:/usr/bin:/bin", dir.display());
+
+    let via_path = run_with("git", &side.repo(), &["--version"], &path, &[], None);
+    assert_eq!(via_path.code, Some(127), "{via_path:?}");
+    assert!(via_path.stderr.contains("not configured"), "{via_path:?}");
+    assert!(via_path.stdout.is_empty());
+
+    let absolute = run_with(REAL_GIT, &side.repo(), &["--version"], &path, &[], None);
+    assert_eq!(absolute.code, Some(0), "{absolute:?}");
+    assert!(absolute.stdout.starts_with("git version"));
+}
+
+#[test]
+fn missing_or_bad_configuration_fails_closed_without_searching_path() {
+    let side = Side::new();
+    let dir = shim_dir(&side, false);
+    // Real git sits on PATH behind the shim; the shim must still refuse.
+    let path = format!("{}:/usr/bin:/bin", dir.display());
+    let shim = dir.join("git");
+    let shim = shim.to_str().unwrap();
+
+    let none = run_with(shim, &side.repo(), &["status"], &path, &[], None);
+    assert_eq!(none.code, Some(127));
+    assert!(none.stdout.is_empty(), "{none:?}");
+
+    for bad in ["real_git = git\n", "real_git =\n", "nonsense\n"] {
+        fs::write(dir.join("git-shim.conf"), bad).unwrap();
+        let out = run_with(shim, &side.repo(), &["status"], &path, &[], None);
+        assert_eq!(out.code, Some(127), "{bad:?}: {out:?}");
+        assert!(out.stderr.contains("not configured"), "{out:?}");
+    }
+
+    // A pin to a path that does not exist reports that path and does not run
+    // another git.
+    fs::write(dir.join("git-shim.conf"), "real_git = /nonexistent/git\n").unwrap();
+    let out = run_with(shim, &side.repo(), &["status"], &path, &[], None);
+    assert_eq!(out.code, Some(127));
+    assert!(out.stderr.contains("/nonexistent/git"), "{out:?}");
+}
+
+#[test]
+fn the_config_next_to_the_binary_is_used() {
+    let side = Side::new();
+    let dir = shim_dir(&side, true);
+    let path = format!("{}:/usr/bin:/bin", dir.display());
+    let out = run_with("git", &side.repo(), &["--version"], &path, &[], None);
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert!(out.stdout.starts_with("git version"));
+}
+
+#[test]
+fn a_nested_git_call_through_path_does_not_recurse() {
+    let side = Side::new();
+    let dir = shim_dir(&side, true);
+    let path = format!("{}:/usr/bin:/bin", dir.display());
+    // The alias runs `git` through PATH, which finds the shim again.
+    let out = run_with(
+        "git",
+        &side.repo(),
+        &[
+            "-c",
+            "alias.again=!git --version && echo marker=$TREEPOOL_GIT_SHIM_ACTIVE",
+            "again",
+        ],
+        &path,
+        &[],
+        None,
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert!(out.stdout.contains("git version"), "{out:?}");
+    // The outer shim marked the git it ran as depth 1.
+    assert!(out.stdout.contains("marker=1"), "{out:?}");
+}
+
+#[test]
+fn a_shim_pinned_to_itself_stops_instead_of_looping() {
+    let side = Side::new();
+    let dir = shim_dir(&side, false);
+    let shim = dir.join("git");
+    fs::write(
+        dir.join("git-shim.conf"),
+        format!("real_git = {}\n", shim.display()),
+    )
+    .unwrap();
+    let out = run_with(
+        shim.to_str().unwrap(),
+        &side.repo(),
+        &["status"],
+        "/usr/bin",
+        &[],
+        None,
+    );
+    assert_ne!(out.code, Some(0));
+    assert_ne!(out.code, None, "killed by a signal: {out:?}");
+    assert!(out.stderr.contains("itself"), "{out:?}");
+
+    // Through a symlink as well.
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(&shim, &link).unwrap();
+    fs::write(
+        dir.join("git-shim.conf"),
+        format!("real_git = {}\n", link.display()),
+    )
+    .unwrap();
+    let out = run_with(
+        shim.to_str().unwrap(),
+        &side.repo(),
+        &["status"],
+        "/usr/bin",
+        &[],
+        None,
+    );
+    assert!(out.stderr.contains("itself"), "{out:?}");
+}
+
+#[test]
+fn a_chain_of_distinct_shims_ends_at_the_depth_limit() {
+    let side = Side::new();
+    let a = shim_dir(&side, false);
+    let b = side.root.join("shimbin2");
+    fs::create_dir_all(&b).unwrap();
+    fs::copy(SHIM, b.join("git")).unwrap();
+    fs::set_permissions(b.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    // a pins b and b pins a, through one shared config path override.
+    fs::write(
+        a.join("git-shim.conf"),
+        format!("real_git = {}\n", b.join("git").display()),
+    )
+    .unwrap();
+    fs::write(
+        b.join("git-shim.conf"),
+        format!("real_git = {}\n", a.join("git").display()),
+    )
+    .unwrap();
+    let out = run_with(
+        a.join("git").to_str().unwrap(),
+        &side.repo(),
+        &["status"],
+        "/usr/bin",
+        &[],
+        None,
+    );
+    assert_eq!(out.code, Some(126), "{out:?}");
+    assert!(out.stderr.contains("nested too deeply"), "{out:?}");
+}

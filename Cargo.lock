@@ -815,6 +815,10 @@ dependencies = [
 [[package]]
 name = "treepool-git-shim"
 version = "0.0.0"
+dependencies = [
+ "tempfile",
+ "treepool-conformance",
+]
 
 [[package]]
 name = "unicode-general-category"

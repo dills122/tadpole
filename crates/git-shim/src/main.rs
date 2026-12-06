@@ -1,21 +1,5 @@
-//! The scoped `git` shim. Exits non-zero until implemented (item 1.6) so a stray copy on PATH can never pass for real git.
-
-/// Message printed by the scaffold binary until the real implementation lands.
-fn banner() -> &'static str {
-    "git: not implemented"
-}
+//! The scoped `git` shim binary. See the library docs.
 
 fn main() -> std::process::ExitCode {
-    eprintln!("{}", banner());
-    std::process::ExitCode::FAILURE
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn banner_names_the_binary() {
-        assert!(banner().starts_with("git"));
-    }
+    treepool_git_shim::entry::run(&treepool_git_shim::dispatch::PassThrough)
 }
