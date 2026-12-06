@@ -155,18 +155,19 @@ impl Git {
     }
 }
 
-fn xy(field: &str) -> Result<(StatusCode, StatusCode), GitError> {
-    let mut c = field.chars();
-    match (c.next(), c.next(), c.next()) {
-        (Some(a), Some(b), None) => Ok((StatusCode::from_char(a), StatusCode::from_char(b))),
-        _ => Err(parse_err("status", "XY is not two characters")),
+fn xy(field: &[u8]) -> Result<(StatusCode, StatusCode), GitError> {
+    match field {
+        [a, b] if a.is_ascii() && b.is_ascii() => Ok((
+            StatusCode::from_char(char::from(*a)),
+            StatusCode::from_char(char::from(*b)),
+        )),
+        _ => Err(parse_err("status", "XY is not two ASCII characters")),
     }
 }
 
-fn submodule(field: &str) -> Result<Option<SubmoduleState>, GitError> {
-    let b = field.as_bytes();
-    match b {
-        [b'N', b'.', b'.', b'.'] => Ok(None),
+fn submodule(field: &[u8]) -> Result<Option<SubmoduleState>, GitError> {
+    match field {
+        b"N..." => Ok(None),
         [b'S', c, m, u] => Ok(Some(SubmoduleState {
             commit_changed: *c == b'C',
             tracked_changes: *m == b'M',
@@ -176,21 +177,41 @@ fn submodule(field: &str) -> Result<Option<SubmoduleState>, GitError> {
     }
 }
 
-/// Parses `status --porcelain=v2 -z --branch`. Fields are space-separated with
-/// the path last (so it may contain spaces); entries are NUL-terminated; a
-/// rename entry is followed by one more NUL-terminated field, the original path.
+/// Splits `bytes` into exactly `n` space-separated fields; the last field keeps
+/// any further spaces (it is the path). `None` when there are fewer than `n`.
+fn fields<const N: usize>(bytes: &[u8]) -> Option<[&[u8]; N]> {
+    let mut out = [&bytes[..0]; N];
+    let mut rest = bytes;
+    for slot in out.iter_mut().take(N - 1) {
+        let i = rest.iter().position(|b| *b == b' ')?;
+        *slot = &rest[..i];
+        rest = &rest[i + 1..];
+    }
+    out[N - 1] = rest;
+    Some(out)
+}
+
+/// Parses `status --porcelain=v2 -z --branch` on raw bytes. Only the ASCII
+/// header fields are decoded; paths go straight from bytes to `PathBuf`, so
+/// names that are not valid UTF-8 survive intact. Fields are space-separated
+/// with the path last (so it may contain spaces); entries are NUL-terminated;
+/// a rename entry is followed by one more NUL-terminated field, the original
+/// path.
 fn parse_status(out: &[u8]) -> Result<Status, GitError> {
     let bad = |what: &str| parse_err("status", what.to_string());
     let mut status = Status::default();
-    let mut fields = split_nul(out).into_iter();
-    while let Some(rec) = fields.next() {
-        let line = text(rec);
-        let Some((tag, rest)) = line.split_once(' ') else {
+    let mut recs = split_nul(out).into_iter();
+    while let Some(rec) = recs.next() {
+        let Some(sp) = rec.iter().position(|b| *b == b' ') else {
             return Err(bad("record without a tag"));
         };
+        let (tag, rest) = (&rec[..sp], &rec[sp + 1..]);
         match tag {
-            "#" => {
-                let (key, value) = rest.split_once(' ').unwrap_or((rest, ""));
+            b"#" => {
+                // Headers hold ASCII plus a branch or upstream name; names are
+                // text for display, never used to reach a file.
+                let line = text(rest);
+                let (key, value) = line.split_once(' ').unwrap_or((&line, ""));
                 match key {
                     "branch.oid" if value != "(initial)" => {
                         status.branch.oid = Some(CommitId::new(value));
@@ -210,25 +231,20 @@ fn parse_status(out: &[u8]) -> Result<Status, GitError> {
                     _ => {}
                 }
             }
-            "1" => {
-                let p: Vec<&str> = rest.splitn(8, ' ').collect();
-                if p.len() != 8 {
-                    return Err(bad("ordinary entry has too few fields"));
-                }
+            b"1" => {
+                let p =
+                    fields::<8>(rest).ok_or_else(|| bad("ordinary entry has too few fields"))?;
                 let (index, worktree) = xy(p[0])?;
                 status.entries.push(StatusEntry::Changed {
                     index,
                     worktree,
                     submodule: submodule(p[1])?,
-                    path: path(p[7].as_bytes()),
+                    path: path(p[7]),
                 });
             }
-            "2" => {
-                let p: Vec<&str> = rest.splitn(9, ' ').collect();
-                if p.len() != 9 {
-                    return Err(bad("rename entry has too few fields"));
-                }
-                let orig = fields
+            b"2" => {
+                let p = fields::<9>(rest).ok_or_else(|| bad("rename entry has too few fields"))?;
+                let orig = recs
                     .next()
                     .ok_or_else(|| bad("rename entry without original path"))?;
                 let (index, worktree) = xy(p[0])?;
@@ -236,28 +252,26 @@ fn parse_status(out: &[u8]) -> Result<Status, GitError> {
                     index,
                     worktree,
                     submodule: submodule(p[1])?,
-                    path: path(p[8].as_bytes()),
+                    path: path(p[8]),
                     orig_path: path(orig),
                 });
             }
-            "u" => {
-                let p: Vec<&str> = rest.splitn(10, ' ').collect();
-                if p.len() != 10 {
-                    return Err(bad("unmerged entry has too few fields"));
-                }
+            b"u" => {
+                let p =
+                    fields::<10>(rest).ok_or_else(|| bad("unmerged entry has too few fields"))?;
                 let (index, worktree) = xy(p[0])?;
                 status.entries.push(StatusEntry::Unmerged {
                     index,
                     worktree,
-                    path: path(p[9].as_bytes()),
+                    path: path(p[9]),
                 });
             }
-            "?" => status.entries.push(StatusEntry::Untracked {
-                path: path(rest.as_bytes()),
-            }),
-            "!" => status.entries.push(StatusEntry::Ignored {
-                path: path(rest.as_bytes()),
-            }),
+            b"?" => status
+                .entries
+                .push(StatusEntry::Untracked { path: path(rest) }),
+            b"!" => status
+                .entries
+                .push(StatusEntry::Ignored { path: path(rest) }),
             _ => return Err(bad("unknown record tag")),
         }
     }
@@ -452,6 +466,80 @@ mod tests {
             }
             other => panic!("expected submodule change, got {other:?}"),
         }
+    }
+
+    /// APFS refuses non-UTF-8 file names, so plant them straight in the index.
+    fn index_only(r: &TestRepo, mode: &str, blob: &str, name: &[u8]) {
+        use std::os::unix::ffi::OsStrExt;
+        let mut c = crate::git::testutil::git_cmd(
+            &r.home(),
+            &r.dir,
+            &[
+                std::ffi::OsStr::new("update-index"),
+                std::ffi::OsStr::new("--add"),
+                std::ffi::OsStr::new("--cacheinfo"),
+            ],
+        );
+        let mut spec = format!("{mode},{blob},").into_bytes();
+        spec.extend_from_slice(name);
+        c.arg(std::ffi::OsStr::from_bytes(&spec));
+        let out = c.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn non_utf8_paths_survive_byte_for_byte() {
+        use std::os::unix::ffi::OsStrExt;
+        let r = TestRepo::with_commit("st-bytes");
+        let blob = r.g(&["rev-parse", "HEAD:README"]);
+        let latin1: &[u8] = b"caf\xe9 d\xe9j\xe0.txt";
+        index_only(&r, "100644", &blob, latin1);
+        r.g(&["commit", "-q", "-m", "latin1 name"]);
+        // The file is committed but absent on disk: a worktree deletion.
+        let s = r.git().status(&r.dir, StatusOptions::default()).unwrap();
+        let paths: Vec<&[u8]> = s
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                StatusEntry::Changed { path, .. } => Some(path.as_os_str().as_bytes()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(paths, vec![latin1]);
+
+        // Staged rename between two non-UTF-8 names keeps both paths intact.
+        let renamed: &[u8] = b"r\xe9nomm\xe9 \xff.txt";
+        {
+            let mut c = crate::git::testutil::git_cmd(
+                &r.home(),
+                &r.dir,
+                &[
+                    std::ffi::OsStr::new("update-index"),
+                    std::ffi::OsStr::new("--force-remove"),
+                    std::ffi::OsStr::new("--"),
+                ],
+            );
+            c.arg(std::ffi::OsStr::from_bytes(latin1));
+            assert!(c.output().unwrap().status.success());
+        }
+        index_only(&r, "100644", &blob, renamed);
+        let s = r.git().status(&r.dir, StatusOptions::default()).unwrap();
+        let rename = s
+            .entries
+            .iter()
+            .find_map(|e| match e {
+                StatusEntry::Renamed {
+                    path, orig_path, ..
+                } => Some((path, orig_path)),
+                _ => None,
+            })
+            .expect("a rename entry");
+        assert_eq!(rename.0.as_os_str().as_bytes(), renamed);
+        assert_eq!(rename.1.as_os_str().as_bytes(), latin1);
     }
 
     #[test]
