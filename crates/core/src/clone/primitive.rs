@@ -32,6 +32,24 @@
 //!   Intermediate directories left behind by a failed call are empty and live in
 //!   staging, which the caller discards.
 //!
+//! # Metadata parity (E23, review focus 9)
+//!
+//! `fclonefileat` copies the source's mode and extended attributes, which plain
+//! Git's checkout does not. It takes the destination's group and inherited ACL
+//! (with `CLONE_NOOWNERCOPY`) and drops an explicit source ACL (no `CLONE_ACL`),
+//! both as Git's file would. No flag strips xattrs: on macOS 26.6.2 every flag
+//! bit that `clonefile` accepts keeps them, so there is no `CLONE_NOXATTR` to
+//! pass (`docs/gates/evidence/e23.md`).
+//!
+//! Policy: after the clone, the staged file is compared with a reference file
+//! created in the same directory exactly as Git creates one (`open(O_CREAT |
+//! O_EXCL, 0666 or 0777)`): permission bits, uid, gid, BSD flags, extended
+//! attribute names and ACL. Umask and ACL inheritance are therefore the live
+//! ones. A clone that differs is unlinked and reported as
+//! [`CloneError::ModeMismatch`], which callers treat as "this source cannot
+//! supply the file", so Git writes it. `com.apple.provenance` is ignored: the
+//! kernel attaches it to files any process creates.
+//!
 //! The file hash uses the Git object format (`blob <len>\0` + bytes) so the
 //! expectation is the blob id Git already knows. SHA-1 here guards against
 //! accidental change, not an adversary able to craft collisions.
@@ -47,9 +65,20 @@ use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// `CLONE_NOOWNERCOPY` from `<sys/clonefile.h>`: the clone is owned by the caller.
 const CLONE_NOOWNERCOPY: u32 = 0x0002;
+/// `ACL_TYPE_EXTENDED` from `<sys/acl.h>`.
+const ACL_TYPE_EXTENDED: libc::c_int = 0x0000_0100;
+/// Set by the kernel on files a process creates; Git's files carry it too.
+const PROVENANCE_XATTR: &[u8] = b"com.apple.provenance";
+
+extern "C" {
+    fn acl_get_fd_np(fd: libc::c_int, ty: libc::c_int) -> *mut libc::c_void;
+    fn acl_to_text(acl: *mut libc::c_void, len: *mut isize) -> *mut libc::c_char;
+    fn acl_free(obj: *mut libc::c_void) -> libc::c_int;
+}
 const READ_CHUNK: usize = 256 * 1024;
 
 /// An open directory. All path walking is relative to these descriptors.
@@ -155,8 +184,11 @@ pub enum CloneError {
     NotRegularFile,
     /// Size or blob hash differs from the expectation.
     ContentMismatch,
-    /// Not a regular file mode with the expected exec bit and no setuid, setgid
-    /// or sticky bit.
+    /// The staged file differs from what plain Git would write: not a regular
+    /// file mode with the expected exec bit, or setuid, setgid or sticky, or
+    /// other permission bits, owner, group, flags, extended attributes or ACL
+    /// differ from a file Git creates in the same place. The clone is removed so
+    /// the caller lets Git write the file.
     ModeMismatch,
     Collision(CollisionKind),
     /// The staged file was replaced after it was cloned. The replacement is left
@@ -181,7 +213,9 @@ impl fmt::Display for CloneError {
             Self::SymlinkRefused => f.write_str("symlink refused"),
             Self::NotRegularFile => f.write_str("source is not a regular file"),
             Self::ContentMismatch => f.write_str("content differs from the expected blob"),
-            Self::ModeMismatch => f.write_str("mode differs from the expected blob"),
+            Self::ModeMismatch => {
+                f.write_str("mode or metadata differs from what plain Git writes")
+            }
             Self::Collision(CollisionKind::SameName) => f.write_str("name already staged"),
             Self::Collision(CollisionKind::CaseOrNormalization) => {
                 f.write_str("name collides by case or Unicode normalization")
@@ -422,6 +456,161 @@ impl Hasher {
     }
 }
 
+/// The metadata E23 compares between a staged clone and a file Git creates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileMeta {
+    /// `st_mode & 07777`.
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    flags: u32,
+    /// Extended attribute names except the kernel's provenance tag, sorted.
+    xattrs: Vec<Vec<u8>>,
+    /// ACL text, `None` when the file has no ACL.
+    acl: Option<Vec<u8>>,
+}
+
+/// The ACL of `fd` as text, `None` when it has none.
+fn acl_text(fd: RawFd) -> Result<Option<Vec<u8>>, i32> {
+    // SAFETY: valid descriptor. NULL with ENOENT means "no ACL".
+    let acl = unsafe { acl_get_fd_np(fd, ACL_TYPE_EXTENDED) };
+    if acl.is_null() {
+        return match errno() {
+            libc::ENOENT => Ok(None),
+            e => Err(e),
+        };
+    }
+    let mut len: isize = 0;
+    // SAFETY: `acl` is a live ACL object; the text is freed below.
+    let text = unsafe { acl_to_text(acl, &mut len) };
+    let out = if text.is_null() {
+        Err(errno())
+    } else {
+        // SAFETY: `acl_to_text` returned `len` readable bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), len.max(0) as usize) };
+        let v = bytes.to_vec();
+        // SAFETY: `text` came from `acl_to_text`.
+        unsafe { acl_free(text.cast()) };
+        Ok(Some(v))
+    };
+    // SAFETY: `acl` came from `acl_get_fd_np`.
+    unsafe { acl_free(acl) };
+    out
+}
+
+fn file_meta(fd: RawFd) -> Result<FileMeta, i32> {
+    let st = stat_fd(fd)?;
+    // SAFETY: size query with a null buffer is allowed.
+    let n = unsafe { libc::flistxattr(fd, std::ptr::null_mut(), 0, 0) };
+    if n < 0 {
+        return Err(errno());
+    }
+    let mut buf = vec![0u8; n as usize];
+    if n > 0 {
+        // SAFETY: `buf` holds `n` bytes.
+        let m = unsafe { libc::flistxattr(fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
+        if m < 0 {
+            return Err(errno());
+        }
+        buf.truncate(m as usize);
+    }
+    let mut xattrs: Vec<Vec<u8>> = buf
+        .split(|b| *b == 0)
+        .filter(|name| !name.is_empty() && *name != PROVENANCE_XATTR)
+        .map(<[u8]>::to_vec)
+        .collect();
+    xattrs.sort();
+    let acl_text = acl_text(fd)?;
+    Ok(FileMeta {
+        mode: st.st_mode as u32 & 0o7777,
+        uid: st.st_uid,
+        gid: st.st_gid,
+        flags: st.st_flags,
+        xattrs,
+        acl: acl_text,
+    })
+}
+
+/// How many times one probed reference is reused before the probe is repeated,
+/// so a changed umask is noticed within this many files. A probe (create and
+/// remove a file) costs about 100 us, reading metadata about 7 us
+/// (`docs/gates/evidence/e23.md`).
+const REFERENCE_REUSE: u32 = 256;
+
+thread_local! {
+    /// Probed references by (group of the directory, its ACL text, executable)
+    /// with the uses left. The group and the inherited ACL come from the
+    /// directory, uid from the caller and permission bits from the umask; the
+    /// first two are part of the key and read on every call.
+    static REFERENCES: std::cell::RefCell<std::collections::HashMap<ReferenceKey, (FileMeta, u32)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+type ReferenceKey = (u32, Option<Vec<u8>>, bool);
+
+/// The metadata of a file plain Git would create in `dir`, from a recent probe
+/// of the same kind of directory when there is one.
+fn git_reference_meta(dir: RawFd, executable: bool) -> Result<FileMeta, CloneError> {
+    let gid = stat_fd(dir)
+        .map_err(|e| io_err(e, "stat staging directory"))?
+        .st_gid;
+    let acl = acl_text(dir).map_err(|e| io_err(e, "read staging directory ACL"))?;
+    let key = (gid, acl, executable);
+    let hit = REFERENCES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        match cache.get_mut(&key) {
+            Some((meta, left)) if *left > 0 => {
+                *left -= 1;
+                Some(meta.clone())
+            }
+            _ => None,
+        }
+    });
+    if let Some(meta) = hit {
+        return Ok(meta);
+    }
+    let meta = probe_git_reference_meta(dir, executable)?;
+    REFERENCES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, (meta.clone(), REFERENCE_REUSE));
+    });
+    Ok(meta)
+}
+
+/// Creates the file plain Git would create in `dir` (the same `open` Git's
+/// checkout uses: `O_CREAT | O_EXCL`, mode 0777 or 0666, so umask, group and
+/// inherited ACL are the live ones), reads its metadata and removes it.
+fn probe_git_reference_meta(dir: RawFd, executable: bool) -> Result<FileMeta, CloneError> {
+    static PROBES: AtomicU64 = AtomicU64::new(0);
+    let name = CString::new(format!(
+        ".treepool-ref-{}-{}",
+        std::process::id(),
+        PROBES.fetch_add(1, Ordering::Relaxed)
+    ))
+    .map_err(|_| CloneError::InvalidPath)?;
+    let git_mode: libc::c_uint = if executable { 0o777 } else { 0o666 };
+    // SAFETY: valid descriptor and NUL-terminated name; the mode is the variadic argument.
+    let fd = unsafe {
+        libc::openat(
+            dir,
+            name.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            git_mode,
+        )
+    };
+    if fd < 0 {
+        return Err(io_err(errno(), "create reference file"));
+    }
+    // SAFETY: fresh descriptor we own.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let meta = file_meta(fd.as_raw_fd());
+    unlink(dir, &name);
+    meta.map_err(|e| io_err(e, "read reference metadata"))
+}
+
 /// Reads the whole file and checks length and Git blob hash.
 fn content_matches(file: File, expect: &BlobExpect) -> Result<bool, CloneError> {
     let mut file = file;
@@ -550,6 +739,13 @@ pub(crate) fn clone_file_inner(
         return Err(CloneError::DestinationChanged);
     }
     if !mode_matches(staged_st.st_mode, expect) {
+        unlink(dst_parent, name);
+        return Err(CloneError::ModeMismatch);
+    }
+    // Metadata plain Git would write differently: leave the file for Git.
+    let reference = git_reference_meta(dst_parent, expect.executable)?;
+    let actual = file_meta(staged.as_raw_fd()).map_err(|e| io_err(e, "read staged metadata"))?;
+    if actual != reference {
         unlink(dst_parent, name);
         return Err(CloneError::ModeMismatch);
     }
@@ -1110,5 +1306,351 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, vec![OsStr::from_bytes(nfc.as_bytes()).to_owned()]);
+    }
+
+    // ---- metadata parity with plain Git (E23, review focus 9) -------------
+
+    fn cpath(p: &Path) -> CString {
+        CString::new(p.as_os_str().as_bytes()).unwrap()
+    }
+
+    fn set_xattr(p: &Path, name: &str, value: &[u8]) {
+        let (c, n) = (cpath(p), CString::new(name).unwrap());
+        // SAFETY: valid NUL-terminated strings and a valid value buffer.
+        let rc = unsafe {
+            libc::setxattr(
+                c.as_ptr(),
+                n.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+                0,
+            )
+        };
+        assert_eq!(rc, 0, "setxattr: {}", io::Error::last_os_error());
+    }
+
+    /// xattr names on `p`, sorted, `com.apple.provenance` left out (the kernel
+    /// attaches it to files a process creates, Git's and ours alike).
+    fn xattr_names(p: &Path) -> Vec<String> {
+        let c = cpath(p);
+        // SAFETY: size query with a null buffer is allowed.
+        let n = unsafe { libc::listxattr(c.as_ptr(), std::ptr::null_mut(), 0, 0) };
+        assert!(n >= 0);
+        let mut buf = vec![0u8; n as usize];
+        // SAFETY: `buf` holds `n` bytes.
+        let n = unsafe { libc::listxattr(c.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0) };
+        assert!(n >= 0);
+        let mut names: Vec<String> = buf[..n as usize]
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .filter(|s| s != "com.apple.provenance")
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// ACL entries of `p` as `ls -le` prints them (empty when there is none).
+    fn acl_lines(p: &Path) -> String {
+        let out = Command::new("/bin/ls").arg("-le").arg(p).output().unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn chmod_acl(p: &Path, ace: &str) {
+        let ok = Command::new("/bin/chmod")
+            .arg("+a")
+            .arg(ace)
+            .arg(p)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "chmod +a {ace}");
+    }
+
+    /// What plain Git writes in `dir`: `open(O_CREAT | O_EXCL, 0666 or 0777)`,
+    /// so umask, group and ACL inheritance come from the real create path.
+    fn git_style_file(dir: &Path, name: &str, executable: bool) -> PathBuf {
+        use std::os::unix::fs::OpenOptionsExt;
+        let p = dir.join(name);
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(if executable { 0o777 } else { 0o666 })
+            .open(&p)
+            .unwrap();
+        p
+    }
+
+    type Meta = (u32, u32, u32, u32, Vec<String>, String);
+
+    /// Everything E23 compares between a clone and a Git-written file.
+    fn meta_of(p: &Path) -> Meta {
+        use std::os::macos::fs::MetadataExt as _;
+        let m = fs::metadata(p).unwrap();
+        (
+            m.mode() & 0o7777,
+            m.uid(),
+            m.gid(),
+            m.st_flags(),
+            xattr_names(p),
+            acl_lines(p),
+        )
+    }
+
+    #[test]
+    fn source_with_an_extended_attribute_is_left_for_git() {
+        let fx = Fx::new();
+        write(&fx.src, "f", b"data", 0o644);
+        set_xattr(&fx.src.join("f"), "com.example.probe", b"synthetic");
+        assert_eq!(
+            fx.clone("f", &expect_for(b"data", false)),
+            Err(CloneError::ModeMismatch)
+        );
+        assert_eq!(tree(&fx.dst), Vec::<String>::new());
+    }
+
+    #[test]
+    fn read_only_source_is_left_for_git() {
+        let fx = Fx::new();
+        write(&fx.src, "f", b"data", 0o444);
+        assert_eq!(
+            fx.clone("f", &expect_for(b"data", false)),
+            Err(CloneError::ModeMismatch)
+        );
+        assert_eq!(tree(&fx.dst), Vec::<String>::new());
+    }
+
+    #[test]
+    fn group_writable_and_private_sources_are_left_for_git() {
+        // Under the test umask (022) Git writes 0644 and 0755.
+        let fx = Fx::new();
+        write(&fx.src, "g", b"data", 0o664);
+        write(&fx.src, "p", b"data", 0o600);
+        write(&fx.src, "x", b"data", 0o775);
+        let plain = expect_for(b"data", false);
+        let exec = expect_for(b"data", true);
+        assert_eq!(fx.clone("g", &plain), Err(CloneError::ModeMismatch));
+        assert_eq!(fx.clone("p", &plain), Err(CloneError::ModeMismatch));
+        assert_eq!(fx.clone("x", &exec), Err(CloneError::ModeMismatch));
+        assert_eq!(tree(&fx.dst), Vec::<String>::new());
+    }
+
+    #[test]
+    fn accepted_clone_has_the_metadata_plain_git_writes() {
+        let fx = Fx::new();
+        write(&fx.src, "plain", b"data", 0o644);
+        write(&fx.src, "exec", b"data", 0o755);
+        fx.clone("plain", &expect_for(b"data", false)).unwrap();
+        fx.clone("exec", &expect_for(b"data", true)).unwrap();
+        let git_plain = git_style_file(&fx.outside, "plain", false);
+        let git_exec = git_style_file(&fx.outside, "exec", true);
+        assert_eq!(meta_of(&fx.dst.join("plain")), meta_of(&git_plain));
+        assert_eq!(meta_of(&fx.dst.join("exec")), meta_of(&git_exec));
+    }
+
+    #[test]
+    fn source_in_another_group_clones_into_the_destination_group() {
+        use std::os::unix::fs::MetadataExt as _;
+        let fx = Fx::new();
+        write(&fx.src, "f", b"data", 0o644);
+        let dst_gid = fs::metadata(&fx.dst).unwrap().gid();
+        // A group the caller belongs to, other than the destination's.
+        let mut groups = [0 as libc::gid_t; 64];
+        // SAFETY: `groups` has room for the 64 entries announced.
+        let n = unsafe { libc::getgroups(64, groups.as_mut_ptr()) };
+        let Some(other) = groups[..n.max(0) as usize]
+            .iter()
+            .copied()
+            .find(|g| *g != dst_gid)
+        else {
+            eprintln!("skip: caller has no second group");
+            return;
+        };
+        let c = cpath(&fx.src.join("f"));
+        // SAFETY: valid path.
+        assert_eq!(unsafe { libc::chown(c.as_ptr(), u32::MAX, other) }, 0);
+        assert_ne!(fs::metadata(fx.src.join("f")).unwrap().gid(), dst_gid);
+        fx.clone("f", &expect_for(b"data", false)).unwrap();
+        let git = git_style_file(&fx.dst, "git-made", false);
+        assert_eq!(fs::metadata(fx.dst.join("f")).unwrap().gid(), dst_gid);
+        assert_eq!(meta_of(&fx.dst.join("f")).2, meta_of(&git).2);
+    }
+
+    #[test]
+    fn explicit_source_acl_is_not_carried_and_inherited_acl_matches_git() {
+        let fx = Fx::new();
+        write(&fx.src, "f", b"data", 0o644);
+        chmod_acl(&fx.src.join("f"), "group:everyone deny write");
+        chmod_acl(&fx.dst, "group:everyone allow read,file_inherit");
+        let git = git_style_file(&fx.dst, "git-made", false);
+        fx.clone("f", &expect_for(b"data", false)).unwrap();
+        let cloned = acl_lines(&fx.dst.join("f"));
+        assert!(!cloned.contains("deny"), "source ACL leaked: {cloned}");
+        assert!(cloned.contains("inherited"), "no inherited ACL: {cloned}");
+        assert_eq!(meta_of(&fx.dst.join("f")), meta_of(&git));
+    }
+
+    #[test]
+    fn a_directory_acl_added_between_clones_is_not_masked_by_a_cached_reference() {
+        let fx = Fx::new();
+        write(&fx.src, "a", b"data", 0o644);
+        write(&fx.src, "b", b"data", 0o644);
+        fx.clone("a", &expect_for(b"data", false)).unwrap();
+        chmod_acl(&fx.dst, "group:everyone allow read,file_inherit");
+        fx.clone("b", &expect_for(b"data", false)).unwrap();
+        let git = git_style_file(&fx.dst, "git-made", false);
+        assert_eq!(meta_of(&fx.dst.join("b")), meta_of(&git));
+        assert_ne!(meta_of(&fx.dst.join("a")), meta_of(&git));
+    }
+
+    /// Canary for D4. No `clonefile` flag strips extended attributes on this
+    /// macOS: every accepted flag keeps them. If this fails, a flag now exists.
+    /// Record it in docs/gates/evidence/e23.md and have the primitive use it.
+    #[test]
+    fn no_clonefile_flag_bit_strips_extended_attributes() {
+        let fx = Fx::new();
+        write(&fx.src, "f", b"data", 0o644);
+        set_xattr(&fx.src.join("f"), "com.example.probe", b"synthetic");
+        let src_dir = Dir::open(&fx.src).unwrap();
+        let src = openat(src_dir.raw(), c"f", libc::O_RDONLY | libc::O_NONBLOCK).unwrap();
+        let dst = Dir::open(&fx.dst).unwrap();
+        for bit in 0..8u32 {
+            let flags = 1u32 << bit;
+            let name = CString::new(format!("c{flags:02x}")).unwrap();
+            // SAFETY: valid descriptors and NUL-terminated name.
+            let rc =
+                unsafe { libc::fclonefileat(src.as_raw_fd(), dst.raw(), name.as_ptr(), flags) };
+            if rc != 0 {
+                continue; // an unknown or unusable flag
+            }
+            let names = xattr_names(&fx.dst.join(name.to_str().unwrap()));
+            assert!(
+                names.iter().any(|n| n == "com.example.probe"),
+                "flag {flags:#x} stripped xattrs"
+            );
+        }
+    }
+
+    /// Body of the child process of `umask_077_matches_plain_git`; a no-op
+    /// unless that test started it under `umask 077`.
+    #[test]
+    fn umask_077_child() {
+        if std::env::var_os("TREEPOOL_E23_UMASK_CHILD").is_none() {
+            return;
+        }
+        let fx = Fx::new();
+        // Git writes 0600 and 0700 under umask 077.
+        write(&fx.src, "private", b"data", 0o600);
+        write(&fx.src, "private-x", b"data", 0o700);
+        write(&fx.src, "open", b"data", 0o644);
+        fx.clone("private", &expect_for(b"data", false)).unwrap();
+        fx.clone("private-x", &expect_for(b"data", true)).unwrap();
+        assert_eq!(
+            fx.clone("open", &expect_for(b"data", false)),
+            Err(CloneError::ModeMismatch)
+        );
+        let git = git_style_file(&fx.outside, "private", false);
+        let git_x = git_style_file(&fx.outside, "private-x", true);
+        assert_eq!(meta_of(&fx.dst.join("private")).0, 0o600);
+        assert_eq!(meta_of(&fx.dst.join("private")), meta_of(&git));
+        assert_eq!(meta_of(&fx.dst.join("private-x")), meta_of(&git_x));
+    }
+
+    #[test]
+    fn umask_077_matches_plain_git() {
+        let exe = std::env::current_exe().unwrap();
+        let out = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("umask 077; exec \"$0\" --exact clone::primitive::tests::umask_077_child --test-threads=1")
+            .arg(&exe)
+            .env("TREEPOOL_E23_UMASK_CHILD", "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "child failed:\n{text}");
+        assert!(text.contains("1 passed"), "child did not run:\n{text}");
+    }
+
+    /// Cost of the E23 metadata check against the whole call, for
+    /// docs/gates/evidence/e23.md. Run by hand:
+    /// `cargo test -p treepool-core --lib --release measure_metadata_check -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measurement, run by hand"]
+    fn measure_metadata_check_overhead() {
+        use std::time::Instant;
+        const FILES: usize = 2000;
+        const ROUNDS: usize = 7;
+        let per_file = |t: Instant| t.elapsed().as_secs_f64() * 1e6 / FILES as f64;
+        let body = vec![b'x'; 2048];
+        let expect = expect_for(&body, false);
+        let (mut whole, mut check, mut cached, mut create_unlink, mut read_meta) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..ROUNDS {
+            let fx = Fx::new();
+            for i in 0..FILES {
+                write(
+                    &fx.src,
+                    &format!("d{:02}/f{i:04}.txt", i % 20),
+                    &body,
+                    0o644,
+                );
+            }
+            let (s, d) = (Dir::open(&fx.src).unwrap(), Dir::open(&fx.dst).unwrap());
+            let t = Instant::now();
+            for i in 0..FILES {
+                let rel = format!("d{:02}/f{i:04}.txt", i % 20);
+                clone_file(&s, Path::new(&rel), &d, &expect).unwrap();
+            }
+            whole.push(per_file(t));
+            let dir = Dir::open(&fx.dst.join("d00")).unwrap();
+            let staged = openat(dir.raw(), c"f0000.txt", libc::O_RDONLY).unwrap();
+            let t = Instant::now();
+            for _ in 0..FILES {
+                let r = probe_git_reference_meta(dir.raw(), false).unwrap();
+                let a = file_meta(staged.as_raw_fd()).unwrap();
+                assert_eq!(r, a);
+            }
+            check.push(per_file(t));
+            let t = Instant::now();
+            for _ in 0..FILES {
+                let r = git_reference_meta(dir.raw(), false).unwrap();
+                let a = file_meta(staged.as_raw_fd()).unwrap();
+                assert_eq!(r, a);
+            }
+            cached.push(per_file(t));
+            let t = Instant::now();
+            for i in 0..FILES {
+                let n = CString::new(format!(".probe-{i}")).unwrap();
+                let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+                // SAFETY: valid descriptor and NUL-terminated name.
+                let fd =
+                    unsafe { libc::openat(dir.raw(), n.as_ptr(), flags, 0o666 as libc::c_uint) };
+                assert!(fd >= 0);
+                // SAFETY: fresh descriptor.
+                unsafe { libc::close(fd) };
+                unlink(dir.raw(), &n);
+            }
+            create_unlink.push(per_file(t));
+            let t = Instant::now();
+            for _ in 0..FILES {
+                file_meta(staged.as_raw_fd()).unwrap();
+            }
+            read_meta.push(per_file(t));
+        }
+        for (label, v) in [
+            ("clone_file, whole call", &mut whole),
+            ("metadata check, probe every file (no reuse)", &mut check),
+            ("metadata check, reference reused (as shipped)", &mut cached),
+            ("  create and remove the probe file", &mut create_unlink),
+            ("  read metadata once", &mut read_meta),
+        ] {
+            v.sort_by(f64::total_cmp);
+            println!("{label}, us per file, sorted over {ROUNDS} rounds of {FILES}: {v:.1?}");
+        }
     }
 }

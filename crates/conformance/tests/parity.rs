@@ -140,8 +140,12 @@ enum Added {
 }
 
 fn check(id: &str, added: Added) {
+    check_case(id, &case(id), added);
+}
+
+fn check_case(id: &str, parity_case: &ParityCase, added: Added) {
     let arm = CloneArm::new();
-    let report = run_parity(&arm, &case(id));
+    let report = run_parity(&arm, parity_case);
     assert!(report.passed(), "{report}");
     let Some((oracle, clone)) = report.sharing else {
         assert!(
@@ -287,15 +291,104 @@ fn reports_never_carry_file_contents() {
     assert!(!shown.contains(needle));
 }
 
-/// KNOWN GAP, reported with this PR: `fclonefileat` copies extended attributes
-/// and plain Git's checkout does not, so a file with an xattr in the source
-/// shows it in the new worktree. The fix belongs to the clone primitive (1.2)
-/// or the staging step of 1.5, not here. The assertion is unchanged; run it with
-/// `cargo test -p treepool-conformance --test parity -- --ignored xattr`.
+/// Extended attributes (E23). `fclonefileat` copies a source file's extended
+/// attributes and plain Git's checkout does not, and no `clonefile` flag strips
+/// them (`docs/gates/evidence/e23.md`). The primitive therefore leaves a file
+/// whose metadata differs from Git's for Git to write. The case has one such
+/// file, so the clone arm adds that one file: `Added::OneFile`, like `dirty`.
 #[test]
-#[ignore = "known gap: the clone carries a source file's extended attributes, plain Git does not (fix in 1.2/1.5)"]
 fn xattr() {
-    check("xattr", Added::Nothing);
+    check("xattr", Added::OneFile);
+}
+
+// ---------------------------------------------------------------------------
+// Metadata parity beyond xattrs (E23, review focus 9)
+// ---------------------------------------------------------------------------
+
+/// A parity case on the small-files fixture: `setup` runs on the source before
+/// the worktree exists, then every step compares the clone arm with plain Git
+/// (the oracle snapshot also compares every file's full mode).
+fn metadata_case(setup: &str, steps: &str) -> ParityCase {
+    let text = format!("{HEAD}{setup}{steps}");
+    ParityCase::from_toml_str(&text).expect("case parses")
+}
+
+const STAT_AND_ACL_STEPS: &str = "\
+[[step]]
+op='run'
+program='stat'
+args=['-f', '%Lp %Sg', 'data/d01/f0001.txt']
+
+[[step]]
+op='run'
+program='sh'
+args=['-c', 'ls -le \"$0\" | sed 1d', 'data/d02/f0002.txt']
+
+[[step]]
+op='git'
+args=['status', '--short']
+";
+
+/// A read-only file in the source (0444). Git writes 0644, so the clone arm
+/// leaves that file to Git and the new worktree has Git's mode.
+#[test]
+fn read_only_peer_file_gets_the_mode_plain_git_writes() {
+    let setup = "[[setup]]\nop='run'\nprogram='chmod'\nargs=['444', 'data/d01/f0001.txt']\n";
+    let c = metadata_case(setup, STAT_AND_ACL_STEPS);
+    check_case("read-only peer", &c, Added::OneFile);
+}
+
+/// An explicit ACL on a source file is not copied by `clonefile` (no
+/// `CLONE_ACL`), so the file is cloned and has no ACL, as Git's has none.
+#[test]
+fn source_acl_does_not_reach_the_clone_and_the_file_is_still_shared() {
+    let setup = "[[setup]]\nop='run'\nprogram='chmod'\n\
+                 args=['+a', 'group:everyone deny write', 'data/d02/f0002.txt']\n";
+    let c = metadata_case(setup, STAT_AND_ACL_STEPS);
+    check_case("source acl", &c, Added::Nothing);
+}
+
+/// A source file in another group (one the caller belongs to). `clonefile`
+/// with `CLONE_NOOWNERCOPY` gives the clone the destination's group, as Git's
+/// file has, so the file is cloned and equal.
+#[test]
+fn source_group_difference_still_clones_with_the_destination_group() {
+    use std::os::unix::fs::MetadataExt;
+    let out = Command::new("id").arg("-G").output().expect("id -G");
+    // The fixture's files take the group of the scratch directory; pick another
+    // group the caller belongs to so the source file really differs.
+    let scratch_gid = fs::metadata(std::env::temp_dir()).expect("temp dir").gid();
+    let other = String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .find(|g| g.parse::<u32>().is_ok_and(|g| g != scratch_gid))
+        .map(str::to_owned);
+    let Some(other) = other else {
+        eprintln!("skip: the caller has no group other than the scratch directory's");
+        return;
+    };
+    let setup =
+        format!("[[setup]]\nop='run'\nprogram='chgrp'\nargs=['{other}', 'data/d01/f0001.txt']\n");
+    let c = metadata_case(&setup, STAT_AND_ACL_STEPS);
+    check_case("source group", &c, Added::Nothing);
+}
+
+/// All of it at once on three different files: xattr, read-only, ACL.
+#[test]
+fn xattr_read_only_and_acl_together_leave_exactly_two_files_to_git() {
+    let setup = "[[setup]]\nop='run'\nprogram='xattr'\n\
+                 args=['-w', 'com.example.probe', 'synthetic', 'data/d00/f0000.txt']\n\
+                 [[setup]]\nop='run'\nprogram='chmod'\nargs=['444', 'data/d01/f0001.txt']\n\
+                 [[setup]]\nop='run'\nprogram='chmod'\n\
+                 args=['+a', 'group:everyone deny write', 'data/d02/f0002.txt']\n";
+    let c = metadata_case(setup, STAT_AND_ACL_STEPS);
+    // Two files are written by Git: at most two blocks each (4 KiB blocks).
+    let arm = CloneArm::new();
+    let report = run_parity(&arm, &c);
+    assert!(report.passed(), "{report}");
+    let (_, clone) = report.sharing.expect("sharing measured");
+    let block = volume_block_size(&std::env::temp_dir()).expect("block size");
+    assert!(clone.added_bytes <= 4 * block, "{clone:?}");
+    assert!(clone.added_bytes >= 2 * block, "{clone:?}");
 }
 
 // ---------------------------------------------------------------------------

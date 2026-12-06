@@ -1,0 +1,70 @@
+# E23 full parity run, raw. 4 test threads, host load average about 25. One failure, creation_cost_on_an_isolated_volume_clone_arm_against_plain_git (free-space subtraction overflow under load); a pre-existing flake, see evidence e23.md section 7.
+   Compiling treepool-conformance v0.0.0 (/Users/dsteele/.ao/data/worktrees/treepool/treepool-36/crates/conformance)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.68s
+     Running tests/parity.rs (target/debug/deps/parity-2311bf6c39dbe620)
+
+running 32 tests
+test bad_cases_are_rejected ... ok
+test bundled_cases_are_the_fifteen_of_the_spike_in_order ... ok
+test an_oracle_that_exits_unexpectedly_is_a_case_bug_not_a_pass ... ok
+test a_case_that_expects_the_wrong_decision_fails_and_says_so ... ok
+test collision ... ok
+sharing claude: plain Git adds 253952 of 253952 bytes, clone arm adds 253952 (0 unmeasurable)
+test claude ... ok
+test clone_backend_passes_backend_contract_with_real_backend_options ... ok
+sharing build: plain Git adds 262144 of 262144 bytes, clone arm adds 0 (0 unmeasurable)
+test build ... ok
+sharing disabled: plain Git adds 253952 of 253952 bytes, clone arm adds 253952 (0 unmeasurable)
+test disabled ... ok
+sharing dirty: plain Git adds 253952 of 253952 bytes, clone arm adds 4096 (0 unmeasurable)
+test dirty ... ok
+sharing disabled-dir: plain Git adds 253952 of 253952 bytes, clone arm adds 0 (0 unmeasurable)
+test disabled_dir_clones_with_hooks_overridden ... ok
+sharing eol: plain Git adds 253952 of 253952 bytes, clone arm adds 253952 (0 unmeasurable)
+test eol ... ok
+sharing filter: plain Git adds 253952 of 253952 bytes, clone arm adds 253952 (0 unmeasurable)
+test filter ... ok
+sharing hidden: plain Git adds 253952 of 253952 bytes, clone arm adds 4096 (0 unmeasurable)
+test hidden ... ok
+
+thread 'creation_cost_on_an_isolated_volume_clone_arm_against_plain_git' (3878864) panicked at crates/conformance/tests/parity.rs:493:22:
+attempt to subtract with overflow
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test creation_cost_on_an_isolated_volume_clone_arm_against_plain_git has been running for over 60 seconds
+test creation_cost_on_an_isolated_volume_clone_arm_against_plain_git ... FAILED
+sharing hook: plain Git adds 253952 of 253952 bytes, clone arm adds 253952 (0 unmeasurable)
+test hook ... ok
+sharing hookfail: plain Git adds 253952 of 253952 bytes, clone arm adds 253952 (0 unmeasurable)
+test hookfail ... ok
+sharing no-checkout: plain Git adds 0 of 0 bytes, clone arm adds 0 (0 unmeasurable)
+test no_checkout ... ok
+sharing other: plain Git adds 253952 of 253952 bytes, clone arm adds 0 (0 unmeasurable)
+test other ... ok
+sharing read-only peer: plain Git adds 253952 of 253952 bytes, clone arm adds 4096 (0 unmeasurable)
+test read_only_peer_file_gets_the_mode_plain_git_writes ... ok
+test reports_never_carry_file_contents ... ok
+test s2_disk_returns_toward_baseline_after_idle_reshare ... ignored, needs re-share (item 1.10, not merged): CloneBackend::reshare declines with SkipReason::Unsupported, so disk cannot return toward baseline
+test parallel ... ok
+sharing lifecycle: plain Git adds 253952 of 253952 bytes, clone arm adds 0 (0 unmeasurable)
+test lifecycle ... ok
+sharing source acl: plain Git adds 253952 of 253952 bytes, clone arm adds 0 (0 unmeasurable)
+test source_acl_does_not_reach_the_clone_and_the_file_is_still_shared ... ok
+sharing source group: plain Git adds 253952 of 253952 bytes, clone arm adds 0 (0 unmeasurable)
+test source_group_difference_still_clones_with_the_destination_group ... ok
+test s2_restore_and_rewrite_equals_plain_git_on_the_clone_arm ... ok
+test submodule_fixture_delegates_and_still_equals_plain_git ... ok
+test transforming_fixture_delegates_and_still_equals_plain_git ... ok
+sharing xattr: plain Git adds 253952 of 253952 bytes, clone arm adds 4096 (0 unmeasurable)
+test xattr ... ok
+test s1_manual_flow_equals_plain_git_on_the_clone_arm ... ok
+test xattr_read_only_and_acl_together_leave_exactly_two_files_to_git ... ok
+
+failures:
+
+failures:
+    creation_cost_on_an_isolated_volume_clone_arm_against_plain_git
+
+test result: FAILED. 30 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 125.53s
+
+error: test failed, to rerun pass `-p treepool-conformance --test parity`
+exit=101
