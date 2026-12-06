@@ -449,7 +449,7 @@
         "$ref": "#/$defs/SettingsView"
       },
       "errors": [
-        "repo_not_found"
+        "registry_unavailable"
       ]
     },
     "settings.set": {
@@ -471,7 +471,8 @@
         "$ref": "#/$defs/SettingsView"
       },
       "errors": [
-        "invalid_params"
+        "invalid_params",
+        "repo_not_found"
       ]
     },
     "diagnostics.status": {

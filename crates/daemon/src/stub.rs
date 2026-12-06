@@ -629,6 +629,24 @@ mod tests {
     }
 
     #[test]
+    fn unknown_repo_override_is_a_settings_set_error_not_a_settings_get_error() {
+        let s = schema();
+        let errors = |m: &str| s["x-methods"][m]["errors"].clone();
+        assert!(errors("settings.set")
+            .as_array()
+            .unwrap()
+            .contains(&json!("repo_not_found")));
+        assert!(!errors("settings.get")
+            .as_array()
+            .unwrap()
+            .contains(&json!("repo_not_found")));
+        let line = r#"{"jsonrpc":"2.0","treepool":"treepool/0","id":6,"method":"settings.set","params":{"repo_override":{"repo_id":"repo_zzzzzz"}},"stub_error":"repo_not_found"}"#;
+        let reply = one(stub().handle(line));
+        assert_eq!(reply["id"], 6);
+        assert_eq!(reply["error"]["data"]["kind"], "repo_not_found");
+    }
+
+    #[test]
     fn stub_serves_goldens_over_a_unix_socket() {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("t.sock");
