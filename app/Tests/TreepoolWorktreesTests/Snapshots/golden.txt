@@ -1,0 +1,53 @@
+worktrees: 5
+ROW main | primary | unmanaged | clean | current
+  path: /Users/dev/code/acme-web
+  branch: main
+  head: 9fceb02d0ae598e95dc970b74767f19372d61af8
+  coverage: unmanaged
+  local changes: clean
+  merge: included in origin/main, checked 2026-12-05 14:30 UTC
+  activity: active, last observed 2026-12-05 14:20 UTC
+  protected: main
+  cleanup: current: protected, recently active
+  space: shared 0 B, private 2.4 GB, reclaimable 0 B
+ROW fix-login | linked | managed | clean | ready to remove | 48.0 MB reclaimable
+  path: /Users/dev/code/acme-web-worktrees/fix-login
+  branch: fix-login
+  head: 5b1d1a7f3c2e4d6b8a09f1e2d3c4b5a697887766
+  coverage: managed
+  local changes: clean
+  merge: included in origin/main, checked 2026-12-05 14:30 UTC
+  activity: idle, last observed 2026-10-20 09:00 UTC, 46 days inactive
+  cleanup: ready to remove: idle beyond threshold, integration confirmed
+  space: shared 2.1 GB, private 48.0 MB, reclaimable 48.0 MB
+ROW agent-7 | linked | pending (busy process) | changes | current
+  path: /Users/dev/code/acme-web-worktrees/agent-7
+  branch: agent-7
+  head: 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567
+  coverage: pending, a process is using it
+  local changes: unstaged, untracked, ignored
+  merge: not confirmed against origin/main, checked 2026-12-05 14:30 UTC
+  activity: active, last observed 2026-12-05 14:29 UTC
+  cleanup: current: recently active, busy
+  space: shared 0 B, private 2.4 GB, reclaimable 0 B
+ROW spike-cache | linked | managed | changes | needs review | 310.0 MB reclaimable
+  path: /Users/dev/code/acme-web-worktrees/spike-cache
+  branch: spike-cache
+  head: c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00
+  coverage: managed
+  local changes: untracked
+  merge: not confirmed against origin/main, checked 2026-12-05 14:30 UTC
+  activity: idle, last observed 2026-10-01 12:00 UTC, 65 days inactive
+  protected: locked
+  cleanup: needs review: idle beyond threshold, integration not confirmed, local data, protected
+  space: shared 2.0 GB, private 310.0 MB, reclaimable 310.0 MB
+ROW detached at 5b1d1a7 | linked | missed | clean | current
+  path: /Users/dev/code/acme-web-worktrees/hand-made
+  branch: none (detached)
+  head: 5b1d1a7f3c2e4d6b8a09f1e2d3c4b5a697887766
+  coverage: missed
+  local changes: clean
+  merge: unknown, stale
+  activity: unknown
+  cleanup: current: activity unknown, integration unknown
+  space: shared 0 B, private 2.4 GB, reclaimable 0 B

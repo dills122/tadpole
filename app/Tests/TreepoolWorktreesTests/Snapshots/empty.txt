@@ -1,0 +1,2 @@
+worktrees: 0
+(no worktrees)

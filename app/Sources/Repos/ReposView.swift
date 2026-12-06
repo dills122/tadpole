@@ -5,11 +5,18 @@ import TreepoolClient
 /// and cleanup chips and an attention indicator. Read only; dialogs arrive in 3.4.
 public struct ReposView: View {
     let model: ReposModel
+    let onSelect: ((String) -> Void)?
 
-    public init(model: ReposModel) { self.model = model }
+    /// `onSelect` receives a repository id when its row is clicked. Nil leaves rows inert.
+    public init(model: ReposModel, onSelect: ((String) -> Void)? = nil) {
+        self.model = model
+        self.onSelect = onSelect
+    }
 
     public var body: some View {
-        ReposListView(presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError)
+        ReposListView(
+            presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError,
+            onSelect: onSelect)
     }
 }
 
@@ -18,11 +25,16 @@ public struct ReposListView: View {
     let presentation: ReposPresentation
     let hasLoaded: Bool
     let loadError: String?
+    let onSelect: ((String) -> Void)?
 
-    public init(presentation: ReposPresentation, hasLoaded: Bool = true, loadError: String? = nil) {
+    public init(
+        presentation: ReposPresentation, hasLoaded: Bool = true, loadError: String? = nil,
+        onSelect: ((String) -> Void)? = nil
+    ) {
         self.presentation = presentation
         self.hasLoaded = hasLoaded
         self.loadError = loadError
+        self.onSelect = onSelect
     }
 
     public var body: some View {
@@ -36,7 +48,7 @@ public struct ReposListView: View {
             } else if presentation.isEmpty {
                 Text("No repositories yet").foregroundStyle(.secondary)
             } else {
-                ForEach(presentation.groups) { group in VolumeGroupView(group: group) }
+                ForEach(presentation.groups) { group in VolumeGroupView(group: group, onSelect: onSelect) }
             }
         }
     }
@@ -44,6 +56,7 @@ public struct ReposListView: View {
 
 struct VolumeGroupView: View {
     let group: ReposPresentation.VolumeGroup
+    let onSelect: ((String) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -54,15 +67,32 @@ struct VolumeGroupView: View {
                 if let note = group.note { Text(note).font(.caption).foregroundStyle(.orange) }
                 if group.hasAttention { AttentionDot() }
             }
-            ForEach(group.rows) { row in RepoRowView(row: row) }
+            ForEach(group.rows) { row in RepoRowView(row: row, onSelect: onSelect) }
         }
     }
 }
 
 struct RepoRowView: View {
     let row: ReposPresentation.RepoRow
+    let onSelect: ((String) -> Void)?
 
     var body: some View {
+        if let onSelect {
+            Button { onSelect(row.id) } label: {
+                HStack {
+                    content
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text(row.name).font(.body.weight(.medium))

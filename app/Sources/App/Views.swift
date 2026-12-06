@@ -1,6 +1,7 @@
 import SwiftUI
 import TreepoolClient
 import TreepoolRepos
+import TreepoolWorktrees
 
 public struct ConnectionBannerView: View {
     let banner: ConnectionBanner
@@ -82,10 +83,22 @@ public struct MenuBarContentView: View {
                         .font(.callout)
                 }
             }
-            if model.repos.hasLoaded {
+            if let detail = model.worktrees {
                 Divider()
-                ScrollView { ReposView(model: model.repos).frame(maxWidth: .infinity, alignment: .leading) }
+                Button { model.closeRepo() } label: {
+                    Label("All repositories", systemImage: "chevron.left")
+                }
+                .buttonStyle(.link)
+                Text(model.selectedRepoName ?? "Repository").font(.headline)
+                ScrollView { WorktreesView(model: detail).frame(maxWidth: .infinity, alignment: .leading) }
                     .frame(maxHeight: 360)
+            } else if model.repos.hasLoaded {
+                Divider()
+                ScrollView {
+                    ReposView(model: model.repos, onSelect: { model.selectRepo($0) })
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 360)
             }
             Divider()
             Button("Quit Treepool") { NSApplication.shared.terminate(nil) }

@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .library(name: "TreepoolClient", targets: ["TreepoolClient"]),
         .library(name: "TreepoolRepos", targets: ["TreepoolRepos"]),
+        .library(name: "TreepoolWorktrees", targets: ["TreepoolWorktrees"]),
         .library(name: "TreepoolApp", targets: ["TreepoolApp"]),
         .executable(name: "TreepoolMenuBar", targets: ["TreepoolMenuBar"]),
     ],
@@ -15,10 +16,12 @@ let package = Package(
         .target(name: "TreepoolClient", path: "Sources/Client"),
         // Item 3.2: All repositories view and its presentation model.
         .target(name: "TreepoolRepos", dependencies: ["TreepoolClient"], path: "Sources/Repos"),
+        // Item 3.3: repository and worktree view and its presentation model.
+        .target(name: "TreepoolWorktrees", dependencies: ["TreepoolClient", "TreepoolRepos"], path: "Sources/Worktrees"),
         // Item 3.1: SwiftUI views and the app model. Main/ is the executable below.
         .target(
             name: "TreepoolApp",
-            dependencies: ["TreepoolClient", "TreepoolRepos"],
+            dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolWorktrees"],
             path: "Sources/App",
             exclude: ["Main"]
         ),
@@ -38,13 +41,19 @@ let package = Package(
             name: "TreepoolClientTests",
             // TreepoolApp and TreepoolRepos: AppWiringTests drives AppModel end to end
             // against the golden-serving TestDaemon that lives in this target.
-            dependencies: ["TreepoolClient", "TreepoolApp", "TreepoolRepos"],
+            dependencies: ["TreepoolClient", "TreepoolApp", "TreepoolRepos", "TreepoolWorktrees"],
             path: "Tests/TreepoolClientTests"
         ),
         .testTarget(
             name: "TreepoolReposTests",
             dependencies: ["TreepoolRepos", "TreepoolClient"],
             path: "Tests/TreepoolReposTests",
+            exclude: ["Snapshots"]
+        ),
+        .testTarget(
+            name: "TreepoolWorktreesTests",
+            dependencies: ["TreepoolWorktrees", "TreepoolClient"],
+            path: "Tests/TreepoolWorktreesTests",
             exclude: ["Snapshots"]
         ),
         .testTarget(
