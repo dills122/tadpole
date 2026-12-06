@@ -392,18 +392,71 @@ fn expiry_follows_the_index_mtime_not_the_gitdir_file_and_not_the_offline_time()
     assert!(lab.registered().is_empty());
 }
 
-#[test]
-fn using_a_worktree_refreshes_the_clock_it_is_measured_by() {
-    // An index write (any status that refreshes, add, commit) resets the
-    // expiry clock; reading does not.
-    let mut lab = Lab::new("expiry-reset");
-    let wt = lab.add_worktree("wt1");
-    lab.age_index("wt1", OLD_DAYS);
-    fs::write(wt.join("f.txt"), "a").unwrap();
-    lab.git_ok(&wt, &["add", "f.txt"]);
-    lab.take_offline("wt1");
+/// Which operations inside a worktree restart the expiry clock (the `index`
+/// mtime)? Each operation runs on its own worktree whose index was aged 100
+/// days and whose tracked file was aged 200 days first. Returns the operations that left it prunable under
+/// `--expire 3.months.ago` (the clock did not restart).
+type Op<'a> = (&'a str, &'a dyn Fn(&mut Lab, &Path));
+
+fn still_old_after(lab: &mut Lab, ops: &[Op]) -> Vec<String> {
+    for (id, op) in ops {
+        let wt = lab.add_worktree(id);
+        // A really idle worktree has files older than its index. Aging only the
+        // index would make every file look newer than it ("racily clean") and
+        // make `git status` rewrite the index for that reason alone. The file
+        // is aged before it is staged so its cached stat data stays valid.
+        fs::write(wt.join("tracked.txt"), "a").unwrap();
+        lab.backdate(&wt.join("tracked.txt"), OLD_DAYS * 2);
+        lab.git_ok(&wt, &["add", "tracked.txt"]);
+        lab.git_ok(&wt, &["commit", "-q", "-m", "base"]);
+        lab.age_index(id, OLD_DAYS);
+        op(lab, &wt);
+    }
+    for (id, _) in ops {
+        lab.take_offline(id);
+    }
     let list = lab.list(Some("3.months.ago"));
-    assert!(!list["wt1"].prunable, "{list:?}");
+    prunable_names(&list)
+}
+
+#[test]
+fn which_operations_restart_the_expiry_clock() {
+    let mut lab = Lab::new("expiry-reset");
+    let ops: Vec<Op> = vec![
+        ("op-add", &|lab, wt| {
+            fs::write(wt.join("f.txt"), "a").unwrap();
+            lab.git_ok(wt, &["add", "f.txt"]);
+        }),
+        ("op-commit", &|lab, wt| {
+            lab.git_ok(wt, &["commit", "-q", "--allow-empty", "-m", "c"]);
+        }),
+        ("op-status-clean", &|lab, wt| {
+            lab.git_ok(wt, &["status", "--porcelain"]);
+        }),
+        ("op-status-touched", &|lab, wt| {
+            // Same content, new mtime: status has stat data to refresh.
+            fs::write(wt.join("tracked.txt"), "a").unwrap();
+            lab.git_ok(wt, &["status", "--porcelain"]);
+        }),
+        ("op-diff", &|lab, wt| {
+            fs::write(wt.join("tracked.txt"), "b").unwrap();
+            lab.git_ok(wt, &["diff", "--stat"]);
+        }),
+        ("op-read-only-status", &|lab, wt| {
+            fs::write(wt.join("tracked.txt"), "a").unwrap();
+            lab.git_ok(wt, &["--no-optional-locks", "status", "--porcelain"]);
+        }),
+    ];
+    let old = still_old_after(&mut lab, &ops);
+    lab.log.push(json!({ "still_prunable_after": old }));
+    // Restart the clock: add, commit, and a status that has stat data to
+    // refresh (it rewrites the index). Leave it running: a status on an
+    // unchanged tree, a status with --no-optional-locks, and diff.
+    assert_eq!(
+        old,
+        names(&["op-diff", "op-read-only-status", "op-status-clean"]),
+        "operations that restart the clock changed"
+    );
 }
 
 // ---------------------------------------------------------------------------

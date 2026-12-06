@@ -65,7 +65,7 @@
       "cwd": "$T/main",
       "rc": 0,
       "stderr": "",
-      "stdout": "worktree $T/main\nHEAD a7b20579f9d8bf1d17ba135d1b69f59aacafe851\nbranch refs/heads/main\n\nworktree $T/mnt/locked\nHEAD a7b20579f9d8bf1d17ba135d1b69f59aacafe851\nbranch refs/heads/locked\nlocked removable volume\n\nworktree $T/mnt/plain\nHEAD a7b20579f9d8bf1d17ba135d1b69f59aacafe851\nbranch refs/heads/plain\nprunable gitdir file points to non-existent location\n\n"
+      "stdout": "worktree $T/main\nHEAD 5769052a48db9c91d20bf824ff6f91f20bb1672c\nbranch refs/heads/main\n\nworktree $T/mnt/locked\nHEAD 5769052a48db9c91d20bf824ff6f91f20bb1672c\nbranch refs/heads/locked\nlocked removable volume\n\nworktree $T/mnt/plain\nHEAD 5769052a48db9c91d20bf824ff6f91f20bb1672c\nbranch refs/heads/plain\nprunable gitdir file points to non-existent location\n\n"
     },
     {
       "cmd": "git status -s",

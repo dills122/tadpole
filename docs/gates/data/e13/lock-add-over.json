@@ -65,7 +65,7 @@
       "cwd": "$T/main",
       "rc": 0,
       "stderr": "Preparing worktree (checking out 'wt1')\n",
-      "stdout": "HEAD is now at c3eaf41 init\n"
+      "stdout": "HEAD is now at 446973f init\n"
     }
   ],
   "note": "scratch directory is written as $T; times are not recorded"

@@ -51,7 +51,7 @@
       "cwd": "$T/main",
       "rc": 0,
       "stderr": "",
-      "stdout": "worktree $T/main\nHEAD c3eaf415c3a5cc870afa0f91226ab2f6f722451a\nbranch refs/heads/main\n\nworktree $T/locked\nHEAD c3eaf415c3a5cc870afa0f91226ab2f6f722451a\nbranch refs/heads/locked\nlocked removable volume\n\nworktree $T/plain\nHEAD c3eaf415c3a5cc870afa0f91226ab2f6f722451a\nbranch refs/heads/plain\nprunable gitdir file points to non-existent location\n\n"
+      "stdout": "worktree $T/main\nHEAD 8f8438f83f534dc450add4ec50a8b6ec5cfa8c8e\nbranch refs/heads/main\n\nworktree $T/locked\nHEAD 8f8438f83f534dc450add4ec50a8b6ec5cfa8c8e\nbranch refs/heads/locked\nlocked removable volume\n\nworktree $T/plain\nHEAD 8f8438f83f534dc450add4ec50a8b6ec5cfa8c8e\nbranch refs/heads/plain\nprunable gitdir file points to non-existent location\n\n"
     },
     {
       "cmd": "git worktree prune",

@@ -128,7 +128,7 @@
       "cwd": "$T/main",
       "rc": 0,
       "stderr": "",
-      "stdout": "worktree $T/main\nHEAD 51ccc8fd2aeed0a31242a748abe08d9c5fad612c\nbranch refs/heads/main\n\nworktree $T/locked\nHEAD 39057f1faf7b3d18b0f3d8840278ec010b490f94\nbranch refs/heads/side\nlocked removable volume\n\nworktree $T/unlocked-branch\nHEAD 51ccc8fd2aeed0a31242a748abe08d9c5fad612c\nbranch refs/heads/unlocked-branch\n\n"
+      "stdout": "worktree $T/main\nHEAD 8f8438f83f534dc450add4ec50a8b6ec5cfa8c8e\nbranch refs/heads/main\n\nworktree $T/locked\nHEAD 52fca55d26b38a99c91da4ce8432f76f76516cbb\nbranch refs/heads/side\nlocked removable volume\n\nworktree $T/unlocked-branch\nHEAD 8f8438f83f534dc450add4ec50a8b6ec5cfa8c8e\nbranch refs/heads/unlocked-branch\n\n"
     }
   ],
   "note": "scratch directory is written as $T; times are not recorded"
