@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": 9,
+  "result": {
+    "result": {
+      "worktree_id": "wt_feat04",
+      "path": "/Users/dev/code/acme-web-worktrees/hand-made",
+      "status": "removed",
+      "reason": null,
+      "estimated_bytes": 2400000000,
+      "measured_reclaimed_bytes": 2399100928,
+      "pending_free_bytes": 0
+    }
+  }
+}

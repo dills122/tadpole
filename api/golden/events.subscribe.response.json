@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "id": 15,
+  "result": {
+    "subscription_id": "sub_01",
+    "topics": [
+      "repos",
+      "worktrees",
+      "attention"
+    ],
+    "seq": 0
+  }
+}

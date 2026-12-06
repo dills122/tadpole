@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "treepool": "treepool/0",
+  "id": 11,
+  "method": "cleanup.remove",
+  "params": {
+    "worktree_ids": [
+      "wt_feat01",
+      "wt_feat02"
+    ]
+  }
+}

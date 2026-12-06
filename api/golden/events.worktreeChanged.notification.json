@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "method": "events.worktreeChanged",
+  "params": {
+    "subscription_id": "sub_01",
+    "seq": 2,
+    "change": "updated",
+    "repo_id": "repo_a1b2c3",
+    "worktree_id": "wt_feat02",
+    "fields": [
+      "coverage",
+      "activity"
+    ]
+  }
+}

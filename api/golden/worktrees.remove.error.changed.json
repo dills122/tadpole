@@ -1,0 +1,16 @@
+{
+  "jsonrpc": "2.0",
+  "id": 8,
+  "error": {
+    "code": -32011,
+    "message": "The worktree changed since it was reviewed. Review it again.",
+    "data": {
+      "kind": "changed",
+      "details": {
+        "worktree_ids": [
+          "wt_feat01"
+        ]
+      }
+    }
+  }
+}

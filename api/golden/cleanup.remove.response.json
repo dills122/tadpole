@@ -1,0 +1,32 @@
+{
+  "jsonrpc": "2.0",
+  "id": 11,
+  "result": {
+    "dry_run": false,
+    "removed": [
+      {
+        "worktree_id": "wt_feat01",
+        "path": "/Users/dev/code/acme-web-worktrees/fix-login",
+        "status": "removed",
+        "reason": null,
+        "estimated_bytes": 48000000,
+        "measured_reclaimed_bytes": 47296512,
+        "pending_free_bytes": 0
+      }
+    ],
+    "skipped": [
+      {
+        "worktree_id": "wt_feat02",
+        "path": "/Users/dev/code/acme-web-worktrees/agent-7",
+        "status": "skipped",
+        "reason": "busy",
+        "estimated_bytes": 0,
+        "measured_reclaimed_bytes": null,
+        "pending_free_bytes": 0
+      }
+    ],
+    "failed": [],
+    "combined_estimate_bytes": 48000000,
+    "measured_reclaimed_bytes": 47296512
+  }
+}

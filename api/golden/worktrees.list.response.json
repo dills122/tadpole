@@ -1,0 +1,239 @@
+{
+  "jsonrpc": "2.0",
+  "id": 6,
+  "result": {
+    "worktrees": [
+      {
+        "id": "wt_main01",
+        "repo_id": "repo_a1b2c3",
+        "path": "/Users/dev/code/acme-web",
+        "kind": "main",
+        "branch": "main",
+        "head": "9fceb02d0ae598e95dc970b74767f19372d61af8",
+        "detached": false,
+        "presence": "present",
+        "coverage": {
+          "state": "unmanaged",
+          "reason": null
+        },
+        "local_changes": {
+          "state": "clean",
+          "staged": false,
+          "unstaged": false,
+          "untracked": false,
+          "ignored": false
+        },
+        "merge": {
+          "state": "included",
+          "target": "origin/main",
+          "checked_at": "2026-12-05T14:30:00Z",
+          "stale": false
+        },
+        "activity": {
+          "state": "active",
+          "last_observed": "2026-12-05T14:20:00Z",
+          "inactive_days": 0
+        },
+        "protections": [
+          "main"
+        ],
+        "cleanup": {
+          "group": "current",
+          "reasons": [
+            "protected",
+            "recently_active"
+          ]
+        },
+        "space": {
+          "shared_bytes": 0,
+          "private_bytes": 2400000000,
+          "estimated_reclaimable_bytes": 0
+        }
+      },
+      {
+        "id": "wt_feat01",
+        "repo_id": "repo_a1b2c3",
+        "path": "/Users/dev/code/acme-web-worktrees/fix-login",
+        "kind": "linked",
+        "branch": "fix-login",
+        "head": "5b1d1a7f3c2e4d6b8a09f1e2d3c4b5a697887766",
+        "detached": false,
+        "presence": "present",
+        "coverage": {
+          "state": "managed",
+          "reason": null
+        },
+        "local_changes": {
+          "state": "clean",
+          "staged": false,
+          "unstaged": false,
+          "untracked": false,
+          "ignored": false
+        },
+        "merge": {
+          "state": "included",
+          "target": "origin/main",
+          "checked_at": "2026-12-05T14:30:00Z",
+          "stale": false
+        },
+        "activity": {
+          "state": "idle",
+          "last_observed": "2026-10-20T09:00:00Z",
+          "inactive_days": 46
+        },
+        "protections": [],
+        "cleanup": {
+          "group": "ready_to_remove",
+          "reasons": [
+            "idle_beyond_threshold",
+            "integration_confirmed"
+          ]
+        },
+        "space": {
+          "shared_bytes": 2100000000,
+          "private_bytes": 48000000,
+          "estimated_reclaimable_bytes": 48000000
+        }
+      },
+      {
+        "id": "wt_feat02",
+        "repo_id": "repo_a1b2c3",
+        "path": "/Users/dev/code/acme-web-worktrees/agent-7",
+        "kind": "linked",
+        "branch": "agent-7",
+        "head": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+        "detached": false,
+        "presence": "present",
+        "coverage": {
+          "state": "pending",
+          "reason": "busy_process"
+        },
+        "local_changes": {
+          "state": "changes",
+          "staged": false,
+          "unstaged": true,
+          "untracked": true,
+          "ignored": true
+        },
+        "merge": {
+          "state": "not_confirmed",
+          "target": "origin/main",
+          "checked_at": "2026-12-05T14:30:00Z",
+          "stale": false
+        },
+        "activity": {
+          "state": "active",
+          "last_observed": "2026-12-05T14:29:30Z",
+          "inactive_days": 0
+        },
+        "protections": [],
+        "cleanup": {
+          "group": "current",
+          "reasons": [
+            "recently_active",
+            "busy"
+          ]
+        },
+        "space": {
+          "shared_bytes": 0,
+          "private_bytes": 2400000000,
+          "estimated_reclaimable_bytes": 0
+        }
+      },
+      {
+        "id": "wt_feat03",
+        "repo_id": "repo_a1b2c3",
+        "path": "/Users/dev/code/acme-web-worktrees/spike-cache",
+        "kind": "linked",
+        "branch": "spike-cache",
+        "head": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "detached": false,
+        "presence": "present",
+        "coverage": {
+          "state": "managed",
+          "reason": null
+        },
+        "local_changes": {
+          "state": "changes",
+          "staged": false,
+          "unstaged": false,
+          "untracked": true,
+          "ignored": false
+        },
+        "merge": {
+          "state": "not_confirmed",
+          "target": "origin/main",
+          "checked_at": "2026-12-05T14:30:00Z",
+          "stale": false
+        },
+        "activity": {
+          "state": "idle",
+          "last_observed": "2026-10-01T12:00:00Z",
+          "inactive_days": 65
+        },
+        "protections": [
+          "locked"
+        ],
+        "cleanup": {
+          "group": "needs_review",
+          "reasons": [
+            "idle_beyond_threshold",
+            "integration_unconfirmed",
+            "local_data",
+            "protected"
+          ]
+        },
+        "space": {
+          "shared_bytes": 2000000000,
+          "private_bytes": 310000000,
+          "estimated_reclaimable_bytes": 310000000
+        }
+      },
+      {
+        "id": "wt_feat04",
+        "repo_id": "repo_a1b2c3",
+        "path": "/Users/dev/code/acme-web-worktrees/hand-made",
+        "kind": "linked",
+        "branch": null,
+        "head": "5b1d1a7f3c2e4d6b8a09f1e2d3c4b5a697887766",
+        "detached": true,
+        "presence": "present",
+        "coverage": {
+          "state": "missed",
+          "reason": null
+        },
+        "local_changes": {
+          "state": "clean",
+          "staged": false,
+          "unstaged": false,
+          "untracked": false,
+          "ignored": false
+        },
+        "merge": {
+          "state": "unknown",
+          "target": null,
+          "checked_at": null,
+          "stale": true
+        },
+        "activity": {
+          "state": "unknown",
+          "last_observed": null,
+          "inactive_days": null
+        },
+        "protections": [],
+        "cleanup": {
+          "group": "current",
+          "reasons": [
+            "activity_unknown",
+            "integration_unknown"
+          ]
+        },
+        "space": {
+          "shared_bytes": 0,
+          "private_bytes": 2400000000,
+          "estimated_reclaimable_bytes": 0
+        }
+      }
+    ]
+  }
+}

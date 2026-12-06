@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "error": {
+    "code": -32002,
+    "message": "The registry is rebuilding. Retry shortly.",
+    "data": {
+      "kind": "registry_unavailable"
+    }
+  }
+}

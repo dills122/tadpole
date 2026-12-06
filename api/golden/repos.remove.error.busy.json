@@ -1,0 +1,17 @@
+{
+  "jsonrpc": "2.0",
+  "id": 5,
+  "error": {
+    "code": -32008,
+    "message": "A worktree is busy. The repository stays registered.",
+    "data": {
+      "kind": "busy",
+      "details": {
+        "repo_id": "repo_a1b2c3",
+        "worktree_ids": [
+          "wt_feat02"
+        ]
+      }
+    }
+  }
+}

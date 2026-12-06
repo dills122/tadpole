@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "treepool": "treepool/0",
+  "id": 13,
+  "method": "settings.set",
+  "params": {
+    "app": {
+      "inactivity_days": 45
+    },
+    "repo_override": {
+      "repo_id": "repo_a1b2c3",
+      "merge_target": "origin/develop"
+    }
+  }
+}

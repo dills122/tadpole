@@ -1,0 +1,14 @@
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "error": {
+    "code": -32602,
+    "message": "Unknown cleanup group.",
+    "data": {
+      "kind": "invalid_params",
+      "details": {
+        "field": "groups"
+      }
+    }
+  }
+}

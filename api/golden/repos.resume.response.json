@@ -1,0 +1,29 @@
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "result": {
+    "repo": {
+      "id": "repo_a1b2c3",
+      "display_name": "acme-web",
+      "common_dir": "/Users/dev/code/acme-web/.git",
+      "primary_path": "/Users/dev/code/acme-web",
+      "volume_id": "vol_internal",
+      "backend": "clone",
+      "management": "enabled",
+      "availability": "available",
+      "counts": {
+        "worktrees": 5,
+        "managed": 2,
+        "pending": 1,
+        "missed": 1,
+        "unmanaged": 1,
+        "unknown": 0,
+        "needs_review": 1,
+        "ready_to_remove": 1
+      },
+      "merge_target": "origin/main",
+      "inactivity_days_override": null
+    },
+    "reconcile_started": true
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "jsonrpc": "2.0",
+  "id": 9,
+  "error": {
+    "code": -32012,
+    "message": "The confirmation path does not match the worktree path.",
+    "data": {
+      "kind": "confirmation_mismatch",
+      "details": {
+        "worktree_ids": [
+          "wt_feat04"
+        ],
+        "field": "confirm_path"
+      }
+    }
+  }
+}

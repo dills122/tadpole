@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": null,
+  "error": {
+    "code": -32600,
+    "message": "Not a JSON-RPC 2.0 request.",
+    "data": {
+      "kind": "invalid_request"
+    }
+  }
+}

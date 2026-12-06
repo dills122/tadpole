@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 14,
+  "error": {
+    "code": -32002,
+    "message": "The registry cannot be opened.",
+    "data": {
+      "kind": "registry_unavailable"
+    }
+  }
+}

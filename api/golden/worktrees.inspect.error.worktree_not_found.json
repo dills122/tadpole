@@ -1,0 +1,16 @@
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "error": {
+    "code": -32004,
+    "message": "No such worktree.",
+    "data": {
+      "kind": "worktree_not_found",
+      "details": {
+        "worktree_ids": [
+          "wt_zzzzzz"
+        ]
+      }
+    }
+  }
+}
