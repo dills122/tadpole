@@ -50,7 +50,11 @@
 //! worktree, staging and operation record, and returns `NeedsRecovery`
 //! (`NoSpace` when the disk is full). The view then reports
 //! `Coverage::Pending`. Nothing is deleted automatically. Recovery proper is
-//! item 1.11; the journal format here is the seam it reads.
+//! item 1.11; the journal format here is the seam it reads. The journal and
+//! the operation records live in [`crate::clone::journal`], which also states
+//! the process-crash and power-loss guarantees and why the file journal, not
+//! SQLite, decides what an interrupted operation did. `recover` calls an
+//! operation complete only when its last entry is the `Done` of a terminal step.
 //!
 //! # Limits
 //!
@@ -72,17 +76,21 @@ use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::os::fd::AsRawFd;
 use std::os::macos::fs::MetadataExt as MacMetadataExt;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use crate::backend::{JournalReader, StorageBackend};
 use crate::clone::eligibility::{
     decide, gather_facts, AddFlags, CloneEntry, Decision, DelegateReason, FileMode,
+};
+use crate::clone::journal::{
+    classify, ensure_state_dirs, in_progress_paths, new_op_id, op_record, remove_op_record,
+    scan_op_records, state_dir, write_durable, write_op_record, OpScan,
 };
 use crate::clone::primitive::{clone_file, BlobExpect, CloneError, Dir, Oid};
 use crate::clone::probe;
@@ -90,10 +98,11 @@ use crate::clone::reshare::{self, IdleCheck, ReshareConfig};
 use crate::git::{Git, GitError, Worktree};
 use crate::types::{
     BackendError, BackendId, Candidate, Capability, CommitId, Coverage, CreateRequest, Expectation,
-    JournalEntry, JournalState, OpId, PendingReason, ReclaimEstimate, RecoveryReport,
-    ReleaseReport, RepoId, ReshareOutcome, SkipReason, Support, Target, UnsupportedReason,
-    ViewHandle, ViewReport,
+    JournalState, OpId, PendingReason, ReclaimEstimate, RecoveryReport, ReleaseReport, RepoId,
+    ReshareOutcome, SkipReason, Support, Target, UnsupportedReason, ViewHandle, ViewReport,
 };
+
+pub use crate::clone::journal::FileJournal;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -211,124 +220,6 @@ pub enum CreateOutcome {
     Delegate(DelegateCause),
 }
 
-/// The append-only, file-backed journal of one repository
-/// (`<common>/treepool/journal.log`): one `op_id TAB step TAB state` line per
-/// entry. Ids, step names and states only.
-#[derive(Debug, Clone)]
-pub struct FileJournal {
-    path: PathBuf,
-}
-
-impl FileJournal {
-    pub fn at(path: PathBuf) -> Self {
-        Self { path }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Appends one entry and makes it durable (`fsync`) before returning, so an
-    /// `Intent` is on disk before the step it announces runs. A previous torn
-    /// tail (a crash or a full disk left an unterminated line) is closed with a
-    /// newline first, so the new entry never glues onto it.
-    pub(crate) fn append(
-        &self,
-        op: &OpId,
-        step: &str,
-        state: JournalState,
-    ) -> Result<(), BackendError> {
-        let word = match state {
-            JournalState::Intent => "intent",
-            JournalState::Done => "done",
-            JournalState::Undone => "undone",
-        };
-        let io = |what: &'static str| {
-            move |e: io::Error| BackendError::Journal(format!("{what}: {}", e.kind()))
-        };
-        let mut f = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(&self.path)
-            .map_err(io("open"))?;
-        // Appenders take turns (and so can repair a torn tail without cutting
-        // off each other's entries).
-        loop {
-            // SAFETY: valid descriptor owned by `f`.
-            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0 {
-                break;
-            }
-            let e = io::Error::last_os_error();
-            if e.kind() != io::ErrorKind::Interrupted {
-                return Err(io("lock")(e));
-            }
-        }
-        let len = f.metadata().map_err(io("stat"))?.len();
-        if len > 0 {
-            let mut last = [0u8; 1];
-            // `read_at` leaves the append offset alone.
-            let got = std::os::unix::fs::FileExt::read_at(&f, &mut last, len - 1)
-                .map_err(io("read tail"))?;
-            if got == 1 && last[0] != b'\n' {
-                // A crash or a full disk cut the last line. It was never
-                // acknowledged: drop it so the new entry starts a clean line.
-                let mut all = Vec::new();
-                f.read_to_end(&mut all).map_err(io("read"))?;
-                let keep = all.iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
-                f.set_len(keep as u64).map_err(io("repair tail"))?;
-            }
-        }
-        let line = format!("{op}\t{step}\t{word}\n");
-        // One write call: an entry is whole or absent.
-        f.write_all(line.as_bytes()).map_err(io("append"))?;
-        f.sync_all().map_err(io("sync"))
-    }
-}
-
-impl JournalReader for FileJournal {
-    fn entries(&self) -> Result<Vec<JournalEntry>, BackendError> {
-        let text = match fs::read(&self.path) {
-            Ok(t) => t,
-            // No file yet means nothing was ever journaled.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(BackendError::Journal(format!("read: {}", e.kind()))),
-        };
-        let text = String::from_utf8_lossy(&text);
-        let mut lines: Vec<&str> = text.split('\n').collect();
-        // The text after the last newline is a torn tail (or empty): a crash or
-        // a full disk cut the line. It was never acknowledged, so it is dropped.
-        lines.pop();
-        lines
-            .into_iter()
-            .enumerate()
-            .map(|(n, line)| {
-                let bad = || BackendError::Journal(format!("malformed journal line {}", n + 1));
-                let mut it = line.split('\t');
-                let (Some(op), Some(step), Some(state), None) =
-                    (it.next(), it.next(), it.next(), it.next())
-                else {
-                    return Err(bad());
-                };
-                let state = match state {
-                    "intent" => JournalState::Intent,
-                    "done" => JournalState::Done,
-                    "undone" => JournalState::Undone,
-                    _ => return Err(bad()),
-                };
-                if op.is_empty() || step.is_empty() {
-                    return Err(bad());
-                }
-                Ok(JournalEntry {
-                    op_id: OpId::new(op),
-                    step: step.to_owned(),
-                    state,
-                })
-            })
-            .collect()
-    }
-}
-
 /// The clone backend.
 pub struct CloneBackend {
     resolver: Arc<dyn RepoResolver>,
@@ -341,9 +232,12 @@ pub struct CloneBackend {
     scan_override: std::sync::Mutex<Option<ScanOverride>>,
     #[cfg(test)]
     step_hook: std::sync::Mutex<Option<StepHook>>,
+    #[cfg(test)]
+    done_hook: std::sync::Mutex<Option<StepHook>>,
 }
 
-/// Test seam: called with each step name right after its `Intent` is journaled.
+/// Test seams: `step_hook` is called with each step name right after its
+/// `Intent` is journaled, `done_hook` right after its `Done`.
 #[cfg(test)]
 type StepHook = Box<dyn Fn(&str) + Send + Sync>;
 
@@ -353,8 +247,6 @@ type ScanOverride =
 
 #[cfg(test)]
 type ReshareHook = Box<dyn Fn(reshare::Phase, &Path) + Send + Sync>;
-
-static OP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 impl CloneBackend {
     /// A backend using `/usr/bin/git`. See [`CloneBackend::with_git`].
@@ -370,6 +262,8 @@ impl CloneBackend {
             scan_override: std::sync::Mutex::new(None),
             #[cfg(test)]
             step_hook: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            done_hook: std::sync::Mutex::new(None),
         }
     }
 
@@ -415,6 +309,11 @@ impl CloneBackend {
     #[cfg(test)]
     pub(crate) fn set_step_hook(&self, hook: StepHook) {
         *self.step_hook.lock().unwrap() = Some(hook);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_done_hook(&self, hook: StepHook) {
+        *self.done_hook.lock().unwrap() = Some(hook);
     }
 
     /// Creates one worktree, or says plain Git must. See the module docs.
@@ -491,8 +390,8 @@ impl CloneBackend {
         let listed = git
             .worktree_list(&anchor)
             .map_err(|e| map_git("list worktrees", &e))?;
-        let busy = in_progress_paths(&common);
-        let sources = rank_sources(&listed, commit, &busy, cap.volume.0);
+        let scan = scan_op_records(&common);
+        let sources = rank_sources(&listed, commit, &scan, &common, cap.volume.0);
         if sources.is_empty() {
             return Ok(delegate(DelegateCause::NoSource));
         }
@@ -504,7 +403,8 @@ impl CloneBackend {
             .parent()
             .unwrap_or(&dst_anchor)
             .join(format!(".treepool-stage-{op}"));
-        write_op_record(&common, &op, &req.worktree_path, &staging, "create", &[])?;
+        let files: Vec<&Path> = clone_set.iter().map(|c| c.path.as_path()).collect();
+        write_op_record(&common, &op, &req.worktree_path, &staging, "create", &files)?;
         let cx = Cx {
             backend: self,
             git: &git,
@@ -513,7 +413,12 @@ impl CloneBackend {
             common: common.clone(),
             cancel: opts.cancel.clone(),
         };
-        cx.intent("register")?;
+        if let Err(e) = cx.intent("register") {
+            // Nothing was registered and nothing is journaled: do not leave a
+            // record that makes this path look busy forever.
+            let _ = remove_op_record(&common, &op);
+            return Err(e);
+        }
         let start = opts.start_point.as_deref().unwrap_or(commit.as_str());
         let reg = cx.register(&anchor, &req.worktree_path, branch, start, commit);
         if let Err(fail) = reg {
@@ -601,18 +506,21 @@ impl CloneBackend {
 
         // Bases: other finished checkouts of the repository.
         let me = canon(&view.path);
-        let busy = in_progress_paths(&l.common);
+        let scan = scan_op_records(&l.common);
+        let busy = scan.busy_paths();
         let volume = fs::metadata(&view.path).map(|m| m.dev()).ok();
         let others: Vec<&Worktree> = l
             .all
             .iter()
-            .filter(|w| {
+            .enumerate()
+            .filter(|(i, w)| {
                 !matches!(w.head, crate::git::WorktreeHead::Bare)
                     && w.prunable.is_none()
                     && canon(&w.path) != me
-                    && !busy.contains(&canon(&w.path))
+                    && settled(*i, w, &scan, &busy, &l.common)
                     && w.path.is_dir()
             })
+            .map(|(_, w)| w)
             .collect();
         let bases: Vec<PathBuf> = others
             .iter()
@@ -766,7 +674,12 @@ impl CloneBackend {
             .find(|w| canon(&w.path) == want)
             .ok_or_else(not_found)?;
         let admin = admin_dir(&wt.path, &common).ok_or_else(not_found)?;
-        if in_progress_paths(&common).contains(&want) {
+        let scan = scan_op_records(&common);
+        let managed = admin.join(MARKER).is_file();
+        // An operation record that cannot be read may belong to this very
+        // worktree. Until it is dealt with, an unmarked worktree is pending,
+        // never "not ours".
+        if scan.busy_paths().contains(&want) || (!managed && scan.has_unknown()) {
             return Ok(Located {
                 common,
                 admin,
@@ -774,7 +687,7 @@ impl CloneBackend {
                 all,
             });
         }
-        if !admin.join(MARKER).is_file() {
+        if !managed {
             return Err(not_found());
         }
         let state = if view.path.is_dir() {
@@ -968,31 +881,7 @@ impl StorageBackend for CloneBackend {
     /// unfinished is `needs_attention`, left visible and never guessed at.
     /// Rolling back is item 1.11.
     fn recover(&self, journal: &dyn JournalReader) -> Result<RecoveryReport, BackendError> {
-        let entries = journal.entries()?;
-        let mut order: Vec<&OpId> = Vec::new();
-        let mut steps: HashMap<&OpId, HashMap<&str, JournalState>> = HashMap::new();
-        for e in &entries {
-            if !steps.contains_key(&e.op_id) {
-                order.push(&e.op_id);
-            }
-            steps
-                .entry(&e.op_id)
-                .or_default()
-                .insert(e.step.as_str(), e.state);
-        }
-        let mut report = RecoveryReport::default();
-        for op in order {
-            let latest: Vec<JournalState> = steps[op].values().copied().collect();
-            let has = |s| latest.contains(&s);
-            if has(JournalState::Intent) || (has(JournalState::Done) && has(JournalState::Undone)) {
-                report.needs_attention.push(op.clone());
-            } else if has(JournalState::Done) {
-                report.completed.push(op.clone());
-            } else {
-                report.rolled_back.push(op.clone());
-            }
-        }
-        Ok(report)
+        Ok(classify(&journal.entries()?))
     }
 }
 
@@ -1031,11 +920,21 @@ struct Cx<'a> {
 
 impl Cx<'_> {
     fn intent(&self, step: &str) -> Result<(), BackendError> {
-        self.journal.append(&self.op, step, JournalState::Intent)
+        self.journal.append(&self.op, step, JournalState::Intent)?;
+        #[cfg(test)]
+        if let Some(h) = self.backend.step_hook.lock().unwrap().as_ref() {
+            h(step);
+        }
+        Ok(())
     }
 
     fn done(&self, step: &str) -> Result<(), BackendError> {
-        self.journal.append(&self.op, step, JournalState::Done)
+        self.journal.append(&self.op, step, JournalState::Done)?;
+        #[cfg(test)]
+        if let Some(h) = self.backend.done_hook.lock().unwrap().as_ref() {
+            h(step);
+        }
+        Ok(())
     }
 
     fn cancelled(&self) -> bool {
@@ -1056,10 +955,6 @@ impl Cx<'_> {
     /// `Intent` as the last word on the step.
     fn step<T>(&self, name: &str, body: impl FnOnce() -> Result<T, Fail>) -> Result<T, Fail> {
         self.intent(name)?;
-        #[cfg(test)]
-        if let Some(h) = self.backend.step_hook.lock().unwrap().as_ref() {
-            h(name);
-        }
         self.check()?;
         let out = body()?;
         self.done(name)?;
@@ -1137,7 +1032,7 @@ impl Cx<'_> {
             let _ = self
                 .journal
                 .append(&self.op, "register", JournalState::Undone);
-            let _ = fs::remove_file(op_record(&self.common, &self.op));
+            let _ = remove_op_record(&self.common, &self.op);
             return match fail {
                 Fail::NoSpace => BackendError::NoSpace,
                 Fail::Cancelled => BackendError::Busy,
@@ -1392,9 +1287,10 @@ impl Cx<'_> {
 
     fn finish(&self, wt: &Path) -> Result<(), Fail> {
         let admin = git_dir_of(wt).ok_or_else(|| Fail::Other("worktree .git unreadable".into()))?;
-        fs::write(
-            admin.join(MARKER),
-            format!("backend=clone\nop={}\n", self.op),
+        write_durable(
+            &admin.join(MARKER),
+            format!("backend=clone\nop={}\n", self.op).as_bytes(),
+            "marker",
         )
         .map_err(|e| {
             if is_enospc(&e) {
@@ -1404,7 +1300,7 @@ impl Cx<'_> {
             }
         })?;
         // Staging was removed after publish (see `publish`).
-        fs::remove_file(op_record(&self.common, &self.op))
+        remove_op_record(&self.common, &self.op)
             .map_err(|e| Fail::Other(format!("operation record: {}", e.kind())))?;
         Ok(())
     }
@@ -1450,11 +1346,6 @@ fn colliding_peer(staging: &Path, rel: &Path) -> Option<PathBuf> {
 // Per-repository state: lock, operation records
 // ---------------------------------------------------------------------------
 
-/// `<common>/treepool`, invisible to Git.
-fn state_dir(common: &Path) -> PathBuf {
-    common.join("treepool")
-}
-
 struct RepoLock {
     _file: File,
 }
@@ -1471,7 +1362,7 @@ impl RepoLock {
                 context,
             }
         };
-        fs::create_dir_all(dir.join("ops")).map_err(io("create state directory"))?;
+        ensure_state_dirs(common).map_err(io("create state directory"))?;
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -1490,91 +1381,6 @@ impl RepoLock {
             }
         }
     }
-}
-
-fn new_op_id() -> OpId {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    OpId::new(format!(
-        "{:x}-{:x}-{:x}",
-        std::process::id(),
-        nanos,
-        OP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ))
-}
-
-fn op_record(common: &Path, op: &OpId) -> PathBuf {
-    state_dir(common).join("ops").join(op.as_str())
-}
-
-/// `worktree NUL <path> NUL staging NUL <path> NUL kind NUL create|reshare NUL`,
-/// then any `file NUL <relative path> NUL` pairs a re-share batch adds. Written
-/// to a temporary name, synced and renamed into place, so a reader sees the old
-/// record or the new one and never half of one.
-fn write_op_record(
-    common: &Path,
-    op: &OpId,
-    wt: &Path,
-    staging: &Path,
-    kind: &str,
-    files: &[&Path],
-) -> Result<(), BackendError> {
-    let mut bytes = Vec::new();
-    let mut put = |k: &str, v: &[u8]| {
-        bytes.extend_from_slice(k.as_bytes());
-        bytes.push(0);
-        bytes.extend_from_slice(v);
-        bytes.push(0);
-    };
-    put("worktree", wt.as_os_str().as_bytes());
-    put("staging", staging.as_os_str().as_bytes());
-    put("kind", kind.as_bytes());
-    for f in files {
-        put("file", f.as_os_str().as_bytes());
-    }
-    let io = |e: io::Error| BackendError::Io {
-        kind: e.kind(),
-        context: "write operation record".into(),
-    };
-    let dir = state_dir(common).join("ops");
-    let tmp = dir.join(format!(".tmp-{op}"));
-    let written = File::create(&tmp).and_then(|mut f| {
-        f.write_all(&bytes)?;
-        f.sync_all()
-    });
-    let result = written.and_then(|()| fs::rename(&tmp, op_record(common, op)));
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result.map_err(io)
-}
-
-fn parse_op_record(bytes: &[u8]) -> Option<(PathBuf, PathBuf)> {
-    let mut fields = bytes.split(|b| *b == 0);
-    let (mut wt, mut staging) = (None, None);
-    while let (Some(k), Some(v)) = (fields.next(), fields.next()) {
-        let p = PathBuf::from(OsString::from_vec(v.to_vec()));
-        match k {
-            b"worktree" => wt = Some(p),
-            b"staging" => staging = Some(p),
-            _ => {}
-        }
-    }
-    Some((wt?, staging?))
-}
-
-/// Canonical worktree paths of operations that have not finished.
-fn in_progress_paths(common: &Path) -> HashSet<PathBuf> {
-    let Ok(rd) = fs::read_dir(state_dir(common).join("ops")) else {
-        return HashSet::new();
-    };
-    rd.filter_map(|e| e.ok())
-        .filter(|e| !e.file_name().to_string_lossy().starts_with(".tmp-"))
-        .filter_map(|e| fs::read(e.path()).ok())
-        .filter_map(|b| parse_op_record(&b))
-        .map(|(wt, _)| canon(&wt))
-        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1782,20 +1588,44 @@ fn tracked_files(git: &Git, wt: &Path) -> Result<Vec<Tracked>, BackendError> {
     Ok(files)
 }
 
+/// Whether worktree number `idx` of `listed` (Git lists the main checkout
+/// first) may serve as a base. A busy one never. While some operation record is
+/// `Unknown` a half-built worktree could be any of them, so only the main
+/// checkout and managed worktrees count.
+fn settled(
+    idx: usize,
+    w: &Worktree,
+    scan: &OpScan,
+    busy: &HashSet<PathBuf>,
+    common: &Path,
+) -> bool {
+    if busy.contains(&canon(&w.path)) {
+        return false;
+    }
+    if idx == 0 || !scan.has_unknown() {
+        return true;
+    }
+    admin_dir(&w.path, common).is_some_and(|a| a.join(MARKER).is_file())
+}
+
 fn rank_sources(
     listed: &[Worktree],
     commit: &CommitId,
-    busy: &HashSet<PathBuf>,
+    scan: &OpScan,
+    common: &Path,
     volume: u64,
 ) -> Vec<PathBuf> {
+    let busy = scan.busy_paths();
     let mut usable: Vec<&Worktree> = listed
         .iter()
-        .filter(|w| {
+        .enumerate()
+        .filter(|(i, w)| {
             !matches!(w.head, crate::git::WorktreeHead::Bare)
                 && w.prunable.is_none()
-                && !busy.contains(&canon(&w.path))
+                && settled(*i, w, scan, &busy, common)
                 && fs::metadata(&w.path).is_ok_and(|m| m.is_dir() && m.dev() == volume)
         })
+        .map(|(_, w)| w)
         .collect();
     // Same commit first; a stable sort keeps Git's order otherwise.
     usable.sort_by_key(|w| w.head_commit.as_ref() != Some(commit));

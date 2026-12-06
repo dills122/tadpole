@@ -1363,3 +1363,542 @@ fn a_torn_journal_tail_is_ignored_and_the_next_append_starts_a_new_line() {
     .unwrap();
     assert!(matches!(j.entries(), Err(BackendError::Journal(_))));
 }
+
+// ---------------------------------------------------------------------------
+// E21: journal durability, torn tails, kills and restarts
+// ---------------------------------------------------------------------------
+
+use crate::clone::journal::{self, read_op_record, scan_op_records, RecordState};
+use std::os::unix::process::ExitStatusExt;
+
+const CHILD_ENV: &str = "TREEPOOL_E21_CHILD";
+const STEPS: [&str; 6] = ["register", "stage", "publish", "fill", "refresh", "finish"];
+
+impl Fx {
+    /// The fixture `Fx::new` built, seen from another process.
+    fn reopen(root: &Path) -> Fx {
+        let root = root.canonicalize().unwrap();
+        let (home, main) = (root.join("home"), root.join("main"));
+        let commit = CommitId::new(raw(&home, &main, &["rev-parse", "HEAD"]));
+        Fx {
+            _tmp: None,
+            root,
+            home,
+            main,
+            commit,
+        }
+    }
+
+    fn view(&self, name: &str) -> ViewHandle {
+        ViewHandle {
+            backend: self.backend().id(),
+            repo: self.repo_id(),
+            path: self.wt(name),
+        }
+    }
+
+    fn ops_dir(&self) -> PathBuf {
+        self.common_dir().join("treepool/ops")
+    }
+
+    fn journal_path(&self) -> PathBuf {
+        self.common_dir().join("treepool/journal.log")
+    }
+}
+
+/// Runs in a child process: creates a worktree and kills itself with SIGKILL
+/// right after the named step's `Intent` (`inside`) or `Done` (`between`).
+/// Does nothing unless the parent test asks for it through `CHILD_ENV`.
+#[test]
+fn e21_child_create() {
+    let Ok(spec) = std::env::var(CHILD_ENV) else {
+        return;
+    };
+    let parts: Vec<&str> = spec.split(';').collect();
+    let fx = Fx::reopen(Path::new(parts[0]));
+    let (name, step, when) = (parts[1], parts[2].to_owned(), parts[3]);
+    let b = fx.backend();
+    let die = move |s: &str| {
+        if s == step {
+            // SAFETY: killing our own process.
+            unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+            // The signal may be delivered to another thread: do not run on.
+            loop {
+                std::thread::park();
+            }
+        }
+    };
+    match when {
+        "inside" => b.set_step_hook(Box::new(move |s| die(s))),
+        "between" => b.set_done_hook(Box::new(move |s| die(s))),
+        _ => {}
+    }
+    let out = b.create(&fx.detached(name), &CreateOptions::default());
+    std::process::exit(
+        if when == "none" && matches!(out, Ok(CreateOutcome::Created(_))) {
+            0
+        } else {
+            3
+        },
+    );
+}
+
+/// Runs the child and returns how it ended.
+fn run_child(fx: &Fx, name: &str, step: &str, when: &str) -> std::process::ExitStatus {
+    Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "clone::backend::tests::e21_child_create",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env(
+            CHILD_ENV,
+            format!("{};{name};{step};{when}", fx.root.display()),
+        )
+        .output()
+        .expect("spawn child")
+        .status
+}
+
+fn killed(fx: &Fx, name: &str, step: &str, when: &str) {
+    let st = run_child(fx, name, step, when);
+    assert_eq!(
+        st.signal(),
+        Some(libc::SIGKILL),
+        "{step}/{when}: child must die by SIGKILL, got {st:?}"
+    );
+}
+
+#[test]
+fn a_process_killed_between_or_inside_any_step_is_never_reported_complete() {
+    for step in STEPS {
+        for when in ["inside", "between"] {
+            let tag = format!("{step}/{when}");
+            let fx = Fx::new("kill");
+            killed(&fx, "killed", step, when);
+
+            // A restarted process reads what the dead one left.
+            let b = fx.backend();
+            let j = b.journal(&fx.repo_id()).unwrap();
+            let entries = j.entries().unwrap();
+            let last = entries.last().unwrap();
+            assert_eq!(last.step, step, "{tag}");
+            let want = if when == "inside" {
+                JournalState::Intent
+            } else {
+                JournalState::Done
+            };
+            assert_eq!(last.state, want, "{tag}");
+            let op = last.op_id.clone();
+
+            let finished = step == "finish" && when == "between";
+            let report = b.recover(&j).unwrap();
+            if finished {
+                assert_eq!(report.completed, vec![op.clone()], "{tag}");
+                assert!(report.needs_attention.is_empty(), "{tag}");
+            } else {
+                assert_eq!(
+                    report.needs_attention,
+                    vec![op.clone()],
+                    "{tag}: {report:?}"
+                );
+                assert!(report.completed.is_empty(), "{tag}: {report:?}");
+            }
+            assert_eq!(report, b.recover(&j).unwrap(), "{tag}: idempotent");
+
+            // What the view says.
+            let path = fx.wt("killed");
+            let view = fx.view("killed");
+            if (step, when) == ("register", "inside") {
+                assert!(
+                    !fx.listed().contains(&path),
+                    "{tag}: nothing registered yet"
+                );
+            } else if finished {
+                assert_eq!(
+                    b.inspect(&view).unwrap().coverage,
+                    Coverage::Managed,
+                    "{tag}"
+                );
+            } else {
+                assert_eq!(
+                    b.inspect(&view).unwrap().coverage,
+                    Coverage::Pending {
+                        reason: PendingReason::OperationInProgress
+                    },
+                    "{tag}"
+                );
+            }
+            if (step, when) == ("register", "between") {
+                // Registered and empty: `register Done`, no `stage Intent`.
+                let names: Vec<_> = fs::read_dir(&path)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name())
+                    .collect();
+                assert_eq!(names, vec![std::ffi::OsString::from(".git")], "{tag}");
+            }
+
+            // The op record is named by the journal's op id and lists the files.
+            let record = fx.ops_dir().join(op.as_str());
+            if finished {
+                assert!(!record.exists(), "{tag}");
+            } else {
+                let RecordState::Known(r) = read_op_record(&record) else {
+                    panic!("{tag}: op record unreadable");
+                };
+                assert_eq!(r.kind, "create", "{tag}");
+                assert_eq!(canon(&r.worktree), canon(&path), "{tag}");
+                for f in ["README", "src/a.txt", "sp ace/f g.txt"] {
+                    assert!(r.files.contains(&PathBuf::from(f)), "{tag}: {f} not listed");
+                }
+            }
+
+            // A retry never re-runs `add`; only a creation that never registered
+            // may proceed.
+            let retry = b.create(&fx.detached("killed"), &CreateOptions::default());
+            if (step, when) == ("register", "inside") {
+                created(retry.unwrap());
+            } else {
+                assert!(
+                    matches!(retry, Err(BackendError::PathExists { .. })),
+                    "{tag}: {retry:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn two_restarts_leave_every_unfinished_creation_visible_and_replayable() {
+    let fx = Fx::new("restarts");
+    // Process 1 dies inside `publish`.
+    killed(&fx, "one", "publish", "inside");
+    // The crash also cut the last journal line.
+    let mut text = fs::read(fx.journal_path()).unwrap();
+    text.extend_from_slice(b"torn-op\tsta");
+    fs::write(fx.journal_path(), &text).unwrap();
+
+    // Restart 1: the creation is visible, a retry is refused, a second process
+    // starts another creation and dies between steps.
+    let b1 = fx.backend();
+    let j1 = b1.journal(&fx.repo_id()).unwrap();
+    assert_eq!(b1.recover(&j1).unwrap().needs_attention.len(), 1);
+    assert!(matches!(
+        b1.create(&fx.detached("one"), &CreateOptions::default()),
+        Err(BackendError::PathExists { .. })
+    ));
+    killed(&fx, "two", "stage", "between");
+
+    // Restart 2: a third creation completes in this process.
+    let b2 = fx.backend();
+    let three = created(
+        b2.create(&fx.detached("three"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let j2 = b2.journal(&fx.repo_id()).unwrap();
+    let report = b2.recover(&j2).unwrap();
+    assert_eq!(report.completed.len(), 1, "{report:?}");
+    assert_eq!(report.needs_attention.len(), 2, "{report:?}");
+    assert!(report.rolled_back.is_empty(), "{report:?}");
+    assert_eq!(report, b2.recover(&j2).unwrap());
+    assert_eq!(fx.g(&three.path, &["status", "--porcelain=v1"]), "");
+    // The torn bytes did not survive the next append.
+    let text = fs::read_to_string(fx.journal_path()).unwrap();
+    assert!(!text.contains("torn-op"), "{text}");
+    assert!(text.ends_with('\n'));
+    for v in ["one", "two"] {
+        assert_eq!(
+            b2.inspect(&fx.view(v)).unwrap().coverage,
+            Coverage::Pending {
+                reason: PendingReason::OperationInProgress
+            },
+            "{v}"
+        );
+    }
+}
+
+#[test]
+fn an_unparsable_operation_record_is_surfaced_as_unknown_never_dropped() {
+    let fx = Fx::new("badrecord");
+    let b = fx.backend();
+    let ok = created(
+        b.create(&fx.detached("ok"), &CreateOptions::default())
+            .unwrap(),
+    );
+    killed(&fx, "half", "stage", "inside");
+    let half_op = {
+        let entries = b.journal(&fx.repo_id()).unwrap().entries().unwrap();
+        entries.last().unwrap().op_id.clone()
+    };
+    // The half-built worktree's record is destroyed, and a second record has no
+    // journal entries at all.
+    fs::write(fx.ops_dir().join(half_op.as_str()), b"\xff\xfegarbage").unwrap();
+    fs::write(fx.ops_dir().join("ghost-op"), b"").unwrap();
+
+    let scan = scan_op_records(&fx.common_dir());
+    for id in [half_op.as_str(), "ghost-op"] {
+        let found = scan.records.iter().find(|(o, _)| o.as_str() == id);
+        assert!(
+            matches!(found, Some((_, RecordState::Unknown))),
+            "{id}: {found:?}"
+        );
+    }
+    assert!(scan.has_unknown());
+
+    // Recovery names both and does not call either complete.
+    let j = b.journal(&fx.repo_id()).unwrap();
+    let report = b.recover(&j).unwrap();
+    let ghost = OpId::new("ghost-op");
+    assert!(report.needs_attention.contains(&half_op), "{report:?}");
+    assert!(report.needs_attention.contains(&ghost), "{report:?}");
+    assert_eq!(report.completed.len(), 1, "{report:?}");
+
+    // The half-built worktree still reads as pending, not as unknown to us.
+    assert_eq!(
+        b.inspect(&fx.view("half")).unwrap().coverage,
+        Coverage::Pending {
+            reason: PendingReason::OperationInProgress
+        }
+    );
+    // And it is not chosen as a clone source; the main checkout and the finished
+    // view still are.
+    let listed = fx.git().worktree_list(&fx.main).unwrap();
+    let dev = fs::metadata(&fx.main).unwrap().dev();
+    let ranked = rank_sources(&listed, &fx.commit, &scan, &fx.common_dir(), dev);
+    assert!(!ranked.contains(&fx.wt("half")), "{ranked:?}");
+    assert!(ranked.contains(&fx.main), "{ranked:?}");
+    assert!(ranked.contains(&ok.path), "{ranked:?}");
+}
+
+#[test]
+fn recover_never_calls_a_step_done_without_a_next_intent_complete() {
+    let fx = Fx::new("classify");
+    let b = fx.backend();
+    let path = fx.root.join("c.log");
+    let j = FileJournal::at(path.clone());
+    let put = |op: &str, step: &str, state| j.append(&OpId::new(op), step, state).unwrap();
+    use JournalState::{Done, Intent, Undone};
+    // Creation: registered, nothing else.
+    put("reg-only", "register", Intent);
+    put("reg-only", "register", Done);
+    // Creation: every step but the last announced.
+    for s in ["register", "stage", "publish", "fill", "refresh"] {
+        put("no-finish", s, Intent);
+        put("no-finish", s, Done);
+    }
+    // Creation: whole.
+    for s in STEPS {
+        put("whole", s, Intent);
+        put("whole", s, Done);
+    }
+    // Rolled back.
+    put("undone", "register", Intent);
+    put("undone", "register", Undone);
+    // Re-share: swapped, never verified; and verified.
+    put("swapped", "swap", Intent);
+    put("swapped", "swap", Done);
+    for s in ["swap", "verify"] {
+        put("verified", s, Intent);
+        put("verified", s, Done);
+    }
+    // Release.
+    put("rel", "release", Intent);
+    put("rel", "release", Done);
+    let r = b.recover(&j).unwrap();
+    let ids = |v: &Vec<OpId>| v.iter().map(|o| o.as_str().to_owned()).collect::<Vec<_>>();
+    assert_eq!(ids(&r.completed), ["whole", "verified", "rel"]);
+    assert_eq!(ids(&r.rolled_back), ["undone"]);
+    assert_eq!(
+        ids(&r.needs_attention),
+        ["reg-only", "no-finish", "swapped"]
+    );
+}
+
+#[test]
+fn a_torn_tail_is_ignored_even_if_it_parses_and_never_hides_earlier_entries() {
+    let fx = Fx::new("torn2");
+    let path = fx.root.join("t.log");
+    // The newline never reached the disk: the entry was never acknowledged.
+    fs::write(&path, "op1\tregister\tintent\nop1\tregister\tdone").unwrap();
+    let j = FileJournal::at(path.clone());
+    assert_eq!(j.entries().unwrap().len(), 1);
+    j.append(&OpId::new("op2"), "register", JournalState::Intent)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "op1\tregister\tintent\nop2\tregister\tintent\n"
+    );
+    // A torn tail of arbitrary bytes is ignored too.
+    let mut text = fs::read(&path).unwrap();
+    text.extend_from_slice(b"op3\t\xff\xfe");
+    fs::write(&path, text).unwrap();
+    assert_eq!(j.entries().unwrap().len(), 2);
+    j.append(&OpId::new("op3"), "register", JournalState::Intent)
+        .unwrap();
+    assert_eq!(j.entries().unwrap().len(), 3);
+}
+
+#[test]
+fn damage_in_the_middle_is_rejected_including_bytes_that_are_not_utf8() {
+    let fx = Fx::new("damage");
+    let path = fx.root.join("d.log");
+    let j = FileJournal::at(path.clone());
+    // A line whose id has a stray byte must not be read as a different id.
+    fs::write(&path, b"op\xff1\tregister\tintent\nop2\tregister\tintent\n").unwrap();
+    assert!(matches!(j.entries(), Err(BackendError::Journal(_))));
+    // Appending does not paper over it.
+    j.append(&OpId::new("op3"), "register", JournalState::Intent)
+        .unwrap();
+    assert!(matches!(j.entries(), Err(BackendError::Journal(_))));
+}
+
+#[test]
+fn a_full_volume_on_append_is_reported_and_leaves_the_journal_whole() {
+    let fx = Fx::new("enospc");
+    let path = fx.root.join("f.log");
+    let j = FileJournal::at(path.clone());
+    let op = OpId::new("op1");
+    j.append(&op, "register", JournalState::Intent).unwrap();
+    // The volume takes 7 bytes of the next entry and then fills up.
+    journal::seam::fail_append(0, 7);
+    let err = j.append(&op, "register", JournalState::Done).unwrap_err();
+    assert_eq!(err, BackendError::NoSpace);
+    assert_eq!(j.entries().unwrap().len(), 1, "the failed entry is absent");
+    assert!(
+        fs::read(&path).unwrap().ends_with(b"\n"),
+        "the failed append removes its own partial line"
+    );
+    // Space returns: the journal continues, one whole line per entry.
+    j.append(&op, "register", JournalState::Done).unwrap();
+    assert_eq!(j.entries().unwrap().len(), 2);
+    assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2);
+}
+
+#[test]
+fn a_really_full_volume_fails_the_append_cleanly() {
+    let Some(vol) = volume_or_skip("a_really_full_volume_fails_the_append_cleanly", 8) else {
+        return;
+    };
+    let path = vol.mount_path().join("journal.log");
+    let j = FileJournal::at(path.clone());
+    let op = OpId::new("op-full");
+    j.append(&op, "register", JournalState::Intent).unwrap();
+    // Fill the volume down to the last byte: large chunks first, then small.
+    let mut filler = Vec::new();
+    for (size, tag) in [(64 * 1024, "a"), (4096, "b"), (512, "c"), (1, "d")] {
+        let chunk = noise(3, size);
+        for i in 0..100_000 {
+            let p = vol.mount_path().join(format!("filler-{tag}-{i}"));
+            if fs::write(&p, &chunk).is_err() {
+                let _ = fs::remove_file(&p);
+                break;
+            }
+            filler.push(p);
+        }
+    }
+    let mut failed = None;
+    for i in 0..4000 {
+        match j.append(&op, &format!("s{i}"), JournalState::Intent) {
+            Ok(()) => {}
+            Err(e) => {
+                failed = Some((i, e));
+                break;
+            }
+        }
+    }
+    let (n, err) = failed.expect("a full volume must fail an append");
+    assert_eq!(err, BackendError::NoSpace, "after {n} appends");
+    assert_eq!(j.entries().unwrap().len(), n + 1);
+    assert!(fs::read(&path).unwrap().ends_with(b"\n"));
+    for p in filler {
+        fs::remove_file(p).unwrap();
+    }
+    j.append(&op, "after", JournalState::Done).unwrap();
+    assert_eq!(j.entries().unwrap().len(), n + 2);
+}
+
+#[test]
+fn every_creation_entry_record_and_marker_is_synced() {
+    let fx = Fx::new("sync");
+    let b = fx.backend();
+    journal::seam::take_syncs();
+    created(
+        b.create(&fx.detached("a"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let syncs = journal::seam::take_syncs();
+    let count = |k: &str| syncs.iter().filter(|s| **s == k).count();
+    let lines = fx.journal_text().lines().count();
+    assert_eq!(lines, 12);
+    assert_eq!(
+        count("journal"),
+        lines,
+        "one sync per journal entry: {syncs:?}"
+    );
+    assert_eq!(
+        count("journal-dir"),
+        1,
+        "the new journal file's name: {syncs:?}"
+    );
+    assert_eq!(count("op-record"), 1, "{syncs:?}");
+    assert!(
+        count("ops-dir") >= 2,
+        "record created and removed: {syncs:?}"
+    );
+    assert_eq!(count("marker"), 1, "{syncs:?}");
+    // A second creation appends to the existing file.
+    created(
+        b.create(&fx.detached("b"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let syncs = journal::seam::take_syncs();
+    assert_eq!(syncs.iter().filter(|s| **s == "journal-dir").count(), 0);
+    assert_eq!(syncs.iter().filter(|s| **s == "journal").count(), 12);
+}
+
+#[test]
+fn a_journal_failure_before_registration_leaves_nothing_behind() {
+    let fx = Fx::new("jfail0");
+    let b = fx.backend();
+    let req = fx.detached("x");
+    journal::seam::fail_append(0, 0);
+    assert_eq!(
+        b.create(&req, &CreateOptions::default()).unwrap_err(),
+        BackendError::NoSpace
+    );
+    assert!(!fx.listed().contains(&req.worktree_path));
+    let records: Vec<_> = fs::read_dir(fx.ops_dir())
+        .map(|rd| rd.map(|e| e.unwrap().file_name()).collect())
+        .unwrap_or_default();
+    assert!(records.is_empty(), "op record leaked: {records:?}");
+    // The retry works.
+    created(b.create(&req, &CreateOptions::default()).unwrap());
+}
+
+#[test]
+fn a_journal_failure_after_registration_keeps_a_pending_worktree_that_recover_flags() {
+    let fx = Fx::new("jfail2");
+    let b = fx.backend();
+    let req = fx.detached("y");
+    // Appends: register Intent, register Done, then `stage Intent` fails.
+    journal::seam::fail_append(2, 5);
+    assert_eq!(
+        b.create(&req, &CreateOptions::default()).unwrap_err(),
+        BackendError::NoSpace
+    );
+    assert!(fx.listed().contains(&req.worktree_path));
+    let j = b.journal(&fx.repo_id()).unwrap();
+    let entries = j.entries().unwrap();
+    assert_eq!(entries.last().unwrap().step, "register");
+    assert_eq!(entries.last().unwrap().state, JournalState::Done);
+    let report = b.recover(&j).unwrap();
+    assert_eq!(report.needs_attention.len(), 1, "{report:?}");
+    assert!(report.completed.is_empty(), "{report:?}");
+    assert_eq!(
+        b.inspect(&fx.view("y")).unwrap().coverage,
+        Coverage::Pending {
+            reason: PendingReason::OperationInProgress
+        }
+    );
+}
