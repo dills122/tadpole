@@ -1,8 +1,13 @@
 import SwiftUI
 import TreepoolClient
+#if canImport(AppKit)
+import AppKit
+#endif
 
 /// All repositories: grouped by volume, enabled or paused, free space, counts, coverage
-/// and cleanup chips and an attention indicator. Read only; dialogs arrive in 3.4.
+/// and cleanup chips and an attention indicator. Rows have a menu with pause, resume and
+/// remove, and the screen can enroll a repository. Every action is confirmed first, in
+/// words that say what it does and does not do (see `ActionConfirmation`).
 public struct ReposView: View {
     let model: ReposModel
     let onSelect: ((String) -> Void)?
@@ -13,10 +18,83 @@ public struct ReposView: View {
         self.onSelect = onSelect
     }
 
+    @State private var enrolling = false
+    @State private var enrollPath = ""
+
     public var body: some View {
-        ReposListView(
-            presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError,
-            onSelect: onSelect)
+        VStack(alignment: .leading, spacing: 10) {
+            if let outcome = model.outcome {
+                ActionOutcomeView(outcome: outcome, onDismiss: { model.dismissOutcome() })
+            }
+            if let confirmation = model.confirmation {
+                ActionConfirmationView(
+                    confirmation: confirmation,
+                    onConfirm: { Task { await model.confirmPending() } },
+                    onCancel: { model.cancelPending() })
+            } else {
+                if model.isPerforming {
+                    Label("Working…", systemImage: "hourglass").font(.caption).foregroundStyle(.secondary)
+                }
+                enrollControls
+            }
+            ReposListView(
+                presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError,
+                onSelect: onSelect,
+                onRowAction: model.canAct ? { kind, id in model.request(kind, repoId: id) } : nil)
+        }
+    }
+
+    @ViewBuilder private var enrollControls: some View {
+        if model.canAct {
+            if enrolling {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Path of a Git repository").font(.caption).foregroundStyle(.secondary)
+                    TextField("/Users/you/code/project", text: $enrollPath)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(submitEnroll)
+                    HStack {
+                        Button("Choose folder…", action: chooseFolder)
+                        Spacer()
+                        Button("Cancel") { enrolling = false; enrollPath = "" }
+                        Button("Continue", action: submitEnroll)
+                            .disabled(EnrollPath.normalized(enrollPath) == nil)
+                    }
+                }
+            } else {
+                Button { enrolling = true } label: { Label("Enroll a repository…", systemImage: "plus") }
+                    .buttonStyle(.link)
+            }
+        }
+    }
+
+    private func submitEnroll() {
+        guard let path = EnrollPath.normalized(enrollPath) else { return }
+        model.request(.enroll(path: path))
+        enrolling = false
+        enrollPath = ""
+    }
+
+    private func chooseFolder() {
+        #if canImport(AppKit)
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Choose"
+        panel.message = "Choose a folder inside a Git repository."
+        if panel.runModal() == .OK, let url = panel.url { enrollPath = url.path }
+        #endif
+    }
+}
+
+/// Turns what the user typed into an absolute path, or nil when it cannot be one. The
+/// daemon refuses relative paths, so the app asks for an absolute one instead of guessing.
+public enum EnrollPath {
+    public static func normalized(_ raw: String, home: String = NSHomeDirectory()) -> String? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text == "~" { text = home } else if text.hasPrefix("~/") { text = home + String(text.dropFirst(1)) }
+        guard text.hasPrefix("/"), text.count > 1 else { return nil }
+        return URL(fileURLWithPath: text).standardizedFileURL.path
     }
 }
 
@@ -26,15 +104,17 @@ public struct ReposListView: View {
     let hasLoaded: Bool
     let loadError: String?
     let onSelect: ((String) -> Void)?
+    let onRowAction: ((RepoActionKind, String) -> Void)?
 
     public init(
         presentation: ReposPresentation, hasLoaded: Bool = true, loadError: String? = nil,
-        onSelect: ((String) -> Void)? = nil
+        onSelect: ((String) -> Void)? = nil, onRowAction: ((RepoActionKind, String) -> Void)? = nil
     ) {
         self.presentation = presentation
         self.hasLoaded = hasLoaded
         self.loadError = loadError
         self.onSelect = onSelect
+        self.onRowAction = onRowAction
     }
 
     public var body: some View {
@@ -46,9 +126,9 @@ public struct ReposListView: View {
             if !hasLoaded {
                 Text("Loading repositories").foregroundStyle(.secondary)
             } else if presentation.isEmpty {
-                Text("No repositories yet").foregroundStyle(.secondary)
+                Text("No repositories yet. Enroll one to start managing its worktrees.").foregroundStyle(.secondary)
             } else {
-                ForEach(presentation.groups) { group in VolumeGroupView(group: group, onSelect: onSelect) }
+                ForEach(presentation.groups) { group in VolumeGroupView(group: group, onSelect: onSelect, onRowAction: onRowAction) }
             }
         }
     }
@@ -57,6 +137,7 @@ public struct ReposListView: View {
 struct VolumeGroupView: View {
     let group: ReposPresentation.VolumeGroup
     let onSelect: ((String) -> Void)?
+    let onRowAction: ((RepoActionKind, String) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -67,7 +148,7 @@ struct VolumeGroupView: View {
                 if let note = group.note { Text(note).font(.caption).foregroundStyle(.orange) }
                 if group.hasAttention { AttentionDot() }
             }
-            ForEach(group.rows) { row in RepoRowView(row: row, onSelect: onSelect) }
+            ForEach(group.rows) { row in RepoRowView(row: row, onSelect: onSelect, onRowAction: onRowAction) }
         }
     }
 }
@@ -75,21 +156,44 @@ struct VolumeGroupView: View {
 struct RepoRowView: View {
     let row: ReposPresentation.RepoRow
     let onSelect: ((String) -> Void)?
+    let onRowAction: ((RepoActionKind, String) -> Void)?
 
     var body: some View {
-        if let onSelect {
-            Button { onSelect(row.id) } label: {
-                HStack {
-                    content
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+        HStack(alignment: .top, spacing: 4) {
+            if let onSelect {
+                Button { onSelect(row.id) } label: {
+                    HStack {
+                        content
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+            } else {
+                content
+                Spacer(minLength: 0)
             }
-            .buttonStyle(.plain)
-        } else {
-            content
+            if let onRowAction { actionsMenu(onRowAction) }
         }
+    }
+
+    private func actionsMenu(_ perform: @escaping (RepoActionKind, String) -> Void) -> some View {
+        Menu {
+            if row.management == .enabled {
+                Button("Pause…") { perform(.pause, row.id) }
+            } else {
+                Button("Resume…") { perform(.resume, row.id) }
+            }
+            Divider()
+            Button("Remove from Tadpole…") { perform(.remove, row.id) }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Actions for \(row.name)")
     }
 
     private var content: some View {
@@ -123,5 +227,60 @@ struct AttentionDot: View {
     var body: some View {
         Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(.red)
             .accessibilityLabel("Needs attention")
+    }
+}
+
+/// The confirmation, inline in the list so it cannot be lost when the menu bar window
+/// closes. Shows what the action does and, separately, what it does not do.
+public struct ActionConfirmationView: View {
+    let confirmation: ActionConfirmation
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    public init(confirmation: ActionConfirmation, onConfirm: @escaping () -> Void, onCancel: @escaping () -> Void) {
+        self.confirmation = confirmation
+        self.onConfirm = onConfirm
+        self.onCancel = onCancel
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(confirmation.title).font(.headline)
+            ForEach(confirmation.does, id: \.self) { Text($0).font(.caption) }
+            ForEach(confirmation.doesNot, id: \.self) {
+                Label($0, systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
+                Button(confirmation.confirmLabel, action: onConfirm).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(10)
+        .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .contain)
+    }
+}
+
+public struct ActionOutcomeView: View {
+    let outcome: RepoActionOutcome
+    let onDismiss: () -> Void
+
+    public init(outcome: RepoActionOutcome, onDismiss: @escaping () -> Void) {
+        self.outcome = outcome
+        self.onDismiss = onDismiss
+    }
+
+    public var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: outcome.isFailure ? "xmark.octagon" : "checkmark.circle")
+                .foregroundStyle(outcome.isFailure ? Color.red : Color.green)
+            Text(outcome.message).font(.caption)
+            Spacer(minLength: 0)
+            Button { onDismiss() } label: { Image(systemName: "xmark") }
+                .buttonStyle(.plain).accessibilityLabel("Dismiss")
+        }
+        .padding(8)
+        .background((outcome.isFailure ? Color.red : Color.green).opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
     }
 }

@@ -20,9 +20,9 @@
 
 use crate::types::Coverage;
 use crate::types::{
-    BackendError, BackendId, Candidate, Capability, CreateRequest, Expectation, JournalEntry,
-    JournalState, OpId, ReclaimEstimate, RecoveryReport, ReleaseReport, ReshareOutcome, SkipReason,
-    Support, Target, ViewHandle, ViewReport, VolumeId,
+    BackendError, BackendId, Candidate, Capability, CreateOutcome, CreateRequest, DelegateReason,
+    Expectation, JournalEntry, JournalState, OpId, ReclaimEstimate, RecoveryReport, ReleaseReport,
+    ReshareOutcome, SkipReason, Support, Target, Unmeasurable, ViewHandle, ViewReport, VolumeId,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -44,11 +44,13 @@ pub trait StorageBackend: Send + Sync {
     /// outlives the call. An unreadable path is `Support::Unknown`, not a deletion cue.
     fn probe(&self, volume: &Path) -> Result<Capability, BackendError>;
 
-    /// Create one worktree at `req.worktree_path`. Fails with `PathExists` if the
+    /// Create one worktree at `req.worktree_path`, or say that plain Git must.
+    /// `Delegate` is returned before any change is made and leaves nothing to
+    /// recover. Fails with `PathExists` if the
     /// path exists and with `BranchInUse` if the new branch name is taken; exactly
     /// one of several concurrent requests for the same name wins. On failure after
     /// work began, returns `NeedsRecovery` (or `NoSpace`) with state journaled.
-    fn create_view(&self, req: &CreateRequest) -> Result<ViewHandle, BackendError>;
+    fn create_view(&self, req: &CreateRequest) -> Result<CreateOutcome, BackendError>;
 
     /// Coverage and byte counts for a view, shared data counted once.
     /// `ViewNotFound` if the backend does not manage `view`.
@@ -87,6 +89,8 @@ pub trait StorageBackend: Send + Sync {
 #[derive(Debug)]
 pub struct MockBackend {
     candidate_sizes: Vec<u64>,
+    /// When set, `create_view` hands every request to plain Git for this reason.
+    delegate: Option<DelegateReason>,
     state: Mutex<MockState>,
 }
 
@@ -121,7 +125,17 @@ impl MockBackend {
     pub fn with_candidate_sizes(sizes: &[u64]) -> Self {
         Self {
             candidate_sizes: sizes.to_vec(),
+            delegate: None,
             state: Mutex::new(MockState::default()),
+        }
+    }
+
+    /// A backend that delegates every `create_view` to plain Git for `reason`
+    /// and creates nothing. Exercises the `Delegate` side of the contract.
+    pub fn delegating(reason: DelegateReason) -> Self {
+        Self {
+            delegate: Some(reason),
+            ..Self::new()
         }
     }
 
@@ -154,8 +168,11 @@ impl StorageBackend for MockBackend {
         })
     }
 
-    fn create_view(&self, req: &CreateRequest) -> Result<ViewHandle, BackendError> {
+    fn create_view(&self, req: &CreateRequest) -> Result<CreateOutcome, BackendError> {
         let mut state = self.lock();
+        if let Some(reason) = self.delegate {
+            return Ok(CreateOutcome::Delegate(reason));
+        }
         if let Target::NewBranch { name, .. } = &req.target {
             if name.is_empty() {
                 return Err(BackendError::InvalidRequest("empty branch name".into()));
@@ -200,7 +217,7 @@ impl StorageBackend for MockBackend {
                 private_bytes: self.candidate_sizes.iter().sum(),
             },
         );
-        Ok(handle)
+        Ok(CreateOutcome::Created(handle))
     }
 
     fn inspect(&self, view: &ViewHandle) -> Result<ViewReport, BackendError> {
@@ -210,6 +227,7 @@ impl StorageBackend for MockBackend {
             coverage: Coverage::Managed,
             shared_bytes: v.shared_bytes,
             private_bytes: v.private_bytes,
+            unmeasurable: Unmeasurable::default(),
         })
     }
 
@@ -255,6 +273,7 @@ impl StorageBackend for MockBackend {
         let v = state.views.get(&view.path).ok_or_else(|| not_found(view))?;
         Ok(ReclaimEstimate {
             reclaimable_bytes: v.private_bytes,
+            unmeasurable: Unmeasurable::default(),
         })
     }
 
@@ -318,6 +337,18 @@ pub mod backend_contract {
     use super::*;
     use crate::types::CommitId;
     use crate::types::RepoId;
+
+    /// Unwraps a `Created` outcome. A `Delegate` here means the backend handed a
+    /// request to plain Git that the caller expected it to create; `what` names
+    /// the request. Panics with a stable message.
+    pub fn expect_created(outcome: CreateOutcome, what: &str) -> ViewHandle {
+        match outcome {
+            CreateOutcome::Created(v) => v,
+            CreateOutcome::Delegate(r) => {
+                panic!("{what}: backend delegated to plain git instead of creating: {r}")
+            }
+        }
+    }
 
     /// What a backend needs to be exercised. A real backend supplies a real
     /// repository on a supported volume; `MockBackend` accepts any paths.
@@ -422,6 +453,7 @@ pub mod backend_contract {
         candidates_belong_to_their_view(backend, fx);
         stale_expectation_is_never_shared(backend, fx, opts);
         release_ends_management(backend, fx);
+        unmeasurable_slot_is_consistent(backend, fx);
         recover_is_repeatable_and_surfaces_journal_errors(backend);
     }
 
@@ -443,7 +475,10 @@ pub mod backend_contract {
 
     pub fn create_reports_managed_view<T: StorageBackend>(b: &T, fx: &ContractFixture) {
         let req = fx.detached("contract-create");
-        let view = b.create_view(&req).expect("create_view must succeed");
+        let view = expect_created(
+            b.create_view(&req).expect("create_view must succeed"),
+            "create_view must create the fixture view",
+        );
         assert_eq!(
             view.path, req.worktree_path,
             "handle must point at the requested path"
@@ -465,9 +500,11 @@ pub mod backend_contract {
     }
 
     pub fn create_refuses_existing_path<T: StorageBackend>(b: &T, fx: &ContractFixture) {
-        let first = b
-            .create_view(&fx.branch("contract-path", "contract/path-a"))
-            .expect("first create_view must succeed");
+        let first = expect_created(
+            b.create_view(&fx.branch("contract-path", "contract/path-a"))
+                .expect("first create_view must succeed"),
+            "first create_view on a path",
+        );
         let second = b.create_view(&fx.branch("contract-path", "contract/path-b"));
         assert!(
             second.is_err(),
@@ -484,8 +521,11 @@ pub mod backend_contract {
     }
 
     pub fn create_refuses_used_branch_name<T: StorageBackend>(b: &T, fx: &ContractFixture) {
-        b.create_view(&fx.branch("contract-branch-1", "contract/same"))
-            .expect("first create_view with a new branch must succeed");
+        expect_created(
+            b.create_view(&fx.branch("contract-branch-1", "contract/same"))
+                .expect("first create_view with a new branch must succeed"),
+            "first create_view with a new branch",
+        );
         let second = b.create_view(&fx.branch("contract-branch-2", "contract/same"));
         assert!(
             second.is_err(),
@@ -520,9 +560,11 @@ pub mod backend_contract {
     }
 
     pub fn candidates_belong_to_their_view<T: StorageBackend>(b: &T, fx: &ContractFixture) {
-        let view = b
-            .create_view(&fx.detached("contract-candidates"))
-            .expect("create_view must succeed");
+        let view = expect_created(
+            b.create_view(&fx.detached("contract-candidates"))
+                .expect("create_view must succeed"),
+            "candidates fixture view",
+        );
         let candidates = b
             .reshare_candidates(&view)
             .expect("reshare_candidates must succeed on a managed view");
@@ -543,9 +585,11 @@ pub mod backend_contract {
         fx: &ContractFixture,
         opts: &ContractOptions,
     ) {
-        let view = b
-            .create_view(&fx.detached("contract-stale"))
-            .expect("create_view must succeed");
+        let view = expect_created(
+            b.create_view(&fx.detached("contract-stale"))
+                .expect("create_view must succeed"),
+            "stale-expectation fixture view",
+        );
         let Some(c) = b
             .reshare_candidates(&view)
             .expect("reshare_candidates must succeed")
@@ -572,9 +616,11 @@ pub mod backend_contract {
     }
 
     pub fn release_ends_management<T: StorageBackend>(b: &T, fx: &ContractFixture) {
-        let view = b
-            .create_view(&fx.detached("contract-release"))
-            .expect("create_view must succeed");
+        let view = expect_created(
+            b.create_view(&fx.detached("contract-release"))
+                .expect("create_view must succeed"),
+            "release fixture view",
+        );
         b.estimate_reclaim(&view)
             .expect("estimate_reclaim must succeed on a managed view");
         b.release(&view)
@@ -587,6 +633,75 @@ pub mod backend_contract {
             ),
             Err(e) => panic!("inspect after release failed unexpectedly: {e}"),
         }
+    }
+
+    /// `inspect` and `estimate_reclaim` never report an upper bound of unmeasurable
+    /// bytes without a file to carry it. Runs on a fresh fixture view.
+    pub fn unmeasurable_slot_is_consistent<T: StorageBackend>(b: &T, fx: &ContractFixture) {
+        let view = expect_created(
+            b.create_view(&fx.detached("contract-unmeasurable"))
+                .expect("create_view must succeed"),
+            "unmeasurable fixture view",
+        );
+        let report = b
+            .inspect(&view)
+            .expect("inspect of a created view must succeed");
+        assert!(
+            report.unmeasurable.files > 0 || report.unmeasurable.allocated_upper_bound_bytes == 0,
+            "inspect reported unmeasurable bytes without unmeasurable files"
+        );
+        let estimate = b
+            .estimate_reclaim(&view)
+            .expect("estimate_reclaim must succeed on a managed view");
+        assert!(
+            estimate.unmeasurable.files > 0
+                || estimate.unmeasurable.allocated_upper_bound_bytes == 0,
+            "estimate_reclaim reported unmeasurable bytes without unmeasurable files"
+        );
+    }
+
+    /// A delegated request leaves nothing behind. `req` must be a request the
+    /// backend delegates for `expected` (a real backend needs a fixture it knows
+    /// delegates, so this is not part of `run_all`). Asserts that the outcome is
+    /// `Delegate(expected)`, that nothing exists at the worktree path, that
+    /// `inspect` of that path does not report a managed view, and that a second
+    /// identical call gives the same reason.
+    pub fn delegation_leaves_nothing_behind<T: StorageBackend>(
+        b: &T,
+        req: &CreateRequest,
+        expected: DelegateReason,
+    ) {
+        let outcome = b
+            .create_view(req)
+            .expect("a delegated create_view must be Ok(Delegate), not an error");
+        assert_eq!(
+            outcome,
+            CreateOutcome::Delegate(expected),
+            "create_view must delegate with the expected reason"
+        );
+        assert!(
+            !req.worktree_path.exists(),
+            "a delegated create_view must leave no worktree path"
+        );
+        let ghost = ViewHandle {
+            backend: b.id(),
+            repo: req.repo.clone(),
+            path: req.worktree_path.clone(),
+        };
+        match b.inspect(&ghost) {
+            Err(BackendError::ViewNotFound { .. }) => {}
+            Ok(r) => assert!(
+                r.coverage != Coverage::Managed,
+                "a delegated create_view must not leave a managed view"
+            ),
+            Err(e) => panic!("inspect after a delegation failed unexpectedly: {e}"),
+        }
+        assert_eq!(
+            b.create_view(req)
+                .expect("a repeated delegated create_view must be Ok(Delegate)"),
+            CreateOutcome::Delegate(expected),
+            "a repeated delegated request must give the same reason"
+        );
     }
 
     pub fn recover_is_repeatable_and_surfaces_journal_errors<T: StorageBackend>(b: &T) {
@@ -672,6 +787,10 @@ mod tests {
         ReleaseKeepsManaged,
         InspectInventsUnknownViews,
         RecoverSwallowsJournalError,
+        /// Reports `Delegate` but has already created the view.
+        DelegateRegistersView,
+        /// Reports an upper bound of unmeasurable bytes with zero files.
+        BytesWithoutFiles,
     }
 
     struct Faulty {
@@ -695,15 +814,18 @@ mod tests {
         fn probe(&self, volume: &Path) -> Result<Capability, BackendError> {
             self.inner.probe(volume)
         }
-        fn create_view(&self, req: &CreateRequest) -> Result<ViewHandle, BackendError> {
+        fn create_view(&self, req: &CreateRequest) -> Result<CreateOutcome, BackendError> {
             match (self.inner.create_view(req), self.fault) {
                 (Err(BackendError::PathExists { .. }), Fault::ClobbersExistingPath)
                 | (Err(BackendError::BranchInUse { .. }), Fault::AllowsDuplicateBranch) => {
-                    Ok(ViewHandle {
+                    Ok(CreateOutcome::Created(ViewHandle {
                         backend: self.id(),
                         repo: req.repo.clone(),
                         path: req.worktree_path.clone(),
-                    })
+                    }))
+                }
+                (Ok(CreateOutcome::Created(_)), Fault::DelegateRegistersView) => {
+                    Ok(CreateOutcome::Delegate(DelegateReason::NoSource))
                 }
                 (other, _) => other,
             }
@@ -715,7 +837,12 @@ mod tests {
                         coverage: Coverage::Managed,
                         shared_bytes: 0,
                         private_bytes: 0,
+                        unmeasurable: Unmeasurable::default(),
                     })
+                }
+                (Ok(mut r), Fault::BytesWithoutFiles) => {
+                    r.unmeasurable.allocated_upper_bound_bytes = 4096;
+                    Ok(r)
                 }
                 (other, _) => other,
             }
@@ -761,6 +888,15 @@ mod tests {
         backend_contract::run_all(&Faulty::new(fault), &fixture(), &ContractOptions::default());
     }
 
+    fn delegating_request() -> CreateRequest {
+        let fx = fixture();
+        CreateRequest {
+            repo: fx.repo.clone(),
+            worktree_path: fx.worktrees.join("delegated"),
+            target: Target::Detached(fx.commit.clone()),
+        }
+    }
+
     #[test]
     #[should_panic(expected = "second create_view on an existing path must fail")]
     fn contract_catches_clobbering_an_existing_path() {
@@ -797,16 +933,76 @@ mod tests {
         assert_contract_rejects(Fault::RecoverSwallowsJournalError);
     }
 
+    #[test]
+    #[should_panic(expected = "a delegated create_view must not leave a managed view")]
+    fn contract_catches_a_delegation_that_registered_a_view() {
+        backend_contract::delegation_leaves_nothing_behind(
+            &Faulty::new(Fault::DelegateRegistersView),
+            &delegating_request(),
+            DelegateReason::NoSource,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "inspect reported unmeasurable bytes without unmeasurable files")]
+    fn contract_catches_unmeasurable_bytes_without_files() {
+        assert_contract_rejects(Fault::BytesWithoutFiles);
+    }
+
+    #[test]
+    fn mock_delegation_leaves_nothing_behind() {
+        backend_contract::delegation_leaves_nothing_behind(
+            &MockBackend::delegating(DelegateReason::PostCheckoutHook),
+            &delegating_request(),
+            DelegateReason::PostCheckoutHook,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "create_view must delegate with the expected reason")]
+    fn delegation_check_rejects_a_different_reason() {
+        backend_contract::delegation_leaves_nothing_behind(
+            &MockBackend::delegating(DelegateReason::NoSource),
+            &delegating_request(),
+            DelegateReason::PostCheckoutHook,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "backend delegated to plain git instead of creating: no checkout")]
+    fn expect_created_names_the_delegation_reason() {
+        let b = MockBackend::delegating(DelegateReason::NoSource);
+        backend_contract::expect_created(
+            b.create_view(&delegating_request()).unwrap(),
+            "a request that should create",
+        );
+    }
+
+    #[test]
+    fn delegate_reason_display_keeps_the_parity_substrings() {
+        let text = |r: DelegateReason| r.to_string();
+        assert!(text(DelegateReason::ResetBranchFlag).contains("-B"));
+        assert!(text(DelegateReason::TransformingAttributes).contains("attributes"));
+        assert!(text(DelegateReason::PostCheckoutHook).contains("post-checkout"));
+        assert!(text(DelegateReason::NoCheckoutFlag).contains("no-checkout"));
+        assert!(
+            text(DelegateReason::HooksUnresolved).contains("hooks directory could not be resolved")
+        );
+    }
+
     // ---- MockBackend behaviour beyond the generic contract ----
 
     fn new_view(b: &MockBackend, name: &str) -> ViewHandle {
         let fx = fixture();
-        b.create_view(&CreateRequest {
-            repo: fx.repo.clone(),
-            worktree_path: fx.worktrees.join(name),
-            target: Target::Detached(fx.commit.clone()),
-        })
-        .unwrap()
+        backend_contract::expect_created(
+            b.create_view(&CreateRequest {
+                repo: fx.repo.clone(),
+                worktree_path: fx.worktrees.join(name),
+                target: Target::Detached(fx.commit.clone()),
+            })
+            .unwrap(),
+            name,
+        )
     }
 
     #[test]

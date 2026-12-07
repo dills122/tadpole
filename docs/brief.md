@@ -234,3 +234,26 @@ The owner approved the [D3c change request](gates/evidence/d3c-change-request.md
 - **7. Reclaim slot:** `ReclaimEstimate` carries the `unmeasurable` slot.
 
 Approval makes W4 an approved gate window for this one change only. D3c is not started by this entry: it still waits for every W1 to W3 code item to be merged or stopped. The earlier text of the change request, the backlog and the charter is unchanged.
+
+## 2026-12-06 Product name Tadpole adopted, and vocabulary scope
+
+Decided 2026-12-06 by the owner, answering the orchestrator's questions in private chat; relayed to the worker by the coordinating orchestrator (session treepool-1) in a brief kept outside Git. No source id is assigned yet. The full record is [naming.md](naming.md).
+
+- **Name:** the product is **Tadpole**. Adopted, availability on crates.io, Homebrew, GitHub and trademark **unchecked**. New user-facing strings and documents say Tadpole.
+- **Internal identifiers stay `treepool`** (crates, binary, the `treepool/0` protocol string, the `<git common dir>/treepool/` paths, the app bundle) until a **single rename PR (R1) after Gate 1**, before W6. Nothing mechanical is renamed before then.
+- **Vocabulary:** Pond (repository registry), Silt (storage backend), Hatchery (create path), Ripple (events), Skimmer (removal and cleanup) are documentation and internal names only. The UI and CLI say "worktree" and "repository". Clutch (batch create) is post-MVP.
+- **Not adopted** from the [greenfield proposal](design/tadpole-naming-proposal.md): REST `/v1` routes, mount, unmount, lease, overlay and materialize in the MVP, "tadpole" as the noun for a worktree. The proposal is superseded by [the tech design](design/tech-design.md) where they conflict.
+- **Also decided the same day:** the alpha lane (1.6b, 2.2b, 2.5, a savings demo) starts now, in parallel with D3c. That is recorded in the backlog, not here.
+
+This entry changes no frozen contract and no measured number. R1 needs its own owner-approved change request, because it touches frozen files ([backlog v2, R1](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#r1-rename-to-tadpole-after-gate-1-and-the-availability-check)).
+
+## 2026-12-06 Brand kit received, Undercurrent follows the kit provisionally
+
+The owner worked with another agent on a logo and brand identity and handed the result to the swarm as a zip (`tadpole-brand-assets.zip`, 175 files, kept outside Git; no source id is assigned). The owner's request to the worker was relayed by the coordinating orchestrator (session treepool-1). The summary, the committed assets and the open questions are in [brand.md](brand.md); the kit's own README is kept in [brand/README-source.md](brand/README-source.md).
+
+- **Recorded as a fact, not an owner decision:** the kit README names **Undercurrent** the official product mark and **Pip** a friendly alternate mascot and alternate app icon. The repository followed that. **The owner's explicit confirmation of the choice is not on file**, so the choice is **provisional**; Pip is kept in `docs/brand/alt/` so it can be chosen instead.
+- **Palette** (kit values): deep pine `#164E38`, pond sage `#78A88D`, warm ivory `#F7F4EA`, optional dark surface `#132B22`, dark-mode adaptations `#B5DDC5` and `#83B79A`.
+- **Not checked, not claimed:** trademark and name availability (the kit says it did not check either), the licence and ownership of the artwork, fonts (the kit specifies none), and whether the concept images the marks were reconstructed from raise any rights question. These are listed for the owner in [brand.md, Open questions](brand.md#5-open-questions-for-the-owner-not-decided-here).
+- **Not yet seen on a real Dock or menu bar** by anyone, per the kit and this repository.
+
+This entry changes no frozen contract and no measured number. It adds brand items to [backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#brand-and-identity-items-added-2026-12-06).

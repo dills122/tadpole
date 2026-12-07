@@ -1,0 +1,639 @@
+//! The handler that creates worktrees in-process (backlog item 1.6b).
+//!
+//! [`CloneHandler`] implements [`AddHandler`]. For a supported `worktree add`
+//! form in an **enabled** repository it calls `CloneBackend::create`, with the
+//! backend's own journal, per-repository lock, signal handling and early-writer
+//! rules. Everything else, and anything it is unsure about, is
+//! `Dispatch::Passthrough` **before any mutation**: the shim then runs the
+//! pinned Git with the original arguments, so Git's own output and exit status
+//! are exactly what the caller would have had.
+//!
+//! The decision (D2: in-process, daemon-optional) needs no daemon. The daemon
+//! (item 2.2b) only writes the enabled marker.
+//!
+//! # The enabled marker
+//!
+//! `<git common dir>/treepool/enabled`, a regular file (not a symlink, in a
+//! directory that is not a symlink) of at most [`MARKER_MAX_LEN`] bytes whose
+//! content, after dropping **one** trailing `\n`, is exactly one of:
+//!
+//! | content | meaning |
+//! |---|---|
+//! | `enabled` | the repository is enrolled and not paused: create through the clone backend |
+//! | `paused` | enrolled but paused: plain Git |
+//!
+//! A missing, unreadable, oversized, non-regular or unrecognised marker is
+//! plain Git (`Off`). The match is exact and case-sensitive; no other text, no
+//! extra whitespace, no second line. The marker is read once per invocation. A
+//! pause does not interrupt a creation that already began.
+//!
+//! # What is handled, what passes through
+//!
+//! Handled: the two forms the parser admits (`-b <branch> <path> <commit>` and
+//! `--detach <path> <commit>`), when the clone backend's own eligibility says
+//! yes. Passed through, nothing changed:
+//!
+//! - no marker, `paused`, or a marker that is not exactly as above;
+//! - a bare repository, a repository Git cannot read, a commit-ish that does
+//!   not name a commit, a path with `.`/`..` components or a trailing `/`,
+//!   arguments that are not UTF-8;
+//! - a start point that names a remote-tracking branch, or a local branch while
+//!   `branch.autoSetupMerge` is set: Git would then print a "set up to track"
+//!   line whose wording this shim does not reproduce;
+//! - the backend's `Delegate` outcome (hooks, sparse checkout, transforming
+//!   attributes or config, submodules, partial clone, no checkout to share with,
+//!   a volume that cannot clone, a start point that moved);
+//! - the backend's refusals that happen before it registers anything
+//!   (`PathExists`, `BranchInUse`, `InvalidRequest`, `VolumeOffline`, `Busy`,
+//!   and any other error after which nothing exists): plain Git then reports
+//!   the same condition in its own words, with its own exit status.
+//!
+//! After work began there is no plain Git left to hand over to: the request is
+//! `Handled(128)` with a `fatal:` line on stderr and the unfinished worktree
+//! kept, journaled and `Pending` (see the clone backend's module docs).
+//!
+//! # Output
+//!
+//! On success the shim prints what Git prints, in Git's words: on stderr
+//! `Preparing worktree (new branch '<name>')` or
+//! `Preparing worktree (detached HEAD <abbrev>)`, on stdout
+//! `HEAD is now at <abbrev> <subject>`; exit status 0. The abbreviation and
+//! subject are asked of the pinned Git, so `core.abbrev` and the like hold.
+//!
+//! # Adapter for the typed outcome
+//!
+//! [`create`] is the only function that touches `CreateOutcome` and
+//! `BackendError`. D3c made the outcome the core type
+//! (`treepool_core::types::CreateOutcome`, `Delegate(DelegateReason)`); this is
+//! the one place that reads it. Any `Delegate`, whatever its reason, means
+//! nothing was changed and plain Git runs with the original arguments.
+
+use std::ffi::OsStr;
+use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+
+use treepool_core::clone::backend::{CloneBackend, CreateOptions, RepoResolver};
+use treepool_core::git::Git;
+use treepool_core::types::{BackendError, CommitId, CreateOutcome, CreateRequest, RepoId, Target};
+
+use crate::dispatch::{AddHandler, Context, Dispatch};
+use crate::guard::MARKER_ENV;
+use crate::parse::{AddTarget, WorktreeAdd};
+
+/// Largest marker the shim reads. `enabled\n` is 8 bytes.
+pub const MARKER_MAX_LEN: u64 = 16;
+
+/// Exit status of a failure after work began, as Git's own `fatal:`.
+pub const EXIT_FATAL: u8 = 128;
+
+/// What the marker file says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Marker {
+    Enabled,
+    Paused,
+    /// Missing, unreadable or not in the documented format.
+    Off,
+}
+
+/// Reads `<common>/treepool/enabled`. See the module docs for the format.
+pub fn read_marker(common: &Path) -> Marker {
+    let dir = common.join("treepool");
+    let Ok(dir_meta) = std::fs::symlink_metadata(&dir) else {
+        return Marker::Off;
+    };
+    if !dir_meta.is_dir() {
+        return Marker::Off;
+    }
+    let file = dir.join("enabled");
+    let Ok(meta) = std::fs::symlink_metadata(&file) else {
+        return Marker::Off;
+    };
+    if !meta.is_file() || meta.len() > MARKER_MAX_LEN {
+        return Marker::Off;
+    }
+    let Ok(f) = std::fs::File::open(&file) else {
+        return Marker::Off;
+    };
+    // Read one byte more than allowed: a file that grew since the check is off.
+    let mut bytes = Vec::new();
+    if f.take(MARKER_MAX_LEN + 1).read_to_end(&mut bytes).is_err()
+        || bytes.len() as u64 > MARKER_MAX_LEN
+    {
+        return Marker::Off;
+    }
+    parse_marker(&bytes)
+}
+
+/// The marker's content as the format defines it.
+pub fn parse_marker(bytes: &[u8]) -> Marker {
+    let body = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    match body {
+        b"enabled" => Marker::Enabled,
+        b"paused" => Marker::Paused,
+        _ => Marker::Off,
+    }
+}
+
+/// Resolves the one repository the shim already found.
+struct FixedResolver {
+    common: PathBuf,
+}
+
+impl RepoResolver for FixedResolver {
+    fn common_dir(&self, _repo: &RepoId) -> Result<PathBuf, BackendError> {
+        Ok(self.common.clone())
+    }
+}
+
+/// Creates worktrees with the clone backend in enabled repositories.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CloneHandler;
+
+impl AddHandler for CloneHandler {
+    fn worktree_add(&self, ctx: &Context, add: &WorktreeAdd) -> Dispatch {
+        match attempt(ctx, add) {
+            Some(code) => Dispatch::Handled(code),
+            None => Dispatch::Passthrough,
+        }
+    }
+}
+
+/// `Some(exit status)` when this process finished the request, `None` to pass
+/// through. Nothing is changed before a `None`.
+fn attempt(ctx: &Context, add: &WorktreeAdd) -> Option<u8> {
+    let (Some(typed_commit), target_name) = (
+        match &add.target {
+            AddTarget::Detached { commit } | AddTarget::NewBranch { commit, .. } => commit.to_str(),
+        },
+        match &add.target {
+            AddTarget::Detached { .. } => None,
+            AddTarget::NewBranch { name, .. } => Some(name.to_str()),
+        },
+    ) else {
+        return None;
+    };
+    let branch = match target_name {
+        None => None,
+        Some(Some(n)) => Some(n),
+        Some(None) => return None,
+    };
+
+    let dir = ctx.globals.base_dir(&ctx.cwd);
+    let worktree_path = absolute_path(&dir, &add.path)?;
+
+    // The repository, and whether it is ours to take over. One Git call.
+    let (common, is_bare) = repo_facts(ctx, &dir)?;
+    if is_bare || read_marker(&common) != Marker::Enabled {
+        return None;
+    }
+    if ctx.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+
+    // The request, resolved here so the backend works on object ids.
+    let commit = resolve_commit(ctx, &dir, typed_commit)?;
+    if branch.is_some() && may_set_up_tracking(ctx, &dir, typed_commit)? {
+        return None;
+    }
+    let req = CreateRequest {
+        repo: RepoId::new(common.to_string_lossy()),
+        worktree_path: worktree_path.clone(),
+        target: match branch {
+            Some(name) => Target::NewBranch {
+                name: name.to_owned(),
+                at: commit.clone(),
+            },
+            None => Target::Detached(commit.clone()),
+        },
+    };
+    let opts = CreateOptions {
+        git_config: ctx.globals.config.clone(),
+        start_point: branch.map(|_| typed_commit.to_owned()),
+        cancel: Some(ctx.cancel.clone()),
+        ..CreateOptions::default()
+    };
+    let git = Git::new()
+        .program(&ctx.real_git)
+        .env(MARKER_ENV, &ctx.child_marker)
+        .with_cancel(ctx.cancel.clone());
+    let backend = CloneBackend::new(Arc::new(FixedResolver {
+        common: common.clone(),
+    }))
+    .with_git(git);
+
+    let check = || leftovers(ctx, &dir, &worktree_path);
+    match create(&backend, &req, &opts, &check) {
+        Created::Yes => {
+            announce(ctx, &dir, &commit, branch);
+            Some(0)
+        }
+        Created::Delegate | Created::NothingChanged => None,
+        Created::Failed { op, no_space } => {
+            let shown = Path::new(&add.path).display();
+            let what = if no_space {
+                "no space left on the device"
+            } else {
+                "it could not be completed"
+            };
+            eprintln!(
+                "fatal: Tadpole started creating the worktree '{shown}' but {what}{op}; \
+                 the unfinished worktree was kept and recorded so it can be recovered, \
+                 and plain Git was not run over it"
+            );
+            Some(EXIT_FATAL)
+        }
+        Created::Unknown => {
+            let shown = Path::new(&add.path).display();
+            eprintln!(
+                "fatal: Tadpole could not tell whether the worktree '{shown}' was created; \
+                 plain Git was not run over it"
+            );
+            Some(EXIT_FATAL)
+        }
+    }
+}
+
+/// How one backend call ended, in the shim's terms.
+enum Created {
+    Yes,
+    /// The backend declined; nothing was changed.
+    Delegate,
+    /// A refusal before anything was registered; nothing was changed.
+    NothingChanged,
+    /// Work began and did not finish. `op` is ` (operation <id>)` or empty.
+    Failed {
+        op: String,
+        no_space: bool,
+    },
+    /// An error after which the shim cannot say whether anything exists.
+    Unknown,
+}
+
+/// The one place that reads the backend's typed outcome (see the module docs).
+fn create(
+    backend: &CloneBackend,
+    req: &CreateRequest,
+    opts: &CreateOptions,
+    leftovers: &dyn Fn() -> Option<bool>,
+) -> Created {
+    match backend.create(req, opts) {
+        Ok(CreateOutcome::Created(_)) => Created::Yes,
+        Ok(CreateOutcome::Delegate(_)) => Created::Delegate,
+        // Refused before registration: Git reports the same condition itself.
+        Err(
+            BackendError::PathExists { .. }
+            | BackendError::BranchInUse { .. }
+            | BackendError::InvalidRequest(_)
+            | BackendError::VolumeOffline
+            | BackendError::Busy,
+        ) => Created::NothingChanged,
+        Err(BackendError::NeedsRecovery { op_id }) => Created::Failed {
+            op: format!(" (operation {op_id})"),
+            no_space: false,
+        },
+        Err(other) => {
+            let no_space = matches!(other, BackendError::NoSpace);
+            // Anything else may have happened before or after registration:
+            // plain Git runs only when nothing exists under the name.
+            match leftovers() {
+                Some(false) => Created::NothingChanged,
+                Some(true) => Created::Failed {
+                    op: String::new(),
+                    no_space,
+                },
+                None => Created::Unknown,
+            }
+        }
+    }
+}
+
+/// Whether anything exists for the request after a failed creation: the path,
+/// or a registration of it. `None` when that cannot be read.
+fn leftovers(ctx: &Context, dir: &Path, path: &Path) -> Option<bool> {
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Some(true);
+    }
+    let mut cmd = git_read(ctx, dir);
+    cmd.args(["worktree", "list", "--porcelain"]);
+    let out = stdout_of(ctx, cmd)?;
+    Some(out.split(|b| *b == b'\n').any(|line| {
+        line.strip_prefix(b"worktree ")
+            .is_some_and(|p| Path::new(OsStr::from_bytes(p)) == path)
+    }))
+}
+
+/// A Git command for reads: the pinned Git, the caller's `-c` overrides, the
+/// recursion marker, no optional locks, nothing on stdin or stderr.
+fn git_read(ctx: &Context, dir: &Path) -> Command {
+    let mut cmd = Command::new(&ctx.real_git);
+    cmd.current_dir(dir)
+        .env(MARKER_ENV, &ctx.child_marker)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .arg("--no-optional-locks");
+    for c in &ctx.globals.config {
+        cmd.arg("-c").arg(c);
+    }
+    cmd
+}
+
+/// How often a running read-only Git is checked against the cancel token.
+const POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Runs `cmd` to completion and returns its exit code and stdout. Stops it, and
+/// returns `None`, as soon as the shim's cancel token is set (SIGINT or SIGTERM,
+/// item E22): the child leads its own process group and the whole group is
+/// killed, so nothing outlives the shim.
+fn run_read(ctx: &Context, mut cmd: Command) -> Option<(Option<i32>, Vec<u8>)> {
+    use std::os::unix::process::CommandExt;
+    use std::sync::atomic::Ordering;
+    if ctx.cancel.load(Ordering::SeqCst) {
+        return None;
+    }
+    cmd.process_group(0);
+    let mut child = cmd.spawn().ok()?;
+    let mut pipe = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        buf
+    });
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code(),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+        if ctx.cancel.load(Ordering::SeqCst) {
+            if let Ok(pid) = i32::try_from(child.id()) {
+                // SAFETY: signals the child's own process group, which this
+                // function created above.
+                unsafe { libc::kill(-pid, libc::SIGKILL) };
+            }
+            let _ = child.wait();
+            let _ = reader.join();
+            return None;
+        }
+        std::thread::sleep(POLL);
+    };
+    Some((code, reader.join().ok()?))
+}
+
+/// Runs `cmd`; `Some(stdout)` only on exit status 0 (see [`run_read`]).
+fn stdout_of(ctx: &Context, cmd: Command) -> Option<Vec<u8>> {
+    match run_read(ctx, cmd)? {
+        (Some(0), out) => Some(out),
+        _ => None,
+    }
+}
+
+/// The Git common directory and whether the repository is bare.
+fn repo_facts(ctx: &Context, dir: &Path) -> Option<(PathBuf, bool)> {
+    let mut cmd = git_read(ctx, dir);
+    cmd.args([
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+        "--is-bare-repository",
+    ]);
+    let out = stdout_of(ctx, cmd)?;
+    let text = out.strip_suffix(b"\n")?;
+    let mut lines = text.split(|b| *b == b'\n');
+    let common = lines.next()?;
+    let bare = lines.next()?;
+    if lines.next().is_some() || common.is_empty() {
+        return None;
+    }
+    let common = PathBuf::from(OsStr::from_bytes(common));
+    if !common.is_absolute() {
+        return None;
+    }
+    let bare = match bare {
+        b"true" => true,
+        b"false" => false,
+        _ => return None,
+    };
+    Some((common, bare))
+}
+
+/// The commit `typed` names, as a full object id. `None` when it names none:
+/// Git then says so itself.
+fn resolve_commit(ctx: &Context, dir: &Path, typed: &str) -> Option<CommitId> {
+    let spec = format!("{typed}^{{commit}}");
+    let mut cmd = git_read(ctx, dir);
+    cmd.args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+        .arg(&spec);
+    let out = stdout_of(ctx, cmd)?;
+    let id = std::str::from_utf8(&out).ok()?.trim_end_matches('\n');
+    let valid = matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
+    valid.then(|| CommitId::new(id))
+}
+
+/// `Some(true)` when Git might print a "set up to track" line for a new branch
+/// started at `typed`; `None` when that could not be determined.
+fn may_set_up_tracking(ctx: &Context, dir: &Path, typed: &str) -> Option<bool> {
+    let mut cmd = git_read(ctx, dir);
+    // No `--end-of-options`: this mode would echo it. The parser never hands
+    // over a commit-ish that starts with `-`.
+    if typed.starts_with('-') {
+        return None;
+    }
+    cmd.args(["rev-parse", "--symbolic-full-name"]).arg(typed);
+    let out = stdout_of(ctx, cmd)?;
+    let name = String::from_utf8(out).ok()?;
+    let name = name.trim_end_matches('\n');
+    if name.is_empty() {
+        // An object id, not a ref: nothing to track.
+        return Some(false);
+    }
+    if name.contains('\n') {
+        // Ambiguous: more than one ref answers to the name.
+        return Some(true);
+    }
+    if name.starts_with("refs/remotes/") {
+        return Some(true);
+    }
+    if name.starts_with("refs/heads/") {
+        let mut cmd = git_read(ctx, dir);
+        cmd.args(["config", "--get", "branch.autoSetupMerge"]);
+        // Exit 1 means "not set"; anything set can change what Git prints.
+        return match run_read(ctx, cmd)?.0 {
+            Some(0) => Some(true),
+            Some(1) => Some(false),
+            _ => None,
+        };
+    }
+    Some(false)
+}
+
+/// `path` as an absolute path, or `None` for a form this shim leaves to Git: a
+/// trailing or doubled slash, a `.` component, or a `..` that cannot be
+/// resolved against what exists.
+///
+/// Like Git, a `..` is resolved physically: everything before it is resolved
+/// through symlinks, then its last component is dropped. A path without `..`
+/// is returned as typed (Git registers it itself).
+fn absolute_path(dir: &Path, path: &OsStr) -> Option<PathBuf> {
+    let bytes = path.as_bytes();
+    if bytes.is_empty() || bytes.ends_with(b"/") || bytes.windows(2).any(|w| w == b"//") {
+        return None;
+    }
+    let joined = dir.join(path);
+    if !joined.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for c in joined.components() {
+        match c {
+            Component::RootDir => out.push("/"),
+            Component::Normal(n) => out.push(n),
+            Component::ParentDir => {
+                out = std::fs::canonicalize(&out).ok()?;
+                if !out.pop() {
+                    return None;
+                }
+            }
+            Component::CurDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(out)
+}
+
+/// Prints what Git prints after creating a worktree, in Git's words.
+fn announce(ctx: &Context, dir: &Path, commit: &CommitId, branch: Option<&str>) {
+    let (abbrev, subject) = abbrev_and_subject(ctx, dir, commit);
+    let mut err = std::io::stderr().lock();
+    let _ = match branch {
+        Some(name) => writeln!(err, "Preparing worktree (new branch '{name}')"),
+        None => writeln!(
+            err,
+            "Preparing worktree (detached HEAD {})",
+            abbrev.as_deref().unwrap_or(commit.as_str())
+        ),
+    };
+    let _ = err.flush();
+    drop(err);
+    if let Some(abbrev) = abbrev {
+        let mut out = std::io::stdout().lock();
+        let _ = match subject {
+            Some(s) => writeln!(out, "HEAD is now at {abbrev} {s}"),
+            None => writeln!(out, "HEAD is now at {abbrev}"),
+        };
+        let _ = out.flush();
+    }
+}
+
+/// The abbreviated id and one-line subject Git shows for `commit`.
+fn abbrev_and_subject(
+    ctx: &Context,
+    dir: &Path,
+    commit: &CommitId,
+) -> (Option<String>, Option<String>) {
+    let mut cmd = git_read(ctx, dir);
+    cmd.args(["log", "-1", "--no-show-signature", "--format=%h%x00%s"])
+        .arg(commit.as_str())
+        .arg("--");
+    let Some(out) = stdout_of(ctx, cmd) else {
+        return (None, None);
+    };
+    let text = String::from_utf8_lossy(&out);
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    match text.split_once('\0') {
+        Some((h, s)) if !h.is_empty() => (Some(h.to_owned()), Some(s.to_owned())),
+        _ => (None, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_marker_format_is_exact() {
+        for (bytes, want) in [
+            (&b"enabled"[..], Marker::Enabled),
+            (b"enabled\n", Marker::Enabled),
+            (b"paused", Marker::Paused),
+            (b"paused\n", Marker::Paused),
+            (b"", Marker::Off),
+            (b"\n", Marker::Off),
+            (b"Enabled\n", Marker::Off),
+            (b"enabled\r\n", Marker::Off),
+            (b"enabled\n\n", Marker::Off),
+            (b" enabled", Marker::Off),
+            (b"enabled ", Marker::Off),
+            (b"enabled\0", Marker::Off),
+            (b"enabledpaused", Marker::Off),
+            (b"on", Marker::Off),
+        ] {
+            assert_eq!(parse_marker(bytes), want, "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn paths_resolve_like_git_or_pass_through() {
+        let base = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let root = base.join(format!("tp-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        let dir = root.join("a/b");
+        assert_eq!(
+            absolute_path(&dir, OsStr::new("wt/x")),
+            Some(dir.join("wt/x"))
+        );
+        assert_eq!(
+            absolute_path(&dir, OsStr::new("/abs/wt")),
+            Some(PathBuf::from("/abs/wt"))
+        );
+        assert_eq!(
+            absolute_path(&dir, OsStr::new("../wt")),
+            Some(root.join("a/wt"))
+        );
+        assert_eq!(
+            absolute_path(&dir, OsStr::new("../../wt")),
+            Some(root.join("wt"))
+        );
+        // A symlink is followed before its `..`, as Git does.
+        std::os::unix::fs::symlink(root.join("a/b"), root.join("link")).unwrap();
+        assert_eq!(
+            absolute_path(&root.join("link"), OsStr::new("../wt")),
+            Some(root.join("a/wt"))
+        );
+        for bad in ["", "wt/", "/abs//wt", "wt//x", "nonexistent/../wt"] {
+            assert_eq!(absolute_path(&dir, OsStr::new(bad)), None, "{bad:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_marker_is_read_only_from_a_plain_file() {
+        use std::os::unix::fs::symlink;
+        let tmp = std::env::temp_dir().join(format!("tp-marker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("treepool")).unwrap();
+        assert_eq!(read_marker(&tmp), Marker::Off, "missing file");
+        std::fs::write(tmp.join("treepool/enabled"), "enabled\n").unwrap();
+        assert_eq!(read_marker(&tmp), Marker::Enabled);
+        std::fs::write(tmp.join("treepool/enabled"), "paused\n").unwrap();
+        assert_eq!(read_marker(&tmp), Marker::Paused);
+        std::fs::write(tmp.join("treepool/enabled"), vec![b'e'; 40]).unwrap();
+        assert_eq!(read_marker(&tmp), Marker::Off, "oversized");
+        std::fs::remove_file(tmp.join("treepool/enabled")).unwrap();
+        std::fs::write(tmp.join("elsewhere"), "enabled\n").unwrap();
+        symlink(tmp.join("elsewhere"), tmp.join("treepool/enabled")).unwrap();
+        assert_eq!(read_marker(&tmp), Marker::Off, "symlinked file");
+        let _ = std::fs::remove_dir_all(&tmp);
+        // A symlinked state directory is not followed either.
+        let tmp = std::env::temp_dir().join(format!("tp-marker-d-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("real")).unwrap();
+        std::fs::write(tmp.join("real/enabled"), "enabled\n").unwrap();
+        symlink(tmp.join("real"), tmp.join("treepool")).unwrap();
+        assert_eq!(read_marker(&tmp), Marker::Off, "symlinked directory");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

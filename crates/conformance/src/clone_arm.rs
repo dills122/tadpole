@@ -26,13 +26,12 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use treepool_core::backend::{JournalReader, StorageBackend};
-use treepool_core::clone::backend::{
-    CloneBackend, CreateOptions, CreateOutcome, DelegateCause, PathRepoResolver,
-};
+use treepool_core::clone::backend::{CloneBackend, CreateOptions, PathRepoResolver};
 use treepool_core::git::Git;
 use treepool_core::types::{
-    BackendError, BackendId, Candidate, Capability, CreateRequest, Expectation, ReclaimEstimate,
-    RecoveryReport, ReleaseReport, ReshareOutcome, ViewHandle, ViewReport,
+    BackendError, BackendId, Candidate, Capability, CreateOutcome, CreateRequest, DelegateReason,
+    Expectation, ReclaimEstimate, RecoveryReport, ReleaseReport, ReshareOutcome, ViewHandle,
+    ViewReport,
 };
 
 use crate::fixtures::ScratchDir;
@@ -44,7 +43,7 @@ pub enum AddResult {
     /// The worktree exists, made by clones.
     Created(ViewHandle),
     /// Nothing was created; plain Git must run the command.
-    Delegated(DelegateCause),
+    Delegated(DelegateReason),
     /// Nothing was created and the request is refused for a typed reason.
     Refused(BackendError),
 }
@@ -140,9 +139,9 @@ impl StorageBackend for CloneArm {
         self.backend.probe(volume)
     }
 
-    fn create_view(&self, req: &CreateRequest) -> Result<ViewHandle, BackendError> {
+    fn create_view(&self, req: &CreateRequest) -> Result<CreateOutcome, BackendError> {
         match self.add(req, &CreateOptions::default()) {
-            AddResult::Created(v) => Ok(v),
+            AddResult::Created(v) => Ok(CreateOutcome::Created(v)),
             AddResult::Delegated(_) => PlainGit.create_view(req),
             AddResult::Refused(e) => Err(e),
         }

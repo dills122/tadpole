@@ -1,10 +1,11 @@
 //! Dispatch seam between the parser and whatever creates worktrees.
 //!
-//! The clone backend (item 1.5) and the daemon do not exist yet, so the only
-//! [`AddHandler`] here is [`PassThrough`], which declines every form. A handler
+//! The handler that creates worktrees is `crate::handler::CloneHandler`;
+//! [`PassThrough`] declines every form and is the default for tests. A handler
 //! may decline (`Dispatch::Passthrough`) at any point before it mutates
 //! anything; the shim then runs real Git with the original arguments.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::parse::{parse, Globals, Parsed, Reason, WorktreeAdd};
@@ -22,6 +23,21 @@ pub struct Context {
     /// (`CreateOptions::cancel`): it stops running Git children, keeps what
     /// exists, journaled, and returns for recovery.
     pub cancel: CancelToken,
+    /// The pinned real Git (absolute). A handler runs this program for every
+    /// Git it needs, never `git` from `PATH`, where it would find the shim.
+    pub real_git: PathBuf,
+    /// Value of the recursion marker (`guard::MARKER_ENV`) for every process a
+    /// handler starts: a hook or alias of that Git that calls `git` through
+    /// `PATH` reaches a nested shim, which passes straight through.
+    pub child_marker: OsString,
+}
+
+/// What `decide` needs besides the arguments: where Git is and which recursion
+/// marker children get. The entry point fills it from its configuration and guard.
+#[derive(Debug, Clone)]
+pub struct Pinned {
+    pub real_git: PathBuf,
+    pub child_marker: OsString,
 }
 
 /// A handler's answer for a supported form.
@@ -89,6 +105,7 @@ pub fn decide(
     has_env: &dyn Fn(&str) -> bool,
     handler: &dyn AddHandler,
     cancel: &CancelToken,
+    pinned: &Pinned,
 ) -> Decision {
     if explain(args, has_env).is_some() {
         return Decision::Passthrough;
@@ -100,6 +117,8 @@ pub fn decide(
         cwd: cwd.to_path_buf(),
         globals,
         cancel: cancel.clone(),
+        real_git: pinned.real_git.clone(),
+        child_marker: pinned.child_marker.clone(),
     };
     match handler.worktree_add(&ctx, &add) {
         Dispatch::Passthrough => Decision::Passthrough,
@@ -125,6 +144,13 @@ mod tests {
 
     fn token() -> CancelToken {
         CancelToken::default()
+    }
+
+    fn pinned() -> Pinned {
+        Pinned {
+            real_git: PathBuf::from("/usr/bin/git"),
+            child_marker: OsString::from("1"),
+        }
     }
 
     type Seen = (PathBuf, Vec<OsString>, Vec<OsString>, WorktreeAdd);
@@ -163,7 +189,14 @@ mod tests {
     #[test]
     fn a_supported_form_reaches_the_handler_with_context() {
         let h = Recorder::new(Dispatch::Passthrough);
-        let d = decide(&argv(SUPPORTED), Path::new("/cwd"), &no_env, &h, &token());
+        let d = decide(
+            &argv(SUPPORTED),
+            Path::new("/cwd"),
+            &no_env,
+            &h,
+            &token(),
+            &pinned(),
+        );
         assert_eq!(d, Decision::Passthrough);
         let seen = h.seen.borrow();
         assert_eq!(seen.len(), 1);
@@ -184,7 +217,14 @@ mod tests {
     fn a_handled_answer_is_returned_with_its_exit_code() {
         let h = Recorder::new(Dispatch::Handled(3));
         assert_eq!(
-            decide(&argv(SUPPORTED), Path::new("/cwd"), &no_env, &h, &token()),
+            decide(
+                &argv(SUPPORTED),
+                Path::new("/cwd"),
+                &no_env,
+                &h,
+                &token(),
+                &pinned()
+            ),
             Decision::Handled(3)
         );
     }
@@ -200,7 +240,14 @@ mod tests {
             &["--git-dir=/x", "worktree", "add", "-d", "/wt", "abc"],
         ] {
             assert_eq!(
-                decide(&argv(args), Path::new("/cwd"), &no_env, &h, &token()),
+                decide(
+                    &argv(args),
+                    Path::new("/cwd"),
+                    &no_env,
+                    &h,
+                    &token(),
+                    &pinned()
+                ),
                 Decision::Passthrough,
                 "{args:?}"
             );
@@ -224,7 +271,14 @@ mod tests {
         ] {
             let has = |name: &str| name == var;
             assert_eq!(
-                decide(&argv(SUPPORTED), Path::new("/cwd"), &has, &h, &token()),
+                decide(
+                    &argv(SUPPORTED),
+                    Path::new("/cwd"),
+                    &has,
+                    &h,
+                    &token(),
+                    &pinned()
+                ),
                 Decision::Passthrough,
                 "{var}"
             );
@@ -244,7 +298,8 @@ mod tests {
                 Path::new("/cwd"),
                 &no_env,
                 &PassThrough,
-                &token()
+                &token(),
+                &pinned()
             ),
             Decision::Passthrough
         );

@@ -36,9 +36,9 @@ use std::process::Command;
 use serde::Deserialize;
 use treepool_core::backend::{JournalReader, StorageBackend};
 use treepool_core::types::{
-    BackendError, BackendId, Candidate, Capability, CommitId, Coverage, CreateRequest, Expectation,
-    ReclaimEstimate, RecoveryReport, ReleaseReport, RepoId, ReshareOutcome, SkipReason, Support,
-    Target, ViewHandle, ViewReport, VolumeId,
+    BackendError, BackendId, Candidate, Capability, CommitId, Coverage, CreateOutcome,
+    CreateRequest, Expectation, ReclaimEstimate, RecoveryReport, ReleaseReport, RepoId,
+    ReshareOutcome, SkipReason, Support, Target, Unmeasurable, ViewHandle, ViewReport, VolumeId,
 };
 
 use crate::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
@@ -592,16 +592,28 @@ fn run_inner(
         return Err("fixtures differ between arms; seed is not deterministic here".into());
     }
 
-    oracle_arm.view = Some(
+    oracle_arm.view = Some(created(
         PlainGit
             .create_view(&oracle_arm.request(trace))
             .map_err(|e| format!("oracle create_view: {e}"))?,
-    );
+        "oracle create_view",
+    )?);
 
     // Step 0: the backend creates its view.
     let created = backend.create_view(&subject.request(trace));
     match created {
-        Ok(handle) => subject.view = Some(handle),
+        Ok(CreateOutcome::Created(handle)) => subject.view = Some(handle),
+        Ok(CreateOutcome::Delegate(reason)) => {
+            report.steps.push(StepReport {
+                index: 0,
+                label: "create_view".into(),
+                outcome: StepOutcome::Error {
+                    side: Side::Subject,
+                    message: format!("subject delegated: {reason}"),
+                },
+            });
+            return Ok(());
+        }
         Err(e) => {
             report.steps.push(StepReport {
                 index: 0,
@@ -757,6 +769,15 @@ struct RunOutput {
 /// identity, and a clock fixed per `tick` so equal work gives equal ids.
 ///
 /// `program` replaces `git` from `PATH` and may add variables of its own.
+/// The handle of a `Created` outcome. A `Delegate` from an arm that must create
+/// is a failure of the run, named by `what`.
+fn created(outcome: CreateOutcome, what: &str) -> Result<ViewHandle, String> {
+    match outcome {
+        CreateOutcome::Created(v) => Ok(v),
+        CreateOutcome::Delegate(reason) => Err(format!("{what}: delegated: {reason}")),
+    }
+}
+
 fn run_git(
     program: Option<&GitProgram>,
     cwd: &Path,
@@ -835,7 +856,7 @@ impl StorageBackend for PlainGit {
         })
     }
 
-    fn create_view(&self, req: &CreateRequest) -> Result<ViewHandle, BackendError> {
+    fn create_view(&self, req: &CreateRequest) -> Result<CreateOutcome, BackendError> {
         if req.worktree_path.exists() {
             return Err(BackendError::PathExists {
                 path: req.worktree_path.clone(),
@@ -873,11 +894,11 @@ impl StorageBackend for PlainGit {
                 out.code
             )));
         }
-        Ok(ViewHandle {
+        Ok(CreateOutcome::Created(ViewHandle {
             backend: self.id(),
             repo: req.repo.clone(),
             path: req.worktree_path.clone(),
-        })
+        }))
     }
 
     fn inspect(&self, view: &ViewHandle) -> Result<ViewReport, BackendError> {
@@ -890,6 +911,7 @@ impl StorageBackend for PlainGit {
             coverage: Coverage::Unmanaged,
             shared_bytes: 0,
             private_bytes: 0,
+            unmeasurable: Unmeasurable::default(),
         })
     }
 
@@ -1038,7 +1060,7 @@ mod tests {
         fn create_view(
             &self,
             req: &CreateRequest,
-        ) -> Result<ViewHandle, treepool_core::types::BackendError> {
+        ) -> Result<CreateOutcome, treepool_core::types::BackendError> {
             let h = self.0.create_view(req)?;
             std::fs::write(req.worktree_path.join("stray.txt"), b"x").unwrap();
             Ok(h)

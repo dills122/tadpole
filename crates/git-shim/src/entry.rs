@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 use crate::config::{config_path, Config, CONFIG_ENV};
-use crate::dispatch::{decide, explain, AddHandler, Decision};
+use crate::dispatch::{decide, explain, AddHandler, Decision, Pinned};
 use crate::guard::{Guard, MARKER_ENV};
 use crate::signals::{self, CancelToken};
 
@@ -85,7 +85,13 @@ pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
             } else {
                 CancelToken::default()
             };
-            if let Decision::Handled(code) = decide(&args, &cwd, &has_env, handler, &cancel) {
+            let pinned = Pinned {
+                real_git: config.real_git.clone(),
+                child_marker: guard.child_marker(),
+            };
+            if let Decision::Handled(code) =
+                decide(&args, &cwd, &has_env, handler, &cancel, &pinned)
+            {
                 signals::die_if_signalled();
                 return ExitCode::from(code);
             }

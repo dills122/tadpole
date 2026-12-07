@@ -73,6 +73,7 @@ struct WorktreeRowView: View {
                     if let reclaim = row.reclaimText { Text(reclaim).foregroundStyle(.secondary) }
                 }
                 .font(.caption)
+                Text(row.spaceText).font(.caption).foregroundStyle(.secondary)
             }
         }
     }

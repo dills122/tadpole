@@ -610,6 +610,82 @@ mod tests {
         }
     }
 
+    /// The wire name of each `DelegateReason`. The `match` has no wildcard, so a
+    /// new core variant fails compilation here until it is given a wire name
+    /// (and then the schema enum test below fails until the schema has it).
+    fn wire_name(r: treepool_core::types::DelegateReason) -> &'static str {
+        use treepool_core::types::DelegateReason as R;
+        match r {
+            R::ForceFlag => "force_flag",
+            R::ResetBranchFlag => "reset_branch_flag",
+            R::OrphanFlag => "orphan_flag",
+            R::NoCheckoutFlag => "no_checkout_flag",
+            R::SparseCheckout => "sparse_checkout",
+            R::PartialClone => "partial_clone",
+            R::Submodules => "submodules",
+            R::TransformingAttributes => "transforming_attributes",
+            R::TransformingConfig => "transforming_config",
+            R::PostCheckoutHook => "post_checkout_hook",
+            R::HooksUnresolved => "hooks_unresolved",
+            R::StaleFacts => "stale_facts",
+            R::FactsUnavailable => "facts_unavailable",
+            R::StartPointMoved => "start_point_moved",
+            R::NoSource => "no_source",
+            R::VolumeUnsupported => "volume_unsupported",
+            R::VolumeUnknown => "volume_unknown",
+        }
+    }
+
+    #[test]
+    fn delegate_reason_wire_names_equal_the_schema_enum() {
+        use treepool_core::types::DelegateReason as R;
+        let all = [
+            R::ForceFlag,
+            R::ResetBranchFlag,
+            R::OrphanFlag,
+            R::NoCheckoutFlag,
+            R::SparseCheckout,
+            R::PartialClone,
+            R::Submodules,
+            R::TransformingAttributes,
+            R::TransformingConfig,
+            R::PostCheckoutHook,
+            R::HooksUnresolved,
+            R::StaleFacts,
+            R::FactsUnavailable,
+            R::StartPointMoved,
+            R::NoSource,
+            R::VolumeUnsupported,
+            R::VolumeUnknown,
+        ];
+        let have: BTreeSet<&str> = all.into_iter().map(wire_name).collect();
+        assert_eq!(have.len(), all.len(), "two reasons share a wire name");
+        let s = schema();
+        let want: BTreeSet<&str> = s["$defs"]["DelegateReason"]["enum"]
+            .as_array()
+            .expect("DelegateReason is a string enum")
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(have, want);
+    }
+
+    #[test]
+    fn unmeasurable_is_required_in_every_space_object_and_delegations_in_status() {
+        let s = schema();
+        let space_required: Vec<&str> = s["$defs"]["WorktreeSpace"]["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(space_required.contains(&"unmeasurable"));
+        let status_required = s["x-methods"]["diagnostics.status"]["result"]["required"]
+            .as_array()
+            .unwrap();
+        assert!(status_required.iter().any(|v| v == "delegations"));
+    }
+
     // ---- the stub itself ----
 
     fn stub() -> Stub {

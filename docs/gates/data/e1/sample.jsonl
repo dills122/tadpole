@@ -1,0 +1,2 @@
+{"files":2000,"interval_ms":1,"kind":"sample","load1_start":2.95751953125,"noisy":false,"passes_completed":8,"report":"sample-clone-file-2000.txt","seconds":6}
+{"files":20000,"interval_ms":1,"kind":"sample","load1_start":21.310546875,"noisy":true,"passes_completed":1,"report":"sample-clone-file-20000.txt","seconds":6}

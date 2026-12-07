@@ -1,0 +1,1333 @@
+//! The shim creates worktrees through the clone backend (backlog item 1.6b).
+//!
+//! Every test runs the built `git` shim as a black box against twin
+//! repositories: the same commits and ids, one side driven through the shim
+//! with the enabled marker in place, the other by plain Git. A request the
+//! shim takes over must leave the same worktree, the same refs, the same
+//! stdout, stderr and exit status as plain Git (paths normalized, nothing
+//! else), and the view must be `Managed`. A request it does not take over must
+//! be plain Git's, byte for byte, and leave nothing of ours behind.
+//!
+//! Disposable directories, a scrubbed environment and a private `HOME` only.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use tempfile::TempDir;
+use treepool_conformance::runner::{run_trace_with, GitProgram, PlainGit, RunOptions, Trace};
+use treepool_core::backend::{backend_contract, JournalReader, StorageBackend};
+use treepool_core::clone::backend::{CloneBackend, PathRepoResolver};
+use treepool_core::git::Git;
+use treepool_core::types::{
+    BackendError, Capability, CommitId, Coverage, CreateOutcome, CreateRequest, Expectation,
+    JournalState, ReclaimEstimate, RecoveryReport, ReleaseReport, RepoId, ReshareOutcome, Target,
+    ViewHandle, ViewReport,
+};
+
+const REAL_GIT: &str = "/usr/bin/git";
+const SHIM: &str = env!("CARGO_BIN_EXE_git");
+
+// ---------------------------------------------------------------------------
+// Running Git and the shim
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+struct Out {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn base_command(program: &str, cwd: &Path, home: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(cwd)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_EDITOR", "true")
+        .env("GIT_PAGER", "cat")
+        .env("GIT_AUTHOR_NAME", "Shim Test")
+        .env("GIT_AUTHOR_EMAIL", "shim@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Shim Test")
+        .env("GIT_COMMITTER_EMAIL", "shim@example.invalid")
+        .env("GIT_AUTHOR_DATE", "1767225600 +0000")
+        .env("GIT_COMMITTER_DATE", "1767225600 +0000")
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
+        // A progress meter appears once a checkout outlasts this many seconds;
+        // it must not depend on machine load.
+        .env("GIT_PROGRESS_DELAY", "3600")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+fn collect(out: std::process::Output) -> Out {
+    Out {
+        code: out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+/// One half of a twin: a root with `home/`, `repo/` and the shim's config.
+struct Side {
+    _tmp: TempDir,
+    root: PathBuf,
+    head: String,
+}
+
+impl Side {
+    fn new(setup: &dyn Fn(&Side)) -> Side {
+        let tmp = tempfile::Builder::new()
+            .prefix("shim-create")
+            .tempdir()
+            .unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        fs::create_dir_all(root.join("home")).unwrap();
+        fs::write(root.join("shim.conf"), format!("real_git = {REAL_GIT}\n")).unwrap();
+        let mut side = Side {
+            _tmp: tmp,
+            root,
+            head: String::new(),
+        };
+        let repo = side.repo();
+        fs::create_dir_all(&repo).unwrap();
+        side.git(&["init", "-q", "-b", "main"]);
+        side.git(&["config", "commit.gpgsign", "false"]);
+        fs::write(repo.join("a.txt"), "one\n").unwrap();
+        fs::create_dir_all(repo.join("sub")).unwrap();
+        fs::write(repo.join("sub/b.txt"), "two\n").unwrap();
+        fs::write(repo.join("sub/big.bin"), vec![7u8; 300_000]).unwrap();
+        fs::write(repo.join("run.sh"), "#!/bin/sh\necho hi\n").unwrap();
+        fs::set_permissions(repo.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        symlink("a.txt", repo.join("link")).unwrap();
+        side.git(&["add", "."]);
+        side.git(&["commit", "-q", "-m", "first commit subject"]);
+        side.git(&["branch", "existing"]);
+        side.head = side.git(&["rev-parse", "HEAD"]).stdout.trim().to_string();
+        setup(&side);
+        side
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.root.join("repo")
+    }
+
+    fn home(&self) -> PathBuf {
+        self.root.join("home")
+    }
+
+    fn common(&self) -> PathBuf {
+        self.repo().join(".git")
+    }
+
+    fn git(&self, args: &[&str]) -> Out {
+        self.git_in(&self.repo(), args)
+    }
+
+    fn git_in(&self, cwd: &Path, args: &[&str]) -> Out {
+        let out = collect(
+            base_command(REAL_GIT, cwd, &self.home())
+                .args(args)
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(out.code, Some(0), "git {args:?}: {}", out.stderr);
+        out
+    }
+
+    /// Runs `program` (plain Git or the shim) with `args` in `cwd`.
+    fn run(&self, program: &str, cwd: &Path, args: &[&str], env: &[(&str, &OsString)]) -> Out {
+        let mut cmd = base_command(program, cwd, &self.home());
+        cmd.args(args)
+            .env("TREEPOOL_GIT_SHIM_CONFIG", self.root.join("shim.conf"));
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        collect(cmd.output().unwrap())
+    }
+
+    /// `branch.*` settings, empty when there are none (Git exits 1 then).
+    fn branch_config(&self) -> String {
+        collect(
+            base_command(REAL_GIT, &self.repo(), &self.home())
+                .args(["config", "--get-regexp", r"^branch\."])
+                .output()
+                .unwrap(),
+        )
+        .stdout
+    }
+
+    fn marker(&self) -> PathBuf {
+        self.common().join("treepool/enabled")
+    }
+
+    fn write_marker(&self, content: &[u8]) {
+        fs::create_dir_all(self.common().join("treepool")).unwrap();
+        fs::write(self.marker(), content).unwrap();
+    }
+
+    /// What the clone backend says about the worktree at `path`.
+    fn coverage(&self, path: &Path) -> Result<Coverage, BackendError> {
+        let git = Git::new().scrubbed(self.home());
+        let backend =
+            CloneBackend::new(std::sync::Arc::new(PathRepoResolver::with_git(git.clone())))
+                .with_git(git);
+        backend
+            .inspect(&ViewHandle {
+                backend: backend.id(),
+                repo: RepoId::new(self.repo().to_string_lossy()),
+                path: path.to_path_buf(),
+            })
+            .map(|r| r.coverage)
+    }
+
+    fn journal_text(&self) -> String {
+        fs::read_to_string(self.common().join("treepool/journal.log")).unwrap_or_default()
+    }
+
+    fn op_records(&self) -> Vec<String> {
+        fs::read_dir(self.common().join("treepool/ops"))
+            .map(|d| {
+                d.filter_map(Result::ok)
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Replaces this side's root so two sides compare equal.
+    fn norm(&self, text: &str) -> String {
+        text.replace(self.root.to_str().unwrap(), "<ROOT>")
+    }
+
+    fn norm_out(&self, out: &Out) -> Out {
+        Out {
+            code: out.code,
+            stdout: self.norm(&out.stdout),
+            stderr: self.norm(&out.stderr),
+        }
+    }
+
+    /// Everything observable about the repository and one worktree.
+    fn snapshot(&self, wt: &Path) -> BTreeMap<String, String> {
+        let mut m = BTreeMap::new();
+        let mut put = |k: &str, v: String| {
+            m.insert(k.to_string(), self.norm(&v));
+        };
+        put(
+            "worktrees",
+            self.git(&["worktree", "list", "--porcelain"]).stdout,
+        );
+        put(
+            "refs",
+            self.git(&["for-each-ref", "--format=%(refname) %(objectname)"])
+                .stdout,
+        );
+        put("branch-config", self.branch_config());
+        if wt.join(".git").exists() {
+            put(
+                "status",
+                self.git_in(wt, &["status", "--porcelain=v2", "--branch"])
+                    .stdout,
+            );
+            put("ls-files", self.git_in(wt, &["ls-files", "-s"]).stdout);
+            put("head", self.git_in(wt, &["rev-parse", "HEAD"]).stdout);
+            put("files", tree_listing(wt));
+        } else if wt.exists() {
+            put("files", tree_listing(wt));
+        } else {
+            put("missing", wt.display().to_string());
+        }
+        m
+    }
+}
+
+/// Names, kinds, modes and bytes of every file outside `.git`.
+fn tree_listing(root: &Path) -> String {
+    if !root.is_dir() {
+        return format!(
+            "not a directory: {}",
+            fs::symlink_metadata(root).unwrap().len()
+        );
+    }
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
+        let mut entries: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap()).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let p = e.path();
+            if e.file_name() == ".git" {
+                continue;
+            }
+            let rel = p.strip_prefix(root).unwrap().display().to_string();
+            let meta = fs::symlink_metadata(&p).unwrap();
+            if meta.is_dir() {
+                out.push(format!("d {rel}"));
+                walk(&p, root, out);
+            } else if meta.file_type().is_symlink() {
+                out.push(format!(
+                    "l {rel} -> {}",
+                    fs::read_link(&p).unwrap().display()
+                ));
+            } else {
+                let bytes = fs::read(&p).unwrap();
+                let sum = bytes
+                    .iter()
+                    .fold(0u64, |a, b| a.wrapping_mul(131).wrapping_add(u64::from(*b)));
+                out.push(format!(
+                    "f {rel} mode={:o} len={} sum={sum}",
+                    meta.permissions().mode() & 0o7777,
+                    bytes.len()
+                ));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.join("\n")
+}
+
+/// A pair of identical repositories: `shim` is driven through the shim, `plain`
+/// by plain Git.
+struct Twin {
+    shim: Side,
+    plain: Side,
+}
+
+impl Twin {
+    fn new() -> Twin {
+        Self::with(&|_| {})
+    }
+
+    fn with(setup: &dyn Fn(&Side)) -> Twin {
+        let shim = Side::new(setup);
+        let plain = Side::new(setup);
+        assert_eq!(shim.head, plain.head, "twins must share commit ids");
+        Twin { shim, plain }
+    }
+
+    fn enable(&self) {
+        self.shim.write_marker(b"enabled\n");
+    }
+
+    /// Runs `args` on both sides. `{wt}` in any argument is replaced by the
+    /// side's own `<root>/<name>` and `{head}` by the commit id; the same
+    /// relative `cwd` is used. Returns the two normalized outputs.
+    fn run_both(&self, cwd_rel: &str, args: &[&str], env: &[(&str, &OsString)]) -> (Out, Out) {
+        let one = |side: &Side, program: &str| {
+            let subst: Vec<String> = args
+                .iter()
+                .map(|a| {
+                    a.replace("{root}", side.root.to_str().unwrap())
+                        .replace("{head}", &side.head)
+                })
+                .collect();
+            let refs: Vec<&str> = subst.iter().map(String::as_str).collect();
+            side.norm_out(&side.run(program, &side.root.join(cwd_rel), &refs, env))
+        };
+        (one(&self.shim, SHIM), one(&self.plain, REAL_GIT))
+    }
+
+    fn assert_same_state(&self, name: &str, label: &str) {
+        let a = self.shim.snapshot(&self.shim.root.join(name));
+        let b = self.plain.snapshot(&self.plain.root.join(name));
+        assert_eq!(
+            a, b,
+            "{label}: repository or worktree state differs from plain Git"
+        );
+    }
+}
+
+fn assert_managed(side: &Side, name: &str, label: &str) {
+    assert_eq!(
+        side.coverage(&side.root.join(name))
+            .unwrap_or_else(|e| panic!("{label}: {e:?}\n{}", side.journal_text())),
+        Coverage::Managed,
+        "{label}: the shim must have created this worktree with the clone backend\n{}",
+        side.journal_text()
+    );
+    assert!(
+        side.journal_text().contains("\tfinish\tdone"),
+        "{label}: journal: {}",
+        side.journal_text()
+    );
+}
+
+fn assert_not_ours(side: &Side, name: &str, label: &str) {
+    let wt = side.root.join(name);
+    if wt.exists() {
+        assert_ne!(
+            side.coverage(&wt).ok(),
+            Some(Coverage::Managed),
+            "{label}: must not be managed"
+        );
+    }
+    assert!(
+        !side.journal_text().contains("\tregister\t"),
+        "{label}: a passthrough must not journal: {}",
+        side.journal_text()
+    );
+    assert!(side.op_records().is_empty(), "{label}: operation records");
+}
+
+// ---------------------------------------------------------------------------
+// Supported forms in an enabled repository
+// ---------------------------------------------------------------------------
+
+#[test]
+fn supported_forms_in_an_enabled_repository_are_created_by_clones_and_equal_plain_git() {
+    // (label, cwd relative to the root, arguments)
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "new branch at an id, absolute path",
+            "repo",
+            &["worktree", "add", "-b", "feat", "{root}/wt", "{head}"],
+        ),
+        (
+            "detached at an id",
+            "repo",
+            &["worktree", "add", "--detach", "{root}/wt", "{head}"],
+        ),
+        (
+            "detached, short flag, relative path",
+            "repo",
+            &["worktree", "add", "-d", "../wt", "{head}"],
+        ),
+        (
+            "-C and a relative path",
+            ".",
+            &[
+                "-C", "repo", "worktree", "add", "-b", "feat", "../wt", "{head}",
+            ],
+        ),
+        (
+            "start point typed as HEAD",
+            "repo",
+            &["worktree", "add", "-b", "feat", "../wt", "HEAD"],
+        ),
+        (
+            "start point typed as a local branch",
+            "repo",
+            &["worktree", "add", "-b", "feat", "../wt", "existing"],
+        ),
+        (
+            "launcher -c overrides",
+            "repo",
+            &[
+                "-c",
+                "safe.bareRepository=explicit",
+                "-c",
+                "core.fsmonitor=false",
+                "worktree",
+                "add",
+                "--detach",
+                "../wt",
+                "{head}",
+            ],
+        ),
+        (
+            "options after the positionals",
+            "repo",
+            &["worktree", "add", "../wt", "{head}", "-b", "feat"],
+        ),
+        (
+            "from a subdirectory",
+            "repo/sub",
+            &["worktree", "add", "-b", "feat", "../../wt", "{head}"],
+        ),
+    ];
+    for (label, cwd, args) in cases {
+        let twin = Twin::new();
+        twin.enable();
+        let (shim, plain) = twin.run_both(cwd, args, &[]);
+        assert_eq!(
+            plain.code,
+            Some(0),
+            "{label}: plain Git must succeed: {plain:?}"
+        );
+        assert_eq!(
+            shim, plain,
+            "{label}: output and status must equal plain Git"
+        );
+        twin.assert_same_state("wt", label);
+        assert_managed(&twin.shim, "wt", label);
+        assert_ne!(
+            twin.plain.coverage(&twin.plain.root.join("wt")).ok(),
+            Some(Coverage::Managed),
+            "{label}: the plain side is never managed"
+        );
+    }
+}
+
+#[test]
+fn a_creation_from_a_linked_worktree_uses_the_main_repositorys_marker() {
+    let twin = Twin::new();
+    twin.enable();
+    for side in [&twin.shim, &twin.plain] {
+        side.git(&["worktree", "add", "-q", "--detach", "../first", "HEAD"]);
+    }
+    let (shim, plain) = twin.run_both(
+        "first",
+        &["worktree", "add", "-b", "feat", "../second", "{head}"],
+        &[],
+    );
+    assert_eq!(shim, plain);
+    twin.assert_same_state("second", "from a linked worktree");
+    assert_managed(&twin.shim, "second", "from a linked worktree");
+}
+
+#[test]
+fn the_start_point_that_sets_up_tracking_equals_plain_git() {
+    let setup = |s: &Side| {
+        s.git(&["config", "remote.origin.url", "/nonexistent/remote.git"]);
+        s.git(&[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ]);
+        s.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    };
+    let twin = Twin::with(&setup);
+    twin.enable();
+    let (shim, plain) = twin.run_both(
+        "repo",
+        &["worktree", "add", "-b", "feat", "../wt", "origin/main"],
+        &[],
+    );
+    assert_eq!(plain.code, Some(0), "{plain:?}");
+    assert!(
+        plain.stdout.contains("set up to track") || plain.stderr.contains("set up to track"),
+        "fixture must exercise tracking: {plain:?}"
+    );
+    assert_eq!(
+        shim, plain,
+        "the tracking message and exit status must equal plain Git"
+    );
+    twin.assert_same_state("wt", "tracking start point");
+}
+
+// ---------------------------------------------------------------------------
+// Refusals plain Git makes before it changes anything
+// ---------------------------------------------------------------------------
+
+#[test]
+fn requests_plain_git_refuses_get_plain_gits_message_and_status_and_leave_nothing() {
+    type Prep = &'static dyn Fn(&Side);
+    let cases: &[(&str, Prep, &[&str])] = &[
+        (
+            "path exists",
+            &|s| {
+                fs::create_dir_all(s.root.join("wt")).unwrap();
+                fs::write(s.root.join("wt/occupied"), "x").unwrap();
+            },
+            &["worktree", "add", "-b", "feat", "{root}/wt", "{head}"],
+        ),
+        (
+            "branch exists",
+            &|_| {},
+            &["worktree", "add", "-b", "existing", "{root}/wt", "{head}"],
+        ),
+        (
+            "unknown commit",
+            &|_| {},
+            &["worktree", "add", "-b", "feat", "{root}/wt", "no-such-rev"],
+        ),
+        (
+            "bad branch name",
+            &|_| {},
+            &["worktree", "add", "-b", "bad..name", "{root}/wt", "{head}"],
+        ),
+        (
+            "detached, path exists",
+            &|s| fs::write(s.root.join("wt"), "x").unwrap(),
+            &["worktree", "add", "--detach", "{root}/wt", "{head}"],
+        ),
+    ];
+    for (label, prep, args) in cases {
+        let twin = Twin::new();
+        twin.enable();
+        prep(&twin.shim);
+        prep(&twin.plain);
+        let (shim, plain) = twin.run_both("repo", args, &[]);
+        assert_ne!(
+            plain.code,
+            Some(0),
+            "{label}: plain Git must refuse: {plain:?}"
+        );
+        assert_eq!(
+            shim, plain,
+            "{label}: message and status must equal plain Git"
+        );
+        twin.assert_same_state("wt", label);
+        assert_not_ours(&twin.shim, "wt", label);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The marker
+// ---------------------------------------------------------------------------
+
+#[test]
+fn only_the_enabled_marker_turns_the_clone_path_on() {
+    let args = ["worktree", "add", "-b", "feat", "{root}/wt", "{head}"];
+    // Content that means "on", with and without the line ending.
+    for content in [&b"enabled"[..], b"enabled\n"] {
+        let twin = Twin::new();
+        twin.shim.write_marker(content);
+        let (shim, plain) = twin.run_both("repo", &args, &[]);
+        assert_eq!(shim, plain, "{content:?}");
+        assert_managed(&twin.shim, "wt", &format!("{content:?}"));
+    }
+    // Everything else means "off": plain Git runs, nothing of ours is written.
+    let off: &[(&str, Option<&[u8]>)] = &[
+        ("missing", None),
+        ("paused", Some(b"paused\n")),
+        ("paused without newline", Some(b"paused")),
+        ("empty", Some(b"")),
+        ("wrong case", Some(b"ENABLED\n")),
+        ("extra text", Some(b"enabled yes\n")),
+        ("two lines", Some(b"enabled\nenabled\n")),
+        ("leading space", Some(b" enabled\n")),
+        ("garbage", Some(&[0xff, 0xfe, 0x00, 0x01])),
+        ("large", Some(&[b'e'; 70_000])),
+    ];
+    for (label, content) in off {
+        let twin = Twin::new();
+        if let Some(c) = content {
+            twin.shim.write_marker(c);
+        }
+        let (shim, plain) = twin.run_both("repo", &args, &[]);
+        assert_eq!(plain.code, Some(0), "{label}");
+        assert_eq!(shim, plain, "{label}: must be plain Git's output");
+        twin.assert_same_state("wt", label);
+        assert_not_ours(&twin.shim, "wt", label);
+    }
+}
+
+#[test]
+fn a_marker_that_is_not_a_plain_readable_file_means_off() {
+    // A directory, a symlink to a file that says "enabled", and an unreadable file.
+    let args = ["worktree", "add", "--detach", "{root}/wt", "{head}"];
+    type Make = &'static dyn Fn(&Side);
+    let cases: &[(&str, Make)] = &[
+        ("directory", &|s| {
+            fs::create_dir_all(s.marker()).unwrap();
+        }),
+        ("symlink", &|s| {
+            fs::create_dir_all(s.common().join("treepool")).unwrap();
+            let target = s.root.join("elsewhere");
+            fs::write(&target, "enabled\n").unwrap();
+            symlink(&target, s.marker()).unwrap();
+        }),
+        ("unreadable", &|s| {
+            s.write_marker(b"enabled\n");
+            fs::set_permissions(s.marker(), fs::Permissions::from_mode(0o000)).unwrap();
+        }),
+    ];
+    for (label, make) in cases {
+        let twin = Twin::new();
+        make(&twin.shim);
+        let (shim, plain) = twin.run_both("repo", &args, &[]);
+        assert_eq!(plain.code, Some(0), "{label}");
+        assert_eq!(shim, plain, "{label}");
+        assert_not_ours(&twin.shim, "wt", label);
+    }
+}
+
+#[test]
+fn a_marker_in_another_repository_does_not_enable_this_one() {
+    let twin = Twin::new();
+    // The marker sits in the wrong place: the repository root, not the common dir.
+    fs::create_dir_all(twin.shim.repo().join("treepool")).unwrap();
+    fs::write(twin.shim.repo().join("treepool/enabled"), "enabled\n").unwrap();
+    let (shim, plain) = twin.run_both(
+        "repo",
+        &["worktree", "add", "-b", "feat", "{root}/wt", "{head}"],
+        &[],
+    );
+    assert_eq!(shim, plain);
+    assert_not_ours(&twin.shim, "wt", "misplaced marker");
+}
+
+// ---------------------------------------------------------------------------
+// Delegation and unsupported forms pass through untouched
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_delegated_request_runs_plain_git_with_the_original_arguments() {
+    type Setup = &'static dyn Fn(&Side);
+    let cases: &[(&str, Setup)] = &[
+        ("post-checkout hook", &|s| {
+            let hooks = s.common().join("hooks");
+            fs::create_dir_all(&hooks).unwrap();
+            let hook = hooks.join("post-checkout");
+            fs::write(&hook, "#!/bin/sh\necho ran > hook-ran.txt\n").unwrap();
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        }),
+        ("sparse checkout", &|s| {
+            s.git(&["sparse-checkout", "init", "--cone"]);
+            s.git(&["sparse-checkout", "set", "sub"]);
+        }),
+        ("transforming attributes", &|s| {
+            fs::write(s.repo().join(".gitattributes"), "*.txt text eol=crlf\n").unwrap();
+            s.git(&["add", ".gitattributes"]);
+            s.git(&["commit", "-q", "-m", "attributes"]);
+        }),
+    ];
+    for (label, setup) in cases {
+        let twin = Twin::with(setup);
+        twin.enable();
+        let head = twin
+            .shim
+            .git(&["rev-parse", "HEAD"])
+            .stdout
+            .trim()
+            .to_string();
+        let args_owned = [
+            "worktree".to_string(),
+            "add".into(),
+            "-b".into(),
+            "feat".into(),
+            "{root}/wt".into(),
+            head,
+        ];
+        let args: Vec<&str> = args_owned.iter().map(String::as_str).collect();
+        let (shim, plain) = twin.run_both("repo", &args, &[]);
+        assert_eq!(plain.code, Some(0), "{label}: {plain:?}");
+        assert_eq!(shim, plain, "{label}");
+        twin.assert_same_state("wt", label);
+        assert_not_ours(&twin.shim, "wt", label);
+        if *label == "post-checkout hook" {
+            assert!(
+                twin.shim.root.join("wt/hook-ran.txt").exists(),
+                "plain Git must have run the hook"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_hooks_path_of_dev_null_is_delegated_today_and_equals_plain_git() {
+    // Finding for the owner of `eligibility.rs`: `-c core.hooksPath=/dev/null`
+    // (what Codex passes) reads as "hooks directory could not be resolved",
+    // so the backend delegates and no sharing happens for that launcher. The
+    // shim's part is to hand it to plain Git untouched, which this pins.
+    let twin = Twin::new();
+    twin.enable();
+    let (shim, plain) = twin.run_both(
+        "repo",
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "worktree",
+            "add",
+            "--detach",
+            "../wt",
+            "{head}",
+        ],
+        &[],
+    );
+    assert_eq!(plain.code, Some(0), "{plain:?}");
+    assert_eq!(shim, plain);
+    twin.assert_same_state("wt", "hooksPath=/dev/null");
+    assert_not_ours(&twin.shim, "wt", "hooksPath=/dev/null");
+}
+
+#[test]
+fn unsupported_forms_pass_through_even_when_enabled() {
+    let forms: &[&[&str]] = &[
+        &[
+            "worktree",
+            "add",
+            "--force",
+            "-b",
+            "feat",
+            "{root}/wt",
+            "{head}",
+        ],
+        &["worktree", "add", "-B", "feat", "{root}/wt", "{head}"],
+        &["worktree", "add", "{root}/wt", "existing"],
+        &[
+            "worktree",
+            "add",
+            "-d",
+            "--no-checkout",
+            "{root}/wt",
+            "{head}",
+        ],
+        &["worktree", "add", "-b", "feat", "{root}/wt"],
+        &["worktree", "add", "--detach", "{root}/wt/", "{head}"],
+        &["worktree", "list"],
+        &["status", "--porcelain"],
+    ];
+    for args in forms {
+        let twin = Twin::new();
+        twin.enable();
+        let (shim, plain) = twin.run_both("repo", args, &[]);
+        assert_eq!(shim, plain, "{args:?}");
+        assert_not_ours(&twin.shim, "wt", &format!("{args:?}"));
+    }
+}
+
+#[test]
+fn redirecting_environment_passes_through_even_when_enabled() {
+    let twin = Twin::new();
+    twin.enable();
+    let env_val = OsString::from(twin.shim.common());
+    let plain_env = OsString::from(twin.plain.common());
+    let args = ["worktree", "add", "--detach", "{root}/wt", "{head}"];
+    let one = |side: &Side, program: &str, val: &OsString| {
+        let subst: Vec<String> = args
+            .iter()
+            .map(|a| {
+                a.replace("{root}", side.root.to_str().unwrap())
+                    .replace("{head}", &side.head)
+            })
+            .collect();
+        let refs: Vec<&str> = subst.iter().map(String::as_str).collect();
+        side.norm_out(&side.run(program, &side.root, &refs, &[("GIT_DIR", val)]))
+    };
+    let shim = one(&twin.shim, SHIM, &env_val);
+    let plain = one(&twin.plain, REAL_GIT, &plain_env);
+    assert_eq!(shim, plain);
+    assert_not_ours(&twin.shim, "wt", "GIT_DIR set");
+}
+
+// ---------------------------------------------------------------------------
+// Recursion guard
+// ---------------------------------------------------------------------------
+
+#[test]
+fn git_children_of_the_in_process_creation_carry_the_recursion_marker() {
+    // A hook that calls `git` through PATH, where the shim comes first, must
+    // see the marker and reach real Git without creating anything itself.
+    let twin = Twin::new();
+    twin.enable();
+    let bin = twin.shim.root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(SHIM, bin.join("git")).unwrap();
+    fs::copy(twin.shim.root.join("shim.conf"), bin.join("git-shim.conf")).unwrap();
+    let hooks = twin.shim.common().join("hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let log = twin.shim.root.join("hook.log");
+    let hook = hooks.join("reference-transaction");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\necho \"marker=${{TREEPOOL_GIT_SHIM_ACTIVE:-unset}} $1\" >> '{}'\n\
+             git worktree add --detach '{}/from-hook' HEAD >/dev/null 2>&1\nexit 0\n",
+            log.display(),
+            twin.shim.root.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = OsString::from(format!("{}:/usr/bin:/bin", bin.display()));
+    let out = twin.shim.run(
+        bin.join("git").to_str().unwrap(),
+        &twin.shim.repo(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feat",
+            &format!("{}/wt", twin.shim.root.display()),
+            &twin.shim.head,
+        ],
+        &[("PATH", &path)],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    let seen = fs::read_to_string(&log).unwrap_or_default();
+    assert!(!seen.is_empty(), "the hook must have run");
+    assert!(
+        !seen.contains("marker=unset"),
+        "a Git child of the handler must carry the recursion marker:\n{seen}"
+    );
+    // Whatever the nested `git worktree add` did, it reached real Git and not
+    // the clone path: the journal holds exactly one operation, ours.
+    let ops: std::collections::BTreeSet<String> = twin
+        .shim
+        .journal_text()
+        .lines()
+        .filter_map(|l| l.split('\t').next().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        ops.len(),
+        1,
+        "a nested shim must not run the clone path: {ops:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// S1 and S2 through the shim with the clone path active
+// ---------------------------------------------------------------------------
+
+/// A runner backend whose `create_view` is the shim binary itself, with the
+/// enabled marker written first. Every other call is plain Git's.
+struct ShimCreates {
+    home: TempDir,
+}
+
+impl ShimCreates {
+    fn new() -> Self {
+        let home = tempfile::Builder::new().prefix("shim-s").tempdir().unwrap();
+        fs::write(
+            home.path().join("shim.conf"),
+            format!("real_git = {REAL_GIT}\n"),
+        )
+        .unwrap();
+        Self { home }
+    }
+
+    fn config(&self) -> PathBuf {
+        self.home.path().join("shim.conf")
+    }
+}
+
+impl StorageBackend for ShimCreates {
+    fn id(&self) -> treepool_core::types::BackendId {
+        treepool_core::types::BackendId::new("shim-clone")
+    }
+    fn probe(&self, volume: &Path) -> Result<Capability, BackendError> {
+        PlainGit.probe(volume)
+    }
+    fn create_view(&self, req: &CreateRequest) -> Result<CreateOutcome, BackendError> {
+        let repo = Path::new(req.repo.as_str());
+        let marker_dir = repo.join(".git/treepool");
+        fs::create_dir_all(&marker_dir).map_err(|e| BackendError::Internal(e.to_string()))?;
+        fs::write(marker_dir.join("enabled"), "enabled\n")
+            .map_err(|e| BackendError::Internal(e.to_string()))?;
+        let mut args: Vec<String> = vec!["worktree".into(), "add".into()];
+        match &req.target {
+            Target::Detached(c) => {
+                args.extend(["--detach".into(), req.worktree_path.display().to_string()]);
+                args.push(c.to_string());
+            }
+            Target::NewBranch { name, at } => {
+                args.extend([
+                    "-b".into(),
+                    name.clone(),
+                    req.worktree_path.display().to_string(),
+                ]);
+                args.push(at.to_string());
+            }
+        }
+        let out = base_command(SHIM, repo, self.home.path())
+            .args(&args)
+            .env("TREEPOOL_GIT_SHIM_CONFIG", self.config())
+            .output()
+            .map_err(|e| BackendError::Internal(e.to_string()))?;
+        match out.status.code() {
+            Some(0) => Ok(CreateOutcome::Created(ViewHandle {
+                backend: self.id(),
+                repo: req.repo.clone(),
+                path: req.worktree_path.clone(),
+            })),
+            _ => Err(BackendError::Internal(
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            )),
+        }
+    }
+    fn inspect(&self, view: &ViewHandle) -> Result<ViewReport, BackendError> {
+        PlainGit.inspect(view)
+    }
+    fn reshare_candidates(
+        &self,
+        view: &ViewHandle,
+    ) -> Result<Vec<treepool_core::types::Candidate>, BackendError> {
+        PlainGit.reshare_candidates(view)
+    }
+    fn reshare(
+        &self,
+        c: &treepool_core::types::Candidate,
+        e: &Expectation,
+    ) -> Result<ReshareOutcome, BackendError> {
+        PlainGit.reshare(c, e)
+    }
+    fn estimate_reclaim(&self, view: &ViewHandle) -> Result<ReclaimEstimate, BackendError> {
+        PlainGit.estimate_reclaim(view)
+    }
+    fn release(&self, view: &ViewHandle) -> Result<ReleaseReport, BackendError> {
+        PlainGit.release(view)
+    }
+    fn recover(&self, journal: &dyn JournalReader) -> Result<RecoveryReport, BackendError> {
+        PlainGit.recover(journal)
+    }
+}
+
+fn through_the_shim(trace: &Trace) {
+    let creator = ShimCreates::new();
+    let options = RunOptions {
+        subject_git: Some(
+            GitProgram::new(SHIM).with_env("TREEPOOL_GIT_SHIM_CONFIG", creator.config()),
+        ),
+    };
+    let report = run_trace_with(&creator, trace, &options);
+    assert!(report.passed(), "{report}");
+    assert_eq!(report.steps.len(), report.total_steps);
+}
+
+#[test]
+fn s1_through_the_shim_with_the_clone_path_active_equals_the_oracle() {
+    through_the_shim(&Trace::s01());
+}
+
+#[test]
+fn s2_through_the_shim_with_the_clone_path_active_equals_the_oracle() {
+    through_the_shim(&Trace::s02());
+}
+
+#[test]
+fn the_runner_s1_worktree_is_really_created_by_clones() {
+    // Guard against a vacuous pass: with the marker on, the runner's creation
+    // must go through the clone backend. Re-create the runner's call by hand.
+    let creator = ShimCreates::new();
+    let twin = Twin::new();
+    let req = CreateRequest {
+        repo: RepoId::new(twin.shim.repo().to_string_lossy()),
+        worktree_path: twin.shim.root.join("wt"),
+        target: Target::NewBranch {
+            name: "feat".into(),
+            at: CommitId::new(&twin.shim.head),
+        },
+    };
+    backend_contract::expect_created(creator.create_view(&req).unwrap(), "runner creation");
+    assert_managed(&twin.shim, "wt", "runner creation");
+}
+
+// ---------------------------------------------------------------------------
+// Failure after the work began, and kills at every Git call
+// ---------------------------------------------------------------------------
+
+/// A pinned Git that counts its calls and can stall or fail one of them.
+fn wrapper_git(side: &Side, stall_at: u32, fail_on: &str) -> PathBuf {
+    let d = side.root.join("w");
+    fs::create_dir_all(&d).unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+d='{d}'
+n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
+echo $n > "$d/count"
+echo "$n $$ $*" >> "$d/calls"
+if [ "$n" = "{stall_at}" ]; then
+    echo $$ > "$d/stalled.tmp" && mv "$d/stalled.tmp" "$d/stalled"
+    exec /bin/sleep 300
+fi
+case "$*" in
+  *"{fail_on}"*) [ -n "{fail_on}" ] && {{ echo "fatal: injected failure" >&2; exit 1; }} ;;
+esac
+exec {REAL_GIT} "$@"
+"#,
+        d = d.display()
+    );
+    let path = d.join("git.sh");
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        side.root.join("shim.conf"),
+        format!("real_git = {}\n", path.display()),
+    )
+    .unwrap();
+    path
+}
+
+fn calls(side: &Side) -> Vec<(i32, String)> {
+    fs::read_to_string(side.root.join("w/calls"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| {
+            let mut p = l.splitn(3, ' ');
+            p.next();
+            let pid = p.next().unwrap().parse().unwrap();
+            (pid, p.next().unwrap_or("").to_string())
+        })
+        .collect()
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only tests for existence.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+fn wait_for(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < limit, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Git calls of the clone backend that do not take the cancel token (finding 3).
+const KNOWN_UNCANCELLABLE: &[&str] = &[
+    "check-ref-format --branch",
+    "rev-parse --verify --quiet refs/heads/",
+];
+static EXCUSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn wait_exit_within(child: &mut std::process::Child, limit: Duration) -> Option<ExitStatus> {
+    let start = Instant::now();
+    loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            return Some(st);
+        }
+        if start.elapsed() >= limit {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_exit(child: &mut std::process::Child, limit: Duration, label: &str) -> ExitStatus {
+    let start = Instant::now();
+    loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            return st;
+        }
+        assert!(start.elapsed() < limit, "{label}: shim did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_failure_after_the_work_began_is_reported_and_never_rerun_by_plain_git() {
+    let twin = Twin::new();
+    twin.enable();
+    wrapper_git(&twin.shim, 0, "checkout-index");
+    let wt = twin.shim.root.join("wt");
+    let out = twin.shim.run(
+        SHIM,
+        &twin.shim.repo(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feat",
+            wt.to_str().unwrap(),
+            &twin.shim.head,
+        ],
+        &[],
+    );
+    assert_eq!(out.code, Some(128), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    assert!(out.stderr.starts_with("fatal: "), "{out:?}");
+    assert!(out.stderr.contains("Tadpole"), "{out:?}");
+    assert!(
+        !out.stderr.contains("first commit subject") && !out.stderr.contains("a.txt"),
+        "no file names or contents in the message: {out:?}"
+    );
+    // The unfinished worktree is kept, journaled and visibly pending; real Git
+    // did not run a second time over it.
+    assert!(wt.exists());
+    assert_eq!(
+        twin.shim.coverage(&wt).unwrap(),
+        Coverage::Pending {
+            reason: treepool_core::types::PendingReason::OperationInProgress
+        }
+    );
+    assert!(twin.shim.journal_text().contains("\tfill\tintent"));
+    assert!(!twin.shim.journal_text().contains("\tfinish\tdone"));
+    let adds = calls(&twin.shim)
+        .iter()
+        .filter(|(_, a)| a.contains("worktree add"))
+        .count();
+    assert_eq!(
+        adds, 1,
+        "plain `worktree add` must have run once, to register"
+    );
+}
+
+fn run_killed_at(n: u32, signal: libc::c_int) {
+    let twin = Twin::new();
+    twin.enable();
+    let side = &twin.shim;
+    wrapper_git(side, n, "");
+    let wt = side.root.join("wt");
+    let mut child = Command::new(SHIM)
+        .current_dir(side.repo())
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", side.home())
+        .env("TREEPOOL_GIT_SHIM_CONFIG", side.root.join("shim.conf"))
+        .args(["worktree", "add", "-b", "feat"])
+        .arg(&wt)
+        .arg(&side.head)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for(
+        &format!("git call {n} to stall"),
+        Duration::from_secs(60),
+        || side.root.join("w/stalled").exists(),
+    );
+    let stalled: i32 = fs::read_to_string(side.root.join("w/stalled"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: signalling our own child.
+    unsafe { libc::kill(i32::try_from(child.id()).unwrap(), signal) };
+    let label = format!("call {n} signal {signal}");
+    let st = match wait_exit_within(&mut child, Duration::from_secs(4)) {
+        Some(st) => st,
+        None => {
+            // Known gap (evidence 1.6b, finding 3): the backend's two
+            // pre-registration checks of a new branch name do not take the
+            // cancel token, so a Git stalled inside them is not stopped. Only
+            // those two calls are excused, and the shim must still die by the
+            // signal once the call returns.
+            let stalled_args = calls(side)
+                .into_iter()
+                .find(|(pid, _)| *pid == stalled)
+                .map(|(_, a)| a)
+                .unwrap_or_default();
+            assert!(
+                signal == libc::SIGTERM
+                    && KNOWN_UNCANCELLABLE.iter().any(|k| stalled_args.contains(k)),
+                "{label}: the shim did not stop a stalled `{stalled_args}`"
+            );
+            EXCUSED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // SAFETY: ending the test's own stalled stand-in.
+            unsafe { libc::kill(stalled, libc::SIGKILL) };
+            wait_exit(&mut child, Duration::from_secs(20), &label)
+        }
+    };
+    assert_eq!(st.signal(), Some(signal), "{label}: {st:?}");
+    if signal == libc::SIGKILL {
+        // A SIGKILL cannot be handled: the stalled child is orphaned, so the
+        // test ends it, as the operating system's crash would.
+        // SAFETY: ending the test's own stalled stand-in.
+        unsafe { libc::kill(stalled, libc::SIGKILL) };
+    }
+    for (pid, args) in calls(side) {
+        wait_for(
+            &format!("call {n}: git child {pid} ({args}) to be gone"),
+            Duration::from_secs(10),
+            || !alive(pid),
+        );
+    }
+    // The unstalled Git settles it. Recovery twice: the second changes nothing.
+    let git = Git::new().scrubbed(side.home());
+    let backend = CloneBackend::new(std::sync::Arc::new(PathRepoResolver::with_git(git.clone())))
+        .with_git(git.clone());
+    let repo = RepoId::new(side.repo().to_string_lossy());
+    let first = backend.recover_repo(&repo).unwrap();
+    let second = backend.recover_repo(&repo).unwrap();
+    let label = format!("call {n} signal {signal}");
+    let registered = git
+        .worktree_list(&side.repo())
+        .unwrap()
+        .iter()
+        .any(|w| w.path == wt);
+    let view = ViewHandle {
+        backend: backend.id(),
+        repo: repo.clone(),
+        path: wt.clone(),
+    };
+    if registered {
+        // Recovery either finished it (managed, complete) or left it visibly
+        // pending with a record; it never looks finished while it is not.
+        match backend.inspect(&view).unwrap().coverage {
+            Coverage::Managed => {
+                assert!(side.journal_text().contains("\tfinish\tdone"), "{label}");
+                assert_eq!(
+                    side.git_in(&wt, &["status", "--porcelain"]).stdout,
+                    "",
+                    "{label}: a finished worktree must be clean"
+                );
+            }
+            Coverage::Pending { .. } => {
+                assert!(
+                    !side.op_records().is_empty(),
+                    "{label}: pending needs its record"
+                );
+            }
+            other => panic!("{label}: unexpected coverage {other:?}"),
+        }
+    } else {
+        assert!(
+            !wt.exists(),
+            "{label}: an unregistered path must not remain"
+        );
+        assert!(
+            side.op_records().is_empty(),
+            "{label}: stale operation record"
+        );
+    }
+    let _ = (&first, &second);
+    // Whatever the state, a second recovery changed nothing observable.
+    let after = side.snapshot(&wt);
+    let _ = backend.recover_repo(&repo).unwrap();
+    assert_eq!(
+        after,
+        side.snapshot(&wt),
+        "{label}: recovery must be idempotent"
+    );
+    // Journal entries only name steps and ids.
+    for e in JournalReader::entries(&backend.journal(&repo).unwrap()).unwrap() {
+        assert!(matches!(
+            e.state,
+            JournalState::Intent | JournalState::Done | JournalState::Undone
+        ));
+    }
+}
+
+fn git_call_count() -> u32 {
+    let twin = Twin::new();
+    twin.enable();
+    wrapper_git(&twin.shim, 0, "");
+    let wt = twin.shim.root.join("wt");
+    let out = twin.shim.run(
+        SHIM,
+        &twin.shim.repo(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feat",
+            wt.to_str().unwrap(),
+            &twin.shim.head,
+        ],
+        &[],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    let n = calls(&twin.shim).len();
+    assert!(
+        n >= 10,
+        "expected the create path to run several Git calls, saw {n}"
+    );
+    eprintln!("GIT_CALLS_PER_CREATION={n}");
+    u32::try_from(n).unwrap()
+}
+
+#[test]
+fn sigterm_at_every_git_call_leaves_recoverable_state() {
+    for n in 1..=git_call_count() {
+        run_killed_at(n, libc::SIGTERM);
+    }
+    // Printed for the evidence file: how many stall points hit the known gap.
+    eprintln!(
+        "EXCUSED_UNCANCELLABLE_STALLS={}",
+        EXCUSED.load(std::sync::atomic::Ordering::SeqCst)
+    );
+}
+
+#[test]
+fn sigkill_at_every_git_call_leaves_recoverable_state() {
+    for n in 1..=git_call_count() {
+        run_killed_at(n, libc::SIGKILL);
+    }
+}

@@ -1,0 +1,15 @@
+{"test":"deleted_replaced","stale_returns":15,"pinned_violations":1,"label":"measured"}
+{"test":"kill_restart","handles":25,"recovery_ms":1.6,"open_state_and_bind_ms":1.3,"bind_retries":0,"journal_recs_loaded":26,"journal_load_us":988,"label":"measured"}
+{"test":"sigkill_tpvfs","handles":8,"recovery_ms_spawn_to_first_read":22.6,"label":"measured"}
+{"test":"deleted_replaced","stale_returns":15,"pinned_violations":1,"label":"measured"}
+{"test":"kill_restart","handles":25,"recovery_ms":3.0,"open_state_and_bind_ms":2.6,"bind_retries":0,"journal_recs_loaded":26,"journal_load_us":1720,"label":"measured"}
+{"test":"sigkill_tpvfs","handles":8,"recovery_ms_spawn_to_first_read":8.3,"label":"measured"}
+{"test":"deleted_replaced","stale_returns":15,"pinned_violations":1,"label":"measured"}
+{"test":"kill_restart","handles":25,"recovery_ms":0.9,"open_state_and_bind_ms":0.6,"bind_retries":0,"journal_recs_loaded":26,"journal_load_us":266,"label":"measured"}
+{"test":"sigkill_tpvfs","handles":8,"recovery_ms_spawn_to_first_read":7.2,"label":"measured"}
+{"test":"deleted_replaced","stale_returns":15,"pinned_violations":1,"label":"measured"}
+{"test":"kill_restart","handles":25,"recovery_ms":6.1,"open_state_and_bind_ms":5.8,"bind_retries":0,"journal_recs_loaded":26,"journal_load_us":5500,"label":"measured"}
+{"test":"sigkill_tpvfs","handles":8,"recovery_ms_spawn_to_first_read":7.4,"label":"measured"}
+{"test":"deleted_replaced","stale_returns":15,"pinned_violations":1,"label":"measured"}
+{"test":"kill_restart","handles":25,"recovery_ms":2.0,"open_state_and_bind_ms":1.8,"bind_retries":0,"journal_recs_loaded":26,"journal_load_us":1443,"label":"measured"}
+{"test":"sigkill_tpvfs","handles":8,"recovery_ms_spawn_to_first_read":7.0,"label":"measured"}
