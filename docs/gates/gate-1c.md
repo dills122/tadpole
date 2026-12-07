@@ -49,7 +49,7 @@ Bytes by free-space delta of the image (MiB, median of pairs). "3 installs" is w
 
 P5, S1 and S2 are **not qualifying repositories**: the scripts rule refuses them, they are run only for the entry counts and the bytes. They do not count toward the go rule. The seed clone shares the extents with its source: the distinct bytes of source plus first clone are 56.8 to 1,249.6 MiB and the clone's private bytes are 0.0 to 0.4 MiB [measured, extent accounting of item 0.8]. S2's capture reads negative (-56.6 MiB) because a free-space delta of a very large tree on a shared image has noise of that size; the total (81.5 MiB, about 2% of the plain arm) is the figure to use [measured, noise stated].
 
-**Plain arm sanity:** in all 21 plain-arm runs, a fresh `npm ci` or `yarn install` into an added worktree equals the source install in 0 of its entries [measured], which is what makes a clone comparable.
+**Plain arm sanity:** in all 15 plain-arm runs behind the tables above (the 21 plain records in the two files include 6 first-run records of P4, P6 and S2 that the rerun supersedes), a fresh `npm ci` or `yarn install` into an added worktree **differs from the source install in 0 entries** (kind, mode, size, link target and SHA-256 compared; field `fresh_install_vs_source_differing_entries`) [measured]. That is what makes a clone comparable to a fresh install.
 
 #### Time of capture and clone [measured, **noisy, nothing claimed**]
 
