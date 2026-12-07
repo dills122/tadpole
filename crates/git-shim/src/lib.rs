@@ -6,12 +6,16 @@
 //! is unsure about, is executed unchanged by the pinned real Git before any
 //! mutation. The shim is never installed anywhere by this crate.
 //!
-//! Standard library plus `libc` (signal handlers): it starts on every `git`
-//! call of a launcher, and installs handlers only when a handler may run.
+//! It starts on every `git` call of a launcher, so it does little before the
+//! decision: signal handlers are installed only when a handler may run, and a
+//! repository's enabled marker (`handler`) is read only for a supported form.
+//! Creation in an enabled repository is `handler::CloneHandler` (item 1.6b),
+//! which calls the clone backend of `treepool-core` in-process.
 
 pub mod config;
 pub mod dispatch;
 pub mod entry;
 pub mod guard;
+pub mod handler;
 pub mod parse;
 pub mod signals;
