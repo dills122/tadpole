@@ -21,13 +21,13 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 use treepool_conformance::runner::{run_trace_with, GitProgram, PlainGit, RunOptions, Trace};
-use treepool_core::backend::{JournalReader, StorageBackend};
+use treepool_core::backend::{backend_contract, JournalReader, StorageBackend};
 use treepool_core::clone::backend::{CloneBackend, PathRepoResolver};
 use treepool_core::git::Git;
 use treepool_core::types::{
-    BackendError, Capability, CommitId, Coverage, CreateRequest, Expectation, JournalState,
-    ReclaimEstimate, RecoveryReport, ReleaseReport, RepoId, ReshareOutcome, Target, ViewHandle,
-    ViewReport,
+    BackendError, Capability, CommitId, Coverage, CreateOutcome, CreateRequest, Expectation,
+    JournalState, ReclaimEstimate, RecoveryReport, ReleaseReport, RepoId, ReshareOutcome, Target,
+    ViewHandle, ViewReport,
 };
 
 const REAL_GIT: &str = "/usr/bin/git";
@@ -903,7 +903,7 @@ impl StorageBackend for ShimCreates {
     fn probe(&self, volume: &Path) -> Result<Capability, BackendError> {
         PlainGit.probe(volume)
     }
-    fn create_view(&self, req: &CreateRequest) -> Result<ViewHandle, BackendError> {
+    fn create_view(&self, req: &CreateRequest) -> Result<CreateOutcome, BackendError> {
         let repo = Path::new(req.repo.as_str());
         let marker_dir = repo.join(".git/treepool");
         fs::create_dir_all(&marker_dir).map_err(|e| BackendError::Internal(e.to_string()))?;
@@ -930,11 +930,11 @@ impl StorageBackend for ShimCreates {
             .output()
             .map_err(|e| BackendError::Internal(e.to_string()))?;
         match out.status.code() {
-            Some(0) => Ok(ViewHandle {
+            Some(0) => Ok(CreateOutcome::Created(ViewHandle {
                 backend: self.id(),
                 repo: req.repo.clone(),
                 path: req.worktree_path.clone(),
-            }),
+            })),
             _ => Err(BackendError::Internal(
                 String::from_utf8_lossy(&out.stderr).into_owned(),
             )),
@@ -1003,7 +1003,7 @@ fn the_runner_s1_worktree_is_really_created_by_clones() {
             at: CommitId::new(&twin.shim.head),
         },
     };
-    creator.create_view(&req).unwrap();
+    backend_contract::expect_created(creator.create_view(&req).unwrap(), "runner creation");
     assert_managed(&twin.shim, "wt", "runner creation");
 }
 
