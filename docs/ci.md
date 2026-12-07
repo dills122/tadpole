@@ -41,7 +41,7 @@ The `rust` job uses `shared-key: check` for `Swatinem/rust-cache`, the key the o
 
 | Tier | What is in it | Runs on |
 | --- | --- | --- |
-| `fast` | Every test that needs no disk image and runs in seconds (the CLI, the daemon, the shim's own unit tests, the core unit tests of Git, classification, idle, eligibility, primitive, probe and space, the fixture and oracle helpers), plus the cheap tests of the clone-path suites (a clone-path test that ran under 1 s alone stays here: that is the image-based smoke of each correctness area, 809 tests in all). | every pull request, push to `main`, nightly |
+| `fast` | Every test that needs no disk image and runs in seconds (the CLI, the daemon, the shim's own unit tests, the core unit tests of Git, classification, idle, eligibility, primitive, probe and space, the fixture and oracle helpers), plus the cheap tests of the clone-path suites (a clone-path test that ran under 1 s alone stays here: that is the image-based smoke of each correctness area, 825 tests in all). | every pull request, push to `main`, nightly |
 | `clone` | The clone-path correctness suites: `parity`, `hooks_path`, `alpha_e2e`, the git-shim suites (`clone_create`, `shim`, `signals`, `conformance`), and in the library tests the slow image and kill-at-every-step tests of `clone::backend`, `clone::reshare` and `clone::recovery` and the runner and swarm self-tests of the conformance crate (157 tests). | a pull request that touches the clone path (next section), every push to `main`, nightly |
 | `extended` | Measurement harnesses and evidence-only suites: `g1_space`, `g1b_space`, `metadata_scale`, `latency`, `latency_cold`, `s2_idle_disk`, `indexer`, `build`, `prune`, `corpus_census`, the `swarm` suite and the demo's end-to-end tests (126 tests). | push to `main` and nightly only, **never on a pull request** |
 
@@ -59,7 +59,7 @@ A push to `main` is classified on its own diff (`github.event.before` to the new
 
 `scripts/ci-tiers.txt` lists every test target with its default tier, plus an exact-name `override` line for each test that runs in another tier. `scripts/check.sh rust <tiers>` runs, per target, the default-tier tests minus the overrides (`cargo test -p <pkg> <target> -- --exact --skip <name>...`) and the overrides moved into the tier (`-- --exact <name>...`). Why not `#[ignore = "slow tier: ..."]` with `cargo test -- --ignored`: the workspace already has 29 hand-run `#[ignore]`d measurements (one needs about an hour and 12 GiB), and `--ignored` would run them in the slow tier; and a cargo feature would hide tests from a plain `cargo test`. With a table, plain `cargo test --workspace` runs every test exactly as before, and no test file changes.
 
-Safety nets, all run in every `rust` job by `scripts/check.sh tiers` (about 2 s with the binaries built: it lists tests by running the built test binaries, not through `cargo test`): the table is well formed; a `tests/*.rs` target missing from the table only warns; every override names a test that exists (a rename that left a stale name fails the job instead of silently moving a test to the fast tier); no override repeats its target's default tier. Because a target runs its default tier minus its overrides and each override runs in exactly one tier, every test is in exactly one tier. The three tier runs passed 809, 157 and 118 tests on the first version of this change, and `corpus_census` (8 tests, added to `main` meanwhile) brings the extended tier to 126: 1,092 in all, which is every non-ignored test in the workspace (the profile below lists 1,121 tests, 1,092 that run and 29 `#[ignore]`d). A test that is added and not listed runs in the fast tier, the safe direction. A new `tests/*.rs` file that is not in the table also runs in the fast tier and produces a `::warning::` annotation until someone places it; it does not fail the job, so it cannot block another worker's pull request.
+Safety nets, all run in every `rust` job by `scripts/check.sh tiers` (about 2 s with the binaries built: it lists tests by running the built test binaries, not through `cargo test`): the table is well formed; a `tests/*.rs` target missing from the table only warns; every override names a test that exists (a rename that left a stale name fails the job instead of silently moving a test to the fast tier); no override repeats its target's default tier. Because a target runs its default tier minus its overrides and each override runs in exactly one tier, every test is in exactly one tier. The three tier runs passed 809, 157 and 118 tests on the first version of this change; tests added to `main` meanwhile (`corpus_census`, 8 in the extended tier, and 16 daemon tests in the fast tier) make it 825, 157 and 126: 1,108 in all, which is every non-ignored test in the workspace (the profile below lists 1,137 tests, 1,108 that run and 29 `#[ignore]`d). A test that is added and not listed runs in the fast tier, the safe direction. A new `tests/*.rs` file that is not in the table also runs in the fast tier and produces a `::warning::` annotation until someone places it; it does not fail the job, so it cannot block another worker's pull request.
 
 The fast gate also builds every target (`cargo test --workspace --no-run`, so the slow suites still have to compile and link on every pull request), runs clippy with `-D warnings` on all targets, and runs `cargo test --doc` (no doctests today; this keeps a future one from being skipped).
 
@@ -67,7 +67,7 @@ The fast gate also builds every target (`cargo test --workspace --no-run`, so th
 
 Measured on 2026-12-07, one test per process, one at a time, `nice -n 10`, `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` as in CI, on the worker's Apple Silicon Mac at commit `54ae7fe` ([measured]). Seconds are wall time of that process (start-up and image setup included), so they sum to more than a parallel run. The machine was shared with other swarm workers, so absolute seconds carry noise, but test-to-test ratios held across repeat runs. Two signal tests failed in the profile harness only because a background process starts with SIGINT ignored; they passed through `cargo test` (0.9 s and 1.8 s) and those timings are used.
 
-**Every one of the 1,121 tests (seconds, what it needs, what it protects, its tier) is in [ci-test-profile.md](ci-test-profile.md).** Per test binary:
+**Every one of the 1,137 tests (seconds, what it needs, what it protects, its tier) is in [ci-test-profile.md](ci-test-profile.md).** Per test binary:
 
 | Test binary | Tests | Serial s | CI s (brief) | Tiers: tests, serial s |
 | --- | ---: | ---: | ---: | --- |
@@ -161,7 +161,7 @@ Local, one run of each tier on this change (a shared machine with a load average
 
 | Tier | Tests | Wall time here |
 | --- | ---: | --- |
-| `fast`, including clippy and the build | 809 | 1 min 28 s |
+| `fast`, including clippy and the build (the 809 tests before #113 added 16 daemon tests) | 809 | 1 min 28 s |
 | `clone` | 157 | 5 min 44 s |
 | `extended` (the 118 tests before `corpus_census` was added) | 118 | 3 min 20 s |
 

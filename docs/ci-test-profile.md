@@ -905,131 +905,147 @@ Measured 2026-12-07 on the worker machine (Apple Silicon, macOS, `nice -n 10`), 
 
 | Test | Seconds | Needs | Protects | Tier |
 | --- | ---: | --- | --- | --- |
+| `reconcile::tests::after_a_restart_an_unlisted_row_on_an_offline_volume_is_kept` | 2.4 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
 | `reconcile::tests::a_worktree_on_an_unmounted_volume_is_unknown_and_nothing_is_pruned_or_dropped` | 2.2 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
-| `reconcile::tests::a_registration_git_pruned_while_the_volume_was_away_keeps_its_record` | 2.0 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
-| `reconcile::tests::a_repository_on_an_unmounted_volume_is_volume_offline_and_comes_back` | 1.9 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
-| `reconcile::tests::after_a_restart_an_unlisted_row_on_an_offline_volume_is_kept` | 1.9 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
+| `reconcile::tests::a_registration_git_pruned_while_the_volume_was_away_keeps_its_record` | 2.1 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
+| `reconcile::tests::a_repository_on_an_unmounted_volume_is_volume_offline_and_comes_back` | 2.0 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
 | `server::repos_tests::live_tests::an_unchanged_repository_publishes_no_worktree_events` | 1.3 | real Git (temp repos) | live repo actions | fast |
-| `server::repos_tests::live_tests::a_spool_event_hints_a_pass_long_before_the_periodic_one` | 0.9 | real Git (temp repos) | live repo actions | fast |
-| `server::repos_tests::live_tests::inspect_does_not_present_a_stale_commits_merge_status_as_current` | 0.9 | real Git (temp repos) | live repo actions | fast |
-| `server::repos_tests::live_tests::the_daemons_managed_agrees_with_the_clone_backends_inspect` | 0.9 | real Git (temp repos) | live repo actions | fast |
-| `server::repos_tests::live_tests::a_paused_repositorys_spool_is_not_read_until_it_is_resumed` | 0.8 | real Git (temp repos) | live repo actions | fast |
-| `server::repos_tests::live_tests::a_vanished_worktree_directory_is_never_pruned_by_the_live_pass` | 0.8 | real Git (temp repos) | live repo actions | fast |
-| `server::tests::every_golden_request_gets_a_schema_valid_reply_of_the_golden_shape` | 0.8 | none | API server | fast |
-| `server::repos_tests::live_tests::a_worktrees_subscriber_sees_git_derived_updates_and_removals` | 0.7 | real Git (temp repos) | live repo actions | fast |
+| `server::repos_tests::live_tests::a_paused_repositorys_spool_is_not_read_until_it_is_resumed` | 1.1 | real Git (temp repos) | live repo actions | fast |
+| `server::repos_tests::live_tests::a_spool_event_hints_a_pass_long_before_the_periodic_one` | 1.0 | real Git (temp repos) | live repo actions | fast |
+| `server::repos_tests::live_tests::a_vanished_worktree_directory_is_never_pruned_by_the_live_pass` | 0.9 | real Git (temp repos) | live repo actions | fast |
+| `server::repos_tests::live_tests::inspect_does_not_present_a_stale_commits_merge_status_as_current` | 0.8 | real Git (temp repos) | live repo actions | fast |
+| `server::repos_tests::live_tests::a_worktrees_subscriber_sees_git_derived_updates_and_removals` | 0.8 | real Git (temp repos) | live repo actions | fast |
+| `server::repos_tests::live_tests::the_daemons_managed_agrees_with_the_clone_backends_inspect` | 0.8 | real Git (temp repos) | live repo actions | fast |
+| `server::repos_tests::live_tests::the_running_daemon_reports_existing_worktrees_and_keeps_the_report_current` | 0.8 | real Git (temp repos) | live repo actions | fast |
+| `server::repos_tests::live_tests::inspect_asks_git_for_the_merge_status_and_the_list_does_not` | 0.7 | real Git (temp repos) | live repo actions | fast |
 | `reconcile::tests::a_worktree_created_through_the_backend_is_recorded_as_shim_created` | 0.7 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
 | `coverage::tests::s10_bypassing_the_shim_once_flags_the_worktree` | 0.7 | none | API schema coverage | fast |
-| `server::repos_tests::recorded_activity_becomes_idle_after_the_threshold` | 0.7 | real Git (temp repos) | repo actions over the API | fast |
-| `server::repos_tests::live_tests::inspect_asks_git_for_the_merge_status_and_the_list_does_not` | 0.7 | real Git (temp repos) | live repo actions | fast |
 | `server::repos_tests::worktrees_list_and_inspect_show_git_facts_and_never_prune_a_missing_path` | 0.7 | real Git (temp repos) | repo actions over the API | fast |
-| `reconcile::tests::a_hint_picks_what_to_look_at_and_is_never_taken_as_fact` | 0.7 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
+| `server::tests::every_golden_request_gets_a_schema_valid_reply_of_the_golden_shape` | 0.7 | none | API server | fast |
+| `server::repos_tests::recorded_activity_becomes_idle_after_the_threshold` | 0.7 | real Git (temp repos) | repo actions over the API | fast |
+| `reconcile::tests::a_hint_picks_what_to_look_at_and_is_never_taken_as_fact` | 0.6 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
 | `coverage::tests::coverage_is_not_claimed_before_a_pass_observes_it` | 0.6 | none | API schema coverage | fast |
 | `server::repos_tests::live_tests::a_moved_worktree_is_announced_so_a_worktrees_subscriber_refetches_its_path` | 0.6 | real Git (temp repos) | live repo actions | fast |
-| `server::repos_tests::enroll_list_pause_resume_remove_round_trip_with_the_marker` | 0.5 | real Git (temp repos) | repo actions over the API | fast |
+| `server::repos_tests::enroll_list_pause_resume_remove_round_trip_with_the_marker` | 0.6 | real Git (temp repos) | repo actions over the API | fast |
+| `adopt::tests::refresh_is_quiet_when_nothing_changed_and_reports_what_changed` | 0.6 | real Git (temp repos) | detect-and-report of existing worktrees (2.7r) | fast |
+| `reconcile::tests::an_unfinished_shim_creation_is_reported_as_creating_not_found_later` | 0.6 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
+| `adopt::tests::staged_unstaged_ignored_and_untracked_content_is_identical_after_detecting` | 0.5 | real Git (temp repos) | detect-and-report of existing worktrees (2.7r) | fast |
+| `adopt::tests::a_worktree_that_cannot_be_shared_says_why` | 0.5 | real Git (temp repos) | detect-and-report of existing worktrees (2.7r) | fast |
+| `reconcile::tests::after_a_restart_a_sole_child_git_removed_lingers_as_unknown_by_design` | 0.5 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
 | `reconcile::tests::the_loop_catches_a_change_with_no_hint_and_acts_on_a_hint_early` | 0.5 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
-| `server::repos_tests::a_missed_worktree_and_an_offline_volume_raise_attention_items` | 0.5 | real Git (temp repos) | repo actions over the API | fast |
+| `adopt::tests::an_unmanaged_worktree_in_an_enabled_repository_is_not_a_candidate` | 0.5 | real Git (temp repos) | detect-and-report of existing worktrees (2.7r) | fast |
+| `adopt::tests::a_restart_repeats_the_same_answer` | 0.5 | real Git (temp repos) | detect-and-report of existing worktrees (2.7r) | fast |
+| `adopt::tests::a_worktree_path_that_is_a_symlink_or_not_a_directory_is_not_a_candidate` | 0.5 | real Git (temp repos) | detect-and-report of existing worktrees (2.7r) | fast |
 | `enroll::tests::a_new_repository_at_the_old_path_of_a_moved_one_gets_its_own_id` | 0.5 | real Git (temp repos) | repository enrollment | fast |
-| `server::repos_tests::a_rebuilt_registry_gets_the_same_ids_back` | 0.5 | real Git (temp repos) | repo actions over the API | fast |
-| `enroll::tests::confirm_move_refuses_a_volume_that_cannot_host_clones_and_changes_nothing` | 0.5 | real Git (temp repos) | repository enrollment | fast |
-| `enroll::tests::resume_reconciles_against_git_and_keeps_owner_state` | 0.4 | real Git (temp repos) | repository enrollment | fast |
-| `enroll::tests::confirming_a_move_keeps_identity_settings_and_coverage` | 0.4 | real Git (temp repos) | repository enrollment | fast |
+| `enroll::tests::resume_reconciles_against_git_and_keeps_owner_state` | 0.5 | real Git (temp repos) | repository enrollment | fast |
+| `adopt::tests::detecting_changes_nothing_on_disk_with_a_writer_holding_a_file_open` | 0.5 | real Git (temp repos) | detect-and-report of existing worktrees (2.7r) | fast |
+| `enroll::tests::a_folder_then_its_linked_checkout_is_one_enrollment` | 0.5 | real Git (temp repos) | repository enrollment | fast |
 | `coverage::tests::a_miss_survives_pause_and_a_paused_creation_is_not_a_miss_on_resume` | 0.4 | none | API schema coverage | fast |
-| `enroll::tests::a_folder_then_its_linked_checkout_is_one_enrollment` | 0.4 | real Git (temp repos) | repository enrollment | fast |
-| `reconcile::tests::after_a_restart_a_sole_child_git_removed_lingers_as_unknown_by_design` | 0.4 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
-| `reconcile::tests::a_worktree_added_and_removed_through_git_follows_git` | 0.4 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
+| `server::repos_tests::a_missed_worktree_and_an_offline_volume_raise_attention_items` | 0.4 | real Git (temp repos) | repo actions over the API | fast |
+| `adopt::tests::a_paused_repository_is_reported_and_not_a_candidate` | 0.4 | real Git (temp repos) | detect-and-report of existing worktrees (2.7r) | fast |
+| `enroll::tests::confirm_move_refuses_a_volume_that_cannot_host_clones_and_changes_nothing` | 0.4 | real Git (temp repos) | repository enrollment | fast |
+| `reconcile::tests::an_unreadable_path_is_unknown_not_missing` | 0.4 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
 | `reconcile::tests::rm_rf_of_a_worktree_outside_git_is_missing_and_never_pruned` | 0.4 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
-| `enroll::tests::a_path_that_is_not_a_repository_is_refused_and_nothing_is_written` | 0.4 | real Git (temp repos) | repository enrollment | fast |
+| `adopt::tests::a_worktree_on_another_volume_is_not_a_candidate` | 0.4 | real Git (temp repos) | detect-and-report of existing worktrees (2.7r) | fast |
+| `enroll::tests::confirming_a_move_keeps_identity_settings_and_coverage` | 0.4 | real Git (temp repos) | repository enrollment | fast |
+| `server::repos_tests::a_rebuilt_registry_gets_the_same_ids_back` | 0.4 | real Git (temp repos) | repo actions over the API | fast |
 | `reconcile::tests::locked_and_prunable_are_recorded_and_locks_are_never_changed` | 0.4 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
-| `enroll::tests::confirm_move_records_the_volume_the_repository_now_lives_on` | 0.4 | real Git (temp repos) | repository enrollment | fast |
-| `server::repos_tests::live_tests::a_worktree_made_after_enroll_is_listed_without_pause_and_resume` | 0.4 | real Git (temp repos) | live repo actions | fast |
-| `coverage::tests::a_missing_worktree_directory_keeps_its_coverage` | 0.4 | none | API schema coverage | fast |
-| `enroll::tests::pause_stops_new_enrollment_and_adoption_and_nothing_else` | 0.4 | real Git (temp repos) | repository enrollment | fast |
+| `enroll::tests::a_path_that_is_not_a_repository_is_refused_and_nothing_is_written` | 0.4 | real Git (temp repos) | repository enrollment | fast |
+| `server::repos_tests::live_tests::the_spool_feeds_delegations_and_launchers_in_diagnostics_status` | 0.4 | real Git (temp repos) | live repo actions | fast |
+| `adopt::tests::an_existing_worktree_is_reported_missed_and_blocked_by_reshare_off` | 0.4 | real Git (temp repos) | detect-and-report of existing worktrees (2.7r) | fast |
+| `reconcile::tests::after_a_restart_a_worktree_git_removed_from_a_populated_directory_is_dropped` | 0.4 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
+| `adopt::tests::a_worktree_not_yet_classified_says_so_and_is_not_a_candidate` | 0.4 | real Git (temp repos) | detect-and-report of existing worktrees (2.7r) | fast |
+| `reconcile::tests::a_moved_repository_is_flagged_not_duplicated` | 0.4 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
+| `server::repos_tests::live_tests::a_worktree_with_the_creation_marker_reports_managed` | 0.4 | real Git (temp repos) | live repo actions | fast |
 | `enroll::tests::resume_after_a_confirmed_move_works` | 0.4 | real Git (temp repos) | repository enrollment | fast |
-| `registry::tests::rebuild_from_a_real_git_fixture_matches_after_database_deletion` | 0.4 | none | registry store | fast |
-| `server::repos_tests::a_marker_that_cannot_be_written_leaves_pause_and_remove_unchanged` | 0.3 | real Git (temp repos) | repo actions over the API | fast |
-| `server::repos_tests::live_tests::a_worktree_with_the_creation_marker_reports_managed` | 0.3 | real Git (temp repos) | live repo actions | fast |
-| `coverage::tests::an_unfinished_creation_is_pending_not_missed` | 0.3 | none | API schema coverage | fast |
-| `reconcile::tests::a_moved_repository_is_flagged_not_duplicated` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
-| `reconcile::tests::a_second_pass_changes_nothing` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
-| `reconcile::tests::after_a_restart_a_worktree_git_removed_from_a_populated_directory_is_dropped` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
-| `enroll::tests::a_moved_repository_is_flagged_not_duplicated` | 0.3 | real Git (temp repos) | repository enrollment | fast |
-| `reconcile::tests::a_directory_moved_by_hand_and_repaired_keeps_its_row` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
-| `reconcile::tests::a_directory_that_comes_back_is_present_again` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
-| `reconcile::tests::a_directory_without_a_git_file_at_the_path_is_unknown` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
-| `reconcile::tests::a_row_added_while_git_was_being_read_is_not_dropped` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
-| `server::repos_tests::a_moved_repository_is_flagged_not_duplicated_over_rpc` | 0.3 | real Git (temp repos) | repo actions over the API | fast |
-| `server::repos_tests::diagnostics_status_reports_counts_registry_and_socket` | 0.3 | real Git (temp repos) | repo actions over the API | fast |
+| `adopt::tests::the_registry_is_not_written_by_detecting` | 0.3 | real Git (temp repos) | detect-and-report of existing worktrees (2.7r) | fast |
+| `enroll::tests::confirm_move_records_the_volume_the_repository_now_lives_on` | 0.3 | real Git (temp repos) | repository enrollment | fast |
+| `enroll::tests::pause_stops_new_enrollment_and_adoption_and_nothing_else` | 0.3 | real Git (temp repos) | repository enrollment | fast |
+| `reconcile::tests::a_worktree_added_and_removed_through_git_follows_git` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
 | `server::repos_tests::live_tests::a_configured_merge_target_is_used_and_a_missing_one_is_unknown` | 0.3 | real Git (temp repos) | live repo actions | fast |
-| `coverage::tests::an_unreadable_marker_makes_no_claim_about_a_found_worktree` | 0.3 | none | API schema coverage | fast |
-| `server::repos_tests::live_tests::the_spool_feeds_delegations_and_launchers_in_diagnostics_status` | 0.3 | real Git (temp repos) | live repo actions | fast |
-| `reconcile::tests::a_repository_on_an_unreachable_volume_is_unknown_and_nothing_is_removed` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
-| `enroll::tests::a_copy_while_the_original_exists_is_a_separate_enrollment` | 0.3 | real Git (temp repos) | repository enrollment | fast |
-| `reconcile::tests::a_repository_git_cannot_read_is_unknown_and_nothing_is_removed` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
-| `server::repos_tests::enroll_errors_are_typed_and_change_nothing` | 0.3 | real Git (temp repos) | repo actions over the API | fast |
-| `enroll::tests::a_linked_checkout_first_enrolls_the_repository_it_belongs_to` | 0.3 | real Git (temp repos) | repository enrollment | fast |
-| `enroll::tests::enrollment_records_heads_and_marks_coverage_unknown` | 0.3 | real Git (temp repos) | repository enrollment | fast |
-| `reconcile::tests::an_unfinished_shim_creation_is_reported_as_creating_not_found_later` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
-| `reconcile::tests::an_unreadable_path_is_unknown_not_missing` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
+| `server::repos_tests::live_tests::a_worktree_made_after_enroll_is_listed_without_pause_and_resume` | 0.3 | real Git (temp repos) | live repo actions | fast |
+| `adopt::tests::a_worktree_made_through_the_service_is_not_listed` | 0.3 | real Git (temp repos) | detect-and-report of existing worktrees (2.7r) | fast |
+| `adopt::tests::the_value_names_each_reason_in_words` | 0.3 | real Git (temp repos) | detect-and-report of existing worktrees (2.7r) | fast |
+| `enroll::tests::a_moved_repository_is_flagged_not_duplicated` | 0.3 | real Git (temp repos) | repository enrollment | fast |
+| `server::repos_tests::a_marker_that_cannot_be_written_leaves_pause_and_remove_unchanged` | 0.3 | real Git (temp repos) | repo actions over the API | fast |
+| `server::repos_tests::a_moved_repository_is_flagged_not_duplicated_over_rpc` | 0.3 | real Git (temp repos) | repo actions over the API | fast |
+| `reconcile::tests::a_directory_moved_by_hand_and_repaired_keeps_its_row` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
+| `reconcile::tests::a_second_pass_changes_nothing` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
+| `registry::tests::rebuild_from_a_real_git_fixture_matches_after_database_deletion` | 0.3 | none | registry store | fast |
+| `server::repos_tests::diagnostics_status_reports_counts_registry_and_socket` | 0.3 | real Git (temp repos) | repo actions over the API | fast |
 | `server::repos_tests::sync_markers_makes_the_disk_agree_with_the_registry` | 0.3 | real Git (temp repos) | repo actions over the API | fast |
-| `enroll::tests::a_moved_repository_without_linked_worktrees_is_recognised_by_commit_and_name` | 0.3 | real Git (temp repos) | repository enrollment | fast |
+| `coverage::tests::a_missing_worktree_directory_keeps_its_coverage` | 0.3 | none | API schema coverage | fast |
+| `reconcile::tests::a_directory_that_comes_back_is_present_again` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
+| `reconcile::tests::a_row_added_while_git_was_being_read_is_not_dropped` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
+| `server::repos_tests::enroll_errors_are_typed_and_change_nothing` | 0.3 | real Git (temp repos) | repo actions over the API | fast |
+| `coverage::tests::an_unfinished_creation_is_pending_not_missed` | 0.3 | none | API schema coverage | fast |
+| `enroll::tests::a_copy_while_the_original_exists_is_a_separate_enrollment` | 0.3 | real Git (temp repos) | repository enrollment | fast |
+| `enroll::tests::a_linked_checkout_first_enrolls_the_repository_it_belongs_to` | 0.3 | real Git (temp repos) | repository enrollment | fast |
 | `enroll::tests::an_unsupported_or_unreadable_volume_is_refused_and_nothing_is_written` | 0.3 | real Git (temp repos) | repository enrollment | fast |
-| `reconcile::tests::a_registration_removed_by_hand_drops_the_row_and_touches_no_files` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
+| `reconcile::tests::a_repository_git_cannot_read_is_unknown_and_nothing_is_removed` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
 | `server::repos_tests::repo_changes_are_published_to_subscribers` | 0.3 | real Git (temp repos) | repo actions over the API | fast |
-| `server::repos_tests::a_failed_marker_write_still_publishes_the_change` | 0.3 | real Git (temp repos) | repo actions over the API | fast |
+| `coverage::tests::an_unreadable_marker_makes_no_claim_about_a_found_worktree` | 0.3 | none | API schema coverage | fast |
+| `enroll::tests::a_moved_repository_without_linked_worktrees_is_recognised_by_commit_and_name` | 0.3 | real Git (temp repos) | repository enrollment | fast |
+| `enroll::tests::enrollment_records_heads_and_marks_coverage_unknown` | 0.3 | real Git (temp repos) | repository enrollment | fast |
+| `reconcile::tests::a_directory_without_a_git_file_at_the_path_is_unknown` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
+| `reconcile::tests::a_registration_removed_by_hand_drops_the_row_and_touches_no_files` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
+| `reconcile::tests::a_repository_on_an_unreachable_volume_is_unknown_and_nothing_is_removed` | 0.3 | disk image (offline volumes) | reconcile of registrations against mounts | fast |
 | `enroll::tests::a_repository_on_an_offline_volume_is_never_called_moved` | 0.2 | real Git (temp repos) | repository enrollment | fast |
+| `server::repos_tests::a_failed_marker_write_still_publishes_the_change` | 0.2 | real Git (temp repos) | repo actions over the API | fast |
 | `enroll::tests::allows_new_work_needs_enabled_and_available` | 0.2 | real Git (temp repos) | repository enrollment | fast |
 | `enroll::tests::resume_of_a_repository_whose_path_is_gone_flags_it_moved_and_stays_paused` | 0.2 | real Git (temp repos) | repository enrollment | fast |
 | `enroll::tests::the_real_volume_probe_accepts_a_repository_on_this_volume` | 0.2 | real Git (temp repos) | repository enrollment | fast |
-| `registry::tests::coverage_and_activity_updates_persist` | 0.1 | none | registry store | fast |
-| `registry::tests::delete_database_and_rebuild_an_equal_registry` | 0.1 | none | registry store | fast |
-| `server::tests::a_slow_subscriber_drops_events_then_gets_a_resync` | 0.1 | none | API server | fast |
+| `server::repos_tests::unknown_repositories_and_bad_ids_are_refused` | 0.1 | real Git (temp repos) | repo actions over the API | fast |
+| `server::tests::a_broken_registry_is_registry_unavailable_without_internals` | 0.1 | none | API server | fast |
 | `coverage::tests::wire_values_validate_against_the_schema` | 0.1 | none | API schema coverage | fast |
 | `registry::tests::apply_keeps_owner_state_and_drops_worktrees_git_no_longer_lists` | 0.1 | none | registry store | fast |
-| `registry::tests::apply_settings_writes_app_and_repo_changes_together` | 0.1 | none | registry store | fast |
-| `registry::tests::counters_add_and_persist` | 0.1 | none | registry store | fast |
-| `registry::tests::journal_is_append_only_ordered_and_durable_across_reopen` | 0.1 | none | registry store | fast |
+| `registry::tests::coverage_and_activity_updates_persist` | 0.1 | none | registry store | fast |
 | `registry::tests::removing_a_repo_removes_its_dependents_only` | 0.1 | none | registry store | fast |
-| `server::repos_tests::unknown_repositories_and_bad_ids_are_refused` | 0.1 | real Git (temp repos) | repo actions over the API | fast |
-| `server::tests::not_implemented_matches_its_golden_and_is_a_declared_transport_error` | 0.1 | none | API server | fast |
-| `server::tests::only_subscribed_topics_and_changes_that_happened_are_delivered` | 0.1 | none | API server | fast |
-| `server::tests::settings_get_defaults_then_set_and_get_round_trip` | 0.1 | none | API server | fast |
-| `server::tests::subscribe_validates_topics` | 0.1 | none | API server | fast |
-| `server::tests::wrong_version_is_refused_with_the_typed_error` | 0.1 | none | API server | fast |
-| `registry::tests::offline_or_moved_repo_never_loses_rows_and_missing_is_not_removed` | 0.1 | none | registry store | fast |
 | `server::repos_tests::resume_on_an_offline_volume_changes_nothing_and_writes_no_marker` | 0.1 | real Git (temp repos) | repo actions over the API | fast |
-| `server::tests::a_broken_registry_is_registry_unavailable_without_internals` | 0.1 | none | API server | fast |
-| `server::tests::events_follow_the_response_in_order_with_increasing_seq` | 0.1 | none | API server | fast |
+| `server::tests::a_slow_subscriber_drops_events_then_gets_a_resync` | 0.1 | none | API server | fast |
 | `server::tests::settings_errors_are_typed_and_nothing_is_half_applied` | 0.1 | none | API server | fast |
-| `server::tests::unimplemented_methods_never_return_a_result` | 0.1 | none | API server | fast |
-| `registry::tests::apply_settings_rolls_back_every_write_when_one_fails_midway` | 0.1 | none | registry store | fast |
-| `registry::tests::journal_read_failure_is_an_error_not_an_empty_list` | 0.1 | none | registry store | fast |
-| `registry::tests::migrate_down_removes_everything_and_up_again_works` | 0.1 | none | registry store | fast |
-| `registry::tests::moving_a_repo_keeps_its_id_and_rows` | 0.1 | none | registry store | fast |
-| `registry::tests::pending_adoption_add_list_resolve` | 0.1 | none | registry store | fast |
-| `registry::tests::settings_inherit_override_and_clear` | 0.1 | none | registry store | fast |
-| `server::repos_tests::live_tests::without_the_live_loops_launchers_and_delegations_are_empty` | 0.1 | real Git (temp repos) | live repo actions | fast |
-| `server::tests::a_request_without_id_is_a_notification_and_gets_no_reply` | 0.1 | none | API server | fast |
+| `registry::tests::delete_database_and_rebuild_an_equal_registry` | 0.1 | none | registry store | fast |
 | `server::tests::disconnect_removes_subscriptions_and_a_closed_queue_is_pruned` | 0.1 | none | API server | fast |
-| `registry::tests::apply_settings_for_an_unknown_repo_changes_nothing` | 0.0 | none | registry store | fast |
-| `registry::tests::applying_the_same_facts_twice_changes_nothing` | 0.0 | none | registry store | fast |
-| `registry::tests::facts_source_failure_leaves_registry_untouched` | 0.0 | none | registry store | fast |
-| `registry::tests::refuses_database_from_a_newer_schema` | 0.0 | none | registry store | fast |
-| `registry::tests::repo_and_worktree_round_trip_exactly` | 0.0 | none | registry store | fast |
+| `enroll::tests::resume_of_an_offline_volume_changes_nothing` | 0.1 | real Git (temp repos) | repository enrollment | fast |
+| `registry::tests::apply_settings_rolls_back_every_write_when_one_fails_midway` | 0.1 | none | registry store | fast |
+| `registry::tests::apply_settings_writes_app_and_repo_changes_together` | 0.1 | none | registry store | fast |
+| `registry::tests::journal_is_append_only_ordered_and_durable_across_reopen` | 0.1 | none | registry store | fast |
+| `registry::tests::pending_adoption_add_list_resolve` | 0.1 | none | registry store | fast |
+| `registry::tests::repo_and_worktree_round_trip_exactly` | 0.1 | none | registry store | fast |
+| `registry::tests::settings_inherit_override_and_clear` | 0.1 | none | registry store | fast |
+| `server::tests::events_follow_the_response_in_order_with_increasing_seq` | 0.1 | none | API server | fast |
+| `server::tests::settings_get_defaults_then_set_and_get_round_trip` | 0.1 | none | API server | fast |
+| `server::tests::unimplemented_methods_never_return_a_result` | 0.1 | none | API server | fast |
+| `registry::tests::counters_add_and_persist` | 0.0 | none | registry store | fast |
+| `registry::tests::journal_read_failure_is_an_error_not_an_empty_list` | 0.0 | none | registry store | fast |
+| `registry::tests::migrate_down_removes_everything_and_up_again_works` | 0.0 | none | registry store | fast |
+| `registry::tests::moving_a_repo_keeps_its_id_and_rows` | 0.0 | none | registry store | fast |
+| `registry::tests::offline_or_moved_repo_never_loses_rows_and_missing_is_not_removed` | 0.0 | none | registry store | fast |
+| `server::repos_tests::live_tests::without_the_live_loops_launchers_and_delegations_are_empty` | 0.0 | real Git (temp repos) | live repo actions | fast |
 | `server::tests::a_line_of_exactly_the_limit_is_accepted_and_one_more_byte_is_not` | 0.0 | none | API server | fast |
-| `server::tests::a_line_that_is_not_utf8_gets_a_parse_error_and_the_connection_lives` | 0.0 | none | API server | fast |
+| `server::tests::a_request_without_id_is_a_notification_and_gets_no_reply` | 0.0 | none | API server | fast |
 | `server::tests::an_oversized_request_is_refused_and_the_connection_closed` | 0.0 | none | API server | fast |
 | `server::tests::end_to_end_over_a_unix_socket` | 0.0 | none | API server | fast |
 | `server::tests::envelope_errors_match_the_goldens` | 0.0 | none | API server | fast |
-| `tests::startup_creates_private_directories_and_a_second_daemon_stops_early` | 0.0 | none | daemon unit tests | fast |
-| `coverage::tests::the_ledger_is_bounded` | 0.0 | none | API schema coverage | fast |
-| `enroll::tests::resume_of_an_offline_volume_changes_nothing` | 0.0 | real Git (temp repos) | repository enrollment | fast |
-| `registry::tests::journal_commits_are_fully_synced` | 0.0 | none | registry store | fast |
+| `server::tests::not_implemented_matches_its_golden_and_is_a_declared_transport_error` | 0.0 | none | API server | fast |
+| `server::tests::only_subscribed_topics_and_changes_that_happened_are_delivered` | 0.0 | none | API server | fast |
+| `server::tests::subscribe_validates_topics` | 0.0 | none | API server | fast |
+| `server::tests::wrong_version_is_refused_with_the_typed_error` | 0.0 | none | API server | fast |
+| `registry::tests::apply_settings_for_an_unknown_repo_changes_nothing` | 0.0 | none | registry store | fast |
+| `registry::tests::applying_the_same_facts_twice_changes_nothing` | 0.0 | none | registry store | fast |
+| `registry::tests::facts_source_failure_leaves_registry_untouched` | 0.0 | none | registry store | fast |
 | `registry::tests::journal_rejects_oversized_names_that_could_carry_content` | 0.0 | none | registry store | fast |
 | `registry::tests::open_creates_latest_schema_in_wal_mode` | 0.0 | none | registry store | fast |
+| `registry::tests::refuses_database_from_a_newer_schema` | 0.0 | none | registry store | fast |
 | `registry::tests::two_repos_cannot_claim_one_common_dir` | 0.0 | none | registry store | fast |
-| `spool::tests::a_huge_file_is_read_from_its_tail_and_whole_lines_only` | 0.0 | none | spool reader | fast |
-| `marker::tests::write_then_read_round_trips_with_the_exact_bytes` | 0.0 | none | enable marker | fast |
 | `registry::tests::unknown_worktree_or_repo_is_not_found_not_ignored` | 0.0 | none | registry store | fast |
+| `server::tests::a_line_that_is_not_utf8_gets_a_parse_error_and_the_connection_lives` | 0.0 | none | API server | fast |
+| `spool::tests::a_huge_file_is_read_from_its_tail_and_whole_lines_only` | 0.0 | none | spool reader | fast |
+| `coverage::tests::the_ledger_is_bounded` | 0.0 | none | API schema coverage | fast |
+| `marker::tests::write_then_read_round_trips_with_the_exact_bytes` | 0.0 | none | enable marker | fast |
+| `registry::tests::journal_commits_are_fully_synced` | 0.0 | none | registry store | fast |
+| `tests::startup_creates_private_directories_and_a_second_daemon_stops_early` | 0.0 | none | daemon unit tests | fast |
+| `adopt::tests::the_module_never_calls_reshare_or_writes_files` | 0.0 | real Git (temp repos) | detect-and-report of existing worktrees (2.7r) | fast |
 | `coverage::tests::a_far_future_event_does_not_erase_earlier_ones` | 0.0 | none | API schema coverage | fast |
 | `coverage::tests::a_future_launcher_hit_does_not_pin_last_seen` | 0.0 | none | API schema coverage | fast |
 | `coverage::tests::classify_table` | 0.0 | none | API schema coverage | fast |
