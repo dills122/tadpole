@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import TreepoolClient
+import TreepoolEnroll
 import TreepoolRepos
 import TreepoolWorktrees
 
@@ -22,6 +23,18 @@ public final class AppModel {
         ConnectionBanner.make(state: connection, launchAgent: launchAgent)
     }
 
+    /// The enroll, pause, resume and remove-from-Tadpole dialog (item 3.4). Nothing reaches
+    /// the daemon before its confirm button.
+    @ObservationIgnored public let repoDialog: RepoDialogModel
+    /// The remove-worktree dialog: dry-run preview, then confirm.
+    @ObservationIgnored public let removeWorktree: RemoveWorktreeModel
+    /// The launcher coverage screen is open.
+    public private(set) var showingCoverage = false
+
+    /// Launcher coverage, worded from the last `diagnostics.status`. Nil until the daemon
+    /// has answered, so nothing is claimed without data.
+    public var coverage: CoverageExplanation? { status.map { CoverageExplanation.make(status: $0) } }
+
     /// The All repositories list. Fed by the same client; refetches on daemon events.
     @ObservationIgnored public let repos: ReposModel
 
@@ -33,6 +46,9 @@ public final class AppModel {
         self.client = client
         self.registrar = registrar
         self.repos = ReposModel(source: DaemonReposSource(client: client), actions: DaemonRepoActions(client: client))
+        self.repoDialog = RepoDialogModel(
+            actions: DaemonRepoActions(client: client), coverage: DaemonCoverageSource(client: client))
+        self.removeWorktree = RemoveWorktreeModel(performer: DaemonWorktreeRemoval(client: client))
         self.connection = client.state
         self.launchAgent = registrar.status()
     }
@@ -57,6 +73,8 @@ public final class AppModel {
         for t in tasks { t.cancel() }
         tasks = []
         repos.stop()
+        repoDialog.cancel()
+        removeWorktree.cancel()
         closeRepo()
         await client.stop()
     }
@@ -81,6 +99,36 @@ public final class AppModel {
         worktrees?.stop()
         worktrees = nil
     }
+
+    // MARK: Dialogs and coverage
+
+    /// A repository row's menu: opens the review dialog. Sends nothing. An id the list does
+    /// not hold opens nothing.
+    public func requestRepoAction(_ kind: RepoActionKind, repoId: String) async {
+        guard let row = repos.presentation.groups.flatMap(\.rows).first(where: { $0.id == repoId }) else { return }
+        let action: RepoAction
+        switch kind {
+        case .pause: action = .pause(row.ref)
+        case .resume: action = .resume(row.ref)
+        case .remove: action = .remove(row.ref)
+        }
+        await repoDialog.open(action)
+    }
+
+    /// "Enroll a repository…": opens the path step. Sends nothing.
+    public func startEnroll() { repoDialog.startEnroll() }
+
+    /// A worktree row's remove button: asks the daemon for a dry run only.
+    public func requestRemoveWorktree(worktreeId: String) async { await removeWorktree.open(worktreeId: worktreeId) }
+
+    /// After a dialog closes the lists are read again, whether or not anything changed.
+    public func dialogClosed() async {
+        await repos.refresh()
+        await worktrees?.refresh()
+        await refreshStatus()
+    }
+
+    public func showCoverage(_ show: Bool) { showingCoverage = show }
 
     /// User clicked "Start service". The only path that registers the launchd agent.
     public func startService() {

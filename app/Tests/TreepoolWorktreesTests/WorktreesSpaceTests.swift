@@ -5,7 +5,7 @@ import TreepoolClient
 
 /// Space is shown as "unknown" whenever the daemon has not measured it, never as 0 B.
 final class WorktreesSpaceTests: XCTestCase {
-    func worktrees(space: [String: Int]) throws -> [Worktree] {
+    func worktrees(space: [String: Int], unmeasurable: (files: Int, upper: Int) = (0, 0)) throws -> [Worktree] {
         var url = URL(fileURLWithPath: #filePath)
         for _ in 0..<4 { url.deleteLastPathComponent() }
         let data = try Data(contentsOf: url.appendingPathComponent("api/golden/worktrees.list.response.json"))
@@ -14,7 +14,7 @@ final class WorktreesSpaceTests: XCTestCase {
         var list = try XCTUnwrap(result["worktrees"] as? [[String: Any]])
         // D3c (#72) made `unmeasurable` a required part of `space`; none here, so zero files.
         var wire: [String: Any] = space
-        wire["unmeasurable"] = ["files": 0, "allocated_upper_bound_bytes": 0]
+        wire["unmeasurable"] = ["files": unmeasurable.files, "allocated_upper_bound_bytes": unmeasurable.upper]
         for i in list.indices { list[i]["space"] = wire }
         result["worktrees"] = list
         doc["result"] = result
@@ -43,6 +43,28 @@ final class WorktreesSpaceTests: XCTestCase {
         XCTAssertEqual(row.reclaimText, "48.0 MB reclaimable")
         XCTAssertEqual(row.details.first { $0.label == "space" }?.value,
                        "shared 0 B, private 2.4 GB, reclaimable 48.0 MB")
+    }
+
+    func testUnmeasurableFilesAreCountedNotHiddenAndNotAddedToTheNumbers() throws {
+        let p = WorktreesPresentation.make(worktrees: try worktrees(
+            space: ["shared_bytes": 1_000_000, "private_bytes": 2_000_000, "estimated_reclaimable_bytes": 0],
+            unmeasurable: (files: 3, upper: 12_000)))
+        let row = try XCTUnwrap(p.rows.first)
+        XCTAssertEqual(row.spaceText, "2.0 MB private, 1.0 MB shared, 3 files not measured")
+        XCTAssertEqual(row.details.first { $0.label == "space" }?.value,
+                       "shared 1.0 MB, private 2.0 MB, reclaimable 0 B; 3 files could not be measured "
+                       + "(at most 12.0 KB allocated, not counted above)")
+    }
+
+    func testOnlyUnmeasurableFilesIsNotMeasuredNeverZero() throws {
+        let p = WorktreesPresentation.make(worktrees: try worktrees(
+            space: ["shared_bytes": 0, "private_bytes": 0, "estimated_reclaimable_bytes": 0],
+            unmeasurable: (files: 1, upper: 4096)))
+        let row = try XCTUnwrap(p.rows.first)
+        XCTAssertEqual(row.spaceText, "space not measured (1 file)")
+        let detail = try XCTUnwrap(row.details.first { $0.label == "space" }?.value)
+        XCTAssertTrue(detail.hasPrefix("not measured: 1 file could not be measured"))
+        XCTAssertFalse(row.spaceText.contains("0 B"))
     }
 
     func testGoldenListShowsTheDaemonsSpaceFields() throws {

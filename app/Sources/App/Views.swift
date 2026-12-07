@@ -1,5 +1,6 @@
 import SwiftUI
 import TreepoolClient
+import TreepoolEnroll
 import TreepoolRepos
 import TreepoolWorktrees
 
@@ -59,6 +60,48 @@ public struct MenuBarContentView: View {
 
     public init(model: AppModel) { self.model = model }
 
+    /// One screen at a time. A dialog replaces the list inline, so it is still there if the
+    /// menu bar window closes and opens again.
+    @ViewBuilder private var content: some View {
+        if model.repoDialog.isOpen {
+            Divider()
+            RepoDialogView(model: model.repoDialog)
+        } else if model.removeWorktree.isOpen {
+            Divider()
+            RemoveWorktreeView(model: model.removeWorktree)
+        } else if model.showingCoverage {
+            Divider()
+            Button { model.showCoverage(false) } label: { Label("Back", systemImage: "chevron.left") }
+                .buttonStyle(.link)
+            ScrollView {
+                LauncherCoverageView(explanation: model.coverage).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 360)
+        } else if let detail = model.worktrees {
+            Divider()
+            Button { model.closeRepo() } label: {
+                Label("All repositories", systemImage: "chevron.left")
+            }
+            .buttonStyle(.link)
+            Text(model.selectedRepoName ?? "Repository").font(.headline)
+            ScrollView {
+                WorktreesView(model: detail, onRemove: { id in Task { await model.requestRemoveWorktree(worktreeId: id) } })
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 360)
+        } else if model.repos.hasLoaded {
+            Divider()
+            ScrollView {
+                ReposView(
+                    model: model.repos, onSelect: { model.selectRepo($0) },
+                    onEnroll: { model.startEnroll() },
+                    onRowRequest: { kind, id in Task { await model.requestRepoAction(kind, repoId: id) } })
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 360)
+        }
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
@@ -89,30 +132,21 @@ public struct MenuBarContentView: View {
                     Label("\(status.attention.count) need attention", systemImage: "bell.badge")
                         .font(.callout)
                 }
-            }
-            if let detail = model.worktrees {
-                Divider()
-                Button { model.closeRepo() } label: {
-                    Label("All repositories", systemImage: "chevron.left")
+                if !model.showingCoverage, !model.repoDialog.isOpen, !model.removeWorktree.isOpen {
+                    Button { model.showCoverage(true) } label: { Label("Launcher coverage", systemImage: "checkmark.shield") }
+                        .buttonStyle(.link)
                 }
-                .buttonStyle(.link)
-                Text(model.selectedRepoName ?? "Repository").font(.headline)
-                ScrollView { WorktreesView(model: detail).frame(maxWidth: .infinity, alignment: .leading) }
-                    .frame(maxHeight: 360)
-            } else if model.repos.hasLoaded {
-                Divider()
-                ScrollView {
-                    ReposView(model: model.repos, onSelect: { model.selectRepo($0) })
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 360)
             }
+            content
             Divider()
             Button("Quit Tadpole") { NSApplication.shared.terminate(nil) }
                 .keyboardShortcut("q")
         }
         .padding(12)
         .frame(width: 320)
+        // A closed dialog may have changed something; read the lists again.
+        .onChange(of: model.repoDialog.isOpen) { _, open in if !open { Task { await model.dialogClosed() } } }
+        .onChange(of: model.removeWorktree.isOpen) { _, open in if !open { Task { await model.dialogClosed() } } }
     }
 }
 
