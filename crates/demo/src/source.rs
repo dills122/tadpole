@@ -23,9 +23,14 @@ pub struct Source {
     pub common_dir: PathBuf,
     /// `HEAD` as a full commit id.
     pub head: String,
-    /// Tracked files at `HEAD` that exist in the working tree.
+    /// Files in the checkout the demo materializes: the larger of the files
+    /// present in the working tree and the blobs in `HEAD`'s tree.
     pub tracked_files: u64,
-    /// Bytes allocated to those files (`st_blocks * 512`, each inode once).
+    /// Conservative size of that checkout: the larger of the allocation of the
+    /// tracked files now present (`st_blocks * 512`, each inode once) and the
+    /// allocation of every blob in `HEAD`'s tree (uncompressed size rounded up
+    /// to a 4 KiB block). The copy is made from `HEAD`, so a sparse checkout or
+    /// a deleted or truncated file (`--allow-dirty`) must not shrink it.
     pub tracked_alloc_bytes: u64,
     /// Bytes allocated to the Git common directory.
     pub git_alloc_bytes: u64,
@@ -128,15 +133,46 @@ pub fn inspect(git: &PlainGit, path: &Path, allow_dirty: bool) -> Result<Source,
             }
         }
     }
+    let tree = git.run_bytes(&toplevel, &["ls-tree", "-r", "-l", "-z", "HEAD"])?;
+    let (head_files, head_alloc) = head_checkout_size(&tree);
     Ok(Source {
         toplevel,
         git_alloc_bytes: dir_alloc(&common_dir),
         common_dir,
         head,
-        tracked_files: files,
-        tracked_alloc_bytes: alloc,
+        tracked_files: files.max(head_files),
+        tracked_alloc_bytes: alloc.max(head_alloc),
         dirty_allowed: dirty,
     })
+}
+
+/// Allocation unit assumed for a file of `HEAD`'s tree (APFS block).
+const BLOCK: u64 = 4096;
+
+/// `(files, bytes)` of the checkout described by `git ls-tree -r -l -z`
+/// output: every blob counted at its uncompressed size rounded up to a block
+/// (an empty blob takes none). Submodule entries (no blob size) and anything
+/// unparsable are skipped. Compression on disk can only make the real
+/// allocation smaller, so this is an upper bound.
+pub fn head_checkout_size(ls_tree: &[u8]) -> (u64, u64) {
+    let (mut files, mut bytes) = (0u64, 0u64);
+    for rec in ls_tree.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let Some(tab) = rec.iter().position(|b| *b == b'\t') else {
+            continue;
+        };
+        let meta = String::from_utf8_lossy(&rec[..tab]);
+        let mut f = meta.split_whitespace();
+        let (_mode, kind, _oid, size) = (f.next(), f.next(), f.next(), f.next());
+        if kind != Some("blob") {
+            continue;
+        }
+        let Some(size) = size.and_then(|s| s.parse::<u64>().ok()) else {
+            continue;
+        };
+        files += 1;
+        bytes = bytes.saturating_add(size.div_ceil(BLOCK).saturating_mul(BLOCK));
+    }
+    (files, bytes)
 }
 
 fn abs(base: &Path, p: &str) -> PathBuf {
@@ -170,4 +206,30 @@ pub fn dir_alloc(dir: &Path) -> u64 {
         }
     }
     total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn head_size_rounds_blobs_up_and_skips_submodules() {
+        let out = b"100644 blob aaaa       1\ta.txt\0\
+                    100755 blob bbbb    4096\tdir/b.sh\0\
+                    100644 blob cccc    4097\tc\0\
+                    100644 blob dddd       0\tempty\0\
+                    160000 commit eeee       -\tsub\0\
+                    120000 blob ffff      11\tlink\0";
+        let (files, bytes) = head_checkout_size(out);
+        assert_eq!(files, 5);
+        // a.txt, b.sh, c (two blocks), link; the empty blob takes none.
+        assert_eq!(bytes, 4096 + 4096 + 8192 + 4096);
+    }
+
+    #[test]
+    fn head_size_ignores_garbage() {
+        assert_eq!(head_checkout_size(b""), (0, 0));
+        assert_eq!(head_checkout_size(b"no tab here\0"), (0, 0));
+        assert_eq!(head_checkout_size(b"100644 blob x notanumber\tp\0"), (0, 0));
+    }
 }

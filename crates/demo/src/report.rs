@@ -112,14 +112,16 @@ impl Report {
                 .all(|p| p.differs.is_empty() && p.status_clean)
     }
 
-    /// `(saved_bytes, percent)` when both arms were measured the same way.
-    pub fn savings(&self) -> Option<(u64, f64)> {
+    /// `(difference_bytes, percent)` of plain Git's disk use that Tadpole
+    /// saved, when both arms were measured the same way. Signed: negative means
+    /// Tadpole used MORE disk, and the percentage is then negative too.
+    pub fn savings(&self) -> Option<(i64, f64)> {
         let (p, c) = (self.plain.used_bytes?, self.clone.used_bytes?);
         if p == 0 || self.plain.measure != self.clone.measure {
             return None;
         }
-        let saved = p.saturating_sub(c);
-        Some((saved, saved as f64 / p as f64 * 100.0))
+        let diff = i64::try_from(p).ok()? - i64::try_from(c).ok()?;
+        Some((diff, diff as f64 / p as f64 * 100.0))
     }
 }
 
@@ -237,11 +239,18 @@ pub fn to_text(r: &Report) -> String {
     );
     let _ = writeln!(s);
     match r.savings() {
-        Some((saved, pct)) => {
+        Some((diff, pct)) if diff < 0 => {
+            let _ = writeln!(
+                s,
+                "Savings      {pct:.1}%  ({} MORE disk for {n} worktrees: shared storage used more than plain Git here)",
+                bytes(diff.unsigned_abs())
+            );
+        }
+        Some((diff, pct)) => {
             let _ = writeln!(
                 s,
                 "Savings      {pct:.1}%  ({} less disk for {n} worktrees)",
-                bytes(saved)
+                bytes(diff.unsigned_abs())
             );
         }
         None => {
@@ -394,6 +403,11 @@ pub fn to_json(r: &Report) -> String {
         "tadpole": arm_json(&r.clone, r.worktrees),
         "savings_bytes": savings.map(|s| s.0),
         "savings_percent": savings.map(|s| s.1),
+        "disk_difference": savings.map(|s| match s.0.cmp(&0) {
+            std::cmp::Ordering::Greater => "less",
+            std::cmp::Ordering::Less => "more",
+            std::cmp::Ordering::Equal => "equal",
+        }),
         "parity": {
             "ok": r.parity_ok(),
             "worktrees": r.parity.iter().map(|p| json!({
@@ -494,6 +508,25 @@ mod tests {
     }
 
     #[test]
+    fn clone_using_more_disk_is_a_negative_saving_shown_in_text_and_json() {
+        let r = report(
+            arm(&[1.0], Some(1000), Measure::FreeSpace),
+            arm(&[1.0], Some(1250), Measure::FreeSpace),
+        );
+        let (saved, pct) = r.savings().unwrap();
+        assert_eq!(saved, -250);
+        assert!((pct + 25.0).abs() < 1e-9, "{pct}");
+        let t = to_text(&r);
+        assert!(t.contains("-25.0%"), "{t}");
+        assert!(t.contains("250 B MORE disk"), "{t}");
+        assert!(!t.contains("less disk"), "{t}");
+        let v: Value = serde_json::from_str(&to_json(&r)).unwrap();
+        assert_eq!(v["savings_bytes"], -250);
+        assert_eq!(v["disk_difference"], "more");
+        assert!((v["savings_percent"].as_f64().unwrap() + 25.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn text_has_the_table_and_the_caveats() {
         let t = to_text(&report(
             arm(&[10.0, 20.0], Some(2048), Measure::FreeSpace),
@@ -533,6 +566,7 @@ mod tests {
         );
         let v: Value = serde_json::from_str(&to_json(&r)).unwrap();
         assert_eq!(v["savings_bytes"], 750);
+        assert_eq!(v["disk_difference"], "less");
         assert_eq!(v["parity"]["ok"], true);
         assert!(v["label"].as_str().unwrap().contains("measured"));
     }

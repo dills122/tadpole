@@ -6,6 +6,7 @@
 //! shared lock keeps the leftover check honest.
 
 use std::collections::BTreeMap;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
@@ -124,7 +125,7 @@ fn image_run_creates_compares_and_cleans_up() {
         "shared storage must use less disk: plain {p} clone {c}"
     );
     let (saved, pct) = r.savings().unwrap();
-    assert_eq!(saved, p - c);
+    assert_eq!(saved, p as i64 - c as i64);
     assert!(pct > 0.0 && pct <= 100.0);
 
     let text = to_text(&r);
@@ -291,4 +292,63 @@ fn a_run_never_changes_global_git_config_or_path() {
     // The source repository's own config gains no entries from the demo.
     let cfg = std::fs::read_to_string(fx.root.join(".git/config")).unwrap();
     assert!(!cfg.contains("demo-"), "{cfg}");
+}
+
+#[test]
+fn checkout_is_sized_from_head_not_from_the_working_files() {
+    let _g = serial();
+    let (_dir, fx) = fixture(FixtureKind::SmallFiles);
+    let git = treepool_demo::gitcmd::PlainGit::new(std::env::temp_dir());
+    let listed = git.run_bytes(&fx.root, &["ls-files", "-z"]).unwrap();
+    let mut logical = 0u64;
+    for rel in listed.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let p = fx.root.join(std::ffi::OsStr::from_bytes(rel));
+        if let Ok(m) = std::fs::symlink_metadata(&p) {
+            if m.is_file() {
+                logical += m.len();
+            }
+        }
+    }
+    assert!(logical > 0);
+    // Delete every tracked file from the working tree (a sparse checkout or a
+    // locally deleted file looks the same to a size walk of the files).
+    for rel in listed.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let _ = std::fs::remove_file(fx.root.join(std::ffi::OsStr::from_bytes(rel)));
+    }
+    let src = treepool_demo::source::inspect(&git, &fx.root, true).unwrap();
+    assert!(
+        src.tracked_alloc_bytes >= logical,
+        "sized {} bytes for a HEAD checkout of at least {logical}",
+        src.tracked_alloc_bytes
+    );
+    assert!(src.tracked_files > 0);
+    // And the plan, which feeds both the image size and the host-space guard
+    // (with or without an image), grows with it.
+    let plan = treepool_demo::plan_space(src.repo_bytes(), src.tracked_alloc_bytes, 5, false);
+    assert!(plan.required_bytes >= 2 * src.repo_bytes());
+}
+
+#[test]
+fn a_source_branch_named_like_a_demo_branch_does_not_abort_the_run() {
+    let _g = serial();
+    let (_dir, fx) = fixture(FixtureKind::SmallFiles);
+    // The clone keeps the checked-out branch as a local branch, so `demo-1`
+    // would collide with `git worktree add -b demo-1`.
+    for args in [
+        &["checkout", "-q", "-b", "demo-1"][..],
+        &["branch", "demo-2/x"][..],
+    ] {
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(&fx.root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap()
+            .success());
+    }
+    let mut o = opts(&fx.root, 3);
+    o.no_image = true;
+    let r = run(&o, &never()).expect("demo run with colliding branch names");
+    assert_eq!(r.clone.by_clone, 3, "delegated: {:?}", r.clone.delegated);
+    assert!(r.parity_ok(), "parity: {:?}", r.parity);
 }
