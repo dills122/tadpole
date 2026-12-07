@@ -360,22 +360,28 @@ pub fn cleanup_command(root: &std::path::Path) -> String {
 ///
 /// 1. while the mount point is still a mount (a directory on a different device from its
 ///    parent), detach it, with `-force` from the sixth try, waiting 2 s between tries;
-/// 2. eject the image if it is still attached as a device after being unmounted;
-/// 3. delete the directory only when the mount point is verified not to be a mount,
-///    otherwise say so and fail without touching it.
+/// 2. if the image is still attached as a device after being unmounted, eject it: plain
+///    first, `-force` only if that failed;
+/// 3. delete the directory only when `hdiutil info` has been read again and no longer
+///    lists the image **and** the mount point is not a mount. Otherwise (still mounted,
+///    still attached, or `hdiutil info` unreadable) say so and fail without touching it:
+///    deleting the image file of an attached device strands the device.
 ///
 /// Running it twice is harmless: a directory that is already gone is already clean.
 fn image_cleanup(mnt: &std::path::Path, dir: &std::path::Path) -> String {
     const TEMPLATE: &str = concat!(
         "( m() { [ -d '@M@' ] && [ \"$(stat -f %d '@M@')\" != \"$(stat -f %d '@D@')\" ]; }; ",
+        "dev() { o=$(hdiutil info) || return 1; ",
+        "printf '%s\\n' \"$o\" | awk '/^image-path/{on=index($0,\"@N@\")>0} on && /^\\/dev\\/disk[0-9]+[ \\t]/{print $1; exit}'; }; ",
         "i=0; ",
         "while m && [ $i -lt 10 ]; do ",
         "i=$((i+1)); ",
         "if [ $i -gt 5 ]; then hdiutil detach -force '@M@'; else hdiutil detach '@M@'; fi || sleep 2; ",
         "done; ",
-        "d=$(hdiutil info | awk '/^image-path/{on=index($0,\"@N@\")>0} on && /^\\/dev\\/disk[0-9]+[ \\t]/{print $1; exit}'); ",
-        "[ -z \"$d\" ] || hdiutil detach \"$d\" -force; ",
-        "if m; then echo \"still mounted, not removing '@D@'\" >&2; false; else rm -rf '@D@'; fi )"
+        "d=$(dev) || { echo \"cannot read hdiutil info, not removing '@D@'\" >&2; exit 1; }; ",
+        "if [ -n \"$d\" ]; then hdiutil detach \"$d\" || hdiutil detach -force \"$d\"; fi; ",
+        "d=$(dev) || { echo \"cannot read hdiutil info, not removing '@D@'\" >&2; exit 1; }; ",
+        "if m || [ -n \"$d\" ]; then echo \"still mounted or attached, not removing '@D@'\" >&2; false; else rm -rf '@D@'; fi )"
     );
     let name = dir
         .file_name()
@@ -626,6 +632,15 @@ mod tests {
             "{c}"
         );
         assert!(c.contains(r#"index($0,"treepool-volume-1-2-3")"#), "{c}");
+        // The `rm` is reached only after `hdiutil info` was read a second time, and the
+        // eject is plain before forced.
+        let rm = c.find("rm -rf '/tmp/treepool-volume-1-2-3'").unwrap();
+        assert_eq!(c[..rm].matches("d=$(dev)").count(), 2, "{c}");
+        assert!(
+            c.contains(r#"hdiutil detach "$d" || hdiutil detach -force "$d""#),
+            "{c}"
+        );
+        assert!(!c.contains(r#"detach "$d" -force;"#), "{c}");
         assert!(!c.contains("&& rm -rf"), "{c}");
         let scratch = std::path::Path::new("/tmp/treepool-demo-arena-1");
         assert_eq!(

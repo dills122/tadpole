@@ -330,6 +330,86 @@ fn the_printed_cleanup_never_removes_a_directory_that_is_still_a_mount() {
     drop(v); // the real `Drop` detaches it for real
 }
 
+/// Puts a fake `hdiutil` first on `PATH`: `info` is the real one, every other command fails
+/// as a busy volume would.
+fn hdiutil_that_cannot_detach() -> ScratchDir {
+    let fake = ScratchDir::new("demo-fake-hdiutil-info").unwrap();
+    let p = fake.path().join("hdiutil");
+    std::fs::write(
+        &p,
+        "#!/bin/sh\nif [ \"$1\" = info ]; then exec /usr/bin/hdiutil info; fi\necho 'hdiutil: couldn'\\''t eject \"disk9\" - Resource busy' >&2\nexit 16\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let sleep = fake.path().join("sleep");
+    std::fs::write(&sleep, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&sleep, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fake
+}
+
+/// PR #114 review: a cleanup that unmounts but cannot eject must not delete the image
+/// its device is still attached to.
+#[test]
+fn the_printed_cleanup_keeps_the_directory_when_the_device_will_not_eject() {
+    let _g = serial();
+    let Some(v) = keep_volume_or_skip("the_printed_cleanup_keeps_the_directory") else {
+        return;
+    };
+    let mnt = v.mount_path().to_path_buf();
+    let dir = mnt.parent().unwrap().to_path_buf();
+    let un = Command::new("diskutil")
+        .arg("unmount")
+        .arg(&mnt)
+        .output()
+        .unwrap();
+    assert!(un.status.success(), "{}", text(&un));
+    assert!(
+        image_attached(&dir),
+        "setup: image should still be attached"
+    );
+    let fake = hdiutil_that_cannot_detach();
+    let out = sh(&cleanup_command(&mnt), Some(fake.path()));
+    assert!(!out.status.success(), "must say it failed: {}", text(&out));
+    assert!(
+        dir.join("vol.sparseimage").exists(),
+        "deleted the image of an attached device: {}",
+        text(&out)
+    );
+    assert!(image_attached(&dir));
+    drop(v); // the real `Drop` ejects it for real and removes the directory
+    assert!(!dir.exists() && !image_attached(&dir));
+}
+
+/// The backstop that removes a leftover volume directory checks the mount only; it must
+/// also leave the directory of an image that is unmounted but still attached.
+#[test]
+fn the_leftover_backstop_never_removes_the_directory_of_an_attached_image() {
+    use treepool_demo::arm::remove_dir_if_unmounted;
+    let _g = serial();
+    let Some(v) = keep_volume_or_skip("the_leftover_backstop_never_removes") else {
+        return;
+    };
+    let mnt = v.mount_path().to_path_buf();
+    let dir = mnt.parent().unwrap().to_path_buf();
+    let un = Command::new("diskutil")
+        .arg("unmount")
+        .arg(&mnt)
+        .output()
+        .unwrap();
+    assert!(un.status.success(), "{}", text(&un));
+    assert!(
+        image_attached(&dir),
+        "setup: image should still be attached"
+    );
+    assert!(
+        !remove_dir_if_unmounted(&mnt, &dir),
+        "removed the directory of an attached image"
+    );
+    assert!(dir.join("vol.sparseimage").exists());
+    drop(v);
+    assert!(!dir.exists() && !image_attached(&dir));
+}
+
 #[test]
 fn a_stop_request_cleans_up_and_exits_130() {
     let _g = serial();

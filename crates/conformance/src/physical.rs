@@ -640,16 +640,75 @@ fn device_of_image(info: &str, image: &Path) -> Option<String> {
     None
 }
 
-/// An image whose volume is already unmounted can still be attached as a
-/// device (a detach that failed after unmounting). Eject it, best effort;
-/// nothing to do when it is gone.
-fn eject_if_attached(tool: &str, image: &Path) {
-    let Ok(out) = Command::new(tool).arg("info").output() else {
-        return;
-    };
-    if let Some(dev) = device_of_image(&String::from_utf8_lossy(&out.stdout), image) {
-        let _ = Command::new(tool).args(["detach", &dev, "-force"]).output();
+/// Whether `image` is attached as a device, from `hdiutil info`. An `info` that cannot
+/// be run or fails is an error, never "not attached": a caller about to delete the
+/// image's directory must not take silence for a confirmation.
+fn image_attached_with(tool: &str, image: &Path) -> Result<bool, String> {
+    let out = Command::new(tool)
+        .arg("info")
+        .output()
+        .map_err(|e| format!("cannot run {tool} info: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{tool} info failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
+    Ok(device_of_image(&String::from_utf8_lossy(&out.stdout), image).is_some())
+}
+
+/// [`image_attached_with`] for the real `hdiutil`. Used by callers that are about to delete
+/// an image's directory and must not do it while the image is still a device.
+pub fn image_attached(image: &Path) -> Result<bool, String> {
+    image_attached_with("hdiutil", image)
+}
+
+/// An image whose volume is already unmounted can still be attached as a device (a detach
+/// that failed after unmounting). Eject it and **confirm**: a plain `detach <device>`
+/// first, `-force` only after the plain one left the device listed, and `Ok` only when
+/// `hdiutil info`, read again after the last attempt, no longer lists the image. Anything
+/// else, including an unreadable `info`, is an error and the caller must keep the image.
+fn eject_confirmed(tool: &str, image: &Path) -> Result<(), String> {
+    let device_of = || -> Result<Option<String>, String> {
+        let out = Command::new(tool)
+            .arg("info")
+            .output()
+            .map_err(|e| format!("cannot run {tool} info: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "{tool} info failed ({}): {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(device_of_image(
+            &String::from_utf8_lossy(&out.stdout),
+            image,
+        ))
+    };
+    let Some(dev) = device_of()? else {
+        return Ok(());
+    };
+    let mut last = String::new();
+    for force in [false, true] {
+        let mut args = vec!["detach".to_string(), dev.clone()];
+        if force {
+            args.push("-force".to_string());
+        }
+        match Command::new(tool).args(&args).output() {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => last = String::from_utf8_lossy(&o.stderr).trim().to_string(),
+            Err(e) => last = format!("cannot run {tool}: {e}"),
+        }
+        if device_of()?.is_none() {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "{} is still attached as {dev} after a plain and a forced detach ({last})",
+        image.display()
+    ))
 }
 
 /// How long `Drop` keeps trying to detach a volume that reports busy, in total.
@@ -708,32 +767,36 @@ fn detach_within(
     }
 }
 
+impl IsolatedVolume {
+    /// Detach the volume, eject its image if that is still attached as a device, and only
+    /// when `hdiutil info` confirms the image is gone delete the directory. On any error
+    /// the directory and its image are kept.
+    fn release(
+        &mut self,
+        tool: &str,
+        budget: Duration,
+        pause: Duration,
+        mounted: &dyn Fn(&Path) -> bool,
+    ) -> Result<(), String> {
+        // An empty mount means attach never succeeded.
+        if !self.mount.as_os_str().is_empty() {
+            detach_within(tool, &self.mount, budget, pause, mounted)?;
+        }
+        // Unmounted is not ejected: a detach that failed after unmounting leaves the
+        // image attached as a device, and deleting its backing file then strands it.
+        // An image that was never created has nothing to eject.
+        let image = self.dir.join("vol.sparseimage");
+        if image.exists() {
+            eject_confirmed(tool, &image)?;
+        }
+        fs::remove_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))
+    }
+}
+
 impl Drop for IsolatedVolume {
     fn drop(&mut self) {
-        // An empty mount means attach never succeeded.
-        let mut detached = self.mount.as_os_str().is_empty();
-        let mut why = String::new();
-        if !detached {
-            match detach_within(
-                "hdiutil",
-                &self.mount,
-                DETACH_BUDGET,
-                DETACH_PAUSE,
-                &is_mounted,
-            ) {
-                Ok(()) => {
-                    detached = true;
-                    // Unmounted is not ejected: a detach that failed after
-                    // unmounting leaves the image attached as a device.
-                    eject_if_attached("hdiutil", &self.dir.join("vol.sparseimage"));
-                }
-                Err(e) => why = e,
-            }
-        }
-        if detached {
-            let _ = fs::remove_dir_all(&self.dir);
-        } else {
-            // Never delete a directory that may still hold a live mount.
+        if let Err(why) = self.release("hdiutil", DETACH_BUDGET, DETACH_PAUSE, &is_mounted) {
+            // Never delete a directory that may still hold a live mount or an attached image.
             eprintln!(
                 "treepool physical: could not detach {} ({why}); leaving {} for manual cleanup. Holding it: {}",
                 self.mount.display(),
@@ -742,6 +805,14 @@ impl Drop for IsolatedVolume {
             );
         }
     }
+}
+
+/// Detach `mount`, eject the image at `image` if it is still attached, and confirm it is
+/// gone (see [`eject_confirmed`]). For test helpers that attach their own images: delete
+/// the image's directory only after this returned `Ok`.
+pub fn detach_and_confirm(mount: &Path, image: &Path) -> Result<(), String> {
+    detach_mount(mount)?;
+    eject_confirmed("hdiutil", image)
 }
 
 /// Who has files open under `mount`, for the failure message: `lsof` output as
@@ -1454,6 +1525,155 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
             t.elapsed()
         );
         drop(v);
+    }
+
+    // ---- never delete an image's directory unless the image is confirmed detached ----
+    //
+    // PR #114 review: `eject_if_attached` discarded the `hdiutil info` error and the exit
+    // status of the forced eject, and `Drop` then removed the directory anyway, leaving a
+    // device attached with its backing image unlinked.
+
+    /// A stand-in `hdiutil` for the eject path. `info` prints `<dir>/info.txt` (or fails
+    /// when `info_fails`). `detach <dev>` does nothing and fails, unless `succeeds_with`
+    /// says which form works: `Some(false)` = plain, `Some(true)` = only with `-force`;
+    /// a working detach deletes `info.txt` (the device is gone). Every call is logged.
+    fn fake_eject_tool(
+        dir: &Path,
+        info_fails: bool,
+        succeeds_with: Option<bool>,
+    ) -> (PathBuf, PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let (log, info) = (dir.join("calls.log"), dir.join("info.txt"));
+        let script = dir.join("fake-hdiutil");
+        let ok_plain = succeeds_with == Some(false);
+        let ok_force = succeeds_with.is_some();
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{log}'\ncase \"$1\" in\n  info) {info_cmd};;\n  detach) force=0; for a; do [ \"$a\" = -force ] && force=1; done\n    if [ $force = 1 ]; then ok={ok_force}; else ok={ok_plain}; fi\n    if [ $ok = 1 ]; then rm -f '{info}'; exit 0; fi\n    echo 'hdiutil: couldn'\\''t eject \"disk99\" - Resource busy' >&2; exit 16;;\nesac\nexit 0\n",
+                log = log.display(),
+                info = info.display(),
+                info_cmd = if info_fails { "echo 'hdiutil: info failed' >&2; exit 1".to_string() } else { format!("cat '{}' 2>/dev/null; exit 0", info.display()) },
+                ok_force = u8::from(ok_force),
+                ok_plain = u8::from(ok_plain),
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        (script, log, info)
+    }
+
+    /// `hdiutil info` text listing `image` attached as /dev/disk99.
+    fn attached_info(image: &Path) -> String {
+        format!(
+            "================================================\nimage-path      : {}\n/dev/disk99         \tGUID_partition_scheme\t\n/dev/disk99s1       \tApple_APFS\t\n",
+            image.display()
+        )
+    }
+
+    #[test]
+    fn an_eject_that_fails_is_an_error_and_tries_plain_before_force() {
+        let dir = ScratchDir::new("phys-eject-fails").unwrap();
+        let image = dir.path().join("vol.sparseimage");
+        let (tool, log, info) = fake_eject_tool(dir.path(), false, None);
+        fs::write(&info, attached_info(&image)).unwrap();
+        let err =
+            eject_confirmed(tool.to_str().unwrap(), &image).expect_err("must not claim success");
+        assert!(err.contains("still attached"), "{err}");
+        let calls = fs::read_to_string(&log).unwrap();
+        let detaches: Vec<&str> = calls.lines().filter(|l| l.starts_with("detach")).collect();
+        assert_eq!(
+            detaches,
+            ["detach /dev/disk99", "detach /dev/disk99 -force"],
+            "{calls}"
+        );
+    }
+
+    #[test]
+    fn a_plain_eject_that_works_never_uses_force() {
+        let dir = ScratchDir::new("phys-eject-plain").unwrap();
+        let image = dir.path().join("vol.sparseimage");
+        let (tool, log, info) = fake_eject_tool(dir.path(), false, Some(false));
+        fs::write(&info, attached_info(&image)).unwrap();
+        eject_confirmed(tool.to_str().unwrap(), &image).expect("plain eject works");
+        assert!(!fs::read_to_string(&log).unwrap().contains("-force"));
+    }
+
+    #[test]
+    fn force_is_used_only_after_a_plain_eject_failed_and_is_then_verified() {
+        let dir = ScratchDir::new("phys-eject-force").unwrap();
+        let image = dir.path().join("vol.sparseimage");
+        let (tool, _log, info) = fake_eject_tool(dir.path(), false, Some(true));
+        fs::write(&info, attached_info(&image)).unwrap();
+        eject_confirmed(tool.to_str().unwrap(), &image).expect("force works");
+        assert!(!info.exists(), "the device should be gone");
+    }
+
+    #[test]
+    fn an_unreadable_hdiutil_info_is_not_a_confirmation() {
+        let dir = ScratchDir::new("phys-eject-info").unwrap();
+        let image = dir.path().join("vol.sparseimage");
+        let (tool, _log, _info) = fake_eject_tool(dir.path(), true, Some(false));
+        let err = eject_confirmed(tool.to_str().unwrap(), &image).expect_err("cannot confirm");
+        assert!(err.contains("info"), "{err}");
+    }
+
+    /// The regression the review asked for: the device will not eject, so the image's
+    /// directory must be kept and `release` must say why. Red when `Drop` ejects best
+    /// effort and deletes anyway.
+    #[test]
+    fn a_volume_whose_device_will_not_eject_keeps_its_directory() {
+        let base = ScratchDir::new("phys-keep-dir-base").unwrap();
+        let tooldir = ScratchDir::new("phys-keep-dir-tool").unwrap();
+        let (tool, _log, info) = fake_eject_tool(tooldir.path(), false, None);
+        let mut v = IsolatedVolume::create_with(
+            base.path(),
+            64,
+            tool.to_str().unwrap(),
+            Duration::from_secs(5),
+            TEST_PAUSE,
+        )
+        .expect("the fake creates and attaches");
+        let dir = v.mount_path().parent().unwrap().to_path_buf();
+        let image = dir.join("vol.sparseimage");
+        fs::write(&image, b"backing image").unwrap();
+        fs::write(&info, attached_info(&image)).unwrap();
+        let err = v
+            .release(
+                tool.to_str().unwrap(),
+                Duration::from_millis(200),
+                TEST_PAUSE,
+                &|_| false,
+            )
+            .expect_err("a device that will not eject is an error");
+        assert!(err.contains("still attached"), "{err}");
+        assert!(
+            dir.exists(),
+            "the directory was deleted under an attached device"
+        );
+        assert_eq!(fs::read(&image).unwrap(), b"backing image");
+        // The device is "gone" now, so the real Drop at the end of the test finishes it.
+        fs::remove_file(&info).unwrap();
+    }
+
+    /// `remove_dir_if_unmounted`-style callers ask this before deleting anything.
+    #[test]
+    fn image_attached_reads_hdiutil_info_and_reports_a_failure() {
+        let dir = ScratchDir::new("phys-image-attached").unwrap();
+        let image = dir.path().join("vol.sparseimage");
+        let (tool, _log, info) = fake_eject_tool(dir.path(), false, None);
+        assert_eq!(
+            image_attached_with(tool.to_str().unwrap(), &image),
+            Ok(false)
+        );
+        fs::write(&info, attached_info(&image)).unwrap();
+        assert_eq!(
+            image_attached_with(tool.to_str().unwrap(), &image),
+            Ok(true)
+        );
+        let bad_dir = ScratchDir::new("phys-image-attached-bad").unwrap();
+        let (bad, _l, _i) = fake_eject_tool(bad_dir.path(), true, None);
+        assert!(image_attached_with(bad.to_str().unwrap(), &image).is_err());
     }
 
     /// A detach that fails but did unmount (here: the fake `hdiutil` fails and
