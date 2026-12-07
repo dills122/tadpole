@@ -143,7 +143,11 @@ fn measured_space_shows_shared_private_and_the_unmeasurable_column() {
         assert!(header.contains(col), "{header}");
     }
     let line = worktree_line(&run, "wt_feat01");
-    for want in ["2.1 GB", "48.0 MB", "3 files (up to 12.0 KB)"] {
+    for want in [
+        "2.1 GB",
+        "48.0 MB",
+        "3 files could not be measured (up to 12.0 KB)",
+    ] {
         assert!(line.contains(want), "missing {want:?} in {line}");
     }
     assert!(!line.contains("not measured"), "{line}");

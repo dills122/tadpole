@@ -36,11 +36,13 @@ pub enum SpaceView {
     },
 }
 
-/// Read a worktree's `space` object. The service reports "not measured" as all-zero bytes with
-/// no unmeasurable files (docs/gates/evidence/2.2b.md section 3); a measured worktree has some
-/// shared or private byte or some unmeasurable file [inferred: an empty worktree, which has no
-/// bytes either way, is the only case this misreads]. When every file is unmeasurable the byte
-/// totals exclude them all, so they say nothing and are also "not measured".
+/// Read a worktree's `space` object. The one place the wire convention for space is decided
+/// (owner decision, D3c approval item 5; no schema change):
+///
+/// - no object, or no shared and no private number: `Unknown`;
+/// - shared, private and reclaimable all 0 AND `unmeasurable.files` 0: `NotMeasured`;
+/// - anything else is measured. With `unmeasurable.files >= 1` it is only PARTLY measured:
+///   the numbers are shown plus "N files could not be measured".
 pub fn space_view(space: Option<&Value>) -> SpaceView {
     let Some(space) = space.filter(|v| v.is_object()) else {
         return SpaceView::Unknown;
@@ -58,8 +60,10 @@ pub fn space_view(space: Option<&Value>) -> SpaceView {
     let bound = slot
         .and_then(|u| u.get("allocated_upper_bound_bytes"))
         .and_then(Value::as_u64);
-    if shared.unwrap_or(0) == 0 && private.unwrap_or(0) == 0 {
-        // Nothing measured and, if files are unmeasurable, nothing else to say about them.
+    let all_zero = shared.unwrap_or(0) == 0
+        && private.unwrap_or(0) == 0
+        && get("estimated_reclaimable_bytes").unwrap_or(0) == 0;
+    if all_zero && files == 0 {
         return SpaceView::NotMeasured;
     }
     SpaceView::Measured {
@@ -88,8 +92,12 @@ pub fn space_cells(space: Option<&Value>) -> [String; 3] {
             let field = |v: Option<u64>| v.map(bytes).unwrap_or_else(|| "unknown".into());
             let unmeasurable = match (unmeasurable_files, unmeasurable_bound) {
                 (0, _) => "none".to_string(),
-                (n, Some(b)) => format!("{n} file{} (up to {})", plural(n), bytes(b)),
-                (n, None) => format!("{n} file{}", plural(n)),
+                (n, Some(b)) => format!(
+                    "{n} file{} could not be measured (up to {})",
+                    plural(n),
+                    bytes(b)
+                ),
+                (n, None) => format!("{n} file{} could not be measured", plural(n)),
             };
             [field(shared), field(private), unmeasurable]
         }
@@ -484,7 +492,12 @@ mod tests {
             "unmeasurable": {"files": 3, "allocated_upper_bound_bytes": 12_000}});
         assert_eq!(
             space_cells(Some(&some)),
-            ["2.1 GB", "48.0 MB", "3 files (up to 12.0 KB)"].map(String::from)
+            [
+                "2.1 GB",
+                "48.0 MB",
+                "3 files could not be measured (up to 12.0 KB)"
+            ]
+            .map(String::from)
         );
         let none = json!({"shared_bytes": 0, "private_bytes": 2_400_000_000u64,
             "estimated_reclaimable_bytes": 0,
@@ -493,6 +506,44 @@ mod tests {
         assert_eq!(
             space_cells(Some(&none)),
             ["0 B", "2.4 GB", "none"].map(String::from)
+        );
+    }
+
+    #[test]
+    fn the_wire_convention_for_space() {
+        let space = |shared: u64, private: u64, reclaim: u64, files: u64| {
+            json!({"shared_bytes": shared, "private_bytes": private,
+                   "estimated_reclaimable_bytes": reclaim,
+                   "unmeasurable": {"files": files, "allocated_upper_bound_bytes": 0}})
+        };
+        // All three zero and no unmeasurable files: not measured.
+        assert_eq!(space_view(Some(&space(0, 0, 0, 0))), SpaceView::NotMeasured);
+        // Any real number makes it measured, even when the others are zero.
+        for s in [space(1, 0, 0, 0), space(0, 1, 0, 0), space(0, 0, 1, 0)] {
+            assert!(
+                matches!(space_view(Some(&s)), SpaceView::Measured { .. }),
+                "{s}"
+            );
+        }
+        // Unmeasurable files make it partly measured, even with all-zero numbers.
+        let partly = space_view(Some(&space(0, 0, 0, 2)));
+        assert!(
+            matches!(
+                partly,
+                SpaceView::Measured {
+                    unmeasurable_files: 2,
+                    ..
+                }
+            ),
+            "{partly:?}"
+        );
+        let cells = space_cells(Some(&space(5_000, 0, 0, 1)));
+        assert_eq!(cells[2], "1 file could not be measured (up to 0 B)");
+        // Missing or null: unknown.
+        assert_eq!(space_view(None), SpaceView::Unknown);
+        assert_eq!(
+            space_view(Some(&json!({"shared_bytes": null, "private_bytes": null}))),
+            SpaceView::Unknown
         );
     }
 }
