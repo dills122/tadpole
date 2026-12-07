@@ -115,7 +115,7 @@ run_target() {
             run_step "cargo test -p $pkg $flags   [$tier]" cargo test -p "$pkg" $flags
         else
             # shellcheck disable=SC2086
-            run_step "cargo test -p $pkg $flags   [$tier, ${#skips[@]} moved out]" \
+            run_step "cargo test -p $pkg $flags   [$tier, $((${#skips[@]} / 2)) moved out]" \
                 cargo test -p "$pkg" $flags -- --exact "${skips[@]}"
         fi
     else
@@ -149,6 +149,23 @@ run_tier() {
     fi
 }
 
+# Prints "<package> <selector> <cwd> <executable>" for every test binary cargo
+# builds. One cargo call, so listing tests later needs no further cargo calls.
+artifact_map() {
+    local kind name dir exe pkg
+    cargo test --workspace --no-run --message-format=json 2>/dev/null |
+        grep '"reason":"compiler-artifact"' | grep '"test":true' | grep '"executable":"/' |
+        sed -E 's/.*"manifest_path":"([^"]*)\/Cargo\.toml".*"target":\{"kind":\["([a-z-]*)".*"name":"([^"]*)","src_path".*"executable":"([^"]*)".*/\1 \2 \3 \4/' |
+        while read -r dir kind name exe; do
+            pkg="$(awk -F'"' '/^name *=/ { print $2; exit }' "$dir/Cargo.toml")"
+            case "$kind" in
+            lib) echo "$pkg lib $dir $exe" ;;
+            bin) echo "$pkg bin:$name $dir $exe" ;;
+            test) echo "$pkg test:$name $dir $exe" ;;
+            esac
+        done
+}
+
 # Proves the table is complete and consistent, so no test can silently drop out
 # of every tier:
 #   - the table is well formed (a tests/*.rs target missing from it only warns);
@@ -157,8 +174,14 @@ run_tier() {
 #     its default tier minus its overrides, and each override runs in one tier).
 # Needs the test binaries built (`cargo test --workspace --no-run`).
 check_tiers() {
-    local tmp bad=0 pkg sel def flags n t
+    local tmp bad=0 pkg sel def n t dir exe
     tmp="$(mktemp -d "${TMPDIR:-/tmp}/check-tiers.XXXXXX")"
+    artifact_map >"$tmp/artifacts"
+    if [ ! -s "$tmp/artifacts" ]; then
+        echo "could not read the test binaries from cargo" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
 
     # Well-formed lines.
     if ! awk '
@@ -191,9 +214,13 @@ check_tiers() {
     # Every override names a test that the target really has.
     while read -r pkg sel def; do
         [ -n "$(table_overrides "$pkg" "$sel")" ] || continue
-        flags="$(target_flags "$sel")"
-        # shellcheck disable=SC2086
-        cargo test -q -p "$pkg" $flags -- --list --format terse 2>/dev/null |
+        read -r dir exe < <(awk -v p="$pkg" -v s="$sel" '$1 == p && $2 == s { print $3, $4 }' "$tmp/artifacts")
+        if [ -z "${exe:-}" ]; then
+            echo "no test binary built for $pkg $sel" >&2
+            bad=1
+            continue
+        fi
+        (cd "$dir" && "$exe" --list --format terse 2>/dev/null) |
             sed -n 's/: test$//p' | sort >"$tmp/list"
         if [ ! -s "$tmp/list" ]; then
             echo "no tests listed for $pkg $sel" >&2

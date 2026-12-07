@@ -59,7 +59,7 @@ A push to `main` is classified on its own diff (`github.event.before` to the new
 
 `scripts/ci-tiers.txt` lists every test target with its default tier, plus an exact-name `override` line for each test that runs in another tier. `scripts/check.sh rust <tiers>` runs, per target, the default-tier tests minus the overrides (`cargo test -p <pkg> <target> -- --exact --skip <name>...`) and the overrides moved into the tier (`-- --exact <name>...`). Why not `#[ignore = "slow tier: ..."]` with `cargo test -- --ignored`: the workspace already has 29 hand-run `#[ignore]`d measurements (one needs about an hour and 12 GiB), and `--ignored` would run them in the slow tier; and a cargo feature would hide tests from a plain `cargo test`. With a table, plain `cargo test --workspace` runs every test exactly as before, and no test file changes.
 
-Safety nets, all run in every `rust` job by `scripts/check.sh tiers` (about 12 s with the binaries built): the table is well formed; a `tests/*.rs` target missing from the table only warns; every override names a test that exists (a rename that left a stale name fails the job instead of silently moving a test to the fast tier); no override repeats its target's default tier. Because a target runs its default tier minus its overrides and each override runs in exactly one tier, every test is in exactly one tier. The three tier runs passed 809, 157 and 118 tests on the first version of this change, and `corpus_census` (8 tests, added to `main` meanwhile) brings the extended tier to 126: 1,092 in all, which is every non-ignored test in the workspace (the profile below lists 1,121 tests, 1,092 that run and 29 `#[ignore]`d). A test that is added and not listed runs in the fast tier, the safe direction. A new `tests/*.rs` file that is not in the table also runs in the fast tier and produces a `::warning::` annotation until someone places it; it does not fail the job, so it cannot block another worker's pull request.
+Safety nets, all run in every `rust` job by `scripts/check.sh tiers` (about 2 s with the binaries built: it lists tests by running the built test binaries, not through `cargo test`): the table is well formed; a `tests/*.rs` target missing from the table only warns; every override names a test that exists (a rename that left a stale name fails the job instead of silently moving a test to the fast tier); no override repeats its target's default tier. Because a target runs its default tier minus its overrides and each override runs in exactly one tier, every test is in exactly one tier. The three tier runs passed 809, 157 and 118 tests on the first version of this change, and `corpus_census` (8 tests, added to `main` meanwhile) brings the extended tier to 126: 1,092 in all, which is every non-ignored test in the workspace (the profile below lists 1,121 tests, 1,092 that run and 29 `#[ignore]`d). A test that is added and not listed runs in the fast tier, the safe direction. A new `tests/*.rs` file that is not in the table also runs in the fast tier and produces a `::warning::` annotation until someone places it; it does not fail the job, so it cannot block another worker's pull request.
 
 The fast gate also builds every target (`cargo test --workspace --no-run`, so the slow suites still have to compile and link on every pull request), runs clippy with `-D warnings` on all targets, and runs `cargo test --doc` (no doctests today; this keeps a future one from being skipped).
 
@@ -165,7 +165,22 @@ Local, one run of each tier on this change (a shared machine with a load average
 | `clone` | 157 | 5 min 44 s |
 | `extended` (the 118 tests before `corpus_census` was added) | 118 | 3 min 20 s |
 
-CI_MEASURE_PLACEHOLDER
+Real CI, GitHub `macos-latest`, run 47895889896 on this PR (commit `684487b`; this PR changes the tiering itself, so the path rule picked `fast clone`, which is why that run shows both tiers; times are from the step headers in the job log, runner queue time excluded):
+
+| Step | Time | Notes |
+| --- | ---: | --- |
+| checkout, toolchain, cache restore | 26 s | |
+| clippy, all targets | 13 s | |
+| `cargo test --workspace --no-run` (build every target) | 32 s | |
+| tier-table check | 33 s | listed through `cargo test`; replaced by direct listing of the built binaries (2 s locally) after this run |
+| **fast tier tests** (809) | **2 min 27 s** | |
+| **Fast gate, test steps only (clippy through fast tests)** | **3 min 45 s** | against the 12.7 min baseline for the whole old `rust` job |
+| `clone` tier (157 tests) | 7 min 17 s | only on a PR that touches the clone path; every main push and nightly |
+| whole `rust` job, `fast clone` | 11 min 40 s | 20 min timeout kept |
+
+The old single `rust` job took about 12.7 min (8.2 to 15.8) on every PR; a PR that does not touch the clone path now needs the first four steps and the fast tier, about 4 min of job time (26 s of setup plus the 3 min 45 s), under the 5 min target. A PR that touches the clone path runs both and takes about as long as before (11 min 40 s against 12.7 min), without the 126 `extended` tests. Both are job times: the `rust` job waited 9 min 40 s for a macOS runner in this run (`swift` waited the full 20 min timeout and was cancelled, so `check` was red: the runner pool was starved by other pull requests, which is the contention recorded in the sections below, not a result of this change).
+
+The `extended` tier was not measured on CI (it runs on a push to `main` and nightly, and this is a pull request); its local time is above.
 
 ## The `check` status
 
