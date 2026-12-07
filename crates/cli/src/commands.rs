@@ -115,13 +115,39 @@ fn resolve_repo(client: &Client, reference: Option<&str>) -> Result<Value, CliEr
                 .map(|depth| (depth, repo))
         })
         .max_by_key(|(depth, _)| *depth);
-    match best {
-        Some((_, repo)) => Ok(repo.clone()),
-        None => Err(not_found(&format!(
-            "a repository containing {}. Run `treepool inventory` to list them or `treepool enroll` to add one",
-            given.display()
-        ))),
+    if let Some((_, repo)) = best {
+        return Ok(repo.clone());
     }
+    // Not in a primary checkout or `.git`: it may be inside a linked worktree, which can
+    // live anywhere. The daemon lists every worktree path with its repository.
+    if let Some(repo) = repo_of_worktree_path(client, &repos, &wanted) {
+        return Ok(repo);
+    }
+    Err(not_found(&format!(
+        "a repository containing {}. Run `treepool inventory` to list them or `treepool enroll` to add one",
+        given.display()
+    )))
+}
+
+/// The repository owning the deepest linked worktree that contains one of `wanted`.
+/// A daemon that cannot list worktrees just means no match here.
+fn repo_of_worktree_path(client: &Client, repos: &[Value], wanted: &[PathBuf]) -> Option<Value> {
+    let list = client.call("worktrees.list", json!({})).ok()?;
+    let (_, repo_id) = list
+        .get("worktrees")?
+        .as_array()?
+        .iter()
+        .filter_map(|w| {
+            spellings(Path::new(str_of(w, "path")))
+                .into_iter()
+                .filter(|root| !root.as_os_str().is_empty())
+                .filter(|root| wanted.iter().any(|p| p.starts_with(root)))
+                .map(|root| root.components().count())
+                .max()
+                .map(|depth| (depth, str_of(w, "repo_id")))
+        })
+        .max_by_key(|(depth, _)| *depth)?;
+    repos.iter().find(|r| str_of(r, "id") == repo_id).cloned()
 }
 
 pub fn enroll(client: &Client, path: Option<&str>) -> Result<Output, CliError> {

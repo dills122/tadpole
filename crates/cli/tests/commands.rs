@@ -423,3 +423,43 @@ fn doctor_on_a_service_that_cannot_report_status_exits_5_not_4() {
     assert!(run.stdout.contains("[FAIL] service"));
     assert!(run.stdout.contains("does not support that yet"));
 }
+
+#[test]
+fn a_path_inside_a_linked_worktree_finds_its_repository() {
+    let d = Daemon::start();
+    // The golden worktrees live outside the primary checkout.
+    for reference in [
+        "/Users/dev/code/acme-web-worktrees/agent-7",
+        "/Users/dev/code/acme-web-worktrees/agent-7/src/deep",
+    ] {
+        let run = treepool(&d.socket, &["pause", reference], None);
+        assert_eq!(run.code, 0, "{reference}: {}", run.stderr);
+        assert!(run.stdout.contains("Paused acme-web."), "{}", run.stdout);
+    }
+    let sent = d.params_of("repos.pause");
+    assert_eq!(sent, json!({"repo_id": "repo_a1b2c3"}));
+    // A sibling that is not a worktree still does not match.
+    let run = treepool(
+        &d.socket,
+        &["pause", "/Users/dev/code/acme-web-worktrees"],
+        None,
+    );
+    assert_eq!(run.code, 4);
+}
+
+#[test]
+fn a_daemon_that_cannot_list_worktrees_leaves_a_clean_not_found() {
+    let d = Daemon::start();
+    d.force_error("worktrees.list", "rpc.error.not_implemented");
+    let run = treepool(
+        &d.socket,
+        &["pause", "/Users/dev/code/acme-web-worktrees/agent-7"],
+        None,
+    );
+    assert_eq!(run.code, 4);
+    assert!(
+        run.stderr.contains("does not know a repository containing"),
+        "{}",
+        run.stderr
+    );
+}
