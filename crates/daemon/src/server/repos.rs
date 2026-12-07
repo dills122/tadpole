@@ -394,7 +394,7 @@ fn merge_value(w: &WorktreeRecord, target_setting: Value, now: i64) -> Value {
     // what is checked out now. If the worktree is gone, or its HEAD is not the commit the
     // row shows (the row is about to be refreshed), nothing can be said consistently: the
     // answer is `unknown`, never a cached commit's ancestry shown as a fresh check.
-    let unknown = |target: Value| json!({"state": "unknown", "target": target, "checked_at": null, "stale": false});
+    let unknown = |target: Value| json!({"state": "unknown", "target": target, "checked_at": null, "stale": true});
     if !w.path.is_dir() {
         return unknown(target_setting);
     }

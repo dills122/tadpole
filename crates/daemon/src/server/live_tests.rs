@@ -385,6 +385,7 @@ fn inspect_does_not_present_a_stale_commits_merge_status_as_current() {
     let after = merge_of();
     assert_eq!(after["state"], "unknown", "{after}");
     assert_eq!(after["checked_at"], Value::Null);
+    assert_eq!(after["stale"], true);
 
     // Once the registry has caught up, the real answer is given.
     {
@@ -397,4 +398,108 @@ fn inspect_does_not_present_a_stale_commits_merge_status_as_current() {
     // A vanished worktree directory is unknown too.
     std::fs::remove_dir_all(&wt).unwrap();
     assert_eq!(merge_of()["state"], "unknown");
+}
+
+/// Notifications that arrive on `rx` within `wait`, parsed.
+fn drain(rx: &std::sync::mpsc::Receiver<String>, wait: Duration) -> Vec<Value> {
+    let mut out = Vec::new();
+    let deadline = Instant::now() + wait;
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(line) => out.push(serde_json::from_str(&line).unwrap()),
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+/// Wait until a notification matching `want` arrives, collecting everything seen.
+fn await_event(
+    rx: &std::sync::mpsc::Receiver<String>,
+    what: &str,
+    want: impl Fn(&Value) -> bool,
+) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        for n in drain(rx, Duration::from_millis(100)) {
+            if want(&n) {
+                return n;
+            }
+        }
+    }
+    panic!("timed out waiting for: {what}");
+}
+
+#[test]
+fn a_worktrees_subscriber_sees_git_derived_updates_and_removals() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/watched", "watched");
+    let server = live_server(&sb, fast());
+    let id = enroll(&server, &main);
+    // The first pass over a repository only records what is there.
+    let wid = eventually("listed and settled", || {
+        row_for(&server, &id, &wt)
+            .filter(|r| r["coverage"]["state"] != "unknown")
+            .map(|r| r["id"].as_str().unwrap().to_owned())
+    });
+
+    let (conn, rx) = server.connect();
+    let out = server.handle_line(
+        &conn,
+        &req(1, "events.subscribe", json!({"topics": ["worktrees"]})),
+    );
+    server.activate(&out);
+
+    // A commit moves the worktree's HEAD: no spool event, no coverage change.
+    std::fs::write(wt.join("n.txt"), "x\n").unwrap();
+    sb.run(&wt, &["add", "-A"]);
+    sb.run(&wt, &["commit", "-q", "-m", "n"]);
+    let ev = await_event(&rx, "an update for the moved HEAD", |n| {
+        n["method"] == "events.worktreeChanged" && n["params"]["worktree_id"] == wid
+    });
+    assert_eq!(ev["params"]["change"], "updated");
+    assert_eq!(ev["params"]["repo_id"], id);
+    let fields = ev["params"]["fields"].as_array().unwrap();
+    assert!(fields.contains(&json!("merge")), "{ev}");
+
+    // A new worktree is announced as added.
+    let other = sb.linked(&main, "wts/other", "other");
+    let added = await_event(&rx, "an add", |n| {
+        n["method"] == "events.worktreeChanged" && n["params"]["change"] == "added"
+    });
+    let other_id = row_for(&server, &id, &other).unwrap()["id"].clone();
+    assert_eq!(added["params"]["worktree_id"], other_id);
+
+    // `git worktree remove` takes the row away: a removal names the worktree.
+    sb.run(&main, &["worktree", "remove", "--force", s(&wt)]);
+    let removed = await_event(&rx, "a removal", |n| {
+        n["method"] == "events.worktreeChanged" && n["params"]["change"] == "removed"
+    });
+    assert_eq!(removed["params"]["worktree_id"], wid);
+    assert_eq!(removed["params"]["repo_id"], id);
+}
+
+#[test]
+fn an_unchanged_repository_publishes_no_worktree_events() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/quiet", "quiet");
+    let server = live_server(&sb, fast());
+    let id = enroll(&server, &main);
+    eventually("settled", || {
+        row_for(&server, &id, &wt).filter(|r| r["coverage"]["state"] != "unknown")
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let (conn, rx) = server.connect();
+    let out = server.handle_line(
+        &conn,
+        &req(1, "events.subscribe", json!({"topics": ["worktrees"]})),
+    );
+    server.activate(&out);
+    let seen = drain(&rx, Duration::from_millis(700));
+    assert!(
+        seen.iter().all(|n| n["method"] != "events.worktreeChanged"),
+        "several passes over an unchanged repository say nothing: {seen:?}"
+    );
 }

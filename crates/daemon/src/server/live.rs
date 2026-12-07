@@ -21,6 +21,7 @@
 //! writes to a repository. Unknown stays unknown: a worktree with no evidence either way
 //! keeps whatever coverage it had.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -29,13 +30,13 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use treepool_core::git::Git;
-use treepool_core::types::RepoId;
+use treepool_core::types::{Coverage, RepoId};
 
 use super::repos::now_secs;
 use super::{lock, Hub, Server, Topic};
 use crate::coverage::{apply_pass, LauncherBook, Ledger};
 use crate::reconcile::{Hint, LoopHandle, PassReport, Reconciler};
-use crate::registry::{Management, Registry};
+use crate::registry::{Head, Management, Presence, Registry, WorktreeId};
 use crate::spool::{name_launcher, Kind, SpoolReader};
 
 /// What the spool has shown: delegation counts and launcher sightings, for
@@ -87,8 +88,150 @@ impl Live {
     }
 }
 
+/// What the worktrees topic needs to tell a change from no change, per worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Snap {
+    head: Head,
+    presence: Presence,
+    coverage: Coverage,
+}
+
+/// The rows each repository had after the last pass. Memory only; a repository seen for
+/// the first time is recorded without notifications (its `repoChanged` said it arrived).
+#[derive(Debug, Default)]
+struct Snapshots(HashMap<RepoId, HashMap<WorktreeId, Snap>>);
+
+/// One `events.worktreeChanged` to send.
+#[derive(Debug, PartialEq, Eq)]
+struct WtEvent {
+    repo: RepoId,
+    worktree: WorktreeId,
+    change: &'static str,
+    fields: Vec<&'static str>,
+}
+
+/// Every field a client would refetch for a new worktree.
+const ALL_FIELDS: [&str; 7] = [
+    "presence",
+    "coverage",
+    "local_changes",
+    "merge",
+    "activity",
+    "cleanup",
+    "space",
+];
+
+/// The fields of a row that changed. The wire's field list has no head or branch, so a
+/// moved HEAD names what is derived from it: the local changes, the merge status and the
+/// cleanup grouping.
+fn changed_fields(old: &Snap, new: &Snap) -> Vec<&'static str> {
+    let mut f = Vec::new();
+    if old.presence != new.presence {
+        f.push("presence");
+    }
+    if old.coverage != new.coverage {
+        f.push("coverage");
+    }
+    if old.head != new.head {
+        f.extend(["local_changes", "merge", "cleanup"]);
+    }
+    f
+}
+
+/// Compare the registry's rows for the repositories `report` covered with what the last
+/// pass left, and say what changed: rows added, rows gone, and rows whose presence,
+/// HEAD or coverage moved. Updates the snapshot. Holds the registry only to read it.
+fn diff_pass(reg: &Registry, report: &PassReport, snaps: &mut Snapshots) -> Vec<WtEvent> {
+    let mut events = Vec::new();
+    for outcome in &report.repos {
+        if outcome.raced || outcome.applied.is_none() {
+            continue;
+        }
+        let Ok(rows) = reg.worktrees(&outcome.repo) else {
+            continue;
+        };
+        let now: HashMap<WorktreeId, Snap> = rows
+            .into_iter()
+            .map(|w| {
+                (
+                    w.id,
+                    Snap {
+                        head: w.head,
+                        presence: w.presence,
+                        coverage: w.coverage,
+                    },
+                )
+            })
+            .collect();
+        if let Some(before) = snaps.0.get(&outcome.repo) {
+            let mut added: Vec<&WorktreeId> =
+                now.keys().filter(|id| !before.contains_key(*id)).collect();
+            let mut gone: Vec<&WorktreeId> =
+                before.keys().filter(|id| !now.contains_key(*id)).collect();
+            added.sort();
+            gone.sort();
+            let mut kept: Vec<&WorktreeId> =
+                now.keys().filter(|id| before.contains_key(*id)).collect();
+            kept.sort();
+            for id in added {
+                events.push(WtEvent {
+                    repo: outcome.repo.clone(),
+                    worktree: id.clone(),
+                    change: "added",
+                    fields: ALL_FIELDS.to_vec(),
+                });
+            }
+            for id in kept {
+                let fields = changed_fields(&before[id], &now[id]);
+                if !fields.is_empty() {
+                    events.push(WtEvent {
+                        repo: outcome.repo.clone(),
+                        worktree: id.clone(),
+                        change: "updated",
+                        fields,
+                    });
+                }
+            }
+            for id in gone {
+                events.push(WtEvent {
+                    repo: outcome.repo.clone(),
+                    worktree: id.clone(),
+                    change: "removed",
+                    fields: Vec::new(),
+                });
+            }
+        }
+        snaps.0.insert(outcome.repo.clone(), now);
+    }
+    events
+}
+
+/// The rows as they are now, so the first pass after startup compares against something.
+fn seed_snapshots(reg: &Registry) -> Snapshots {
+    let mut snaps = Snapshots::default();
+    for repo in reg.repos().unwrap_or_default() {
+        let rows = reg.worktrees(&repo.id).unwrap_or_default();
+        snaps.0.insert(
+            repo.id,
+            rows.into_iter()
+                .map(|w| {
+                    (
+                        w.id,
+                        Snap {
+                            head: w.head,
+                            presence: w.presence,
+                            coverage: w.coverage,
+                        },
+                    )
+                })
+                .collect(),
+        );
+    }
+    snaps
+}
+
 /// Publish what a pass changed. Called with no registry lock held.
-fn announce(hub: &Mutex<Hub>, report: &PassReport, changes: &[crate::coverage::Change]) {
+fn announce(hub: &Mutex<Hub>, report: &PassReport, events: &[WtEvent]) {
     let mut hub = lock(hub);
     for outcome in &report.repos {
         let changed = outcome.applied.is_some_and(|a| {
@@ -107,15 +250,15 @@ fn announce(hub: &Mutex<Hub>, report: &PassReport, changes: &[crate::coverage::C
             );
         }
     }
-    for c in changes {
+    for e in events {
         hub.publish(
             Topic::Worktrees,
             "events.worktreeChanged",
             &json!({
-                "change": "updated",
-                "repo_id": c.repo.as_str(),
-                "worktree_id": c.worktree.as_str(),
-                "fields": ["coverage"],
+                "change": e.change,
+                "repo_id": e.repo.as_str(),
+                "worktree_id": e.worktree.as_str(),
+                "fields": e.fields,
             }),
         );
     }
@@ -188,18 +331,16 @@ impl Server {
         let on_pass = {
             let registry = Arc::clone(&registry);
             let hub = Arc::clone(&hub);
+            let snaps = Arc::new(Mutex::new(seed_snapshots(&lock(&registry))));
             move |report: &PassReport| {
-                let changes = {
+                let events = {
                     let mut reg = lock(&registry);
-                    match apply_pass(&mut reg, report) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            eprintln!("treepoold: coverage: {e}");
-                            Vec::new()
-                        }
+                    if let Err(e) = apply_pass(&mut reg, report) {
+                        eprintln!("treepoold: coverage: {e}");
                     }
+                    diff_pass(&reg, report, &mut lock(&snaps))
                 };
-                announce(&hub, report, &changes);
+                announce(&hub, report, &events);
             }
         };
         let handle =
