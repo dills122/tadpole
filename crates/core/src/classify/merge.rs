@@ -38,8 +38,11 @@
 //! For a remote-tracking target, freshness is the newer of the `FETCH_HEAD`
 //! modification time (Git rewrites it on every fetch, including one that finds
 //! nothing new; it is repository-wide, so a fetch of another remote also bumps
-//! it) and the time of the target ref's last reflog entry. A clone has neither
-//! until its first fetch, so the clone's own reflog entry is the only evidence.
+//! it) and the time of the newest reflog entry of the target ref or of its
+//! remote's `HEAD`, read from the entry's own timestamp (never the commit's
+//! date, which is old in a quiet repository). A clone has no `FETCH_HEAD` until
+//! its first fetch, so the clone's `refs/remotes/<remote>/HEAD` entry is the
+//! only evidence then.
 //! No evidence means [`Freshness::Unknown`], which counts as stale for the
 //! downgrade above.
 
@@ -427,27 +430,20 @@ fn freshness(git: &Git, cwd: &Path, reference: &str, now: SystemTime) -> Freshne
         .ok()
         .and_then(|p| std::fs::metadata(p.common_dir.join("FETCH_HEAD")).ok())
         .and_then(|m| m.modified().ok());
-    let reflog = run(
-        git,
-        cwd,
-        &[
-            "reflog",
-            "show",
-            "-1",
-            "--format=%ct",
-            "--end-of-options",
-            reference,
-        ],
-    )
-    .ok()
-    .filter(|o| o.code == Some(0))
-    .and_then(|o| {
-        String::from_utf8_lossy(&o.stdout)
-            .trim()
-            .parse::<u64>()
-            .ok()
-    })
-    .map(|secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
+    // The time a ref was last *updated here*: the reflog entry's own timestamp,
+    // not the date of the commit it points at (`%ct`), which is old for a quiet
+    // repository. A clone logs only `refs/remotes/<remote>/HEAD`, so that ref is
+    // evidence too.
+    let mut evidence = vec![reference.to_string()];
+    if let Some(rest) = reference.strip_prefix("refs/remotes/") {
+        if let Some((remote, _)) = rest.split_once('/') {
+            evidence.push(format!("refs/remotes/{remote}/HEAD"));
+        }
+    }
+    let reflog = evidence
+        .iter()
+        .filter_map(|r| reflog_time(git, cwd, r))
+        .max();
     match fetch_head.into_iter().chain(reflog).max() {
         // A clock that ran backwards gives age zero, not a panic.
         Some(at) => Freshness::Fetched {
@@ -456,6 +452,30 @@ fn freshness(git: &Git, cwd: &Path, reference: &str, now: SystemTime) -> Freshne
         },
         None => Freshness::Unknown,
     }
+}
+
+/// Time of the newest reflog entry of `reference`, from the entry's own
+/// selector (`<ref>@{<unix-seconds>}`). `None` when there is no reflog.
+fn reflog_time(git: &Git, cwd: &Path, reference: &str) -> Option<SystemTime> {
+    let out = run(
+        git,
+        cwd,
+        &[
+            "reflog",
+            "show",
+            "--date=unix",
+            "-1",
+            "--format=%gd",
+            "--end-of-options",
+            reference,
+        ],
+    )
+    .ok()
+    .filter(|o| o.code == Some(0))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let inner = text.trim().rsplit_once("@{")?.1.strip_suffix('}')?;
+    let secs: u64 = inner.parse().ok()?;
+    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
 }
 
 /// Reads the reflog of the local branch `rev` names; `Unknown` for anything else.
@@ -560,6 +580,9 @@ mod tests {
         }
         /// Raw git, independent of the code under test. Returns trimmed stdout.
         fn g(&self, cwd: &Path, args: &[&str]) -> String {
+            self.g_env(cwd, args, &[])
+        }
+        fn g_env(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
             let out = Command::new("/usr/bin/git")
                 .current_dir(cwd)
                 .env_clear()
@@ -574,6 +597,7 @@ mod tests {
                 .env("GIT_COMMITTER_NAME", "Test")
                 .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
                 .env("LC_ALL", "C")
+                .envs(env.iter().copied())
                 .args(args)
                 .output()
                 .unwrap();
@@ -589,6 +613,14 @@ mod tests {
             fs::write(repo.join(file), msg).unwrap();
             self.g(repo, &["add", "-A"]);
             self.g(repo, &["commit", "-q", "-m", msg]);
+            self.g(repo, &["rev-parse", "HEAD"])
+        }
+        /// Like [`Sandbox::commit`] with author and committer date `iso`.
+        fn commit_dated(&self, repo: &Path, file: &str, msg: &str, iso: &str) -> String {
+            fs::write(repo.join(file), msg).unwrap();
+            self.g(repo, &["add", "-A"]);
+            let env = [("GIT_AUTHOR_DATE", iso), ("GIT_COMMITTER_DATE", iso)];
+            self.g_env(repo, &["commit", "-q", "-m", msg], &env);
             self.g(repo, &["rev-parse", "HEAD"])
         }
         /// Bare `origin` plus a working clone `a` on `main` with one commit, pushed.
@@ -913,6 +945,33 @@ mod tests {
                 .ok(),
         );
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn fresh_clone_of_a_quiet_repository_is_not_stale() {
+        // Freshness is when the ref was last updated here, not the tip commit's date.
+        let sb = Sandbox::new("quiet-clone");
+        let origin = sb.p("origin.git");
+        fs::create_dir_all(&origin).unwrap();
+        sb.g(&origin, &["init", "-q", "--bare", "-b", "main"]);
+        let seed = sb.p("seed");
+        sb.g(&sb.root, &["clone", "-q", origin.to_str().unwrap(), "seed"]);
+        sb.g(&seed, &["checkout", "-q", "-b", "main"]);
+        sb.commit_dated(&seed, "old.txt", "old tip", "2020-01-01T00:00:00Z");
+        sb.g(&seed, &["push", "-q", "origin", "main"]);
+
+        sb.g(&sb.root, &["clone", "-q", origin.to_str().unwrap(), "c"]);
+        let c = sb.p("c");
+        let _ = fs::remove_file(c.join(".git/FETCH_HEAD"));
+        sb.g(&c, &["checkout", "-q", "-b", "work"]);
+        sb.commit(&c, "w.txt", "work");
+
+        let r = assess(&sb.git(), &fresh(&c, "work"));
+        match r.target.expect("target").freshness {
+            Freshness::Fetched { age, .. } => assert!(age < DAY, "age {age:?}"),
+            other => panic!("expected Fetched from the clone's reflog, got {other:?}"),
+        }
+        assert_eq!(r.verdict, MergeVerdict::NotConfirmed, "{:?}", r.notes);
     }
 
     #[test]
