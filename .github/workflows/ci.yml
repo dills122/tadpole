@@ -14,16 +14,60 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# scripts/check.sh stays the single source of truth: each job below runs one of
+# its subcommands (fmt | rust | swift), and `scripts/check.sh` with no argument
+# runs all three in order for local use. Do not use trigger-level paths-ignore:
+# a docs-only PR must still get a `check` status, so the `check` job at the
+# bottom always runs and aggregates the others.
 jobs:
-  # Stable job name: candidate for a required status check.
-  check:
-    name: check
-    # macOS only: scripts/check.sh runs `swift build` for the SwiftUI app.
-    # Private-repo macOS minutes bill at a multiplier, so keep this one job lean.
-    runs-on: macos-latest
-    timeout-minutes: 20
-    env:
-      TREEPOOL_REQUIRE_ISOLATED_VOLUME: "1"
+  # Cheap ubuntu job: decides whether the macOS jobs are needed at all.
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # PR: the merge commit and its base parent. Push: HEAD and its parent.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Classify the change (docs-only or code)
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -u
+          base=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            # HEAD is the PR merge commit; its first parent is the base branch tip.
+            base="$(git rev-parse --verify --quiet HEAD^1 || true)"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            base="$PUSH_BEFORE"
+            # Multi-commit pushes: fetch the previous tip if it is not local yet.
+            if [ -n "$base" ] && ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$base" || base=""
+            fi
+          fi
+          # No usable base (new branch, failed fetch, other event): ci-changes.sh
+          # prints `code`, so the full checks run.
+          result="$(scripts/ci-changes.sh "$base" HEAD)"
+          echo "classified as: $result"
+          if [ "$result" = "docs-only" ]; then
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  fmt:
+    name: fmt
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,11 +77,88 @@ jobs:
       - name: Install Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install
 
+      - name: scripts/check.sh fmt
+        run: scripts/check.sh fmt
+
+  rust:
+    name: rust
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    # macOS: the isolated APFS volume the tests require is a macOS facility.
+    # Private-repo macOS minutes bill at a multiplier, so keep this one lean.
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      TREEPOOL_REQUIRE_ISOLATED_VOLUME: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+
       # Cache key includes Cargo.lock and the toolchain version. PRs restore
       # from main's cache; only main saves.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: scripts/check.sh
-        run: scripts/check.sh
+      - name: scripts/check.sh rust
+        run: scripts/check.sh rust
+
+  swift:
+    name: swift
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    # macOS only: the SwiftUI app. No SwiftPM cache: app/Package.swift has no
+    # external dependencies (nothing to fetch), and a cached .build adds
+    # stale-artifact risk for little gain.
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: scripts/check.sh swift
+        run: scripts/check.sh swift
+
+  # Stable job name: the required status check. Always runs, so every PR gets a
+  # result. Succeeds only if every gate passed (code change) or was skipped
+  # because the change is docs-only.
+  check:
+    name: check
+    needs: [changes, fmt, rust, swift]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Aggregate results
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          FMT: ${{ needs.fmt.result }}
+          RUST: ${{ needs.rust.result }}
+          SWIFT: ${{ needs.swift.result }}
+        run: |
+          echo "changes=$CHANGES (code=$CODE) fmt=$FMT rust=$RUST swift=$SWIFT"
+          if [ "$CHANGES" != "success" ]; then
+            echo "::error::changes job did not succeed ($CHANGES)"
+            exit 1
+          fi
+          if [ "$CODE" = "true" ]; then
+            want=success
+          elif [ "$CODE" = "false" ]; then
+            want=skipped
+          else
+            echo "::error::unexpected classification output: '$CODE'"
+            exit 1
+          fi
+          for pair in "fmt=$FMT" "rust=$RUST" "swift=$SWIFT"; do
+            if [ "${pair#*=}" != "$want" ]; then
+              echo "::error::${pair%%=*} was ${pair#*=}, expected $want"
+              exit 1
+            fi
+          done
+          echo "check OK (code=$CODE)"
