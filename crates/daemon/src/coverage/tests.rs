@@ -1,0 +1,542 @@
+//! Coverage tests (item 2.6, scenario S10). Every repository, worktree and database lives
+//! in a temp directory; Git runs with an empty HOME and no global or system config.
+
+use super::*;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use serde_json::Value;
+use treepool_core::backend::StorageBackend;
+use treepool_core::clone::backend::{CloneBackend, PathRepoResolver};
+use treepool_core::git::Git;
+use treepool_core::types::{
+    Capability, CommitId, CreateOutcome, CreateRequest, Support, Target, VolumeId,
+};
+
+use crate::enroll::{EnrollOutcome, Enroller};
+use crate::marker::{self, Marker};
+use crate::reconcile::Reconciler;
+use crate::registry::{RepoRecord, WorktreeRecord};
+
+// ---- helpers --------------------------------------------------------------
+
+struct Sandbox {
+    root: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        std::fs::create_dir_all(root.join("db")).unwrap();
+        Sandbox { root, _dir: dir }
+    }
+
+    fn git(&self) -> Git {
+        Git::new().scrubbed(self.root.join("home"))
+    }
+
+    fn registry(&self) -> Registry {
+        Registry::open(&self.root.join("db/registry.db")).unwrap()
+    }
+
+    fn run(&self, cwd: &Path, args: &[&str]) -> String {
+        let out = Command::new("/usr/bin/git")
+            .args(args)
+            .current_dir(cwd)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", self.root.join("home"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .env("LC_ALL", "C")
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim_end().to_owned()
+    }
+
+    fn repo(&self, rel: &str) -> PathBuf {
+        let dir = self.root.join(rel);
+        std::fs::create_dir_all(&dir).unwrap();
+        self.run(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("README"), "hello\n").unwrap();
+        self.run(&dir, &["add", "-A"]);
+        self.run(&dir, &["commit", "-q", "-m", "first"]);
+        dir
+    }
+
+    /// A linked worktree made by plain Git: the shim was bypassed.
+    fn bypass(&self, repo: &Path, rel: &str, branch: &str) -> PathBuf {
+        let at = self.root.join(rel);
+        self.run(
+            repo,
+            &["worktree", "add", "-q", "-b", branch, at.to_str().unwrap()],
+        );
+        at
+    }
+
+    /// A linked worktree made through the clone backend, the code path the shim runs.
+    fn through_shim(&self, repo: &Path, rel: &str, branch: &str) -> PathBuf {
+        let backend = CloneBackend::new(Arc::new(PathRepoResolver::with_git(self.git())))
+            .with_git(self.git());
+        let head = CommitId::new(self.run(repo, &["rev-parse", "HEAD"]));
+        let made = backend
+            .create_view(&CreateRequest {
+                repo: RepoId::new(repo.to_string_lossy()),
+                worktree_path: self.root.join(rel),
+                target: Target::NewBranch {
+                    name: branch.into(),
+                    at: head,
+                },
+            })
+            .expect("create through the backend");
+        let CreateOutcome::Created(view) = made else {
+            panic!("the backend delegated: {made:?}");
+        };
+        view.path
+    }
+
+    fn enroll(&self, reg: &mut Registry, path: &Path) -> RepoRecord {
+        let enroller = Enroller::with_probe(
+            self.git(),
+            Box::new(|p| {
+                use std::os::unix::fs::MetadataExt;
+                Ok(Capability {
+                    volume: VolumeId(std::fs::metadata(p).unwrap().dev()),
+                    support: Support::Supported,
+                })
+            }),
+        );
+        match enroller.enroll(reg, path).expect("enroll") {
+            EnrollOutcome::Enrolled { repo, .. } | EnrollOutcome::AlreadyEnrolled { repo, .. } => {
+                repo
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// Reconcile everything, then apply coverage from what the pass saw.
+    fn pass(&self, reg: &mut Registry) -> Vec<Change> {
+        let report = Reconciler::new(self.git()).reconcile_all(reg).unwrap();
+        apply_pass(reg, &report).unwrap()
+    }
+}
+
+fn row_at(reg: &Registry, repo: &RepoRecord, path: &Path) -> WorktreeRecord {
+    reg.worktrees(&repo.id)
+        .unwrap()
+        .into_iter()
+        .find(|w| w.path == path)
+        .unwrap_or_else(|| panic!("no row for {}", path.display()))
+}
+
+fn enabled(repo: &RepoRecord) {
+    marker::write(&repo.common_dir, Marker::Enabled).unwrap();
+}
+
+// ---- S10: a bypass is flagged ---------------------------------------------------
+
+#[test]
+fn s10_bypassing_the_shim_once_flags_the_worktree() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+
+    let through = sb.through_shim(&main, "wts/through", "through");
+    let bypassed = sb.bypass(&main, "wts/bypassed", "bypassed"); // plain Git, once
+
+    let changes = sb.pass(&mut reg);
+
+    assert_eq!(row_at(&reg, &repo, &through).coverage, Coverage::Managed);
+    assert_eq!(
+        row_at(&reg, &repo, &bypassed).coverage,
+        Coverage::Missed,
+        "the worktree that never went through the shim is flagged"
+    );
+    assert_eq!(
+        row_at(&reg, &repo, &main).coverage,
+        Coverage::Unmanaged,
+        "the main checkout is never shim-created and is not a miss"
+    );
+    let missed: Vec<_> = changes
+        .iter()
+        .filter(|c| c.to == Coverage::Missed)
+        .collect();
+    assert_eq!(missed.len(), 1);
+    assert_eq!(missed[0].why, Why::FoundWhileEnabled);
+    assert_eq!(missed[0].worktree, row_at(&reg, &repo, &bypassed).id);
+
+    // The same facts a second time change nothing, and Git and the disk are untouched.
+    assert!(sb.pass(&mut reg).is_empty(), "idempotent");
+    assert_eq!(row_at(&reg, &repo, &bypassed).coverage, Coverage::Missed);
+}
+
+#[test]
+fn coverage_is_not_claimed_before_a_pass_observes_it() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    let through = sb.through_shim(&main, "wts/through", "through");
+    // Reconcile alone records the facts and claims nothing.
+    Reconciler::new(sb.git()).reconcile_all(&mut reg).unwrap();
+    assert_eq!(row_at(&reg, &repo, &through).coverage, Coverage::Unknown);
+}
+
+// ---- pause and resume do not rewrite history -------------------------------------
+
+#[test]
+fn a_miss_survives_pause_and_a_paused_creation_is_not_a_miss_on_resume() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    let missed = sb.bypass(&main, "wts/missed", "missed");
+    sb.pass(&mut reg);
+    assert_eq!(row_at(&reg, &repo, &missed).coverage, Coverage::Missed);
+
+    marker::write(&repo.common_dir, Marker::Paused).unwrap();
+    let while_paused = sb.bypass(&main, "wts/paused", "paused");
+    sb.pass(&mut reg);
+    assert_eq!(
+        row_at(&reg, &repo, &missed).coverage,
+        Coverage::Missed,
+        "pausing does not erase a miss"
+    );
+    assert_eq!(
+        row_at(&reg, &repo, &while_paused).coverage,
+        Coverage::Unmanaged
+    );
+
+    enabled(&repo);
+    sb.pass(&mut reg);
+    assert_eq!(
+        row_at(&reg, &repo, &while_paused).coverage,
+        Coverage::Unmanaged,
+        "resuming does not turn a paused-time creation into a miss"
+    );
+    assert_eq!(row_at(&reg, &repo, &missed).coverage, Coverage::Missed);
+}
+
+#[test]
+fn an_unreadable_marker_makes_no_claim_about_a_found_worktree() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    let found = sb.bypass(&main, "wts/found", "found");
+    std::fs::remove_file(marker::path(&repo.common_dir)).ok();
+    sb.pass(&mut reg);
+    assert_eq!(row_at(&reg, &repo, &found).coverage, Coverage::Unknown);
+}
+
+#[test]
+fn an_unfinished_creation_is_pending_not_missed() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    let wt = sb.bypass(&main, "wts/half", "half");
+    // The shim registered it and has not finished: an operation record, no marker.
+    let ops = repo.common_dir.join("treepool/ops");
+    std::fs::create_dir_all(&ops).unwrap();
+    let mut rec = Vec::new();
+    for (k, v) in [
+        ("worktree", wt.to_str().unwrap()),
+        ("staging", "/nonexistent-staging"),
+        ("kind", "create"),
+    ] {
+        rec.extend_from_slice(k.as_bytes());
+        rec.push(0);
+        rec.extend_from_slice(v.as_bytes());
+        rec.push(0);
+    }
+    std::fs::write(ops.join("op-1"), rec).unwrap();
+    sb.pass(&mut reg);
+    assert_eq!(
+        row_at(&reg, &repo, &wt).coverage,
+        Coverage::Pending {
+            reason: PendingReason::OperationInProgress
+        }
+    );
+}
+
+#[test]
+fn a_missing_worktree_directory_keeps_its_coverage() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    let wt = sb.bypass(&main, "wts/gone", "gone");
+    sb.pass(&mut reg);
+    assert_eq!(row_at(&reg, &repo, &wt).coverage, Coverage::Missed);
+    std::fs::remove_dir_all(&wt).unwrap();
+    sb.pass(&mut reg);
+    assert_eq!(
+        row_at(&reg, &repo, &wt).coverage,
+        Coverage::Missed,
+        "a deleted directory is not evidence the worktree was covered"
+    );
+}
+
+// ---- classify table -------------------------------------------------------------
+
+#[test]
+fn classify_table() {
+    use Coverage as C;
+    let on = Some(Marker::Enabled);
+    let off = Some(Marker::Paused);
+    let shim = Origin::Shim { op: "o".into() };
+    let creating = Origin::Creating { op: "o".into() };
+    let pending = C::Pending {
+        reason: PendingReason::OperationInProgress,
+    };
+    let c = |o: &Origin, cur, m| classify(o, cur, m).map(|(c, _)| c);
+
+    assert_eq!(c(&shim, C::Unknown, None), Some(C::Managed));
+    assert_eq!(c(&shim, C::Missed, off), Some(C::Managed), "evidence wins");
+    assert_eq!(c(&creating, C::Unknown, on), Some(pending));
+    assert_eq!(c(&Origin::Primary, C::Unknown, on), Some(C::Unmanaged));
+    assert_eq!(c(&Origin::Unknown, C::Managed, on), None);
+    assert_eq!(c(&Origin::FoundLater, C::Unknown, on), Some(C::Missed));
+    assert_eq!(c(&Origin::FoundLater, C::Unknown, off), Some(C::Unmanaged));
+    assert_eq!(c(&Origin::FoundLater, C::Unknown, None), None);
+    assert_eq!(c(&Origin::FoundLater, C::Missed, off), None);
+    assert_eq!(c(&Origin::FoundLater, C::Unmanaged, on), None);
+    assert_eq!(
+        c(&Origin::FoundLater, C::Managed, on),
+        Some(C::Missed),
+        "a worktree that lost its marker is no longer evidenced as managed"
+    );
+}
+
+// ---- the counting window ---------------------------------------------------------
+
+#[test]
+fn the_window_is_seven_days_half_open_and_ignores_the_future() {
+    let now = 10_000_000;
+    assert_eq!(WINDOW_SECS, 604_800);
+    assert!(in_window(now, now), "now is in");
+    assert!(in_window(now - WINDOW_SECS + 1, now));
+    assert!(
+        !in_window(now - WINDOW_SECS, now),
+        "exactly one window old is out"
+    );
+    assert!(!in_window(now + 1, now), "the future is not counted yet");
+    assert!(in_window(i64::MIN + 1, i64::MIN + 1));
+}
+
+fn repo_id(s: &str) -> RepoId {
+    RepoId::new(s)
+}
+
+#[test]
+fn delegations_are_counted_per_repository_and_reason_inside_the_window() {
+    let (a, b) = (repo_id("repo_a"), repo_id("repo_b"));
+    let now = 2_000_000;
+    let mut l = Ledger::new();
+    l.record_delegated(&a, DelegateReason::PostCheckoutHook, now - 10);
+    l.record_delegated(&a, DelegateReason::PostCheckoutHook, now - 5);
+    l.record_delegated(&a, DelegateReason::ForceFlag, now - 5);
+    l.record_delegated(&b, DelegateReason::NoSource, now);
+    l.record_created(&a, now - 1);
+    l.record_created(&a, now - 2);
+    l.record_created(&a, now - 3);
+
+    assert_eq!(
+        l.counts(now),
+        vec![
+            DelegationCount {
+                repo: a.clone(),
+                reason: DelegateReason::ForceFlag,
+                count: 1
+            },
+            DelegationCount {
+                repo: a.clone(),
+                reason: DelegateReason::PostCheckoutHook,
+                count: 2
+            },
+            DelegationCount {
+                repo: b.clone(),
+                reason: DelegateReason::NoSource,
+                count: 1
+            },
+        ]
+    );
+    let rate = l.rate(&a, now);
+    assert_eq!(
+        rate,
+        Rate {
+            created: 3,
+            delegated: 3
+        }
+    );
+    assert_eq!(rate.delegate_fraction(), Some(0.5));
+    assert_eq!(Rate::default().delegate_fraction(), None);
+    assert_eq!(l.rate(&repo_id("unknown"), now), Rate::default());
+}
+
+#[test]
+fn events_age_out_at_the_window_edge_and_the_future_waits() {
+    let a = repo_id("repo_a");
+    let t0 = 1_000_000;
+    let mut l = Ledger::new();
+    l.record_delegated(&a, DelegateReason::Submodules, t0);
+    // Inside until exactly one window later.
+    assert_eq!(l.counts(t0 + WINDOW_SECS - 1).len(), 1);
+    assert!(l.counts(t0 + WINDOW_SECS).is_empty());
+    // Before it happened: not counted.
+    assert!(l.counts(t0 - 1).is_empty());
+    // A newer event drops the aged one from memory too.
+    l.record_delegated(&a, DelegateReason::Submodules, t0 + WINDOW_SECS + 5);
+    assert_eq!(l.events.len(), 1);
+    assert_eq!(l.counts(t0 + WINDOW_SECS + 5)[0].count, 1);
+}
+
+#[test]
+fn the_ledger_is_bounded() {
+    let a = repo_id("repo_a");
+    let mut l = Ledger::new();
+    for _ in 0..MAX_EVENTS + 10 {
+        l.record_created(&a, 5);
+    }
+    assert_eq!(l.events.len(), MAX_EVENTS);
+}
+
+// ---- launchers -----------------------------------------------------------------
+
+#[test]
+fn every_launcher_is_missed_until_observed_and_again_when_stale() {
+    let now = 5_000_000;
+    let mut book = LauncherBook::new();
+    let all_missed = book.report(now);
+    assert_eq!(all_missed.len(), 4);
+    assert!(all_missed.iter().all(|(_, c)| *c == Coverage::Missed));
+
+    book.observe(Launcher::ClaudeCli, now - 100);
+    let r = book.report(now);
+    assert_eq!(
+        r.iter()
+            .filter(|(_, c)| *c == Coverage::Managed)
+            .map(|(l, _)| *l)
+            .collect::<Vec<_>>(),
+        vec![Launcher::ClaudeCli]
+    );
+    // Older observation does not move a newer one back.
+    book.observe(Launcher::ClaudeCli, now - 200);
+    assert_eq!(
+        book.report(now)[1],
+        (Launcher::ClaudeCli, Coverage::Managed)
+    );
+    // A week later with no new hit, it is Missed again.
+    assert_eq!(
+        book.report(now - 100 + WINDOW_SECS)[1],
+        (Launcher::ClaudeCli, Coverage::Missed)
+    );
+}
+
+// ---- wire forms ------------------------------------------------------------------
+
+fn schema() -> Value {
+    serde_json::from_str(include_str!("../../../../api/schema.json")).unwrap()
+}
+
+fn validate(def: &str, instance: &Value) {
+    let s = schema();
+    let composed = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": s["$defs"],
+        "$ref": format!("#/$defs/{def}"),
+    });
+    let v = jsonschema::validator_for(&composed).unwrap();
+    let errors: Vec<String> = v.iter_errors(instance).map(|e| e.to_string()).collect();
+    assert!(errors.is_empty(), "{def}: {errors:?} for {instance}");
+}
+
+const ALL_REASONS: [DelegateReason; 17] = [
+    DelegateReason::ForceFlag,
+    DelegateReason::ResetBranchFlag,
+    DelegateReason::OrphanFlag,
+    DelegateReason::NoCheckoutFlag,
+    DelegateReason::SparseCheckout,
+    DelegateReason::PartialClone,
+    DelegateReason::Submodules,
+    DelegateReason::TransformingAttributes,
+    DelegateReason::TransformingConfig,
+    DelegateReason::PostCheckoutHook,
+    DelegateReason::HooksUnresolved,
+    DelegateReason::StaleFacts,
+    DelegateReason::FactsUnavailable,
+    DelegateReason::StartPointMoved,
+    DelegateReason::NoSource,
+    DelegateReason::VolumeUnsupported,
+    DelegateReason::VolumeUnknown,
+];
+
+#[test]
+fn reason_names_are_exactly_the_schema_enum() {
+    let s = schema();
+    let mut declared: Vec<String> = s["$defs"]["DelegateReason"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    let mut ours: Vec<String> = ALL_REASONS
+        .iter()
+        .map(|r| reason_wire_name(*r).to_owned())
+        .collect();
+    declared.sort();
+    ours.sort();
+    assert_eq!(ours, declared);
+}
+
+#[test]
+fn wire_values_validate_against_the_schema() {
+    let a = RepoId::new("repo_0123456789abcdef0123456789abcdef");
+    let now = 3_000_000;
+    let mut l = Ledger::new();
+    for r in ALL_REASONS {
+        l.record_delegated(&a, r, now - 1);
+    }
+    let Value::Array(items) = l.to_value(now) else {
+        panic!("array")
+    };
+    assert_eq!(items.len(), ALL_REASONS.len());
+    for item in &items {
+        validate("DelegationCount", item);
+    }
+
+    let mut book = LauncherBook::new();
+    book.observe(Launcher::Orchestrator, now);
+    let Value::Array(items) = book.to_value(now) else {
+        panic!("array")
+    };
+    assert_eq!(items.len(), 4);
+    for item in &items {
+        validate("LauncherCoverage", item);
+    }
+    assert_eq!(items[0]["coverage"]["state"], "managed");
+    assert_eq!(items[1]["coverage"]["state"], "missed");
+}
