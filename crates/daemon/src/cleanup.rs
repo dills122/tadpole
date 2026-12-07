@@ -17,8 +17,10 @@
 //!    cannot be selected.
 //! 3. [`Cleaner::estimate`] sums what removing the selection frees.
 //! 4. [`Cleaner::run`] removes each selected worktree. The engine re-reads every input for
-//!    each one, so activity that resumed after the offer refuses that entry
-//!    ([`Skipped`]), and an entry that differs from what was offered is withdrawn
+//!    each one, and the caller supplies a **fresh** last-activity lookup (the registry's
+//!    value now, not the one captured at offer time), so activity that resumed after the
+//!    offer, whether a live process or a recorded one that already exited, refuses that
+//!    entry ([`Skipped`]), and an entry that differs from what was offered is withdrawn
 //!    ([`SkipReason::Withdrawn`]). Both leave the worktree untouched. A Git failure is
 //!    [`Failed`] and is never retried with force. One entry never stops the others.
 //!
@@ -269,12 +271,22 @@ impl<'a> Cleaner<'a> {
     }
 
     /// Removes the selection, one worktree at a time. Each removal re-reads the worktree;
-    /// see the module docs.
-    pub fn run(&self, selection: &Selection) -> Report {
+    /// see the module docs. `last_activity` gives the registry's current value for a
+    /// worktree path, read at removal time. The value captured in [`Item`] at offer time is
+    /// never used here: activity recorded since the offer must reach the recheck.
+    pub fn run(
+        &self,
+        selection: &Selection,
+        last_activity: impl Fn(&Path) -> Option<i64>,
+    ) -> Report {
         let mut report = Report::default();
         for o in &selection.entries {
             let path = o.item.worktree.clone();
-            match self.remover.remove(&o.item.request(), &o.confirmation) {
+            let req = Request {
+                last_activity: last_activity(&path),
+                ..o.item.request()
+            };
+            match self.remover.remove(&req, &o.confirmation) {
                 Outcome::Removed(r) => report.removed.push(r),
                 Outcome::Refused(why) => report.skipped.push(Skipped {
                     path,
@@ -553,7 +565,7 @@ mod tests {
         assert_eq!(est.worktrees, 2);
         assert_eq!(est.not_measured, 0);
 
-        let report = c.run(&selection);
+        let report = c.run(&selection, |_| QUIET);
         assert_eq!(report.removed.len(), 2, "{report:?}");
         assert!(report.skipped.is_empty() && report.failed.is_empty());
         assert!(report.removed.iter().all(|r| r.branch_intact == Some(true)));
@@ -590,7 +602,7 @@ mod tests {
 
         // A process starts working in `a` after it was offered.
         busy.lock().unwrap().push(a.clone());
-        let report = c.run(&selection);
+        let report = c.run(&selection, |_| QUIET);
 
         assert_eq!(report.removed.len(), 1, "{report:?}");
         assert_eq!(report.removed[0].path, b);
@@ -606,6 +618,31 @@ mod tests {
         assert!(report.failed.is_empty());
         assert!(a.join("a.txt").exists() && fx.registered(&main, &a));
         assert!(!b.exists());
+    }
+
+    #[test]
+    fn activity_recorded_after_the_offer_skips_the_entry_even_when_the_probe_says_idle() {
+        let fx = Fx::new();
+        let main = fx.repo();
+        let wt = fx.merged(&main, "feat");
+        let clk = ManualClock::at(T0);
+        let c = cleaner(&fx, &clk); // the idle probe always says Idle::Yes
+        let selection = c.offer(&[item(&main, &wt)]).select_all();
+        assert_eq!(selection.len(), 1);
+
+        // An agent ran and exited after the offer: the registry now holds a recent value.
+        let report = c.run(&selection, |_| Some(T0 - 60));
+
+        assert!(
+            report.removed.is_empty() && report.failed.is_empty(),
+            "{report:?}"
+        );
+        assert_eq!(report.skipped.len(), 1);
+        match &report.skipped[0].why {
+            SkipReason::Refused(Refused::NotReady(c)) => assert_eq!(c.group, Group::Current),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert!(wt.join("feat.txt").exists() && fx.registered(&main, &wt));
     }
 
     #[test]
@@ -625,7 +662,7 @@ mod tests {
 
         fs::create_dir_all(wt.join("dist")).unwrap();
         fs::write(wt.join("dist/bundle"), "new").unwrap();
-        let report = c.run(&selection);
+        let report = c.run(&selection, |_| QUIET);
 
         assert!(report.removed.is_empty() && report.failed.is_empty());
         assert_eq!(
@@ -647,7 +684,7 @@ mod tests {
         let c = cleaner(&fx, &clk);
         let selection = c.offer(&[item(&main, &wt)]).select_all();
         fs::write(wt.join("notes.txt"), "new work\n").unwrap();
-        let report = c.run(&selection);
+        let report = c.run(&selection, |_| QUIET);
         assert!(report.removed.is_empty());
         assert_eq!(report.skipped.len(), 1);
         assert!(matches!(
