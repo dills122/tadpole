@@ -1,0 +1,271 @@
+//! Space numbers for `worktrees.list` and `worktrees.inspect` (backlog item 4.1).
+//!
+//! The daemon used to answer `0` for every space field, which a reader cannot tell from
+//! "no bytes". This module measures with the E24 extent inventory
+//! (`treepool_core::space::measure`) and keeps the work cheap:
+//!
+//! - **On demand, per repository.** A measurement covers all worktrees of one repository
+//!   in one scan (the main checkout must be scanned or every clone looks externally
+//!   held), and its result is cached for [`CACHE_TTL`] [design choice, not measured]. A
+//!   list call for N worktrees scans once; calls inside the window read the cache.
+//!   The cache is dropped when the set of worktrees (ids and paths) changes.
+//! - **Bounded.** One scan visits at most [`MAX_FILES`] files across the repository
+//!   [design choice]; beyond that every worktree of the repository is not measured. A
+//!   scan runs at background I/O priority.
+//! - **Contained.** Only below each worktree's own root; symlinks are neither followed
+//!   nor entered; another worktree nested inside one is not counted in it.
+//!
+//! **Wire encoding of "not measured".** The schema's `WorktreeSpace` has four required
+//! numbers and no state, so a worktree that could not be measured at all (missing path,
+//! over the file budget, I/O failure) is sent as all byte fields `0` with
+//! `unmeasurable.files >= 1`. A reader must treat `unmeasurable.files > 0` together with
+//! all-zero bytes as "not measured", which is also the truth for a tree whose files all
+//! lack trustworthy extents. `allocated_upper_bound_bytes` is `0` there and is NOT an
+//! upper bound in that case. A real measured tree with no files reports `files: 0`.
+//! This is the one place that encoding lives ([`wire`]); see docs/gates/evidence/4.1.md.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use treepool_core::space::measure::{measure, MeasureOptions, NotMeasured, SpaceState, Tree};
+
+use crate::registry::{RepoRecord, WorktreeRecord};
+
+/// How long a repository's measurement is reused.
+pub const CACHE_TTL: Duration = Duration::from_secs(30);
+/// Files one scan may visit across a repository's worktrees.
+pub const MAX_FILES: u64 = 200_000;
+/// Repositories kept in the cache before it is cleared.
+const MAX_CACHED_REPOS: usize = 64;
+
+/// What identifies a measurement: the worktrees (id, path) it covered.
+type SetKey = Vec<(String, PathBuf)>;
+
+struct Entry {
+    at: Instant,
+    set: SetKey,
+    result: BTreeMap<String, SpaceState>,
+}
+
+pub struct SpaceReporter {
+    ttl: Duration,
+    opts: MeasureOptions,
+    cache: Mutex<HashMap<PathBuf, Entry>>,
+    scans: std::sync::atomic::AtomicU64,
+}
+
+impl SpaceReporter {
+    pub fn new(ttl: Duration, opts: MeasureOptions) -> Self {
+        Self {
+            ttl,
+            opts,
+            cache: Mutex::new(HashMap::new()),
+            scans: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// Scans done so far (tests assert on this instead of clocks).
+    #[cfg(test)]
+    fn scans(&self) -> u64 {
+        self.scans.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The state of `wanted` among `siblings` (all worktrees of `repo`, `wanted` included).
+    pub fn state_of(
+        &self,
+        repo: &RepoRecord,
+        siblings: &[WorktreeRecord],
+        wanted: &WorktreeRecord,
+        now: Instant,
+    ) -> SpaceState {
+        let mut set: SetKey = siblings
+            .iter()
+            .map(|w| (w.id.as_str().to_owned(), w.path.clone()))
+            .collect();
+        set.sort();
+        let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+        let fresh = cache.get(&repo.common_dir).is_some_and(|e| {
+            e.set == set
+                && now
+                    .checked_duration_since(e.at)
+                    .is_some_and(|d| d < self.ttl)
+        });
+        if !fresh {
+            if cache.len() >= MAX_CACHED_REPOS {
+                cache.clear();
+            }
+            let trees: Vec<Tree> = siblings
+                .iter()
+                .map(|w| Tree {
+                    id: w.id.as_str().to_owned(),
+                    root: w.path.clone(),
+                })
+                .collect();
+            self.scans
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let result = measure(&trees, &self.opts);
+            cache.insert(
+                repo.common_dir.clone(),
+                Entry {
+                    at: now,
+                    set,
+                    result,
+                },
+            );
+        }
+        cache
+            .get(&repo.common_dir)
+            .and_then(|e| e.result.get(wanted.id.as_str()).cloned())
+            .unwrap_or(SpaceState::NotMeasured(NotMeasured::Missing))
+    }
+}
+
+fn reporter() -> &'static SpaceReporter {
+    static R: OnceLock<SpaceReporter> = OnceLock::new();
+    R.get_or_init(|| {
+        SpaceReporter::new(
+            CACHE_TTL,
+            MeasureOptions {
+                max_files: MAX_FILES,
+                background_io: true,
+            },
+        )
+    })
+}
+
+/// The `space` object of one worktree. `siblings` is every worktree of the repository.
+pub fn space_value(
+    repo: &RepoRecord,
+    siblings: &[WorktreeRecord],
+    wanted: &WorktreeRecord,
+) -> Value {
+    wire(&reporter().state_of(repo, siblings, wanted, Instant::now()))
+}
+
+/// The one place "not measured" is encoded for the wire (see the module docs).
+pub fn wire(state: &SpaceState) -> Value {
+    match state {
+        SpaceState::Measured(m) => json!({
+            "shared_bytes": m.shared_bytes,
+            "private_bytes": m.private_bytes,
+            "estimated_reclaimable_bytes": m.reclaimable_bytes,
+            "unmeasurable": {
+                "files": m.unmeasurable_files,
+                "allocated_upper_bound_bytes": m.unmeasurable_upper_bound_bytes,
+            },
+        }),
+        SpaceState::NotMeasured(_) => json!({
+            "shared_bytes": 0,
+            "private_bytes": 0,
+            "estimated_reclaimable_bytes": 0,
+            "unmeasurable": { "files": 1, "allocated_upper_bound_bytes": 0 },
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::{Availability, Head, Management, Presence, WorktreeId};
+    use treepool_core::space::measure::Measured;
+    use treepool_core::types::{BackendId, CommitId, Coverage, RepoId, VolumeId};
+
+    fn wt(id: &str, path: &std::path::Path) -> WorktreeRecord {
+        WorktreeRecord {
+            id: WorktreeId::new(id.to_owned()),
+            repo: RepoId::new("repo_x".to_owned()),
+            path: path.to_path_buf(),
+            admin_id: String::new(),
+            head: Head::Detached(CommitId::new("0".repeat(40))),
+            backend: BackendId::new("plain".to_owned()),
+            coverage: Coverage::Unmanaged,
+            presence: Presence::Present,
+            last_activity: None,
+        }
+    }
+
+    fn repo(dir: &std::path::Path) -> RepoRecord {
+        RepoRecord {
+            id: RepoId::new("repo_x"),
+            display_name: "x".into(),
+            common_dir: dir.join("common"),
+            primary_path: dir.to_path_buf(),
+            volume: VolumeId(1),
+            backend: BackendId::new("clone"),
+            management: Management::Enabled,
+            availability: Availability::Available,
+        }
+    }
+
+    #[test]
+    fn measured_values_go_to_the_wire_unchanged() {
+        let v = wire(&SpaceState::Measured(Measured {
+            shared_bytes: 5,
+            private_bytes: 7,
+            reclaimable_bytes: 9,
+            unmeasurable_files: 2,
+            unmeasurable_upper_bound_bytes: 4096,
+        }));
+        assert_eq!(
+            v,
+            json!({"shared_bytes": 5, "private_bytes": 7, "estimated_reclaimable_bytes": 9,
+                   "unmeasurable": {"files": 2, "allocated_upper_bound_bytes": 4096}})
+        );
+    }
+
+    #[test]
+    fn not_measured_is_never_the_all_zero_of_a_measured_empty_tree() {
+        let empty = wire(&SpaceState::Measured(Measured::default()));
+        for why in [
+            NotMeasured::Missing,
+            NotMeasured::TooLarge { limit: 1 },
+            NotMeasured::Failed("x".into()),
+        ] {
+            let v = wire(&SpaceState::NotMeasured(why));
+            assert_ne!(v, empty);
+            assert!(v["unmeasurable"]["files"].as_u64().unwrap() >= 1);
+        }
+    }
+
+    #[test]
+    fn one_scan_serves_every_worktree_of_a_repository_until_it_expires_or_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in ["a", "b"] {
+            std::fs::create_dir_all(dir.path().join(n)).unwrap();
+            std::fs::write(dir.path().join(n).join("f"), vec![1u8; 9000]).unwrap();
+        }
+        let repo = repo(dir.path());
+        let (a, b) = (
+            wt("wt_a", &dir.path().join("a")),
+            wt("wt_b", &dir.path().join("b")),
+        );
+        let both = [a.clone(), b.clone()];
+        let r = SpaceReporter::new(Duration::from_secs(10), MeasureOptions::default());
+        let t0 = Instant::now();
+        r.state_of(&repo, &both, &a, t0);
+        r.state_of(&repo, &both, &b, t0 + Duration::from_secs(1));
+        assert_eq!(r.scans(), 1, "second worktree reads the cache");
+        r.state_of(&repo, &both, &a, t0 + Duration::from_secs(11));
+        assert_eq!(r.scans(), 2, "expired");
+        r.state_of(
+            &repo,
+            std::slice::from_ref(&a),
+            &a,
+            t0 + Duration::from_secs(12),
+        );
+        assert_eq!(r.scans(), 3, "a changed worktree set is a new measurement");
+    }
+
+    #[test]
+    fn a_missing_worktree_is_not_measured_and_names_no_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = repo(dir.path());
+        let gone = wt("wt_gone", &dir.path().join("gone"));
+        let r = SpaceReporter::new(CACHE_TTL, MeasureOptions::default());
+        let st = r.state_of(&repo, std::slice::from_ref(&gone), &gone, Instant::now());
+        assert_eq!(st, SpaceState::NotMeasured(NotMeasured::Missing));
+    }
+}
