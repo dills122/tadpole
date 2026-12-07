@@ -887,6 +887,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "treepool-demo"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "treepool-conformance",
+ "treepool-core",
+]
+
+[[package]]
 name = "treepool-git-shim"
 version = "0.0.0"
 dependencies = [
