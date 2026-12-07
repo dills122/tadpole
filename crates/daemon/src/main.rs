@@ -1,5 +1,7 @@
 //! The `treepoold` background service.
 
+#[allow(dead_code)] // Wired into the live loop by a later item; tests exercise it.
+mod adopt;
 mod coverage;
 #[allow(dead_code)] // confirm_move and allows_new_work are not exposed over RPC yet.
 mod enroll;
