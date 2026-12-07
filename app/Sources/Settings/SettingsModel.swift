@@ -94,7 +94,14 @@ public final class SettingsModel {
             return
         }
         var mins = low.volumeMinimums.map { ($0.volumeId, $0.minimumFreeBytes) }.filter { $0.0 != volumeId }
-        if let g = gigabytes { mins.append((volumeId, g * SettingsPresentation.bytesPerGB)) }
+        if let g = gigabytes {
+            let (bytes, overflow) = g.multipliedReportingOverflow(by: SettingsPresentation.bytesPerGB)
+            if overflow {
+                changeError = "That number is too large."
+                return
+            }
+            mins.append((volumeId, bytes))
+        }
         await save(AppSettingsPatch(lowSpace: try? LowSpaceBuilder.make(mode: low.mode, minimums: mins)))
     }
 

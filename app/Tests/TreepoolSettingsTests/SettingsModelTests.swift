@@ -107,6 +107,16 @@ final class SettingsModelTests: XCTestCase {
         XCTAssertNotNil(m.changeError)
     }
 
+    func testAHugeMinimumIsRefusedInsteadOfOverflowing() async throws {
+        let p = try FakePerformer()
+        let m = make(p)
+        await m.refresh()
+        await m.setMinimum(volumeId: "vol_internal", gigabytes: 99_999_999_999)
+        await m.setMinimum(volumeId: "vol_internal", gigabytes: Int.max)
+        XCTAssertTrue(p.patches.isEmpty)
+        XCTAssertEqual(m.changeError, "That number is too large.")
+    }
+
     func testModeChangeKeepsTheMinimumsAndSkipsANoOp() async throws {
         let p = try FakePerformer()
         let m = make(p)
