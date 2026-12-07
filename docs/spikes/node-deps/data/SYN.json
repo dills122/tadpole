@@ -1,0 +1,564 @@
+{
+ "label": "SYN",
+ "pm": "npm",
+ "records": [
+  {
+   "date": "2026-12-07",
+   "free_at_start": 25498017792,
+   "label": "SYN",
+   "node": "v22.23.3",
+   "pm": "npm",
+   "pm_version": "10.9.9",
+   "tag": "env"
+  },
+  {
+   "flags": [
+    "added",
+    "deprecated"
+   ],
+   "label": "SYN",
+   "lines": 4,
+   "rc": 0,
+   "tag": "prime"
+  },
+  {
+   "blocks_private": 75,
+   "blocks_total": 75,
+   "bytes_private": 307200,
+   "bytes_shared": 0,
+   "bytes_total": 307200,
+   "dep_dirs": 1,
+   "files": 43,
+   "free_delta_bytes": 335872,
+   "install": {
+    "flags": [
+     "added",
+     "deprecated"
+    ],
+    "lines": 4,
+    "rc": 0
+   },
+   "label": "SYN",
+   "logical_bytes": 196127,
+   "rep": 1,
+   "tag": "baseline",
+   "unmeasurable": 0,
+   "unmeasurable_upper_bytes": 0
+  },
+  {
+   "blocks_private": 75,
+   "blocks_total": 75,
+   "bytes_private": 307200,
+   "bytes_shared": 0,
+   "bytes_total": 307200,
+   "dep_dirs": 1,
+   "files": 43,
+   "free_delta_bytes": 344064,
+   "install": {
+    "flags": [
+     "added",
+     "deprecated"
+    ],
+    "lines": 4,
+    "rc": 0
+   },
+   "label": "SYN",
+   "logical_bytes": 196127,
+   "rep": 2,
+   "tag": "baseline",
+   "unmeasurable": 0,
+   "unmeasurable_upper_bytes": 0
+  },
+  {
+   "blocks_private": 75,
+   "blocks_total": 75,
+   "bytes_private": 307200,
+   "bytes_shared": 0,
+   "bytes_total": 307200,
+   "dep_dirs": 1,
+   "files": 43,
+   "free_delta_bytes": 331776,
+   "install": {
+    "flags": [
+     "added",
+     "deprecated"
+    ],
+    "lines": 4,
+    "rc": 0
+   },
+   "label": "SYN",
+   "logical_bytes": 196127,
+   "rep": 3,
+   "tag": "baseline",
+   "unmeasurable": 0,
+   "unmeasurable_upper_bytes": 0
+  },
+  {
+   "dryrun_change_lines": 0,
+   "dryrun_rc": 0,
+   "dryrun_up_to_date": true,
+   "git": {
+    "new_files": 0,
+    "tracked_changes": 0
+   },
+   "hidden_lock": true,
+   "label": "SYN",
+   "ls_flags": [],
+   "ls_rc": 0,
+   "ok": true,
+   "resolve": {
+    "declared": 6,
+    "missing": 0
+   },
+   "second_fresh_install_same_verdict": true,
+   "tag": "verify_fresh_install"
+  },
+  {
+   "accepted": true,
+   "key_fields": [
+    "arch",
+    "cfg",
+    "lock",
+    "nested_package_json",
+    "node",
+    "platform",
+    "pm",
+    "pm_version",
+    "scripts_policy",
+    "workspaces"
+   ],
+   "label": "SYN",
+   "reason": "ok",
+   "tag": "seed_capture"
+  },
+  {
+   "accepted": true,
+   "blocks_private": 1,
+   "blocks_total": 75,
+   "bytes_private": 4096,
+   "bytes_shared": 303104,
+   "bytes_total": 307200,
+   "dep_dirs": 1,
+   "files": 43,
+   "free_delta_bytes": 24576,
+   "git": {
+    "new_files": 0,
+    "tracked_changes": 0
+   },
+   "label": "SYN",
+   "logical_bytes": 196127,
+   "reason": "ok",
+   "rep": 1,
+   "resolve": {
+    "declared": 6,
+    "missing": 0
+   },
+   "tag": "m1_clone",
+   "unmeasurable": 0,
+   "unmeasurable_upper_bytes": 0
+  },
+  {
+   "accepted": true,
+   "blocks_private": 1,
+   "blocks_total": 75,
+   "bytes_private": 4096,
+   "bytes_shared": 303104,
+   "bytes_total": 307200,
+   "dep_dirs": 1,
+   "files": 43,
+   "free_delta_bytes": 40960,
+   "git": {
+    "new_files": 0,
+    "tracked_changes": 0
+   },
+   "label": "SYN",
+   "logical_bytes": 196127,
+   "reason": "ok",
+   "rep": 2,
+   "resolve": {
+    "declared": 6,
+    "missing": 0
+   },
+   "tag": "m1_clone",
+   "unmeasurable": 0,
+   "unmeasurable_upper_bytes": 0
+  },
+  {
+   "accepted": true,
+   "blocks_private": 1,
+   "blocks_total": 75,
+   "bytes_private": 4096,
+   "bytes_shared": 303104,
+   "bytes_total": 307200,
+   "dep_dirs": 1,
+   "files": 43,
+   "free_delta_bytes": 4096,
+   "git": {
+    "new_files": 0,
+    "tracked_changes": 0
+   },
+   "label": "SYN",
+   "logical_bytes": 196127,
+   "reason": "ok",
+   "rep": 3,
+   "resolve": {
+    "declared": 6,
+    "missing": 0
+   },
+   "tag": "m1_clone",
+   "unmeasurable": 0,
+   "unmeasurable_upper_bytes": 0
+  },
+  {
+   "both": 52,
+   "content": 0,
+   "kind": 0,
+   "label": "SYN",
+   "link_target": 0,
+   "mode": 0,
+   "only_a": 0,
+   "only_b": 0,
+   "tag": "equiv_clone_vs_source"
+  },
+  {
+   "both": 52,
+   "content": 0,
+   "kind": 0,
+   "label": "SYN",
+   "link_target": 0,
+   "mode": 0,
+   "only_a": 0,
+   "only_b": 0,
+   "tag": "equiv_clone_vs_fresh_install"
+  },
+  {
+   "both": 52,
+   "content": 0,
+   "kind": 0,
+   "label": "SYN",
+   "link_target": 0,
+   "mode": 0,
+   "only_a": 0,
+   "only_b": 0,
+   "tag": "equiv_fresh_vs_fresh"
+  },
+  {
+   "bin_shim": 0,
+   "files_with_abs_path": 0,
+   "label": "SYN",
+   "package_file": 0,
+   "pm_state_file": 0,
+   "symlinks": 0,
+   "symlinks_with_abs_path": 0,
+   "tag": "abs_path_embeds_in_seed_tree"
+  },
+  {
+   "bin_shim": 0,
+   "files_with_abs_path": 0,
+   "label": "SYN",
+   "package_file": 0,
+   "pm_state_file": 0,
+   "symlinks": 0,
+   "symlinks_with_abs_path": 0,
+   "tag": "abs_path_embeds_in_clone_tree_pointing_at_seed_source"
+  },
+  {
+   "bin_shim": 0,
+   "files_with_abs_path": 0,
+   "label": "SYN",
+   "package_file": 0,
+   "pm_state_file": 0,
+   "symlinks": 0,
+   "symlinks_with_abs_path": 0,
+   "tag": "abs_path_embeds_in_fresh_tree"
+  },
+  {
+   "label": "SYN",
+   "ok": true,
+   "tag": "end_artefacts_on_fresh_install"
+  },
+  {
+   "both": 52,
+   "content": 0,
+   "kind": 0,
+   "label": "SYN",
+   "link_target": 0,
+   "mode": 0,
+   "only_a": 0,
+   "only_b": 0,
+   "tag": "clone_mutated_by_pm_check"
+  },
+  {
+   "dryrun_change_lines": 0,
+   "dryrun_rc": 0,
+   "dryrun_up_to_date": true,
+   "git": {
+    "new_files": 0,
+    "tracked_changes": 0
+   },
+   "hidden_lock": true,
+   "label": "SYN",
+   "ls_flags": [],
+   "ls_rc": 0,
+   "ok": true,
+   "tag": "verify_clone"
+  },
+  {
+   "identical_files": 43,
+   "identical_logical_bytes": 196127,
+   "label": "SYN",
+   "nonidentical_files": 0,
+   "nonidentical_logical_bytes": 0,
+   "reclaimable_bytes": 307200,
+   "tag": "m4a_opportunity_b2_vs_b1",
+   "unmapped_identical": 0
+  },
+  {
+   "case": "marker_missing",
+   "label": "SYN",
+   "reason": "no_marker",
+   "refused": true,
+   "tag": "fault"
+  },
+  {
+   "case": "lockfile_one_byte",
+   "label": "SYN",
+   "reason": "key_mismatch",
+   "refused": true,
+   "tag": "fault"
+  },
+  {
+   "case": "node_version_differs",
+   "label": "SYN",
+   "reason": "key_mismatch",
+   "refused": true,
+   "tag": "fault"
+  },
+  {
+   "case": "pm_version_differs",
+   "label": "SYN",
+   "reason": "key_mismatch",
+   "refused": true,
+   "tag": "fault"
+  },
+  {
+   "case": "partial_install_killed",
+   "label": "SYN",
+   "pm_finished_before_kill": true,
+   "reason": "ok",
+   "refused": false,
+   "tag": "fault",
+   "tree_existed_when_killed": true
+  },
+  {
+   "case": "seed_package_removed_shallow_pm_check",
+   "label": "SYN",
+   "reason": "seed_shape_changed",
+   "refused": true,
+   "tag": "fault"
+  },
+  {
+   "case": "seed_file_bytes_flipped_deep_check",
+   "label": "SYN",
+   "reason": "merkle_mismatch",
+   "refused": true,
+   "tag": "fault"
+  },
+  {
+   "case": "seed_file_bytes_flipped_shallow_pm_check",
+   "label": "SYN",
+   "reason": "ok",
+   "refused": false,
+   "tag": "fault"
+  },
+  {
+   "case": "writer_recently_active",
+   "label": "SYN",
+   "reason": "writer_active_or_recent",
+   "refused": true,
+   "tag": "fault"
+  },
+  {
+   "case": "absolute_symlink_in_tree",
+   "label": "SYN",
+   "reason": "unsafe_symlinks",
+   "refused": true,
+   "tag": "fault"
+  },
+  {
+   "import": {
+    "flags": [
+     "WARN",
+     "added",
+     "deprecated"
+    ],
+    "lines": 5,
+    "rc": 0
+   },
+   "label": "SYN",
+   "lockfile_created": true,
+   "tag": "m3_hoisted_import"
+  },
+  {
+   "blocks_private": 3,
+   "blocks_total": 75,
+   "bytes_private": 12288,
+   "bytes_shared": 294912,
+   "bytes_total": 307200,
+   "dep_dirs": 1,
+   "files": 45,
+   "free_delta_bytes": 438272,
+   "install": {
+    "flags": [
+     "Lockfile is up to date",
+     "added",
+     "up to date"
+    ],
+    "lines": 8,
+    "rc": 0
+   },
+   "label": "SYN",
+   "logical_bytes": 196914,
+   "tag": "m3_hoisted_install",
+   "unmeasurable": 0,
+   "unmeasurable_upper_bytes": 0
+  },
+  {
+   "bin_common": 0,
+   "bin_only_pnpm": 0,
+   "bin_only_users_pm": 0,
+   "inventory": {
+    "pkgver_a": 6,
+    "pkgver_b": 6,
+    "pkgver_only_a": 0,
+    "pkgver_only_b": 0,
+    "placements_a": 6,
+    "placements_b": 6,
+    "same_pkg_other_path": 0
+   },
+   "label": "SYN",
+   "resolve": {
+    "declared": 6,
+    "missing": 0
+   },
+   "tag": "m3_hoisted_vs_npm_tree",
+   "top_level_common": 6,
+   "top_level_only_pnpm": 0,
+   "top_level_only_users_pm": 0,
+   "users_pm_hidden_lockfile_in_pnpm_tree": false
+  },
+  {
+   "dryrun_change_lines": 0,
+   "dryrun_rc": 0,
+   "dryrun_up_to_date": true,
+   "git": {
+    "new_files": 1,
+    "tracked_changes": 0
+   },
+   "hidden_lock": true,
+   "label": "SYN",
+   "ls_flags": [],
+   "ls_rc": 0,
+   "ok": true,
+   "tag": "m3_hoisted_npm_check_on_pnpm_tree"
+  },
+  {
+   "bytes_present_in_pnpm_tree": 196127,
+   "diff_same_path": {
+    "both": 52,
+    "content": 0,
+    "kind": 0,
+    "link_target": 0,
+    "mode": 0,
+    "only_a": 0,
+    "only_b": 4
+   },
+   "files_present_in_pnpm_tree": 43,
+   "label": "SYN",
+   "tag": "m4b_file_overlap_users_tree_in_pnpm_tree",
+   "users_bytes": 196127,
+   "users_files": 43
+  },
+  {
+   "import": {
+    "flags": [
+     "WARN",
+     "added",
+     "deprecated"
+    ],
+    "lines": 5,
+    "rc": 0
+   },
+   "label": "SYN",
+   "lockfile_created": true,
+   "tag": "m3_isolated_import"
+  },
+  {
+   "blocks_private": 3,
+   "blocks_total": 75,
+   "bytes_private": 12288,
+   "bytes_shared": 294912,
+   "bytes_total": 307200,
+   "dep_dirs": 1,
+   "files": 45,
+   "free_delta_bytes": 40960,
+   "install": {
+    "flags": [
+     "Lockfile is up to date",
+     "added",
+     "up to date"
+    ],
+    "lines": 18,
+    "rc": 0
+   },
+   "label": "SYN",
+   "logical_bytes": 196630,
+   "tag": "m3_isolated_install",
+   "unmeasurable": 0,
+   "unmeasurable_upper_bytes": 0
+  },
+  {
+   "bin_common": 0,
+   "bin_only_pnpm": 0,
+   "bin_only_users_pm": 0,
+   "inventory": {
+    "pkgver_a": 6,
+    "pkgver_b": 6,
+    "pkgver_only_a": 0,
+    "pkgver_only_b": 0,
+    "placements_a": 6,
+    "placements_b": 6,
+    "same_pkg_other_path": 6
+   },
+   "label": "SYN",
+   "resolve": {
+    "declared": 6,
+    "missing": 0
+   },
+   "tag": "m3_isolated_vs_npm_tree",
+   "top_level_common": 6,
+   "top_level_only_pnpm": 0,
+   "top_level_only_users_pm": 0,
+   "users_pm_hidden_lockfile_in_pnpm_tree": false
+  },
+  {
+   "dryrun_change_lines": 6,
+   "dryrun_rc": 0,
+   "dryrun_up_to_date": false,
+   "git": {
+    "new_files": 1,
+    "tracked_changes": 0
+   },
+   "hidden_lock": true,
+   "label": "SYN",
+   "ls_flags": [
+    "ELSPROBLEMS",
+    "invalid:",
+    "missing:"
+   ],
+   "ls_rc": 1,
+   "ok": false,
+   "tag": "m3_isolated_npm_check_on_pnpm_tree"
+  }
+ ]
+}

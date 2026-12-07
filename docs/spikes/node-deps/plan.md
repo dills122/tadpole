@@ -2,7 +2,7 @@
 
 2026-12-07 · worker for the owner's request of 2026-12-07: "look into us using pnpm under the hood for node repos, but it doesn't bother or affect their repo and the package manager they choose". Research plus a throwaway prototype. Docs only: nothing under `crates/`, `app/`, `api/` or `.github/` changes. Results will go to [`docs/gates/evidence/node-deps-spike.md`](../../gates/evidence/node-deps-spike.md); scripts and raw data stay in this directory.
 
-Status of this file: **Phase 1 only**. No install, build or measurement has run. Every behaviour below is [unverified] unless a source is named; the experiments in section 5 turn them into [measured] or leave them marked.
+Status of this file: written in **Phase 1**, before any install, build or measurement. It is kept as written. Results are in the [evidence file](../../gates/evidence/node-deps-spike.md); where the run differed from this plan (caches filled from the network instead of copied, a Python port of the extent measure, differential verdict instead of "PM says ok", end-of-install artefacts and a shape hash added after the first pnpm run) the evidence file says so. Every behaviour below is [unverified] unless a source is named.
 
 ## 1. Question and the contract
 
