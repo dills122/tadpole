@@ -65,10 +65,14 @@ public struct MenuBarContentView: View {
     @ViewBuilder private var content: some View {
         if model.repoDialog.isOpen {
             Divider()
-            RepoDialogView(model: model.repoDialog)
+            // Height-bounded so a long review (coverage, alternatives) scrolls instead of
+            // being clipped inside the 320-point menu bar window; the buttons stay reachable.
+            ScrollView { RepoDialogView(model: model.repoDialog).frame(maxWidth: .infinity, alignment: .leading) }
+                .frame(maxHeight: 360)
         } else if model.removeWorktree.isOpen {
             Divider()
-            RemoveWorktreeView(model: model.removeWorktree)
+            ScrollView { RemoveWorktreeView(model: model.removeWorktree).frame(maxWidth: .infinity, alignment: .leading) }
+                .frame(maxHeight: 360)
         } else if model.showingCoverage {
             Divider()
             Button { model.showCoverage(false) } label: { Label("Back", systemImage: "chevron.left") }

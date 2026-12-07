@@ -122,4 +122,26 @@ final class MenuBarDialogsWiringTests: XCTestCase {
         await model.stop()
         daemon.stop()
     }
+
+    /// A long review (golden coverage: three launchers, delegations, missed text, two
+    /// alternatives) must scroll inside a bounded area, not grow the window past the screen.
+    func testALongReviewIsHeightBoundedAndScrolls() async throws {
+        let daemon = try TestDaemon()
+        let model = try await started(daemon)
+        let id = try XCTUnwrap(model.repos.presentation.groups.flatMap(\.rows).first?.id)
+        await model.requestRepoAction(.remove, repoId: id)
+        XCTAssertEqual(model.repoDialog.phase, .reviewing)
+        // The dialog on its own, unbounded, is taller than the bound.
+        let bare = ImageRenderer(content: RepoDialogView(model: model.repoDialog).frame(width: 296))
+        bare.scale = 1
+        let bareHeight = try XCTUnwrap(bare.cgImage).height
+        XCTAssertGreaterThan(bareHeight, 360, "fixture must be long enough to need scrolling")
+        // In the window the dialog area is capped at 360, so the window is much shorter than the bare dialog.
+        let window = try render(model).height
+        // [measured, one run] bare 829 pt, window 525 pt: header and chrome plus the 360 pt scroll area.
+        XCTAssertLessThan(window, bareHeight - 200)
+        model.repoDialog.cancel()
+        await model.stop()
+        daemon.stop()
+    }
 }
