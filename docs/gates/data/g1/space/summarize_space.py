@@ -10,7 +10,9 @@ class label, never a name or a path.
 Rules applied (fixed before the run, backlog v2 section 3):
   line 3  clone-arm incremental cost <= 2 MiB on the tracked-only 160 MiB fixture
   line 4  >= 50% less incremental physical space than plain Git on each of
-          >= 3 real repositories, after the S6-shaped workload
+          >= 3 real repositories, AFTER THE S6 WORKLOAD (which includes builds).
+          No build was run on any real repository, so line 4 is NOT EVALUATED;
+          this script reports the tracked-file partial evidence only
   noise floor 64 MiB: a claim needs the plain-minus-clone gap to reach it;
           below it the number is shown and the claim "cannot be confirmed"
 """
@@ -83,7 +85,8 @@ def sums(rec, stage):
 
 
 def line4(rows):
-    print("## Line 4: real repositories, incremental physical space after the S6-shaped workload\n")
+    print("## Line 4: NOT EVALUATED (the fixed S6 workload includes builds, none was run); tracked-file partial evidence only\n")
+    print("The workload that was run: 10 worktrees, then a one-byte edit and restore in each. No build. The percentages below are for tracked files and do not establish line 4.\n")
     skipped = [r for r in rows if r.get("skipped")]
     runs = [r for r in rows if not r.get("skipped")]
     if skipped:
@@ -96,7 +99,7 @@ def line4(rows):
         print("No usable records.\n")
         return
     verdicts = {}
-    print("| Repo | Class | Tracked files | Tracked MiB | Worktrees | Pairs | Plain, after creation (MiB) | Clone, after creation (MiB) | Plain, after workload (MiB) | Clone, after workload (MiB) | Reduction after workload, median [range] | Gap vs 64 MiB floor | Line 4 for this repo |")
+    print("| Repo | Class | Tracked files | Tracked MiB | Worktrees | Pairs | Plain, after creation (MiB) | Clone, after creation (MiB) | Plain, after workload (MiB) | Clone, after workload (MiB) | Reduction after workload, median [range] | Gap vs 64 MiB floor | Tracked-only result (not line 4) |")
     print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     detail = []
     for lab in repos:
@@ -119,13 +122,13 @@ def line4(rows):
         if m is None:
             v = "NOT EVALUATED"
         elif not above:
-            v = "CANNOT BE CONFIRMED (gap below the 64 MiB floor in " + f"{sum(1 for g in gaps if abs(g) < FLOOR)} of {len(gaps)} pairs)"
+            v = "cannot be confirmed (gap below the 64 MiB floor in " + f"{sum(1 for g in gaps if abs(g) < FLOOR)} of {len(gaps)} pairs)"
         elif m >= 0.5 and min(red) >= 0.5:
-            v = "PASS"
+            v = "at least 50% (tracked files only)"
         elif m >= 0.5:
-            v = "PASS on the median, below 50% in some pair"
+            v = "at least 50% on the median, below 50% in some pair (tracked files only)"
         else:
-            v = "MISS"
+            v = "below 50% (tracked files only)"
         verdicts[lab] = v
         r0 = rs[0]
         print(
@@ -134,8 +137,8 @@ def line4(rows):
             f"{pct(m)} {rng(red, pct)} | {mib(med(gaps), 1)} MiB | **{v}** |"
         )
         detail.append((lab, common, P, C))
-    passed = [k for k, v in verdicts.items() if v.startswith("PASS")]
-    print(f"\nRepositories passing: {len(passed)} ({', '.join(sorted(passed)) or 'none'}); the line needs at least 3.\n")
+    passed = [k for k, v in verdicts.items() if v.startswith("at least 50%")]
+    print(f"\nRepositories at 50% or more on tracked files with a gap above the floor: {len(passed)} ({', '.join(sorted(passed)) or 'none'}). Line 4 needs at least 3 repos after the S6 workload including builds: NOT EVALUATED.\n")
 
     print("### Per pair (MiB; negative reads as free space that rose)\n")
     print("| Repo | Pair | Order | Plain after creation | Clone after creation | Plain after edit | Clone after edit | Plain after revert | Clone after revert | Reduction after revert | Created (plain / clone) | Clean status after revert (plain / clone) | Load1 (plain / clone) |")

@@ -1,6 +1,9 @@
 //! Gate 1 space lines (backlog v2 item G1): line 3 (one added worktree on the
-//! tracked-only 160 MiB fixture) and line 4 (real repositories, incremental
-//! physical space against plain Git after an S6-shaped workload).
+//! tracked-only 160 MiB fixture) and the tracked-file part of line 4 (real
+//! repositories, incremental physical space against plain Git after creation,
+//! a one-byte edit and a restore). **That is not the fixed line 4**, which is
+//! "after the S6 workload" and includes builds; no build is run here, so this
+//! runner gives partial evidence only (docs/gates/gate-1.md).
 //!
 //! Both are paired measurements on fresh isolated `hdiutil` APFS images: one
 //! image per arm per pair, the arm order alternating with the pair index. The

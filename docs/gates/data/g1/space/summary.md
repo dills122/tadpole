@@ -14,17 +14,19 @@ Plain Git: median 160.06 MiB [160.06 to 160.06]. Clone arm: median 0.05 MiB [0.0
 
 The pass line (2 MiB) is below the 64 MiB noise floor, which applies to *claims of reclaimed or saved space*. This is a creation cost on a quiet fresh image read after two equal consecutive free-space readings. The extent oracle (exact, not a delta) is shown beside it: `Clone extents added` is the bytes of the new worktree's tracked files that are not shared with the main checkout.
 
-## Line 4: real repositories, incremental physical space after the S6-shaped workload
+## Line 4: NOT EVALUATED (the fixed S6 workload includes builds, none was run); tracked-file partial evidence only
 
-| Repo | Class | Tracked files | Tracked MiB | Worktrees | Pairs | Plain, after creation (MiB) | Clone, after creation (MiB) | Plain, after workload (MiB) | Clone, after workload (MiB) | Reduction after workload, median [range] | Gap vs 64 MiB floor | Line 4 for this repo |
+The workload that was run: 10 worktrees, then a one-byte edit and restore in each. No build. The percentages below are for tracked files and do not establish line 4.
+
+| Repo | Class | Tracked files | Tracked MiB | Worktrees | Pairs | Plain, after creation (MiB) | Clone, after creation (MiB) | Plain, after workload (MiB) | Clone, after workload (MiB) | Reduction after workload, median [range] | Gap vs 64 MiB floor | Tracked-only result (not line 4) |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| R2 | npm + bun, accumulation | 1,561 | 19.0 | 10 | 5 | 234.3 | 8.9 | 234.4 | 9.0 | 96.2% [96.1% to 96.2%] | 225.4 MiB | **PASS** |
-| R3 | npm/pnpm + go | 1,356 | 24.3 | 10 | 5 | 290.3 | 7.8 | 290.3 | 8.0 | 97.2% [97.2% to 97.3%] | 282.3 MiB | **PASS** |
-| R6 | pnpm, accumulation | 526 | 48.0 | 10 | 5 | 495.0 | 3.1 | 495.0 | 3.1 | 99.4% [99.4% to 99.4%] | 491.9 MiB | **PASS** |
-| R8 | Rust, large | 440 | 104.2 | 10 | 5 | 59.4 | 2.7 | 59.4 | 2.8 | 95.4% [95.3% to 95.4%] | 56.7 MiB | **CANNOT BE CONFIRMED (gap below the 64 MiB floor in 5 of 5 pairs)** |
-| R9 | Rust, many worktrees | 125 | 1.2 | 10 | 5 | 16.0 | 1.0 | 16.0 | 1.1 | 93.4% [93.4% to 93.5%] | 14.9 MiB | **CANNOT BE CONFIRMED (gap below the 64 MiB floor in 5 of 5 pairs)** |
+| R2 | npm + bun, accumulation | 1,561 | 19.0 | 10 | 5 | 234.3 | 8.9 | 234.4 | 9.0 | 96.2% [96.1% to 96.2%] | 225.4 MiB | **at least 50% (tracked files only)** |
+| R3 | npm/pnpm + go | 1,356 | 24.3 | 10 | 5 | 290.3 | 7.8 | 290.3 | 8.0 | 97.2% [97.2% to 97.3%] | 282.3 MiB | **at least 50% (tracked files only)** |
+| R6 | pnpm, accumulation | 526 | 48.0 | 10 | 5 | 495.0 | 3.1 | 495.0 | 3.1 | 99.4% [99.4% to 99.4%] | 491.9 MiB | **at least 50% (tracked files only)** |
+| R8 | Rust, large | 440 | 104.2 | 10 | 5 | 59.4 | 2.7 | 59.4 | 2.8 | 95.4% [95.3% to 95.4%] | 56.7 MiB | **cannot be confirmed (gap below the 64 MiB floor in 5 of 5 pairs)** |
+| R9 | Rust, many worktrees | 125 | 1.2 | 10 | 5 | 16.0 | 1.0 | 16.0 | 1.1 | 93.4% [93.4% to 93.5%] | 14.9 MiB | **cannot be confirmed (gap below the 64 MiB floor in 5 of 5 pairs)** |
 
-Repositories passing: 3 (R2, R3, R6); the line needs at least 3.
+Repositories at 50% or more on tracked files with a gap above the floor: 3 (R2, R3, R6). Line 4 needs at least 3 repos after the S6 workload including builds: NOT EVALUATED.
 
 ### Per pair (MiB; negative reads as free space that rose)
 
