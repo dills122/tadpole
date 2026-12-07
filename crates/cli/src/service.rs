@@ -214,6 +214,15 @@ pub fn start(dir: Option<&str>, daemon: Option<&str>) -> Result<Output, CliError
         .spawn()
         .map_err(|e| local(format!("Cannot run {}: {e}.", daemon.display())))?;
     let pid = child.id();
+    // Written at once, so an interrupted start still leaves a way to stop the daemon.
+    if let Err(e) = fs::write(&paths.pid, format!("{pid}\n")) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(local(format!(
+            "Cannot write the pid file {}: {e}. The service was stopped again.",
+            paths.pid.display()
+        )));
+    }
 
     let started = Instant::now();
     loop {
@@ -221,6 +230,7 @@ pub fn start(dir: Option<&str>, daemon: Option<&str>) -> Result<Output, CliError
             break;
         }
         if let Ok(Some(status)) = child.try_wait() {
+            let _ = fs::remove_file(&paths.pid);
             return Err(local(format!(
                 "The service exited right away ({status}). The end of its log, {}:\n{}",
                 paths.log.display(),
@@ -231,6 +241,7 @@ pub fn start(dir: Option<&str>, daemon: Option<&str>) -> Result<Output, CliError
             // Leave nothing half-started behind.
             let _ = child.kill();
             let _ = child.wait();
+            let _ = fs::remove_file(&paths.pid);
             return Err(local(format!(
                 "The service did not open {} within {} seconds, so it was stopped. Its log, {}:\n{}",
                 paths.socket.display(),
@@ -241,12 +252,6 @@ pub fn start(dir: Option<&str>, daemon: Option<&str>) -> Result<Output, CliError
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    fs::write(&paths.pid, format!("{pid}\n")).map_err(|e| {
-        local(format!(
-            "The service runs (process {pid}) but its pid file {} could not be written: {e}.",
-            paths.pid.display()
-        ))
-    })?;
     // The child keeps running after this command exits; do not wait for it.
     drop(child);
 

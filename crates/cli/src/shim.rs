@@ -302,7 +302,11 @@ pub fn doctor_checks(path: Option<&OsStr>, shim_dir: Option<&str>) -> Vec<Check>
     )];
 
     // First on PATH: the first `git` this terminal would run must be the shim.
-    let first = dirs.iter().map(|d| d.join(SHIM_NAME)).find(|c| c.exists());
+    // A shell skips a `git` that is not executable, so this does too.
+    let first = dirs
+        .iter()
+        .map(|d| d.join(SHIM_NAME))
+        .find(|c| is_executable_file(c));
     let on_path = dirs.iter().any(|d| same_dir(d, &dir));
     checks.push(match first {
         Some(first) if on_path && same_file(&first, &shim) => Check::pass(
