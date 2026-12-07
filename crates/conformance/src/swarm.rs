@@ -3266,7 +3266,14 @@ mod tests {
 
     /// Plain Git, then every tracked file replaced by a hard link to the main
     /// worktree's file: the leak S5 exists to catch.
-    struct HardLinker;
+    #[derive(Default)]
+    struct HardLinker {
+        /// Held across `git worktree add`: Git cannot add two worktrees to
+        /// one repository at the same moment (see the test below).
+        gate: std::sync::Mutex<()>,
+        in_flight: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+    }
 
     impl StorageBackend for HardLinker {
         fn id(&self) -> treepool_core::types::BackendId {
@@ -3276,7 +3283,18 @@ mod tests {
             PlainGit.probe(v)
         }
         fn create_view(&self, req: &CreateRequest) -> Result<ViewHandle, BackendError> {
-            let view = PlainGit.create_view(req)?;
+            let created = {
+                let _one_at_a_time = self
+                    .gate
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                self.peak.fetch_max(now, Ordering::SeqCst);
+                let created = PlainGit.create_view(req);
+                self.in_flight.fetch_sub(1, Ordering::SeqCst);
+                created
+            };
+            let view = created?;
             let main = Path::new(req.repo.as_str());
             let env = GitEnv::new(&std::env::temp_dir());
             let files = env
@@ -3318,6 +3336,31 @@ mod tests {
         }
     }
 
+    /// Root cause of the intermittent `git worktree add exited with Some(128)`
+    /// in the 10-wide S5 burst: Git itself. `git worktree add` lists the
+    /// sibling entries in `.git/worktrees`; one that another add has created
+    /// but not yet filled in makes it die with `failed to read
+    /// .git/worktrees/<id>/commondir`. Plain Git, with no Treepool code, fails
+    /// this way in about 1 burst in 8 under heavy host load (see
+    /// docs/gates/evidence/flakes.md). The leaky double wraps plain Git and is
+    /// not the backend under test in that respect, so it must never let two
+    /// `git worktree add` run against one repository at once.
+    #[test]
+    fn the_leaky_double_never_overlaps_two_git_worktree_adds() {
+        let dir = ScratchDir::new("swarm-s5-serial").unwrap();
+        let spec = WritersSpec::s05();
+        let kind = fixture_kind(spec.fixture);
+        let mut arm = Arm::build(dir.path(), "subject", kind, Scale::Tiny).unwrap();
+        let double = HardLinker::default();
+        let created = create_worktrees(&double, &mut arm, "main", 10, None, false).unwrap();
+        assert_eq!(created.wts.len(), 10);
+        assert_eq!(
+            double.peak.load(Ordering::SeqCst),
+            1,
+            "the double ran Git worktree adds concurrently"
+        );
+    }
+
     #[test]
     fn s5_catches_a_backend_whose_worktrees_share_files_by_name() {
         let dir = ScratchDir::new("swarm-s5-leaky").unwrap();
@@ -3325,7 +3368,14 @@ mod tests {
         let kind = fixture_kind(spec.fixture);
         let mut oracle_arm = Arm::build(dir.path(), "oracle", kind, Scale::Tiny).unwrap();
         let mut subject = Arm::build(dir.path(), "subject", kind, Scale::Tiny).unwrap();
-        let report = run_s5_with(&spec, &HardLinker, &mut oracle_arm, &mut subject, None).unwrap();
+        let report = run_s5_with(
+            &spec,
+            &HardLinker::default(),
+            &mut oracle_arm,
+            &mut subject,
+            None,
+        )
+        .unwrap();
         assert!(!report.passed(), "a leaking backend must fail S5");
         assert!(
             report.failures.iter().all(|f| f.starts_with("subject")),
