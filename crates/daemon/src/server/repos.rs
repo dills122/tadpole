@@ -1,0 +1,793 @@
+//! Repository, worktree and diagnostics handlers (backlog item 2.2b).
+//!
+//! Built on the registry (2.1), enrollment (2.3) and the marker file (`crate::marker`).
+//! Nothing here deletes or prunes anything on disk or in the registry because a path is
+//! missing; `repos.remove` only deregisters.
+//!
+//! **Values the daemon does not know yet are reported as unknown, never guessed.** Local
+//! changes, merge status and the file counts of `worktrees.inspect` are `unknown` or
+//! `null`. Cleanup grouping belongs to a later item, so every worktree is `current` with
+//! no reasons and the `needs_review` and `ready_to_remove` counts are 0. Space fields are
+//! 0 (`shared_bytes`, `private_bytes`, `estimated_reclaimable_bytes`): the schema has no
+//! null for them, and the Unmeasurable-aware space report (D3c, then item 4.1) is not
+//! wired into the daemon yet, so a 0 here means "not measured", not "no bytes".
+//!
+//! **Marker ordering.** Pausing and removing write the `paused` marker first and change
+//! the registry second, so a failure between the two leaves the shim on plain Git (the
+//! safe side). Enrolling and resuming change the registry first and write `enabled`
+//! second, for the same reason. A marker that cannot be written is an `internal_error`
+//! that says so; calling the same method again repairs it.
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{json, Value};
+use treepool_core::types::{Coverage, PendingReason, RepoId, VolumeId};
+
+use super::{id_with_prefix, lock, unknown_keys, Call, ErrorKind, Reply, RpcError, Server, Topic};
+use crate::enroll::{reach, EnrollError, EnrollOutcome, Reach};
+use crate::marker::{self, Marker};
+use crate::registry::{
+    Availability, Head, Management, Presence, Registry, RepoRecord, WorktreeId, WorktreeRecord,
+};
+
+/// The methods item 2.2b wires, for tests that tell them from the rest.
+#[cfg(test)]
+pub(super) const WIRED_2_2B: [&str; 8] = [
+    "repos.list",
+    "repos.enroll",
+    "repos.pause",
+    "repos.resume",
+    "repos.remove",
+    "worktrees.list",
+    "worktrees.inspect",
+    "diagnostics.status",
+];
+
+/// Default inactivity threshold when no setting exists (owner decision S49).
+const DEFAULT_INACTIVITY_DAYS: i64 = 30;
+/// Git's all-zero object id, shown for a branch with no commit yet.
+const NULL_COMMIT: &str = "0000000000000000000000000000000000000000";
+
+// ---------------------------------------------------------------------------
+// Time
+// ---------------------------------------------------------------------------
+
+pub(super) fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// `2026-12-06T14:30:00Z` for seconds since the Unix epoch.
+pub(super) fn rfc3339(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Civil date from a day count (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Views
+// ---------------------------------------------------------------------------
+
+fn volume_wire_id(v: VolumeId) -> String {
+    format!("vol_{:x}", v.0)
+}
+
+fn availability_text(a: Availability) -> &'static str {
+    match a {
+        Availability::Available => "available",
+        Availability::Moved => "moved",
+        Availability::VolumeOffline => "volume_offline",
+        Availability::Unknown => "unknown",
+    }
+}
+
+fn presence_text(p: Presence) -> &'static str {
+    match p {
+        Presence::Present => "present",
+        Presence::Missing => "missing",
+        Presence::VolumeOffline => "volume_offline",
+        Presence::Unknown => "unknown",
+    }
+}
+
+fn management_text(m: Management) -> &'static str {
+    match m {
+        Management::Enabled => "enabled",
+        Management::Paused => "paused",
+    }
+}
+
+fn pending_text(r: PendingReason) -> &'static str {
+    match r {
+        PendingReason::WriterActive => "busy_process",
+        PendingReason::Settling | PendingReason::OperationInProgress => "awaiting_settle",
+        PendingReason::IdleUnknown => "permission_unknown",
+    }
+}
+
+fn coverage_value(c: Coverage) -> Value {
+    let (state, reason) = match c {
+        Coverage::Managed => ("managed", Value::Null),
+        Coverage::Pending { reason } => ("pending", json!(pending_text(reason))),
+        Coverage::Missed => ("missed", Value::Null),
+        Coverage::Unmanaged => ("unmanaged", Value::Null),
+        Coverage::Unknown => ("unknown", Value::Null),
+    };
+    json!({ "state": state, "reason": reason })
+}
+
+/// What the daemon can say about a volume, from the repositories that live on it.
+struct VolumeInfo {
+    id: VolumeId,
+    mount_path: PathBuf,
+    online: bool,
+    apfs: Option<bool>,
+    free_bytes: Option<u64>,
+}
+
+impl VolumeInfo {
+    fn to_value(&self) -> Value {
+        json!({
+            "id": volume_wire_id(self.id),
+            "mount_path": self.mount_path.to_string_lossy(),
+            "online": self.online,
+            "apfs": self.apfs,
+            "free_bytes": self.free_bytes,
+        })
+    }
+}
+
+/// Mount point, file system and free bytes of the volume holding `path`, if it can be
+/// asked. Read-only.
+#[cfg(target_os = "macos")]
+fn statfs_of(path: &Path) -> Option<(PathBuf, bool, u64)> {
+    use std::ffi::{CStr, CString, OsStr};
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut s = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `c` is a valid NUL-terminated path and `s` is a valid out pointer; the
+    // struct is only read after statfs reports success.
+    let s = unsafe {
+        if libc::statfs(c.as_ptr(), s.as_mut_ptr()) != 0 {
+            return None;
+        }
+        s.assume_init()
+    };
+    // SAFETY: statfs fills both name fields with NUL-terminated strings.
+    let (mount, fstype) = unsafe {
+        (
+            CStr::from_ptr(s.f_mntonname.as_ptr()).to_bytes().to_vec(),
+            CStr::from_ptr(s.f_fstypename.as_ptr()).to_bytes().to_vec(),
+        )
+    };
+    let free = u64::from(s.f_bsize).saturating_mul(s.f_bavail);
+    Some((
+        PathBuf::from(std::ffi::OsString::from_vec(mount)),
+        OsStr::from_bytes(&fstype) == "apfs",
+        free,
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn statfs_of(_path: &Path) -> Option<(PathBuf, bool, u64)> {
+    None
+}
+
+fn volume_info(repo: &RepoRecord) -> VolumeInfo {
+    let online = reach(repo) != Reach::VolumeOffline;
+    if online {
+        // The nearest existing ancestor is on the repository's volume (reach checked it
+        // for a vanished path; a present path is on it by definition).
+        let mut probe = Some(repo.common_dir.as_path());
+        while let Some(p) = probe {
+            if p.exists() {
+                if let Some((mount_path, apfs, free)) = statfs_of(p) {
+                    return VolumeInfo {
+                        id: repo.volume,
+                        mount_path,
+                        online: true,
+                        apfs: Some(apfs),
+                        free_bytes: Some(free),
+                    };
+                }
+                break;
+            }
+            probe = p.parent();
+        }
+    }
+    // Offline, or not askable. The mount point is a best guess from the path.
+    let mount_path = repo
+        .common_dir
+        .strip_prefix("/Volumes")
+        .ok()
+        .and_then(|rest| rest.components().next())
+        .map_or_else(
+            || PathBuf::from("/"),
+            |name| Path::new("/Volumes").join(name),
+        );
+    VolumeInfo {
+        id: repo.volume,
+        mount_path,
+        online,
+        apfs: None,
+        free_bytes: None,
+    }
+}
+
+/// One entry per volume that holds an enrolled repository, ordered by id. When several
+/// repositories share a volume, one that could be asked wins.
+fn volumes_of(repos: &[RepoRecord]) -> Vec<VolumeInfo> {
+    let mut out: Vec<VolumeInfo> = Vec::new();
+    for repo in repos {
+        let info = volume_info(repo);
+        match out.iter_mut().find(|v| v.id == info.id) {
+            Some(existing) if !existing.online && info.online => *existing = info,
+            Some(_) => {}
+            None => out.push(info),
+        }
+    }
+    out.sort_by_key(|v| v.id.0);
+    out
+}
+
+#[derive(Default)]
+struct CoverageCounts {
+    worktrees: u64,
+    managed: u64,
+    pending: u64,
+    missed: u64,
+    unmanaged: u64,
+    unknown: u64,
+}
+
+impl CoverageCounts {
+    fn add(&mut self, c: Coverage) {
+        self.worktrees += 1;
+        match c {
+            Coverage::Managed => self.managed += 1,
+            Coverage::Pending { .. } => self.pending += 1,
+            Coverage::Missed => self.missed += 1,
+            Coverage::Unmanaged => self.unmanaged += 1,
+            Coverage::Unknown => self.unknown += 1,
+        }
+    }
+}
+
+fn repo_setting(reg: &Registry, id: &RepoId, key: &str) -> Result<Value, RpcError> {
+    Ok(reg
+        .repo_settings(id)?
+        .get(key)
+        .cloned()
+        .unwrap_or(Value::Null))
+}
+
+fn repo_value(reg: &Registry, repo: &RepoRecord) -> Result<Value, RpcError> {
+    let mut counts = CoverageCounts::default();
+    for w in reg.worktrees(&repo.id)? {
+        counts.add(w.coverage);
+    }
+    Ok(json!({
+        "id": repo.id.as_str(),
+        "display_name": repo.display_name,
+        "common_dir": repo.common_dir.to_string_lossy(),
+        "primary_path": repo.primary_path.to_string_lossy(),
+        "volume_id": volume_wire_id(repo.volume),
+        "backend": repo.backend.as_str(),
+        "management": management_text(repo.management),
+        "availability": availability_text(repo.availability),
+        "counts": {
+            "worktrees": counts.worktrees,
+            "managed": counts.managed,
+            "pending": counts.pending,
+            "missed": counts.missed,
+            "unmanaged": counts.unmanaged,
+            "unknown": counts.unknown,
+            // Cleanup grouping is a later item: nothing is flagged for review or removal.
+            "needs_review": 0,
+            "ready_to_remove": 0,
+        },
+        "merge_target": repo_setting(reg, &repo.id, "merge_target")?,
+        "inactivity_days_override": repo_setting(reg, &repo.id, "inactivity_days")?,
+    }))
+}
+
+/// Git's lock file for a linked worktree: present when locked, its text the reason.
+fn lock_state(repo: &RepoRecord, w: &WorktreeRecord) -> (bool, Option<String>) {
+    use std::io::Read;
+    if w.admin_id.is_empty() {
+        return (false, None);
+    }
+    let path = repo
+        .common_dir
+        .join("worktrees")
+        .join(&w.admin_id)
+        .join("locked");
+    let Ok(file) = std::fs::File::open(&path) else {
+        return (false, None);
+    };
+    let mut text = String::new();
+    // A lock reason is a short sentence; read a bounded amount.
+    let _ = file.take(4096).read_to_string(&mut text);
+    let reason = text.trim();
+    (true, (!reason.is_empty()).then(|| reason.to_owned()))
+}
+
+fn worktree_value(
+    reg: &Registry,
+    repo: &RepoRecord,
+    w: &WorktreeRecord,
+    now: i64,
+) -> Result<Value, RpcError> {
+    let main = w.admin_id.is_empty();
+    let (branch, commit, detached) = match &w.head {
+        Head::Branch { name, commit } => (Some(name.clone()), commit.clone(), false),
+        Head::Detached(c) => (None, Some(c.clone()), true),
+    };
+    let threshold = reg
+        .resolve_setting(Some(&repo.id), "inactivity_days")?
+        .effective
+        .and_then(|v| v.as_i64())
+        .unwrap_or(DEFAULT_INACTIVITY_DAYS);
+    let activity = match w.last_activity {
+        None => json!({"state": "unknown", "last_observed": null, "inactive_days": null}),
+        Some(at) => {
+            let days = (now - at).max(0) / 86_400;
+            json!({
+                "state": if days >= threshold { "idle" } else { "active" },
+                "last_observed": rfc3339(at),
+                "inactive_days": days,
+            })
+        }
+    };
+    let mut protections = Vec::new();
+    if main {
+        protections.push("main");
+    }
+    if lock_state(repo, w).0 {
+        protections.push("locked");
+    }
+    let merge_target = repo_setting(reg, &repo.id, "merge_target")?;
+    Ok(json!({
+        "id": w.id.as_str(),
+        "repo_id": repo.id.as_str(),
+        "path": w.path.to_string_lossy(),
+        "kind": if main { "main" } else { "linked" },
+        "branch": branch,
+        "head": commit.as_ref().map_or(NULL_COMMIT, |c| c.as_str()),
+        "detached": detached,
+        "presence": presence_text(w.presence),
+        "coverage": coverage_value(w.coverage),
+        "local_changes": {
+            "state": "unknown", "staged": null, "unstaged": null,
+            "untracked": null, "ignored": null,
+        },
+        "merge": {
+            "state": "unknown", "target": merge_target,
+            "checked_at": null, "stale": false,
+        },
+        "activity": activity,
+        "protections": protections,
+        "cleanup": { "group": "current", "reasons": [] },
+        "space": {
+            "shared_bytes": 0,
+            "private_bytes": 0,
+            "estimated_reclaimable_bytes": 0,
+        },
+    }))
+}
+
+fn worktree_details(repo: &RepoRecord, w: &WorktreeRecord) -> Value {
+    let (locked, reason) = lock_state(repo, w);
+    json!({
+        "admin_id": w.admin_id,
+        "locked": locked,
+        "lock_reason": reason,
+        // Not scanned yet: an empty list is "none found by this daemon so far".
+        "nested_repositories": [],
+        "commits_at_risk": null,
+        "local_data": {
+            "staged_files": null, "unstaged_files": null,
+            "untracked_files": null, "ignored_files": null,
+        },
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Parameters and errors
+// ---------------------------------------------------------------------------
+
+fn repo_id_param(call: &Call<'_>) -> Result<RepoId, RpcError> {
+    unknown_keys(call.params, &["repo_id"], "")?;
+    match call.params.get("repo_id") {
+        Some(Value::String(s)) if id_with_prefix(s, "repo_") => Ok(RepoId::new(s.clone())),
+        _ => Err(RpcError::invalid_params("repo_id", "Needs a repo id.")),
+    }
+}
+
+fn internal(message: &str) -> RpcError {
+    RpcError::new(ErrorKind::InternalError, message)
+}
+
+fn map_enroll(e: EnrollError) -> RpcError {
+    match e {
+        EnrollError::NotARepository { path } => RpcError::new(
+            ErrorKind::NotARepository,
+            "That folder is not inside a Git repository.",
+        )
+        .with_details(json!({ "path": path.to_string_lossy() })),
+        EnrollError::VolumeUnsupported { volume, .. } => RpcError::new(
+            ErrorKind::VolumeUnsupported,
+            "The volume is not APFS, so clones are not available.",
+        )
+        .with_details(json!({ "volume_id": volume_wire_id(volume) })),
+        // The contract has no kind for "could not tell"; it is reported as unsupported
+        // with a message that says so. Nothing was enrolled.
+        EnrollError::VolumeUnknown { volume } => RpcError::new(
+            ErrorKind::VolumeUnsupported,
+            "The volume could not be checked for clone support. Nothing was enrolled.",
+        )
+        .with_details(json!({ "volume_id": volume_wire_id(volume) })),
+        EnrollError::VolumeOffline => RpcError::new(
+            ErrorKind::VolumeUnsupported,
+            "The volume could not be read. Nothing was enrolled.",
+        ),
+        EnrollError::RepoNotFound { repo } => RpcError::repo_not_found(repo.as_str()),
+        EnrollError::VolumeUnavailable { repo, volume } => RpcError::new(
+            ErrorKind::VolumeUnavailable,
+            "The repository volume is offline. Nothing was changed.",
+        )
+        .with_details(json!({
+            "repo_id": repo.as_str(),
+            "volume_id": volume_wire_id(volume),
+        })),
+        EnrollError::Registry(e) => RpcError::registry(e),
+        other
+        @ (EnrollError::Moved { .. } | EnrollError::NotMoved { .. } | EnrollError::Git(_)) => {
+            eprintln!("treepoold: enrollment error: {other}");
+            internal("The repository could not be examined.")
+        }
+    }
+}
+
+/// Write the marker. A Git directory that is gone has nothing to protect and is skipped.
+fn write_marker(common_dir: &Path, marker: Marker, then: &str) -> Result<(), RpcError> {
+    match marker::write(common_dir, marker) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => {
+            eprintln!("treepoold: marker for {}: {e}", common_dir.display());
+            Err(internal(&format!(
+                "The repository marker could not be written. {then}"
+            )))
+        }
+    }
+}
+
+const MARKER_RETRY: &str = "Worktree creation stays on plain Git. Try again.";
+const MARKER_UNCHANGED: &str = "Nothing was changed.";
+
+impl Server {
+    fn publish_repo(&self, change: &str, repo: &RepoId) {
+        lock(&self.hub).publish(
+            Topic::Repos,
+            "events.repoChanged",
+            &json!({ "change": change, "repo_id": repo.as_str() }),
+        );
+    }
+
+    /// Write the marker of every registered repository from its registry state. Run at
+    /// startup so a rebuilt registry (repositories paused) turns the shim off for them,
+    /// and a lost marker is restored. Failures are logged and counted, not fatal.
+    pub fn sync_markers(&self) -> usize {
+        let reg = self.registry();
+        let Ok(repos) = reg.repos() else {
+            eprintln!("treepoold: marker sync skipped: registry unavailable");
+            return 0;
+        };
+        let mut failed = 0;
+        for repo in repos {
+            if let Err(e) = marker::write(&repo.common_dir, repo.management.into()) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("treepoold: marker for {}: {e}", repo.common_dir.display());
+                    failed += 1;
+                }
+            }
+        }
+        failed
+    }
+
+    // ---- repos.list ---------------------------------------------------------
+
+    pub(super) fn repos_list(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
+        unknown_keys(call.params, &["volume_id"], "")?;
+        let volume = match call.params.get("volume_id") {
+            None => None,
+            Some(Value::String(s)) if id_with_prefix(s, "vol_") => Some(s.clone()),
+            Some(_) => return Err(RpcError::invalid_params("volume_id", "Needs a volume id.")),
+        };
+        let reg = self.registry();
+        let repos: Vec<RepoRecord> = reg
+            .repos()?
+            .into_iter()
+            .filter(|r| {
+                volume
+                    .as_ref()
+                    .is_none_or(|v| *v == volume_wire_id(r.volume))
+            })
+            .collect();
+        let views = repos
+            .iter()
+            .map(|r| repo_value(&reg, r))
+            .collect::<Result<Vec<_>, _>>()?;
+        let volumes: Vec<Value> = volumes_of(&repos)
+            .iter()
+            .map(VolumeInfo::to_value)
+            .collect();
+        Ok(Reply::ok(json!({ "repos": views, "volumes": volumes })))
+    }
+
+    // ---- repos.enroll -------------------------------------------------------
+
+    pub(super) fn repos_enroll(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
+        unknown_keys(call.params, &["path"], "")?;
+        let path = match call.params.get("path") {
+            Some(Value::String(s)) if s.starts_with('/') => PathBuf::from(s),
+            _ => return Err(RpcError::invalid_params("path", "Needs an absolute path.")),
+        };
+        let (result, event) = {
+            let mut reg = self.registry();
+            match self.enroller.enroll(&mut reg, &path).map_err(map_enroll)? {
+                EnrollOutcome::Enrolled {
+                    repo,
+                    resolved_from,
+                } => {
+                    write_marker(&repo.common_dir, Marker::Enabled, MARKER_RETRY)?;
+                    let view = repo_value(&reg, &repo)?;
+                    let from = resolved_from.map(|p| p.to_string_lossy().into_owned());
+                    (
+                        json!({"repo": view, "already_enrolled": false, "resolved_from": from}),
+                        Some(("added", repo.id)),
+                    )
+                }
+                EnrollOutcome::AlreadyEnrolled {
+                    repo,
+                    resolved_from,
+                } => {
+                    // Calling enroll again repairs a missing or stale marker.
+                    write_marker(&repo.common_dir, repo.management.into(), MARKER_RETRY)?;
+                    let view = repo_value(&reg, &repo)?;
+                    let from = resolved_from.map(|p| p.to_string_lossy().into_owned());
+                    (
+                        json!({"repo": view, "already_enrolled": true, "resolved_from": from}),
+                        None,
+                    )
+                }
+                // The repository already has an entry and is flagged moved. Nothing new
+                // is enrolled; the entry is returned as it is, with the asked path.
+                EnrollOutcome::MovedCandidate { existing, .. } => {
+                    let view = repo_value(&reg, &existing)?;
+                    (
+                        json!({
+                            "repo": view,
+                            "already_enrolled": true,
+                            "resolved_from": path.to_string_lossy(),
+                        }),
+                        Some(("updated", existing.id)),
+                    )
+                }
+            }
+        };
+        if let Some((change, id)) = event {
+            self.publish_repo(change, &id);
+        }
+        Ok(Reply::ok(result))
+    }
+
+    // ---- repos.pause --------------------------------------------------------
+
+    pub(super) fn repos_pause(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
+        let id = repo_id_param(call)?;
+        let view = {
+            let mut reg = self.registry();
+            let repo = reg
+                .repo(&id)?
+                .ok_or_else(|| RpcError::repo_not_found(id.as_str()))?;
+            // Marker first: if it cannot be written the repository stays as it was.
+            write_marker(&repo.common_dir, Marker::Paused, MARKER_UNCHANGED)?;
+            let repo = self.enroller.pause(&mut reg, &id).map_err(map_enroll)?;
+            repo_value(&reg, &repo)?
+        };
+        self.publish_repo("updated", &id);
+        Ok(Reply::ok(json!({ "repo": view })))
+    }
+
+    // ---- repos.resume -------------------------------------------------------
+
+    pub(super) fn repos_resume(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
+        let id = repo_id_param(call)?;
+        let view = {
+            let mut reg = self.registry();
+            match self.enroller.resume(&mut reg, &id) {
+                Ok(out) => {
+                    write_marker(&out.repo.common_dir, Marker::Enabled, MARKER_RETRY)?;
+                    json!({"repo": repo_value(&reg, &out.repo)?, "reconcile_started": true})
+                }
+                // The path is gone on a mounted volume: it is flagged moved and stays
+                // paused. Not an error; nothing was reconciled.
+                Err(EnrollError::Moved { .. }) => {
+                    let repo = reg
+                        .repo(&id)?
+                        .ok_or_else(|| RpcError::repo_not_found(id.as_str()))?;
+                    json!({"repo": repo_value(&reg, &repo)?, "reconcile_started": false})
+                }
+                Err(e) => return Err(map_enroll(e)),
+            }
+        };
+        self.publish_repo("updated", &id);
+        Ok(Reply::ok(view))
+    }
+
+    // ---- repos.remove -------------------------------------------------------
+
+    /// Deregister a repository. Worktrees, branches and files stay exactly where they
+    /// are; only the registry rows go. The marker is set to `paused`, never deleted.
+    pub(super) fn repos_remove(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
+        let id = repo_id_param(call)?;
+        let released = {
+            let mut reg = self.registry();
+            let repo = reg
+                .repo(&id)?
+                .ok_or_else(|| RpcError::repo_not_found(id.as_str()))?;
+            let linked = reg
+                .worktrees(&id)?
+                .iter()
+                .filter(|w| !w.admin_id.is_empty())
+                .count();
+            write_marker(&repo.common_dir, Marker::Paused, MARKER_UNCHANGED)?;
+            reg.remove_repo(&id)?;
+            linked
+        };
+        self.publish_repo("removed", &id);
+        Ok(Reply::ok(
+            json!({ "repo_id": id.as_str(), "released_worktrees": released }),
+        ))
+    }
+
+    // ---- worktrees.list -----------------------------------------------------
+
+    pub(super) fn worktrees_list(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
+        unknown_keys(call.params, &["repo_id"], "")?;
+        let only = match call.params.get("repo_id") {
+            None => None,
+            Some(Value::String(s)) if id_with_prefix(s, "repo_") => Some(RepoId::new(s.clone())),
+            Some(_) => return Err(RpcError::invalid_params("repo_id", "Needs a repo id.")),
+        };
+        let reg = self.registry();
+        let repos = match &only {
+            None => reg.repos()?,
+            Some(id) => vec![reg
+                .repo(id)?
+                .ok_or_else(|| RpcError::repo_not_found(id.as_str()))?],
+        };
+        let now = now_secs();
+        let mut out = Vec::new();
+        for repo in &repos {
+            for w in reg.worktrees(&repo.id)? {
+                out.push(worktree_value(&reg, repo, &w, now)?);
+            }
+        }
+        Ok(Reply::ok(json!({ "worktrees": out })))
+    }
+
+    // ---- worktrees.inspect --------------------------------------------------
+
+    pub(super) fn worktrees_inspect(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
+        unknown_keys(call.params, &["worktree_id"], "")?;
+        let id = match call.params.get("worktree_id") {
+            Some(Value::String(s)) if id_with_prefix(s, "wt_") => WorktreeId::new(s.clone()),
+            _ => {
+                return Err(RpcError::invalid_params(
+                    "worktree_id",
+                    "Needs a worktree id.",
+                ))
+            }
+        };
+        let reg = self.registry();
+        let not_found = || {
+            RpcError::new(ErrorKind::WorktreeNotFound, "The worktree id is unknown.")
+                .with_details(json!({ "worktree_ids": [id.as_str()], "field": "worktree_id" }))
+        };
+        let w = reg.worktree(&id)?.ok_or_else(not_found)?;
+        let repo = reg.repo(&w.repo)?.ok_or_else(not_found)?;
+        Ok(Reply::ok(json!({
+            "worktree": worktree_value(&reg, &repo, &w, now_secs())?,
+            "details": worktree_details(&repo, &w),
+        })))
+    }
+
+    // ---- diagnostics.status -------------------------------------------------
+
+    pub(super) fn diagnostics_status(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
+        unknown_keys(call.params, &[], "")?;
+        let now = now_secs();
+        let started = self
+            .started
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+        let reg = self.registry();
+        let schema_version = reg.schema_version()?;
+        let repos = reg.repos()?;
+        let mut counts = CoverageCounts::default();
+        let mut attention = Vec::new();
+        for repo in &repos {
+            for w in reg.worktrees(&repo.id)? {
+                counts.add(w.coverage);
+                if w.coverage == Coverage::Missed {
+                    attention.push(json!({
+                        "kind": "missed_coverage", "repo_id": repo.id.as_str(),
+                        "worktree_id": w.id.as_str(), "volume_id": null,
+                    }));
+                }
+            }
+            let volume = volume_wire_id(repo.volume);
+            if repo.availability == Availability::Moved {
+                attention.push(json!({
+                    "kind": "repo_moved", "repo_id": repo.id.as_str(),
+                    "worktree_id": null, "volume_id": null,
+                }));
+            }
+            if reach(repo) == Reach::VolumeOffline {
+                attention.push(json!({
+                    "kind": "volume_offline", "repo_id": repo.id.as_str(),
+                    "worktree_id": null, "volume_id": volume,
+                }));
+            }
+        }
+        let volumes: Vec<Value> = volumes_of(&repos)
+            .iter()
+            .map(VolumeInfo::to_value)
+            .collect();
+        Ok(Reply::ok(json!({
+            "api_version": super::API_VERSION,
+            "daemon": {
+                "version": env!("CARGO_PKG_VERSION"),
+                "pid": std::process::id(),
+                "started_at": rfc3339(started),
+                "uptime_seconds": (now - started).max(0),
+            },
+            "socket_path": self.socket_path.to_string_lossy(),
+            "registry": { "state": "ok", "schema_version": schema_version },
+            "volumes": volumes,
+            "counts": {
+                "repos": repos.len(),
+                "worktrees": counts.worktrees,
+                "managed": counts.managed,
+                "pending": counts.pending,
+                "missed": counts.missed,
+                "unmanaged": counts.unmanaged,
+                "unknown": counts.unknown,
+            },
+            // No launcher has been observed yet; coverage is "missed until observed" and
+            // an empty list says no launcher is known.
+            "launchers": [],
+            "attention": attention,
+        })))
+    }
+}

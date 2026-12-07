@@ -3,8 +3,8 @@
 //! [`Enroller`] turns a path the owner points at into one registry entry per repository,
 //! using the Git inspector (`treepool_core::git`) for facts and the registry (item 2.1)
 //! for storage. It does not talk RPC: `repos.enroll`, `repos.pause` and `repos.resume`
-//! call it once their `Repo` view can be built (see the PR notes). Errors are typed to
-//! map one-to-one onto the schema's error kinds.
+//! call it from `server/repos.rs` (item 2.2b), which also writes the shim marker
+//! (`crate::marker`). Errors are typed to map onto the schema's error kinds.
 //!
 //! - **One enrollment per repository.** Identity is the Git common directory. A folder,
 //!   a subfolder or a linked checkout of the same repository all resolve to it; the
@@ -186,7 +186,7 @@ pub fn allows_new_work(repo: &RepoRecord) -> bool {
 
 /// Where a registered repository stands on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reach {
+pub(crate) enum Reach {
     Present,
     /// The path is gone while its volume is mounted.
     Gone,
@@ -196,7 +196,7 @@ enum Reach {
 
 /// Nearest existing ancestor's device, for telling a vanished directory on a mounted
 /// volume from an unmounted volume.
-fn reach(repo: &RepoRecord) -> Reach {
+pub(crate) fn reach(repo: &RepoRecord) -> Reach {
     if repo.common_dir.exists() {
         return Reach::Present;
     }

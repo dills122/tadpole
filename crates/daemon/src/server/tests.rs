@@ -162,7 +162,19 @@ fn all_fifteen_methods_are_wired_and_match_the_schema() {
     assert_eq!(wired_names().len(), 15, "no method listed twice");
     assert_eq!(
         implemented_methods(),
-        ["settings.get", "settings.set", "events.subscribe"]
+        [
+            "repos.list",
+            "repos.enroll",
+            "repos.pause",
+            "repos.resume",
+            "repos.remove",
+            "worktrees.list",
+            "worktrees.inspect",
+            "settings.get",
+            "settings.set",
+            "diagnostics.status",
+            "events.subscribe",
+        ]
     );
     assert_eq!(s["x-version"], API_VERSION);
 }
@@ -213,6 +225,18 @@ fn every_golden_request_gets_a_schema_valid_reply_of_the_golden_shape() {
                         .contains("not implemented"),
                     "{what}"
                 );
+            } else if repos::WIRED_2_2B.contains(&method.as_str()) {
+                // Seeded repositories sit at made-up paths, so enrollment and resume
+                // fail in a declared way; the real round trips are in repos_tests.
+                assert!(
+                    [
+                        "not_a_repository",
+                        "volume_unavailable",
+                        "worktree_not_found"
+                    ]
+                    .contains(&kind),
+                    "{what}: unexpected error {error}"
+                );
             } else {
                 // The golden error for this variant, when there is one.
                 assert_eq!(
@@ -262,7 +286,10 @@ fn not_implemented_matches_its_golden_and_is_a_declared_transport_error() {
     let (conn, _rx) = server.connect();
     let mut want = golden("rpc.error.not_implemented.json");
     want["id"] = json!(19);
-    let got = call(&server, &conn, &req(19, "repos.list", json!({})));
+    // The golden names repos.list, which now has a handler; the message names the method
+    // asked, so compare with the golden's method swapped for one still unimplemented.
+    want["error"]["message"] = json!("Method cleanup.candidates is not implemented yet.");
+    let got = call(&server, &conn, &req(19, "cleanup.candidates", json!({})));
     assert_eq!(got, want, "server reply equals the golden");
     assert!(problems(&s, json!({"$ref": "#/$defs/ErrorResponse"}), &got).is_empty());
 }
@@ -838,7 +865,7 @@ fn end_to_end_over_a_unix_socket() {
     assert_eq!(b.read()["error"]["data"]["kind"], "unsupported_version");
 
     // Unimplemented method over the wire: typed error, connection stays usable.
-    b.send(&req(3, "repos.list", json!({})));
+    b.send(&req(3, "worktrees.remove", json!({})));
     assert_eq!(b.read()["error"]["data"]["kind"], "not_implemented");
 
     // A change on b reaches a's subscription after b's own response.
