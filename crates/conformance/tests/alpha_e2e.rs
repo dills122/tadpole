@@ -514,22 +514,58 @@ fn without_a_running_service_git_works_and_the_cli_explains() {
     );
 }
 
-/// The most common human form has no commit-ish. Today the shim does not take it over:
-/// Git creates the worktree and nothing is journaled. Asserted as it is, so a fix shows up.
+/// The most common human forms have no commit-ish (`-b <name> <path>`, `--detach <path>`)
+/// or no flag at all (`<path>`, a branch named after the path). Each is taken over by the
+/// shim (a finished journal entry) and equals plain Git on the twin: words, exit status
+/// and the worktree itself.
 #[test]
-fn known_gap_the_form_without_a_commit_is_plain_git() {
+fn the_forms_without_a_commit_are_created_by_clones_and_equal_plain_git() {
     let w = world("nocommit");
     let _daemon = w.start_daemon();
     w.tp_ok(&["enroll", w.repo.to_str().unwrap()]);
-    let made = w.shim_git(&w.repo, &["worktree", "add", "-b", "feat", "../wf"]);
-    assert!(made.status.success(), "{}", text(&made.stderr));
-    assert!(w.root.p("wf").is_dir());
-    assert_eq!(
-        w.finished(),
-        0,
-        "the shim now handles `worktree add -b <name> <path>` without a commit: the gap is \
-         fixed, update docs/alpha.md (Known gaps item 1) and scripts/alpha-smoke.sh"
-    );
+    let forms: [(&str, &[&str]); 3] = [
+        ("wf-b", &["-b", "feat"]),
+        ("wf-d", &["--detach"]),
+        ("wf-auto", &[]),
+    ];
+    for (i, (name, flags)) in forms.iter().enumerate() {
+        let shim_path = format!("../{name}");
+        // Same last component, so an auto branch gets the same name on both sides.
+        let twin_path = format!("../twin-wts/{name}");
+        let mut shim_args = vec!["worktree", "add"];
+        shim_args.extend_from_slice(flags);
+        shim_args.push(&shim_path);
+        let mut twin_args = vec!["worktree", "add"];
+        twin_args.extend_from_slice(flags);
+        twin_args.push(&twin_path);
+        let shim = w.shim_git(&w.repo, &shim_args);
+        let plain = w.real_git(&w.twin, &twin_args);
+        assert_eq!(shim.status.code(), plain.status.code(), "{shim_args:?}");
+        assert!(shim.status.success(), "{}", text(&shim.stderr));
+        // Same words, apart from the branch names an auto branch takes from the path.
+        let norm = |t: String| t.replace("twin-", "");
+        assert_eq!(
+            text(&shim.stdout),
+            norm(text(&plain.stdout)),
+            "{shim_args:?}"
+        );
+        assert_eq!(
+            text(&shim.stderr),
+            norm(text(&plain.stderr)),
+            "{shim_args:?}"
+        );
+        assert_eq!(
+            w.finished(),
+            i + 1,
+            "the clone path must have run for {shim_args:?}:\n{}",
+            w.journal()
+        );
+        assert_same_as_plain_git(
+            &w.root.p(name),
+            &w.root.p(&format!("twin-wts/{name}")),
+            name,
+        );
+    }
 }
 
 /// Daemon-optional (decision D2): once a repository is enrolled the marker says `enabled`,

@@ -8,7 +8,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::parse::{parse, Globals, Parsed, Reason, WorktreeAdd};
+use crate::parse::{parse, unreproducible_flag, Globals, Parsed, Reason, WorktreeAdd};
+use crate::report::{Outcome, Report};
 use crate::signals::CancelToken;
 
 /// What a handler is told about the invocation besides the form itself.
@@ -30,6 +31,9 @@ pub struct Context {
     /// handler starts: a hook or alias of that Git that calls `git` through
     /// `PATH` reaches a nested shim, which passes straight through.
     pub child_marker: OsString,
+    /// Where the handler records what it did (for the explain line and the
+    /// spool). Every clone shares one slot.
+    pub report: Report,
 }
 
 /// What `decide` needs besides the arguments: where Git is and which recursion
@@ -38,6 +42,8 @@ pub struct Context {
 pub struct Pinned {
     pub real_git: PathBuf,
     pub child_marker: OsString,
+    /// Filled by `decide` and the handler; the entry point reads it afterwards.
+    pub report: Report,
 }
 
 /// A handler's answer for a supported form.
@@ -52,6 +58,12 @@ pub enum Dispatch {
 /// Takes over supported `worktree add` forms.
 pub trait AddHandler {
     fn worktree_add(&self, ctx: &Context, add: &WorktreeAdd) -> Dispatch;
+
+    /// A `worktree add` the parser leaves to Git carried a flag the clone backend
+    /// cannot reproduce (`reason` is its delegation name, for example
+    /// `reset_branch_flag`). Called before the pass-through, for bookkeeping
+    /// only: the answer is always plain Git. The default does nothing.
+    fn unreproducible_flag(&self, _ctx: &Context, _reason: &'static str) {}
 }
 
 /// The default handler: declines everything, so real Git does the work.
@@ -97,6 +109,16 @@ pub fn explain(args: &[std::ffi::OsString], has_env: &dyn Fn(&str) -> bool) -> O
     }
 }
 
+/// The spool/explain code for a form the parser or the environment declines.
+fn parse_decline(reason: Reason) -> &'static str {
+    match reason {
+        Reason::NotWorktreeAdd => "not_a_worktree_add",
+        Reason::UnknownGlobal | Reason::MalformedGlobal => "unsupported_global",
+        Reason::UnsupportedAddForm => "unsupported_form",
+        Reason::RedirectedEnvironment => "redirected_environment",
+    }
+}
+
 /// Decides one invocation. `has_env` answers whether a variable is set.
 /// `cancel` is handed to the handler through its [`Context`].
 pub fn decide(
@@ -107,19 +129,31 @@ pub fn decide(
     cancel: &CancelToken,
     pinned: &Pinned,
 ) -> Decision {
-    if explain(args, has_env).is_some() {
-        return Decision::Passthrough;
-    }
-    let Parsed::WorktreeAdd { globals, add } = parse(args) else {
-        return Decision::Passthrough;
-    };
-    let ctx = Context {
+    let context = |globals: Globals| Context {
         cwd: cwd.to_path_buf(),
         globals,
         cancel: cancel.clone(),
         real_git: pinned.real_git.clone(),
         child_marker: pinned.child_marker.clone(),
+        report: pinned.report.clone(),
     };
+    if let Some(reason) = explain(args, has_env) {
+        pinned.report.set(Outcome::Declined {
+            why: parse_decline(reason),
+        });
+        // A flag the backend cannot reproduce is a delegation worth counting;
+        // the handler looks at the repository (one Git call) only then.
+        if reason == Reason::UnsupportedAddForm && !REDIRECTING_ENV.iter().any(|v| has_env(v)) {
+            if let Some((globals, flag)) = unreproducible_flag(args) {
+                handler.unreproducible_flag(&context(globals), flag);
+            }
+        }
+        return Decision::Passthrough;
+    }
+    let Parsed::WorktreeAdd { globals, add } = parse(args) else {
+        return Decision::Passthrough;
+    };
+    let ctx = context(globals);
     match handler.worktree_add(&ctx, &add) {
         Dispatch::Passthrough => Decision::Passthrough,
         Dispatch::Handled(code) => Decision::Handled(code),
@@ -150,6 +184,7 @@ mod tests {
         Pinned {
             real_git: PathBuf::from("/usr/bin/git"),
             child_marker: OsString::from("1"),
+            report: Report::default(),
         }
     }
 
@@ -208,7 +243,7 @@ mod tests {
             seen[0].3.target,
             AddTarget::NewBranch {
                 name: "feat".into(),
-                commit: "abc123".into()
+                commit: Some("abc123".into())
             }
         );
     }
