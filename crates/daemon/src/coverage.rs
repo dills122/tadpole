@@ -227,6 +227,7 @@ pub struct LauncherBook {
 }
 
 impl LauncherBook {
+    #[allow(dead_code)] // Tests; the daemon builds it with `Default`.
     pub fn new() -> Self {
         Self::default()
     }
@@ -325,11 +326,13 @@ pub struct DelegationCount {
 
 /// A repository's requests over the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(dead_code)] // The per-repository rate is not on the wire yet.
 pub struct Rate {
     pub created: u64,
     pub delegated: u64,
 }
 
+#[allow(dead_code)] // See `Rate`.
 impl Rate {
     /// `delegated / (created + delegated)`, `None` when there were no requests.
     pub fn delegate_fraction(self) -> Option<f64> {
@@ -348,6 +351,7 @@ pub struct Ledger {
 }
 
 impl Ledger {
+    #[allow(dead_code)] // Tests; the daemon builds it with `Default`.
     pub fn new() -> Self {
         Self::default()
     }
@@ -409,6 +413,7 @@ impl Ledger {
     }
 
     /// Created and delegated requests of one repository inside the window at `now`.
+    #[allow(dead_code)] // The per-repository rate is not on the wire yet.
     pub fn rate(&self, repo: &RepoId, now: i64) -> Rate {
         let mut rate = Rate::default();
         for e in self.live(now).filter(|e| &e.repo == repo) {
