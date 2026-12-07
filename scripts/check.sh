@@ -104,7 +104,10 @@ step_test() {
         # shellcheck disable=SC2207
         args=($(conformance_args "${CONF1_TESTS[@]}"))
         run_step "cargo test -p treepool-conformance (shard 1)" \
-            cargo test -p treepool-conformance --lib --doc "${args[@]}"
+            cargo test -p treepool-conformance --lib "${args[@]}"
+        # cargo refuses --doc together with other target selectors.
+        run_step "cargo test -p treepool-conformance --doc (shard 1)" \
+            cargo test -p treepool-conformance --doc
         ;;
     conformance-2)
         check_conformance_shards
