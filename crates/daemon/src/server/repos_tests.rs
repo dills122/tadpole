@@ -285,6 +285,51 @@ fn repo_changes_are_published_to_subscribers() {
 }
 
 #[test]
+fn a_failed_marker_write_still_publishes_the_change() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    // A plain file where the marker directory belongs: the marker cannot be written.
+    std::fs::write(main.join(".git").join(marker::DIR), "in the way").unwrap();
+    let server = sb.server();
+    let (conn, rx) = server.connect();
+    let sub = server.handle_line(
+        &conn,
+        &req(1, "events.subscribe", json!({"topics": ["repos"]})),
+    );
+    server.activate(&sub);
+    let reply = |id: i64, m: &str, p: Value| {
+        let out = server.handle_line(&conn, &req(id, m, p));
+        serde_json::from_str::<Value>(&out.lines[0]).unwrap()
+    };
+    let r = reply(2, "repos.enroll", json!({"path": s(&main)}));
+    assert_eq!(r["error"]["data"]["kind"], "internal_error");
+    // The repository is registered, and a subscriber was told so.
+    let list = reply(3, "repos.list", json!({}));
+    let id = list["result"]["repos"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let changes: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|l| serde_json::from_str::<Value>(&l).unwrap())
+        .filter(|v| v["method"] == "events.repoChanged")
+        .collect();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0]["params"]["change"], "added");
+    assert_eq!(changes[0]["params"]["repo_id"], id);
+
+    // Resume has the same shape: marker fails, registry changed, event published.
+    reply(4, "repos.pause", json!({"repo_id": id}));
+    let _ = std::iter::from_fn(|| rx.try_recv().ok()).count();
+    let r = reply(5, "repos.resume", json!({"repo_id": id}));
+    assert_eq!(r["error"]["data"]["kind"], "internal_error");
+    let changes: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|l| serde_json::from_str::<Value>(&l).unwrap())
+        .filter(|v| v["method"] == "events.repoChanged")
+        .collect();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+}
+
+#[test]
 fn enroll_errors_are_typed_and_change_nothing() {
     let sb = Sandbox::new();
     let server = sb.server();

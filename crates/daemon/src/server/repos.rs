@@ -551,53 +551,59 @@ impl Server {
             Some(Value::String(s)) if s.starts_with('/') => PathBuf::from(s),
             _ => return Err(RpcError::invalid_params("path", "Needs an absolute path.")),
         };
-        let (result, event) = {
+        // The registry change commits inside `enroll`. Whatever happens after it (the
+        // marker, building the reply), the change event is published, so a subscriber
+        // sees the repository even when the caller is told to try again.
+        let (result, event): (Result<Value, RpcError>, _) = {
             let mut reg = self.registry();
             match self.enroller.enroll(&mut reg, &path).map_err(map_enroll)? {
                 EnrollOutcome::Enrolled {
                     repo,
                     resolved_from,
                 } => {
-                    write_marker(&repo.common_dir, Marker::Enabled, MARKER_RETRY)?;
-                    let view = repo_value(&reg, &repo)?;
-                    let from = resolved_from.map(|p| p.to_string_lossy().into_owned());
-                    (
-                        json!({"repo": view, "already_enrolled": false, "resolved_from": from}),
-                        Some(("added", repo.id)),
-                    )
+                    let reply = write_marker(&repo.common_dir, Marker::Enabled, MARKER_RETRY)
+                        .and_then(|()| repo_value(&reg, &repo))
+                        .map(|view| {
+                            let from = resolved_from.map(|p| p.to_string_lossy().into_owned());
+                            json!({"repo": view, "already_enrolled": false, "resolved_from": from})
+                        });
+                    (reply, Some(("added", repo.id)))
                 }
                 EnrollOutcome::AlreadyEnrolled {
                     repo,
                     resolved_from,
                 } => {
                     // Calling enroll again repairs a missing or stale marker.
-                    write_marker(&repo.common_dir, repo.management.into(), MARKER_RETRY)?;
-                    let view = repo_value(&reg, &repo)?;
-                    let from = resolved_from.map(|p| p.to_string_lossy().into_owned());
-                    (
-                        json!({"repo": view, "already_enrolled": true, "resolved_from": from}),
-                        None,
+                    let reply = write_marker(
+                        &repo.common_dir,
+                        repo.management.into(),
+                        MARKER_RETRY,
                     )
+                    .and_then(|()| repo_value(&reg, &repo))
+                    .map(|view| {
+                        let from = resolved_from.map(|p| p.to_string_lossy().into_owned());
+                        json!({"repo": view, "already_enrolled": true, "resolved_from": from})
+                    });
+                    (reply, None)
                 }
                 // The repository already has an entry and is flagged moved. Nothing new
                 // is enrolled; the entry is returned as it is, with the asked path.
                 EnrollOutcome::MovedCandidate { existing, .. } => {
-                    let view = repo_value(&reg, &existing)?;
-                    (
+                    let reply = repo_value(&reg, &existing).map(|view| {
                         json!({
                             "repo": view,
                             "already_enrolled": true,
                             "resolved_from": path.to_string_lossy(),
-                        }),
-                        Some(("updated", existing.id)),
-                    )
+                        })
+                    });
+                    (reply, Some(("updated", existing.id)))
                 }
             }
         };
         if let Some((change, id)) = event {
             self.publish_repo(change, &id);
         }
-        Ok(Reply::ok(result))
+        result.map(Reply::ok)
     }
 
     // ---- repos.pause --------------------------------------------------------
@@ -622,26 +628,26 @@ impl Server {
 
     pub(super) fn repos_resume(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
         let id = repo_id_param(call)?;
-        let view = {
+        // As in enroll: once the registry has changed, the event goes out even if the
+        // marker write or the reply fails.
+        let view: Result<Value, RpcError> = {
             let mut reg = self.registry();
             match self.enroller.resume(&mut reg, &id) {
-                Ok(out) => {
-                    write_marker(&out.repo.common_dir, Marker::Enabled, MARKER_RETRY)?;
-                    json!({"repo": repo_value(&reg, &out.repo)?, "reconcile_started": true})
-                }
+                Ok(out) => write_marker(&out.repo.common_dir, Marker::Enabled, MARKER_RETRY)
+                    .and_then(|()| repo_value(&reg, &out.repo))
+                    .map(|repo| json!({"repo": repo, "reconcile_started": true})),
                 // The path is gone on a mounted volume: it is flagged moved and stays
                 // paused. Not an error; nothing was reconciled.
-                Err(EnrollError::Moved { .. }) => {
-                    let repo = reg
-                        .repo(&id)?
-                        .ok_or_else(|| RpcError::repo_not_found(id.as_str()))?;
-                    json!({"repo": repo_value(&reg, &repo)?, "reconcile_started": false})
-                }
+                Err(EnrollError::Moved { .. }) => reg
+                    .repo(&id)?
+                    .ok_or_else(|| RpcError::repo_not_found(id.as_str()))
+                    .and_then(|repo| repo_value(&reg, &repo))
+                    .map(|repo| json!({"repo": repo, "reconcile_started": false})),
                 Err(e) => return Err(map_enroll(e)),
             }
         };
         self.publish_repo("updated", &id);
-        Ok(Reply::ok(view))
+        view.map(Reply::ok)
     }
 
     // ---- repos.remove -------------------------------------------------------
