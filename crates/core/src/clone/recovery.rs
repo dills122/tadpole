@@ -1011,8 +1011,10 @@ fn finish_journal_only(
 }
 
 /// A swap directory whose operation has no record: both copies are on disk and
-/// nothing says which files they are. Reported, never touched; an empty one is
-/// ours and goes.
+/// nothing says which files they are. Only a dead owner's is looked at: reported,
+/// never touched; an empty one is ours and goes. A live owner's is skipped (its
+/// record may postdate this run's snapshot), and an id that does not parse is
+/// reported and left whole.
 fn orphan_swap_dirs(rx: &Rx<'_>, records: &[(OpId, RecordState)], handled: &mut Vec<Handled>) {
     let Ok(rd) = fs::read_dir(state_dir(rx.env.common).join("swap")) else {
         return;
@@ -1028,8 +1030,18 @@ fn orphan_swap_dirs(rx: &Rx<'_>, records: &[(OpId, RecordState)], handled: &mut 
             continue;
         }
         let dir = state_dir(rx.env.common).join("swap").join(&name);
-        if fs::remove_dir(&dir).is_ok() {
-            continue;
+        match owner_of(&op) {
+            // Its record may simply have been written after this run took its
+            // snapshot: not an orphan, not ours to touch.
+            Owner::Alive => continue,
+            // An id that cannot be read has no provable owner: report it and
+            // remove nothing, not even an empty directory.
+            Owner::Unknown => {}
+            Owner::Dead => {
+                if fs::remove_dir(&dir).is_ok() {
+                    continue;
+                }
+            }
         }
         handled.push(Handled {
             op_id: op,
@@ -2384,6 +2396,57 @@ mod tests {
         assert_eq!(reported(&r, &op), Reason::UnreadableRecord);
         assert_eq!(fs::read(&victim).unwrap(), b"not yours");
         assert_eq!(fs::read(swap.join("0")).unwrap(), b"not yours");
+    }
+
+    #[test]
+    fn a_swap_directory_without_a_record_follows_the_owner_rule() {
+        let fx = Fx::new("s8-orphan-swap");
+        let ctx = Ctx::of(&fx);
+        let common = ctx.common();
+        crate::clone::journal::ensure_state_dirs(&common).unwrap();
+        let swap = state_dir(&common).join("swap");
+        let me = std::process::id();
+        let running = OpId::new(format!("{me:x}-5-0"));
+        let dead = OpId::new(format!("{me:x}-6-0"));
+        let dead_full = OpId::new(format!("{me:x}-7-0"));
+        for op in [&running, &dead, &dead_full] {
+            fs::create_dir_all(swap.join(op.as_str())).unwrap();
+        }
+        fs::create_dir_all(swap.join("not-an-op-id")).unwrap();
+        fs::write(swap.join(dead_full.as_str()).join("0"), b"kept original").unwrap();
+        fs::write(swap.join("not-an-op-id").join("0"), b"unknown owner").unwrap();
+        // A reshare of this process that has not written its record yet, or
+        // whose record this run's snapshot did not see.
+        let _running = Active::enter(&running);
+        let b = ctx.backend(Publication::InPlace);
+        for _ in 0..2 {
+            let r = b.recover_repo(&ctx.repo()).unwrap();
+            assert!(
+                swap.join(running.as_str()).is_dir(),
+                "a running operation's directory stays"
+            );
+            assert!(
+                !swap.join(dead.as_str()).exists(),
+                "an empty one of a dead owner is ours"
+            );
+            assert_eq!(
+                fs::read(swap.join(dead_full.as_str()).join("0")).unwrap(),
+                b"kept original"
+            );
+            assert_eq!(
+                fs::read(swap.join("not-an-op-id/0")).unwrap(),
+                b"unknown owner"
+            );
+            let named: Vec<_> = r
+                .handled
+                .iter()
+                .map(|h| h.op_id.as_str().to_owned())
+                .collect();
+            assert!(!named.contains(&running.to_string()), "{r:?}");
+            assert!(!r.report.needs_attention.contains(&running), "{r:?}");
+            assert!(named.contains(&dead_full.to_string()), "{r:?}");
+            assert!(named.contains(&"not-an-op-id".to_owned()), "{r:?}");
+        }
     }
 
     #[test]
