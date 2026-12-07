@@ -8,13 +8,23 @@ set -euo pipefail
 W=${1:?usage: burst-w.sh <width>}
 case "$W" in ''|*[!0-9]*|0) echo "width must be a positive integer" >&2; exit 2;; esac
 
-T=$(mktemp -d "${TMPDIR:-/tmp}/burst-w.XXXXXX")
-[ -n "$T" ] && [ -d "$T" ] || { echo "cannot create a scratch directory" >&2; exit 2; }
+PARENT=${TMPDIR:-/tmp}
+case "$PARENT" in /*) ;; *) echo "TMPDIR must be an absolute path: '$PARENT'" >&2; exit 2;; esac
+T=$(mktemp -d "$PARENT/burst-w.XXXXXX")
+case "$T" in /?*) ;; *) echo "scratch directory is not an absolute path: '$T'" >&2; exit 2;; esac
+[ -d "$T" ] || { echo "cannot create a scratch directory" >&2; exit 2; }
 trap 'rm -rf "$T"' EXIT
+# The scratch directory must be outside every git work tree: a TMPDIR that points
+# into a checkout would make `git add .` below act on that checkout's parent repo.
+if git -C "$T" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "refusing to run: $T is inside a git work tree this script did not create" >&2
+  exit 2
+fi
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 git init -q "$T/r"
 cd "$T/r" || exit 2
+[ "$(pwd -P)" = "$(cd "$T/r" && pwd -P)" ] || exit 2
 git -c user.name=a -c user.email=a@a commit -q --allow-empty -m x
 for i in 1 2 3; do echo "$i" > "f$i"; done
 git add .
