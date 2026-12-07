@@ -72,6 +72,9 @@ pub enum Reason {
     OtherVolume,
     /// Git lists it as locked.
     Locked,
+    /// Recorded as not managed (by choice, or made while the repository was paused), so
+    /// nothing is claimed about sharing it.
+    Unmanaged,
     /// Coverage was never decided for it, so nothing is claimed about it.
     NotClassified,
 }
@@ -86,6 +89,7 @@ impl Reason {
             Self::StateUnreadable => "StateUnreadable",
             Self::OtherVolume => "OtherVolume",
             Self::Locked => "Locked",
+            Self::Unmanaged => "Unmanaged",
             Self::NotClassified => "NotClassified",
         }
     }
@@ -173,6 +177,9 @@ pub fn detect(reg: &Registry) -> Result<Vec<Finding>, RegistryError> {
             }
             match row.presence {
                 Presence::Present => match std::fs::symlink_metadata(&row.path) {
+                    // Only a real directory counts: a symlink or a file is not a worktree
+                    // we can describe, so it is never a candidate.
+                    Ok(md) if !md.is_dir() => reasons.push(Reason::StateUnreadable),
                     Ok(md) if md.dev() != repo.volume.0 => reasons.push(Reason::OtherVolume),
                     Ok(_) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -194,8 +201,11 @@ pub fn detect(reg: &Registry) -> Result<Vec<Finding>, RegistryError> {
                     }
                 }
             }
-            if row.coverage == Coverage::Unknown {
-                reasons.push(Reason::NotClassified);
+            // Only `Missed` is a positive finding. Anything else recorded is a reason.
+            match row.coverage {
+                Coverage::Missed => {}
+                Coverage::Unmanaged => reasons.push(Reason::Unmanaged),
+                _ => reasons.push(Reason::NotClassified),
             }
             reasons.sort();
             out.push(Finding {

@@ -261,6 +261,54 @@ fn a_paused_repository_is_reported_and_not_a_candidate() {
 }
 
 #[test]
+fn an_unmanaged_worktree_in_an_enabled_repository_is_not_a_candidate() {
+    // Made while the repository was paused, then the repository resumed: coverage is
+    // Unmanaged (sticky). The service was not meant to manage it, so nothing is claimed.
+    let sb = Sandbox::new();
+    let repo = sb.repo("repo");
+    let mut reg = sb.registry();
+    let rec = sb.enroll(&mut reg, &repo);
+    sb.enroller().pause(&mut reg, &rec.id).unwrap();
+    crate::marker::write(&rec.common_dir, crate::marker::Marker::Paused).unwrap();
+    let wt = sb.existing(&repo, "wt", "feature");
+    sb.pass(&mut reg);
+    sb.enroller().resume(&mut reg, &rec.id).unwrap();
+    crate::marker::write(&rec.common_dir, crate::marker::Marker::Enabled).unwrap();
+    sb.pass(&mut reg);
+
+    let all = detect(&reg).unwrap();
+    let f = finding_at(&all, &wt);
+    assert_eq!(f.coverage, Coverage::Unmanaged);
+    assert!(!f.candidate);
+    assert_eq!(f.reasons, vec![Reason::ReshareOff, Reason::Unmanaged]);
+}
+
+#[test]
+fn a_worktree_path_that_is_a_symlink_or_not_a_directory_is_not_a_candidate() {
+    let sb = Sandbox::new();
+    let repo = sb.repo("repo");
+    let linked = sb.existing(&repo, "wt-link", "one");
+    let file = sb.existing(&repo, "wt-file", "two");
+    let mut reg = sb.registry();
+    sb.enroll(&mut reg, &repo);
+    sb.pass(&mut reg);
+    // Swap the directories behind the registry's back; no reconcile runs after this.
+    let elsewhere = sb.root.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::remove_dir_all(&linked).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
+    fs::remove_dir_all(&file).unwrap();
+    fs::write(&file, "not a directory").unwrap();
+
+    let all = detect(&reg).unwrap();
+    for p in [&linked, &file] {
+        let f = finding_at(&all, p);
+        assert!(!f.candidate, "{f:?}");
+        assert!(f.reasons.contains(&Reason::StateUnreadable), "{f:?}");
+    }
+}
+
+#[test]
 fn a_worktree_not_yet_classified_says_so_and_is_not_a_candidate() {
     let sb = Sandbox::new();
     let repo = sb.repo("repo");
@@ -495,6 +543,14 @@ fn the_module_never_calls_reshare_or_writes_files() {
         "File::create",
         "OpenOptions",
         "set_coverage",
+        "set_permissions",
+        "hard_link",
+        "symlink(",
+        "truncate",
+        "marker::write",
+        "journal",
+        "write(",
+        "write_all",
         "add_pending_adoption",
         "upsert",
         "Command::new",
