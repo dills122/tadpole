@@ -568,7 +568,11 @@ fn worktrees_list_and_inspect_show_git_facts_and_never_prune_a_missing_path() {
         "worktrees.inspect",
         json!({"worktree_id": linked["id"]}),
     );
-    assert_eq!(detail["worktree"], *linked);
+    // Inspect is the list row plus the merge answer, which asks Git (item 4.3).
+    let mut inspected = detail["worktree"].clone();
+    assert_eq!(inspected["merge"]["state"], "included");
+    inspected["merge"] = linked["merge"].clone();
+    assert_eq!(inspected, *linked);
     assert_eq!(detail["details"]["admin_id"], "feature");
     assert_eq!(detail["details"]["locked"], true);
     assert_eq!(detail["details"]["lock_reason"], "on a usb stick");
@@ -798,3 +802,6 @@ fn a_missed_worktree_and_an_offline_volume_raise_attention_items() {
     let w = ok(&server, "worktrees.inspect", json!({"worktree_id": wid}))["worktree"].clone();
     assert_eq!(w["coverage"], json!({"state": "missed", "reason": null}));
 }
+
+#[path = "live_tests.rs"]
+mod live_tests;

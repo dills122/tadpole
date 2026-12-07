@@ -214,6 +214,10 @@ impl World {
             .arg(self.socket())
             .arg("--db")
             .arg(self.root.p("run/registry.db"))
+            // The service re-checks every repository once a second here, so the test does
+            // not wait for the 30 s default. Without the shim's spool this timer is what
+            // finds a new worktree.
+            .args(["--reconcile-secs", "1"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -330,6 +334,17 @@ fn inventory_paths(w: &World) -> Vec<String> {
         .collect()
 }
 
+/// The coverage state `inventory` shows for the worktree at `<root>/<dir>`, if listed.
+fn inventory_coverage(w: &World, dir: &str) -> Option<String> {
+    let json: Value = serde_json::from_str(&w.tp_ok(&["--json", "inventory"])).expect("json");
+    let want = w.root.p(dir);
+    json["worktrees"]
+        .as_array()?
+        .iter()
+        .find(|v| v["path"].as_str().is_some_and(|p| Path::new(p) == want))
+        .and_then(|v| v["coverage"]["state"].as_str().map(str::to_owned))
+}
+
 fn inventory_lists(w: &World, dir: &str) -> bool {
     let want = w.root.p(dir);
     inventory_paths(w).iter().any(|p| Path::new(p) == want)
@@ -396,14 +411,13 @@ fn the_alpha_flow_works_with_the_real_binaries() {
     );
     assert!(inventory_lists(&w, "repo"), "the main checkout is listed");
 
-    // KNOWN GAP (docs/alpha.md "Known gaps" item 2): the service only learns of worktrees the
-    // shim made after enrolling when the repository is re-checked (pause, then resume).
-    // If this assertion fails the gap is fixed: update docs/alpha.md and flip this line.
-    assert!(
-        !inventory_lists(&w, "wt1"),
-        "inventory now lists a shim-made worktree without a re-check: the gap is fixed, \
-         update docs/alpha.md (Known gaps item 2) and scripts/alpha-smoke.sh"
-    );
+    // The service finds worktrees the shim made after enrolling on its own (no pause and
+    // resume), and reports the ones the clone backend made as managed.
+    eventually("inventory lists the shim-made worktrees as managed", || {
+        ["wt1", "wt-d"]
+            .iter()
+            .all(|d| inventory_coverage(&w, d).as_deref() == Some("managed"))
+    });
 
     // Pause: the next create passes through to plain Git (no journal entry), and says so.
     let out = w.tp_ok(&["pause", w.repo.to_str().unwrap()]);
@@ -439,6 +453,15 @@ fn the_alpha_flow_works_with_the_real_binaries() {
     assert_eq!(w.finished(), 3, "resume must turn the clone path back on");
     eventually("inventory lists wt1 and wt2 after the re-check", || {
         inventory_lists(&w, "wt1") && inventory_lists(&w, "wt2")
+    });
+    // wt2 was made by plain Git while the repository was paused. Whether it reads
+    // `unmanaged` (a pass saw it while paused) or `missed` (the first pass was after the
+    // resume) depends on timing; what must hold is that it is never claimed as managed.
+    eventually("wt2 has a settled coverage that is not managed", || {
+        matches!(
+            inventory_coverage(&w, "wt2").as_deref(),
+            Some("unmanaged" | "missed")
+        )
     });
 
     // Release: deregister only. Nothing is deleted; the shim is off again.

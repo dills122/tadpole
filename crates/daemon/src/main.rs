@@ -1,29 +1,30 @@
 //! The `treepoold` background service.
 
-#[allow(dead_code)]
-// Wired into the daemon's startup with the reconcile loop; nothing calls it yet.
 mod coverage;
 #[allow(dead_code)] // confirm_move and allows_new_work are not exposed over RPC yet.
 mod enroll;
 #[allow(dead_code)] // read is for tests and the shim; the daemon only writes.
 mod marker;
-#[allow(dead_code)] // Wired into the daemon's startup once the service owns a shared registry.
 mod reconcile;
 #[allow(dead_code)] // Wired into the server by item 2.2; handlers use more of it over time.
 mod registry;
 mod server;
+mod spool;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Where the daemon keeps its files.
 #[derive(Debug, PartialEq, Eq)]
 struct Config {
     socket: PathBuf,
     database: PathBuf,
+    live: server::LiveConfig,
 }
 
-const USAGE: &str = "usage: treepoold [--socket <path>] [--db <path>]";
+const USAGE: &str = "usage: treepoold [--socket <path>] [--db <path>] \
+[--reconcile-secs <n>] [--spool-ms <n>]";
 
 /// `~/Library/Application Support/Treepool`, the per-user location the API docs show.
 fn default_dir(home: Option<PathBuf>) -> Result<PathBuf, String> {
@@ -31,17 +32,30 @@ fn default_dir(home: Option<PathBuf>) -> Result<PathBuf, String> {
     Ok(home.join("Library/Application Support/Treepool"))
 }
 
+fn positive(v: &std::path::Path) -> Result<u64, String> {
+    v.to_str()
+        .and_then(|t| t.parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .ok_or_else(|| USAGE.to_owned())
+}
+
 fn parse_args(
     args: impl IntoIterator<Item = String>,
     home: Option<PathBuf>,
 ) -> Result<Config, String> {
     let (mut socket, mut database) = (None, None);
+    let mut live = server::LiveConfig::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let value = args.next().map(PathBuf::from);
         match (arg.as_str(), value) {
             ("--socket", Some(v)) => socket = Some(v),
             ("--db", Some(v)) => database = Some(v),
+            // How often the live loops work; the defaults suit people, tests go faster.
+            ("--reconcile-secs", Some(v)) => {
+                live.reconcile_every = Duration::from_secs(positive(&v)?);
+            }
+            ("--spool-ms", Some(v)) => live.spool_every = Duration::from_millis(positive(&v)?),
             _ => return Err(USAGE.to_owned()),
         }
     }
@@ -55,6 +69,7 @@ fn parse_args(
             Some(d) => d,
             None => defaults()?.join("registry.db"),
         },
+        live,
     })
 }
 
@@ -94,6 +109,9 @@ fn run(config: Config) -> Result<(), String> {
     if failed > 0 {
         eprintln!("treepoold: {failed} repository marker(s) could not be written");
     }
+    // The reconcile loop and the spool watcher: worktrees the shim makes show up without
+    // a pause and resume, and coverage is settled.
+    server.start_live(config.live, treepool_core::git::Git::new());
     Arc::new(server).serve(listener);
     Ok(())
 }
@@ -149,6 +167,7 @@ mod tests {
         let config = Config {
             socket: dir.path().join("run/d/t.sock"),
             database: dir.path().join("data/x/r.db"),
+            live: server::LiveConfig::default(),
         };
         let first = prepare(&config).expect("first daemon starts");
         for d in ["run", "run/d", "data", "data/x"] {
@@ -157,6 +176,7 @@ mod tests {
         let other = Config {
             socket: config.socket.clone(),
             database: dir.path().join("other/r.db"),
+            live: server::LiveConfig::default(),
         };
         let Err(err) = prepare(&other) else {
             panic!("second daemon must be refused");
@@ -167,6 +187,36 @@ mod tests {
             "database path untouched"
         );
         drop(first);
+    }
+
+    #[test]
+    fn live_intervals_are_flags_and_must_be_positive_numbers() {
+        let c = parse_args(
+            args(&[
+                "--socket",
+                "/s",
+                "--db",
+                "/d",
+                "--reconcile-secs",
+                "2",
+                "--spool-ms",
+                "50",
+            ]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(c.live.reconcile_every, Duration::from_secs(2));
+        assert_eq!(c.live.spool_every, Duration::from_millis(50));
+        for bad in ["0", "x", "-1"] {
+            assert!(
+                parse_args(
+                    args(&["--socket", "/s", "--db", "/d", "--spool-ms", bad]),
+                    None
+                )
+                .is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

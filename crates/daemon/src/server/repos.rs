@@ -12,7 +12,8 @@
 //! `unmeasurable` slot with 0 files): the schema has no null for them, and the
 //! Unmeasurable-aware space report (D3c adds the type, item 4.1 uses it) is not
 //! wired into the daemon yet, so a 0 here means "not measured", not "no bytes".
-//! `diagnostics.status` reports an empty `delegations` list until item 2.6 counts them.
+//! `diagnostics.status` reports `launchers` and `delegations` from the shim spool once
+//! the daemon reads it (`live.rs`); before that both are empty lists.
 //!
 //! **Marker ordering.** Pausing and removing write the `paused` marker first and change
 //! the registry second, so a failure between the two leaves the shim on plain Git (the
@@ -24,6 +25,11 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
+use treepool_core::classify::activity::{
+    self, ActiveReason, Activity, Clock, InactivityPolicy, Observation,
+};
+use treepool_core::classify::merge::{self, MergeRequest, MergeVerdict, Note, TargetSpec};
+use treepool_core::git::Git;
 use treepool_core::types::{Coverage, PendingReason, RepoId, VolumeId};
 
 use super::{id_with_prefix, lock, unknown_keys, Call, ErrorKind, Reply, RpcError, Server, Topic};
@@ -46,8 +52,6 @@ pub(super) const WIRED_2_2B: [&str; 8] = [
     "diagnostics.status",
 ];
 
-/// Default inactivity threshold when no setting exists (owner decision S49).
-const DEFAULT_INACTIVITY_DAYS: i64 = 30;
 /// Git's all-zero object id, shown for a branch with no commit yet.
 const NULL_COMMIT: &str = "0000000000000000000000000000000000000000";
 
@@ -331,6 +335,92 @@ fn lock_state(repo: &RepoRecord, w: &WorktreeRecord) -> (bool, Option<String>) {
     (true, (!reason.is_empty()).then(|| reason.to_owned()))
 }
 
+/// The instant a request was handled at, as the classifier's clock.
+struct At(i64);
+
+impl Clock for At {
+    fn now_secs(&self) -> i64 {
+        self.0
+    }
+}
+
+/// The wire `activity` of a worktree, from the core classifier (item 4.4): the
+/// repository's override, else the app default, else 30 days. The idle detector is not
+/// asked (it walks the directory); only the recorded last-activity time counts, so a
+/// worktree nobody has observed is `unknown`, never idle.
+fn activity_value(
+    reg: &Registry,
+    repo: &RepoRecord,
+    w: &WorktreeRecord,
+    now: i64,
+) -> Result<Value, RpcError> {
+    let setting = reg.resolve_setting(Some(&repo.id), "inactivity_days")?;
+    let policy = InactivityPolicy::from_settings(
+        setting.app_default.and_then(|v| v.as_i64()),
+        setting.repo_override.and_then(|v| v.as_i64()),
+    );
+    let observation = Observation {
+        last_activity: w.last_activity,
+        idle: None,
+    };
+    let verdict = activity::assess(&observation, &policy, &At(now));
+    let (state, days) = match verdict {
+        Activity::Active(ActiveReason::WithinThreshold { inactive_days, .. }) => {
+            ("active", Some(inactive_days))
+        }
+        Activity::Inactive { inactive_days, .. } => ("idle", Some(inactive_days)),
+        Activity::Active(ActiveReason::InUse(_)) => ("active", None),
+        Activity::Unknown(_) => ("unknown", None),
+    };
+    Ok(json!({
+        "state": state,
+        "last_observed": w.last_activity.map(rfc3339),
+        "inactive_days": days,
+    }))
+}
+
+/// The wire `merge` of one worktree, asked of Git through the core classifier (item
+/// 4.3). Runs Git, so only `worktrees.inspect` calls it; the list keeps the cheap
+/// `unknown`. The repository's `merge_target` setting names the target, else Git's own
+/// default is detected. `stale` is true when the answer leans on a target that may be out
+/// of date or never fetched.
+fn merge_value(repo: &RepoRecord, w: &WorktreeRecord, target_setting: Value, now: i64) -> Value {
+    let spec = match target_setting.as_str() {
+        Some(r) if !r.is_empty() => TargetSpec::Ref(r.to_owned()),
+        _ => TargetSpec::Auto,
+    };
+    let head = match &w.head {
+        Head::Branch { name, commit } => commit
+            .as_ref()
+            .map_or_else(|| name.clone(), |c| c.as_str().to_owned()),
+        Head::Detached(c) => c.as_str().to_owned(),
+    };
+    // Run Git where the worktree is; fall back to the primary checkout when it is gone.
+    let dir = if w.path.is_dir() {
+        w.path.as_path()
+    } else {
+        repo.primary_path.as_path()
+    };
+    let request = MergeRequest::new(dir, &head).with_target(spec);
+    let assessment = merge::assess(&Git::new(), &request);
+    let stale = assessment
+        .notes
+        .iter()
+        .any(|n| matches!(n, Note::StaleTarget { .. } | Note::FreshnessUnknown));
+    let state = match assessment.verdict {
+        MergeVerdict::Included => "included",
+        MergeVerdict::NotConfirmed => "not_confirmed",
+        MergeVerdict::Unknown => "unknown",
+    };
+    let target = assessment.target.map(|t| t.reference);
+    json!({
+        "state": state,
+        "target": target.map_or(target_setting, Value::from),
+        "checked_at": rfc3339(now),
+        "stale": stale,
+    })
+}
+
 fn worktree_value(
     reg: &Registry,
     repo: &RepoRecord,
@@ -342,22 +432,7 @@ fn worktree_value(
         Head::Branch { name, commit } => (Some(name.clone()), commit.clone(), false),
         Head::Detached(c) => (None, Some(c.clone()), true),
     };
-    let threshold = reg
-        .resolve_setting(Some(&repo.id), "inactivity_days")?
-        .effective
-        .and_then(|v| v.as_i64())
-        .unwrap_or(DEFAULT_INACTIVITY_DAYS);
-    let activity = match w.last_activity {
-        None => json!({"state": "unknown", "last_observed": null, "inactive_days": null}),
-        Some(at) => {
-            let days = (now - at).max(0) / 86_400;
-            json!({
-                "state": if days >= threshold { "idle" } else { "active" },
-                "last_observed": rfc3339(at),
-                "inactive_days": days,
-            })
-        }
-    };
+    let activity = activity_value(reg, repo, w, now)?;
     let mut protections = Vec::new();
     if main {
         protections.push("main");
@@ -488,6 +563,10 @@ const MARKER_UNCHANGED: &str = "Nothing was changed.";
 
 impl Server {
     fn publish_repo(&self, change: &str, repo: &RepoId) {
+        // Every repos.* call that changes a repository also asks for a coverage pass.
+        if change != "removed" {
+            self.hint_repo(repo);
+        }
         lock(&self.hub).publish(
             Topic::Repos,
             "events.repoChanged",
@@ -725,8 +804,15 @@ impl Server {
         };
         let w = reg.worktree(&id)?.ok_or_else(not_found)?;
         let repo = reg.repo(&w.repo)?.ok_or_else(not_found)?;
+        let now = now_secs();
+        let mut worktree = worktree_value(&reg, &repo, &w, now)?;
+        let target_setting = repo_setting(&reg, &repo.id, "merge_target")?;
+        // Git can be slow: never ask it with the registry locked.
+        drop(reg);
+        // Git is asked here and not in the list: one worktree at a time.
+        worktree["merge"] = merge_value(&repo, &w, target_setting, now);
         Ok(Reply::ok(json!({
-            "worktree": worktree_value(&reg, &repo, &w, now_secs())?,
+            "worktree": worktree,
             "details": worktree_details(&repo, &w),
         })))
     }
@@ -773,6 +859,7 @@ impl Server {
             .iter()
             .map(VolumeInfo::to_value)
             .collect();
+        let (launchers, delegations) = self.observed_values(now);
         Ok(Reply::ok(json!({
             "api_version": super::API_VERSION,
             "daemon": {
@@ -793,11 +880,9 @@ impl Server {
                 "unmanaged": counts.unmanaged,
                 "unknown": counts.unknown,
             },
-            // No launcher has been observed yet; coverage is "missed until observed" and
-            // an empty list says no launcher is known.
-            "launchers": [],
-            // Delegations are counted by item 2.6; none are known yet.
-            "delegations": [],
+            // From the shim spool (live.rs). Empty until the daemon reads it.
+            "launchers": launchers,
+            "delegations": delegations,
             "attention": attention,
         })))
     }
