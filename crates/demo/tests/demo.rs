@@ -352,3 +352,53 @@ fn a_source_branch_named_like_a_demo_branch_does_not_abort_the_run() {
     assert_eq!(r.clone.by_clone, 3, "delegated: {:?}", r.clone.delegated);
     assert!(r.parity_ok(), "parity: {:?}", r.parity);
 }
+
+#[test]
+fn refuses_a_partial_clone_without_fetching_anything() {
+    let _g = serial();
+    let (_dir, fx) = fixture(FixtureKind::SmallFiles);
+    let run_git = |cwd: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&fx.root, &["config", "uploadpack.allowFilter", "true"]);
+    // A blobless clone: HEAD's blobs are missing and only a promisor remote
+    // has them. Asking for their sizes would fetch them into this repository.
+    let holder = ScratchDir::new("demo-test-partial").unwrap();
+    let partial = holder.path().join("partial");
+    let url = format!("file://{}", fx.root.display());
+    run_git(
+        holder.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "clone",
+            "-q",
+            "--no-checkout",
+            "--filter=blob:none",
+            &url,
+            "partial",
+        ],
+    );
+    let before = listing(&partial.join(".git"));
+    let mut o = opts(&partial, 1);
+    o.no_image = true;
+    let e = run(&o, &never()).unwrap_err();
+    assert!(matches!(e, DemoError::Refused(_)), "{e}");
+    assert!(e.to_string().contains("partial clone"), "{e}");
+    assert_eq!(
+        listing(&partial.join(".git")),
+        before,
+        "a refused run must not fetch into the source"
+    );
+    assert!(leftovers().is_empty());
+}
