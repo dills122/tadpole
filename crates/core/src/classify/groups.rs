@@ -202,7 +202,7 @@ pub enum Reason {
     HeadNotObserved,
     /// The merge check was made on a different commit than the worktree has now.
     HeadMoved {
-        checked: Option<CommitId>,
+        checked: CommitId,
         live: CommitId,
     },
     /// The merge check could not answer. Carries its own notes.
@@ -455,14 +455,24 @@ fn merge_evidence(ev: &Evidence, s: &mut Sorted) {
         s.unknown.push(Reason::MergeNotChecked);
         return;
     };
+    let Some(checked) = &m.head else {
+        // The assessment never resolved a commit (no target, missing head, Git failure).
+        // Its notes say why and what to do; "the head moved" would be false.
+        s.unknown.push(Reason::MergeUnknown(m.notes.clone()));
+        if ev.live_head.is_none() {
+            s.unknown.push(Reason::HeadNotObserved);
+        }
+        return;
+    };
     let Some(live) = &ev.live_head else {
         s.unknown.push(Reason::HeadNotObserved);
         return;
     };
-    if m.head.as_ref() != Some(live) {
-        // Ancestry of another commit says nothing about this one, in either direction.
+    if checked != live {
+        // Two resolved, different commits. Ancestry of the old one says nothing about
+        // the new one, in either direction.
         s.unknown.push(Reason::HeadMoved {
-            checked: m.head.clone(),
+            checked: checked.clone(),
             live: live.clone(),
         });
         return;
@@ -518,7 +528,7 @@ mod tests {
     use super::super::activity::{
         assess as assess_activity, InactivityPolicy, ManualClock, Observation,
     };
-    use super::super::merge::{assess as assess_merge, MergeRequest, TargetInfo};
+    use super::super::merge::{assess as assess_merge, MergeRequest, TargetInfo, TargetSpec};
     use super::*;
     use crate::clone::idle::{Idle, UnknownReason};
     use crate::git::Git;
@@ -877,7 +887,7 @@ mod tests {
         assert_eq!(c.group, Group::Unknown);
         assert!(
             c.reasons.contains(&Reason::HeadMoved {
-                checked: Some(id("aaa")),
+                checked: id("aaa"),
                 live: id("bbb")
             }),
             "{:?}",
@@ -894,6 +904,68 @@ mod tests {
             ..ready_evidence()
         };
         assert_eq!(classify(&ev).group, Group::Unknown);
+    }
+
+    #[test]
+    fn missing_target_keeps_its_note_and_is_not_head_moved() {
+        // merge::assess returns early with head None and a TargetMissing/NoTarget note.
+        // The actionable note must survive; "head moved, check again" would be false.
+        for note in [
+            Note::NoTarget,
+            Note::TargetMissing {
+                reference: "origin/main".into(),
+            },
+        ] {
+            let mut merge = assessment(MergeVerdict::Unknown, "aaa", BranchHistory::Unknown);
+            merge.head = None;
+            merge.notes = vec![note.clone()];
+            let ev = Evidence {
+                merge: Some(merge),
+                ..ready_evidence()
+            };
+            let c = classify(&ev);
+            assert_eq!(c.group, Group::Unknown, "{note:?}");
+            assert!(c
+                .reasons
+                .contains(&Reason::MergeUnknown(vec![note.clone()])));
+            assert!(
+                !c.reasons
+                    .iter()
+                    .any(|r| matches!(r, Reason::HeadMoved { .. })),
+                "{:?}",
+                c.reasons
+            );
+            assert!(c.reasons.iter().any(|r| r.explain().contains("target")));
+        }
+    }
+
+    #[test]
+    fn head_moved_is_only_for_two_resolved_different_commits() {
+        // Resolved and equal: no HeadMoved. Resolved and different: HeadMoved. One side
+        // unresolved: never HeadMoved.
+        let same = classify(&ready_evidence());
+        assert!(!same
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::HeadMoved { .. })));
+        let diff = classify(&Evidence {
+            live_head: Some(id("bbb")),
+            ..ready_evidence()
+        });
+        assert!(diff
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::HeadMoved { .. })));
+        let mut no_head = assessment(MergeVerdict::Included, "aaa", BranchHistory::Advanced);
+        no_head.head = None;
+        let c = classify(&Evidence {
+            merge: Some(no_head),
+            ..ready_evidence()
+        });
+        assert!(!c
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::HeadMoved { .. })));
     }
 
     #[test]
@@ -1248,6 +1320,43 @@ mod tests {
         );
         let c = classify(&on_cached);
         assert_eq!(c.group, Group::Unknown, "{:?}", c.reasons);
+    }
+
+    #[test]
+    fn s12_missing_merge_target_explains_the_target_not_a_moved_head() {
+        let sb = Sandbox::new("notarget");
+        let a = sb.with_origin();
+        sb.g(&a, &["checkout", "-q", "-b", "feature"]);
+        sb.commit(&a, "f.txt", "feature work");
+        let merge = assess_merge(
+            &sb.git(),
+            &MergeRequest::new(&a, "feature")
+                .with_target(TargetSpec::Ref("refs/remotes/origin/nope".into())),
+        );
+        assert_eq!(merge.head, None, "premise: no head resolved");
+        let live = sb.g(&a, &["rev-parse", "HEAD"]);
+        let ev = Evidence {
+            activity: Some(inactive()),
+            idle: Some(Idle::Yes),
+            merge: Some(merge),
+            live_head: Some(id(&live)),
+            presence: Presence::Present,
+            protections: Protections {
+                main_checkout: Check::Clear,
+                locked: Check::Clear,
+            },
+            local: clear_local(),
+        };
+        let c = classify(&ev);
+        assert_eq!(c.group, Group::Unknown, "{:?}", c.reasons);
+        assert!(c.reasons.iter().any(|r| matches!(
+            r,
+            Reason::MergeUnknown(n) if matches!(n.as_slice(), [Note::TargetMissing { .. }])
+        )));
+        assert!(!c
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::HeadMoved { .. })));
     }
 
     #[test]
