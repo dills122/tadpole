@@ -152,7 +152,7 @@ Each takes a repository path, name or id, and defaults to the repository you are
 "$TADPOLE_BIN/treepool" release --purge        # asks first; add --yes to skip the question
 ```
 
-`--purge` releases the repository, then removes `<git dir>/treepool/`. It never deletes worktrees or the repository, refuses a state directory that is a symbolic link or holds an unfinished creation record, and does nothing if the service refuses the release.
+`--purge` releases the repository, then removes `<git dir>/treepool/`. It never deletes worktrees or the repository, refuses (before releasing anything) a state directory that is a symbolic link, holds an unfinished creation record, or holds kept copies of your files (`conflicts/`, `swap/`: the other version of a file a reshare could not settle, possibly the only copy), and does nothing if the service refuses the release.
 
 ## Turn it all off
 

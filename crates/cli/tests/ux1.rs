@@ -615,10 +615,54 @@ fn purge_keeps_unfinished_operation_records() {
     let d = Daemon::start();
     with_repo_at(&d, &common, "enabled");
     let run = purge(&d, &["--purge", "--yes"], None);
-    assert_eq!(run.code, 1, "{}", run.stdout);
-    assert!(run.stdout.contains("Released acme-web"), "{}", run.stdout);
-    assert!(run.stdout.contains("was NOT removed"), "{}", run.stdout);
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("unfinished"), "{}", run.stderr);
+    assert!(run.stderr.contains("Nothing was changed"), "{}", run.stderr);
     assert!(common.join("treepool/ops/op1").exists());
+    assert!(
+        !d.seen_methods().contains(&"repos.remove".to_string()),
+        "refused before releasing"
+    );
+}
+
+#[test]
+fn purge_keeps_the_only_copy_of_a_conflicted_file() {
+    // `conflicts/<op>/<idx>-<name>` and `swap/<op>/` can hold the other version of a file.
+    for sub in ["conflicts/op1/0-notes.txt", "swap/op2/0-data.bin"] {
+        let w = World::new();
+        let common = fake_repo(&w);
+        let kept = common.join("treepool").join(sub);
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::write(&kept, "the only copy").unwrap();
+        let d = Daemon::start();
+        with_repo_at(&d, &common, "enabled");
+        let run = purge(&d, &["--purge", "--yes"], None);
+        assert_eq!(run.code, 1, "{sub}: {}{}", run.stdout, run.stderr);
+        assert!(
+            run.stderr.contains("kept copies of your files"),
+            "{}",
+            run.stderr
+        );
+        assert!(run.stderr.contains("Nothing was changed"), "{}", run.stderr);
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "the only copy");
+        assert!(
+            !d.seen_methods().contains(&"repos.remove".to_string()),
+            "the repository was not released either"
+        );
+    }
+}
+
+#[test]
+fn purge_ignores_empty_conflict_and_swap_directories() {
+    let w = World::new();
+    let common = fake_repo(&w);
+    fs::create_dir_all(common.join("treepool/conflicts/op1")).unwrap();
+    fs::create_dir_all(common.join("treepool/swap")).unwrap();
+    let d = Daemon::start();
+    with_repo_at(&d, &common, "enabled");
+    let run = purge(&d, &["--purge", "--yes"], None);
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    assert!(!common.join("treepool").exists());
 }
 
 #[test]

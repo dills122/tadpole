@@ -201,9 +201,16 @@ pub fn release(
     // Decide about the purge before anything changes: a refused question changes nothing.
     let purge_dir = if purge {
         let dir = purge_target(&repo)?;
+        // Refuse before anything changes: a release that then cannot purge is a surprise.
+        if let Some(why) = purge_blocker(&dir) {
+            return Err(CliError::Local(format!(
+                "Not purging {}: {why} Nothing was changed.",
+                dir.display()
+            )));
+        }
         if !yes {
             let question = format!(
-                "This removes {} (Tadpole's journal and on/off marker for {name}).\n\
+                "This removes {} (Tadpole's journal and on/off marker for {name}, and nothing else).\n\
                  Your worktrees and the repository are not touched. Remove it? [y/N] ",
                 dir.display()
             );
@@ -278,8 +285,55 @@ fn purge_target(repo: &Value) -> Result<PathBuf, CliError> {
     Ok(common.join("treepool"))
 }
 
-/// Remove the state directory. Refuses a symbolic link and a directory with an operation in
-/// progress (its records are how an interrupted create is recovered).
+/// Why `dir` must not be removed yet, if it must not. Unfinished operation records are how an
+/// interrupted create is recovered. `conflicts/` and `swap/` hold the other version of a file
+/// a reshare could not settle, which may be the only copy: the core calls these "reported,
+/// never touched". Anything unreadable counts as holding something.
+fn purge_blocker(dir: &Path) -> Option<String> {
+    let has_entries = |sub: &str| {
+        std::fs::read_dir(dir.join(sub))
+            .map(|mut e| e.next().is_some())
+            .unwrap_or(false)
+    };
+    if has_entries("ops") {
+        return Some(
+            "a worktree creation is recorded as unfinished (see `ops/`). Let it finish or recover, then purge again."
+                .into(),
+        );
+    }
+    for sub in ["conflicts", "swap"] {
+        if holds_files(&dir.join(sub)) {
+            return Some(format!(
+                "kept copies of your files are in {}. Move them out first, then purge again.",
+                dir.join(sub).display()
+            ));
+        }
+    }
+    None
+}
+
+/// Does `dir` hold anything but empty directories? A missing directory holds nothing; one that
+/// cannot be read is assumed to hold something.
+fn holds_files(dir: &Path) -> bool {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { return true };
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => {
+                if holds_files(&entry.path()) {
+                    return true;
+                }
+            }
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// Remove the state directory. Refuses a symbolic link and anything `purge_blocker` names.
 fn purge_state(dir: &Path) -> Result<(), String> {
     match std::fs::symlink_metadata(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -289,11 +343,8 @@ fn purge_state(dir: &Path) -> Result<(), String> {
         }
         Ok(_) => {}
     }
-    let busy = std::fs::read_dir(dir.join("ops"))
-        .map(|mut entries| entries.next().is_some())
-        .unwrap_or(false);
-    if busy {
-        return Err("a worktree creation is recorded as unfinished (see `ops/`). Let it finish or recover, then purge again.".into());
+    if let Some(why) = purge_blocker(dir) {
+        return Err(why);
     }
     std::fs::remove_dir_all(dir).map_err(|e| e.to_string())
 }

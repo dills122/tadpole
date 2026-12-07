@@ -17,7 +17,8 @@ commands:
   inventory [<repo>]   List repositories and their worktrees.
   release [<repo>]     Take a repository out of Tadpole. Deletes nothing.
     --purge            Also remove the repository's `treepool/` state directory
-                       (journal, marker). Asks first; add --yes to skip the question.
+                       (journal, marker). Refuses while kept copies of files
+                       (`conflicts/`, `swap/`) or unfinished operations are in it. Asks first; add --yes to skip the question.
                        Never deletes worktrees or the repository itself.
   coverage             Show which launchers and worktrees Tadpole saw, and what it handed to Git.
   doctor               Check the shim, the service and the repository markers; say what to fix.
