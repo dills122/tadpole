@@ -598,7 +598,9 @@ fn a_directory_without_a_git_file_at_the_path_is_unknown() {
 // ---- real volumes ---------------------------------------------------------------
 
 struct Image {
-    _dir: tempfile::TempDir,
+    /// Taken (and kept on disk) when the image cannot be confirmed detached: deleting
+    /// the directory of an image that is still a device strands the device.
+    _dir: Option<tempfile::TempDir>,
     image: PathBuf,
     mount: PathBuf,
     attached: bool,
@@ -627,7 +629,7 @@ impl Image {
             return Err(String::from_utf8_lossy(&out.stderr).into_owned());
         }
         let mut img = Image {
-            _dir: dir,
+            _dir: Some(dir),
             image,
             mount: mount.to_path_buf(),
             attached: false,
@@ -656,30 +658,30 @@ impl Image {
         Ok(())
     }
 
+    /// Detached through the shared helper: the mount is gone (a mount point that is no
+    /// longer a mount is done, CI run 47873334162) and `hdiutil info` no longer lists the
+    /// image (a detach that unmounts and fails to eject leaves a device behind).
     fn detach(&mut self) -> Result<(), String> {
-        let mut last = String::new();
-        for attempt in 0..6 {
-            let mut cmd = Command::new("hdiutil");
-            cmd.arg("detach");
-            if attempt >= 3 {
-                cmd.arg("-force");
-            }
-            let out = cmd.arg(&self.mount).output().map_err(|e| e.to_string())?;
-            if out.status.success() {
-                self.attached = false;
-                return Ok(());
-            }
-            last = String::from_utf8_lossy(&out.stderr).into_owned();
-            std::thread::sleep(Duration::from_millis(250));
-        }
-        Err(last)
+        treepool_conformance::physical::detach_and_confirm(&self.mount, &self.image)?;
+        self.attached = false;
+        Ok(())
     }
 }
 
 impl Drop for Image {
     fn drop(&mut self) {
         if self.attached {
-            let _ = self.detach();
+            if let Err(e) = self.detach() {
+                // Never delete the image of a volume that may still be mounted or attached.
+                if let Some(dir) = self._dir.take() {
+                    eprintln!(
+                        "could not detach {} ({e}); leaving {}",
+                        self.mount.display(),
+                        dir.path().display()
+                    );
+                    let _ = dir.keep();
+                }
+            }
         }
     }
 }
@@ -696,6 +698,37 @@ fn image_or_skip(sb: &Sandbox, name: &str) -> Option<Image> {
             None
         }
     }
+}
+
+/// CI (PR #110, run 47873334162): `detach: "hdiutil: detach failed - No such file
+/// or directory"`. `hdiutil detach <path>` answers that for a path that is no
+/// longer a mounted volume, however often it is asked, so a detach that finds the
+/// volume already gone (an earlier attempt unmounted it, or someone else did) is
+/// done, not failed. Red when `detach` retries a detach that can never succeed.
+#[test]
+fn detaching_a_volume_that_is_already_gone_is_done_not_an_error() {
+    let sb = Sandbox::new();
+    let Some(mut img) = image_or_skip(&sb, "mnt-gone") else {
+        return;
+    };
+    // Gone behind its back, as the earlier attempt or another process would.
+    let st = Command::new("hdiutil")
+        .arg("detach")
+        .arg(&img.mount)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let t = std::time::Instant::now();
+    img.detach()
+        .expect("an already detached volume is detached");
+    assert!(
+        t.elapsed() < Duration::from_secs(1),
+        "kept retrying a detach that cannot succeed: {:?}",
+        t.elapsed()
+    );
+    assert!(!img.attached);
+    // Attaching again still works: nothing was left half done.
+    img.attach().expect("attach");
 }
 
 #[test]

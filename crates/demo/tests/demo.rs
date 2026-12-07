@@ -202,16 +202,294 @@ fn keep_leaves_worktrees_and_prints_working_cleanup() {
     assert!(to_text(&r).contains("Kept for inspection"));
     // The printed commands remove what was kept.
     for k in &r.kept {
-        let status = Command::new("sh")
-            .arg("-c")
-            .arg(cleanup_command(&k.root))
-            .status()
-            .unwrap();
-        assert!(status.success(), "{}", cleanup_command(&k.root));
+        // Run as printed, in the shell a person pastes it into (see `pasting_shell`).
+        let out = paste(&cleanup_command(&k.root), None);
+        assert!(
+            out.status.success(),
+            "{} ({}): {}",
+            cleanup_command(&k.root),
+            pasting_shell(),
+            text(&out)
+        );
         assert!(!k.root.exists(), "{:?} still exists", k.root);
     }
     // Only the arms' parent directories can remain, never a mount.
     let _ = leftovers();
+}
+
+// ---- the printed cleanup command, for a volume kept with --keep ----------------
+//
+// CI run 47889688131: `hdiutil: couldn't eject "disk9" - Resource busy` from the
+// printed `hdiutil detach <mnt> && rm -rf <dir>`. `hdiutil` had unmounted the volume and
+// failed to eject it, so the `&&` skipped the `rm` and running the command again only
+// answered "No such file or directory". A person who runs it after `--keep` hits the
+// same thing. These tests run the real printed command, unchanged and unloosened.
+
+fn keep_volume_or_skip(test: &str) -> Option<IsolatedVolume> {
+    match IsolatedVolume::create(64) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            if std::env::var(REQUIRE_VOLUME_ENV).as_deref() == Ok("1") {
+                panic!("{test}: isolated APFS image required: {e}");
+            }
+            eprintln!("SKIPPED {test}: cannot create isolated APFS image ({e}).");
+            None
+        }
+    }
+}
+
+/// Whether `hdiutil info` still lists an image living in `dir` (by its unique name).
+fn image_attached(dir: &Path) -> bool {
+    let info = Command::new("hdiutil").arg("info").output().unwrap();
+    String::from_utf8_lossy(&info.stdout).contains(&*dir.file_name().unwrap().to_string_lossy())
+}
+
+/// The shell a person pastes the printed command into: the owner's is fish, so fish when it
+/// is installed, else zsh (the macOS default), else `sh`. The printed text is handed over
+/// exactly as printed, with no wrapper of ours in between to hide a shell it does not parse in.
+fn pasting_shell() -> &'static str {
+    ["fish", "zsh", "sh"]
+        .into_iter()
+        .find(|shell| {
+            ["/bin", "/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+                .iter()
+                .any(|d| Path::new(d).join(shell).exists())
+        })
+        .unwrap_or("sh")
+}
+
+fn paste(printed: &str, path_first: Option<&Path>) -> std::process::Output {
+    let mut c = Command::new(pasting_shell());
+    c.arg("-c").arg(printed);
+    if let Some(dir) = path_first {
+        let old = std::env::var("PATH").unwrap_or_default();
+        c.env("PATH", format!("{}:{old}", dir.display()));
+    }
+    c.output().unwrap()
+}
+
+fn text(o: &std::process::Output) -> String {
+    format!(
+        "{} / {}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+#[test]
+fn the_printed_cleanup_finishes_a_volume_that_unmounted_but_did_not_eject() {
+    let _g = serial();
+    let Some(v) = keep_volume_or_skip("the_printed_cleanup_finishes_a_volume_that_unmounted")
+    else {
+        return;
+    };
+    let mnt = v.mount_path().to_path_buf();
+    let dir = mnt.parent().unwrap().to_path_buf();
+    // The state the CI failure leaves: unmounted, image still attached, directory there.
+    let un = Command::new("diskutil")
+        .arg("unmount")
+        .arg(&mnt)
+        .output()
+        .unwrap();
+    assert!(un.status.success(), "{}", text(&un));
+    assert!(
+        image_attached(&dir),
+        "setup: image should still be attached"
+    );
+    let out = paste(&cleanup_command(&mnt), None);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!dir.exists(), "directory still there");
+    assert!(!image_attached(&dir), "device left attached");
+}
+
+#[test]
+fn the_printed_cleanup_is_safe_to_run_twice() {
+    let _g = serial();
+    let Some(v) = keep_volume_or_skip("the_printed_cleanup_is_safe_to_run_twice") else {
+        return;
+    };
+    let mnt = v.mount_path().to_path_buf();
+    let dir = mnt.parent().unwrap().to_path_buf();
+    for round in 1..=2 {
+        let out = paste(&cleanup_command(&mnt), None);
+        assert!(out.status.success(), "run {round}: {}", text(&out));
+        assert!(!dir.exists(), "run {round}: directory still there");
+    }
+}
+
+#[test]
+fn the_printed_cleanup_never_removes_a_directory_that_is_still_a_mount() {
+    let _g = serial();
+    let Some(v) = keep_volume_or_skip("the_printed_cleanup_never_removes_a_directory") else {
+        return;
+    };
+    let mnt = v.mount_path().to_path_buf();
+    let dir = mnt.parent().unwrap().to_path_buf();
+    std::fs::write(mnt.join("precious"), b"kept").unwrap();
+    // An `hdiutil` that never lets go, and a `sleep` that does not wait.
+    let fake = ScratchDir::new("demo-fake-hdiutil").unwrap();
+    for (name, body) in [
+        ("hdiutil", "#!/bin/sh\necho 'hdiutil: couldn'\\''t eject \"disk9\" - Resource busy' >&2\nexit 16\n"),
+        ("sleep", "#!/bin/sh\nexit 0\n"),
+    ] {
+        let p = fake.path().join(name);
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let out = paste(&cleanup_command(&mnt), Some(fake.path()));
+    assert!(!out.status.success(), "must say it failed: {}", text(&out));
+    assert!(
+        mnt.join("precious").exists(),
+        "removed a directory that is still a mount: {}",
+        text(&out)
+    );
+    assert!(dir.exists());
+    drop(v); // the real `Drop` detaches it for real
+}
+
+/// Puts a fake `hdiutil` first on `PATH`: `info` is the real one, every other command fails
+/// as a busy volume would.
+fn hdiutil_that_cannot_detach() -> ScratchDir {
+    let fake = ScratchDir::new("demo-fake-hdiutil-info").unwrap();
+    let p = fake.path().join("hdiutil");
+    std::fs::write(
+        &p,
+        "#!/bin/sh\nif [ \"$1\" = info ]; then exec /usr/bin/hdiutil info; fi\necho 'hdiutil: couldn'\\''t eject \"disk9\" - Resource busy' >&2\nexit 16\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let sleep = fake.path().join("sleep");
+    std::fs::write(&sleep, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&sleep, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fake
+}
+
+/// PR #114 review: a cleanup that unmounts but cannot eject must not delete the image
+/// its device is still attached to.
+#[test]
+fn the_printed_cleanup_keeps_the_directory_when_the_device_will_not_eject() {
+    let _g = serial();
+    let Some(v) = keep_volume_or_skip("the_printed_cleanup_keeps_the_directory") else {
+        return;
+    };
+    let mnt = v.mount_path().to_path_buf();
+    let dir = mnt.parent().unwrap().to_path_buf();
+    let un = Command::new("diskutil")
+        .arg("unmount")
+        .arg(&mnt)
+        .output()
+        .unwrap();
+    assert!(un.status.success(), "{}", text(&un));
+    assert!(
+        image_attached(&dir),
+        "setup: image should still be attached"
+    );
+    let fake = hdiutil_that_cannot_detach();
+    let out = paste(&cleanup_command(&mnt), Some(fake.path()));
+    assert!(!out.status.success(), "must say it failed: {}", text(&out));
+    assert!(
+        dir.join("vol.sparseimage").exists(),
+        "deleted the image of an attached device: {}",
+        text(&out)
+    );
+    assert!(image_attached(&dir));
+    drop(v); // the real `Drop` ejects it for real and removes the directory
+    assert!(!dir.exists() && !image_attached(&dir));
+}
+
+/// The backstop that removes a leftover volume directory checks the mount only; it must
+/// also leave the directory of an image that is unmounted but still attached.
+#[test]
+fn the_leftover_backstop_never_removes_the_directory_of_an_attached_image() {
+    use treepool_demo::arm::remove_dir_if_unmounted;
+    let _g = serial();
+    let Some(v) = keep_volume_or_skip("the_leftover_backstop_never_removes") else {
+        return;
+    };
+    let mnt = v.mount_path().to_path_buf();
+    let dir = mnt.parent().unwrap().to_path_buf();
+    let un = Command::new("diskutil")
+        .arg("unmount")
+        .arg(&mnt)
+        .output()
+        .unwrap();
+    assert!(un.status.success(), "{}", text(&un));
+    assert!(
+        image_attached(&dir),
+        "setup: image should still be attached"
+    );
+    assert!(
+        !remove_dir_if_unmounted(&mnt, &dir),
+        "removed the directory of an attached image"
+    );
+    assert!(dir.join("vol.sparseimage").exists());
+    drop(v);
+    assert!(!dir.exists() && !image_attached(&dir));
+}
+
+/// `--keep` prints the command for a person to paste into their own interactive shell, not
+/// into `sh`. PR #114 review: the earlier text (`( m() { ...; }; ...`) is a syntax error in
+/// fish. The printed text itself is run here by every shell present, on a real volume in
+/// the state the CI failure leaves (unmounted, still attached).
+#[test]
+fn the_printed_cleanup_works_when_pasted_into_any_interactive_shell() {
+    let _g = serial();
+    let mut ran = Vec::new();
+    for shell in ["sh", "bash", "zsh", "fish"] {
+        let found = ["/bin", "/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+            .iter()
+            .any(|d| Path::new(d).join(shell).exists());
+        if !found {
+            continue;
+        }
+        let Some(v) = keep_volume_or_skip("the_printed_cleanup_works_when_pasted") else {
+            return;
+        };
+        let mnt = v.mount_path().to_path_buf();
+        let dir = mnt.parent().unwrap().to_path_buf();
+        let un = Command::new("diskutil")
+            .arg("unmount")
+            .arg(&mnt)
+            .output()
+            .unwrap();
+        assert!(un.status.success(), "{}", text(&un));
+        // `-c` hands the shell the printed text as one command line, as pasting does.
+        let out = Command::new(shell)
+            .arg("-c")
+            .arg(cleanup_command(&mnt))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{shell}: {}", text(&out));
+        assert!(!dir.exists(), "{shell}: directory still there");
+        assert!(!image_attached(&dir), "{shell}: device left attached");
+        ran.push(shell);
+    }
+    assert!(
+        ran.contains(&"sh") && ran.contains(&"zsh"),
+        "ran only {ran:?}"
+    );
+}
+
+/// What is printed is one `sh -c '...'` word whose every inner single quote is escaped as
+/// `'\\''`, so that no interactive shell has to parse the script itself.
+#[test]
+fn the_printed_cleanup_is_one_sh_c_word_with_no_unescaped_quote() {
+    let mnt = Path::new("/private/var/folders/x y/T/treepool-volume-12-3-456/mnt");
+    let printed = cleanup_command(mnt);
+    let inner = printed
+        .strip_prefix("sh -c '")
+        .and_then(|r| r.strip_suffix('\''))
+        .unwrap_or_else(|| panic!("not `sh -c '...'`: {printed}"));
+    assert!(
+        !inner.replace("'\\''", "").contains('\''),
+        "an unescaped single quote: {printed}"
+    );
+    assert!(!printed.starts_with('('), "{printed}");
+    // A scratch arm is a plain `rm -rf`, unchanged.
+    assert_eq!(
+        cleanup_command(Path::new("/tmp/treepool-demo-arena-9")),
+        "rm -rf '/tmp/treepool-demo-arena-9'"
+    );
 }
 
 #[test]

@@ -894,7 +894,9 @@ fn a_locked_worktree_survives_the_same_offline_period_with_its_state_intact() {
 // ---------------------------------------------------------------------------
 
 struct Image {
-    dir: ScratchDir,
+    /// Forgotten (left on disk) when the image cannot be confirmed detached: deleting the
+    /// directory of an image that is still a device strands the device.
+    dir: Option<ScratchDir>,
     mount: PathBuf,
     attached: bool,
 }
@@ -923,7 +925,7 @@ impl Image {
             return Err(String::from_utf8_lossy(&out.stderr).into_owned());
         }
         let mut img = Image {
-            dir,
+            dir: Some(dir),
             mount,
             attached: false,
         };
@@ -932,7 +934,11 @@ impl Image {
     }
 
     fn image(&self) -> PathBuf {
-        self.dir.path().join("vol.sparseimage")
+        self.dir
+            .as_ref()
+            .expect("the directory is kept until the image is confirmed detached")
+            .path()
+            .join("vol.sparseimage")
     }
 
     fn attach(&mut self) -> Result<(), String> {
@@ -955,30 +961,27 @@ impl Image {
         Ok(())
     }
 
+    /// Detached through the shared helper: the mount is gone and `hdiutil info` no longer
+    /// lists the image (CI run 47873334162, PR #114 review).
     fn detach(&mut self) -> Result<(), String> {
-        let mut last = String::new();
-        for attempt in 0..6 {
-            let mut cmd = Command::new("hdiutil");
-            cmd.arg("detach");
-            if attempt >= 3 {
-                cmd.arg("-force");
-            }
-            let out = cmd.arg(&self.mount).output().map_err(|e| e.to_string())?;
-            if out.status.success() {
-                self.attached = false;
-                return Ok(());
-            }
-            last = String::from_utf8_lossy(&out.stderr).into_owned();
-            std::thread::sleep(Duration::from_millis(250));
-        }
-        Err(last)
+        treepool_conformance::physical::detach_and_confirm(&self.mount, &self.image())?;
+        self.attached = false;
+        Ok(())
     }
 }
 
 impl Drop for Image {
     fn drop(&mut self) {
         if self.attached {
-            let _ = self.detach();
+            if let Err(e) = self.detach() {
+                eprintln!(
+                    "prune: could not detach {} ({e}); leaving its image",
+                    self.mount.display()
+                );
+                if let Some(dir) = self.dir.take() {
+                    std::mem::forget(dir);
+                }
+            }
         }
     }
 }
