@@ -33,7 +33,7 @@ The `rust` job uses `shared-key: check` for `Swatinem/rust-cache`, the key the o
 
 ## What counts as docs-only
 
-A change is docs-only only if every changed path is a Markdown file (`*.md` anywhere) or lives under `docs/` (including images and brand assets such as `docs/brand`). Renames count both the old and the new path. Anything else is code, including changes under `.github/` and `scripts/`. On any doubt (no diff, a failed git command, no known base commit) the change is treated as code and the full checks run.
+A change is docs-only only if every changed path is a Markdown file (`*.md` anywhere) or lives under `docs/` (including images and brand assets such as `docs/brand`), except files that source code reads. Today that is `docs/spikes/parity.py`, which `crates/conformance/tests/parity.rs` compiles in with `include_str!` and checks against its case list, so editing it is a code change. The list is not hard-coded: `scripts/ci-changes.sh` searches the non-docs, non-Markdown files at the head commit for string literals that are a bare path to a `docs/` file (for example `"../../../docs/spikes/parity.py"`, including `include_str!` split over several lines) or a relative path to a Markdown file, and treats those files as code. A new compiled-in docs file is picked up automatically as long as it is written as such a literal. Renames count both the old and the new path. Anything else is code, including changes under `.github/` and `scripts/`. On any doubt (no diff, a failed git command, no known base commit) the change is treated as code and the full checks run.
 
 The base is the first parent of the PR merge commit for pull requests, and the previous tip (`github.event.before`) for pushes to `main`.
 
