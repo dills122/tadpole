@@ -11,6 +11,8 @@ mod reconcile;
 #[allow(dead_code)] // Wired into the server by item 2.2; handlers use more of it over time.
 mod registry;
 mod server;
+#[allow(dead_code)] // The admission call site lands with the create path; tests use it.
+mod space_policy;
 mod space_report;
 mod spool;
 
