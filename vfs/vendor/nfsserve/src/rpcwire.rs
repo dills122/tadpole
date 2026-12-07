@@ -44,6 +44,8 @@ async fn handle_rpc(
             return Ok(false);
         }
 
+        let stat_bucket = crate::dispatch_stats::bucket_for(call.prog, call.proc);
+        let stat_start = std::time::Instant::now();
         let res = {
             if call.prog == nfs::PROGRAM {
                 nfs_handlers::handle_nfs(xid, call, input, output, &context).await
@@ -65,6 +67,7 @@ async fn handle_rpc(
             }
         }
         .map(|_| true);
+        crate::dispatch_stats::record(stat_bucket, stat_start.elapsed().as_nanos() as u64, res.is_err());
         context.transaction_tracker.mark_processed(xid, &context.client_addr);
         res
     } else {

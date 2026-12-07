@@ -1,4 +1,4 @@
-//! Hypothesis 2 of the V.1 diagnosis: the server caches open files, and with the
+//! (limit lowered AFTER the file system exists) Hypothesis 2 of the V.1 diagnosis: the server caches open files, and with the
 //! macOS default per-process limit of 256 descriptors it runs out (EMFILE) after
 //! about 236 distinct files, turning reads into NFS I/O errors.
 //!
