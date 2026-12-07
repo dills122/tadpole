@@ -4,7 +4,9 @@
 //! gets an empty environment, a scratch `HOME`, no system or global config,
 //! and `core.fsmonitor=false` so no file-system monitor daemon is started.
 //! Reads of the source repository also set `GIT_OPTIONAL_LOCKS=0`, so they
-//! never write its index.
+//! never write its index. `GIT_NO_LAZY_FETCH=1` stops Git from fetching missing
+//! objects from a promisor remote into it (the source is also refused up front
+//! when it is a partial clone, see `source::inspect`).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -32,6 +34,8 @@ impl PlainGit {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_OPTIONAL_LOCKS", "0")
+            // Never download missing objects into a repository we only read.
+            .env("GIT_NO_LAZY_FETCH", "1")
             .env("LC_ALL", "C")
             .current_dir(cwd)
             .arg("-c")

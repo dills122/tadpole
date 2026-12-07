@@ -115,10 +115,11 @@ pub struct SpacePlan {
     pub image_mib: u64,
 }
 
-/// Worst case for the plain arm is a full copy plus N full checkouts; the
-/// clone arm needs the copy plus metadata. Without `--keep` the arms run one
-/// after the other and the first is removed first, so the need is one arm. With
-/// `--keep` both stay. The result is never below twice the repository size.
+/// Worst case for one arm is a full copy plus N full checkouts: the plain arm
+/// always, and the clone arm too when a request is delegated to plain Git (a
+/// submodule, say). Without `--keep` the arms run one after the other and the
+/// first is removed first, so the need is one arm. With `--keep` both stay, so
+/// the need is two arms. The result is never below twice the repository size.
 pub fn plan_space(repo_bytes: u64, tracked_bytes: u64, worktrees: usize, keep: bool) -> SpacePlan {
     let n = worktrees as u64;
     let plain_arm = repo_bytes.saturating_add(n.saturating_mul(tracked_bytes));
@@ -126,7 +127,7 @@ pub fn plan_space(repo_bytes: u64, tracked_bytes: u64, worktrees: usize, keep: b
         .saturating_add(plain_arm / 10)
         .saturating_add(64 * MIB);
     let need = if keep {
-        with_margin.saturating_add(repo_bytes.saturating_add(64 * MIB))
+        with_margin.saturating_mul(2)
     } else {
         with_margin
     };
@@ -298,6 +299,21 @@ mod tests {
         assert!(many.required_bytes > few.required_bytes);
         assert!(kept.required_bytes > many.required_bytes);
         assert!(many.image_mib > few.image_mib);
+    }
+
+    #[test]
+    fn keep_budgets_the_second_arm_for_the_plain_git_worst_case() {
+        // A delegated request falls back to plain Git, so with --keep the
+        // second arm can need a full copy plus N full checkouts too.
+        let (repo, tracked, n) = (100 * MIB, 40 * MIB, 6usize);
+        let plain_arm = repo + n as u64 * tracked;
+        let kept = plan_space(repo, tracked, n, true);
+        assert!(
+            kept.required_bytes >= 2 * plain_arm,
+            "need {} for two plain arms of {}",
+            kept.required_bytes,
+            plain_arm
+        );
     }
 
     #[test]
