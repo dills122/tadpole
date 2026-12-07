@@ -1,0 +1,12 @@
+# CI run 47743533105 on PR #71, attempt 2 (job 146382827845), log lines kept verbatim, timestamps and runner prefix trimmed
+ thread 'swarm::tests::a_flagged_half_built_worktree_is_pending_until_complete_not_a_failure' (35396) panicked at crates/conformance/src/swarm.rs:3233:9:
+ S3: FAIL
+   - subject: branch burst/0 has 0 winners
+   - subject: 2 requests won, 3 expected
+   - subject: Git lists 3 worktrees, 4 expected
+ 
+ 
+ 
+ failures:
+     swarm::tests::a_flagged_half_built_worktree_is_pending_until_complete_not_a_failure
+ 

@@ -1,0 +1,8 @@
+# CI run 47743533105 on PR #71, attempt 1 (job 146380004901): a test this item does not touch
+294:check	scripts/cht physical::tests::isolated_volume_is_mounted_and_detached_on_drop ... FAILED
+325:check	scripts/ch- physical::tests::isolated_volume_is_mounted_and_detached_on_drop stdout ----
+326:check	scripts/chepool physical: could not detach /private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/treepool-volume-3401-5-99115000/mnt; leaving /private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/treepool-volume-3401-5-99115000 for manual cleanup
+328:check	scripts/chead 'physical::tests::isolated_volume_is_mounted_and_detached_on_drop' (23380) panicked at crates/conformance/src/physical.rs:858:9:
+329:check	scripts/chnt dir should be deleted
+333:check	scripts/ch physical::tests::isolated_volume_is_mounted_and_detached_on_drop
+335:check	scripts/cht result: FAILED. 71 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 56.55s
