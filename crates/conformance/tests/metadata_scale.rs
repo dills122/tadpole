@@ -154,99 +154,6 @@ fn a_step_slope_uses_the_difference_of_two_rungs() {
 }
 
 // ---------------------------------------------------------------------------
-// The shared timing lock
-// ---------------------------------------------------------------------------
-
-/// Several workers time at once on this host. By the orchestrator's rule of
-/// 2026-12-06, a timed pair holds this lock directory (created with `mkdir`,
-/// removed with `rmdir`) while it runs, one pair at a time, and waits up to 30
-/// minutes for it.
-const TIMING_LOCK: &str = "/tmp/tp-timing.lock";
-
-/// The lock, held until dropped. A SIGINT or SIGTERM handler removes it too, so
-/// a kill does not leave it behind.
-struct TimingLock {
-    path: PathBuf,
-}
-
-static HANDLER_LOCK_PATH: std::sync::OnceLock<std::ffi::CString> = std::sync::OnceLock::new();
-
-extern "C" fn release_on_signal(sig: libc::c_int) {
-    if let Some(p) = HANDLER_LOCK_PATH.get() {
-        // SAFETY: `rmdir` and `_exit` are async-signal-safe; `p` is a valid
-        // NUL-terminated string that lives for the whole process.
-        unsafe {
-            libc::rmdir(p.as_ptr());
-            libc::_exit(128 + sig);
-        }
-    }
-}
-
-/// Tries to take the lock at `path`, polling every `poll` for up to `wait`.
-/// Returns the lock (or `None` when it could not be taken in time) and how
-/// long it waited.
-fn acquire_lock_at(path: &Path, wait: Duration, poll: Duration) -> (Option<TimingLock>, Duration) {
-    let started = Instant::now();
-    loop {
-        if fs::create_dir(path).is_ok() {
-            return (
-                Some(TimingLock {
-                    path: path.to_path_buf(),
-                }),
-                started.elapsed(),
-            );
-        }
-        if started.elapsed() >= wait {
-            return (None, started.elapsed());
-        }
-        std::thread::sleep(poll);
-    }
-}
-
-impl TimingLock {
-    /// Arms the signal handlers for this lock (the measurement only).
-    fn release_on_kill(&self) {
-        if let Ok(c) = std::ffi::CString::new(self.path.as_os_str().as_encoded_bytes()) {
-            let _ = HANDLER_LOCK_PATH.set(c);
-            let handler = release_on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
-            // SAFETY: installs a handler that only calls async-signal-safe
-            // functions.
-            unsafe {
-                libc::signal(libc::SIGINT, handler);
-                libc::signal(libc::SIGTERM, handler);
-            }
-        }
-    }
-}
-
-impl Drop for TimingLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.path);
-    }
-}
-
-#[test]
-fn the_timing_lock_is_exclusive_and_released_on_drop() {
-    let scratch = std::env::temp_dir().join(format!("tp-e6-lock-test-{}", std::process::id()));
-    let (first, _) = acquire_lock_at(&scratch, Duration::ZERO, Duration::from_millis(1));
-    let first = first.expect("a free lock is taken");
-    assert!(scratch.exists());
-    let (second, waited) = acquire_lock_at(
-        &scratch,
-        Duration::from_millis(30),
-        Duration::from_millis(5),
-    );
-    assert!(second.is_none(), "a held lock is not taken twice");
-    assert!(waited >= Duration::from_millis(30), "{waited:?}");
-    drop(first);
-    assert!(!scratch.exists(), "dropping the lock removes the directory");
-    let (third, _) = acquire_lock_at(&scratch, Duration::ZERO, Duration::from_millis(1));
-    assert!(third.is_some());
-    drop(third);
-    assert!(!scratch.exists());
-}
-
-// ---------------------------------------------------------------------------
 // One arm on one image
 // ---------------------------------------------------------------------------
 
@@ -504,7 +411,8 @@ fn run_arm(cfg: &Cfg<'_>) -> Vec<Value> {
         let mut wt_paths: Vec<PathBuf> = Vec::new();
         let mut delegated = 0usize;
         for &rung in cfg.rungs {
-            let load = quiet_host(cfg.wait);
+            // Load is recorded at each rung and flagged; only the arm start waits.
+            let load = quiet_host(false);
             let mut failures: Vec<String> = Vec::new();
             let mut create_ms: Vec<f64> = Vec::new();
             while wt_paths.len() < rung {
@@ -1130,23 +1038,9 @@ fn record_e6_lite() {
     };
     write(&host_record());
     for pair in 0..STANDARD_PAIRS {
-        // One pair at a time holds the shared timing lock (up to 30 minutes of
-        // waiting; if it cannot be had, the pair runs without it and says so).
-        let (lock, waited) = acquire_lock_at(
-            Path::new(TIMING_LOCK),
-            Duration::from_secs(30 * 60),
-            Duration::from_secs(15),
-        );
-        if let Some(l) = &lock {
-            l.release_on_kill();
-        }
-        write(&json!({
-            "record": "lock",
-            "pair": pair,
-            "path": TIMING_LOCK,
-            "acquired": lock.is_some(),
-            "waited_s": waited.as_secs(),
-        }));
+        // One pair at a time. Orchestrator decision, 2026-12-06:
+        // run without the shared timing lock: the disk deltas are the
+        // result and do not depend on load; load is recorded and flagged.
         let order = ArmOrder::for_pair(pair);
         let kinds = match order {
             ArmOrder::OracleFirst => [Kind::Oracle, Kind::Subject],
@@ -1170,7 +1064,6 @@ fn record_e6_lite() {
             }
             drop(vol);
         }
-        drop(lock);
     }
     let all = read_records(&path);
     fs::write(dir.join("summary.md"), summarize(&all, &STANDARD_RUNGS)).expect("write summary");
