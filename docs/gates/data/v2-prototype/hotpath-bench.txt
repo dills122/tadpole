@@ -1,0 +1,60 @@
+## arm=base run=1 load={ 24.32 29.63 30.99 }
+1 task    stat-walk (lookup+getattr)         ops    8600  wall   0.001s    0.13 us/op    7651246 ops/s
+1 task    full read (lookup+getattr+read)    ops   12900  wall   0.079s    6.15 us/op     162685 ops/s
+10 tasks  stat-walk (lookup+getattr)         ops   86000  wall   0.023s    0.27 us/op    3749700 ops/s
+10 tasks  full read (lookup+getattr+read)    ops  129000  wall   0.258s    2.00 us/op     499552 ops/s
+ 1 conn  stat-walk (LOOKUP+GETATTR)         ops    8600  wall   0.261s    30.3 us/op wall    22.4 us/op process CPU (client+server)  p50 23us p99 171us max 1711us
+ 1 conn  full read (LOOKUP+GETATTR+READ)    ops   12900  wall   0.587s    45.5 us/op wall    36.7 us/op process CPU (client+server)  p50 26us p99 282us max 2216us
+10 conn  stat-walk (LOOKUP+GETATTR)         ops   86000  wall   1.055s   122.7 us/op wall    44.8 us/op process CPU (client+server)  p50 93us p99 680us max 6442us
+10 conn  full read (LOOKUP+GETATTR+READ)    ops  129000  wall   1.934s   149.9 us/op wall    51.5 us/op process CPU (client+server)  p50 109us p99 796us max 50225us
+READDIRPLUS 44 dirs, one reply each: 0.003s total, 79 us/dir, 681916 reply bytes
+## arm=v2 run=1 load={ 26.24 29.89 31.07 }
+1 task    stat-walk (lookup+getattr)         ops    8600  wall   0.001s    0.14 us/op    6945050 ops/s
+1 task    full read (lookup+getattr+read)    ops   12900  wall   0.081s    6.31 us/op     158566 ops/s
+10 tasks  stat-walk (lookup+getattr)         ops   86000  wall   0.022s    0.26 us/op    3878300 ops/s
+10 tasks  full read (lookup+getattr+read)    ops  129000  wall   0.197s    1.53 us/op     653818 ops/s
+ 1 conn  stat-walk (LOOKUP+GETATTR)         ops    8600  wall   0.250s    29.0 us/op wall    22.5 us/op process CPU (client+server)  p50 23us p99 128us max 2481us
+ 1 conn  full read (LOOKUP+GETATTR+READ)    ops   12900  wall   0.495s    38.4 us/op wall    32.5 us/op process CPU (client+server)  p50 27us p99 135us max 2540us
+10 conn  stat-walk (LOOKUP+GETATTR)         ops   86000  wall   1.073s   124.8 us/op wall    49.1 us/op process CPU (client+server)  p50 98us p99 630us max 7424us
+10 conn  full read (LOOKUP+GETATTR+READ)    ops  129000  wall   1.858s   144.1 us/op wall    54.9 us/op process CPU (client+server)  p50 104us p99 786us max 42290us
+READDIRPLUS 44 dirs, one reply each: 0.004s total, 98 us/dir, 699288 reply bytes
+## arm=base run=2 load={ 26.14 29.80 31.03 }
+1 task    stat-walk (lookup+getattr)         ops    8600  wall   0.001s    0.13 us/op    7911684 ops/s
+1 task    full read (lookup+getattr+read)    ops   12900  wall   0.075s    5.82 us/op     171861 ops/s
+10 tasks  stat-walk (lookup+getattr)         ops   86000  wall   0.022s    0.26 us/op    3897781 ops/s
+10 tasks  full read (lookup+getattr+read)    ops  129000  wall   0.193s    1.50 us/op     666732 ops/s
+ 1 conn  stat-walk (LOOKUP+GETATTR)         ops    8600  wall   0.216s    25.2 us/op wall    20.9 us/op process CPU (client+server)  p50 22us p99 67us max 1094us
+ 1 conn  full read (LOOKUP+GETATTR+READ)    ops   12900  wall   0.438s    34.0 us/op wall    29.7 us/op process CPU (client+server)  p50 24us p99 94us max 2571us
+10 conn  stat-walk (LOOKUP+GETATTR)         ops   86000  wall   0.945s   109.9 us/op wall    45.3 us/op process CPU (client+server)  p50 87us p99 560us max 4520us
+10 conn  full read (LOOKUP+GETATTR+READ)    ops  129000  wall   1.648s   127.7 us/op wall    50.1 us/op process CPU (client+server)  p50 94us p99 691us max 15881us
+READDIRPLUS 44 dirs, one reply each: 0.004s total, 90 us/dir, 681916 reply bytes
+## arm=v2 run=2 load={ 25.25 29.56 30.94 }
+1 task    stat-walk (lookup+getattr)         ops    8600  wall   0.001s    0.16 us/op    6385151 ops/s
+1 task    full read (lookup+getattr+read)    ops   12900  wall   0.075s    5.78 us/op     172897 ops/s
+10 tasks  stat-walk (lookup+getattr)         ops   86000  wall   0.020s    0.24 us/op    4240666 ops/s
+10 tasks  full read (lookup+getattr+read)    ops  129000  wall   0.193s    1.50 us/op     668572 ops/s
+ 1 conn  stat-walk (LOOKUP+GETATTR)         ops    8600  wall   0.214s    24.9 us/op wall    20.7 us/op process CPU (client+server)  p50 22us p99 66us max 1099us
+ 1 conn  full read (LOOKUP+GETATTR+READ)    ops   12900  wall   0.429s    33.2 us/op wall    29.5 us/op process CPU (client+server)  p50 24us p99 85us max 1229us
+10 conn  stat-walk (LOOKUP+GETATTR)         ops   86000  wall   1.003s   116.7 us/op wall    47.1 us/op process CPU (client+server)  p50 91us p99 604us max 4808us
+10 conn  full read (LOOKUP+GETATTR+READ)    ops  129000  wall   1.602s   124.2 us/op wall    52.1 us/op process CPU (client+server)  p50 96us p99 642us max 20985us
+READDIRPLUS 44 dirs, one reply each: 0.004s total, 92 us/dir, 699288 reply bytes
+## arm=base run=3 load={ 24.91 29.42 30.88 }
+1 task    stat-walk (lookup+getattr)         ops    8600  wall   0.001s    0.17 us/op    6022936 ops/s
+1 task    full read (lookup+getattr+read)    ops   12900  wall   0.074s    5.74 us/op     174297 ops/s
+10 tasks  stat-walk (lookup+getattr)         ops   86000  wall   0.028s    0.32 us/op    3124182 ops/s
+10 tasks  full read (lookup+getattr+read)    ops  129000  wall   0.205s    1.59 us/op     628901 ops/s
+ 1 conn  stat-walk (LOOKUP+GETATTR)         ops    8600  wall   0.198s    23.1 us/op wall    19.5 us/op process CPU (client+server)  p50 21us p99 46us max 929us
+ 1 conn  full read (LOOKUP+GETATTR+READ)    ops   12900  wall   0.463s    35.9 us/op wall    31.0 us/op process CPU (client+server)  p50 25us p99 102us max 2116us
+10 conn  stat-walk (LOOKUP+GETATTR)         ops   86000  wall   1.081s   125.7 us/op wall    48.9 us/op process CPU (client+server)  p50 98us p99 635us max 8464us
+10 conn  full read (LOOKUP+GETATTR+READ)    ops  129000  wall   1.744s   135.2 us/op wall    54.3 us/op process CPU (client+server)  p50 104us p99 695us max 29619us
+READDIRPLUS 44 dirs, one reply each: 0.004s total, 89 us/dir, 681916 reply bytes
+## arm=v2 run=3 load={ 23.08 28.88 30.67 }
+1 task    stat-walk (lookup+getattr)         ops    8600  wall   0.001s    0.14 us/op    7050868 ops/s
+1 task    full read (lookup+getattr+read)    ops   12900  wall   0.081s    6.27 us/op     159430 ops/s
+10 tasks  stat-walk (lookup+getattr)         ops   86000  wall   0.022s    0.26 us/op    3823199 ops/s
+10 tasks  full read (lookup+getattr+read)    ops  129000  wall   0.198s    1.54 us/op     650645 ops/s
+ 1 conn  stat-walk (LOOKUP+GETATTR)         ops    8600  wall   0.238s    27.7 us/op wall    22.5 us/op process CPU (client+server)  p50 23us p99 93us max 756us
+ 1 conn  full read (LOOKUP+GETATTR+READ)    ops   12900  wall   0.486s    37.7 us/op wall    32.1 us/op process CPU (client+server)  p50 27us p99 123us max 3934us
+10 conn  stat-walk (LOOKUP+GETATTR)         ops   86000  wall   1.087s   126.4 us/op wall    49.2 us/op process CPU (client+server)  p50 98us p99 616us max 10606us
+10 conn  full read (LOOKUP+GETATTR+READ)    ops  129000  wall   2.015s   156.2 us/op wall    55.3 us/op process CPU (client+server)  p50 111us p99 822us max 47650us
+READDIRPLUS 44 dirs, one reply each: 0.006s total, 137 us/dir, 699288 reply bytes

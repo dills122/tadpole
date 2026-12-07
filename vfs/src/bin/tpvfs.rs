@@ -1,6 +1,12 @@
 //! `tpvfs`: serves read-only NFSv3 views on 127.0.0.1 only.
 //!
-//! tpvfs --ready-file F [--stats-file F] --view NAME=SRC[|GITDIR] [--view ...]
+//! tpvfs --ready-file F [--stats-file F] [--state-dir D] [--port N]
+//!       --view NAME=SRC[|GITDIR] [--view ...]
+//!
+//! With `--state-dir D` (V.2 prototype) the file ids, the file handles and the
+//! export name survive a restart of this process on the same views: they are
+//! kept in `D` (mode 0700, outside every source). `--port N` binds that port
+//! instead of an ephemeral one, so a client's mount can reconnect.
 //!
 //! Binds an ephemeral port on 127.0.0.1, then writes `port=`, `token=` and
 //! `pid=`, `nofile=` (soft limit before, after, hard) and `threads=` lines to the
@@ -53,11 +59,20 @@ fn write_stats(path: &std::path::Path, json: &str) {
 async fn main() {
     let mut ready: Option<PathBuf> = None;
     let mut stats_file: Option<PathBuf> = None;
+    let mut state_dir: Option<PathBuf> = None;
+    let mut port: u16 = 0;
     let mut views = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--stats-file" => stats_file = Some(args.next().unwrap_or_else(|| usage()).into()),
+            "--state-dir" => state_dir = Some(args.next().unwrap_or_else(|| usage()).into()),
+            "--port" => {
+                port = args
+                    .next()
+                    .and_then(|p| p.parse().ok())
+                    .unwrap_or_else(|| usage())
+            }
             "--ready-file" => ready = Some(args.next().unwrap_or_else(|| usage()).into()),
             "--view" => {
                 let v = args.next().unwrap_or_else(|| usage());
@@ -88,15 +103,36 @@ async fn main() {
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
-    let fs = PassthroughFs::new(views).expect("init");
+    let fs = match &state_dir {
+        Some(d) => PassthroughFs::open(views, d),
+        None => PassthroughFs::new(views).map_err(Into::into),
+    };
+    let fs = fs.unwrap_or_else(|e| {
+        eprintln!("tpvfs: {e}");
+        std::process::exit(1)
+    });
     let stats = fs.stats.clone();
-    // Keep a handle on the counters: the listener owns the filesystem.
-    let mut tok = [0u8; 16];
-    random_bytes(&mut tok);
-    let token: String = tok.iter().map(|b| format!("{b:02x}")).collect();
+    let recovery = format!("{:?}", fs.recovery());
+    // The export name is a per-run random token, or, with a state directory,
+    // one that is stored there and reused after a restart.
+    let token: String = match fs.state_dir().map(|d| d.join("export-name")) {
+        Some(p) if p.exists() => std::fs::read_to_string(&p)
+            .expect("export-name")
+            .trim()
+            .to_string(),
+        other => {
+            let mut tok = [0u8; 16];
+            random_bytes(&mut tok);
+            let t: String = tok.iter().map(|b| format!("{b:02x}")).collect();
+            if let Some(p) = other {
+                std::fs::write(&p, &t).expect("export-name");
+            }
+            t
+        }
+    };
 
     // Loopback only. Never bind another address.
-    let mut listener = NFSTcpListener::bind("127.0.0.1:0", fs)
+    let mut listener = NFSTcpListener::bind(&format!("127.0.0.1:{port}"), fs)
         .await
         .expect("bind 127.0.0.1");
     listener.with_export_name(&token);
@@ -107,7 +143,7 @@ async fn main() {
     std::fs::write(
         &tmp,
         format!(
-            "port={port}\ntoken={token}\npid={}\nnofile={nofile_before},{nofile_after},{nofile_hard}\nthreads={threads}\n",
+            "port={port}\ntoken={token}\npid={}\nnofile={nofile_before},{nofile_after},{nofile_hard}\nthreads={threads}\nrecovery={recovery}\n",
             std::process::id()
         ),
     )
