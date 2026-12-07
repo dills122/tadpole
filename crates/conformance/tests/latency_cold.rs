@@ -541,6 +541,28 @@ fn cell_order(pair: usize) -> Vec<CellKind> {
     order
 }
 
+/// `plain-cold,clone-warm`: the cells a resumed run is limited to.
+fn parse_cell_filter(text: &str) -> Result<Vec<CellKind>, String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| {
+            let (a, w) = t.split_once('-').ok_or_else(|| format!("bad cell {t:?}"))?;
+            let arm = match a {
+                "plain" => Arm::Plain,
+                "clone" => Arm::Clone,
+                _ => return Err(format!("bad arm in {t:?}")),
+            };
+            let temp = match w {
+                "warm" => Temp::Warm,
+                "cold" => Temp::Cold,
+                _ => return Err(format!("bad temperature in {t:?}")),
+            };
+            Ok((arm, temp))
+        })
+        .collect()
+}
+
 const STATUS_TRIES: u32 = 40;
 const STATUS_WAIT: Duration = Duration::from_millis(5);
 
@@ -777,6 +799,7 @@ fn run_cell(
             "pair": pair,
             "position_in_pair": order.iter().position(|c| *c == cell),
             "order": order.iter().map(|(a, t)| format!("{}-{}", a.label(), t.label())).collect::<Vec<_>>(),
+            "resumed": std::env::var("TREEPOOL_E17_RESUMED").is_ok(),
             "lock_wait_s": round1(lock_wait_s),
             "load1_cell_start": load_start,
             "load1_before_timing": settle.load,
@@ -806,17 +829,25 @@ fn record_e17_latency() {
         fs::write(dir.join("host.json"), host_json().to_string()).unwrap();
     }
     let pairs = env_usize("TREEPOOL_E17_PAIRS", 5);
+    // Resume support after an interrupted run: start at a pair index, and
+    // optionally run only some cells of it; records carry `"resumed": true`.
+    let pair_from = env_usize("TREEPOOL_E17_PAIR_FROM", 0);
+    let only = parse_cell_filter(&std::env::var("TREEPOOL_E17_CELLS").unwrap_or_default())
+        .expect("TREEPOOL_E17_CELLS");
     let widths = env_list("TREEPOOL_E17_WIDTHS", &[1, 10]);
     let set = std::env::var("TREEPOOL_E17_SET").unwrap_or_else(|_| "main".into());
     for shape in shapes() {
         for &width in &widths {
-            for pair in 0..pairs {
+            for pair in pair_from..pairs {
                 let order = cell_order(pair);
                 // One pair at a time on the machine: the lock covers all four
                 // cells (fixture builds included) and is released before the
                 // next pair.
                 let lock = TimingLock::shared().expect("timing lock");
                 for &cell in &order {
+                    if !only.is_empty() && !only.contains(&cell) {
+                        continue;
+                    }
                     let samples = run_cell(
                         out.as_deref(),
                         &set,
@@ -1262,6 +1293,17 @@ fn timing_lock_is_released_when_the_holder_panics() {
     });
     assert!(r.is_err());
     assert!(!path.exists());
+}
+
+#[test]
+fn cell_filter_parses_arm_and_temperature_pairs() {
+    assert_eq!(
+        parse_cell_filter("plain-cold, clone-warm").unwrap(),
+        vec![(Arm::Plain, Temp::Cold), (Arm::Clone, Temp::Warm)]
+    );
+    assert!(parse_cell_filter("plain-tepid").is_err());
+    assert!(parse_cell_filter("nonsense").is_err());
+    assert_eq!(parse_cell_filter("").unwrap(), vec![]);
 }
 
 #[test]
