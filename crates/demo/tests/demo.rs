@@ -410,6 +410,49 @@ fn the_leftover_backstop_never_removes_the_directory_of_an_attached_image() {
     assert!(!dir.exists() && !image_attached(&dir));
 }
 
+/// `--keep` prints the command for a person to paste into their own interactive shell, not
+/// into `sh`. PR #114 review: the earlier text (`( m() { ...; }; ...`) is a syntax error in
+/// fish. The printed text itself is run here by every shell present, on a real volume in
+/// the state the CI failure leaves (unmounted, still attached).
+#[test]
+fn the_printed_cleanup_works_when_pasted_into_any_interactive_shell() {
+    let _g = serial();
+    let mut ran = Vec::new();
+    for shell in ["sh", "bash", "zsh", "fish"] {
+        let found = ["/bin", "/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+            .iter()
+            .any(|d| Path::new(d).join(shell).exists());
+        if !found {
+            continue;
+        }
+        let Some(v) = keep_volume_or_skip("the_printed_cleanup_works_when_pasted") else {
+            return;
+        };
+        let mnt = v.mount_path().to_path_buf();
+        let dir = mnt.parent().unwrap().to_path_buf();
+        let un = Command::new("diskutil")
+            .arg("unmount")
+            .arg(&mnt)
+            .output()
+            .unwrap();
+        assert!(un.status.success(), "{}", text(&un));
+        // `-c` hands the shell the printed text as one command line, as pasting does.
+        let out = Command::new(shell)
+            .arg("-c")
+            .arg(cleanup_command(&mnt))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{shell}: {}", text(&out));
+        assert!(!dir.exists(), "{shell}: directory still there");
+        assert!(!image_attached(&dir), "{shell}: device left attached");
+        ran.push(shell);
+    }
+    assert!(
+        ran.contains(&"sh") && ran.contains(&"zsh"),
+        "ran only {ran:?}"
+    );
+}
+
 #[test]
 fn a_stop_request_cleans_up_and_exits_130() {
     let _g = serial();

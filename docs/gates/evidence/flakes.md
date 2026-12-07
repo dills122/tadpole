@@ -186,6 +186,13 @@ Orchestrator report: `swarm::tests::a_flagged_half_built_worktree_is_pending_unt
   | other `remove_dir_all` in the daemon tests (lines 399, 430, 431, 587) and `prune.rs:757` | delete worktree or registration directories inside a temp directory, not an image's directory | not affected |
 - **Not shown:** the daemon and `prune.rs` `Drop` failure branches have no test of their own (the shared function they call does); a failed eject on the real runner has not been seen, only simulated.
 
+## 21. Review round 4: the printed command must parse in the user's own shell (PR #114)
+
+- **The review (P2, `report.rs`):** `--keep` prints the cleanup for a person to paste into their interactive shell. The round-2 text began `( m() { ...; }; ...`, which is a syntax error in **fish** (a leading `(` is a command substitution and `name() { }` is not fish syntax); the original `hdiutil detach '<mnt>' && rm -rf '<dir>'` ran there. **Reproduced, red first:** `the_printed_cleanup_works_when_pasted_into_any_interactive_shell` runs the printed text through `sh`, `bash`, `zsh` and `fish -c` on a real unmounted-but-attached volume; fish 4.1.2 failed with `fish: command substitutions not allowed in command position`, the other three passed, [measured]. Why my tests missed it: they ran the printed text through `sh -c`, the one shell that accepts it.
+- **Fix:** the command is printed as `sh -c '<script>'`, each single quote inside the script written `'\''` (the paths stay single-quoted inside the script). The script is unchanged. The unit test `cleanup_commands` now unwraps and un-escapes the text before checking it, and checks that no bare single quote is left outside an escape. The existing tests still run the printed text (now nested in a second `sh -c`), so what they run is what is printed.
+- **Checked:** the shell matrix test green in all four shells (20 of 20 demo tests); by hand in **fish** on a volume really held busy for about 4 s: two `couldn't unmount "disk7" - Resource busy` retries, then `"disk6" ejected.`, exit 0, directory gone, image no longer listed, [measured] once.
+- **Not covered:** a shell that is not installed here (`dash`, `tcsh`, `nu`); `fish -c` stands in for pasting at an interactive prompt (the parser is the same, the paste path is not exercised).
+
 ## What was and was not run
 
 - Run: the loaded rate runs above; the targeted tests listed in the PR under `nice -n 15`, `CARGO_BUILD_JOBS=2`, `--test-threads=2` after the owner's compute rule (load1 160 to 190 at the time).

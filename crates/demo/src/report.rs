@@ -356,7 +356,8 @@ pub fn cleanup_command(root: &std::path::Path) -> String {
 /// for a moment (`couldn't eject "disk9" - Resource busy`), or `hdiutil` unmounts and then
 /// fails to eject, after which `hdiutil detach <mnt>` only answers "No such file or
 /// directory" and the `&&` never reaches the `rm`. So, in a subshell (nothing leaks into
-/// the user's shell):
+/// the user's shell), run by `sh -c '...'` so it parses in any interactive shell (fish
+/// included):
 ///
 /// 1. while the mount point is still a mount (a directory on a different device from its
 ///    parent), detach it, with `-force` from the sixth try, waiting 2 s between tries;
@@ -387,10 +388,15 @@ fn image_cleanup(mnt: &std::path::Path, dir: &std::path::Path) -> String {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    TEMPLATE
+    let script = TEMPLATE
         .replace("@M@", &mnt.display().to_string())
         .replace("@D@", &dir.display().to_string())
-        .replace("@N@", &name)
+        .replace("@N@", &name);
+    // The text is printed for a person to paste into their own interactive shell, which may
+    // be fish (`m() { }` and a leading `(` are syntax errors there). Handing the whole
+    // script to `sh -c` in single quotes behaves the same in every shell; each single quote
+    // inside it (around the paths) becomes `'\''`.
+    format!("sh -c '{}'", script.replace('\'', r"'\''"))
 }
 
 fn caveats(r: &Report) -> Vec<String> {
@@ -612,7 +618,15 @@ mod tests {
     #[test]
     fn cleanup_commands() {
         let img = std::path::Path::new("/tmp/treepool-volume-1-2-3/mnt");
-        let c = cleanup_command(img);
+        let printed = cleanup_command(img);
+        // Printed for pasting into any interactive shell (fish included): one `sh -c '...'`
+        // word, with every inner single quote written as `'\''`.
+        let inner = printed
+            .strip_prefix("sh -c '")
+            .and_then(|r| r.strip_suffix('\''))
+            .unwrap_or_else(|| panic!("not an sh -c '...' command: {printed}"));
+        assert!(!inner.replace("'\\''", "").contains('\''), "{printed}");
+        let c = inner.replace("'\\''", "'");
         // Every step names the mount point and the directory exactly, and the
         // `rm -rf` is guarded by the mount check; behaviour is in tests/demo.rs.
         assert!(
