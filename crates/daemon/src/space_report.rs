@@ -15,13 +15,17 @@
 //! - **Contained.** Only below each worktree's own root; symlinks are neither followed
 //!   nor entered; another worktree nested inside one is not counted in it.
 //!
-//! **Wire encoding of "not measured".** The schema's `WorktreeSpace` has four required
-//! numbers and no state, so a worktree that could not be measured at all (missing path,
-//! over the file budget, I/O failure) is sent as all byte fields `0` with
-//! `unmeasurable.files >= 1`. A reader must treat `unmeasurable.files > 0` together with
-//! all-zero bytes as "not measured", which is also the truth for a tree whose files all
-//! lack trustworthy extents. `allocated_upper_bound_bytes` is `0` there and is NOT an
-//! upper bound in that case. A real measured tree with no files reports `files: 0`.
+//! **Wire encoding of "not measured"** (owner decision in the D3c approval, item 5; no
+//! schema change). The schema's `WorktreeSpace` has four required numbers and no state, so:
+//!
+//! - NOT MEASURED (missing path, over the file budget, I/O failure): every byte field `0`
+//!   and `unmeasurable.files` `0`, all zero.
+//! - PARTLY measured: the real numbers plus `unmeasurable.files >= 1` and
+//!   `allocated_upper_bound_bytes` where known.
+//! - Measured: real numbers. A worktree with tracked files has `shared + private > 0` or
+//!   `unmeasurable.files > 0`, so all-zero means "not measured" in practice. The one
+//!   exception is a truly empty worktree, which is measured and also all-zero.
+//!
 //! This is the one place that encoding lives ([`wire`]); see docs/gates/evidence/4.1.md.
 
 use std::collections::{BTreeMap, HashMap};
@@ -157,11 +161,12 @@ pub fn wire(state: &SpaceState) -> Value {
                 "allocated_upper_bound_bytes": m.unmeasurable_upper_bound_bytes,
             },
         }),
+        // All zero: see the module docs. Deliberately the same value as a truly empty tree.
         SpaceState::NotMeasured(_) => json!({
             "shared_bytes": 0,
             "private_bytes": 0,
             "estimated_reclaimable_bytes": 0,
-            "unmeasurable": { "files": 1, "allocated_upper_bound_bytes": 0 },
+            "unmeasurable": { "files": 0, "allocated_upper_bound_bytes": 0 },
         }),
     }
 }
@@ -216,18 +221,50 @@ mod tests {
         );
     }
 
+    fn all_zero(v: &Value) -> bool {
+        v["shared_bytes"] == 0
+            && v["private_bytes"] == 0
+            && v["estimated_reclaimable_bytes"] == 0
+            && v["unmeasurable"]["files"] == 0
+            && v["unmeasurable"]["allocated_upper_bound_bytes"] == 0
+    }
+
     #[test]
-    fn not_measured_is_never_the_all_zero_of_a_measured_empty_tree() {
-        let empty = wire(&SpaceState::Measured(Measured::default()));
+    fn not_measured_is_all_zero_whatever_the_reason() {
         for why in [
             NotMeasured::Missing,
             NotMeasured::TooLarge { limit: 1 },
             NotMeasured::Failed("x".into()),
         ] {
-            let v = wire(&SpaceState::NotMeasured(why));
-            assert_ne!(v, empty);
-            assert!(v["unmeasurable"]["files"].as_u64().unwrap() >= 1);
+            assert!(all_zero(&wire(&SpaceState::NotMeasured(why))));
         }
+    }
+
+    #[test]
+    fn a_measured_worktree_with_files_never_serializes_as_all_zero() {
+        // Partly measured: no measurable bytes, but unmeasurable files are said.
+        let only_unmeasurable = wire(&SpaceState::Measured(Measured {
+            unmeasurable_files: 3,
+            ..Measured::default()
+        }));
+        assert!(!all_zero(&only_unmeasurable));
+        // Real files on disk, through the reporter and the wire.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("a")).unwrap();
+        std::fs::write(dir.path().join("a/f"), vec![1u8; 9000]).unwrap();
+        std::fs::write(dir.path().join("a/empty"), b"").unwrap();
+        let w = wt("wt_a", &dir.path().join("a"));
+        let r = SpaceReporter::new(CACHE_TTL, MeasureOptions::default());
+        let st = r.state_of(
+            &repo(dir.path()),
+            std::slice::from_ref(&w),
+            &w,
+            Instant::now(),
+        );
+        assert!(matches!(st, SpaceState::Measured(_)));
+        assert!(!all_zero(&wire(&st)), "{st:?}");
+        // The documented exception: a truly empty worktree is measured and all-zero.
+        assert!(all_zero(&wire(&SpaceState::Measured(Measured::default()))));
     }
 
     #[test]
