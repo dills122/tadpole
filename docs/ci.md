@@ -54,7 +54,28 @@ The base is the first parent of the PR merge commit for pull requests, and the p
 
 Superseded PR runs are cancelled; runs on `main` are never cancelled. Permissions are `contents: read`. Actions are pinned by commit SHA. Timeouts: `changes` and `check` 5 min, `fmt` 10 min, `clippy`, `test` and `swift` 20 min.
 
-## Measured timings, first layout (PR #77, one `rust` job; superseded by the sharded layout above)
+## Measured timings, sharded layout (PR #77, run 47757433532, 2026-12-07 UTC)
+
+Baseline before any change (measured by the orchestrator): one macOS job running `scripts/check.sh`, about 12.7 min of a 13 to 14 min run, plus 0 to 11 min queue wait. Caches were cold for every job in this run (new cache keys, saved only on `main`).
+
+| Job | Runner | Job time | Waited for a runner |
+| --- | --- | --- | --- |
+| `changes` | ubuntu | 6 s | 3 s |
+| `fmt` | ubuntu | 12 s | 2 s |
+| `swift` | macOS | 1 min 18 s | 1 min 46 s |
+| `clippy` | macOS | 58 s | 13 min 22 s |
+| `test (conformance-2)` | macOS | 2 min 1 s | 2 s |
+| `test (conformance-1)` | macOS | 2 min 49 s | 3 min 7 s |
+| `test (rest)` | macOS | 4 min 49 s | 4 min 6 s |
+| `test (core)` | macOS | 5 min 11 s | 8 min 8 s |
+| `check` | ubuntu | 2 s | 3 s |
+| Total wall time | | 14 min 35 s | |
+
+Longest single job: 5 min 11 s. Total macOS job time: about 17.1 min, against about 12.7 min for the single job, because each job repeats checkout, toolchain install and a cold dependency build. No tests were lost: the four shards ran 31 test binaries with 854 passed and 21 ignored, against 30 binaries, 828 passed and 21 ignored for the old single job (the difference is the new `alpha_e2e` binary and tests added on `main` since).
+
+What this shows: the jobs are now short, but wall time was set by waiting for macOS runners, not by running. In this run never more than two macOS jobs ran at once, and some jobs waited 8 to 13 min for a runner (other runs and PRs share the same pool). On an idle pool the wall time would be close to the longest job plus setup (about 6 to 7 min); on this run it was 14 min 35 s, about the same as before. One run is one sample. If runner contention stays like this, fewer, larger macOS jobs (for example two balanced test jobs) would wait less and use fewer macOS minutes.
+
+## Measured timings, first layout (PR #77, one `rust` job; superseded by the sharded layout)
 
 Baseline before the split (measured by the orchestrator): one macOS job running `scripts/check.sh`, about 12.7 min of a 13 to 14 min run, plus 0 to 11 min queue wait.
 
@@ -69,4 +90,4 @@ Baseline before the split (measured by the orchestrator): one macOS job running 
 
 Inside the warm `rust` job: clippy took about 10 s and `cargo test --workspace` about 13.5 min. The test binaries run one after another, and the largest are `treepool-core` unit tests (207 s) and several conformance and integration binaries (30 to 130 s each). The split moves `swift` (about 1.5 min) off the critical path, but the critical path is now `cargo test`, so wall time is not much below the old single job. Cutting it further needs the test run itself to be sharded or shortened; the first `rust` run after a merge to `main` also has to save the cache under the new key.
 
-Docs-only changes skip `fmt`, `rust` and `swift` and still report `check` green.
+Docs-only changes skip `fmt`, `clippy`, `test` and `swift` and still report `check` green.
