@@ -557,11 +557,10 @@ fn worktrees_list_and_inspect_show_git_facts_and_never_prune_a_missing_path() {
         linked["cleanup"],
         json!({"group": "current", "reasons": []})
     );
-    assert_eq!(linked["space"]["private_bytes"], 0);
-    assert_eq!(
-        linked["space"]["unmeasurable"],
-        json!({"files": 0, "allocated_upper_bound_bytes": 0})
-    );
+    // Space is measured from the volume (item 4.1): the linked worktree is a plain
+    // checkout, so its files are its own bytes. Never the old "0 means not measured".
+    assert!(linked["space"]["private_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(linked["space"]["unmeasurable"]["files"], 0);
 
     let detail = ok(
         &server,

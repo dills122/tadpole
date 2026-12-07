@@ -115,6 +115,10 @@ pub struct OwnerSpec {
     /// [`ScanOptions::skip_dot_git`]). `Some`: measure exactly these paths,
     /// relative to `root`, for example Git's list of tracked files.
     pub files: Option<Vec<PathBuf>>,
+    /// Absolute directories a tree walk does not enter, for example another
+    /// owner's root nested inside this one (a linked worktree kept under the
+    /// main checkout). Ignored when `files` is `Some`.
+    pub skip_dirs: Vec<PathBuf>,
 }
 
 impl OwnerSpec {
@@ -124,6 +128,7 @@ impl OwnerSpec {
             id: id.into(),
             root: root.into(),
             files: None,
+            skip_dirs: Vec::new(),
         }
     }
 
@@ -133,6 +138,7 @@ impl OwnerSpec {
             id: id.into(),
             root: root.into(),
             files: Some(rel),
+            skip_dirs: Vec::new(),
         }
     }
 }
@@ -150,6 +156,10 @@ pub struct ScanOptions {
     /// (`setpriority(PRIO_DARWIN_THREAD, PRIO_DARWIN_BG)`) for the scan.
     /// Default `false`.
     pub background_io: bool,
+    /// Stop with [`InventoryError::TooManyFiles`] once the scan has visited
+    /// more than this many regular files. Default `None` (no limit). Bounds
+    /// the work of one call; nothing is reported for an aborted scan.
+    pub max_files: Option<u64>,
 }
 
 impl Default for ScanOptions {
@@ -158,6 +168,7 @@ impl Default for ScanOptions {
             skip_dot_git: true,
             kernel_clone_signals: true,
             background_io: false,
+            max_files: None,
         }
     }
 }
@@ -213,6 +224,10 @@ pub enum InventoryError {
         other: PathBuf,
     },
     DuplicateOwner(String),
+    /// The scan would visit more than [`ScanOptions::max_files`] files.
+    TooManyFiles {
+        limit: u64,
+    },
 }
 
 impl std::fmt::Display for InventoryError {
@@ -226,6 +241,7 @@ impl std::fmt::Display for InventoryError {
                 other.display()
             ),
             Self::DuplicateOwner(id) => write!(f, "duplicate owner id {id:?}"),
+            Self::TooManyFiles { limit } => write!(f, "more than {limit} files"),
         }
     }
 }
@@ -730,6 +746,11 @@ impl Builder {
     /// Measure one regular file of `owner`.
     fn add_file(&mut self, owner: u32, rel: &Path, abs: &Path) -> Result<(), InventoryError> {
         self.stats.files_seen += 1;
+        if let Some(limit) = self.opts.max_files {
+            if self.stats.files_seen > limit {
+                return Err(InventoryError::TooManyFiles { limit });
+            }
+        }
         self.stats.opens += 1;
         let opened = OpenOptions::new()
             .read(true)
@@ -869,6 +890,9 @@ impl Builder {
                 let kind = entry.file_type().map_err(|e| io_err(&entry.path(), e))?;
                 let abs = entry.path();
                 if kind.is_dir() {
+                    if spec.skip_dirs.contains(&abs) {
+                        continue;
+                    }
                     stack.push(abs);
                 } else if kind.is_file() {
                     let rel = abs.strip_prefix(&spec.root).unwrap_or(&abs).to_path_buf();
