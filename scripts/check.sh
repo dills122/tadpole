@@ -57,6 +57,25 @@ table_targets() {
     awk '$1 == "target" { print $2, $3, $4 }' "$TIERS_FILE"
 }
 
+# Prints "<package> <selector>" for each tests/*.rs target (and tests/*/main.rs)
+# that has no entry in the table.
+unlisted_targets() {
+    local f dir pkg n
+    for f in crates/*/tests/*.rs crates/*/tests/*/main.rs; do
+        [ -e "$f" ] || continue
+        dir="${f#crates/}"
+        dir="crates/${dir%%/*}"
+        pkg="$(awk -F'"' '/^name *=/ { print $2; exit }' "$dir/Cargo.toml")"
+        case "$f" in
+        */tests/*/main.rs) n="$(basename "$(dirname "$f")")" ;;
+        *) n="$(basename "$f" .rs)" ;;
+        esac
+        if ! table_targets | grep -qx "$pkg test:$n [a-z]*"; then
+            echo "$pkg test:$n"
+        fi
+    done
+}
+
 # Prints "<tier> <test name>" for the overrides of one target.
 table_overrides() {
     awk -v pkg="$1" -v sel="$2" '
@@ -121,11 +140,18 @@ run_tier() {
     while read -r pkg sel def; do
         run_target "$tier" "$pkg" "$sel" "$def"
     done < <(table_targets)
+    # A test file nobody has placed yet runs in the fast tier (the safe direction).
+    if [ "$tier" = fast ]; then
+        while read -r pkg sel; do
+            [ -n "${sel:-}" ] || continue
+            run_target fast "$pkg" "$sel" fast
+        done < <(unlisted_targets)
+    fi
 }
 
 # Proves the table is complete and consistent, so no test can silently drop out
 # of every tier:
-#   - the table is well formed, and every tests/*.rs integration target is listed;
+#   - the table is well formed (a tests/*.rs target missing from it only warns);
 #   - every override names a test that exists in its target;
 #   - therefore every test of every target is in exactly one tier (a target runs
 #     its default tier minus its overrides, and each override runs in one tier).
@@ -155,23 +181,12 @@ check_tiers() {
         bad=1
     fi
 
-    # Every integration test file has a table entry (a new one defaults to the
-    # fast tier at run time, but it must be placed on purpose).
-    local f dir
-    for f in crates/*/tests/*.rs crates/*/tests/*/main.rs; do
-        [ -e "$f" ] || continue
-        dir="${f#crates/}"
-        dir="crates/${dir%%/*}"
-        pkg="$(awk -F'"' '/^name *=/ { print $2; exit }' "$dir/Cargo.toml")"
-        case "$f" in
-        */tests/*/main.rs) n="$(basename "$(dirname "$f")")" ;;
-        *) n="$(basename "$f" .rs)" ;;
-        esac
-        if ! table_targets | grep -qx "$pkg test:$n [a-z]*"; then
-            echo "test target $pkg test:$n ($f) is not in $TIERS_FILE" >&2
-            bad=1
-        fi
-    done
+    # A new tests/*.rs file that is not in the table is not an error: it runs in
+    # the fast tier until someone places it. Say so, so it gets placed.
+    while read -r pkg sel; do
+        [ -n "${sel:-}" ] || continue
+        echo "::warning::$pkg $sel is not in scripts/ci-tiers.txt; it runs in the fast tier until it is placed"
+    done < <(unlisted_targets)
 
     # Every override names a test that the target really has.
     while read -r pkg sel def; do

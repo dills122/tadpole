@@ -57,6 +57,8 @@ override fast without_a_running_service_git_works_and_the_cli_explains
 
 target treepool-conformance test:build extended
 
+target treepool-conformance test:corpus_census extended
+
 target treepool-conformance test:g1_space extended
 
 target treepool-conformance test:g1b_space extended

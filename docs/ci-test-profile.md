@@ -234,6 +234,20 @@ Measured 2026-12-07 on the worker machine (Apple Silicon, macOS, `nice -n 10`), 
 | `record_1_12` | n/a | disk image, build workload | hand-run measurement (ignored) | ignored |
 | `summarize_1_12` | n/a | disk image, build workload | hand-run measurement (ignored) | ignored |
 
+## conformance test:corpus_census
+
+| Test | Seconds | Needs | Protects | Tier |
+| --- | ---: | --- | --- | --- |
+| `on_fixtures::an_eligible_fixture_is_cloned_five_times_and_equals_plain_git` | 10.7 | real Git + disk image (fixtures); census_one ignored | corpus census harness (CORPUS-1) | extended |
+| `on_fixtures::a_transforming_fixture_delegates_for_that_reason` | 3.0 | real Git + disk image (fixtures); census_one ignored | corpus census harness (CORPUS-1) | extended |
+| `on_fixtures::a_submodule_fixture_delegates_for_that_reason_and_creates_nothing` | 3.0 | real Git + disk image (fixtures); census_one ignored | corpus census harness (CORPUS-1) | extended |
+| `a_one_byte_difference_or_a_stray_file_is_reported_with_its_path` | 0.0 | real Git + disk image (fixtures); census_one ignored | corpus census harness (CORPUS-1) | extended |
+| `gitignore_heavy_dirs_are_found_by_pattern_not_by_substring` | 0.0 | real Git + disk image (fixtures); census_one ignored | corpus census harness (CORPUS-1) | extended |
+| `reasons_are_stored_as_variant_names_and_paths_are_scrubbed` | 0.0 | real Git + disk image (fixtures); census_one ignored | corpus census harness (CORPUS-1) | extended |
+| `space_reading_is_signed_and_keeps_missing_numbers_missing` | 0.0 | real Git + disk image (fixtures); census_one ignored | corpus census harness (CORPUS-1) | extended |
+| `tree_stats_reads_ls_tree_records` | 0.0 | real Git + disk image (fixtures); census_one ignored | corpus census harness (CORPUS-1) | extended |
+| `census_one` | n/a | real Git + disk image (fixtures); census_one ignored | hand-run measurement (ignored) | ignored |
+
 ## conformance test:g1_space
 
 | Test | Seconds | Needs | Protects | Tier |
