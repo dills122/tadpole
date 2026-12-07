@@ -9,7 +9,7 @@
 
 **Tadpole** is a planned macOS background app that lets you keep many Git worktrees open without paying for a full copy of your code in each one.
 
-> **Name note.** The owner adopted the product name Tadpole on 2026-12-06. Availability of the name has not been checked. The repository, the Rust crates, the binaries (`treepool`, `treepoold`, the `git` shim), the protocol and the docs are all still called **treepool** and will be until a single rename PR after Gate 1. Read "treepool" in the code and docs as "Tadpole". The naming decision is in the [brief](docs/brief.md); the naming doc `docs/naming.md` arrives with PR #66, which was still open when this README was written.
+> **Name note.** The owner adopted the product name Tadpole on 2026-12-06. Availability of the name has not been checked. The repository, the Rust crates, the binaries (`treepool`, `treepoold`, the `git` shim), the protocol and the docs are all still called **treepool** and will be until a single rename PR after Gate 1. Read "treepool" in the code and docs as "Tadpole". The decision, what is parked, and the product vocabulary are in [naming](docs/naming.md) and the [brief](docs/brief.md). The logo and brand kit are provisional: see [brand](docs/brand.md).
 
 ## What it is and why
 
@@ -109,19 +109,23 @@ Every step is written to a journal as started, then done. Between registration a
 
 ## Current status
 
-**As of 2026-12-06, main at `bbe2442`. Early build, no installable app.** Numbers below carry a label: **[measured]** committed raw data, **[modeled]** arithmetic on stated inputs, **[inferred]** reasoning from code, **[unverified]** nobody has checked. Details and sources are in the [tech design](docs/design/tech-design.md) and the [evidence files](docs/gates/evidence/).
+**As of 2026-12-06, main at `bde6486`. Early build, no installer.** Testers start with the [alpha tester guide](docs/alpha.md), which also lists the known gaps. Numbers below carry a label: **[measured]** committed raw data, **[modeled]** arithmetic on stated inputs, **[inferred]** reasoning from code, **[unverified]** nobody has checked. Details and sources are in the [tech design](docs/design/tech-design.md) and the [evidence files](docs/gates/evidence/).
 
 | Part | State |
 |---|---|
 | Clone engine (`crates/core`): eligibility, volume probe, verified clone, Git inspector, create path, journal and crash recovery, idle detector | Built and merged |
 | Re-share (put sharing back after Git rewrites a file) | Merged but **off by default**. Safety is not established for processes the OS cannot describe. Adopting existing worktrees depends on it, so that is unavailable for now |
 | Conformance harness (disposable fixtures, plain-Git oracle, physical disk measurement) | Built |
-| Git shim | Built as a pass-through; creating worktrees through the engine is [open PR #73](https://github.com/dills122/treepool/pull/73) |
-| Background service | Registry, enrollment and reconcile loop built; most RPC methods answer "not implemented" until [PR #69](https://github.com/dills122/treepool/pull/69) |
-| CLI | Stub; [PR #68](https://github.com/dills122/treepool/pull/68) open |
-| Menu bar app | SwiftUI shell with repositories and worktrees views. Space, cleanup and removal screens not started |
+| Git shim | Built. Eligible `worktree add` requests are created in-process through the clone engine; everything else passes straight to real Git (PR #73). Only two command shapes are taken over today (`-b <name> <path> <commit>` and `--detach <path> <commit>`, with the commit written out); other shapes pass to Git and get no sharing, silently ([alpha gaps](docs/alpha.md)) |
+| Background service | Registry, enrollment and the reconcile loop built. 11 of the 15 RPC methods answer for real (repositories, worktree list and inspect, settings, diagnostics and events). The four worktree-removal and cleanup methods (`worktrees.remove`, `worktrees.forceRemove`, `cleanup.candidates`, `cleanup.remove`) answer "not implemented" (PRs #68, #69) |
+| CLI | Built as a client of the service: `enroll`, `pause`, `resume`, `release`, `status`, `inventory`, `doctor` (PR #68). It needs the service running |
+| Menu bar app | SwiftUI shell with repositories and worktrees views, plus enroll, pause, resume and remove-from-app, each behind a confirmation that says no files are deleted. Space shows "unknown" until measured, never 0 B. Space and cleanup screens not started (PR #78). A worktree removal dialog exists (PR #84), but the service methods behind worktree removal are not built yet. The app is not part of the alpha path and has not been checked against the real service [unverified] |
+| Savings demo | Merged: `treepool-demo`, see [what you can try today](#what-you-can-try-today) |
 | Space accounting, cleanup, removal | Planned. A building block (a one-pass physical extent inventory) is merged |
+| Brand kit | Provisional logo and menu bar mark merged ([brand](docs/brand.md)); name availability still unchecked |
 | Virtual filesystem track | Research experiment, see below |
+
+**Done since this table was first drafted:** the typed Delegate outcome and an "unmeasurable" space slot (D3c), the demo's post-merge fixes, the end-to-end alpha flow with real binaries and a tester guide, and the app's enroll, coverage, pause, resume and remove dialogs (PR #84). **Open right now:** faster CI that skips macOS for docs-only changes (PR #77), launcher coverage reporting (PR #83), merge-target and ancestry checks (PR #82), activity and inactivity classification (PR #81), and load and flake follow-ups (PRs #85, #86). Until coverage reporting lands, the CLI shows coverage as unknown and space as `0 B`, which means not measured.
 
 ### What the evidence says so far
 
@@ -133,6 +137,7 @@ Every step is written to a journal as started, then done. Between registration a
 | **Creation speed on many small files** | **Slower than plain Git.** At 2,000 files of 2 KiB the clone path took about 5.7 times plain Git for one worktree and about 6.7 times for ten at once. On a few large files it is about 1.25 times. Per-file filesystem work, not hashing, is the main cost. The fixed Gate 1 speed line is missed as built | [measured] ([E1](docs/gates/evidence/e1.md)) |
 | Disk returns after files are rewritten and then restored | **0% returns with re-share off**, in 3 of 3 runs. A bypass experiment that overrides the safety check returned it fully, which is not a product claim | [measured] ([1.7b](docs/gates/evidence/s2-idle-disk.md)) |
 | Whole-family saving as worktrees multiply | About 64% at 10 added worktrees and 75% at 200, from assumed inputs. It falls toward zero if generated data dominates or the worktrees drift away from the shared blocks | [modeled] ([design](docs/design/tech-design.md#scaling-to-n-worktrees-per-repo)) |
+| The demo on a generated repository of 400 small files, 3 worktrees | Plain Git 10.1 MiB against 940 KiB with Tadpole, same files and modes (parity pass). One run on a very busy machine, a debug build and synthetic random files, so the timings in it are not claims and the disk figure is not a real-repository result | [measured] ([demo](docs/demo.md)) |
 | Duplication already present in real multi-worktree repositories | 78% to 98% of tracked bytes are byte-identical across worktrees. This is a ceiling on what sharing could save, not a saving | [measured], then [modeled] ([E0](docs/gates/evidence/e0.md)) |
 | Savings on real repositories with dependencies | **Not measured yet.** Gate 1 requires at least 50% less physical space on at least 3 real repositories; that run has not happened | [unverified] |
 
@@ -179,11 +184,17 @@ The service is optional for creating a worktree: the shim runs the engine in its
 
 ## What you can try today
 
-There is no installer and no way to use Tadpole inside your own projects yet. What works today:
+There is no installer and no supported way to use Tadpole inside your own projects yet. The [alpha tester guide](docs/alpha.md) shows the closest thing: enroll a repository, run the real service and CLI, and create worktrees through the shim. What works today:
 
 - **Read how it was designed and tested.** Start with the [tech design](docs/design/tech-design.md) and the [evidence files](docs/gates/evidence/).
 - **Run the checks** (see [Build and test](#build-and-test)). The conformance tests create small disposable APFS disk images and compare the clone path with plain Git.
-- **The savings demo.** A small crate, `treepool-demo`, makes a disposable copy of a Git repository, creates worktrees both ways and prints the time and disk cost of each. **It is not merged yet:** it is [open PR #67](https://github.com/dills122/treepool/pull/67), so it is not on main. The PR describes a binary taking a source repository and options `--worktrees N`, `--keep`, `--json`, `--allow-dirty` and `--no-image`, and it reads the source repository without changing it. When it merges, its usage guide will be `docs/demo.md`; follow that, not this paragraph.
+- **The savings demo.** `treepool-demo` makes a disposable copy of a Git repository, creates worktrees both ways (plain Git, then Tadpole's clone engine) on fresh isolated disk images by default, and prints the time and disk each cost, plus a check that every worktree matches plain Git. It only reads your repository, installs nothing and cleans up after itself. From a checkout of this repository:
+
+  ```sh
+  cargo run -p treepool-demo --release -- <path-to-a-git-repository> --worktrees 5
+  ```
+
+  Options, a no-repository-of-your-own recipe and how disk is measured are in [docs/demo.md](docs/demo.md). It prints the creation-time cost every run, which today is slower than plain Git on small files. 
 - **The research scripts** in [docs/spikes](docs/spikes/README.md) reset and delete their own temporary worktrees. Run them only on disposable repositories, as that guide says.
 
 ## Build and test
@@ -203,13 +214,14 @@ That is the single check command. It runs, in order, and stops at the first fail
 | `crates/core` | Clone engine and storage logic: eligibility, verified clone, Git inspector, journal, idle detector, re-share |
 | `crates/git-shim` | The `git` shim binary, see its [README](crates/git-shim/README.md). Never put it on your own PATH |
 | `crates/daemon` | `treepoold`: registry, RPC server, enrollment, reconcile |
-| `crates/cli` | `treepool` command line (a stub today) |
+| `crates/cli` | `treepool` command line, a client of the service |
+| `crates/demo` | `treepool-demo`, the savings demo |
 | `crates/conformance` | Test harness: fixtures, plain-Git oracle, scenarios, disk measurement |
 | `app/` | SwiftUI menu bar app (a Swift package) |
 | `api/` | The JSON-RPC schema and golden messages between the service and its clients |
 | `vfs/` | The virtual filesystem experiment (NFS loopback server and benchmarks) |
 | `scripts/` | `check.sh`, and `census/` for surveying disposable copies of real repositories |
-| `docs/` | Design, decisions, plans, gate results and evidence |
+| `docs/` | Design, decisions, plans, gate results and evidence; also [naming](docs/naming.md), [demo](docs/demo.md) and [brand](docs/brand.md) |
 
 ## Where to read more
 
@@ -217,6 +229,7 @@ That is the single check command. It runs, in order, and stops at the first fail
 |---|---|
 | The whole technical design, with every diagram and number labelled | [Tech design](docs/design/tech-design.md) |
 | What the first release includes and the screens | [First release](docs/first-release.md), [developer walkthrough](docs/developer-walkthrough.md), [overview](docs/overview.md) |
+| Try it, and the name | [Alpha tester guide](docs/alpha.md), [savings demo](docs/demo.md), [naming](docs/naming.md), [brand](docs/brand.md) |
 | What we judge it against | [Use cases and scenarios](docs/use-cases.md) |
 | Measured results and gate records | [Gates](docs/gates/README.md) and [evidence](docs/gates/evidence/) |
 | What is left to build, item by item | [Backlog v2](docs/superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md) |
