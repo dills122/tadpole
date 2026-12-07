@@ -26,6 +26,8 @@ public struct WorktreesPresentation: Equatable, Sendable {
         public let cleanupText: String
         /// "48.0 MB reclaimable", only when the daemon estimates more than zero.
         public let reclaimText: String?
+        /// "2.4 GB private, 2.1 GB shared", or "space unknown" when the daemon has not measured it.
+        public let spaceText: String
         /// Set when the directory is not plainly present: "missing", "volume offline", "presence unknown".
         public let presenceNote: String?
         public let isMissed: Bool
@@ -54,6 +56,7 @@ public struct WorktreesPresentation: Equatable, Sendable {
             changesText: changesRowText(w.localChanges.state),
             cleanupText: groupLabel(w.cleanup.group),
             reclaimText: reclaim > 0 ? "\(ByteFormat.string(reclaim)) reclaimable" : nil,
+            spaceText: spaceSummary(w.space),
             presenceNote: presenceNote(w.presence),
             isMissed: w.coverage.state == .missed,
             isProtected: !w.protections.isEmpty,
@@ -76,11 +79,31 @@ public struct WorktreesPresentation: Equatable, Sendable {
         out.append(Detail(
             label: "cleanup",
             value: groupLabel(w.cleanup.group) + ": " + w.cleanup.reasons.map(reasonLabel).joined(separator: ", ")))
-        out.append(Detail(
-            label: "space",
-            value: "shared \(ByteFormat.string(w.space.sharedBytes)), private \(ByteFormat.string(w.space.privateBytes)), "
-                + "reclaimable \(ByteFormat.string(w.space.estimatedReclaimableBytes))"))
+        out.append(Detail(label: "space", value: spaceDetail(w.space)))
         return out
+    }
+
+    /// The one place that words the space numbers. Until the daemon's space report
+    /// ships (item 4.1) it sends 0 for every space field, which means "not measured"
+    /// and not "no bytes" (docs/gates/evidence/2.2b.md section 3). A worktree whose three
+    /// numbers are all 0 is therefore shown as unknown, never as "0 B". One zero beside
+    /// non-zero numbers is a real answer (a primary checkout shares nothing) and is shown.
+    /// When D3c adds `space.unmeasurable`, files counted there are worded here too.
+    static func isUnmeasured(_ s: WorktreeSpace) -> Bool {
+        s.sharedBytes == 0 && s.privateBytes == 0 && s.estimatedReclaimableBytes == 0
+    }
+
+    static func spaceSummary(_ s: WorktreeSpace) -> String {
+        if isUnmeasured(s) { return "space unknown" }
+        return "\(ByteFormat.string(s.privateBytes)) private, \(ByteFormat.string(s.sharedBytes)) shared"
+    }
+
+    static func spaceDetail(_ s: WorktreeSpace) -> String {
+        if isUnmeasured(s) {
+            return "unknown (not measured yet)"
+        }
+        return "shared \(ByteFormat.string(s.sharedBytes)), private \(ByteFormat.string(s.privateBytes)), "
+            + "reclaimable \(ByteFormat.string(s.estimatedReclaimableBytes))"
     }
 
     // MARK: Wording
