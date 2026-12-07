@@ -96,6 +96,16 @@ The lost wakeup in section 7 needs a peer that `shutdown(SHUT_RDWR)`s and does n
 
 Main fails `swift test` on `WorktreesSpaceTests` (2 tests, `keyNotFound: 'unmeasurable'` at `result.worktrees[0].space`) at `4419bb5`; PR #86 inherits that red check. Reported to the orchestrator; not in this item's paths.
 
+## 13. S3 half-built test failed again on PR #77: the run did not have the fix
+
+Orchestrator report: `swarm::tests::a_flagged_half_built_worktree_is_pending_until_complete_not_a_failure` failed a second time, run 47759496401 (PR #77), `swarm.rs:3337`, and was "not covered by #86". Checked from the CI log and the git history:
+
+- **Signature identical to section 5**: `branch burst/1 has 0 winners`, `2 requests won, 3 expected`, `Git lists 3 worktrees, 4 expected` ([`ci-s3-halfbuilt-second-failure.txt`](../data/flakes/ci-s3-halfbuilt-second-failure.txt)).
+- **That run built the file without the fix.** The failing assertion is at line 3337. On `21457c1` (main before #86) that assertion is at line 3337 and `struct OneGitAtATime` does not exist; on `06fcec2` (#86) and `8d6b508` it is at line 3375 and the struct exists ([`s3-line-analysis.txt`](../data/flakes/s3-line-analysis.txt), [measured]). PR #77's last push (00:52:21 -0500) had merged `21457c1`; #86 merged at 00:53:02. A re-run of a job reuses the same merge commit, so attempt 2 (01:07 -0500) still ran the pre-#86 code.
+- **Control, no burners, current main binary vs the same binary with the gate removed** (4 S3 tests per run, `--test-threads=4`, `nice 15`, host load1 4 to 8): without the gate **1 failure in 160 runs**, with the exact CI signature (`burst/0 has 0 winners`, `2 requests won, 3 expected`, `Git lists 3 worktrees, 4 expected`); with the gate **0 in 160** ([`s3-first-60-runs.txt`](../data/flakes/s3-first-60-runs.txt), [`s3-nogate.txt`](../data/flakes/s3-nogate.txt), [`s3-gate.txt`](../data/flakes/s3-gate.txt), [measured]). **This control is weak:** the race fires about once in 160 runs here, so 0 of 160 with the gate cannot separate the two by rate (a 0.6% race would give 0 of 160 about 38% of the time). The case rests on the mechanism and the deterministic overlap test (peak Git concurrency 10 without the gate, 1 with it), not on the rate.
+- **Not a product bug.** The pending/complete logic is not involved: the oracle and observer are unchanged, and the failing requests are Git exit 128 reported as `BranchInUse` by the double. Nothing else in the burst runs `git worktree add` concurrently with the gate in place; the 60 ms fill and the `checkout -f HEAD` run outside it; that they never read sibling admin directories is [inferred], not tested.
+- **Result:** no code change. If this test fails again on a run whose `swarm.rs` has `OneGitAtATime` (assertion at line 3375 or later), that is new evidence and the cause is not this race.
+
 ## What was and was not run
 
 - Run: the loaded rate runs above; the targeted tests listed in the PR under `nice -n 15`, `CARGO_BUILD_JOBS=2`, `--test-threads=2` after the owner's compute rule (load1 160 to 190 at the time).
