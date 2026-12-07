@@ -165,20 +165,22 @@ Local, one run of each tier on this change (a shared machine with a load average
 | `clone` | 157 | 5 min 44 s |
 | `extended` (the 118 tests before `corpus_census` was added) | 118 | 3 min 20 s |
 
-Real CI, GitHub `macos-latest`, run 47895889896 on this PR (commit `684487b`; this PR changes the tiering itself, so the path rule picked `fast clone`, which is why that run shows both tiers; times are from the step headers in the job log, runner queue time excluded):
+Real CI, GitHub `macos-latest`, run 47905968580 on this PR (commit `1c22186`; this PR changes the tiering itself, so the path rule picked `fast clone`, which is why that run shows both tiers; times are from the step headers in the job log, runner queue time excluded):
 
 | Step | Time | Notes |
 | --- | ---: | --- |
-| checkout, toolchain, cache restore | 26 s | |
-| clippy, all targets | 13 s | |
-| `cargo test --workspace --no-run` (build every target) | 32 s | |
-| tier-table check | 33 s | listed through `cargo test`; replaced by direct listing of the built binaries (2 s locally) after this run |
-| **fast tier tests** (809) | **2 min 27 s** | |
-| **Fast gate, test steps only (clippy through fast tests)** | **3 min 45 s** | against the 12.7 min baseline for the whole old `rust` job |
-| `clone` tier (157 tests) | 7 min 17 s | only on a PR that touches the clone path; every main push and nightly |
-| whole `rust` job, `fast clone` | 11 min 40 s | 20 min timeout kept |
+| checkout, toolchain, cache restore | 19 s | |
+| clippy, all targets | 10 s | |
+| `cargo test --workspace --no-run` (build every target) | 25 s | |
+| tier-table check | 1 s | |
+| **fast tier tests** (825) | **2 min 49 s** | |
+| **Fast gate: clippy through fast tests** | **3 min 25 s** | against the 12.7 min baseline for the whole old `rust` job |
+| `clone` tier (157 tests) | 6 min 48 s | only on a PR that touches the clone path; every main push and nightly |
+| whole `rust` job, `fast clone` | 10 min 39 s | 20 min timeout kept |
 
-The old single `rust` job took about 12.7 min (8.2 to 15.8) on every PR; a PR that does not touch the clone path now needs the first four steps and the fast tier, about 4 min of job time (26 s of setup plus the 3 min 45 s), under the 5 min target. A PR that touches the clone path runs both and takes about as long as before (11 min 40 s against 12.7 min), without the 126 `extended` tests. Both are job times: the `rust` job waited 9 min 40 s for a macOS runner in this run (`swift` waited the full 20 min timeout and was cancelled, so `check` was red: the runner pool was starved by other pull requests, which is the contention recorded in the sections below, not a result of this change).
+An earlier run of this PR (47895889896, commit `684487b`, 809 fast tests) measured the fast tests at 2 min 27 s, the fast gate at 3 min 45 s, the clone tier at 7 min 17 s and the whole job at 11 min 40 s; its tier-table check took 33 s because it listed tests through `cargo test`, which is why the check now lists them from the built binaries.
+
+The old single `rust` job took about 12.7 min (8.2 to 15.8) on every PR. A PR that does not touch the clone path now needs the setup and the fast gate, about 3 min 45 s of job time, under the 5 min target. A PR that touches the clone path runs both tiers and takes 10 min 39 s, about 2 min less than before, and without the 126 `extended` tests. Both are job times, not wall times: the `rust` job waited 15 min for a macOS runner in run 47905968580 (9 min 40 s in the earlier run), and `swift` waited the full 20 min `timeout-minutes` in both runs and was cancelled, which turned `check` red until the job was re-run. That is the runner-pool contention recorded in the sections below, not an effect of the tiers, and it is why a PR can show red on `check` with nothing wrong in the code.
 
 The `extended` tier was not measured on CI (it runs on a push to `main` and nightly, and this is a pull request); its local time is above.
 
