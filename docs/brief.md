@@ -218,3 +218,19 @@ Decided 2026-12-06 by the owner [S89], after two independent final reviews of Tr
 **Decision rule (owner, fixed now):** if all three targets are met in both modes with zero correctness failures and complete telemetry, Track V continues with a bounded V.2 durability prototype (a handle scheme plus an in-process kill and restart test), which is **not** promotion. Anything else parks Track V behind FSKit, and the docs say the NFS route was tried twice. The orchestrator applies the rule and records it.
 
 **Status:** the Part 1 fixes and the owner's run are queued ([backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#1-status-of-every-v1-item)); no corrected-run number exists. The earlier, aborted run and the diagnosis stay as recorded in [vfs-v1.md](gates/vfs-v1.md).
+
+## 2026-12-06 D3c change request approved as written
+
+The owner approved the [D3c change request](gates/evidence/d3c-change-request.md) in writing on 2026-12-06 [S92], with no changes. This is the written approval that charter section 4, rule 4 and [backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#d3c-contract-change-typed-delegate-outcome-and-an-unmeasurable-slot) require before the D3c worker starts. The text in the evidence file is the exact text approved; a D3c PR whose declarations differ from its section 3 is not mergeable. The checklist answers (section 11 of the request), as the owner gave them:
+
+- **A. Types:** as written (`DelegateReason`, `CreateOutcome`, `Unmeasurable`, the two new fields, `BackendError` unchanged).
+- **B. Wire:** as written (`WorktreeSpace.unmeasurable`; `DelegateReason`, `DelegationCount`, `diagnostics.status.delegations`; goldens and Swift as listed).
+- **1. Trait shape:** outcome value. `create_view` returns `Result<CreateOutcome, BackendError>`.
+- **2. Volume reasons:** one `VolumeUnsupported`.
+- **3. Zero-length files:** excluded from the slot.
+- **4. Delegations on the wire:** now, in `diagnostics.status`.
+- **5. Not measured versus measured zero:** left as documented; item 4.1 gates on `coverage == Managed`.
+- **6. Wire version:** no bump; no external client of `treepool/0` exists. This is the owner's statement; the repository does not check it.
+- **7. Reclaim slot:** `ReclaimEstimate` carries the `unmeasurable` slot.
+
+Approval makes W4 an approved gate window for this one change only. D3c is not started by this entry: it still waits for every W1 to W3 code item to be merged or stopped. The earlier text of the change request, the backlog and the charter is unchanged.
