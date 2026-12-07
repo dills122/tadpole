@@ -39,6 +39,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// Sorted, non-overlapping, non-adjacent physical byte ranges on one device.
@@ -376,6 +377,16 @@ impl std::error::Error for VolumeError {}
 
 static VOLUMES: AtomicU64 = AtomicU64::new(0);
 
+/// Held while one volume is created and attached, so the many tests of one
+/// binary never run `hdiutil create` or `attach` at the same moment.
+/// Detaching is not covered: `Drop` takes no part in it.
+static SETUP: Mutex<()> = Mutex::new(());
+
+/// How long `create` keeps asking while `hdiutil` answers "Resource busy".
+/// [PROPOSED]: a patience budget, not a measured number.
+const CREATE_BUDGET: Duration = Duration::from_secs(30);
+const CREATE_PAUSE: Duration = Duration::from_millis(500);
+
 fn hdiutil(tool: &str, args: &[&std::ffi::OsStr]) -> Result<(), VolumeError> {
     let out = Command::new(tool)
         .args(args)
@@ -391,6 +402,69 @@ fn hdiutil(tool: &str, args: &[&std::ffi::OsStr]) -> Result<(), VolumeError> {
             out.status,
             String::from_utf8_lossy(&out.stderr).trim()
         )))
+    }
+}
+
+/// `hdiutil` again and again while it answers "Resource busy", for at most
+/// `budget`; `before_retry` runs between attempts. Any other failure, and the
+/// last busy one, is returned at once, the busy one with the attempts made and
+/// the disk-image processes then running.
+fn hdiutil_while_busy(
+    tool: &str,
+    args: &[&std::ffi::OsStr],
+    budget: Duration,
+    pause: Duration,
+    before_retry: impl Fn(),
+) -> Result<(), VolumeError> {
+    let started = std::time::Instant::now();
+    let mut attempts = 1_u32;
+    loop {
+        let err = match hdiutil(tool, args) {
+            Ok(()) => return Ok(()),
+            Err(e) => e,
+        };
+        if !err.0.contains("Resource busy") {
+            return Err(err);
+        }
+        if started.elapsed() + pause >= budget {
+            return Err(VolumeError(format!(
+                "{err}; still busy after {attempts} attempts in {:.1} s. Disk-image processes: {}",
+                started.elapsed().as_secs_f64(),
+                disk_image_processes()
+            )));
+        }
+        before_retry();
+        std::thread::sleep(pause);
+        attempts += 1;
+    }
+}
+
+/// `ps` lines of the processes that could be holding disk-image machinery,
+/// for the failure message of a create that stayed busy.
+fn disk_image_processes() -> String {
+    match Command::new("/bin/ps")
+        .args(["-axo", "pid,etime,command"])
+        .output()
+    {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let lines: Vec<String> = text
+                .lines()
+                .filter(|l| {
+                    ["hdiutil", "diskimages", "newfs_apfs", "diskarbitrationd"]
+                        .iter()
+                        .any(|k| l.contains(k))
+                })
+                .take(12)
+                .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+                .collect();
+            if lines.is_empty() {
+                "none".to_string()
+            } else {
+                lines.join(" | ")
+            }
+        }
+        Err(e) => format!("ps unavailable: {e}"),
     }
 }
 
@@ -419,6 +493,24 @@ impl IsolatedVolume {
     /// `create` with an explicit parent directory and `hdiutil` program, so
     /// failure paths can be tested without a real failing disk image.
     fn create_in(base: &Path, size_mib: u64, tool: &str) -> Result<Self, VolumeError> {
+        Self::create_with(base, size_mib, tool, CREATE_BUDGET, CREATE_PAUSE)
+    }
+
+    /// `create_in` with the patience made explicit.
+    ///
+    /// `hdiutil create` and `hdiutil attach` sometimes answer `Resource busy`
+    /// when the machine is busy with other disk images (CI run 47872789740:
+    /// the volume never existed, so this was not a detach). That one answer
+    /// is retried until `budget` is spent, the partial image removed before
+    /// each retry; every other failure is final at once. Only one volume per
+    /// process is being created at any moment.
+    fn create_with(
+        base: &Path,
+        size_mib: u64,
+        tool: &str,
+        budget: Duration,
+        pause: Duration,
+    ) -> Result<Self, VolumeError> {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
@@ -437,7 +529,10 @@ impl IsolatedVolume {
         };
         fs::create_dir_all(&mount).map_err(|e| VolumeError(format!("{}: {e}", mount.display())))?;
         let size = format!("{size_mib}m");
-        hdiutil(
+        let _one_setup_at_a_time = SETUP
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        hdiutil_while_busy(
             tool,
             &[
                 "create".as_ref(),
@@ -451,8 +546,14 @@ impl IsolatedVolume {
                 "SPARSE".as_ref(),
                 image.as_os_str(),
             ],
+            budget,
+            pause,
+            || {
+                // A create that failed half way may have left its file.
+                let _ = fs::remove_file(&image);
+            },
         )?;
-        hdiutil(
+        hdiutil_while_busy(
             tool,
             &[
                 "attach".as_ref(),
@@ -463,6 +564,9 @@ impl IsolatedVolume {
                 mount.as_os_str(),
                 image.as_os_str(),
             ],
+            budget,
+            pause,
+            || {},
         )?;
         vol.mount = mount;
         File::create(vol.mount.join(".metadata_never_index"))
@@ -994,19 +1098,32 @@ mod tests {
 
     #[test]
     fn failed_create_cleans_up_without_trying_to_detach() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = ScratchDir::new("phys-failed-create-tool").unwrap();
+        let log = dir.path().join("calls.log");
+        let tool = dir.path().join("fake-hdiutil");
+        // An hdiutil that fails before anything attaches.
+        fs::write(
+            &tool,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\necho 'hdiutil: create failed - Operation not permitted' >&2\nexit 1\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
         let base = ScratchDir::new("phys-failed-create").unwrap();
-        let t = std::time::Instant::now();
-        // `false` stands in for an hdiutil that fails before anything attaches.
-        let err = IsolatedVolume::create_in(base.path(), 64, "/usr/bin/false");
+        let err = IsolatedVolume::create_in(base.path(), 64, tool.to_str().unwrap());
         assert!(err.is_err());
         let left: Vec<_> = fs::read_dir(base.path()).unwrap().collect();
         assert!(left.is_empty(), "failed create leaked {left:?}");
-        // No detach retries (each sleeps 250 ms).
-        assert!(
-            t.elapsed() < Duration::from_millis(500),
-            "took {:?}",
-            t.elapsed()
-        );
+        // One `create`, then nothing: no retry and no detach (each detach
+        // retry sleeps 250 ms). Counted, not timed: creating volumes waits its
+        // turn behind the other tests of the binary (`SETUP`), and a wall-clock
+        // bound would then measure that wait.
+        let calls = fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().count(), 1, "{calls}");
+        assert!(calls.starts_with("create "), "{calls}");
     }
 
     #[test]
@@ -1022,6 +1139,178 @@ mod tests {
         assert!(result.is_err());
         assert!(!is_mount_point(&mount));
         assert!(!mount.exists());
+    }
+
+    // ---- creating a volume: `hdiutil create` refused with "Resource busy" ----
+    //
+    // CI run 47872789740 attempt 2: `isolated_volume_is_detached_on_panic`
+    // panicked in `volume_or_skip`, not in a detach: `hdiutil create failed -
+    // Resource busy`. No image or mount existed, so there was nothing to
+    // detach. Six tests create volumes at the same time in one test binary.
+
+    const TEST_PAUSE: Duration = Duration::from_millis(10);
+
+    /// A busy `create` (the first two calls) is retried and the volume comes
+    /// up. Red when `create` gives up at the first refusal.
+    #[test]
+    fn a_busy_hdiutil_create_is_retried_until_it_clears() {
+        let dir = ScratchDir::new("phys-create-busy").unwrap();
+        let (tool, log) = fake_hdiutil(dir.path(), 2);
+        let base = ScratchDir::new("phys-create-busy-base").unwrap();
+        let v = IsolatedVolume::create_with(
+            base.path(),
+            64,
+            tool.to_str().unwrap(),
+            Duration::from_secs(5),
+            TEST_PAUSE,
+        )
+        .expect("a busy create must be retried");
+        let calls: Vec<String> = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| l.split_whitespace().next().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(calls, ["create", "create", "create", "attach"], "{calls:?}");
+        drop(v);
+    }
+
+    /// `hdiutil create` that fails half way can leave the image file behind,
+    /// and the next `create` then answers "File exists". The partial image
+    /// must be removed before each retry.
+    #[test]
+    fn a_partial_image_is_removed_before_a_create_is_retried() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = ScratchDir::new("phys-create-partial").unwrap();
+        let flag = dir.path().join("first-call-done");
+        let script = dir.path().join("fake-hdiutil");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh
+if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; then echo 'hdiutil: create failed - File exists' >&2; exit 1; fi\n  if [ ! -e '{flag}' ]; then : > '{flag}'; : > \"$last\"; echo 'hdiutil: create failed - Resource busy' >&2; exit 16; fi\nfi\nexit 0\n",
+                flag = flag.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let base = ScratchDir::new("phys-create-partial-base").unwrap();
+        let v = IsolatedVolume::create_with(
+            base.path(),
+            64,
+            script.to_str().unwrap(),
+            Duration::from_secs(5),
+            TEST_PAUSE,
+        )
+        .expect("the partial image must be cleared before the retry");
+        drop(v);
+    }
+
+    /// A create that never stops being busy gives up inside its budget, says
+    /// it was busy and how often it tried, and leaves nothing behind.
+    #[test]
+    fn a_create_that_stays_busy_gives_up_with_its_cause_and_leaves_nothing() {
+        let dir = ScratchDir::new("phys-create-stuck").unwrap();
+        let (tool, log) = fake_hdiutil(dir.path(), usize::MAX / 2);
+        let base = ScratchDir::new("phys-create-stuck-base").unwrap();
+        let t = std::time::Instant::now();
+        let err = IsolatedVolume::create_with(
+            base.path(),
+            64,
+            tool.to_str().unwrap(),
+            Duration::from_secs(3),
+            TEST_PAUSE,
+        )
+        .err()
+        .expect("must give up");
+        let msg = err.to_string();
+        assert!(msg.contains("Resource busy"), "{msg}");
+        assert!(msg.contains("attempts"), "{msg}");
+        assert!(
+            t.elapsed() < Duration::from_secs(15),
+            "took {:?}",
+            t.elapsed()
+        );
+        // The first call of a script written a moment ago can take most of a
+        // second on macOS, so the count is only "more than one".
+        let tried = fs::read_to_string(&log).unwrap().lines().count();
+        assert!(tried >= 2, "only {tried} attempt in 3 s");
+        assert_eq!(fs::read_dir(base.path()).unwrap().count(), 0);
+    }
+
+    /// Only "Resource busy" is worth waiting for. Any other refusal is final
+    /// at the first call, so a real misconfiguration is not hidden for 30 s.
+    #[test]
+    fn a_create_failure_that_is_not_busy_is_not_retried() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = ScratchDir::new("phys-create-final").unwrap();
+        let log = dir.path().join("calls.log");
+        let script = dir.path().join("fake-hdiutil");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\necho 'hdiutil: create failed - No space left on device' >&2\nexit 1\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let base = ScratchDir::new("phys-create-final-base").unwrap();
+        let err = IsolatedVolume::create_with(
+            base.path(),
+            64,
+            script.to_str().unwrap(),
+            Duration::from_secs(30),
+            TEST_PAUSE,
+        )
+        .err()
+        .expect("must fail");
+        assert!(err.to_string().contains("No space"), "{err}");
+        assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+    }
+
+    /// Volume setup is one at a time inside a process. The fake `hdiutil`
+    /// refuses with "Resource busy" when another call is already running, as a
+    /// sensitive `diskimages` would, and no retry is allowed (zero budget), so
+    /// five threads only all succeed if their setups never overlap. Red when
+    /// the setups run at once.
+    #[test]
+    fn volume_setup_never_overlaps_inside_one_process() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = ScratchDir::new("phys-create-serial").unwrap();
+        let script = dir.path().join("fake-hdiutil");
+        let lock = dir.path().join("in-flight");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nif ! mkdir '{lock}' 2>/dev/null; then echo 'hdiutil: create failed - Resource busy' >&2; exit 16; fi\nsleep 0.15\nrmdir '{lock}'\nexit 0\n",
+                lock = lock.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let tool = script.to_str().unwrap().to_string();
+        let base = ScratchDir::new("phys-create-serial-base").unwrap();
+        let barrier = std::sync::Barrier::new(5);
+        let results: Vec<Result<(), String>> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..5)
+                .map(|_| {
+                    s.spawn(|| {
+                        barrier.wait();
+                        IsolatedVolume::create_with(
+                            base.path(),
+                            64,
+                            &tool,
+                            Duration::ZERO,
+                            TEST_PAUSE,
+                        )
+                        .map(drop)
+                        .map_err(|e| e.to_string())
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
     }
 
     /// A stand-in for `hdiutil`: logs its arguments, answers "Resource busy"

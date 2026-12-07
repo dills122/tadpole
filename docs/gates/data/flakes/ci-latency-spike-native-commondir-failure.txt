@@ -1,0 +1,6 @@
+# CI run 47856134741 (branch ao/treepool-84/root-ci2-macos-pin), job rust: excerpt of 'gh run view 47856134741 --log-failed'
+2026-12-07T16:14:43.9496280Z 
+2026-12-07T16:14:43.9498090Z thread 'every_arm_makes_a_clean_worktree_in_both_shapes' (129418) panicked at crates/conformance/tests/latency.rs:871:9:
+2026-12-07T16:14:43.9506010Z SpikeNative burst: [Sample { ready_ms: 152.928398, call_ms: 127.482235, clean: true, status_runs: 1, error: "" }, Sample { ready_ms: 145.337453, call_ms: 119.115733, clean: true, status_runs: 1, error: "" }, Sample { ready_ms: 40.99572, call_ms: 40.99558, clean: false, status_runs: 0, error: "git worktree add --no-checkout -b burst/2 /private/var/folders/fq/bhsbs5bd52791c8x2z6s3dh40000gn/T/treepool-e1-arms-35171-1-89786000/spike_native-b/wts/w02 5f473802a6e3972df3c2c2646e8a3f412c01c93f exited Some(128)" }]
+2026-12-07T16:14:43.9517970Z note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+2026-12-07T16:14:43.9518840Z 
