@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use treepool_conformance::fixtures::{
     Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir, DEFAULT_SEED,
 };
-use treepool_conformance::physical::{remove_volume_dir, IsolatedVolume, REQUIRE_VOLUME_ENV};
+use treepool_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
 use treepool_demo::arm::Measure;
 use treepool_demo::report::{cleanup_command, to_json, to_text};
 use treepool_demo::{run, DemoError, Options};
@@ -202,36 +202,132 @@ fn keep_leaves_worktrees_and_prints_working_cleanup() {
     assert!(to_text(&r).contains("Kept for inspection"));
     // The printed commands remove what was kept.
     for k in &r.kept {
-        let out = Command::new("sh")
+        let status = Command::new("sh")
             .arg("-c")
             .arg(cleanup_command(&k.root))
-            .output()
+            .status()
             .unwrap();
-        if !out.status.success() {
-            // CI run 47889688131: `hdiutil: couldn't eject "disk9" - Resource busy`.
-            // `hdiutil detach` had unmounted the volume and then failed to eject it,
-            // so `&&` skipped the `rm -rf` and running the command again would only
-            // answer "No such file or directory". That false failure is tolerated for
-            // an image arm and finished the way a volume's own `Drop` finishes it; a
-            // plain scratch arm (`rm -rf`) has no such excuse. Said out loud, not hidden.
-            let image_arm = k.root.file_name().is_some_and(|n| n == "mnt");
-            assert!(
-                image_arm,
-                "{}: {}",
-                cleanup_command(&k.root),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            eprintln!(
-                "NOTE: the printed cleanup command failed ({}); finishing with remove_volume_dir",
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
-            remove_volume_dir(k.root.parent().unwrap())
-                .unwrap_or_else(|e| panic!("{}: {e}", cleanup_command(&k.root)));
-        }
+        assert!(status.success(), "{}", cleanup_command(&k.root));
         assert!(!k.root.exists(), "{:?} still exists", k.root);
     }
     // Only the arms' parent directories can remain, never a mount.
     let _ = leftovers();
+}
+
+// ---- the printed cleanup command, for a volume kept with --keep ----------------
+//
+// CI run 47889688131: `hdiutil: couldn't eject "disk9" - Resource busy` from the
+// printed `hdiutil detach <mnt> && rm -rf <dir>`. `hdiutil` had unmounted the volume and
+// failed to eject it, so the `&&` skipped the `rm` and running the command again only
+// answered "No such file or directory". A person who runs it after `--keep` hits the
+// same thing. These tests run the real printed command, unchanged and unloosened.
+
+fn keep_volume_or_skip(test: &str) -> Option<IsolatedVolume> {
+    match IsolatedVolume::create(64) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            if std::env::var(REQUIRE_VOLUME_ENV).as_deref() == Ok("1") {
+                panic!("{test}: isolated APFS image required: {e}");
+            }
+            eprintln!("SKIPPED {test}: cannot create isolated APFS image ({e}).");
+            None
+        }
+    }
+}
+
+/// Whether `hdiutil info` still lists an image living in `dir` (by its unique name).
+fn image_attached(dir: &Path) -> bool {
+    let info = Command::new("hdiutil").arg("info").output().unwrap();
+    String::from_utf8_lossy(&info.stdout).contains(&*dir.file_name().unwrap().to_string_lossy())
+}
+
+fn sh(cmd: &str, path_first: Option<&Path>) -> std::process::Output {
+    let mut c = Command::new("sh");
+    c.arg("-c").arg(cmd);
+    if let Some(dir) = path_first {
+        let old = std::env::var("PATH").unwrap_or_default();
+        c.env("PATH", format!("{}:{old}", dir.display()));
+    }
+    c.output().unwrap()
+}
+
+fn text(o: &std::process::Output) -> String {
+    format!(
+        "{} / {}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+#[test]
+fn the_printed_cleanup_finishes_a_volume_that_unmounted_but_did_not_eject() {
+    let _g = serial();
+    let Some(v) = keep_volume_or_skip("the_printed_cleanup_finishes_a_volume_that_unmounted")
+    else {
+        return;
+    };
+    let mnt = v.mount_path().to_path_buf();
+    let dir = mnt.parent().unwrap().to_path_buf();
+    // The state the CI failure leaves: unmounted, image still attached, directory there.
+    let un = Command::new("diskutil")
+        .arg("unmount")
+        .arg(&mnt)
+        .output()
+        .unwrap();
+    assert!(un.status.success(), "{}", text(&un));
+    assert!(
+        image_attached(&dir),
+        "setup: image should still be attached"
+    );
+    let out = sh(&cleanup_command(&mnt), None);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!dir.exists(), "directory still there");
+    assert!(!image_attached(&dir), "device left attached");
+}
+
+#[test]
+fn the_printed_cleanup_is_safe_to_run_twice() {
+    let _g = serial();
+    let Some(v) = keep_volume_or_skip("the_printed_cleanup_is_safe_to_run_twice") else {
+        return;
+    };
+    let mnt = v.mount_path().to_path_buf();
+    let dir = mnt.parent().unwrap().to_path_buf();
+    for round in 1..=2 {
+        let out = sh(&cleanup_command(&mnt), None);
+        assert!(out.status.success(), "run {round}: {}", text(&out));
+        assert!(!dir.exists(), "run {round}: directory still there");
+    }
+}
+
+#[test]
+fn the_printed_cleanup_never_removes_a_directory_that_is_still_a_mount() {
+    let _g = serial();
+    let Some(v) = keep_volume_or_skip("the_printed_cleanup_never_removes_a_directory") else {
+        return;
+    };
+    let mnt = v.mount_path().to_path_buf();
+    let dir = mnt.parent().unwrap().to_path_buf();
+    std::fs::write(mnt.join("precious"), b"kept").unwrap();
+    // An `hdiutil` that never lets go, and a `sleep` that does not wait.
+    let fake = ScratchDir::new("demo-fake-hdiutil").unwrap();
+    for (name, body) in [
+        ("hdiutil", "#!/bin/sh\necho 'hdiutil: couldn'\\''t eject \"disk9\" - Resource busy' >&2\nexit 16\n"),
+        ("sleep", "#!/bin/sh\nexit 0\n"),
+    ] {
+        let p = fake.path().join(name);
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let out = sh(&cleanup_command(&mnt), Some(fake.path()));
+    assert!(!out.status.success(), "must say it failed: {}", text(&out));
+    assert!(
+        mnt.join("precious").exists(),
+        "removed a directory that is still a mount: {}",
+        text(&out)
+    );
+    assert!(dir.exists());
+    drop(v); // the real `Drop` detaches it for real
 }
 
 #[test]

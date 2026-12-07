@@ -669,18 +669,6 @@ pub fn detach_mount(mount: &Path) -> Result<(), String> {
     detach_within("hdiutil", mount, DETACH_BUDGET, DETACH_PAUSE, &is_mounted)
 }
 
-/// Finish removing a volume directory `<dir>` (`<dir>/mnt`, `<dir>/vol.sparseimage`)
-/// the way `IsolatedVolume`'s `Drop` does: detach the mount (a path that is no
-/// longer a mount counts as done), eject the image if it is still attached as a
-/// device, then delete the directory. For callers that were handed a volume
-/// they did not drop, such as a kept demo arm whose printed
-/// `hdiutil detach … && rm -rf …` failed half way.
-pub fn remove_volume_dir(dir: &Path) -> Result<(), String> {
-    detach_mount(&dir.join("mnt"))?;
-    eject_if_attached("hdiutil", &dir.join("vol.sparseimage"));
-    fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))
-}
-
 /// `hdiutil detach` of `mount` until it succeeds or `budget` is spent: plain
 /// for the first half of the budget, then `-force`. Returns the last error.
 fn detach_within(
@@ -1465,48 +1453,6 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
             "took {:?}",
             t.elapsed()
         );
-        drop(v);
-    }
-
-    /// The state a failed `hdiutil detach <mnt> && rm -rf <dir>` leaves behind
-    /// (CI run 47889688131, demo `keep_leaves_worktrees_and_prints_working_cleanup`:
-    /// `hdiutil: couldn't eject "disk9" - Resource busy`): the volume is
-    /// unmounted, its image is still attached as a device, and the directory is
-    /// still there. Running the same command again answers "No such file or
-    /// directory". `remove_volume_dir` must finish the job: eject the device and
-    /// remove the directory.
-    #[test]
-    fn remove_volume_dir_finishes_a_cleanup_that_unmounted_but_did_not_eject() {
-        let Some(v) = volume_or_skip(
-            "remove_volume_dir_finishes_a_cleanup_that_unmounted_but_did_not_eject",
-            64,
-        ) else {
-            return;
-        };
-        let mount = v.mount_path().to_path_buf();
-        let dir = mount.parent().unwrap().to_path_buf();
-        let image = dir.join("vol.sparseimage");
-        let st = std::process::Command::new("diskutil")
-            .arg("unmount")
-            .arg(&mount)
-            .output()
-            .unwrap();
-        assert!(st.status.success(), "{st:?}");
-        let attached = |image: &Path| {
-            let info = std::process::Command::new("hdiutil")
-                .arg("info")
-                .output()
-                .unwrap();
-            device_of_image(&String::from_utf8_lossy(&info.stdout), image).is_some()
-        };
-        assert!(!is_mounted(&mount), "setup: still mounted");
-        assert!(
-            attached(&image),
-            "setup: the image should still be attached"
-        );
-        remove_volume_dir(&dir).expect("finish the cleanup");
-        assert!(!dir.exists(), "directory still there");
-        assert!(!attached(&image), "the device was left attached");
         drop(v);
     }
 

@@ -346,13 +346,45 @@ pub fn cleanup_command(root: &std::path::Path) -> String {
             .and_then(|p| p.file_name())
             .is_some_and(|n| n.to_string_lossy().starts_with("treepool-volume-"));
     match (is_image, root.parent()) {
-        (true, Some(dir)) => format!(
-            "hdiutil detach '{}' && rm -rf '{}'",
-            root.display(),
-            dir.display()
-        ),
+        (true, Some(dir)) => image_cleanup(root, dir),
         _ => format!("rm -rf '{}'", root.display()),
     }
+}
+
+/// The cleanup of a kept image arm. A bare `hdiutil detach <mnt> && rm -rf <dir>`
+/// fails for two reasons seen on CI and both leave the user stuck: the volume is busy
+/// for a moment (`couldn't eject "disk9" - Resource busy`), or `hdiutil` unmounts and then
+/// fails to eject, after which `hdiutil detach <mnt>` only answers "No such file or
+/// directory" and the `&&` never reaches the `rm`. So, in a subshell (nothing leaks into
+/// the user's shell):
+///
+/// 1. while the mount point is still a mount (a directory on a different device from its
+///    parent), detach it, with `-force` from the sixth try, waiting 2 s between tries;
+/// 2. eject the image if it is still attached as a device after being unmounted;
+/// 3. delete the directory only when the mount point is verified not to be a mount,
+///    otherwise say so and fail without touching it.
+///
+/// Running it twice is harmless: a directory that is already gone is already clean.
+fn image_cleanup(mnt: &std::path::Path, dir: &std::path::Path) -> String {
+    const TEMPLATE: &str = concat!(
+        "( m() { [ -d '@M@' ] && [ \"$(stat -f %d '@M@')\" != \"$(stat -f %d '@D@')\" ]; }; ",
+        "i=0; ",
+        "while m && [ $i -lt 10 ]; do ",
+        "i=$((i+1)); ",
+        "if [ $i -gt 5 ]; then hdiutil detach -force '@M@'; else hdiutil detach '@M@'; fi || sleep 2; ",
+        "done; ",
+        "d=$(hdiutil info | awk '/^image-path/{on=index($0,\"@N@\")>0} on && /^\\/dev\\/disk[0-9]+[ \\t]/{print $1; exit}'); ",
+        "[ -z \"$d\" ] || hdiutil detach \"$d\" -force; ",
+        "if m; then echo \"still mounted, not removing '@D@'\" >&2; false; else rm -rf '@D@'; fi )"
+    );
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    TEMPLATE
+        .replace("@M@", &mnt.display().to_string())
+        .replace("@D@", &dir.display().to_string())
+        .replace("@N@", &name)
 }
 
 fn caveats(r: &Report) -> Vec<String> {
@@ -574,10 +606,27 @@ mod tests {
     #[test]
     fn cleanup_commands() {
         let img = std::path::Path::new("/tmp/treepool-volume-1-2-3/mnt");
-        assert_eq!(
-            cleanup_command(img),
-            "hdiutil detach '/tmp/treepool-volume-1-2-3/mnt' && rm -rf '/tmp/treepool-volume-1-2-3'"
+        let c = cleanup_command(img);
+        // Every step names the mount point and the directory exactly, and the
+        // `rm -rf` is guarded by the mount check; behaviour is in tests/demo.rs.
+        assert!(
+            c.starts_with("( m() { [ -d '/tmp/treepool-volume-1-2-3/mnt' ]"),
+            "{c}"
         );
+        assert!(
+            c.contains("hdiutil detach '/tmp/treepool-volume-1-2-3/mnt'"),
+            "{c}"
+        );
+        assert!(
+            c.contains("hdiutil detach -force '/tmp/treepool-volume-1-2-3/mnt'"),
+            "{c}"
+        );
+        assert!(
+            c.contains("else rm -rf '/tmp/treepool-volume-1-2-3'; fi )"),
+            "{c}"
+        );
+        assert!(c.contains(r#"index($0,"treepool-volume-1-2-3")"#), "{c}");
+        assert!(!c.contains("&& rm -rf"), "{c}");
         let scratch = std::path::Path::new("/tmp/treepool-demo-arena-1");
         assert_eq!(
             cleanup_command(scratch),
