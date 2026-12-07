@@ -248,6 +248,7 @@ mod tests {
             ..Measured::default()
         }));
         assert!(!all_zero(&only_unmeasurable));
+        assert_eq!(only_unmeasurable["unmeasurable"]["files"], 3);
         // Real files on disk, through the reporter and the wire.
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("a")).unwrap();
