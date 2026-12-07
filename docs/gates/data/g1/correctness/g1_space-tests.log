@@ -1,0 +1,18 @@
+    Finished `release` profile [optimized] target(s) in 0.03s
+     Running tests/g1_space.rs (target/release/deps/g1_space-d3b9551ae3939896)
+
+running 11 tests
+test record_g1_line3 ... ignored, measurement: writes raw values; see the module comment
+test record_g1_line4 ... ignored, measurement: reads the owner's repository map (outside Git); see the module comment
+test a_one_byte_edit_keeps_the_size_and_the_text ... ok
+test reduction_is_one_minus_the_ratio_and_needs_something_to_divide ... ok
+test byte_hours_integrates_the_cost_over_time ... ok
+test a_reason_is_stored_as_its_variant_name_only ... ok
+test the_gap_between_arms_needs_the_noise_floor_to_be_quoted ... ok
+test scrub_removes_the_original_path_and_name_and_caps_the_length ... ok
+test the_edit_file_is_the_first_small_plain_text_file_by_path ... ok
+test the_volume_is_large_enough_for_the_copy_and_every_worktree ... ok
+test the_map_file_is_read_as_label_class_path ... ok
+
+test result: ok. 9 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
