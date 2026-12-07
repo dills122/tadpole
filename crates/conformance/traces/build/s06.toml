@@ -1,0 +1,38 @@
+# S6 Build-heavy (docs/use-cases.md, backlog v2 item 1.12): a real build per
+# worktree at 10 worktrees on the clone arm, with a shared compiler cache.
+# Build output is correct against the oracle (plain Git, plus an independent
+# model of the fixture's checksum), there is no stale artifact after an edit and
+# a rebuild, and generated files stay private to their worktree.
+#
+# The fixture `build_heavy` is a dependency-free Rust crate: no registry, no
+# network, no build script. It says nothing about npm economics.
+#
+# Per arm, per run, on a fresh isolated image:
+#   source   build the source worktree (its ignored `target/` must not travel)
+#   create   10 worktrees, one request each
+#   A        build in every worktree; output must equal the fixture's answer
+#   isolate  edit and rebuild worktree 0 alone; no other tree may change
+#   B        edit every other worktree (a one-digit, same-size change), rebuild;
+#            output must equal the model of the edited sources, never the old one
+#   C        revert every edit with Git and rebuild; output must be the original
+#            again (a stale binary of the edited source would fail here)
+#
+# The cache is `rustc-cache.sh`, a content-keyed RUSTC_WRAPPER made for this
+# harness because no compiler cache is installed and nothing may be installed.
+
+name = "s06-build-heavy"
+scenario = "S6"
+fixture = "build_heavy"
+scale = "standard"
+worktrees = 10
+# Builds run this many at a time, each with this many Cargo jobs. Kept low on
+# purpose: the host is shared with other measurements.
+build_width = 3
+build_jobs = 2
+# Fresh image per arm per run (MiB of capacity; the backing file is sparse).
+volume_mib = 256
+# Cache settings that make up the physical-disk range: no cache, a cache that
+# restores by copy, a cache that restores by clone (cp -c).
+cache_modes = ["off", "copy", "clone"]
+# At least 5 pairs, arm order alternated.
+pairs = 5
