@@ -21,9 +21,16 @@ use treepool_demo::report::{cleanup_command, to_json, to_text};
 use treepool_demo::{run, DemoError, Options};
 
 static LOCK: Mutex<()> = Mutex::new(());
+/// Demo temp entries that existed when the current test took the lock.
+static BASELINE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Takes the lock that serializes every test of this file (they run as threads
+/// of one process and share the temp dir) and records which demo temp entries
+/// already exist, so `leftovers()` reports only what the test itself left.
 fn serial() -> MutexGuard<'static, ()> {
-    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+    let guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    *BASELINE.lock().unwrap_or_else(PoisonError::into_inner) = demo_entries();
+    guard
 }
 
 fn fixture(kind: FixtureKind) -> (ScratchDir, Fixture) {
@@ -53,9 +60,8 @@ fn image_or_skip(test: &str) -> bool {
     }
 }
 
-/// Temp entries the demo creates for this process. Must be empty after a run
-/// that did not `--keep`.
-fn leftovers() -> Vec<String> {
+/// Temp entries the demo creates for this process, now.
+fn demo_entries() -> Vec<String> {
     let pid = std::process::id();
     let prefixes = [
         format!("treepool-volume-{pid}-"),
@@ -68,6 +74,18 @@ fn leftovers() -> Vec<String> {
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| prefixes.iter().any(|p| n.starts_with(p)))
+        .collect()
+}
+
+/// Demo temp entries created since the test took the lock. Must be empty after
+/// a run that did not `--keep`. Tests are serialized, so everything new is the
+/// running test's; an entry an earlier test left behind is that test's failure
+/// and is not blamed on this one.
+fn leftovers() -> Vec<String> {
+    let before = BASELINE.lock().unwrap_or_else(PoisonError::into_inner);
+    demo_entries()
+        .into_iter()
+        .filter(|n| !before.contains(n))
         .collect()
 }
 
@@ -401,4 +419,43 @@ fn refuses_a_partial_clone_without_fetching_anything() {
         "a refused run must not fetch into the source"
     );
     assert!(leftovers().is_empty());
+}
+
+#[test]
+fn leftover_directory_of_a_detached_image_is_removed_but_a_mounted_one_never() {
+    use treepool_demo::arm::remove_dir_if_unmounted;
+    let _g = serial();
+    // Detached: a directory shaped like ours with nothing mounted.
+    let base = ScratchDir::new("demo-test-leftover").unwrap();
+    let dir = base.path().join("treepool-volume-1-2-3");
+    std::fs::create_dir_all(dir.join("mnt")).unwrap();
+    std::fs::write(dir.join("vol.sparseimage"), b"x").unwrap();
+    assert!(remove_dir_if_unmounted(&dir.join("mnt"), &dir));
+    assert!(!dir.exists());
+    // The mount point already gone is also "nothing mounted".
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(remove_dir_if_unmounted(&dir.join("mnt"), &dir));
+    assert!(!dir.exists());
+    // Not ours by name or layout: untouched.
+    let other = base.path().join("somewhere-else");
+    std::fs::create_dir_all(other.join("mnt")).unwrap();
+    assert!(!remove_dir_if_unmounted(&other.join("mnt"), &other));
+    assert!(other.exists());
+    let odd = base.path().join("treepool-volume-9");
+    std::fs::create_dir_all(odd.join("elsewhere")).unwrap();
+    assert!(!remove_dir_if_unmounted(&odd.join("elsewhere"), &odd));
+    assert!(odd.exists());
+
+    // Mounted: never removed.
+    if !image_or_skip("leftover_directory_of_a_detached_image_is_removed_but_a_mounted_one_never") {
+        return;
+    }
+    let vol = IsolatedVolume::create(64).unwrap();
+    let mount = vol.mount_path().to_path_buf();
+    let vdir = mount.parent().unwrap().to_path_buf();
+    assert!(
+        !remove_dir_if_unmounted(&mount, &vdir),
+        "removed a mounted volume"
+    );
+    assert!(vdir.exists() && mount.exists());
 }

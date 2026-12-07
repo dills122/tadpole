@@ -50,8 +50,68 @@ pub enum Measure {
 
 /// Where an arm runs and what removes it.
 pub enum Arena {
-    Image(IsolatedVolume),
+    Image(ImageArena),
     Scratch(ScratchDir),
+}
+
+/// An [`IsolatedVolume`] plus a backstop for its cleanup. The volume detaches
+/// and deletes itself on drop, but a detach that reports failure after the
+/// image is already gone (`hdiutil detach failed - No such file or directory`,
+/// seen on CI) leaves its directory behind. After the volume's own drop this
+/// removes that directory if, and only if, nothing is mounted there.
+pub struct ImageArena {
+    vol: Option<IsolatedVolume>,
+    mount: PathBuf,
+}
+
+impl ImageArena {
+    fn new(vol: IsolatedVolume) -> Self {
+        Self {
+            mount: vol.mount_path().to_path_buf(),
+            vol: Some(vol),
+        }
+    }
+
+    /// Exact free bytes on the image.
+    pub fn free_bytes(&self) -> std::io::Result<u64> {
+        match &self.vol {
+            Some(v) => v.free_bytes(),
+            None => Err(std::io::Error::other("volume already released")),
+        }
+    }
+}
+
+impl Drop for ImageArena {
+    fn drop(&mut self) {
+        drop(self.vol.take());
+        if let Some(dir) = self.mount.parent() {
+            remove_dir_if_unmounted(&self.mount, dir);
+        }
+    }
+}
+
+/// Removes the leftover directory `dir` of an isolated image whose mount point
+/// is `mount` (`<dir>/mnt`), but only when `dir` is named like one of ours and
+/// no volume is mounted at `mount`. A mounted volume is never touched. Returns
+/// whether `dir` was removed.
+pub fn remove_dir_if_unmounted(mount: &Path, dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let ours = dir
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with("treepool-volume-"))
+        && mount == dir.join("mnt");
+    if !ours || !dir.exists() {
+        return false;
+    }
+    let mounted = match (std::fs::metadata(mount), std::fs::metadata(dir)) {
+        // A different device under the mount point than under its parent.
+        (Ok(m), Ok(d)) => m.dev() != d.dev(),
+        // Missing mount point: nothing is mounted there.
+        (Err(e), _) if e.kind() == std::io::ErrorKind::NotFound => false,
+        // Anything unreadable: do not guess.
+        _ => true,
+    };
+    !mounted && std::fs::remove_dir_all(dir).is_ok()
 }
 
 impl Arena {
@@ -60,7 +120,7 @@ impl Arena {
     pub fn create(image_mib: u64, no_image: bool) -> Result<(Arena, Option<String>), DemoError> {
         if !no_image {
             match IsolatedVolume::create(image_mib) {
-                Ok(v) => return Ok((Arena::Image(v), None)),
+                Ok(v) => return Ok((Arena::Image(ImageArena::new(v)), None)),
                 Err(e) => {
                     let s =
                         ScratchDir::new("demo-arena").map_err(|e| DemoError::Io(e.to_string()))?;
@@ -80,7 +140,7 @@ impl Arena {
 
     pub fn root(&self) -> &Path {
         match self {
-            Arena::Image(v) => v.mount_path(),
+            Arena::Image(v) => &v.mount,
             Arena::Scratch(s) => s.path(),
         }
     }
