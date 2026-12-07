@@ -39,6 +39,12 @@
 //! state a restart would lose: a fresh [`Adopter`] reaches the same answer from the same
 //! registry and disk.
 //!
+//! The running daemon holds one [`Adopter`] (`server/live.rs`): it refreshes at startup and
+//! after every reconcile pass (so after enroll, pause, resume, a lock and a restart) and
+//! logs one line of counts when something changed. The report is reachable internally
+//! (`Server::adoption_report`); no RPC returns it because the frozen wire schema has no
+//! field for it ([2.7r evidence](../../../docs/gates/evidence/2.7r.md)).
+//!
 //! If re-share is later switched on by an owner decision (after E4 and E5), a follow-up
 //! item adds the adoption path; this module has no switch for it by design.
 

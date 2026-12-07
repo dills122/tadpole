@@ -537,3 +537,70 @@ fn a_moved_worktree_is_announced_so_a_worktrees_subscriber_refetches_its_path() 
     );
     assert_eq!(row_for(&server, &id, &after).unwrap()["id"], wid);
 }
+
+// ---- adoption report (item 2.7r) ---------------------------------------------
+
+/// The report's entry for `path`, if the daemon has produced one yet.
+fn adoption_entry(server: &Server, path: &Path) -> Option<Value> {
+    server.adoption_report()["worktrees"]
+        .as_array()?
+        .iter()
+        .find(|w| Path::new(w["path"].as_str().unwrap()) == path)
+        .cloned()
+}
+
+#[test]
+fn the_running_daemon_reports_existing_worktrees_and_keeps_the_report_current() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/existing", "existing");
+    let server = live_server(&sb, fast());
+    // Before anything is enrolled the report exists and is empty; re-share is off.
+    let empty = server.adoption_report();
+    assert_eq!(empty["reshare"], "off");
+    assert_eq!(empty["summary"]["existing"], 0);
+
+    let id = enroll(&server, &main);
+    let entry = eventually("the existing worktree is in the report", || {
+        adoption_entry(&server, &wt).filter(|e| e["coverage"] == "missed")
+    });
+    assert_eq!(entry["reasons"], json!(["ReshareOff"]));
+    assert_eq!(entry["candidate"], true);
+
+    // A state change (Git locks it) is picked up by the next pass, with no hint from us
+    // beyond the periodic pass.
+    sb.run(&main, &["worktree", "lock", wt.to_str().unwrap()]);
+    let entry = eventually("the lock shows up", || {
+        adoption_entry(&server, &wt).filter(|e| e["reasons"].as_array().unwrap().len() == 2)
+    });
+    assert_eq!(entry["reasons"], json!(["ReshareOff", "Locked"]));
+    assert_eq!(entry["candidate"], false);
+    sb.run(&main, &["worktree", "unlock", wt.to_str().unwrap()]);
+
+    // Pause, then resume.
+    ok(&server, "repos.pause", json!({"repo_id": id}));
+    let entry = eventually("pause shows up", || {
+        adoption_entry(&server, &wt).filter(|e| e["reasons"].to_string().contains("RepoPaused"))
+    });
+    assert_eq!(entry["candidate"], false);
+    ok(&server, "repos.resume", json!({"repo_id": id}));
+    let entry = eventually("resume clears the pause reason", || {
+        adoption_entry(&server, &wt).filter(|e| e["reasons"] == json!(["ReshareOff"]))
+    });
+    assert_eq!(entry["coverage"], "missed");
+
+    // The daemon only reported: the worktree is still registered with Git and unlocked.
+    assert!(wt.join(".git").is_file());
+    assert!(main.join(".git/worktrees/existing").is_dir());
+    assert!(!main.join(".git/worktrees/existing/locked").exists());
+    let before = server.adoption_report();
+    drop(server);
+
+    // A restart reaches the same answer from the registry and the disk.
+    let server = live_server(&sb, fast());
+    let again = eventually("the restarted daemon reports it", || {
+        let r = server.adoption_report();
+        (r["summary"]["existing"] == 1).then_some(r)
+    });
+    assert_eq!(again, before);
+}
