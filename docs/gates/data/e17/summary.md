@@ -17,4 +17,24 @@ Remount (sync, detach, attach): 2423 [1554 to 6637] ms. Repetitions: 10; noisy: 
 
 ## Latency: request to first clean `git status`, warm and cold
 
-Total cells: 0; noisy cells: 0 (load did not settle below 4 within the wait; kept, flagged in the raw data); creations not clean or failed: 0.
+### Set `main`: median of each pair's creations, ms
+
+Median over pairs, range in brackets. Ratios are within one pair [modeled]; "line 2" is Gate 1's rule evaluated per pair and temperature on that pair's own plain figure.
+
+| Shape | Width | Plain warm | Plain cold | Clone warm | Clone cold | Cold ÷ warm, plain | Cold ÷ warm, clone | Clone ÷ plain, warm | Clone ÷ plain, cold | Line 2, warm | Line 2, cold | Pairs |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2,000 × 2 KiB | 1 | 522 [492 to 639] | 505 [477 to 514] | 2684 [2518 to 2985] | 3231 [2622 to 10236] | 0.94 [0.80 to 1.04] | 1.18 [0.98 to 3.43] | 5.00 [4.63 to 5.56] | 6.35 [5.19 to 19.92] | 0 of 5 | 0 of 5 | 5 |
+| 2,000 × 2 KiB | 10 | 3951 [3248 to 3977] | 4128 [4019 to 4456] | 21252 [18377 to 33761] | 22104 [20585 to 23400] | 1.04 [1.01 to 1.34] | 1.00 [0.69 to 1.27] | 5.38 [4.65 to 9.69] | 5.25 [4.87 to 5.64] | 0 of 5 | 0 of 5 | 5 |
+| 20 × 8 MiB | 1 | 1031 [806 to 1042] | 1023 [916 to 1039] | 1469 [1325 to 2246] | 1814 [1342 to 2356] | 0.99 [0.88 to 1.26] | 1.33 [0.60 to 1.60] | 1.42 [1.28 to 2.16] | 1.98 [1.30 to 2.30] | 3 of 5 | 2 of 5 | 5 |
+| 20 × 8 MiB | 10 | 1571 [1429 to 1730] | 2597 [2426 to 3836] | 6428 [3045 to 11102] | 3080 [3043 to 9866] | 1.70 [1.47 to 2.48] | 0.98 [0.27 to 1.53] | 4.15 [1.81 to 6.99] | 1.21 [1.09 to 2.57] | 0 of 5 | 4 of 5 | 5 |
+
+### Set `main`: the first creation alone, ms (width 1: the first of the sequential adds; width 10: the first thread's)
+
+| Shape | Width | Plain warm | Plain cold | Clone warm | Clone cold | Cold ÷ warm, plain | Cold ÷ warm, clone |
+|---|---|---|---|---|---|---|---|
+| 2,000 × 2 KiB | 1 | 662 [524 to 1082] | 695 [681 to 718] | 2652 [2497 to 2939] | 2878 [2709 to 18545] | 1.08 [0.66 to 1.30] | 1.13 [1.02 to 7.36] |
+| 2,000 × 2 KiB | 10 | 3956 [3240 to 3981] | 4130 [4014 to 4461] | 20075 [11559 to 22411] | 21314 [19476 to 23980] | 1.04 [1.01 to 1.34] | 1.07 [0.93 to 1.84] |
+| 20 × 8 MiB | 1 | 1039 [893 to 1262] | 1165 [1035 to 1970] | 1469 [1302 to 2246] | 2171 [1387 to 2793] | 1.16 [1.12 to 1.56] | 1.09 [1.06 to 1.90] |
+| 20 × 8 MiB | 10 | 1564 [1458 to 1752] | 2581 [2424 to 3827] | 7027 [2987 to 13396] | 3781 [2811 to 10224] | 1.66 [1.46 to 2.45] | 1.08 [0.22 to 1.45] |
+
+Total cells: 80; noisy cells: 8 (load did not settle below 4 within the wait; kept, flagged in the raw data); creations not clean or failed: 0.
