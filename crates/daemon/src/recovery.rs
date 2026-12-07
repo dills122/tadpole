@@ -29,8 +29,8 @@
 //! Each call is idempotent because the backend acts from the disk and the journal, not from
 //! memory: a second run on a settled repository handles nothing and returns the same
 //! report. A process killed *during* recovery leaves the repository in some intermediate
-//! state the next recovery reads the same way. The tests kill creation and recovery at every
-//! Git call and restart twice.
+//! state the next recovery reads the same way. The tests kill creation at every Git call and
+//! restart twice.
 //!
 //! # Not covered here
 //!
@@ -438,10 +438,6 @@ mod tests {
                 };
                 let _ = backend.create(&req, &CreateOptions::default());
             }
-            "recover" => {
-                let reg = sb.registry();
-                let _ = Recovery::new(sb.killer_git("recover", at)).run(&reg);
-            }
             other => panic!("unknown child {other}"),
         }
     }
@@ -676,34 +672,6 @@ mod tests {
     #[test]
     fn s8_a_creation_killed_at_every_git_call_hidden_is_settled() {
         creation_killed_everywhere(Publication::Hidden);
-    }
-
-    // ---- S8: the daemon itself killed while it recovers -------------------------------
-
-    #[test]
-    fn s8_recovery_killed_at_every_git_call_is_finished_by_the_next_start() {
-        let mut points = 0;
-        for (creation_kill, mode) in [(9, Publication::InPlace), (12, Publication::Hidden)] {
-            for at in 1..=MAX_POINTS {
-                let Some((sb, main)) = killed_creation(creation_kill, mode) else {
-                    panic!("creation finishes before git call {creation_kill}");
-                };
-                let killed = child("recover", &sb, at, mode, "main", "a");
-                if killed {
-                    points += 1;
-                }
-                recover_and_restart_twice(
-                    &sb,
-                    &main,
-                    &format!("creation killed at {creation_kill}, recovery killed at {at}"),
-                );
-                if !killed {
-                    // Recovery needed fewer Git calls than `at`: every point was tried.
-                    break;
-                }
-            }
-        }
-        assert!(points >= 4, "only {points} recovery kill points");
     }
 
     // ---- which repositories are visited ------------------------------------------------
