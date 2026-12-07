@@ -100,9 +100,9 @@ Wired in this PR ([`app/Sources/App/BrandImages.swift`](../app/Sources/App/Brand
 - **The `.icns`** was not re-exported natively. The kit suggests `iconutil -c icns macos/undercurrent.iconset -o Tadpole.icns` if a native re-export is preferred; the iconset folder is not committed (the catalog has the same PNGs).
 - **User-facing strings.** The app still says "Treepool" ("Treepool" title, "Quit Treepool", the service banner). That is rename item R1's job and is not changed here.
 
-### README header (for the README owner to place)
+### README header
 
-PR #74 rewrites `README.md`, so this PR does **not** touch it. Suggested header, to go at the top of `README.md` (paths are relative to the repository root; GitHub switches the image with the viewer's colour scheme):
+Added to `README.md` in this PR (PR #74, the README rewrite, has merged). It is 96 px, centred above the title, and switches with the viewer's colour scheme on GitHub:
 
 ```html
 <p align="center">
@@ -113,7 +113,7 @@ PR #74 rewrites `README.md`, so this PR does **not** touch it. Suggested header,
 </p>
 ```
 
-If the README is later moved or the image is shown on a docs site, the paths change; the kit README's site snippet shows the same `<picture>` pattern with absolute paths.
+Paths are relative to the repository root. If the README moves, or the image is shown on a docs site, the paths change. The repository is private; the logo becomes public only if the repository does, which is the owner's call (open question 8).
 
 ## 4. The alternate (Pip)
 

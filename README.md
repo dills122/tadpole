@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/undercurrent-dark.svg">
+    <img src="docs/brand/svg/undercurrent-light.svg" alt="Tadpole" width="96" height="96">
+  </picture>
+</p>
+
 # Tadpole
 
 **Tadpole** is a planned macOS background app that lets you keep many Git worktrees open without paying for a full copy of your code in each one.
