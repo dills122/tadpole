@@ -96,6 +96,7 @@ No file contents, no commit ids or messages, no file listing of the repository, 
 ## Size and rotation
 
 - Each file is capped at **256 KiB**. Before appending, if `events.jsonl` is at least that size, the shim renames it to `events.old.jsonl` (replacing the previous one) and appends to a new `events.jsonl`. At most 512 KiB per repository plus one line. [chosen, not measured] A typical line is 300 to 500 bytes, so a file holds roughly 500 to 800 events.
+- **Fail closed:** if a file at the cap cannot be rotated (a read-only spool directory, a directory at `events.old.jsonl`, a lost race), the shim drops the event rather than append, so a file never grows past the cap (checked on the opened descriptor).
 - Rotation is two shims racing at worst: the shim re-checks that `events.jsonl` is still the file it measured before renaming, which narrows but does not close the window. A lost rotation can drop the previous file's events; it can never corrupt a line.
 - There is no truncation in place and no deletion by the shim. The daemon may delete either file after it has consumed it (see below); a missing file is normal.
 

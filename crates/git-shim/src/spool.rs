@@ -253,7 +253,10 @@ fn try_append(dir: &Path, line: &[u8]) -> Option<()> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(&current)
         .ok()?;
-    if !file.metadata().ok()?.is_file() {
+    let meta = file.metadata().ok()?;
+    // Fail closed: a file still at the cap means rotation did not happen (a
+    // read-only directory, a directory at `events.old.jsonl`, a lost race).
+    if !meta.is_file() || meta.len() >= FILE_CAP {
         return None;
     }
     file.write_all(line).ok()
@@ -502,6 +505,40 @@ mod tests {
         assert_eq!(fs::read(dir.join(OLD)).unwrap(), full);
         assert_eq!(fs::read_to_string(dir.join(CURRENT)).unwrap(), "three\n");
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_full_file_that_cannot_be_rotated_drops_the_event_and_stays_at_the_cap() {
+        use std::os::unix::fs::PermissionsExt;
+        // (label, how rotation is made to fail)
+        type Break = &'static dyn Fn(&Path);
+        let cases: &[(&str, Break)] = &[
+            ("read-only spool directory", &|dir| {
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
+            }),
+            ("a directory at events.old.jsonl", &|dir| {
+                fs::create_dir_all(dir.join(OLD)).unwrap();
+            }),
+        ];
+        for (label, break_rotation) in cases {
+            let tmp = tempdir("norotate");
+            let dir = tmp.join("treepool/spool");
+            fs::create_dir_all(&dir).unwrap();
+            let full = vec![b'x'; FILE_CAP as usize];
+            fs::write(dir.join(CURRENT), &full).unwrap();
+            // The file itself stays writable; only rotating it away fails.
+            break_rotation(&dir);
+            for _ in 0..3 {
+                append(&dir, b"one more event\n");
+            }
+            let len = fs::metadata(dir.join(CURRENT)).unwrap().len();
+            assert_eq!(
+                len, FILE_CAP,
+                "{label}: the file must not grow past the cap"
+            );
+            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+            let _ = fs::remove_dir_all(&tmp);
+        }
     }
 
     #[test]
