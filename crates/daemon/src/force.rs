@@ -34,6 +34,9 @@
 //!
 //! # Known limits
 //!
+//! - Confirmation is bound to file content (`LocalState`), not just names: an edit to a reviewed
+//!   file withdraws the removal. Inside untracked or ignored directories, size and modification
+//!   time stand in for content.
 //! - Listings are capped by the preview ([`Listing::shown`]); totals are exact. Nested
 //!   repositories are searched for below the shown untracked entries only, to a bounded depth
 //!   and size.
@@ -45,8 +48,12 @@
 
 #![allow(dead_code)] // Not served over RPC yet; the removal screens (5.5) call it.
 
+use std::collections::hash_map::DefaultHasher;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::hash::{Hash, Hasher};
+use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -101,6 +108,16 @@ pub enum Risk {
     },
 }
 
+/// A digest of everything force would delete, taken from file content rather than names:
+/// the diff of tracked files and the index against HEAD (staged and unstaged), the content of
+/// every untracked file (uncapped), and the size and modification time of ignored entries. A
+/// confirmation is tied to it, because `--force` removes Git's own dirty-state guard.
+///
+/// Limits: files inside an untracked or ignored directory are compared by size and
+/// modification time, not content (an edit that keeps both is not seen); a 64-bit digest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LocalState(u64);
+
 /// What force would do, for the screen. Read-only; made by [`ForceRemover::review`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForceReview {
@@ -110,6 +127,8 @@ pub struct ForceReview {
     pub risks: Vec<Risk>,
     /// The text the user must type to confirm: the worktree's full path.
     pub phrase: String,
+    /// What the files held when this was made. See [`LocalState`].
+    local: LocalState,
 }
 
 impl ForceReview {
@@ -132,6 +151,7 @@ pub struct NotConfirmed;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForceConfirmation {
     shown: Preview,
+    local: LocalState,
 }
 
 impl ForceConfirmation {
@@ -143,6 +163,7 @@ impl ForceConfirmation {
         }
         Ok(Self {
             shown: review.preview.clone(),
+            local: review.local,
         })
     }
 }
@@ -158,6 +179,9 @@ pub enum Refused {
     Blocked(Vec<Reason>),
     /// Normal removal would already work. Use it.
     NotNeeded,
+    /// The content of the worktree's files could not be read, so a later change could not
+    /// be detected. Force never runs blind.
+    StateUnreadable(String),
 }
 
 /// What differs from what the user was shown.
@@ -170,6 +194,8 @@ pub enum Changed {
     AtRisk,
     /// The classification or the full ignored list differs.
     Assessment,
+    /// A file's content differs from what was reviewed (an edit that adds no path).
+    LocalContent,
 }
 
 /// A worktree that was force-removed.
@@ -246,7 +272,11 @@ impl<'a> ForceRemover<'a> {
         if preview.removable() {
             return Err(Refused::NotNeeded);
         }
+        let local = self
+            .local_state(&preview.path)
+            .map_err(Refused::StateUnreadable)?;
         Ok(ForceReview {
+            local,
             risks: risks_of(&preview),
             phrase: preview.path.to_string_lossy().into_owned(),
             preview,
@@ -263,6 +293,13 @@ impl<'a> ForceRemover<'a> {
         let changed = differences(&confirm.shown, &now);
         if !changed.is_empty() {
             return Outcome::Withdrawn(changed);
+        }
+
+        // Last read before the forced call: the files must still hold what was reviewed.
+        match self.local_state(&now.path) {
+            Ok(state) if state == confirm.local => {}
+            Ok(_) => return Outcome::Withdrawn(vec![Changed::LocalContent]),
+            Err(e) => return Outcome::Refused(Refused::StateUnreadable(e)),
         }
 
         let detached_commit = now.at_risk.detached_head.clone();
@@ -300,6 +337,62 @@ impl<'a> ForceRemover<'a> {
             },
             detached_commit,
         })
+    }
+
+    /// The [`LocalState`] of the worktree now. `Err` when Git or the disk would not say.
+    fn local_state(&self, wt: &Path) -> Result<LocalState, String> {
+        let mut h = DefaultHasher::new();
+        let diff = self.git_output(
+            wt,
+            &["diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv"],
+        )?;
+        diff.hash(&mut h);
+        let untracked = self.git_output(
+            wt,
+            &[
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "--directory",
+                "-z",
+            ],
+        )?;
+        for entry in entries(&untracked) {
+            entry.hash(&mut h);
+            hash_path(&wt.join(OsStr::from_bytes(entry)), true, &mut h)?;
+        }
+        let ignored = self.git_output(
+            wt,
+            &[
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+                "-z",
+            ],
+        )?;
+        for entry in entries(&ignored) {
+            entry.hash(&mut h);
+            hash_path(&wt.join(OsStr::from_bytes(entry)), false, &mut h)?;
+        }
+        Ok(LocalState(h.finish()))
+    }
+
+    /// Stdout of a read-only Git command run in `cwd`.
+    fn git_output(&self, cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+        let out = self
+            .git_command(cwd)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("could not run Git: {e}"))?;
+        if out.status.success() {
+            Ok(out.stdout)
+        } else {
+            let text = String::from_utf8_lossy(&out.stderr);
+            Err(text.trim().chars().take(DETAIL_MAX).collect())
+        }
     }
 
     /// A fresh preview with the hard blocks applied.
@@ -478,6 +571,82 @@ fn risks_of(preview: &Preview) -> Vec<Risk> {
         risks.push(Risk::NotProvenSafe);
     }
     risks
+}
+
+/// The NUL-separated names of a `-z` listing.
+fn entries(listing: &[u8]) -> impl Iterator<Item = &[u8]> {
+    listing.split(|b| *b == 0).filter(|e| !e.is_empty())
+}
+
+/// Most directory entries hashed below one untracked or ignored directory.
+const HASH_BUDGET: usize = 50_000;
+
+/// Hashes what `path` is: a file's content (`content`) or its size and modification time, a
+/// symlink's target, a directory's entries by size and modification time. A path that
+/// vanished hashes as absent (that is a change too). Anything else unreadable is an `Err`.
+fn hash_path(path: &Path, content: bool, h: &mut DefaultHasher) -> Result<(), String> {
+    let mut budget = HASH_BUDGET;
+    hash_walk(path, content, h, &mut budget)
+}
+
+fn hash_walk(
+    path: &Path,
+    content: bool,
+    h: &mut DefaultHasher,
+    budget: &mut usize,
+) -> Result<(), String> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            0u8.hash(h);
+            return Ok(());
+        }
+        Err(e) => return Err(format!("could not read {}: {e}", path.display())),
+    };
+    let ft = meta.file_type();
+    if ft.is_symlink() {
+        1u8.hash(h);
+        fs::read_link(path)
+            .map_err(|e| format!("could not read {}: {e}", path.display()))?
+            .hash(h);
+    } else if ft.is_dir() {
+        2u8.hash(h);
+        let mut children: Vec<_> = fs::read_dir(path)
+            .map_err(|e| format!("could not read {}: {e}", path.display()))?
+            .flatten()
+            .map(|c| c.path())
+            .collect();
+        children.sort();
+        for child in children {
+            if *budget == 0 {
+                break;
+            }
+            *budget -= 1;
+            child.file_name().hash(h);
+            // Below a directory only size and time: whole trees stay cheap to check.
+            hash_walk(&child, false, h, budget)?;
+        }
+    } else {
+        3u8.hash(h);
+        meta.len().hash(h);
+        if content {
+            let mut file = fs::File::open(path)
+                .map_err(|e| format!("could not read {}: {e}", path.display()))?;
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = file
+                    .read(&mut buf)
+                    .map_err(|e| format!("could not read {}: {e}", path.display()))?;
+                if n == 0 {
+                    break;
+                }
+                buf[..n].hash(h);
+            }
+        } else {
+            meta.modified().ok().hash(h);
+        }
+    }
+    Ok(())
 }
 
 /// Deepest directory level searched below a shown untracked entry.
@@ -864,6 +1033,44 @@ mod tests {
     }
 
     // ---- withdrawal ------------------------------------------------------------
+
+    #[test]
+    fn an_edit_that_adds_no_path_withdraws_the_removal() {
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        // Already dirty before the review: a tracked file and an untracked one.
+        fs::write(wt.join("feature.txt"), "first edit\n").unwrap();
+        let clk = clock();
+        // The idle probe always says idle: the settle period is long past.
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+        let review = r.review(&rq).unwrap();
+        let confirm = typed(&review);
+
+        // Same file, same path list, new content.
+        fs::write(wt.join("feature.txt"), "second, longer edit\n").unwrap();
+        assert_eq!(
+            r.force_remove(&rq, &confirm),
+            Outcome::Withdrawn(vec![Changed::LocalContent])
+        );
+        assert_eq!(
+            fs::read_to_string(wt.join("feature.txt")).unwrap(),
+            "second, longer edit\n"
+        );
+
+        // The same for an untracked file edited in place.
+        let confirm = typed(&r.review(&rq).unwrap());
+        fs::write(wt.join("scratch.txt"), "different bytes\n").unwrap();
+        assert_eq!(
+            r.force_remove(&rq, &confirm),
+            Outcome::Withdrawn(vec![Changed::LocalContent])
+        );
+        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+
+        // Unchanged since the last review: removal goes ahead.
+        let confirm = typed(&r.review(&rq).unwrap());
+        assert!(matches!(r.force_remove(&rq, &confirm), Outcome::Removed(_)));
+    }
 
     #[test]
     fn a_worktree_that_changed_after_confirmation_is_withdrawn() {
