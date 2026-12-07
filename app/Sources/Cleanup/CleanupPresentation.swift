@@ -39,6 +39,15 @@ public struct CleanupPresentation: Equatable, Sendable {
         groups: [], totalText: "All candidates together: no estimate", selectionText: "Nothing selected",
         canReview: false, emptyText: "No cleanup candidates")
 
+    /// Only the "Ready to remove" group, for the menu bar window. The service-wide total
+    /// covers groups that are not shown, so it is replaced by a pointer to the preview.
+    public var readyOnly: CleanupPresentation {
+        CleanupPresentation(
+            groups: groups.filter { $0.group == .readyToRemove },
+            totalText: "Select worktrees and review for a combined estimate.",
+            selectionText: selectionText, canReview: canReview, emptyText: "No worktrees are ready to remove")
+    }
+
     public static let estimateNotice =
         "Sizes here are estimates. The real amount freed is measured after removal and can differ."
 
