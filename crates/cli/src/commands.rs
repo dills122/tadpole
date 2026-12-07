@@ -16,7 +16,7 @@ pub struct Output {
 }
 
 impl Output {
-    fn ok(json: Value, text: String) -> Output {
+    pub(crate) fn ok(json: Value, text: String) -> Output {
         Output {
             json,
             text,
@@ -189,19 +189,164 @@ pub fn resume(client: &Client, reference: Option<&str>) -> Result<Output, CliErr
     Ok(Output::ok(result, text))
 }
 
-pub fn release(client: &Client, reference: Option<&str>) -> Result<Output, CliError> {
+pub fn release(
+    client: &Client,
+    reference: Option<&str>,
+    purge: bool,
+    yes: bool,
+    mut confirm: impl FnMut(&str) -> Result<bool, CliError>,
+) -> Result<Output, CliError> {
     let repo = resolve_repo(client, reference)?;
-    let result = client.call("repos.remove", json!({ "repo_id": str_of(&repo, "id") }))?;
     let name = str_of(&repo, "display_name");
+    // Decide about the purge before anything changes: a refused question changes nothing.
+    let purge_dir = if purge {
+        let dir = purge_target(&repo)?;
+        // Refuse before anything changes: a release that then cannot purge is a surprise.
+        if let Some(why) = purge_blocker(&dir) {
+            return Err(CliError::Local(format!(
+                "Not purging {}: {why} Nothing was changed.",
+                dir.display()
+            )));
+        }
+        if !yes {
+            let question = format!(
+                "This removes {} (Tadpole's journal and on/off marker for {name}, and nothing else).\n\
+                 Your worktrees and the repository are not touched. Remove it? [y/N] ",
+                dir.display()
+            );
+            if !confirm(&question)? {
+                return Ok(Output::ok(
+                    json!({ "released": false, "purged": false }),
+                    format!("Nothing was changed: {name} is still enrolled."),
+                ));
+            }
+        }
+        Some(dir)
+    } else {
+        None
+    };
+    let mut result = client.call("repos.remove", json!({ "repo_id": str_of(&repo, "id") }))?;
     let count = result
         .get("released_worktrees")
         .and_then(Value::as_u64)
         .map(|c| c.to_string())
         .unwrap_or_else(|| "unknown".into());
-    let text = format!(
+    let mut text = format!(
         "Released {name}: Tadpole no longer manages it ({count} worktrees released).\nNothing was deleted. Git works on the repository exactly as before."
     );
-    Ok(Output::ok(result, text))
+    if let Some(dir) = purge_dir {
+        // The service accepted the release, so the repository is no longer enrolled.
+        match purge_state(&dir) {
+            Ok(()) => {
+                text.push_str(&format!(
+                    "\nRemoved {}. A later `treepool enroll` starts from a clean slate.",
+                    dir.display()
+                ));
+                result["purged"] = json!(dir);
+            }
+            Err(e) => {
+                text.push_str(&format!(
+                    "\nThe repository is released, but {} was NOT removed: {e}",
+                    dir.display()
+                ));
+                result["purged"] = json!(false);
+                result["purge_error"] = json!(e);
+            }
+        }
+    }
+    let code = if result.get("purge_error").is_some() {
+        exit::FAILURE
+    } else {
+        exit::OK
+    };
+    Ok(Output {
+        json: result,
+        text,
+        code,
+    })
+}
+
+/// The directory `release --purge` removes: `<git common dir>/treepool`, only when the common
+/// directory really is a Git directory.
+fn purge_target(repo: &Value) -> Result<PathBuf, CliError> {
+    let common = Path::new(str_of(repo, "common_dir"));
+    if common.as_os_str().is_empty() || !common.is_absolute() {
+        return Err(CliError::Local(
+            "The service did not say where this repository's Git directory is, so nothing can be purged. Nothing was changed."
+                .into(),
+        ));
+    }
+    if !common.join("HEAD").is_file() || !common.join("objects").is_dir() {
+        return Err(CliError::Local(format!(
+            "{} does not look like a Git directory (no HEAD or objects), so Tadpole will not remove anything there. Nothing was changed.",
+            common.display()
+        )));
+    }
+    Ok(common.join("treepool"))
+}
+
+/// Why `dir` must not be removed yet, if it must not. Unfinished operation records are how an
+/// interrupted create is recovered. `conflicts/` and `swap/` hold the other version of a file
+/// a reshare could not settle, which may be the only copy: the core calls these "reported,
+/// never touched". Anything unreadable counts as holding something.
+fn purge_blocker(dir: &Path) -> Option<String> {
+    let has_entries = |sub: &str| {
+        std::fs::read_dir(dir.join(sub))
+            .map(|mut e| e.next().is_some())
+            .unwrap_or(false)
+    };
+    if has_entries("ops") {
+        return Some(
+            "a worktree creation is recorded as unfinished (see `ops/`). Let it finish or recover, then purge again."
+                .into(),
+        );
+    }
+    for sub in ["conflicts", "swap"] {
+        if holds_files(&dir.join(sub)) {
+            return Some(format!(
+                "kept copies of your files are in {}. Move them out first, then purge again.",
+                dir.join(sub).display()
+            ));
+        }
+    }
+    None
+}
+
+/// Does `dir` hold anything but empty directories? A missing directory holds nothing; one that
+/// cannot be read is assumed to hold something.
+fn holds_files(dir: &Path) -> bool {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { return true };
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => {
+                if holds_files(&entry.path()) {
+                    return true;
+                }
+            }
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// Remove the state directory. Refuses a symbolic link and anything `purge_blocker` names.
+fn purge_state(dir: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+        Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
+            return Err("it is not a plain directory".into())
+        }
+        Ok(_) => {}
+    }
+    if let Some(why) = purge_blocker(dir) {
+        return Err(why);
+    }
+    std::fs::remove_dir_all(dir).map_err(|e| e.to_string())
 }
 
 pub fn status(client: &Client) -> Result<Output, CliError> {
@@ -232,11 +377,35 @@ pub fn inventory(client: &Client, reference: Option<&str>) -> Result<Output, Cli
 }
 
 /// One line of the doctor report.
-struct Check {
-    name: &'static str,
+pub(crate) struct Check {
+    pub name: &'static str,
     /// `pass`, `warn` or `fail`.
-    status: &'static str,
-    detail: String,
+    pub status: &'static str,
+    pub detail: String,
+}
+
+impl Check {
+    pub fn pass(name: &'static str, detail: String) -> Check {
+        Check {
+            name,
+            status: "pass",
+            detail,
+        }
+    }
+    pub fn warn(name: &'static str, detail: String) -> Check {
+        Check {
+            name,
+            status: "warn",
+            detail,
+        }
+    }
+    pub fn fail(name: &'static str, detail: String) -> Check {
+        Check {
+            name,
+            status: "fail",
+            detail,
+        }
+    }
 }
 
 fn doctor_output(checks: Vec<Check>, code: u8) -> Output {
@@ -270,7 +439,11 @@ fn doctor_output(checks: Vec<Check>, code: u8) -> Output {
     }
 }
 
-pub fn doctor(client: &Client) -> Result<Output, CliError> {
+pub fn doctor(
+    client: &Client,
+    path: Option<&std::ffi::OsStr>,
+    shim_dir: Option<&str>,
+) -> Result<Output, CliError> {
     let status = match client.call("diagnostics.status", json!({})) {
         Ok(s) => s,
         Err(
@@ -284,12 +457,14 @@ pub fn doctor(client: &Client) -> Result<Output, CliError> {
                 CliError::NotRunning { .. } | CliError::SocketDenied { .. } => e.exit_code(),
                 _ => exit::ATTENTION,
             };
-            let check = Check {
+            // The shim checks need no service, so they still run.
+            let mut checks = vec![Check {
                 name: "service",
                 status: "fail",
                 detail: e.human(),
-            };
-            return Ok(doctor_output(vec![check], code));
+            }];
+            checks.extend(crate::shim::doctor_checks(path, shim_dir));
+            return Ok(doctor_output(checks, code));
         }
         Err(e) => return Err(e),
     };
@@ -395,6 +570,7 @@ pub fn doctor(client: &Client) -> Result<Output, CliError> {
                     detail: odd.join("; "),
                 }
             });
+            checks.push(marker_check(&repos));
         }
         Err(e) => checks.push(Check {
             name: "repositories",
@@ -424,10 +600,54 @@ pub fn doctor(client: &Client) -> Result<Output, CliError> {
                 .join("; "),
         }
     });
+    checks.extend(crate::shim::doctor_checks(path, shim_dir));
     let code = if checks.iter().all(|c| c.status == "pass") {
         exit::OK
     } else {
         exit::ATTENTION
     };
     Ok(doctor_output(checks, code))
+}
+
+/// Does each available repository's marker file say what the registry says? The shim reads
+/// only the marker, so a mismatch means the shim does not do what `treepool status` shows.
+fn marker_check(repos: &[Value]) -> Check {
+    let mut checked = 0;
+    let mut problems = Vec::new();
+    for repo in repos {
+        if str_of(repo, "availability") != "available" {
+            continue;
+        }
+        let name = str_of(repo, "display_name");
+        let want = str_of(repo, "management");
+        let marker = Path::new(str_of(repo, "common_dir"))
+            .join("treepool")
+            .join("enabled");
+        checked += 1;
+        match std::fs::read_to_string(&marker) {
+            Ok(text) if text.trim() == want => {}
+            Ok(text) => problems.push(format!(
+                "{name}: the service says {want} but the marker says `{}`. Fix: `treepool {} {name}` rewrites it",
+                text.trim(),
+                if want == "paused" { "pause" } else { "resume" }
+            )),
+            Err(_) => problems.push(format!(
+                "{name}: the service says {want} but there is no marker, so the shim passes every create to plain Git. Fix: `treepool resume {name}` writes it"
+            )),
+        }
+    }
+    if problems.is_empty() {
+        Check::pass(
+            "markers",
+            format!("{checked} repository marker(s) match the service"),
+        )
+    } else {
+        Check::warn("markers", problems.join("; "))
+    }
+}
+
+pub fn coverage(client: &Client) -> Result<Output, CliError> {
+    let result = client.call("diagnostics.status", json!({}))?;
+    let text = render::coverage_report(&result);
+    Ok(Output::ok(result, text))
 }

@@ -16,7 +16,22 @@ commands:
   status               Show the service, volumes, coverage and anything needing attention.
   inventory [<repo>]   List repositories and their worktrees.
   release [<repo>]     Take a repository out of Tadpole. Deletes nothing.
-  doctor               Check the service and say what to fix.
+    --purge            Also remove the repository's `treepool/` state directory
+                       (journal, marker). Refuses while kept copies of files
+                       (`conflicts/`, `swap/`) or unfinished operations are in it. Asks first; add --yes to skip the question.
+                       Never deletes worktrees or the repository itself.
+  coverage             Show which launchers and worktrees Tadpole saw, and what it handed to Git.
+  doctor               Check the shim, the service and the repository markers; say what to fix.
+    --shim-dir <dir>   Also check the shim installed in <dir> (default: look along PATH).
+  shim install --dir <dir>
+                       Copy the Tadpole git shim into <dir> as `git`, pin the real Git, and
+                       print the one `export PATH=...` line for this terminal. Never touches PATH.
+    --shim <path>      The shim binary to copy (default: the `git` next to this program).
+  service start        Start the Tadpole service (`treepoold`) as a background child process.
+  service stop         Stop it again. Never installs a login item or launchd job.
+    --dir <dir>        Where the service keeps its socket, registry, log and pid file
+                       (default: a `tadpole` directory under your temp directory).
+    --daemon <path>    The `treepoold` to run (default: the one next to this program).
 
 <repo> is a repository id, its name, or a path inside it (default: here).
 
@@ -37,13 +52,39 @@ exit codes:
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
-    Enroll { path: Option<String> },
-    Pause { repo: Option<String> },
-    Resume { repo: Option<String> },
-    Release { repo: Option<String> },
+    Enroll {
+        path: Option<String>,
+    },
+    Pause {
+        repo: Option<String>,
+    },
+    Resume {
+        repo: Option<String>,
+    },
+    Release {
+        repo: Option<String>,
+        purge: bool,
+        yes: bool,
+    },
     Status,
-    Inventory { repo: Option<String> },
-    Doctor,
+    Inventory {
+        repo: Option<String>,
+    },
+    Coverage,
+    Doctor {
+        shim_dir: Option<String>,
+    },
+    ShimInstall {
+        dir: String,
+        shim: Option<String>,
+    },
+    ServiceStart {
+        dir: Option<String>,
+        daemon: Option<String>,
+    },
+    ServiceStop {
+        dir: Option<String>,
+    },
     Help,
     Version,
 }
@@ -59,6 +100,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
     let mut json = false;
     let mut socket = None;
     let mut positional: Vec<String> = Vec::new();
+    // Per-command options; each is checked against the command below.
+    let mut dir = None;
+    let mut shim = None;
+    let mut daemon = None;
+    let mut shim_dir = None;
+    let mut purge = false;
+    let mut yes = false;
     let mut help = false;
     let mut version = false;
     let mut args = args.into_iter();
@@ -75,6 +123,19 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             }
             other if other.starts_with("--socket=") => {
                 socket = Some(PathBuf::from(&other["--socket=".len()..]));
+            }
+            "--purge" => purge = true,
+            "--yes" | "-y" => yes = true,
+            "--dir" | "--shim" | "--daemon" | "--shim-dir" => {
+                let v = args
+                    .next()
+                    .ok_or_else(|| CliError::Usage(format!("{arg} needs a value.")))?;
+                match arg.as_str() {
+                    "--dir" => dir = Some(v),
+                    "--shim" => shim = Some(v),
+                    "--daemon" => daemon = Some(v),
+                    _ => shim_dir = Some(v),
+                }
             }
             other if other.starts_with('-') && other != "-" => {
                 return Err(CliError::Usage(format!("Unknown option {other}.")));
@@ -98,7 +159,28 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
         return Err(CliError::Usage("No command given.".into()));
     };
     let rest: Vec<String> = positional.collect();
+    // An option given to a command that does not take it is a mistake, not a no-op.
+    let only = |allowed: &[&str]| -> Result<(), CliError> {
+        let given = [
+            ("--dir", dir.is_some()),
+            ("--shim", shim.is_some()),
+            ("--daemon", daemon.is_some()),
+            ("--shim-dir", shim_dir.is_some()),
+            ("--purge", purge),
+            ("--yes", yes),
+        ];
+        match given
+            .iter()
+            .find(|(flag, set)| *set && !allowed.contains(flag))
+        {
+            Some((flag, _)) => Err(CliError::Usage(format!(
+                "`{flag}` does not apply to `{name}`."
+            ))),
+            None => Ok(()),
+        }
+    };
     let no_args = |command: Command, rest: &[String]| {
+        only(&[])?;
         if rest.is_empty() {
             Ok(make(command))
         } else {
@@ -113,24 +195,94 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
         ))),
     };
     match name.as_str() {
-        "enroll" => Ok(make(Command::Enroll {
-            path: one_optional(&rest)?,
-        })),
-        "pause" => Ok(make(Command::Pause {
-            repo: one_optional(&rest)?,
-        })),
-        "resume" => Ok(make(Command::Resume {
-            repo: one_optional(&rest)?,
-        })),
-        "release" => Ok(make(Command::Release {
-            repo: one_optional(&rest)?,
-        })),
-        "inventory" => Ok(make(Command::Inventory {
-            repo: one_optional(&rest)?,
-        })),
+        "enroll" => {
+            only(&[])?;
+            Ok(make(Command::Enroll {
+                path: one_optional(&rest)?,
+            }))
+        }
+        "pause" => {
+            only(&[])?;
+            Ok(make(Command::Pause {
+                repo: one_optional(&rest)?,
+            }))
+        }
+        "resume" => {
+            only(&[])?;
+            Ok(make(Command::Resume {
+                repo: one_optional(&rest)?,
+            }))
+        }
+        "release" => {
+            only(&["--purge", "--yes"])?;
+            if yes && !purge {
+                return Err(CliError::Usage(
+                    "`--yes` only answers the question `--purge` asks.".into(),
+                ));
+            }
+            Ok(make(Command::Release {
+                repo: one_optional(&rest)?,
+                purge,
+                yes,
+            }))
+        }
+        "inventory" => {
+            only(&[])?;
+            Ok(make(Command::Inventory {
+                repo: one_optional(&rest)?,
+            }))
+        }
         "status" => no_args(Command::Status, &rest),
-        "doctor" => no_args(Command::Doctor, &rest),
+        "coverage" => no_args(Command::Coverage, &rest),
+        "doctor" => {
+            only(&["--shim-dir"])?;
+            if !rest.is_empty() {
+                return Err(CliError::Usage("`doctor` takes no arguments.".into()));
+            }
+            Ok(make(Command::Doctor { shim_dir }))
+        }
         "help" => no_args(Command::Help, &rest),
+        "shim" => {
+            only(&["--dir", "--shim"])?;
+            match rest.as_slice() {
+                [sub] if sub == "install" => {
+                    let dir = dir.clone().ok_or_else(|| {
+                        CliError::Usage(
+                            "`shim install` needs --dir <dir>: the directory to put the shim in. \
+                             Tadpole never picks a directory on your PATH for you."
+                                .into(),
+                        )
+                    })?;
+                    Ok(make(Command::ShimInstall {
+                        dir,
+                        shim: shim.clone(),
+                    }))
+                }
+                _ => Err(CliError::Usage(
+                    "Use `treepool shim install --dir <dir>`.".into(),
+                )),
+            }
+        }
+        "service" => {
+            only(&["--dir", "--daemon"])?;
+            match rest.as_slice() {
+                [sub] if sub == "start" => Ok(make(Command::ServiceStart {
+                    dir: dir.clone(),
+                    daemon: daemon.clone(),
+                })),
+                [sub] if sub == "stop" => {
+                    if daemon.is_some() {
+                        return Err(CliError::Usage(
+                            "`--daemon` does not apply to `service stop`.".into(),
+                        ));
+                    }
+                    Ok(make(Command::ServiceStop { dir: dir.clone() }))
+                }
+                _ => Err(CliError::Usage(
+                    "Use `treepool service start` or `treepool service stop`.".into(),
+                )),
+            }
+        }
         other => Err(CliError::Usage(format!("Unknown command `{other}`."))),
     }
 }
@@ -190,5 +342,81 @@ mod tests {
     fn help_and_version_win() {
         assert_eq!(p(&["--help"]).unwrap().command, Command::Help);
         assert_eq!(p(&["status", "-V"]).unwrap().command, Command::Version);
+    }
+
+    #[test]
+    fn release_purge_and_yes() {
+        assert_eq!(
+            p(&["release", "--purge", "--yes", "acme"]).unwrap().command,
+            Command::Release {
+                repo: Some("acme".into()),
+                purge: true,
+                yes: true
+            }
+        );
+        assert_eq!(
+            p(&["release"]).unwrap().command,
+            Command::Release {
+                repo: None,
+                purge: false,
+                yes: false
+            }
+        );
+        // --yes alone would be a silent no-op; refuse it.
+        assert!(p(&["release", "--yes"]).is_err());
+        assert!(p(&["pause", "--purge"]).is_err());
+    }
+
+    #[test]
+    fn shim_install_needs_a_directory() {
+        assert_eq!(
+            p(&["shim", "install", "--dir", "/d"]).unwrap().command,
+            Command::ShimInstall {
+                dir: "/d".into(),
+                shim: None
+            }
+        );
+        let err = p(&["shim", "install"]).unwrap_err().human();
+        assert!(err.contains("--dir"), "{err}");
+        assert!(p(&["shim"]).is_err());
+        assert!(p(&["shim", "uninstall", "--dir", "/d"]).is_err());
+        assert!(p(&["shim", "install", "--dir"]).is_err());
+    }
+
+    #[test]
+    fn service_subcommands() {
+        assert_eq!(
+            p(&["service", "start"]).unwrap().command,
+            Command::ServiceStart {
+                dir: None,
+                daemon: None
+            }
+        );
+        assert_eq!(
+            p(&["service", "stop", "--dir", "/s"]).unwrap().command,
+            Command::ServiceStop {
+                dir: Some("/s".into())
+            }
+        );
+        assert!(p(&["service"]).is_err());
+        assert!(p(&["service", "restart"]).is_err());
+        assert!(p(&["service", "stop", "--daemon", "/x"]).is_err());
+        assert!(p(&["status", "--dir", "/x"]).is_err());
+    }
+
+    #[test]
+    fn doctor_and_coverage() {
+        assert_eq!(
+            p(&["doctor"]).unwrap().command,
+            Command::Doctor { shim_dir: None }
+        );
+        assert_eq!(
+            p(&["doctor", "--shim-dir", "/d"]).unwrap().command,
+            Command::Doctor {
+                shim_dir: Some("/d".into())
+            }
+        );
+        assert_eq!(p(&["coverage"]).unwrap().command, Command::Coverage);
+        assert!(p(&["coverage", "x"]).is_err());
     }
 }

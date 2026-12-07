@@ -8,6 +8,8 @@ mod client;
 mod commands;
 mod error;
 mod render;
+mod service;
+mod shim;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -29,6 +31,24 @@ fn default_socket(env: Option<OsString>, home: Option<PathBuf>) -> Result<PathBu
     Ok(home.join("Library/Application Support/Treepool/treepool.sock"))
 }
 
+/// Ask a yes/no question on standard error and read the answer from standard input. Anything
+/// but `y` or `yes` (including no input at all, as in a script) is "no": nothing is changed.
+fn ask(question: &str) -> Result<bool, CliError> {
+    use std::io::{BufRead, IsTerminal, Write};
+    eprint!("{question}");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| CliError::Local(format!("cannot read the answer: {e}")))?;
+    let yes = matches!(line.trim().to_lowercase().as_str(), "y" | "yes");
+    if !yes && !std::io::stdin().is_terminal() {
+        eprintln!("(No answer from a terminal. In a script, add --yes to confirm.)");
+    }
+    Ok(yes)
+}
+
 fn run(invocation: &Invocation) -> Result<Output, CliError> {
     let socket = match &invocation.socket {
         Some(s) => s.clone(),
@@ -39,13 +59,25 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
     };
     let client = Client::new(socket);
     match &invocation.command {
+        Command::ShimInstall { dir, shim } => {
+            let path = std::env::var_os("PATH");
+            shim::install(dir, shim.as_deref(), path.as_deref())
+        }
+        Command::ServiceStart { dir, daemon } => service::start(dir.as_deref(), daemon.as_deref()),
+        Command::ServiceStop { dir } => service::stop(dir.as_deref()),
         Command::Enroll { path } => commands::enroll(&client, path.as_deref()),
         Command::Pause { repo } => commands::pause(&client, repo.as_deref()),
         Command::Resume { repo } => commands::resume(&client, repo.as_deref()),
-        Command::Release { repo } => commands::release(&client, repo.as_deref()),
+        Command::Release { repo, purge, yes } => {
+            commands::release(&client, repo.as_deref(), *purge, *yes, ask)
+        }
         Command::Status => commands::status(&client),
         Command::Inventory { repo } => commands::inventory(&client, repo.as_deref()),
-        Command::Doctor => commands::doctor(&client),
+        Command::Coverage => commands::coverage(&client),
+        Command::Doctor { shim_dir } => {
+            let path = std::env::var_os("PATH");
+            commands::doctor(&client, path.as_deref(), shim_dir.as_deref())
+        }
         Command::Help | Command::Version => unreachable!("handled before run"),
     }
 }

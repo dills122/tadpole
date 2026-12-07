@@ -67,7 +67,7 @@ impl CliError {
             Self::NotRunning { socket, detail } => format!(
                 "Tadpole is not running ({detail}).\n\
                  Nothing is wrong with your repositories: plain Git keeps working.\n\
-                 Start the Tadpole background service (`treepoold`), then run this again.\n\
+                 Start the Tadpole background service (`treepoold`) with `treepool service start`, then run this again.\n\
                  Looked for the service at {socket}."
             ),
             Self::SocketDenied { socket } => format!(
