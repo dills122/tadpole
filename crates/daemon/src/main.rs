@@ -12,6 +12,8 @@ mod reconcile;
 mod registry;
 mod remove;
 mod server;
+#[allow(dead_code)] // The admission call site lands with the create path; tests use it.
+mod space_policy;
 mod space_report;
 mod spool;
 
