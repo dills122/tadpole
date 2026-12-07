@@ -12,7 +12,10 @@ final class WorktreesSpaceTests: XCTestCase {
         var doc = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         var result = try XCTUnwrap(doc["result"] as? [String: Any])
         var list = try XCTUnwrap(result["worktrees"] as? [[String: Any]])
-        for i in list.indices { list[i]["space"] = space }
+        // D3c (#72) made `unmeasurable` a required part of `space`; none here, so zero files.
+        var wire: [String: Any] = space
+        wire["unmeasurable"] = ["files": 0, "allocated_upper_bound_bytes": 0]
+        for i in list.indices { list[i]["space"] = wire }
         result["worktrees"] = list
         doc["result"] = result
         let coded = try JSONSerialization.data(withJSONObject: doc)
