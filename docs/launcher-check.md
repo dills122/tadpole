@@ -53,3 +53,23 @@ ChatGPT desktop 26.1201.41126. Ran the unmodified .vite/build/worker.js from app
 Both live desktop Node utility processes showed the same launch PATH, starting with ~/.local/bin. The replay inserted the temporary bin at that position without writing to ~/.local/bin. The live app uses an Electron utility process and can update its environment. This experiment exercised the desktop creation code directly, outside the GUI. It does not prove the effective environment on a live GUI click. No app restart, global installation or login changes were needed.
 
 Next test checkout parity and physical allocation with a clone backend in the disposable daemon. Keep live GUI coverage conditional.
+
+## Shim PATH setup per launcher · 2026-12-06 (item 2.6)
+
+These are instructions for the owner or a test run. Nothing in the repository installs the shim, edits a profile or changes a launch environment, and no worker puts anything on the owner's PATH. The earlier sections of this file are the evidence for each route; [coverage evidence](gates/evidence/2.6.md) says how a miss is detected.
+
+The shim is the binary named `git` built from `crates/git-shim`. Put it in its own directory, `<shim-dir>`, next to a `git-shim.conf` with one line, `real_git = /usr/bin/git` (an absolute path; with no valid pin the shim fails closed). `<shim-dir>` must come **before** every directory that holds a `git`, including `~/.local/bin` and `/usr/bin`. An enrolled repository is intercepted only when its marker says `enabled`; anywhere else the shim runs the real Git unchanged.
+
+| Launcher | Where its `git` is looked up | What to set | Status |
+| --- | --- | --- | --- |
+| Orchestrator (`ao` daemon) | The daemon's launch PATH, `~/.local/bin` ahead of `/usr/bin` [S13] | Start the `ao` daemon from a shell whose PATH begins with `<shim-dir>`; workers inherit it. Restart the daemon after any change | Wrapper hit for Codex and Claude Code workers in a disposable project [S16] |
+| Claude Code CLI | The PATH of the shell that starts `claude`; `--worktree` runs `git -c … worktree add` [S14] | `PATH=<shim-dir>:$PATH claude --worktree <name>`, or export it in that session | Wrapper hit seen with a stop marker [S14]. A `WorktreeCreate` hook replaces the built-in route [S14]; a worktree it makes without a `git worktree add` through the shim is a bypass, reported as Missed |
+| Codex desktop | The desktop worker's environment. One observation showed a system-only GUI launch PATH and no hit; a replayed utility PATH with `<shim-dir>` first hit [S16] | Start the app with `<shim-dir>` first in its PATH, for example `open --env PATH=<shim-dir>:/usr/bin:/bin -a <app>` [unverified: not run]. Do not use `launchctl setenv` or a login item: both change system settings | **Human check needed.** Creation code was run outside the GUI only. A live GUI click is not proven |
+| Plain terminal | The interactive shell's PATH | `export PATH=<shim-dir>:$PATH` in that session. A profile edit is the owner's decision | Not exercised here; the shim's own tests run it directly |
+
+A route that does not go through `<shim-dir>` is not an error to the shim; it is a miss to the daemon. Two checks need no daemon:
+
+- After a creation from a launcher in an enabled disposable repository, `<common git dir>/worktrees/<name>/treepool-managed` exists if the shim created the worktree, and does not if plain Git did or the shim handed the request on (see the 1.6b delegation rules).
+- `git worktree list` shows the worktree either way. A listed worktree with no `treepool-managed` file in an enabled repository is what the daemon reports as `Missed`.
+
+Nested agent commands are a separate route [S13]: a launcher may reach the shim for its own `git` and not for a child's. Each route gets its own check.

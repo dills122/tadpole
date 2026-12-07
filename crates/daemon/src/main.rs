@@ -1,5 +1,8 @@
 //! The `treepoold` background service.
 
+#[allow(dead_code)]
+// Wired into the daemon's startup with the reconcile loop; nothing calls it yet.
+mod coverage;
 #[allow(dead_code)] // confirm_move and allows_new_work are not exposed over RPC yet.
 mod enroll;
 #[allow(dead_code)] // read is for tests and the shim; the daemon only writes.
