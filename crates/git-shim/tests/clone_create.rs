@@ -2147,3 +2147,48 @@ fn two_shims_at_once_append_whole_lines() {
         "every success has exactly one created line: {codes:?}"
     );
 }
+
+#[test]
+fn an_implicit_head_that_sets_up_tracking_equals_plain_git() {
+    // `branch.autoSetupMerge` makes Git track the branch HEAD names, also when
+    // the start point is implicit: the shim must hand those to Git.
+    for setting in ["always", "inherit", "true", "simple"] {
+        let cfg = format!("branch.autoSetupMerge={setting}");
+        for args in [
+            vec![
+                "-c",
+                cfg.as_str(),
+                "worktree",
+                "add",
+                "-b",
+                "feat",
+                "{root}/wt",
+            ],
+            vec!["-c", cfg.as_str(), "worktree", "add", "{root}/wt"],
+        ] {
+            let twin = Twin::new();
+            twin.enable();
+            let (shim, plain) = twin.run_both("repo", &args, &[]);
+            assert_eq!(plain.code, Some(0), "{args:?}: {plain:?}");
+            assert_eq!(
+                shim, plain,
+                "{args:?}: words and status must equal plain Git"
+            );
+            twin.assert_same_state("wt", &format!("{args:?}"));
+            assert_eq!(
+                twin.shim.branch_config(),
+                twin.plain.branch_config(),
+                "{args:?}: tracking configuration must equal plain Git"
+            );
+            // Whatever Git decided, the result is plain Git's: only an `always`
+            // style setting shows tracking, and then the shim did not create it.
+            if setting == "always" {
+                assert!(
+                    twin.shim.branch_config().contains("branch.feat.merge")
+                        || twin.shim.branch_config().contains("branch.wt.merge")
+                );
+                assert_not_ours(&twin.shim, "wt", &format!("{args:?}"));
+            }
+        }
+    }
+}

@@ -292,8 +292,9 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
     let Some(commit) = resolve_commit(ctx, &dir, typed_commit) else {
         return rec.decline("not_resolvable");
     };
-    // `HEAD` is never a branch name, so an implicit start point sets up no tracking.
-    if branch.is_some() && typed.is_some() {
+    // Git resolves a symbolic `HEAD` to its branch when it sets up tracking, so the
+    // implicit start point is checked like any typed one.
+    if branch.is_some() {
         match may_set_up_tracking(ctx, &dir, typed_commit) {
             Some(false) => {}
             Some(true) => return rec.decline("tracking_possible"),
