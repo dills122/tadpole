@@ -1,0 +1,160 @@
+=== STAGE S1-2000-w1 start 2026-12-07 02:59:33 uptime:  2:59  up 17:31, 3 users, load averages: 6.70 3.44 2.55
+    Finished `release` profile [optimized] target(s) in 0.03s
+     Running tests/latency_cold.rs (target/release/deps/latency_cold-a0a469ce6a84b846)
+
+running 1 test
+test record_e17_latency ... files=2000 bytes=2048 width=1 pair=0 cell=plain-warm median_ready_ms=    440.8 first_ms=    456.0 clean=5/5 load1=Some(3.994140625)
+files=2000 bytes=2048 width=1 pair=0 cell=clone-warm median_ready_ms=   1316.6 first_ms=   1319.7 clean=5/5 load1=Some(3.52734375)
+files=2000 bytes=2048 width=1 pair=0 cell=plain-cold median_ready_ms=    420.0 first_ms=    614.5 clean=5/5 load1=Some(3.40478515625)
+files=2000 bytes=2048 width=1 pair=0 cell=clone-cold median_ready_ms=   1202.0 first_ms=   1322.4 clean=5/5 load1=Some(3.25537109375)
+files=2000 bytes=2048 width=1 pair=1 cell=clone-warm median_ready_ms=   1224.6 first_ms=   1229.2 clean=5/5 load1=Some(3.20947265625)
+files=2000 bytes=2048 width=1 pair=1 cell=plain-cold median_ready_ms=    424.1 first_ms=    615.3 clean=5/5 load1=Some(3.1123046875)
+files=2000 bytes=2048 width=1 pair=1 cell=clone-cold median_ready_ms=   1196.9 first_ms=   1321.4 clean=5/5 load1=Some(2.9345703125)
+files=2000 bytes=2048 width=1 pair=1 cell=plain-warm median_ready_ms=    435.2 first_ms=    448.1 clean=5/5 load1=Some(2.939453125)
+files=2000 bytes=2048 width=1 pair=2 cell=plain-cold median_ready_ms=    418.5 first_ms=    619.4 clean=5/5 load1=Some(3.10400390625)
+files=2000 bytes=2048 width=1 pair=2 cell=clone-cold median_ready_ms=   1218.0 first_ms=   1336.2 clean=5/5 load1=Some(2.8662109375)
+files=2000 bytes=2048 width=1 pair=2 cell=plain-warm median_ready_ms=    430.1 first_ms=    427.2 clean=5/5 load1=Some(3.4658203125)
+files=2000 bytes=2048 width=1 pair=2 cell=clone-warm median_ready_ms=   1228.7 first_ms=   1228.7 clean=5/5 load1=Some(3.34814453125)
+files=2000 bytes=2048 width=1 pair=3 cell=clone-cold median_ready_ms=   1214.8 first_ms=   1323.8 clean=5/5 load1=Some(2.91259765625)
+files=2000 bytes=2048 width=1 pair=3 cell=plain-warm median_ready_ms=    444.5 first_ms=    448.9 clean=5/5 load1=Some(5.57470703125)
+files=2000 bytes=2048 width=1 pair=3 cell=clone-warm median_ready_ms=   1266.9 first_ms=   1288.9 clean=5/5 load1=Some(3.80419921875)
+files=2000 bytes=2048 width=1 pair=3 cell=plain-cold median_ready_ms=    426.4 first_ms=    623.3 clean=5/5 load1=Some(3.37939453125)
+files=2000 bytes=2048 width=1 pair=4 cell=plain-warm median_ready_ms=    433.7 first_ms=    456.6 clean=5/5 load1=Some(3.4287109375)
+files=2000 bytes=2048 width=1 pair=4 cell=clone-warm median_ready_ms=   1207.5 first_ms=   1249.9 clean=5/5 load1=Some(3.60888671875)
+files=2000 bytes=2048 width=1 pair=4 cell=plain-cold median_ready_ms=    428.3 first_ms=    591.3 clean=5/5 load1=Some(3.64013671875)
+files=2000 bytes=2048 width=1 pair=4 cell=clone-cold median_ready_ms=   1269.1 first_ms=   1459.4 clean=5/5 load1=Some(3.443359375)
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 265.65s
+
+=== rc=0 end 2026-12-07 03:03:59
+=== STAGE S2-20000-w1 start 2026-12-07 03:03:59 uptime:  3:03  up 17:35, 3 users, load averages: 3.44 3.44 2.77
+    Finished `release` profile [optimized] target(s) in 0.03s
+     Running tests/latency_cold.rs (target/release/deps/latency_cold-a0a469ce6a84b846)
+
+running 1 test
+test record_e17_latency ... files=20000 bytes=2048 width=1 pair=0 cell=plain-warm median_ready_ms=   3651.5 first_ms=   3539.0 clean=3/3 load1=Some(3.17529296875)
+files=20000 bytes=2048 width=1 pair=0 cell=clone-warm median_ready_ms=  10621.0 first_ms=  11598.6 clean=3/3 load1=Some(3.12451171875)
+files=20000 bytes=2048 width=1 pair=0 cell=plain-cold median_ready_ms=   3715.8 first_ms=   6306.7 clean=3/3 load1=Some(3.1259765625)
+files=20000 bytes=2048 width=1 pair=0 cell=clone-cold median_ready_ms=  11420.6 first_ms=  13366.0 clean=3/3 load1=Some(3.818359375)
+files=20000 bytes=2048 width=1 pair=1 cell=clone-warm median_ready_ms=  10795.7 first_ms=  10925.4 clean=3/3 load1=Some(3.50048828125)
+files=20000 bytes=2048 width=1 pair=1 cell=plain-cold median_ready_ms=   3503.4 first_ms=   5959.3 clean=3/3 load1=Some(5.115234375)
+files=20000 bytes=2048 width=1 pair=1 cell=clone-cold median_ready_ms=  10544.2 first_ms=  12400.5 clean=3/3 load1=Some(3.88818359375)
+files=20000 bytes=2048 width=1 pair=1 cell=plain-warm median_ready_ms=   3497.1 first_ms=   3497.1 clean=3/3 load1=Some(4.015625)
+files=20000 bytes=2048 width=1 pair=2 cell=plain-cold median_ready_ms=   3405.4 first_ms=   6002.7 clean=3/3 load1=Some(3.4892578125)
+files=20000 bytes=2048 width=1 pair=2 cell=clone-cold median_ready_ms=  10294.7 first_ms=  13066.4 clean=3/3 load1=Some(3.64453125)
+files=20000 bytes=2048 width=1 pair=2 cell=plain-warm median_ready_ms=   3629.9 first_ms=   3579.1 clean=3/3 load1=Some(3.0234375)
+files=20000 bytes=2048 width=1 pair=2 cell=clone-warm median_ready_ms=  10640.0 first_ms=  10715.4 clean=3/3 load1=Some(5.3134765625)
+files=20000 bytes=2048 width=1 pair=3 cell=clone-cold median_ready_ms=  10415.7 first_ms=  12071.1 clean=3/3 load1=Some(2.74462890625)
+files=20000 bytes=2048 width=1 pair=3 cell=plain-warm median_ready_ms=   3610.3 first_ms=   3610.3 clean=3/3 load1=Some(2.78955078125)
+files=20000 bytes=2048 width=1 pair=3 cell=clone-warm median_ready_ms=  10943.2 first_ms=  11065.5 clean=3/3 load1=Some(2.3701171875)
+files=20000 bytes=2048 width=1 pair=3 cell=plain-cold median_ready_ms=   3494.0 first_ms=   6041.8 clean=3/3 load1=Some(2.2919921875)
+files=20000 bytes=2048 width=1 pair=4 cell=plain-warm median_ready_ms=   3518.5 first_ms=   3667.7 clean=3/3 load1=Some(2.85400390625)
+files=20000 bytes=2048 width=1 pair=4 cell=clone-warm median_ready_ms=  10699.8 first_ms=  10746.2 clean=3/3 load1=Some(2.37060546875)
+files=20000 bytes=2048 width=1 pair=4 cell=plain-cold median_ready_ms=   3385.6 first_ms=   6187.6 clean=3/3 load1=Some(2.3251953125)
+files=20000 bytes=2048 width=1 pair=4 cell=clone-cold median_ready_ms=  10443.2 first_ms=  13034.5 clean=3/3 load1=Some(2.27294921875)
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 921.03s
+
+=== rc=0 end 2026-12-07 03:19:20
+=== STAGE S3-2000-w10 start 2026-12-07 03:19:20 uptime:  3:19  up 17:50, 3 users, load averages: 2.27 2.84 2.98
+    Finished `release` profile [optimized] target(s) in 0.03s
+     Running tests/latency_cold.rs (target/release/deps/latency_cold-a0a469ce6a84b846)
+
+running 1 test
+test record_e17_latency ... files=2000 bytes=2048 width=10 pair=0 cell=plain-warm median_ready_ms=   2589.1 first_ms=   2543.1 clean=10/10 load1=Some(2.3310546875)
+files=2000 bytes=2048 width=10 pair=0 cell=clone-warm median_ready_ms=   5051.4 first_ms=   5378.0 clean=10/10 load1=Some(3.31396484375)
+files=2000 bytes=2048 width=10 pair=0 cell=plain-cold median_ready_ms=   3808.8 first_ms=   3791.1 clean=10/10 load1=Some(3.12841796875)
+files=2000 bytes=2048 width=10 pair=0 cell=clone-cold median_ready_ms=   4831.2 first_ms=   5067.4 clean=10/10 load1=Some(3.73583984375)
+files=2000 bytes=2048 width=10 pair=1 cell=clone-warm median_ready_ms=   4945.8 first_ms=   5314.6 clean=10/10 load1=Some(3.8017578125)
+files=2000 bytes=2048 width=10 pair=1 cell=plain-cold median_ready_ms=   3704.8 first_ms=   3702.0 clean=10/10 load1=Some(3.7451171875)
+files=2000 bytes=2048 width=10 pair=1 cell=clone-cold median_ready_ms=   4717.9 first_ms=   4956.2 clean=10/10 load1=Some(4.26416015625)
+files=2000 bytes=2048 width=10 pair=1 cell=plain-warm median_ready_ms=   2562.3 first_ms=   2480.3 clean=10/10 load1=Some(3.546875)
+files=2000 bytes=2048 width=10 pair=2 cell=plain-cold median_ready_ms=   3774.6 first_ms=   3765.4 clean=10/10 load1=Some(3.5029296875)
+files=2000 bytes=2048 width=10 pair=2 cell=clone-cold median_ready_ms=   4809.0 first_ms=   4514.0 clean=10/10 load1=Some(3.548828125)
+files=2000 bytes=2048 width=10 pair=2 cell=plain-warm median_ready_ms=   2570.6 first_ms=   2552.9 clean=10/10 load1=Some(3.34423828125)
+files=2000 bytes=2048 width=10 pair=2 cell=clone-warm median_ready_ms=   5016.3 first_ms=   5860.9 clean=10/10 load1=Some(3.22998046875)
+files=2000 bytes=2048 width=10 pair=3 cell=clone-cold median_ready_ms=   4794.3 first_ms=   5047.7 clean=10/10 load1=Some(3.77734375)
+files=2000 bytes=2048 width=10 pair=3 cell=plain-warm median_ready_ms=   2640.3 first_ms=   2632.4 clean=10/10 load1=Some(3.634765625)
+files=2000 bytes=2048 width=10 pair=3 cell=clone-warm median_ready_ms=   5020.8 first_ms=   5706.2 clean=10/10 load1=Some(3.9189453125)
+files=2000 bytes=2048 width=10 pair=3 cell=plain-cold median_ready_ms=   3759.8 first_ms=   3760.3 clean=10/10 load1=Some(3.70361328125)
+files=2000 bytes=2048 width=10 pair=4 cell=plain-warm median_ready_ms=   2549.1 first_ms=   2531.7 clean=10/10 load1=Some(3.88720703125)
+files=2000 bytes=2048 width=10 pair=4 cell=clone-warm median_ready_ms=   5102.1 first_ms=   5219.3 clean=10/10 load1=Some(3.92333984375)
+files=2000 bytes=2048 width=10 pair=4 cell=plain-cold median_ready_ms=   3740.7 first_ms=   3737.2 clean=10/10 load1=Some(3.68896484375)
+files=2000 bytes=2048 width=10 pair=4 cell=clone-cold median_ready_ms=   4749.7 first_ms=   5489.9 clean=10/10 load1=Some(3.896484375)
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 190.76s
+
+=== rc=0 end 2026-12-07 03:22:31
+=== STAGE S4-large start 2026-12-07 03:22:31 uptime:  3:22  up 17:53, 3 users, load averages: 3.90 3.42 3.20
+    Finished `release` profile [optimized] target(s) in 0.03s
+     Running tests/latency_cold.rs (target/release/deps/latency_cold-a0a469ce6a84b846)
+
+running 1 test
+test record_e17_latency ... files=20 bytes=8388608 width=1 pair=0 cell=plain-warm median_ready_ms=    902.3 first_ms=    902.3 clean=5/5 load1=Some(3.45068359375)
+files=20 bytes=8388608 width=1 pair=0 cell=clone-warm median_ready_ms=   1076.6 first_ms=   1088.7 clean=5/5 load1=Some(3.24609375)
+files=20 bytes=8388608 width=1 pair=0 cell=plain-cold median_ready_ms=    984.1 first_ms=   1239.0 clean=5/5 load1=Some(2.97412109375)
+files=20 bytes=8388608 width=1 pair=0 cell=clone-cold median_ready_ms=   1086.6 first_ms=   1107.0 clean=5/5 load1=Some(2.744140625)
+files=20 bytes=8388608 width=1 pair=1 cell=clone-warm median_ready_ms=   1079.8 first_ms=   1079.8 clean=5/5 load1=Some(3.09521484375)
+files=20 bytes=8388608 width=1 pair=1 cell=plain-cold median_ready_ms=    976.4 first_ms=    854.9 clean=5/5 load1=Some(2.84619140625)
+files=20 bytes=8388608 width=1 pair=1 cell=clone-cold median_ready_ms=   1074.2 first_ms=   1105.1 clean=5/5 load1=Some(4.35205078125)
+files=20 bytes=8388608 width=1 pair=1 cell=plain-warm median_ready_ms=    900.2 first_ms=    968.5 clean=5/5 load1=Some(3.60888671875)
+files=20 bytes=8388608 width=1 pair=2 cell=plain-cold median_ready_ms=    984.8 first_ms=   1225.9 clean=5/5 load1=Some(3.44775390625)
+files=20 bytes=8388608 width=1 pair=2 cell=clone-cold median_ready_ms=   1086.2 first_ms=   1099.4 clean=5/5 load1=Some(3.04638671875)
+files=20 bytes=8388608 width=1 pair=2 cell=plain-warm median_ready_ms=    985.8 first_ms=    982.0 clean=5/5 load1=Some(3.04541015625)
+files=20 bytes=8388608 width=1 pair=2 cell=clone-warm median_ready_ms=   1080.2 first_ms=   1075.4 clean=5/5 load1=Some(2.890625)
+files=20 bytes=8388608 width=1 pair=3 cell=clone-cold median_ready_ms=   1073.0 first_ms=   1111.8 clean=5/5 load1=Some(2.54443359375)
+files=20 bytes=8388608 width=1 pair=3 cell=plain-warm median_ready_ms=    972.6 first_ms=    859.4 clean=5/5 load1=Some(2.306640625)
+files=20 bytes=8388608 width=1 pair=3 cell=clone-warm median_ready_ms=   1085.6 first_ms=   1087.1 clean=5/5 load1=Some(2.10498046875)
+files=20 bytes=8388608 width=1 pair=3 cell=plain-cold median_ready_ms=    976.5 first_ms=    860.2 clean=5/5 load1=Some(1.87158203125)
+files=20 bytes=8388608 width=1 pair=4 cell=plain-warm median_ready_ms=    977.1 first_ms=    680.4 clean=5/5 load1=Some(1.96484375)
+files=20 bytes=8388608 width=1 pair=4 cell=clone-warm median_ready_ms=   1074.2 first_ms=   1082.6 clean=5/5 load1=Some(1.81591796875)
+files=20 bytes=8388608 width=1 pair=4 cell=plain-cold median_ready_ms=    985.1 first_ms=   1240.1 clean=5/5 load1=Some(1.7880859375)
+files=20 bytes=8388608 width=1 pair=4 cell=clone-cold median_ready_ms=   1087.7 first_ms=   1086.2 clean=5/5 load1=Some(1.66650390625)
+files=20 bytes=8388608 width=10 pair=0 cell=plain-warm median_ready_ms=   1600.7 first_ms=   1603.7 clean=10/10 load1=Some(2.671875)
+files=20 bytes=8388608 width=10 pair=0 cell=clone-warm median_ready_ms=   2830.7 first_ms=   3525.0 clean=10/10 load1=Some(2.654296875)
+files=20 bytes=8388608 width=10 pair=0 cell=plain-cold median_ready_ms=   2444.2 first_ms=   2438.8 clean=10/10 load1=Some(3.11376953125)
+files=20 bytes=8388608 width=10 pair=0 cell=clone-cold median_ready_ms=   2866.3 first_ms=   2754.7 clean=10/10 load1=Some(3.02880859375)
+files=20 bytes=8388608 width=10 pair=1 cell=clone-warm median_ready_ms=   2830.2 first_ms=   2779.7 clean=10/10 load1=Some(3.1103515625)
+files=20 bytes=8388608 width=10 pair=1 cell=plain-cold median_ready_ms=   2440.2 first_ms=   2442.0 clean=10/10 load1=Some(4.38671875)
+files=20 bytes=8388608 width=10 pair=1 cell=clone-cold median_ready_ms=   2884.9 first_ms=   2965.4 clean=10/10 load1=Some(4.52099609375)
+files=20 bytes=8388608 width=10 pair=1 cell=plain-warm median_ready_ms=   1179.5 first_ms=   1222.4 clean=10/10 load1=Some(5.8125)
+files=20 bytes=8388608 width=10 pair=2 cell=plain-cold median_ready_ms=   2340.0 first_ms=   2322.9 clean=10/10 load1=Some(3.69921875)
+files=20 bytes=8388608 width=10 pair=2 cell=clone-cold median_ready_ms=   2839.7 first_ms=   1944.8 clean=10/10 load1=Some(3.36376953125)
+files=20 bytes=8388608 width=10 pair=2 cell=plain-warm median_ready_ms=   1193.2 first_ms=   1224.3 clean=10/10 load1=Some(3.1474609375)
+files=20 bytes=8388608 width=10 pair=2 cell=clone-warm median_ready_ms=   2873.4 first_ms=   2052.5 clean=10/10 load1=Some(3.05712890625)
+files=20 bytes=8388608 width=10 pair=3 cell=clone-cold median_ready_ms=   2885.5 first_ms=   2790.0 clean=10/10 load1=Some(4.25537109375)
+files=20 bytes=8388608 width=10 pair=3 cell=plain-warm median_ready_ms=   1440.9 first_ms=   1410.5 clean=10/10 load1=Some(4.24853515625)
+files=20 bytes=8388608 width=10 pair=3 cell=clone-warm median_ready_ms=   2856.0 first_ms=   3292.1 clean=10/10 load1=Some(4.23095703125)
+files=20 bytes=8388608 width=10 pair=3 cell=plain-cold median_ready_ms=   2398.3 first_ms=   2422.8 clean=10/10 load1=Some(4.22314453125)
+files=20 bytes=8388608 width=10 pair=4 cell=plain-warm median_ready_ms=   1338.2 first_ms=   1367.9 clean=10/10 load1=Some(3.720703125)
+files=20 bytes=8388608 width=10 pair=4 cell=clone-warm median_ready_ms=   2802.0 first_ms=   3495.5 clean=10/10 load1=Some(3.3818359375)
+files=20 bytes=8388608 width=10 pair=4 cell=plain-cold median_ready_ms=   2164.5 first_ms=   2178.9 clean=9/10 load1=Some(2.94140625)
+files=20 bytes=8388608 width=10 pair=4 cell=clone-cold median_ready_ms=   2872.7 first_ms=   3168.5 clean=10/10 load1=Some(3.24462890625)
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 497.49s
+
+=== rc=0 end 2026-12-07 03:30:48
+=== CALIBRATION 2026-12-07 03:30:48
+    Finished `release` profile [optimized] target(s) in 0.03s
+     Running tests/latency_cold.rs (target/release/deps/latency_cold-a0a469ce6a84b846)
+
+running 1 test
+test record_e17_calibration ... calibration {"cold":{"objects_bytes":3476113,"objects_files":2027,"objects_ms":309.3,"tree_bytes":4096029,"tree_files":2002,"tree_ms":301.4},"file_bytes":2048,"files":2000,"load1_after":3.064453125,"load1_before_timing":3.064453125,"load1_cell_start":3.064453125,"lock_wait_s":0.0,"noisy":false,"remount_ms":459.9,"rep":0,"rewarm":{"objects_bytes":3476113,"objects_files":2027,"objects_ms":39.6,"tree_bytes":4096029,"tree_files":2002,"tree_ms":33.2},"settled":true,"warm":{"objects_bytes":3476113,"objects_files":2027,"objects_ms":69.2,"tree_bytes":4096029,"tree_files":2002,"tree_ms":35.1}}
+calibration {"cold":{"objects_bytes":3476113,"objects_files":2027,"objects_ms":305.6,"tree_bytes":4096029,"tree_files":2002,"tree_ms":289.6},"file_bytes":2048,"files":2000,"load1_after":3.13916015625,"load1_before_timing":3.13916015625,"load1_cell_start":3.13916015625,"lock_wait_s":0.0,"noisy":false,"remount_ms":485.0,"rep":1,"rewarm":{"objects_bytes":3476113,"objects_files":2027,"objects_ms":40.0,"tree_bytes":4096029,"tree_files":2002,"tree_ms":32.8},"settled":true,"warm":{"objects_bytes":3476113,"objects_files":2027,"objects_ms":67.2,"tree_bytes":4096029,"tree_files":2002,"tree_ms":34.0}}
+calibration {"cold":{"objects_bytes":3476113,"objects_files":2027,"objects_ms":326.0,"tree_bytes":4096029,"tree_files":2002,"tree_ms":305.0},"file_bytes":2048,"files":2000,"load1_after":3.1279296875,"load1_before_timing":3.1279296875,"load1_cell_start":3.1279296875,"lock_wait_s":0.0,"noisy":false,"remount_ms":439.1,"rep":2,"rewarm":{"objects_bytes":3476113,"objects_files":2027,"objects_ms":40.3,"tree_bytes":4096029,"tree_files":2002,"tree_ms":35.1},"settled":true,"warm":{"objects_bytes":3476113,"objects_files":2027,"objects_ms":67.9,"tree_bytes":4096029,"tree_files":2002,"tree_ms":33.7}}
+calibration {"cold":{"objects_bytes":3476113,"objects_files":2027,"objects_ms":303.0,"tree_bytes":4096029,"tree_files":2002,"tree_ms":296.2},"file_bytes":2048,"files":2000,"load1_after":2.95751953125,"load1_before_timing":2.95751953125,"load1_cell_start":2.95751953125,"lock_wait_s":0.0,"noisy":false,"remount_ms":469.4,"rep":3,"rewarm":{"objects_bytes":3476113,"objects_files":2027,"objects_ms":38.0,"tree_bytes":4096029,"tree_files":2002,"tree_ms":32.2},"settled":true,"warm":{"objects_bytes":3476113,"objects_files":2027,"objects_ms":68.1,"tree_bytes":4096029,"tree_files":2002,"tree_ms":33.8}}
+calibration {"cold":{"objects_bytes":3476113,"objects_files":2027,"objects_ms":322.3,"tree_bytes":4096029,"tree_files":2002,"tree_ms":294.5},"file_bytes":2048,"files":2000,"load1_after":2.72021484375,"load1_before_timing":2.72021484375,"load1_cell_start":2.72021484375,"lock_wait_s":0.0,"noisy":false,"remount_ms":455.7,"rep":4,"rewarm":{"objects_bytes":3476113,"objects_files":2027,"objects_ms":41.7,"tree_bytes":4096029,"tree_files":2002,"tree_ms":35.3},"settled":true,"warm":{"objects_bytes":3476113,"objects_files":2027,"objects_ms":69.8,"tree_bytes":4096029,"tree_files":2002,"tree_ms":35.0}}
+calibration {"cold":{"objects_bytes":139027835,"objects_files":47,"objects_ms":75.2,"tree_bytes":167772189,"tree_files":22,"tree_ms":91.2},"file_bytes":8388608,"files":20,"load1_after":2.58203125,"load1_before_timing":2.58203125,"load1_cell_start":2.58203125,"lock_wait_s":0.0,"noisy":false,"remount_ms":372.5,"rep":0,"rewarm":{"objects_bytes":139027835,"objects_files":47,"objects_ms":13.6,"tree_bytes":167772189,"tree_files":22,"tree_ms":15.3},"settled":true,"warm":{"objects_bytes":139027835,"objects_files":47,"objects_ms":14.8,"tree_bytes":167772189,"tree_files":22,"tree_ms":16.1}}
+calibration {"cold":{"objects_bytes":139027835,"objects_files":47,"objects_ms":75.1,"tree_bytes":167772189,"tree_files":22,"tree_ms":90.3},"file_bytes":8388608,"files":20,"load1_after":2.65869140625,"load1_before_timing":2.455078125,"load1_cell_start":2.455078125,"lock_wait_s":0.0,"noisy":false,"remount_ms":367.0,"rep":1,"rewarm":{"objects_bytes":139027835,"objects_files":47,"objects_ms":13.6,"tree_bytes":167772189,"tree_files":22,"tree_ms":14.9},"settled":true,"warm":{"objects_bytes":139027835,"objects_files":47,"objects_ms":14.6,"tree_bytes":167772189,"tree_files":22,"tree_ms":16.3}}
+calibration {"cold":{"objects_bytes":139027835,"objects_files":47,"objects_ms":76.4,"tree_bytes":167772189,"tree_files":22,"tree_ms":87.4},"file_bytes":8388608,"files":20,"load1_after":2.525390625,"load1_before_timing":2.525390625,"load1_cell_start":2.525390625,"lock_wait_s":0.0,"noisy":false,"remount_ms":362.2,"rep":2,"rewarm":{"objects_bytes":139027835,"objects_files":47,"objects_ms":13.2,"tree_bytes":167772189,"tree_files":22,"tree_ms":14.5},"settled":true,"warm":{"objects_bytes":139027835,"objects_files":47,"objects_ms":14.6,"tree_bytes":167772189,"tree_files":22,"tree_ms":15.9}}
+calibration {"cold":{"objects_bytes":139027835,"objects_files":47,"objects_ms":74.5,"tree_bytes":167772189,"tree_files":22,"tree_ms":90.5},"file_bytes":8388608,"files":20,"load1_after":2.40283203125,"load1_before_timing":2.40283203125,"load1_cell_start":2.40283203125,"lock_wait_s":0.0,"noisy":false,"remount_ms":396.8,"rep":3,"rewarm":{"objects_bytes":139027835,"objects_files":47,"objects_ms":13.9,"tree_bytes":167772189,"tree_files":22,"tree_ms":15.1},"settled":true,"warm":{"objects_bytes":139027835,"objects_files":47,"objects_ms":14.7,"tree_bytes":167772189,"tree_files":22,"tree_ms":16.1}}
+calibration {"cold":{"objects_bytes":139027835,"objects_files":47,"objects_ms":74.1,"tree_bytes":167772189,"tree_files":22,"tree_ms":88.9},"file_bytes":8388608,"files":20,"load1_after":3.77294921875,"load1_before_timing":3.77294921875,"load1_cell_start":4.1015625,"lock_wait_s":0.0,"noisy":false,"remount_ms":398.2,"rep":4,"rewarm":{"objects_bytes":139027835,"objects_files":47,"objects_ms":13.6,"tree_bytes":167772189,"tree_files":22,"tree_ms":14.9},"settled":true,"warm":{"objects_bytes":139027835,"objects_files":47,"objects_ms":23.0,"tree_bytes":167772189,"tree_files":22,"tree_ms":44.5}}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 62.48s
+
+=== DONE 2026-12-07 03:31:51
