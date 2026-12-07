@@ -2,6 +2,8 @@
 
 #[allow(dead_code)] // Wired into repos.enroll, pause and resume once their results exist.
 mod enroll;
+#[allow(dead_code)] // Wired into the daemon's startup once the service owns a shared registry.
+mod reconcile;
 #[allow(dead_code)] // Wired into the server by item 2.2; handlers use more of it over time.
 mod registry;
 mod server;
