@@ -4,6 +4,27 @@
 
 Status: **format v1, written before the code** so the daemon reader can be built from it. The code follows this document; if the two differ, this document is the contract and the code is the bug. Format sections are normative; "Why" sections are explanation. Labels follow the [charter](../../swarm-charter.md) section 7. No timing or size-per-second figure is claimed; the sizes below are limits chosen, not measured.
 
+## Result
+
+Three gaps from [alpha-e2e](alpha-e2e.md), shim side, all in `crates/git-shim/` (plus one e2e test in `crates/conformance/tests/alpha_e2e.rs`). Results are [measured] on this host (macOS, Apple Git 2.50.1, debug build, `--test-threads=2`, host loaded); no timing or size-per-second figure is claimed.
+
+| Gap | What changed | Pinned by |
+|---|---|---|
+| 1 | A missing commit is Git's implicit `HEAD`, resolved by `handler::resolve_commit`; `start_point` stays `None`. `-b <name> <path>`, `--detach <path>` and `<path>` alone (a new branch named after the path) are taken over. `<path>` alone passes through when the branch exists (Git checks it out), the name is invalid, or a remote-tracking branch has that name (guessRemote). `-B`, `--force`, `--no-checkout`, `--orphan` and an unborn `HEAD` still go to plain Git | `clone_create`: `forms_without_a_commit_are_created_by_clones_and_equal_plain_git` (9 spellings, output, status, refs, worktree, `Managed`), `a_commit_less_form_on_a_detached_head_equals_plain_git`, `commit_less_requests_plain_git_refuses_or_decides_itself_get_plain_gits_answer` (13 refusals and delegations, byte-equal), `an_unborn_head_with_no_commit_is_plain_git`; `alpha_e2e`: `the_forms_without_a_commit_are_created_by_clones_and_equal_plain_git` replaces `known_gap_the_form_without_a_commit_is_plain_git` |
+| 2 | `TREEPOOL_GIT_SHIM_EXPLAIN=1` (exactly `1`) prints one `treepool-shim: ...` line to stderr: created, passed through (with the code and plain words), delegated (typed reason), or "did not finish". Default off | `explain_prints_one_line_and_changes_nothing_else` (9 situations: default output equals plain Git, with explain on stderr minus the line equals plain Git), `explain_is_off_unless_the_value_is_exactly_one` |
+| 3 | The spool of this document | `a_creation_appends_one_created_line_with_the_documented_fields`, `created_lines_name_the_form_and_the_target`, `a_backend_delegation_appends_a_delegated_line_with_the_typed_reason`, `flags_the_backend_cannot_reproduce_append_a_delegated_line`, `a_refusal_or_a_decline_is_a_declined_line_and_never_a_delegation`, `nothing_is_written_unless_the_repository_is_enabled`, `an_unwritable_spool_never_changes_git_or_fails_it` (file, symlink, directory, read-only), `a_fifo_in_place_of_the_spool_file_does_not_block_the_shim`, `the_spool_rotates_at_the_size_cap_and_keeps_two_files`, `a_launcher_label_that_is_not_plain_is_not_recorded`, `two_shims_at_once_append_whole_lines`; unit: `spool::tests`, `report::tests::every_delegate_reason_has_the_documented_wire_name` (each wire name must appear in this file) |
+
+[measured] `treepool-git-shim`: lib 50, `clone_create` 36, `shim` 25, `signals` 3, `conformance` 6, all passed; `treepool-conformance --test alpha_e2e` 4 passed.
+
+The explain line and the spool are written by the shim after the decision and never change what Git prints or returns: every test above compares against plain Git. The shim still never writes the index, never needs the daemon (D2), and writes nothing in a repository whose marker is not exactly `enabled`.
+
+### Not done, on purpose
+
+- **No daemon code.** The reader, the periodic and hinted reconcile and the ledger feed are DAEMON-1. The cursor and dedupe rules are in "Reading rules".
+- **Flag delegations cost one Git call.** A `worktree add` with `--force`, `-B`, `--orphan` or `--no-checkout` makes the shim ask Git for the common directory (one `git rev-parse`) so it can write the `delegated` line; nothing else the parser declines does. A bundled short flag (`-fd`) is not recognized and leaves no line [chosen].
+- **`-B` as a separate worktree form** is still not taken over: it needs plain Git's reset semantics.
+- `docs/alpha.md`, `scripts/alpha-smoke.sh` (UX-1) and `alpha-e2e.md` (history) still describe the commit-less form as a gap; I did not edit them.
+
 ## What it is
 
 After the shim handles or hands over a `worktree add` in an **enabled** repository, it appends one line of JSON to a small per-repository file. The daemon reads those files to learn about worktrees the shim made (so `inventory` and `status` need no pause and resume), to count delegations per typed reason, and to see which launcher called.
@@ -56,7 +77,9 @@ Per kind, in addition:
 | `declined` | the shim handed the request to plain Git for a reason that is **not** a typed delegation (the commit-ish names no commit, the path form is one the shim leaves to Git, a start point that may set up tracking, a bare repository, a refusal plain Git words itself such as a path that exists or a branch that exists) | `why` (string, a short snake_case code, see below; **not** an enum the daemon must know) |
 | `failed` | work began and did not finish (the unfinished worktree is kept and journaled, `Pending`) | `path` (string), `op` (string, the operation id, absent if none), `no_space` (boolean) |
 
-`declined.why` codes in v1: `not_resolvable`, `path_form`, `tracking_possible`, `bare_repository`, `repo_unreadable`, `refused_path_exists`, `refused_branch_in_use`, `refused_invalid_request`, `refused_volume_offline`, `refused_busy`, `refused_other`, `branch_exists`, `branch_name_invalid`, `remote_branch_guess`, `not_utf8`, `cancelled`. A reader must accept any other string.
+`declined.why` codes in v1 (only written for an enabled repository whose Git common directory the shim could read): `not_utf8`, `path_form`, `bare_repository`, `cancelled`, `not_resolvable` (the start point, or an unborn `HEAD`, names no commit), `tracking_possible`, `tracking_unknown`, `branch_exists` (`add <path>` would check an existing branch out), `branch_name_invalid`, `remote_branch_guess` (a remote-tracking branch has the name `add <path>` would derive), `refused_path_exists`, `refused_branch_in_use`, `refused_invalid_request`, `refused_volume_offline`, `refused_busy`, `refused_other`. A reader must accept any other string. A repository that is not enrolled or is paused gets no line at all, and neither does a request the parser leaves to Git without a flag the backend cannot reproduce (another subcommand, an unknown option): the shim does not even look at the repository then.
+
+A path or branch that is not valid UTF-8 is written with U+FFFD in place of each invalid byte (lossy).
 
 Example lines (wrapped here for reading; on disk each is one line):
 

@@ -9,9 +9,13 @@ an opted-in launcher, or a test, to place first on `PATH` deliberately.
 
 1. Parses repeated `-C <dir>`, repeated `-c <name=value>`, and the global flags
    `--no-pager`, `-P`, `--no-optional-locks`, `--no-lazy-fetch`, `--no-advice`.
-2. Recognizes exactly two `worktree add` forms:
-   - `worktree add --detach|-d <path> <commit>`
-   - `worktree add -b <branch> <path> <commit>`
+2. Recognizes exactly these `worktree add` forms (a missing commit is Git's
+   implicit `HEAD`):
+   - `worktree add --detach|-d <path> [<commit>]`
+   - `worktree add -b <branch> <path> [<commit>]`
+   - `worktree add <path>` (a new branch named after the path's last
+     component; an existing branch, an invalid name or a remote-tracking branch
+     of that name is Git's to handle)
 3. Hands a supported form to an `AddHandler` (`dispatch.rs`). The default
    handler, `PassThrough`, declines. There is no clone path here; item 1.5 and
    the daemon supply a handler later.
@@ -23,8 +27,8 @@ Passes through, by design: any other global option (`--git-dir`, `--work-tree`,
 `--bare`, `--namespace`, `--config-env`, unknown ones), other subcommands,
 `--force`, `-B`, `--no-checkout` (the Codex restore path), `--no-track`, `-q`,
 `--lock`, `--orphan`, abbreviated long options, `--`, empty or option-looking
-values, checkout of an existing branch (`add <path> <branch>`, Orchestrator's
-second shape), and an implicit `HEAD` (no commit given). Also any invocation
+values, and checkout of an existing branch (`add <path> <branch>`,
+Orchestrator's second shape). Also any invocation
 with a repository-redirecting variable set (`GIT_DIR`, `GIT_WORK_TREE`,
 `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, object-store variables, `GIT_NAMESPACE`,
 `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`).
@@ -72,3 +76,15 @@ temporary repositories and compares exit status and output on every
 passthrough, using the argument shapes in `docs/launcher-check.md`.
 `tests/signals.rs` kills a shim running the clone backend at every Git call and at every journal step and checks for leftover children and a recoverable state. `tests/conformance.rs` drives scenarios S1 and S2 through the shim as the
 runner's subject-arm Git.
+
+## Explain and the spool
+
+- `TREEPOOL_GIT_SHIM_EXPLAIN=1` (exactly `1`) prints one `treepool-shim: ...`
+  line to stderr saying why the shim passed through or that it created the
+  worktree. Off by default; the default output is plain Git's byte for byte.
+- In an **enabled** repository the shim appends one JSON line per
+  `worktree add` event to `<git common dir>/treepool/spool/events.jsonl`, for
+  the daemon to read. Best effort, never blocks or fails Git, size capped, no
+  repository contents. Format and reading rules:
+  [docs/gates/evidence/shim-spool.md](../../docs/gates/evidence/shim-spool.md).
+  `TREEPOOL_LAUNCHER=<name>` names the caller in those lines.
