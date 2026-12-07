@@ -9,6 +9,7 @@ mod enroll;
 #[allow(dead_code)] // read is for tests and the shim; the daemon only writes.
 mod marker;
 mod reconcile;
+mod recovery;
 #[allow(dead_code)] // Wired into the server by item 2.2; handlers use more of it over time.
 mod registry;
 mod remove;
