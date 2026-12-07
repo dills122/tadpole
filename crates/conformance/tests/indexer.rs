@@ -42,8 +42,8 @@ use treepool_conformance::swarm::{
 };
 use treepool_core::backend::{JournalReader, StorageBackend};
 use treepool_core::types::{
-    BackendError, BackendId, Candidate, Capability, CreateRequest, Expectation, ReclaimEstimate,
-    RecoveryReport, ReleaseReport, ReshareOutcome, ViewHandle, ViewReport,
+    BackendError, BackendId, Candidate, Capability, CreateOutcome, CreateRequest, Expectation,
+    ReclaimEstimate, RecoveryReport, ReleaseReport, ReshareOutcome, ViewHandle, ViewReport,
 };
 
 // ---------------------------------------------------------------------------
@@ -376,7 +376,7 @@ impl StorageBackend for Timed<'_> {
     fn probe(&self, volume: &Path) -> Result<Capability, BackendError> {
         self.inner.probe(volume)
     }
-    fn create_view(&self, req: &CreateRequest) -> Result<ViewHandle, BackendError> {
+    fn create_view(&self, req: &CreateRequest) -> Result<CreateOutcome, BackendError> {
         self.first_call
             .lock()
             .unwrap()
