@@ -234,3 +234,15 @@ The owner approved the [D3c change request](gates/evidence/d3c-change-request.md
 - **7. Reclaim slot:** `ReclaimEstimate` carries the `unmeasurable` slot.
 
 Approval makes W4 an approved gate window for this one change only. D3c is not started by this entry: it still waits for every W1 to W3 code item to be merged or stopped. The earlier text of the change request, the backlog and the charter is unchanged.
+
+## 2026-12-06 Product name Tadpole adopted, and vocabulary scope
+
+Decided 2026-12-06 by the owner, answering the orchestrator's questions in private chat; relayed to the worker by the coordinating orchestrator (session treepool-1) in a brief kept outside Git. No source id is assigned yet. The full record is [naming.md](naming.md).
+
+- **Name:** the product is **Tadpole**. Adopted, availability on crates.io, Homebrew, GitHub and trademark **unchecked**. New user-facing strings and documents say Tadpole.
+- **Internal identifiers stay `treepool`** (crates, binary, the `treepool/0` protocol string, the `<git common dir>/treepool/` paths, the app bundle) until a **single rename PR (R1) after Gate 1**, before W6. Nothing mechanical is renamed before then.
+- **Vocabulary:** Pond (repository registry), Silt (storage backend), Hatchery (create path), Ripple (events), Skimmer (removal and cleanup) are documentation and internal names only. The UI and CLI say "worktree" and "repository". Clutch (batch create) is post-MVP.
+- **Not adopted** from the [greenfield proposal](design/tadpole-naming-proposal.md): REST `/v1` routes, mount, unmount, lease, overlay and materialize in the MVP, "tadpole" as the noun for a worktree. The proposal is superseded by [the tech design](design/tech-design.md) where they conflict.
+- **Also decided the same day:** the alpha lane (1.6b, 2.2b, 2.5, a savings demo) starts now, in parallel with D3c. That is recorded in the backlog, not here.
+
+This entry changes no frozen contract and no measured number. R1 needs its own owner-approved change request, because it touches frozen files ([backlog v2, R1](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#r1-rename-to-tadpole-after-gate-1-and-the-availability-check)).
