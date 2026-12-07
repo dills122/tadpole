@@ -1,0 +1,6 @@
+# CI run 47743274031 (PR #66) attempt 1: Swift DaemonClientTests flake, log lines kept verbatim
+955:check	sct Case '-[TreepoolClientTests.DaemonClientTests testDaemonClosingDuringTheHandshakeFailsFastNotAfterTheRequestTimeout]' started.
+956:check	scers/runner/work/treepool/treepool/app/Tests/TreepoolClientTests/DaemonClientTests.swift:332: error: -[TreepoolClientTests.DaemonClientTests testDaemonClosingDuringTheHandshakeFailsFastNotAfterTheRequestTimeout] : failed - timed out waiting for stream value
+957:check	scers/runner/work/treepool/treepool/app/Tests/TreepoolClientTests/DaemonClientTests.swift:13: error: -[TreepoolClientTests.DaemonClientTests testDaemonClosingDuringTheHandshakeFailsFastNotAfterTheRequestTimeout] : failed: caught error: "the daemon did not answer in time"
+958:check	sct Case '-[TreepoolClientTests.DaemonClientTests testDaemonClosingDuringTheHandshakeFailsFastNotAfterTheRequestTimeout]' failed (2.302 seconds).
+992:check	scxecuted 23 tests, with 2 failures (1 unexpected) in 3.791 (3.798) seconds

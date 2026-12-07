@@ -1,0 +1,11 @@
+# Swift testManyDroppedHandshakesAllFailFastNone BEFORE the TestDaemon fix (daemon drops with shutdown only).
+# 6000 handshake drops per run, each bounded to 2 s; stalled = iteration indexes whose client never saw the daemon close.
+# [measured] load1 about 19 (other workers; no burners of mine). Verbatim from the runs:
+run=1 stalled [4250, 4274, 5384]
+run=2 stalled [771, 2049, 5585]
+run=3 stalled [861, 898, 1555, 1566, 5329]
+run=4 stalled [2100, 5944]
+# Earlier, 2000 drops per run: run=1 stalled [1136, 1894]; runs 2 and 3 had none.
+# Single-test harness (temporary, not committed), 20000 iterations, no burners, load1 9 to 11:
+#   23 stalls and 29 stalls (0.115% and 0.145%); client state at the stall: connecting(attempt: 0), daemon saw diagnostics.status.
+#   Tracing showed the daemon did shutdown(fd) with rc=0 and the client's blocking read() never returned.
