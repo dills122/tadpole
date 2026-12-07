@@ -1,0 +1,2436 @@
+//! Crash recovery of creations and re-share batches (backlog item 1.11).
+//!
+//! [`CloneBackend::recover_repo`](crate::clone::backend::CloneBackend::recover_repo)
+//! settles what a dead process left in one repository. The file journal and the
+//! operation records ([`crate::clone::journal`]) say *which* operations were
+//! interrupted and what they meant to do; **the disk says how far each got**.
+//! Recovery acts on what it can prove from the disk and the journal, and leaves
+//! everything else exactly as found, reported.
+//!
+//! # The rules
+//!
+//! 1. **Only a dead owner's operation is touched.** An operation id starts with
+//!    its process id and a timestamp ([`owner_of`]). A live process, or an
+//!    operation this process is running on another thread ([`Active`]), is left
+//!    alone. A process id that now belongs to a process that started *after* the
+//!    operation did is recycled, not the owner. An id that cannot be read is
+//!    reported.
+//! 2. **Nothing is deleted without proof.** What recovery deletes: scaffolding
+//!    named after the dead operation (its staging directory, its private index
+//!    file, its empty hidden-build directories); the kept original of a re-share
+//!    swap, only when it is byte-identical to the file at the path and no process
+//!    holds either; the operation's own record, only when the operation is
+//!    settled. Nothing else is ever unlinked: not an edit, not a staged change,
+//!    not a half-written file, not Git's registration.
+//! 3. **Nothing is guessed from the journal alone.** A journal `Done` is a claim
+//!    the disk must back. The journal is annotated afterwards: every step recovery
+//!    settled is closed (`Done`, or `Undone` for a rollback), so the trait-level
+//!    report and a second run agree. A journal failure is returned, never
+//!    swallowed; every action is idempotent from the disk, so the retry finishes.
+//!
+//! # A creation
+//!
+//! | what the disk shows | action |
+//! |---|---|
+//! | nothing registered, nothing on disk, `register` never `Done` | **rolled back**: our scaffolding and the record go; `register` is `Undone` |
+//! | registered or `register Done`, but the tree is gone and its parent exists | **rolled back**: someone removed it outside the service; Git's registration is left for Git (never pruned here) |
+//! | the same, but the parent is gone too | **left pending**: an offline volume is never a deletion cue |
+//! | a directory at our name or hidden path that Git does not list | **reported** (`Unregistered`); nothing touched |
+//! | a hidden build moved but its links not yet repaired (`git worktree move` cut in half) | `git worktree repair`, then as below |
+//! | registered, tree present | **resume**, below |
+//!
+//! **Resume.** Staging is ours and is dropped. The index is built privately and
+//! published by exclusive link, as creation does; an existing index must equal
+//! `HEAD` (before `fill` was `Done`, anything else is somebody's staged work and
+//! is **reported**). After the stat data is refreshed, every tracked file must
+//! either match the index or be missing: a missing one is written by
+//! `checkout-index` **without `-f`**; one that differs is an edit or a torn write,
+//! **kept and reported** (the creation then stays `Pending` until a person
+//! resolves it, after which recovery finishes it). After `fill` was `Done`, any
+//! difference is an edit made since, and finishing does not look at it. A hidden
+//! build is then moved to its final name (an occupied name is **reported**), the
+//! managed marker is written and the record removed, in creation's own order.
+//! A stale `index.lock` is **reported**, never removed: another Git may hold it.
+//!
+//! # A re-share batch
+//!
+//! Re-share swaps a file with a verified clone and keeps the original at
+//! `<state>/swap/<op>/<i>`, where `i` is the file's place in the record. After a
+//! crash each file is in one of two states: untouched (or settled), or both
+//! copies on disk. Recovery settles a pair only when the two files are regular,
+//! equal in size and **byte-identical**, and a scan of every process's open files
+//! and writable mappings shows nobody holds either (a scan that could not see
+//! everything counts as held). It then removes the kept copy: whichever side it
+//! was, the file at the path is whole and the bytes exist nowhere else less. A
+//! pair that differs (an edit landed), is held, lost one side, or cannot be read
+//! is **kept as both copies and reported**. The record, and the view's `Pending`
+//! state, stay until every file is settled.
+//!
+//! # Limits
+//!
+//! - The frozen trait method [`StorageBackend::recover`](crate::backend::StorageBackend::recover)
+//!   receives only a journal, which names no repository, so it cannot act: it
+//!   reports. `recover_repo` is the acting entry point and needs the repository.
+//! - Recovery runs Git without the caller's `-c` overrides, which the record does
+//!   not keep. It writes only files that are missing, and refuses to when the
+//!   effective configuration or attributes would transform them.
+//! - A tree at the final name that Git lists is taken to be the dead operation's
+//!   because the record says so. If someone removed it and made another worktree
+//!   of the same name before recovery ran, that one would be finished (marked
+//!   managed) as well; before `fill` was `Done` its index must still equal `HEAD`.
+//! - A branch that `git worktree add -b` created before the process died is not
+//!   removed by a rollback; a retry then reports `BranchInUse`, visibly.
+//! - Process identity is the id and start time. A clock set back across a crash
+//!   could make a dead owner look alive (the safe direction).
+//! - Power-loss behaviour is the journal's ([`crate::clone::journal`]); recovery
+//!   adds no new durability claim. [unverified]: no test cuts power.
+
+use std::collections::{BTreeSet, HashSet};
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use crate::backend::JournalReader;
+use crate::clone::backend::{
+    anchor_of, canon, exists, git_dir_of, is_enospc, run_git, RepoLock, RunError, RunOut, MARKER,
+};
+use crate::clone::journal::{
+    classify, ensure_state_dirs, remove_op_record, scan_op_records, state_dir, write_durable,
+    FileJournal, OpRecord, RecordState,
+};
+use crate::clone::publish;
+use crate::clone::reshare::{self, FileId, HolderScan};
+use crate::git::{Git, Worktree};
+use crate::types::{BackendError, JournalEntry, JournalState, OpId, RecoveryReport};
+
+/// What recovery did with one operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// A creation was completed (published, marker written, record removed), or
+    /// a re-share batch was settled. The operation is over.
+    Finished,
+    /// The operation had built nothing that still exists. Its scaffolding and
+    /// record are gone and its steps are `Undone`.
+    RolledBack,
+    /// Not touched: a live owner, or an offline volume.
+    LeftPending(Pending),
+    /// Needs a person. Everything it touched is as it was found.
+    Reported(Reason),
+}
+
+/// Why an operation was left alone, untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pending {
+    /// The process that started it is running (or this process is running it).
+    OwnerRunning,
+    /// Its worktree's parent is unreachable: possibly an offline volume.
+    VolumeOffline,
+}
+
+/// Why an operation needs a person. Paths are relative to the worktree unless
+/// the final name itself is meant. No file contents, ever.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reason {
+    /// The record or the operation id cannot be read or is not plausible.
+    UnreadableRecord,
+    /// Files (or the final name) that hold something recovery did not write.
+    Preserved(Vec<PathBuf>),
+    /// The index holds changes that are not `HEAD`.
+    StagedChange,
+    /// `index.lock` exists: possibly a live Git.
+    IndexLocked,
+    /// A directory is at our name but Git does not list it.
+    Unregistered,
+    /// Re-share files with both copies kept (or entries recovery does not
+    /// understand), relative to the worktree.
+    BothCopies(Vec<PathBuf>),
+    /// The files to write would be transformed by configuration or attributes.
+    Transformed,
+    /// Anything else that stopped recovery, in words.
+    Failed(String),
+}
+
+/// One operation and what was done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handled {
+    pub op_id: OpId,
+    pub action: Action,
+}
+
+/// Result of [`CloneBackend::recover_repo`](crate::clone::backend::CloneBackend::recover_repo).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recovered {
+    /// Every operation in the journal, settled as the journal now says. An
+    /// operation recovery could not settle is in `needs_attention`.
+    pub report: RecoveryReport,
+    /// What this run did, per operation it had to act on. A second run on a
+    /// settled repository has nothing here.
+    pub handled: Vec<Handled>,
+}
+
+pub(crate) struct Env<'a> {
+    pub git: &'a Git,
+    pub common: &'a Path,
+    /// The policy of the re-share scan (the backend's configuration).
+    pub ignore_unreadable: bool,
+    pub scan: &'a dyn Fn(&HashSet<FileId>, bool) -> HolderScan,
+}
+
+// ---------------------------------------------------------------------------
+// Who owns an operation
+// ---------------------------------------------------------------------------
+
+/// Who runs an operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Owner {
+    /// Provably not running.
+    Dead,
+    /// Running, or not provably dead.
+    Alive,
+    /// The id does not parse.
+    Unknown,
+}
+
+static ACTIVE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Marks an operation of this process as running until dropped. A creation that
+/// returned (even with `NeedsRecovery`) is no longer running.
+pub(crate) struct Active(String);
+
+impl Active {
+    pub(crate) fn enter(op: &OpId) -> Active {
+        ACTIVE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(op.to_string());
+        Active(op.to_string())
+    }
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        let mut v = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(i) = v.iter().position(|o| *o == self.0) {
+            v.swap_remove(i);
+        }
+    }
+}
+
+fn is_active(op: &OpId) -> bool {
+    ACTIVE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|o| o == op.as_str())
+}
+
+/// `pid-nanos-counter` (hex), as `new_op_id` writes it.
+fn parse_op_id(op: &OpId) -> Option<(u32, u128)> {
+    let mut it = op.as_str().split('-');
+    let (pid, nanos, _, None) = (it.next()?, it.next()?, it.next()?, it.next()) else {
+        return None;
+    };
+    let pid = u32::from_str_radix(pid, 16).ok()?;
+    let nanos = u128::from_str_radix(nanos, 16).ok()?;
+    (pid != 0 && pid <= i32::MAX as u32).then_some((pid, nanos))
+}
+
+/// Start time of `pid` in nanoseconds since the epoch, and whether it is a
+/// zombie (dead, waiting to be reaped). `None` if the kernel will not say.
+fn process_start(pid: u32) -> Option<(u128, bool)> {
+    // SAFETY: a zeroed plain-data struct the kernel fills.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: `info` is `size` bytes and lives for the call.
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            std::ptr::addr_of_mut!(info).cast(),
+            size,
+        )
+    };
+    if got != size {
+        return None;
+    }
+    let start = u128::from(info.pbi_start_tvsec) * 1_000_000_000
+        + u128::from(info.pbi_start_tvusec) * 1_000;
+    // `SZOMB`.
+    Some((start, info.pbi_status == 5))
+}
+
+pub(crate) fn owner_of(op: &OpId) -> Owner {
+    let Some((pid, nanos)) = parse_op_id(op) else {
+        return Owner::Unknown;
+    };
+    if pid == std::process::id() {
+        // Our own operations: running only if some thread of ours is in it.
+        return if is_active(op) {
+            Owner::Alive
+        } else {
+            Owner::Dead
+        };
+    }
+    // SAFETY: signal 0 only asks whether the process exists.
+    if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 {
+        return match io::Error::last_os_error().raw_os_error() {
+            Some(libc::ESRCH) => Owner::Dead,
+            // EPERM: it exists, and is somebody else's.
+            _ => Owner::Alive,
+        };
+    }
+    match process_start(pid) {
+        // Dead and unreaped, or a process that started after the operation did:
+        // the id was recycled.
+        Some((start, zombie)) if zombie || start > nanos => Owner::Dead,
+        _ => Owner::Alive,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The run
+// ---------------------------------------------------------------------------
+
+/// Why a handler stopped before the operation was settled.
+enum Stop {
+    Report(Reason),
+    Pending(Pending),
+    Fatal(BackendError),
+}
+
+impl From<BackendError> for Stop {
+    fn from(e: BackendError) -> Self {
+        Stop::Fatal(e)
+    }
+}
+
+impl From<Reason> for Stop {
+    fn from(r: Reason) -> Self {
+        Stop::Report(r)
+    }
+}
+
+fn fail(what: impl std::fmt::Display) -> Stop {
+    Stop::Report(Reason::Failed(what.to_string()))
+}
+
+fn io_fail(context: &str, e: &io::Error) -> Stop {
+    fail(format!("{context}: {}", e.kind()))
+}
+
+type Step<T> = Result<T, Stop>;
+
+/// What the journal says about one operation: its steps in first-seen order,
+/// each with its latest state.
+struct Steps(Vec<(String, JournalState)>);
+
+impl Steps {
+    fn of(entries: &[JournalEntry], op: &OpId) -> Steps {
+        let mut v: Vec<(String, JournalState)> = Vec::new();
+        for e in entries.iter().filter(|e| e.op_id == *op) {
+            match v.iter_mut().find(|(s, _)| *s == e.step) {
+                Some((_, st)) => *st = e.state,
+                None => v.push((e.step.clone(), e.state)),
+            }
+        }
+        Steps(v)
+    }
+
+    fn done(&self, step: &str) -> bool {
+        self.0
+            .iter()
+            .any(|(s, st)| s == step && *st == JournalState::Done)
+    }
+}
+
+struct Rx<'a> {
+    env: &'a Env<'a>,
+    journal: FileJournal,
+    anchor: PathBuf,
+}
+
+impl Rx<'_> {
+    fn list(&self) -> Step<Vec<Worktree>> {
+        self.env
+            .git
+            .worktree_list(&self.anchor)
+            .map_err(|e| fail(format!("list worktrees: {e}")))
+    }
+
+    fn git_in(&self, git: &Git, cwd: &Path, args: &[&str], stdin: Option<&[u8]>) -> Step<RunOut> {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        match run_git(git, cwd, &args, stdin, None) {
+            Ok(out) => Ok(out),
+            Err(RunError::Cancelled) => Err(fail("git cancelled")),
+            Err(RunError::Io(k)) => Err(fail(format!("git io error: {k}"))),
+        }
+    }
+
+    /// Runs Git; anything but exit 0 stops recovery on this operation.
+    fn git_ok(&self, cwd: &Path, args: &[&str], stdin: Option<&[u8]>) -> Step<Vec<u8>> {
+        let out = self.git_in(self.env.git, cwd, args, stdin)?;
+        if out.code == Some(0) {
+            Ok(out.stdout)
+        } else {
+            Err(fail(format!(
+                "git {} exited {:?}: {}",
+                args.first().copied().unwrap_or_default(),
+                out.code,
+                out.stderr.lines().next().unwrap_or_default()
+            )))
+        }
+    }
+
+    fn append(&self, op: &OpId, step: &str, state: JournalState) -> Result<(), BackendError> {
+        self.journal.append(op, step, state)
+    }
+
+    /// The operation is over: every step still at `Intent` is settled, and the
+    /// terminal step is `Done`, so the trait-level report calls it complete.
+    fn close_completed(
+        &self,
+        op: &OpId,
+        steps: &Steps,
+        terminal: &str,
+    ) -> Result<(), BackendError> {
+        for (step, state) in &steps.0 {
+            if *state == JournalState::Intent && step != terminal {
+                self.append(op, step, JournalState::Done)?;
+            }
+        }
+        if !steps.done(terminal) {
+            self.append(op, terminal, JournalState::Done)?;
+        }
+        Ok(())
+    }
+
+    /// The operation built nothing that remains: every step is `Undone`.
+    fn close_rolled_back(&self, op: &OpId, steps: &Steps) -> Result<(), BackendError> {
+        if steps.0.is_empty() {
+            return self.append(op, "register", JournalState::Undone);
+        }
+        for (step, state) in &steps.0 {
+            if *state != JournalState::Undone {
+                self.append(op, step, JournalState::Undone)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Serializes recoveries of one repository, across threads and processes.
+struct RecoveryLock {
+    _file: File,
+}
+
+impl RecoveryLock {
+    fn acquire(common: &Path) -> Result<Self, BackendError> {
+        let io = |context: &'static str| {
+            move |e: io::Error| BackendError::Io {
+                kind: e.kind(),
+                context: context.into(),
+            }
+        };
+        ensure_state_dirs(common).map_err(io("create state directory"))?;
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(state_dir(common).join("recovery.lock"))
+            .map_err(io("open recovery lock"))?;
+        loop {
+            // SAFETY: valid descriptor owned by `file`.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                return Ok(Self { _file: file });
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(io("take recovery lock")(e));
+            }
+        }
+    }
+}
+
+pub(crate) fn run(env: &Env<'_>) -> Result<Recovered, BackendError> {
+    let state = state_dir(env.common);
+    let journal = FileJournal::at(state.join("journal.log"));
+    if !state.is_dir() {
+        // Nothing was ever journaled here.
+        return Ok(Recovered {
+            report: classify(&journal.entries()?),
+            handled: Vec::new(),
+        });
+    }
+    let _lock = RecoveryLock::acquire(env.common)?;
+    let scan = scan_op_records(env.common);
+    if scan.unreadable_dir {
+        return Err(BackendError::Journal("read: operation records".into()));
+    }
+    // A damaged journal is an error: nothing is guessed from it.
+    let logged = journal.logged()?;
+    let (_, anchor) = anchor_of(env.git, env.common)?;
+    let rx = Rx {
+        env,
+        journal,
+        anchor,
+    };
+
+    let mut handled: Vec<Handled> = Vec::new();
+    for (op, record) in &scan.records {
+        let steps = Steps::of(&logged, op);
+        let outcome = match owner_of(op) {
+            Owner::Alive => Err(Stop::Pending(Pending::OwnerRunning)),
+            Owner::Unknown => Err(Stop::Report(Reason::UnreadableRecord)),
+            Owner::Dead => match record {
+                RecordState::Unknown => Err(Stop::Report(Reason::UnreadableRecord)),
+                RecordState::Known(r) if r.kind == "create" => create_op(&rx, op, r, &steps),
+                RecordState::Known(r) => reshare_op(&rx, op, r, &steps),
+            },
+        };
+        let action = match outcome {
+            Ok(a) => a,
+            Err(Stop::Report(r)) => Action::Reported(r),
+            Err(Stop::Pending(p)) => Action::LeftPending(p),
+            Err(Stop::Fatal(e)) => return Err(e),
+        };
+        handled.push(Handled {
+            op_id: op.clone(),
+            action,
+        });
+    }
+    finish_journal_only(&rx, &logged, &scan.records, &mut handled)?;
+    orphan_swap_dirs(&rx, &scan.records, &mut handled);
+
+    // The report is the journal as it now stands; an operation recovery could
+    // not settle is never reported complete.
+    let mut report = classify(&rx.journal.entries()?);
+    for h in &handled {
+        if matches!(h.action, Action::LeftPending(_) | Action::Reported(_)) {
+            report.completed.retain(|o| *o != h.op_id);
+            report.rolled_back.retain(|o| *o != h.op_id);
+            if !report.needs_attention.contains(&h.op_id) {
+                report.needs_attention.push(h.op_id.clone());
+            }
+        }
+    }
+    Ok(Recovered { report, handled })
+}
+
+// ---------------------------------------------------------------------------
+// A creation
+// ---------------------------------------------------------------------------
+
+fn lstat(p: &Path) -> io::Result<fs::Metadata> {
+    fs::symlink_metadata(p)
+}
+
+fn create_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Action> {
+    let final_path = rec.worktree.as_path();
+    let op_dir = rec.staging.as_path();
+    let common = rx.env.common;
+    // The record is ours only if it says what creation writes: a scratch
+    // directory named for this operation beside the final path.
+    let Some(name) = final_path.file_name() else {
+        return Err(Reason::UnreadableRecord.into());
+    };
+    let want = format!(".treepool-stage-{op}");
+    if op_dir.file_name() != Some(OsStr::new(&want)) || op_dir.parent() != final_path.parent() {
+        return Err(Reason::UnreadableRecord.into());
+    }
+    let holder = op_dir.join("tree");
+    let hidden_tree = holder.join(name);
+
+    let mut listed = rx.list()?;
+    let at = |listed: &[Worktree], p: &Path| listed.iter().any(|w| canon(&w.path) == canon(p));
+    // `git worktree move` renames the directory and then fixes the links. If the
+    // process died between, the tree is at the final name and Git still lists
+    // the hidden one: `repair` rewrites the links from the worktree's own `.git`.
+    if at(&listed, &hidden_tree)
+        && !exists(&hidden_tree)
+        && exists(final_path)
+        && !at(&listed, final_path)
+    {
+        rx.git_ok(
+            &rx.anchor,
+            &["worktree", "repair", &final_path.to_string_lossy()],
+            None,
+        )?;
+        listed = rx.list()?;
+    }
+    let (reg_final, reg_hidden) = (at(&listed, final_path), at(&listed, &hidden_tree));
+    let (on_final, on_hidden) = (exists(final_path), exists(&hidden_tree));
+    let tree = if reg_hidden && on_hidden {
+        Some((hidden_tree.clone(), true))
+    } else if reg_final && on_final {
+        Some((final_path.to_path_buf(), false))
+    } else {
+        None
+    };
+    let Some((tree, hidden)) = tree else {
+        if on_final || on_hidden {
+            // A directory is at our name and Git does not list it: theirs.
+            return Err(Reason::Unregistered.into());
+        }
+        let registered = reg_final || reg_hidden;
+        if !registered && !steps.done("register") {
+            return roll_back(rx, op, rec, steps, &hidden_tree);
+        }
+        // Registered or once registered, and the tree is gone. If the place it
+        // lived in is still there, someone removed it: nothing is left to build.
+        // If not, the volume may be offline, which is never a deletion cue.
+        return if final_path.parent().is_some_and(Path::is_dir) {
+            roll_back(rx, op, rec, steps, &hidden_tree)
+        } else {
+            Err(Stop::Pending(Pending::VolumeOffline))
+        };
+    };
+
+    let admin = git_dir_of(&tree).ok_or_else(|| fail("worktree .git unreadable"))?;
+    if exists(&admin.join("index.lock")) {
+        return Err(Reason::IndexLocked.into());
+    }
+    drop_scaffolding(op_dir, &hidden_tree).map_err(|e| io_fail("staging cleanup", &e))?;
+    let fill_done = steps.done("fill");
+    build_index(rx, op, &tree, &admin, fill_done)?;
+    // Staging links are gone, so the refresh sees the final stat data.
+    refresh(rx, &tree)?;
+    if !fill_done {
+        complete_files(rx, &tree)?;
+    }
+
+    // Publish.
+    let tree = if hidden {
+        let _lock = RepoLock::acquire(common)?;
+        if exists(final_path) {
+            return Err(Reason::Preserved(vec![final_path.to_path_buf()]).into());
+        }
+        rx.git_ok(
+            &rx.anchor,
+            &[
+                "worktree",
+                "move",
+                &tree.to_string_lossy(),
+                &final_path.to_string_lossy(),
+            ],
+            None,
+        )?;
+        final_path.to_path_buf()
+    } else {
+        tree
+    };
+    let admin = git_dir_of(&tree).ok_or_else(|| fail("worktree .git unreadable"))?;
+    // Creation's own last step, in its own order: marker, then record.
+    write_durable(
+        &admin.join(MARKER),
+        format!("backend=clone\nop={op}\n").as_bytes(),
+        "marker",
+    )
+    .map_err(|e| io_fail("managed marker", &e))?;
+    // The journal is closed while the record still exists: a failure here leaves
+    // the operation visible, and the retry does this again. Closing it after the
+    // record was removed would leave a complete tree that nothing re-examines.
+    rx.close_completed(op, steps, "finish")?;
+    remove_record(common, op)?;
+    drop_scaffolding(op_dir, &hidden_tree).map_err(|e| io_fail("scaffolding", &e))?;
+    Ok(Action::Finished)
+}
+
+fn remove_record(common: &Path, op: &OpId) -> Step<()> {
+    match remove_op_record(common, op) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io_fail("operation record", &e)),
+    }
+}
+
+/// Nothing built remains: take our scaffolding and the record away.
+fn roll_back(
+    rx: &Rx<'_>,
+    op: &OpId,
+    rec: &OpRecord,
+    steps: &Steps,
+    hidden_tree: &Path,
+) -> Step<Action> {
+    drop_scaffolding(&rec.staging, hidden_tree).map_err(|e| io_fail("scaffolding", &e))?;
+    rx.close_rolled_back(op, steps)?;
+    remove_record(rx.env.common, op)?;
+    Ok(Action::RolledBack)
+}
+
+/// Removes the scratch space of one operation. It is named for the operation,
+/// beside the final path, and holds only our staged clones and (hidden) empty
+/// directories; the hidden tree itself is never inside what is removed.
+fn drop_scaffolding(op_dir: &Path, hidden_tree: &Path) -> io::Result<()> {
+    if lstat(op_dir).is_err() {
+        return Ok(());
+    }
+    let result = if exists(hidden_tree) {
+        // The tree still lives in here: only the staging area goes.
+        let stage = op_dir.join("stage");
+        if lstat(&stage).is_ok() {
+            fs::remove_dir_all(stage)
+        } else {
+            Ok(())
+        }
+    } else {
+        fs::remove_dir_all(op_dir)
+    };
+    match result {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// The index is built privately and published by exclusive link, as creation
+/// does. An index that exists is somebody's, or ours; before `fill` was `Done`
+/// it must equal `HEAD` to be treated as ours.
+fn build_index(rx: &Rx<'_>, op: &OpId, tree: &Path, admin: &Path, fill_done: bool) -> Step<()> {
+    let index = admin.join("index");
+    let private = admin.join(format!("index.treepool-{op}"));
+    // Named for this operation, derived from `HEAD`, never read by anyone.
+    let _ = fs::remove_file(&private);
+    if !exists(&index) {
+        if fill_done {
+            return Err(fail("index missing after fill"));
+        }
+        let git = rx.env.git.clone().env("GIT_INDEX_FILE", &private);
+        let built = rx
+            .git_in(&git, tree, &["read-tree", "HEAD"], None)
+            .and_then(|out| {
+                if out.code == Some(0) {
+                    Ok(())
+                } else {
+                    Err(fail(format!("read-tree exited {:?}", out.code)))
+                }
+            });
+        let linked = built.and_then(|()| match publish::link_exclusive(&private, &index) {
+            Ok(()) => Ok(()),
+            // Somebody staged something first. It is theirs.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                Err(Stop::Report(Reason::StagedChange))
+            }
+            Err(e) if is_enospc(&e) => Err(fail("no space left on device")),
+            Err(e) => Err(io_fail("publish index", &e)),
+        });
+        let _ = fs::remove_file(&private);
+        return linked;
+    }
+    if fill_done {
+        return Ok(());
+    }
+    let out = rx.git_in(
+        rx.env.git,
+        tree,
+        &["diff-index", "--cached", "--quiet", "HEAD"],
+        None,
+    )?;
+    match out.code {
+        Some(0) => Ok(()),
+        Some(1) => Err(Reason::StagedChange.into()),
+        other => Err(fail(format!("diff-index exited {other:?}"))),
+    }
+}
+
+/// `update-index --refresh`. Exit 1 means "some file differs from the index",
+/// which is status, not failure.
+fn refresh(rx: &Rx<'_>, tree: &Path) -> Step<()> {
+    let out = rx.git_in(rx.env.git, tree, &["update-index", "-q", "--refresh"], None)?;
+    match out.code {
+        Some(0 | 1) => Ok(()),
+        other => Err(fail(format!(
+            "update-index exited {other:?}: {}",
+            out.stderr.lines().next().unwrap_or_default()
+        ))),
+    }
+}
+
+/// Tracked files that differ from the index: `(missing, differing)`, by path.
+fn differences(rx: &Rx<'_>, tree: &Path) -> Step<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let out = rx.git_ok(tree, &["diff-files", "--name-only", "-z"], None)?;
+    let (mut missing, mut differing) = (Vec::new(), Vec::new());
+    for raw in out.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let rel = PathBuf::from(OsStr::from_bytes(raw));
+        match lstat(&tree.join(&rel)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push(rel),
+            // Present (an edit, a torn write) or blocked by a file where a
+            // directory is needed: somebody else's.
+            _ => differing.push(rel),
+        }
+    }
+    Ok((missing, differing))
+}
+
+/// Before `fill` was `Done`: write what is missing, never what is there.
+fn complete_files(rx: &Rx<'_>, tree: &Path) -> Step<()> {
+    let (missing, differing) = differences(rx, tree)?;
+    if !differing.is_empty() {
+        return Err(Reason::Preserved(differing).into());
+    }
+    if !missing.is_empty() {
+        let config = rx
+            .env
+            .git
+            .effective_config(tree)
+            .map_err(|e| fail(format!("read config: {e}")))?;
+        let transforms = config.get_bool("core.autocrlf") == Some(true)
+            || config
+                .get_str("core.eol")
+                .is_some_and(|v| v.eq_ignore_ascii_case("crlf"));
+        let attrs = rx
+            .env
+            .git
+            .check_attr_cached(tree, &reshare::CHECKOUT_ATTRS, &missing)
+            .map_err(|e| fail(format!("read attributes: {e}")))?;
+        if transforms || !reshare::transformed_paths(&attrs).is_empty() {
+            return Err(Reason::Transformed.into());
+        }
+        let mut list = Vec::new();
+        for p in &missing {
+            list.extend_from_slice(p.as_os_str().as_bytes());
+            list.push(0);
+        }
+        // No `-f`: Git creates each file exclusively and refuses an occupied name.
+        rx.git_ok(tree, &["checkout-index", "-z", "--stdin"], Some(&list))?;
+        refresh(rx, tree)?;
+    }
+    let (missing, differing) = differences(rx, tree)?;
+    if missing.is_empty() && differing.is_empty() {
+        Ok(())
+    } else {
+        Err(fail("tree differs from the index after fill"))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A re-share batch
+// ---------------------------------------------------------------------------
+
+/// A path inside a worktree: relative, no `..`, nothing absolute.
+fn safe_rel(p: &Path) -> bool {
+    !p.as_os_str().is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+fn file_id(m: &fs::Metadata) -> FileId {
+    (m.dev() as u32, m.ino())
+}
+
+fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+    let (mut fa, mut fb) = (File::open(a)?, File::open(b)?);
+    let (mut ba, mut bb) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    loop {
+        let na = read_full(&mut fa, &mut ba)?;
+        let nb = read_full(&mut fb, &mut bb)?;
+        if na != nb || ba[..na] != bb[..nb] {
+            return Ok(false);
+        }
+        if na == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+fn read_full(f: &mut File, buf: &mut [u8]) -> io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match f.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
+fn reshare_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Action> {
+    let wt = rec.worktree.as_path();
+    if !rec.files.iter().all(|f| safe_rel(f)) {
+        // A record that names a path outside the worktree is not one we wrote.
+        return Err(Reason::UnreadableRecord.into());
+    }
+    if lstat(wt).is_err() && !wt.parent().is_some_and(Path::is_dir) {
+        return Err(Stop::Pending(Pending::VolumeOffline));
+    }
+    let swap = state_dir(rx.env.common).join("swap").join(op.as_str());
+    let tmp_of = |i: usize| swap.join(i.to_string());
+
+    struct Pair {
+        i: usize,
+        tmp: PathBuf,
+        path: PathBuf,
+        tmp_meta: fs::Metadata,
+        path_meta: fs::Metadata,
+    }
+    let mut kept: BTreeSet<usize> = BTreeSet::new();
+    let mut pairs: Vec<Pair> = Vec::new();
+    for (i, rel) in rec.files.iter().enumerate() {
+        // A half-made temp copy: ours alone, in this operation's private
+        // directory, and a clone of bytes the file at the path has.
+        let stage = swap.join(format!("{i}.d"));
+        if lstat(&stage).is_ok_and(|m| m.is_dir()) {
+            fs::remove_dir_all(&stage).map_err(|e| io_fail("stage directory", &e))?;
+        }
+        let tmp = tmp_of(i);
+        let tmp_meta = match lstat(&tmp) {
+            // Untouched, or settled by the operation itself.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                kept.insert(i);
+                continue;
+            }
+            Ok(m) => m,
+        };
+        let path = wt.join(rel);
+        let path_meta = match lstat(&path) {
+            Ok(m) => m,
+            Err(_) => {
+                // The path is gone: the kept copy may be the only one.
+                kept.insert(i);
+                continue;
+            }
+        };
+        if !tmp_meta.is_file() || !path_meta.is_file() || tmp_meta.len() != path_meta.len() {
+            kept.insert(i);
+            continue;
+        }
+        pairs.push(Pair {
+            i,
+            tmp,
+            path,
+            tmp_meta,
+            path_meta,
+        });
+    }
+    if !pairs.is_empty() {
+        let ids: HashSet<FileId> = pairs
+            .iter()
+            .flat_map(|p| [file_id(&p.tmp_meta), file_id(&p.path_meta)])
+            .collect();
+        let scan = (rx.env.scan)(&ids, rx.env.ignore_unreadable);
+        for p in pairs {
+            let held = scan.inconclusive()
+                || scan.held.contains(&file_id(&p.tmp_meta))
+                || scan.held.contains(&file_id(&p.path_meta));
+            let identical = !held && same_bytes(&p.tmp, &p.path).unwrap_or(false);
+            // Still the very file that was compared.
+            let unchanged = lstat(&p.tmp).is_ok_and(|m| {
+                (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec())
+                    == (
+                        p.tmp_meta.dev(),
+                        p.tmp_meta.ino(),
+                        p.tmp_meta.len(),
+                        p.tmp_meta.mtime(),
+                        p.tmp_meta.mtime_nsec(),
+                    )
+            });
+            let removed = identical
+                && unchanged
+                && match fs::remove_file(&p.tmp) {
+                    Ok(()) => true,
+                    Err(e) => e.kind() == io::ErrorKind::NotFound,
+                };
+            if !removed {
+                kept.insert(p.i);
+            }
+        }
+    }
+
+    // Anything else in the swap directory is not something we can read.
+    let mut extra: Vec<PathBuf> = Vec::new();
+    if let Ok(rd) = fs::read_dir(&swap) {
+        for e in rd.flatten() {
+            let name = e.file_name();
+            let known = name
+                .to_str()
+                .and_then(|n| n.parse::<usize>().ok())
+                .is_some_and(|i| kept.contains(&i));
+            if !known {
+                extra.push(PathBuf::from("swap").join(name));
+            }
+        }
+    }
+    if kept.is_empty() && extra.is_empty() {
+        match fs::remove_dir(&swap) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_fail("swap directory", &e)),
+        }
+        rx.close_completed(op, steps, "verify")?;
+        remove_record(rx.env.common, op)?;
+        return Ok(Action::Finished);
+    }
+    let mut named: Vec<PathBuf> = kept.iter().map(|&i| rec.files[i].clone()).collect();
+    named.extend(extra);
+    Err(Reason::BothCopies(named).into())
+}
+
+/// A creation whose process died after its `finish` body (marker written, record
+/// removed, both in that order) and before `finish` was journaled `Done`: the
+/// journal says `finish` `Intent`, there is no record, every other step is
+/// `Done`. The record's absence is the proof: nothing removes it earlier.
+fn finish_journal_only(
+    rx: &Rx<'_>,
+    logged: &[JournalEntry],
+    records: &[(OpId, RecordState)],
+    handled: &mut Vec<Handled>,
+) -> Result<(), BackendError> {
+    let mut seen: Vec<&OpId> = Vec::new();
+    for e in logged {
+        if !seen.contains(&&e.op_id) {
+            seen.push(&e.op_id);
+        }
+    }
+    for op in seen {
+        if records.iter().any(|(o, _)| o == op) || owner_of(op) != Owner::Dead {
+            continue;
+        }
+        let steps = Steps::of(logged, op);
+        let finish_open = steps
+            .0
+            .iter()
+            .any(|(s, st)| s == "finish" && *st == JournalState::Intent);
+        let rest_done = steps
+            .0
+            .iter()
+            .all(|(s, st)| s == "finish" || *st == JournalState::Done);
+        if finish_open && rest_done && steps.done("register") {
+            rx.close_completed(op, &steps, "finish")?;
+            handled.push(Handled {
+                op_id: op.clone(),
+                action: Action::Finished,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// A swap directory whose operation has no record: both copies are on disk and
+/// nothing says which files they are. Reported, never touched; an empty one is
+/// ours and goes.
+fn orphan_swap_dirs(rx: &Rx<'_>, records: &[(OpId, RecordState)], handled: &mut Vec<Handled>) {
+    let Ok(rd) = fs::read_dir(state_dir(rx.env.common).join("swap")) else {
+        return;
+    };
+    let mut names: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .collect();
+    names.sort();
+    for name in names {
+        let op = OpId::new(&name);
+        if records.iter().any(|(o, _)| *o == op) {
+            continue;
+        }
+        let dir = state_dir(rx.env.common).join("swap").join(&name);
+        if fs::remove_dir(&dir).is_ok() {
+            continue;
+        }
+        handled.push(Handled {
+            op_id: op,
+            action: Action::Reported(Reason::BothCopies(Vec::new())),
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests (S8): written before the implementation
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::StorageBackend;
+    use crate::clone::backend::tests::{created, noise, raw, snapshot, Fx};
+    use crate::clone::backend::{
+        expectation_of, CloneBackend, CreateOptions, PathRepoResolver, Publication,
+    };
+    use crate::clone::idle::Idle;
+    use crate::clone::journal::RecordState;
+    use crate::clone::journal::{read_op_record, scan_op_records, state_dir, write_op_record};
+    use crate::clone::reshare::{Phase, ReshareConfig};
+    use crate::types::{
+        CommitId, Coverage, CreateRequest, JournalState, PendingReason, RepoId, ReshareOutcome,
+        Target, ViewHandle,
+    };
+    use std::collections::HashSet;
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Command;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    const CHILD_ENV: &str = "TREEPOOL_S8_CHILD";
+    const A: &str = "src/a.txt";
+    const B: &str = "src/b.txt";
+
+    fn fast() -> ReshareConfig {
+        ReshareConfig {
+            settle: Duration::ZERO,
+            grace: Duration::from_millis(40),
+            ignore_unreadable: true,
+        }
+    }
+
+    /// The fixture seen from any process: paths only.
+    struct Ctx {
+        root: PathBuf,
+        home: PathBuf,
+        main: PathBuf,
+        commit: CommitId,
+    }
+
+    impl Ctx {
+        fn of(fx: &Fx) -> Ctx {
+            Ctx::open(&fx.root)
+        }
+
+        fn open(root: &Path) -> Ctx {
+            let root = root.canonicalize().unwrap();
+            let (home, main) = (root.join("home"), root.join("main"));
+            let commit = CommitId::new(raw(&home, &main, &["rev-parse", "HEAD"]));
+            Ctx {
+                root,
+                home,
+                main,
+                commit,
+            }
+        }
+
+        fn git(&self) -> Git {
+            Git::new().scrubbed(&self.home)
+        }
+
+        fn backend(&self, mode: Publication) -> CloneBackend {
+            CloneBackend::new(Arc::new(PathRepoResolver::with_git(self.git())))
+                .with_git(self.git())
+                .with_publication(mode)
+                .with_reshare_config(fast())
+                .with_idle_check(Arc::new(|_: &Path, _: Duration| Idle::Yes))
+        }
+
+        fn repo(&self) -> RepoId {
+            RepoId::new(self.main.to_string_lossy())
+        }
+
+        fn wt(&self, name: &str) -> PathBuf {
+            self.root.join("wts").join(name)
+        }
+
+        fn req(&self, name: &str) -> CreateRequest {
+            CreateRequest {
+                repo: self.repo(),
+                worktree_path: self.wt(name),
+                target: Target::Detached(self.commit.clone()),
+            }
+        }
+
+        fn branch_req(&self, name: &str, branch: &str) -> CreateRequest {
+            CreateRequest {
+                target: Target::NewBranch {
+                    name: branch.to_owned(),
+                    at: self.commit.clone(),
+                },
+                ..self.req(name)
+            }
+        }
+
+        fn common(&self) -> PathBuf {
+            self.main.join(".git")
+        }
+
+        fn g(&self, cwd: &Path, args: &[&str]) -> String {
+            raw(&self.home, cwd, args)
+        }
+
+        fn listed(&self) -> Vec<PathBuf> {
+            self.git()
+                .worktree_list(&self.main)
+                .unwrap()
+                .into_iter()
+                .map(|w| w.path)
+                .collect()
+        }
+
+        fn records(&self) -> Vec<String> {
+            let dir = self.common().join("treepool/ops");
+            let mut v: Vec<String> = fs::read_dir(dir)
+                .map(|rd| {
+                    rd.flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            v.sort();
+            v
+        }
+
+        fn view(&self, name: &str) -> ViewHandle {
+            ViewHandle {
+                backend: self.backend(Publication::InPlace).id(),
+                repo: self.repo(),
+                path: self.wt(name),
+            }
+        }
+
+        /// The hidden tree of an unfinished hidden creation, if any.
+        fn hidden_tree(&self, name: &str) -> Option<PathBuf> {
+            fs::read_dir(self.root.join("wts"))
+                .ok()?
+                .flatten()
+                .map(|e| e.path().join("tree").join(name))
+                .find(|p| p.exists())
+        }
+
+        fn journal_lines(&self) -> Vec<String> {
+            fs::read_to_string(self.common().join("treepool/journal.log"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    fn mode_word(m: Publication) -> &'static str {
+        match m {
+            Publication::InPlace => "in-place",
+            Publication::Hidden => "hidden",
+        }
+    }
+
+    fn mode_of(word: &str) -> Publication {
+        if word == "hidden" {
+            Publication::Hidden
+        } else {
+            Publication::InPlace
+        }
+    }
+
+    fn die() -> ! {
+        // SAFETY: killing our own process.
+        unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+        loop {
+            std::thread::park();
+        }
+    }
+
+    /// Runs in a child process and kills itself with SIGKILL at the point named
+    /// by the parent. Does nothing unless the parent asks through `CHILD_ENV`.
+    #[test]
+    fn s8_child() {
+        let Ok(spec) = std::env::var(CHILD_ENV) else {
+            return;
+        };
+        let p: Vec<&str> = spec.split(';').collect();
+        let ctx = Ctx::open(Path::new(p[0]));
+        match p[1] {
+            "create" => {
+                let (name, step, when) = (p[2], p[3].to_owned(), p[4]);
+                let b = ctx.backend(mode_of(p[5]));
+                let req = match p.get(6) {
+                    Some(branch) => ctx.branch_req(name, branch),
+                    None => ctx.req(name),
+                };
+                let at = move |s: &str| {
+                    if s == step {
+                        die();
+                    }
+                };
+                match when {
+                    "inside" => b.set_step_hook(Box::new(move |s| at(s))),
+                    _ => b.set_done_hook(Box::new(move |s| at(s))),
+                }
+                let _ = b.create(&req, &CreateOptions::default());
+                std::process::exit(3);
+            }
+            "reshare" => {
+                // `point` is `phase:index`, `scan2` or `end`.
+                let (point, name) = (p[2].to_owned(), p[3]);
+                let rels: Vec<PathBuf> = p[4].split(',').map(PathBuf::from).collect();
+                let view = ViewHandle {
+                    backend: ctx.backend(Publication::InPlace).id(),
+                    repo: ctx.repo(),
+                    path: ctx.wt(name),
+                };
+                let items: Vec<(PathBuf, crate::types::Expectation)> = rels
+                    .iter()
+                    .map(|r| {
+                        let m = fs::symlink_metadata(view.path.join(r)).unwrap();
+                        (r.clone(), expectation_of(&m))
+                    })
+                    .collect();
+                let b = ctx.backend(Publication::InPlace);
+                let (kind, idx) = point.split_once(':').unwrap_or((point.as_str(), "0"));
+                let (kind, idx) = (kind.to_owned(), idx.parse::<usize>().unwrap());
+                match kind.as_str() {
+                    "scan2" => {
+                        let calls = std::sync::atomic::AtomicUsize::new(0);
+                        b.set_scan_override(Box::new(move |_, ignore| {
+                            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                                die();
+                            }
+                            crate::clone::reshare::scan_holders(&HashSet::new(), ignore)
+                        }));
+                    }
+                    "end" => b.set_done_hook(Box::new(|s| {
+                        if s == "reshare-end" {
+                            die();
+                        }
+                    })),
+                    _ => {
+                        let want = match kind.as_str() {
+                            "before-swap" => Phase::BeforeSwap,
+                            "after-rename" => Phase::AfterRename,
+                            "after-swap" => Phase::AfterSwap,
+                            _ => Phase::BeforeUnlink,
+                        };
+                        let target = rels[idx].clone();
+                        b.set_reshare_hook(Box::new(move |phase, rel| {
+                            if phase == want && rel == target {
+                                die();
+                            }
+                        }));
+                    }
+                }
+                let _ = b.reshare_many(&view, &items);
+                std::process::exit(3);
+            }
+            other => panic!("unknown child kind {other}"),
+        }
+    }
+
+    fn killed(spec: String) {
+        let st = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "clone::recovery::tests::s8_child",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, &spec)
+            .output()
+            .expect("spawn child")
+            .status;
+        assert_eq!(
+            st.signal(),
+            Some(libc::SIGKILL),
+            "{spec}: child must die by SIGKILL, got {st:?}"
+        );
+    }
+
+    fn kill_create(ctx: &Ctx, name: &str, step: &str, when: &str, mode: Publication) {
+        killed(format!(
+            "{};create;{name};{step};{when};{}",
+            ctx.root.display(),
+            mode_word(mode)
+        ));
+    }
+
+    /// The journal's operation: the last entry's id.
+    fn last_op(ctx: &Ctx, b: &CloneBackend) -> OpId {
+        b.journal(&ctx.repo())
+            .unwrap()
+            .entries()
+            .unwrap()
+            .last()
+            .unwrap()
+            .op_id
+            .clone()
+    }
+
+    fn last_entry(ctx: &Ctx, op: &OpId) -> (String, JournalState) {
+        let lines = ctx.journal_lines();
+        let l = lines
+            .iter()
+            .rev()
+            .find(|l| l.starts_with(op.as_str()))
+            .unwrap();
+        let mut it = l.split('\t').skip(1);
+        let step = it.next().unwrap().to_owned();
+        let state = match it.next().unwrap() {
+            "intent" => JournalState::Intent,
+            "done" => JournalState::Done,
+            _ => JournalState::Undone,
+        };
+        (step, state)
+    }
+
+    /// Same bytes, modes, names, index and status as plain Git.
+    fn assert_plain_git(ctx: &Ctx, dir: &Path) {
+        let plain = ctx.root.join(format!(
+            "plain-{}",
+            dir.file_name().unwrap().to_string_lossy()
+        ));
+        ctx.g(
+            &ctx.main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                plain.to_str().unwrap(),
+                ctx.commit.as_str(),
+            ],
+        );
+        assert_eq!(
+            snapshot(dir),
+            snapshot(&plain),
+            "tree differs from plain Git"
+        );
+        assert_eq!(
+            ctx.g(dir, &["ls-files", "-s"]),
+            ctx.g(&plain, &["ls-files", "-s"]),
+            "index differs from plain Git"
+        );
+        assert_eq!(
+            ctx.g(dir, &["status", "--porcelain=v1"]),
+            ctx.g(&plain, &["status", "--porcelain=v1"]),
+            "status differs from plain Git"
+        );
+        // Not left registered: the comparison tree is ours.
+        ctx.g(
+            &ctx.main,
+            &["worktree", "remove", "--force", plain.to_str().unwrap()],
+        );
+    }
+
+    fn no_scaffolding(ctx: &Ctx) {
+        assert_eq!(
+            ctx.records(),
+            Vec::<String>::new(),
+            "operation records left"
+        );
+        if let Ok(rd) = fs::read_dir(ctx.root.join("wts")) {
+            for e in rd.flatten() {
+                assert!(
+                    !e.file_name()
+                        .to_string_lossy()
+                        .starts_with(".treepool-stage-"),
+                    "scaffolding left: {:?}",
+                    e.file_name()
+                );
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Creation: kill at each step, restart twice
+    // -----------------------------------------------------------------------
+
+    fn steps_of(mode: Publication) -> Vec<&'static str> {
+        let mut v = vec!["register", "stage", "publish", "fill", "refresh"];
+        if mode == Publication::Hidden {
+            v.push("move");
+        }
+        v.push("finish");
+        v
+    }
+
+    fn kill_matrix(mode: Publication) {
+        for step in steps_of(mode) {
+            for when in ["inside", "between"] {
+                let tag = format!("{} {step}/{when}", mode_word(mode));
+                let fx = Fx::new("s8-matrix");
+                let ctx = Ctx::of(&fx);
+                kill_create(&ctx, "killed", step, when, mode);
+                let b = ctx.backend(mode);
+                let op = last_op(&ctx, &b);
+                let (last_step, last_state) = last_entry(&ctx, &op);
+                assert_eq!(last_step, step, "{tag}");
+                assert_eq!(
+                    last_state,
+                    if when == "inside" {
+                        JournalState::Intent
+                    } else {
+                        JournalState::Done
+                    },
+                    "{tag}"
+                );
+
+                // Restart twice.
+                let r1 = b.recover_repo(&ctx.repo()).unwrap();
+                let r2 = b.recover_repo(&ctx.repo()).unwrap();
+                assert_eq!(
+                    r1.report, r2.report,
+                    "{tag}: second restart changes nothing"
+                );
+                assert!(r2.handled.is_empty(), "{tag}: {:?}", r2.handled);
+                let r3 = b.recover_repo(&ctx.repo()).unwrap();
+                assert_eq!(r2, r3, "{tag}");
+
+                let path = ctx.wt("killed");
+                if (step, when) == ("register", "inside") {
+                    // Nothing was registered: rolled back, and the name is free.
+                    assert_eq!(r1.report.rolled_back, vec![op.clone()], "{tag}: {r1:?}");
+                    assert!(r1.report.completed.is_empty() && r1.report.needs_attention.is_empty());
+                    assert_eq!(
+                        r1.handled,
+                        vec![Handled {
+                            op_id: op.clone(),
+                            action: Action::RolledBack
+                        }],
+                        "{tag}"
+                    );
+                    assert!(!path.exists(), "{tag}");
+                    assert_eq!(ctx.listed().len(), 1, "{tag}: no registration");
+                    no_scaffolding(&ctx);
+                    let v = created(
+                        b.create(&ctx.req("killed"), &CreateOptions::default())
+                            .unwrap(),
+                    );
+                    assert_eq!(b.inspect(&v).unwrap().coverage, Coverage::Managed, "{tag}");
+                    continue;
+                }
+                assert_eq!(r1.report.completed, vec![op.clone()], "{tag}: {r1:?}");
+                assert!(r1.report.needs_attention.is_empty(), "{tag}: {r1:?}");
+                if (step, when) == ("finish", "between") {
+                    assert!(r1.handled.is_empty(), "{tag}: already complete");
+                } else {
+                    assert_eq!(
+                        r1.handled,
+                        vec![Handled {
+                            op_id: op.clone(),
+                            action: Action::Finished
+                        }],
+                        "{tag}"
+                    );
+                }
+                // The view: Managed, registered once, equal to plain Git.
+                assert_eq!(
+                    b.inspect(&ctx.view("killed")).unwrap().coverage,
+                    Coverage::Managed,
+                    "{tag}"
+                );
+                assert_eq!(ctx.listed().len(), 2, "{tag}: one registration");
+                assert_eq!(
+                    ctx.listed().iter().filter(|p| **p == path).count(),
+                    1,
+                    "{tag}"
+                );
+                assert_plain_git(&ctx, &path);
+                no_scaffolding(&ctx);
+                assert_eq!(
+                    last_entry(&ctx, &op),
+                    ("finish".to_owned(), JournalState::Done),
+                    "{tag}"
+                );
+                // The trait-level report agrees.
+                let j = b.journal(&ctx.repo()).unwrap();
+                assert_eq!(b.recover(&j).unwrap(), r1.report, "{tag}");
+                // A retry is refused, never a second registration.
+                assert!(
+                    matches!(
+                        b.create(&ctx.req("killed"), &CreateOptions::default()),
+                        Err(crate::types::BackendError::PathExists { .. })
+                    ),
+                    "{tag}"
+                );
+                assert_eq!(ctx.listed().len(), 2, "{tag}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_creation_killed_at_every_step_recovers_in_place() {
+        kill_matrix(Publication::InPlace);
+    }
+
+    #[test]
+    fn a_creation_killed_at_every_step_recovers_hidden() {
+        kill_matrix(Publication::Hidden);
+    }
+
+    #[test]
+    fn a_branch_creation_killed_midway_recovers_with_one_registration_and_one_branch() {
+        for step in ["register", "stage", "fill", "move"] {
+            let fx = Fx::new("s8-branch");
+            let ctx = Ctx::of(&fx);
+            let mode = if step == "move" {
+                Publication::Hidden
+            } else {
+                Publication::InPlace
+            };
+            killed(format!(
+                "{};create;killed;{step};between;{};feat/one",
+                ctx.root.display(),
+                mode_word(mode)
+            ));
+            let b = ctx.backend(mode);
+            let op = last_op(&ctx, &b);
+            let r = b.recover_repo(&ctx.repo()).unwrap();
+            assert_eq!(r.report.completed, vec![op], "{step}: {r:?}");
+            assert_eq!(ctx.listed().len(), 2, "{step}");
+            assert_eq!(
+                ctx.g(&ctx.wt("killed"), &["rev-parse", "--abbrev-ref", "HEAD"]),
+                "feat/one"
+            );
+            assert_eq!(
+                ctx.g(&ctx.main, &["branch", "--list", "feat/one"])
+                    .lines()
+                    .count(),
+                1
+            );
+            assert!(matches!(
+                b.create(
+                    &ctx.branch_req("other", "feat/one"),
+                    &CreateOptions::default()
+                ),
+                Err(crate::types::BackendError::BranchInUse { .. })
+            ));
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Creation: nothing a person wrote is lost, nothing is deleted unproven
+    // -----------------------------------------------------------------------
+
+    fn save_atomically(path: &Path, bytes: &[u8]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let tmp = path.with_extension("editor-tmp");
+        fs::write(&tmp, bytes).unwrap();
+        fs::rename(&tmp, path).unwrap();
+    }
+
+    fn reported(r: &Recovered, op: &OpId) -> Reason {
+        match r.handled.iter().find(|h| h.op_id == *op).map(|h| &h.action) {
+            Some(Action::Reported(reason)) => reason.clone(),
+            other => panic!("expected Reported for {op}, got {other:?} in {r:?}"),
+        }
+    }
+
+    #[test]
+    fn an_edit_saved_before_recovery_is_kept_and_reported_until_the_owner_resolves_it() {
+        let fx = Fx::new("s8-edit");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
+        let b = ctx.backend(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let path = ctx.wt("killed");
+        let edit = b"my edit, saved by an editor\n";
+        save_atomically(&path.join(B), edit);
+        let journal_before = ctx.journal_lines();
+
+        for _ in 0..2 {
+            let r = b.recover_repo(&ctx.repo()).unwrap();
+            assert_eq!(r.report.needs_attention, vec![op.clone()], "{r:?}");
+            assert_eq!(reported(&r, &op), Reason::Preserved(vec![PathBuf::from(B)]));
+            assert_eq!(
+                fs::read(path.join(B)).unwrap(),
+                edit,
+                "edit kept byte for byte"
+            );
+            assert_eq!(ctx.journal_lines(), journal_before, "no entry guessed");
+            assert_eq!(ctx.records(), vec![op.to_string()], "record kept");
+            assert_eq!(
+                b.inspect(&ctx.view("killed")).unwrap().coverage,
+                Coverage::Pending {
+                    reason: PendingReason::OperationInProgress
+                }
+            );
+        }
+        // The owner resolves it by restoring the file with plain Git.
+        ctx.g(&path, &["checkout", "--", B]);
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        assert_eq!(r.report.completed, vec![op.clone()], "{r:?}");
+        assert_plain_git(&ctx, &path);
+        no_scaffolding(&ctx);
+    }
+
+    #[test]
+    fn a_staged_change_saved_before_recovery_is_never_reset() {
+        let fx = Fx::new("s8-staged");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
+        let b = ctx.backend(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let path = ctx.wt("killed");
+        fs::write(path.join("new.txt"), b"staged by a client\n").unwrap();
+        ctx.g(&path, &["add", "new.txt"]);
+        let admin = fs::read_to_string(path.join(".git")).unwrap();
+        let admin = PathBuf::from(admin.trim().strip_prefix("gitdir: ").unwrap());
+        let index = fs::read(admin.join("index")).unwrap();
+        for _ in 0..2 {
+            let r = b.recover_repo(&ctx.repo()).unwrap();
+            assert_eq!(reported(&r, &op), Reason::StagedChange, "{r:?}");
+            assert_eq!(
+                fs::read(admin.join("index")).unwrap(),
+                index,
+                "index untouched"
+            );
+            assert_eq!(
+                fs::read(path.join("new.txt")).unwrap(),
+                b"staged by a client\n"
+            );
+        }
+    }
+
+    #[test]
+    fn an_edit_made_after_the_tree_was_complete_is_kept_and_the_creation_finishes() {
+        let fx = Fx::new("s8-late-edit");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "refresh", "inside", Publication::InPlace);
+        let b = ctx.backend(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let path = ctx.wt("killed");
+        fs::write(path.join(B), b"edited after fill\n").unwrap();
+        ctx.g(&path, &["add", B]);
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        assert_eq!(r.report.completed, vec![op], "{r:?}");
+        assert_eq!(fs::read(path.join(B)).unwrap(), b"edited after fill\n");
+        assert_eq!(
+            ctx.g(&path, &["status", "--porcelain=v1"]),
+            format!("M  {B}")
+        );
+        assert_eq!(
+            b.inspect(&ctx.view("killed")).unwrap().coverage,
+            Coverage::Managed
+        );
+    }
+
+    #[test]
+    fn a_half_written_file_is_never_overwritten_or_guessed_complete() {
+        let fx = Fx::new("s8-torn");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "fill", "inside", Publication::InPlace);
+        let b = ctx.backend(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let path = ctx.wt("killed");
+        let whole = fs::read(ctx.main.join(A)).unwrap();
+        let torn = &whole[..100];
+        fs::create_dir_all(path.join("src")).unwrap();
+        fs::write(path.join(A), torn).unwrap();
+        for _ in 0..2 {
+            let r = b.recover_repo(&ctx.repo()).unwrap();
+            assert_eq!(reported(&r, &op), Reason::Preserved(vec![PathBuf::from(A)]));
+            assert_eq!(fs::read(path.join(A)).unwrap(), torn);
+        }
+    }
+
+    #[test]
+    fn a_stale_index_lock_is_reported_not_removed() {
+        let fx = Fx::new("s8-lock");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
+        let b = ctx.backend(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let lock = ctx.common().join("worktrees/killed/index.lock");
+        fs::write(&lock, b"someone's lock").unwrap();
+        for _ in 0..2 {
+            let r = b.recover_repo(&ctx.repo()).unwrap();
+            assert_eq!(reported(&r, &op), Reason::IndexLocked);
+            assert_eq!(fs::read(&lock).unwrap(), b"someone's lock");
+        }
+    }
+
+    #[test]
+    fn a_worktree_removed_outside_the_service_is_rolled_back_without_deleting_anything_else() {
+        let fx = Fx::new("s8-removed");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
+        let b = ctx.backend(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let path = ctx.wt("killed");
+        fs::remove_dir_all(&path).unwrap();
+        // Something else in the same parent stays.
+        fs::write(ctx.root.join("wts/neighbour.txt"), b"keep").unwrap();
+        for _ in 0..2 {
+            let r = b.recover_repo(&ctx.repo()).unwrap();
+            assert_eq!(r.report.rolled_back, vec![op.clone()], "{r:?}");
+            assert_eq!(
+                fs::read(ctx.root.join("wts/neighbour.txt")).unwrap(),
+                b"keep"
+            );
+        }
+        no_scaffolding(&ctx);
+        // Git's own bookkeeping is Git's: prune, then the name is free again.
+        ctx.g(&ctx.main, &["worktree", "prune"]);
+        created(
+            b.create(&ctx.req("killed"), &CreateOptions::default())
+                .unwrap(),
+        );
+    }
+
+    #[test]
+    fn git_worktree_remove_outside_the_service_leaves_nothing_to_recover() {
+        // Review focus 4: removal by plain Git while a creation is unfinished.
+        for mode in [Publication::InPlace, Publication::Hidden] {
+            let fx = Fx::new("s8-git-remove");
+            let ctx = Ctx::of(&fx);
+            kill_create(&ctx, "killed", "fill", "between", mode);
+            let b = ctx.backend(mode);
+            let op = last_op(&ctx, &b);
+            let tree = match mode {
+                Publication::InPlace => ctx.wt("killed"),
+                Publication::Hidden => ctx.hidden_tree("killed").unwrap(),
+            };
+            ctx.g(
+                &ctx.main,
+                &["worktree", "remove", "--force", tree.to_str().unwrap()],
+            );
+            for _ in 0..2 {
+                let r = b.recover_repo(&ctx.repo()).unwrap();
+                assert_eq!(r.report.rolled_back, vec![op.clone()], "{mode:?}: {r:?}");
+            }
+            assert_eq!(ctx.listed().len(), 1, "{mode:?}");
+            no_scaffolding(&ctx);
+            created(
+                b.create(&ctx.req("killed"), &CreateOptions::default())
+                    .unwrap(),
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_parent_may_be_an_offline_volume_and_is_never_a_deletion_cue() {
+        let fx = Fx::new("s8-offline");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
+        let b = ctx.backend(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let wts = ctx.root.join("wts");
+        let away = ctx.root.join("wts-away");
+        fs::rename(&wts, &away).unwrap();
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        assert_eq!(
+            r.handled,
+            vec![Handled {
+                op_id: op.clone(),
+                action: Action::LeftPending(Pending::VolumeOffline)
+            }]
+        );
+        assert_eq!(ctx.records(), vec![op.to_string()]);
+        fs::rename(&away, &wts).unwrap();
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        assert_eq!(r.report.completed, vec![op]);
+    }
+
+    #[test]
+    fn a_hidden_tree_whose_move_was_cut_in_half_is_repaired_and_finished() {
+        let fx = Fx::new("s8-halfmove");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "move", "inside", Publication::Hidden);
+        let b = ctx.backend(Publication::Hidden);
+        let op = last_op(&ctx, &b);
+        // `git worktree move` renames the directory first and fixes the links
+        // after: stop between the two.
+        let tree = ctx.hidden_tree("killed").unwrap();
+        fs::rename(&tree, ctx.wt("killed")).unwrap();
+        for _ in 0..2 {
+            let r = b.recover_repo(&ctx.repo()).unwrap();
+            assert_eq!(r.report.completed, vec![op.clone()], "{r:?}");
+        }
+        assert_eq!(ctx.listed().len(), 2);
+        assert!(ctx
+            .listed()
+            .contains(&ctx.wt("killed").canonicalize().unwrap()));
+        assert_plain_git(&ctx, &ctx.wt("killed"));
+        no_scaffolding(&ctx);
+    }
+
+    #[test]
+    fn a_name_taken_during_a_hidden_build_is_kept_and_the_finished_tree_waits() {
+        let fx = Fx::new("s8-taken");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "move", "inside", Publication::Hidden);
+        let b = ctx.backend(Publication::Hidden);
+        let op = last_op(&ctx, &b);
+        let final_path = ctx.wt("killed");
+        fs::create_dir_all(&final_path).unwrap();
+        fs::write(final_path.join("mine.txt"), b"someone else's").unwrap();
+        let tree = ctx.hidden_tree("killed").unwrap();
+        for _ in 0..2 {
+            let r = b.recover_repo(&ctx.repo()).unwrap();
+            assert_eq!(
+                reported(&r, &op),
+                Reason::Preserved(vec![final_path.clone()]),
+                "{r:?}"
+            );
+            assert_eq!(
+                fs::read(final_path.join("mine.txt")).unwrap(),
+                b"someone else's"
+            );
+            assert!(tree.join(".git").exists(), "the finished tree is kept");
+        }
+        // The owner moves their directory away; recovery then publishes.
+        fs::remove_dir_all(&final_path).unwrap();
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        assert_eq!(r.report.completed, vec![op]);
+        assert_plain_git(&ctx, &final_path);
+    }
+
+    #[test]
+    fn a_full_journal_during_recovery_is_an_error_and_the_retry_finishes() {
+        let fx = Fx::new("s8-journal-full");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "fill", "between", Publication::InPlace);
+        let b = ctx.backend(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        // The next append (recovery closing the operation) hits a full volume.
+        crate::clone::journal::seam::fail_append(0, 5);
+        assert!(matches!(
+            b.recover_repo(&ctx.repo()),
+            Err(crate::types::BackendError::NoSpace)
+        ));
+        // The operation is still visible, never reported complete.
+        assert_eq!(ctx.records(), vec![op.to_string()]);
+        let j = b.journal(&ctx.repo()).unwrap();
+        assert_eq!(b.recover(&j).unwrap().needs_attention, vec![op.clone()]);
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        assert_eq!(r.report.completed, vec![op]);
+        assert_plain_git(&ctx, &ctx.wt("killed"));
+        no_scaffolding(&ctx);
+    }
+
+    #[test]
+    fn two_recoveries_at_once_settle_the_operation_once() {
+        let fx = Fx::new("s8-concurrent");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
+        let b = ctx.backend(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let results: Vec<Recovered> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..3)
+                .map(|_| s.spawn(|| b.recover_repo(&ctx.repo()).unwrap()))
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let finished = results
+            .iter()
+            .filter(|r| {
+                r.handled
+                    == vec![Handled {
+                        op_id: op.clone(),
+                        action: Action::Finished,
+                    }]
+            })
+            .count();
+        assert_eq!(finished, 1, "{results:?}");
+        for r in &results {
+            assert_eq!(r.report.completed, vec![op.clone()]);
+        }
+        assert_eq!(ctx.listed().len(), 2);
+        assert_plain_git(&ctx, &ctx.wt("killed"));
+    }
+
+    #[test]
+    fn a_creation_that_died_after_its_finish_body_is_closed_from_the_journal() {
+        let fx = Fx::new("s8-finish-open");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "finish", "between", Publication::InPlace);
+        let b = ctx.backend(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        // Cut the last line: the marker is written and the record removed, but
+        // `finish` was never journaled `Done`.
+        let journal = ctx.common().join("treepool/journal.log");
+        let text = fs::read_to_string(&journal).unwrap();
+        let cut = text.trim_end_matches('\n').rfind('\n').unwrap() + 1;
+        fs::write(&journal, &text[..cut]).unwrap();
+        assert_eq!(
+            last_entry(&ctx, &op),
+            ("finish".to_owned(), JournalState::Intent)
+        );
+        let j = b.journal(&ctx.repo()).unwrap();
+        assert_eq!(b.recover(&j).unwrap().needs_attention, vec![op.clone()]);
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        assert_eq!(
+            r.handled,
+            vec![Handled {
+                op_id: op.clone(),
+                action: Action::Finished
+            }]
+        );
+        assert_eq!(r.report.completed, vec![op.clone()]);
+        assert_eq!(
+            last_entry(&ctx, &op),
+            ("finish".to_owned(), JournalState::Done)
+        );
+        assert!(b.recover_repo(&ctx.repo()).unwrap().handled.is_empty());
+    }
+
+    // -----------------------------------------------------------------------
+    // Who owns an operation
+    // -----------------------------------------------------------------------
+
+    fn now_nanos() -> u128 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    }
+
+    fn fake_op(ctx: &Ctx, id: &str) -> OpId {
+        let op = OpId::new(id);
+        let common = ctx.common();
+        crate::clone::journal::ensure_state_dirs(&common).unwrap();
+        let wt = ctx.wt("never");
+        let stage = ctx.root.join("wts").join(format!(".treepool-stage-{id}"));
+        write_op_record(&common, &op, &wt, &stage, "create", &[Path::new("README")]).unwrap();
+        FileJournal::at(state_dir(&common).join("journal.log"))
+            .append(&op, "register", JournalState::Intent)
+            .unwrap();
+        op
+    }
+
+    #[test]
+    fn an_operation_whose_owner_is_still_running_is_left_alone() {
+        let fx = Fx::new("s8-alive");
+        let ctx = Ctx::of(&fx);
+        let mut sleeper = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        // The process started before the operation did: it may be the owner.
+        let op = fake_op(&ctx, &format!("{:x}-{:x}-0", sleeper.id(), now_nanos()));
+        let b = ctx.backend(Publication::InPlace);
+        let before = (ctx.journal_lines(), ctx.records());
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        assert_eq!(
+            r.handled,
+            vec![Handled {
+                op_id: op.clone(),
+                action: Action::LeftPending(Pending::OwnerRunning)
+            }]
+        );
+        assert_eq!(r.report.needs_attention, vec![op]);
+        assert_eq!(
+            (ctx.journal_lines(), ctx.records()),
+            before,
+            "nothing touched"
+        );
+    }
+
+    #[test]
+    fn a_recycled_process_id_is_not_an_owner() {
+        let fx = Fx::new("s8-recycled");
+        let ctx = Ctx::of(&fx);
+        let mut sleeper = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        // The operation is older than the process that now holds its id.
+        let op = fake_op(&ctx, &format!("{:x}-1-0", sleeper.id()));
+        assert_eq!(owner_of(&op), Owner::Dead);
+        let b = ctx.backend(Publication::InPlace);
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        assert_eq!(r.report.rolled_back, vec![op], "{r:?}");
+    }
+
+    #[test]
+    fn owners_are_told_apart() {
+        let me = std::process::id();
+        let mine = OpId::new(format!("{me:x}-1-0"));
+        assert_eq!(
+            owner_of(&mine),
+            Owner::Dead,
+            "this process is not running it"
+        );
+        {
+            let _running = Active::enter(&mine);
+            assert_eq!(owner_of(&mine), Owner::Alive);
+        }
+        assert_eq!(owner_of(&mine), Owner::Dead);
+        let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let pid = child.id();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(
+            owner_of(&OpId::new(format!("{pid:x}-{:x}-0", now_nanos()))),
+            Owner::Dead
+        );
+        assert_eq!(owner_of(&OpId::new("not-an-id")), Owner::Unknown);
+        assert_eq!(owner_of(&OpId::new("")), Owner::Unknown);
+    }
+
+    #[test]
+    fn an_operation_running_in_this_process_is_never_recovered_under_it() {
+        let fx = Fx::new("s8-active");
+        let ctx = Ctx::of(&fx);
+        let b = Arc::new(ctx.backend(Publication::InPlace));
+        let (reached_tx, reached_rx) = std::sync::mpsc::channel::<()>();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let (reached_tx, go_rx) = (
+            std::sync::Mutex::new(reached_tx),
+            std::sync::Mutex::new(go_rx),
+        );
+        b.set_step_hook(Box::new(move |s| {
+            if s == "fill" {
+                reached_tx.lock().unwrap().send(()).unwrap();
+                go_rx.lock().unwrap().recv().unwrap();
+            }
+        }));
+        // Releases the creating thread however this test ends, so a failed
+        // assertion cannot hang the scope.
+        struct Release(std::sync::mpsc::Sender<()>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        std::thread::scope(|scope| {
+            let creating = scope.spawn(|| b.create(&ctx.req("busy"), &CreateOptions::default()));
+            reached_rx.recv().unwrap();
+            let release = Release(go_tx.clone());
+            let before = (ctx.journal_lines(), ctx.records());
+            let r = b.recover_repo(&ctx.repo()).unwrap();
+            assert_eq!(r.handled.len(), 1, "{r:?}");
+            assert_eq!(
+                r.handled[0].action,
+                Action::LeftPending(Pending::OwnerRunning)
+            );
+            assert_eq!((ctx.journal_lines(), ctx.records()), before);
+            drop(release);
+            created(creating.join().unwrap().unwrap());
+        });
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        assert!(r.handled.is_empty(), "{r:?}");
+        assert_plain_git(&ctx, &ctx.wt("busy"));
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_is_reported_and_kept() {
+        let fx = Fx::new("s8-unknown");
+        let ctx = Ctx::of(&fx);
+        let common = ctx.common();
+        crate::clone::journal::ensure_state_dirs(&common).unwrap();
+        let id = format!("{:x}-1-0", std::process::id());
+        let rec = state_dir(&common).join("ops").join(&id);
+        fs::write(&rec, b"garbage").unwrap();
+        let b = ctx.backend(Publication::InPlace);
+        for _ in 0..2 {
+            let r = b.recover_repo(&ctx.repo()).unwrap();
+            assert_eq!(reported(&r, &OpId::new(&id)), Reason::UnreadableRecord);
+            assert_eq!(r.report.needs_attention, vec![OpId::new(&id)]);
+            assert_eq!(fs::read(&rec).unwrap(), b"garbage");
+        }
+    }
+
+    #[test]
+    fn a_repository_that_never_ran_an_operation_recovers_to_nothing() {
+        let fx = Fx::new("s8-empty");
+        let ctx = Ctx::of(&fx);
+        let r = ctx
+            .backend(Publication::InPlace)
+            .recover_repo(&ctx.repo())
+            .unwrap();
+        assert_eq!(r.report, RecoveryReport::default());
+        assert!(r.handled.is_empty());
+        assert!(
+            !ctx.common().join("treepool").exists(),
+            "nothing was created"
+        );
+    }
+
+    #[test]
+    fn a_damaged_journal_is_an_error_and_nothing_is_touched() {
+        let fx = Fx::new("s8-damaged");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
+        let journal = ctx.common().join("treepool/journal.log");
+        let mut text = fs::read_to_string(&journal).unwrap();
+        text = text.replacen('\n', "\ngarbage\n", 1);
+        fs::write(&journal, &text).unwrap();
+        let before = (
+            ctx.records(),
+            fs::read_dir(ctx.wt("killed")).unwrap().count(),
+        );
+        let b = ctx.backend(Publication::InPlace);
+        assert!(matches!(
+            b.recover_repo(&ctx.repo()),
+            Err(crate::types::BackendError::Journal(_))
+        ));
+        assert_eq!(
+            (
+                ctx.records(),
+                fs::read_dir(ctx.wt("killed")).unwrap().count()
+            ),
+            before
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Re-share batches: each file untouched or both copies on disk
+    // -----------------------------------------------------------------------
+
+    struct Batch {
+        fx: Fx,
+        ctx: Ctx,
+        originals: Vec<(String, Vec<u8>)>,
+    }
+
+    /// A view with private duplicates of `A` and `B` (same bytes, new files).
+    fn batch(label: &str) -> Batch {
+        let fx = Fx::new(label);
+        let ctx = Ctx::of(&fx);
+        let b = ctx.backend(Publication::InPlace);
+        created(b.create(&ctx.req("v"), &CreateOptions::default()).unwrap());
+        let mut originals = Vec::new();
+        for rel in [A, B] {
+            let p = ctx.wt("v").join(rel);
+            let bytes = fs::read(&p).unwrap();
+            fs::remove_file(&p).unwrap();
+            fs::write(&p, &bytes).unwrap();
+            originals.push((rel.to_owned(), bytes));
+        }
+        Batch { fx, ctx, originals }
+    }
+
+    impl Batch {
+        fn kill_at(&self, point: &str) -> OpId {
+            killed(format!(
+                "{};reshare;{point};v;{A},{B}",
+                self.ctx.root.display()
+            ));
+            let b = self.ctx.backend(Publication::InPlace);
+            last_op(&self.ctx, &b)
+        }
+
+        fn swap_dir(&self, op: &OpId) -> PathBuf {
+            self.ctx.common().join("treepool/swap").join(op.as_str())
+        }
+
+        fn path(&self, rel: &str) -> PathBuf {
+            self.ctx.wt("v").join(rel)
+        }
+
+        fn original(&self, rel: &str) -> &[u8] {
+            &self.originals.iter().find(|(r, _)| r == rel).unwrap().1
+        }
+
+        /// Every file is a whole copy of what it was, wherever the copies are.
+        fn assert_no_byte_lost(&self, op: &OpId, tag: &str) {
+            for (i, (rel, bytes)) in self.originals.iter().enumerate() {
+                assert_eq!(&fs::read(self.path(rel)).unwrap(), bytes, "{tag}: {rel}");
+                let tmp = self.swap_dir(op).join(i.to_string());
+                if let Ok(kept) = fs::read(&tmp) {
+                    assert_eq!(&kept, bytes, "{tag}: kept copy of {rel}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_reshare_batch_killed_at_each_step_recovers_twice_with_no_byte_lost() {
+        let points = [
+            "before-swap:0",
+            "after-rename:0",
+            "after-swap:0",
+            "after-swap:1",
+            "scan2",
+            "before-unlink:0",
+            "end",
+        ];
+        for point in points {
+            let s = batch("s8-reshare");
+            let b = s.ctx.backend(Publication::InPlace);
+            let op = s.kill_at(point);
+            // What the dead process left: never less than one whole copy.
+            s.assert_no_byte_lost(&op, point);
+            let had_swap_dir = s.swap_dir(&op).exists();
+
+            let r1 = b.recover_repo(&s.ctx.repo()).unwrap();
+            let r2 = b.recover_repo(&s.ctx.repo()).unwrap();
+            assert_eq!(r1.report, r2.report, "{point}");
+            assert!(r2.handled.is_empty(), "{point}: {:?}", r2.handled);
+            // Identical copies and nobody holding either: settled.
+            assert!(r1.report.completed.contains(&op), "{point}: {r1:?}");
+            assert!(r1.report.needs_attention.is_empty(), "{point}: {r1:?}");
+            assert_eq!(
+                r1.handled,
+                vec![Handled {
+                    op_id: op.clone(),
+                    action: Action::Finished
+                }],
+                "{point}"
+            );
+            s.assert_no_byte_lost(&op, point);
+            assert!(!s.swap_dir(&op).exists(), "{point}: swap directory");
+            assert_eq!(s.ctx.records(), Vec::<String>::new(), "{point}");
+            assert_eq!(
+                last_entry(&s.ctx, &op),
+                ("verify".to_owned(), JournalState::Done),
+                "{point}"
+            );
+            // The view is whole and Git sees no change.
+            assert_eq!(
+                s.ctx.g(&s.ctx.wt("v"), &["status", "--porcelain=v1"]),
+                "",
+                "{point}"
+            );
+            assert_eq!(
+                b.inspect(&s.ctx.view("v")).unwrap().coverage,
+                Coverage::Managed,
+                "{point}"
+            );
+            let _ = had_swap_dir;
+        }
+    }
+
+    #[test]
+    fn an_edit_in_a_swapped_file_keeps_both_copies_and_the_rest_settle() {
+        let s = batch("s8-reshare-edit");
+        let b = s.ctx.backend(Publication::InPlace);
+        let op = s.kill_at("after-swap:1");
+        let edit = b"the editor wrote this after the swap\n";
+        save_atomically(&s.path(A), edit);
+        for _ in 0..2 {
+            let r = b.recover_repo(&s.ctx.repo()).unwrap();
+            assert_eq!(
+                reported(&r, &op),
+                Reason::BothCopies(vec![PathBuf::from(A)]),
+                "{r:?}"
+            );
+            assert_eq!(r.report.needs_attention, vec![op.clone()]);
+            assert_eq!(fs::read(s.path(A)).unwrap(), edit, "the edit");
+            assert_eq!(
+                fs::read(s.swap_dir(&op).join("0")).unwrap(),
+                s.original(A),
+                "the original kept beside it"
+            );
+            assert!(
+                !s.swap_dir(&op).join("1").exists(),
+                "the other file settled"
+            );
+            assert_eq!(fs::read(s.path(B)).unwrap(), s.original(B));
+            assert_eq!(s.ctx.records(), vec![op.to_string()], "record kept");
+        }
+    }
+
+    #[test]
+    fn a_removed_file_keeps_the_kept_original() {
+        let s = batch("s8-reshare-removed");
+        let b = s.ctx.backend(Publication::InPlace);
+        let op = s.kill_at("after-swap:1");
+        fs::remove_file(s.path(A)).unwrap();
+        let r = b.recover_repo(&s.ctx.repo()).unwrap();
+        assert_eq!(
+            reported(&r, &op),
+            Reason::BothCopies(vec![PathBuf::from(A)])
+        );
+        assert_eq!(fs::read(s.swap_dir(&op).join("0")).unwrap(), s.original(A));
+        assert!(!s.path(A).exists(), "nothing resurrected over a removal");
+    }
+
+    #[test]
+    fn a_file_somebody_holds_open_is_never_unlinked_by_recovery() {
+        // What the scan says, and whether the policy lets a refusal to look count
+        // as "not ours".
+        for (scan, blocked) in [
+            ("held", true),
+            ("broken", true),
+            ("unreadable, strict", true),
+            ("unreadable, lenient", false),
+        ] {
+            let s = batch("s8-reshare-held");
+            let strict = scan.ends_with("strict");
+            let b = s.ctx.backend(Publication::InPlace);
+            let op = s.kill_at("after-swap:1");
+            let which = scan.to_owned();
+            b.set_scan_override(Box::new(move |ids, _| crate::clone::reshare::HolderScan {
+                held: if which == "held" {
+                    ids.clone()
+                } else {
+                    HashSet::new()
+                },
+                broken: which == "broken",
+                unreadable: usize::from(which.starts_with("unreadable")),
+                ignore_unreadable: !strict,
+            }));
+            let r = b.recover_repo(&s.ctx.repo()).unwrap();
+            if !blocked {
+                assert!(r.report.completed.contains(&op), "{scan}: {r:?}");
+                assert!(r.report.needs_attention.is_empty(), "{scan}: {r:?}");
+                continue;
+            }
+            assert_eq!(
+                reported(&r, &op),
+                Reason::BothCopies(vec![PathBuf::from(A), PathBuf::from(B)]),
+                "{scan}"
+            );
+            s.assert_no_byte_lost(&op, scan);
+            assert!(s.swap_dir(&op).join("0").exists() && s.swap_dir(&op).join("1").exists());
+        }
+    }
+
+    #[test]
+    fn a_tampered_record_cannot_reach_outside_the_worktree() {
+        let s = batch("s8-reshare-escape");
+        let victim = s.ctx.root.join("victim.txt");
+        fs::write(&victim, b"not yours").unwrap();
+        let common = s.ctx.common();
+        let id = format!("{:x}-1-1", std::process::id());
+        let op = OpId::new(&id);
+        let wt = s.ctx.wt("v");
+        write_op_record(
+            &common,
+            &op,
+            &wt,
+            &wt,
+            "reshare",
+            &[Path::new("../../victim.txt")],
+        )
+        .unwrap();
+        let swap = s.swap_dir(&op);
+        fs::create_dir_all(&swap).unwrap();
+        fs::write(swap.join("0"), b"not yours").unwrap();
+        let r = s
+            .ctx
+            .backend(Publication::InPlace)
+            .recover_repo(&s.ctx.repo())
+            .unwrap();
+        assert_eq!(reported(&r, &op), Reason::UnreadableRecord);
+        assert_eq!(fs::read(&victim).unwrap(), b"not yours");
+        assert_eq!(fs::read(swap.join("0")).unwrap(), b"not yours");
+    }
+
+    #[test]
+    fn a_reshare_that_never_swapped_anything_recovers_to_a_closed_record() {
+        let s = batch("s8-reshare-noop");
+        let b = s.ctx.backend(Publication::InPlace);
+        let id = format!("{:x}-1-2", std::process::id());
+        let op = OpId::new(&id);
+        let wt = s.ctx.wt("v");
+        write_op_record(&s.ctx.common(), &op, &wt, &wt, "reshare", &[]).unwrap();
+        let r = b.recover_repo(&s.ctx.repo()).unwrap();
+        assert!(r.report.completed.contains(&op), "{r:?}");
+        assert_eq!(r.handled.len(), 1, "{r:?}");
+        assert_eq!(s.ctx.records(), Vec::<String>::new());
+        assert!(matches!(
+            b.reshare(
+                &crate::types::Candidate {
+                    view: s.ctx.view("v"),
+                    rel_path: PathBuf::from(A),
+                    observed: expectation_of(&fs::symlink_metadata(s.path(A)).unwrap()),
+                },
+                &expectation_of(&fs::symlink_metadata(s.path(A)).unwrap()),
+            )
+            .unwrap(),
+            ReshareOutcome::Shared { .. }
+        ));
+    }
+
+    #[test]
+    fn records_name_what_they_work_on() {
+        // The recovery below relies on the op record listing the batch's files,
+        // in order, so file `i` is `swap/<op>/<i>`.
+        let s = batch("s8-record-files");
+        let op = s.kill_at("after-swap:1");
+        let scan = scan_op_records(&s.ctx.common());
+        let (id, rec) = &scan.records[0];
+        assert_eq!(id, &op);
+        let RecordState::Known(rec) = rec else {
+            panic!("record unreadable")
+        };
+        assert_eq!(rec.files, vec![PathBuf::from(A), PathBuf::from(B)]);
+        assert_eq!(
+            read_op_record(&s.ctx.common().join("treepool/ops").join(op.as_str())),
+            RecordState::Known(rec.clone())
+        );
+        let _ = s.fx;
+        let _ = noise(1, 1);
+        let _ = MetadataExt::ino(&fs::metadata(&s.ctx.main).unwrap());
+    }
+}
