@@ -905,6 +905,7 @@ name = "treepool-git-shim"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "serde_json",
  "tempfile",
  "treepool-conformance",
  "treepool-core",

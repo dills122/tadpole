@@ -67,13 +67,17 @@ struct ProbeHandler {
 impl AddHandler for ProbeHandler {
     fn worktree_add(&self, ctx: &Context, add: &WorktreeAdd) -> Dispatch {
         let target = match &add.target {
-            AddTarget::Detached { commit } => {
-                Target::Detached(CommitId::new(commit.to_string_lossy()))
-            }
-            AddTarget::NewBranch { name, commit } => Target::NewBranch {
+            AddTarget::Detached {
+                commit: Some(commit),
+            } => Target::Detached(CommitId::new(commit.to_string_lossy())),
+            AddTarget::NewBranch {
+                name,
+                commit: Some(commit),
+            } => Target::NewBranch {
                 name: name.to_string_lossy().into_owned(),
                 at: CommitId::new(commit.to_string_lossy()),
             },
+            _ => return Dispatch::Passthrough,
         };
         let req = CreateRequest {
             repo: self.repo.clone(),

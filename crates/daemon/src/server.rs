@@ -39,6 +39,8 @@ use treepool_core::types::RepoId;
 use crate::enroll::Enroller;
 use crate::registry::{Registry, RegistryError, RepoSettingsChange, SettingsChange};
 
+mod live;
+pub use live::LiveConfig;
 mod repos;
 #[cfg(test)]
 mod repos_tests;
@@ -646,11 +648,15 @@ fn repo_overrides_value(reg: &Registry) -> Result<Value, RpcError> {
 
 /// The daemon's RPC endpoint. Cheap to share: wrap in an `Arc`.
 pub struct Server {
-    registry: Mutex<Registry>,
+    registry: Arc<Mutex<Registry>>,
     enroller: Enroller,
     socket_path: PathBuf,
     started: SystemTime,
-    hub: Mutex<Hub>,
+    hub: Arc<Mutex<Hub>>,
+    /// What the shim spool and the reconcile loop have shown (live.rs).
+    observed: Arc<Mutex<live::Observed>>,
+    /// The running reconcile loop and spool watcher, once `start_live` has run.
+    live: std::sync::OnceLock<live::Live>,
     next_conn: Mutex<u64>,
     queue: usize,
 }
@@ -673,11 +679,13 @@ impl Server {
     /// Like [`Server::new`] with a chosen per-connection queue length, for tests.
     pub fn with_queue(registry: Registry, queue: usize) -> Self {
         Self {
-            registry: Mutex::new(registry),
+            registry: Arc::new(Mutex::new(registry)),
             enroller: Enroller::new(Git::new()),
             socket_path: PathBuf::from("/"),
             started: SystemTime::now(),
-            hub: Mutex::new(Hub::new(queue)),
+            hub: Arc::new(Mutex::new(Hub::new(queue))),
+            observed: Arc::default(),
+            live: std::sync::OnceLock::new(),
             next_conn: Mutex::new(1),
             queue,
         }

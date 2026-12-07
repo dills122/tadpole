@@ -21,6 +21,97 @@ pub fn bytes(n: u64) -> String {
     }
 }
 
+/// What the CLI knows about one worktree's disk use.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SpaceView {
+    /// The service sent no usable numbers (missing or null): unknown.
+    Unknown,
+    /// The service has not measured this worktree. It is not "0 bytes".
+    NotMeasured,
+    Measured {
+        shared: Option<u64>,
+        private: Option<u64>,
+        unmeasurable_files: u64,
+        unmeasurable_bound: Option<u64>,
+    },
+}
+
+/// Read a worktree's `space` object. The one place the wire convention for space is decided
+/// (owner decision, D3c approval item 5; no schema change):
+///
+/// - no object, or no shared and no private number: `Unknown`;
+/// - shared, private and reclaimable all 0 AND `unmeasurable.files` 0: `NotMeasured`;
+/// - anything else is measured. With `unmeasurable.files >= 1` it is only PARTLY measured:
+///   the numbers are shown plus "N files could not be measured".
+pub fn space_view(space: Option<&Value>) -> SpaceView {
+    let Some(space) = space.filter(|v| v.is_object()) else {
+        return SpaceView::Unknown;
+    };
+    let get = |k: &str| space.get(k).and_then(Value::as_u64);
+    let (shared, private) = (get("shared_bytes"), get("private_bytes"));
+    if shared.is_none() && private.is_none() {
+        return SpaceView::Unknown;
+    }
+    let slot = space.get("unmeasurable");
+    let files = slot
+        .and_then(|u| u.get("files"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let bound = slot
+        .and_then(|u| u.get("allocated_upper_bound_bytes"))
+        .and_then(Value::as_u64);
+    let all_zero = shared.unwrap_or(0) == 0
+        && private.unwrap_or(0) == 0
+        && get("estimated_reclaimable_bytes").unwrap_or(0) == 0;
+    if all_zero && files == 0 {
+        return SpaceView::NotMeasured;
+    }
+    SpaceView::Measured {
+        shared,
+        private,
+        unmeasurable_files: files,
+        unmeasurable_bound: bound,
+    }
+}
+
+/// The shared, private and unmeasurable cells of one worktree row.
+pub fn space_cells(space: Option<&Value>) -> [String; 3] {
+    match space_view(space) {
+        SpaceView::Unknown => ["unknown".into(), "unknown".into(), "unknown".into()],
+        SpaceView::NotMeasured => [
+            "not measured".into(),
+            "not measured".into(),
+            "not measured".into(),
+        ],
+        SpaceView::Measured {
+            shared,
+            private,
+            unmeasurable_files,
+            unmeasurable_bound,
+        } => {
+            let field = |v: Option<u64>| v.map(bytes).unwrap_or_else(|| "unknown".into());
+            let unmeasurable = match (unmeasurable_files, unmeasurable_bound) {
+                (0, _) => "none".to_string(),
+                (n, Some(b)) => format!(
+                    "{n} file{} could not be measured (up to {})",
+                    plural(n),
+                    bytes(b)
+                ),
+                (n, None) => format!("{n} file{} could not be measured", plural(n)),
+            };
+            [field(shared), field(private), unmeasurable]
+        }
+    }
+}
+
+fn plural(n: u64) -> &'static str {
+    if n == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
 pub fn bytes_field(v: Option<&Value>) -> String {
     v.and_then(Value::as_u64)
         .map(bytes)
@@ -178,6 +269,80 @@ pub fn status(r: &Value) -> String {
     out.join("\n")
 }
 
+/// The `treepool coverage` report: which launchers Tadpole saw, how worktrees are covered,
+/// and what it handed to plain Git and why.
+pub fn coverage_report(r: &Value) -> String {
+    let counts = r.get("counts").cloned().unwrap_or(Value::Null);
+    let mut out = vec![
+        "Worktrees by coverage:".to_string(),
+        format!(
+            "  managed {}   pending {}   missed {}   unmanaged {}   unknown {}",
+            n(&counts, "managed"),
+            n(&counts, "pending"),
+            n(&counts, "missed"),
+            n(&counts, "unmanaged"),
+            n(&counts, "unknown"),
+        ),
+        "  managed: Tadpole made it. missed: made by plain Git in an enrolled repository (the shim was not in the way).".to_string(),
+        "  unmanaged: not Tadpole's to manage (the main checkout, a paused repository). unknown: not checked yet.".to_string(),
+        String::new(),
+    ];
+    match r.get("launchers").and_then(Value::as_array) {
+        Some(l) if !l.is_empty() => {
+            out.push("Launchers (who ran `git worktree add`):".into());
+            out.extend(l.iter().map(|l| {
+                format!(
+                    "  {}  {}",
+                    s(l, "launcher"),
+                    coverage(l.get("coverage").unwrap_or(&Value::Null))
+                )
+            }));
+            out.push("  A launcher stays `missed` until Tadpole sees it use the shim.".into());
+        }
+        _ => out.push(
+            "Launchers: none reported. This service has not seen which program ran a create yet."
+                .into(),
+        ),
+    }
+    out.push(String::new());
+    match r.get("delegations").and_then(Value::as_array) {
+        Some(d) if !d.is_empty() => {
+            out.push("Handed to plain Git, by reason (recent window):".into());
+            let mut rows = Vec::new();
+            for x in d {
+                rows.push(vec![
+                    n(x, "count"),
+                    words(s(x, "reason")),
+                    format!("repository {}", s(x, "repo_id")),
+                ]);
+            }
+            out.extend(table(&rows).lines().map(|l| format!("  {l}")));
+        }
+        _ => out.push("Handed to plain Git: nothing recorded.".into()),
+    }
+    let missed: Vec<String> = r
+        .get("attention")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter(|x| s(x, "kind") == "missed_coverage")
+                .map(attention_line)
+                .collect()
+        })
+        .unwrap_or_default();
+    out.push(String::new());
+    if missed.is_empty() {
+        out.push("No missed worktree needs attention.".into());
+    } else {
+        out.push("Missed worktrees:".into());
+        out.extend(missed.iter().map(|m| format!("  - {m}")));
+        out.push(
+            "  Check that the shim directory is first on PATH for whatever created them: `treepool doctor`.".into(),
+        );
+    }
+    out.join("\n")
+}
+
 pub fn repo_line(r: &Value) -> String {
     let counts = r.get("counts").cloned().unwrap_or(Value::Null);
     format!(
@@ -200,14 +365,16 @@ fn worktree_row(w: &Value) -> Vec<String> {
         Some(b) => b.to_string(),
         None => "(detached)".to_string(),
     };
-    let space = w.get("space").cloned().unwrap_or(Value::Null);
+    let [shared, private, unmeasurable] = space_cells(w.get("space"));
     vec![
         branch,
         s(w, "id").to_string(),
         coverage(w.get("coverage").unwrap_or(&Value::Null)),
         s(w.get("local_changes").unwrap_or(&Value::Null), "state").to_string(),
         words(s(w.get("cleanup").unwrap_or(&Value::Null), "group")),
-        bytes_field(space.get("private_bytes")),
+        shared,
+        private,
+        unmeasurable,
         s(w, "path").to_string(),
     ]
 }
@@ -226,12 +393,29 @@ pub fn inventory(repos: &[Value], worktrees: &[Value]) -> String {
             block.push("  (no worktrees listed)".into());
         } else {
             let mut rows = vec![[
-                "branch", "id", "coverage", "changes", "cleanup", "private", "path",
+                "branch",
+                "id",
+                "coverage",
+                "changes",
+                "cleanup",
+                "shared",
+                "private",
+                "unmeasurable",
+                "path",
             ]
             .map(String::from)
             .to_vec()];
             rows.extend(mine.iter().map(|w| worktree_row(w)));
             block.extend(table(&rows).lines().map(|l| format!("  {l}")));
+            if mine
+                .iter()
+                .any(|w| space_view(w.get("space")) == SpaceView::NotMeasured)
+            {
+                block.push(
+                    "  \"not measured\" means Tadpole has not measured that worktree's disk use. It is not 0 bytes.\n  `treepool-demo` measures the savings on a disposable copy."
+                        .into(),
+                );
+            }
         }
         blocks.push(block.join("\n"));
     }
@@ -283,6 +467,83 @@ mod tests {
         assert_eq!(
             coverage(&json!({"state": "managed", "reason": null})),
             "managed"
+        );
+    }
+
+    #[test]
+    fn unmeasured_space_is_never_zero_bytes() {
+        let zero = json!({"shared_bytes": 0, "private_bytes": 0, "estimated_reclaimable_bytes": 0,
+            "unmeasurable": {"files": 0, "allocated_upper_bound_bytes": 0}});
+        assert_eq!(
+            space_cells(Some(&zero)),
+            ["not measured"; 3].map(String::from)
+        );
+        assert_eq!(space_cells(None), ["unknown"; 3].map(String::from));
+        assert_eq!(
+            space_cells(Some(&json!({"shared_bytes": null, "private_bytes": null}))),
+            ["unknown"; 3].map(String::from)
+        );
+    }
+
+    #[test]
+    fn measured_space_shows_the_unmeasurable_slot() {
+        let some = json!({"shared_bytes": 2_100_000_000u64, "private_bytes": 48_000_000,
+            "estimated_reclaimable_bytes": 48_000_000,
+            "unmeasurable": {"files": 3, "allocated_upper_bound_bytes": 12_000}});
+        assert_eq!(
+            space_cells(Some(&some)),
+            [
+                "2.1 GB",
+                "48.0 MB",
+                "3 files could not be measured (up to 12.0 KB)"
+            ]
+            .map(String::from)
+        );
+        let none = json!({"shared_bytes": 0, "private_bytes": 2_400_000_000u64,
+            "estimated_reclaimable_bytes": 0,
+            "unmeasurable": {"files": 0, "allocated_upper_bound_bytes": 0}});
+        // A measured zero (nothing shared) is a real zero when something else was measured.
+        assert_eq!(
+            space_cells(Some(&none)),
+            ["0 B", "2.4 GB", "none"].map(String::from)
+        );
+    }
+
+    #[test]
+    fn the_wire_convention_for_space() {
+        let space = |shared: u64, private: u64, reclaim: u64, files: u64| {
+            json!({"shared_bytes": shared, "private_bytes": private,
+                   "estimated_reclaimable_bytes": reclaim,
+                   "unmeasurable": {"files": files, "allocated_upper_bound_bytes": 0}})
+        };
+        // All three zero and no unmeasurable files: not measured.
+        assert_eq!(space_view(Some(&space(0, 0, 0, 0))), SpaceView::NotMeasured);
+        // Any real number makes it measured, even when the others are zero.
+        for s in [space(1, 0, 0, 0), space(0, 1, 0, 0), space(0, 0, 1, 0)] {
+            assert!(
+                matches!(space_view(Some(&s)), SpaceView::Measured { .. }),
+                "{s}"
+            );
+        }
+        // Unmeasurable files make it partly measured, even with all-zero numbers.
+        let partly = space_view(Some(&space(0, 0, 0, 2)));
+        assert!(
+            matches!(
+                partly,
+                SpaceView::Measured {
+                    unmeasurable_files: 2,
+                    ..
+                }
+            ),
+            "{partly:?}"
+        );
+        let cells = space_cells(Some(&space(5_000, 0, 0, 1)));
+        assert_eq!(cells[2], "1 file could not be measured (up to 0 B)");
+        // Missing or null: unknown.
+        assert_eq!(space_view(None), SpaceView::Unknown);
+        assert_eq!(
+            space_view(Some(&json!({"shared_bytes": null, "private_bytes": null}))),
+            SpaceView::Unknown
         );
     }
 }

@@ -11,11 +11,22 @@ import AppKit
 public struct ReposView: View {
     let model: ReposModel
     let onSelect: ((String) -> Void)?
+    let onEnroll: (() -> Void)?
+    let onRowRequest: ((RepoActionKind, String) -> Void)?
 
     /// `onSelect` receives a repository id when its row is clicked. Nil leaves rows inert.
-    public init(model: ReposModel, onSelect: ((String) -> Void)? = nil) {
+    ///
+    /// `onEnroll` and `onRowRequest` hand the enroll button and the row menu to the caller,
+    /// which is how the menu bar window uses the full dialogs (`TreepoolEnroll`, which this
+    /// target cannot import). Left nil, the view keeps its own inline confirmations.
+    public init(
+        model: ReposModel, onSelect: ((String) -> Void)? = nil,
+        onEnroll: (() -> Void)? = nil, onRowRequest: ((RepoActionKind, String) -> Void)? = nil
+    ) {
         self.model = model
         self.onSelect = onSelect
+        self.onEnroll = onEnroll
+        self.onRowRequest = onRowRequest
     }
 
     @State private var enrolling = false
@@ -40,12 +51,16 @@ public struct ReposView: View {
             ReposListView(
                 presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError,
                 onSelect: onSelect,
-                onRowAction: model.canAct ? { kind, id in model.request(kind, repoId: id) } : nil)
+                onRowAction: model.canAct
+                    ? (onRowRequest ?? { kind, id in model.request(kind, repoId: id) }) : nil)
         }
     }
 
     @ViewBuilder private var enrollControls: some View {
-        if model.canAct {
+        if model.canAct, let onEnroll {
+            Button(action: onEnroll) { Label("Enroll a repository…", systemImage: "plus") }
+                .buttonStyle(.link)
+        } else if model.canAct {
             if enrolling {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Path of a Git repository").font(.caption).foregroundStyle(.secondary)

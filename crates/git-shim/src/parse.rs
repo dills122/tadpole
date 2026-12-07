@@ -1,18 +1,22 @@
 //! Argument parser.
 //!
 //! Recognizes repeated `-C` and `-c`, a short list of harmless global flags,
-//! and exactly two `worktree add` forms:
+//! and exactly these `worktree add` forms:
 //!
-//! - `worktree add --detach|-d <path> <commit>`
-//! - `worktree add -b <branch> <path> <commit>`
+//! - `worktree add --detach|-d <path> [<commit>]`
+//! - `worktree add -b <branch> <path> [<commit>]`
+//! - `worktree add <path>` (a new branch named after the path's last
+//!   component, started at `HEAD`; the handler checks the branch is new)
+//!
+//! A missing commit is Git's implicit `HEAD`: the parser keeps it as `None`
+//! and the handler resolves `HEAD` like any other commit-ish.
 //!
 //! Anything else is [`Parsed::Passthrough`]: unknown or repository-changing
 //! global options (`--git-dir`, `--work-tree`, `--bare`, ...), other
 //! subcommands, `--force`, `-B`, `--no-checkout` (the Codex restore path),
-//! `--no-track`, checkout of an existing branch (`add <path> <branch>`), a
-//! missing commit (implicit `HEAD`), abbreviated long options, `--`, and
-//! empty or option-looking values. Git permutes options and positionals, so
-//! options may follow the positionals.
+//! `--no-track`, checkout of an existing branch (`add <path> <branch>`),
+//! abbreviated long options, `--`, and empty or option-looking values. Git
+//! permutes options and positionals, so options may follow the positionals.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -43,10 +47,17 @@ impl Globals {
 /// What a supported `worktree add` creates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AddTarget {
-    /// `--detach <path> <commit>`.
-    Detached { commit: OsString },
-    /// `-b <name> <path> <commit>`.
-    NewBranch { name: OsString, commit: OsString },
+    /// `--detach <path> [<commit>]`; `None` is Git's implicit `HEAD`.
+    Detached { commit: Option<OsString> },
+    /// `-b <name> <path> [<commit>]`; `None` is Git's implicit `HEAD`.
+    NewBranch {
+        name: OsString,
+        commit: Option<OsString>,
+    },
+    /// `<path>` alone: Git names a new branch after the path's last component
+    /// and starts it at `HEAD`, or checks the branch out if it exists (the
+    /// handler passes that through).
+    AutoBranch,
 }
 
 /// A supported `worktree add`. `path` and the commit are exactly as typed:
@@ -89,15 +100,16 @@ const HARMLESS_FLAGS: &[&str] = &[
     "--no-advice",
 ];
 
-/// Parses `args` (argv without the program name).
-pub fn parse(args: &[OsString]) -> Parsed {
+/// The global options before the subcommand: `Ok((globals, index of the
+/// subcommand))`, or why they are not ours.
+fn parse_globals(args: &[OsString]) -> Result<(Globals, usize), Reason> {
     let mut globals = Globals::default();
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_os_str();
         if arg == "-C" || arg == "-c" {
             let Some(value) = args.get(i + 1) else {
-                return Parsed::Passthrough(Reason::MalformedGlobal);
+                return Err(Reason::MalformedGlobal);
             };
             if arg == "-C" {
                 globals.dirs.push(value.clone());
@@ -108,20 +120,57 @@ pub fn parse(args: &[OsString]) -> Parsed {
         } else if HARMLESS_FLAGS.iter().any(|f| arg == *f) {
             i += 1;
         } else if arg.as_bytes().first() == Some(&b'-') {
-            return Parsed::Passthrough(Reason::UnknownGlobal);
+            return Err(Reason::UnknownGlobal);
         } else {
             break;
         }
     }
-    if args.get(i).map(OsString::as_os_str) != Some(OsStr::new("worktree"))
-        || args.get(i + 1).map(OsString::as_os_str) != Some(OsStr::new("add"))
-    {
+    Ok((globals, i))
+}
+
+/// True when `args[i..]` start `worktree add`.
+fn is_worktree_add(args: &[OsString], i: usize) -> bool {
+    args.get(i).map(OsString::as_os_str) == Some(OsStr::new("worktree"))
+        && args.get(i + 1).map(OsString::as_os_str) == Some(OsStr::new("add"))
+}
+
+/// Parses `args` (argv without the program name).
+pub fn parse(args: &[OsString]) -> Parsed {
+    let (globals, i) = match parse_globals(args) {
+        Ok(found) => found,
+        Err(reason) => return Parsed::Passthrough(reason),
+    };
+    if !is_worktree_add(args, i) {
         return Parsed::Passthrough(Reason::NotWorktreeAdd);
     }
     match parse_add(&args[i + 2..]) {
         Some(add) => Parsed::WorktreeAdd { globals, add },
         None => Parsed::Passthrough(Reason::UnsupportedAddForm),
     }
+}
+
+/// For a `worktree add` the parser leaves to Git: the wire name of the first
+/// flag the clone backend cannot reproduce (`force_flag`, `reset_branch_flag`,
+/// `orphan_flag`, `no_checkout_flag`) and the global options. `None` when the
+/// invocation is not a `worktree add` with global options the shim understood,
+/// or carries none of those flags. Exact tokens only; nothing after `--`.
+pub fn unreproducible_flag(args: &[OsString]) -> Option<(Globals, &'static str)> {
+    let (globals, i) = parse_globals(args).ok()?;
+    if !is_worktree_add(args, i) {
+        return None;
+    }
+    for arg in &args[i + 2..] {
+        let name = match arg.to_str()? {
+            "--" => return None,
+            "--force" | "-f" => "force_flag",
+            "-B" => "reset_branch_flag",
+            "--orphan" => "orphan_flag",
+            "--no-checkout" => "no_checkout_flag",
+            _ => continue,
+        };
+        return Some((globals, name));
+    }
+    None
 }
 
 /// `None` unless the arguments after `worktree add` are exactly a supported form.
@@ -151,25 +200,29 @@ fn parse_add(args: &[OsString]) -> Option<WorktreeAdd> {
             i += 1;
         }
     }
-    let [path, commit] = positionals[..] else {
-        return None;
+    let (path, commit) = match positionals[..] {
+        [path] => (path, None),
+        [path, commit] => (path, Some(commit)),
+        _ => return None,
     };
-    if path.is_empty() || commit.is_empty() {
+    if path.is_empty() || commit.is_some_and(|c| c.is_empty()) {
         return None;
     }
-    let target = match (detach, branch) {
-        (true, None) => AddTarget::Detached {
-            commit: commit.clone(),
-        },
-        (false, Some(name)) => {
+    let commit = commit.cloned();
+    let target = match (detach, branch, &commit) {
+        (true, None, _) => AddTarget::Detached { commit },
+        (false, Some(name), _) => {
             if name.is_empty() || name.as_bytes().first() == Some(&b'-') {
                 return None;
             }
             AddTarget::NewBranch {
                 name: name.clone(),
-                commit: commit.clone(),
+                commit,
             }
         }
+        // `add <path>`; with a commit it is a checkout of an existing branch
+        // (or another form Git decides), which is not ours.
+        (false, None, None) => AddTarget::AutoBranch,
         _ => return None,
     };
     Some(WorktreeAdd {
@@ -228,7 +281,7 @@ mod tests {
                 path: "/wt/feature".into(),
                 target: AddTarget::NewBranch {
                     name: "feature".into(),
-                    commit: "abc123".into()
+                    commit: Some("abc123".into())
                 },
             }
         );
@@ -281,7 +334,7 @@ mod tests {
         assert_eq!(
             add.target,
             AddTarget::Detached {
-                commit: "abc123".into()
+                commit: Some("abc123".into())
             }
         );
         assert_eq!(add.path, OsString::from("/wt/codex"));
@@ -418,7 +471,7 @@ mod tests {
             assert_eq!(
                 add.target,
                 AddTarget::Detached {
-                    commit: "abc".into()
+                    commit: Some("abc".into())
                 }
             );
         }
@@ -435,22 +488,56 @@ mod tests {
         assert_eq!(
             add.target,
             AddTarget::Detached {
-                commit: "abc".into()
+                commit: Some("abc".into())
             }
         );
     }
 
     #[test]
-    fn no_explicit_commit_passes_through() {
-        // Implicit HEAD is not an explicit commit.
-        assert_eq!(
-            passes_through(&["worktree", "add", "--detach", "/wt"]),
-            Reason::UnsupportedAddForm
-        );
-        assert_eq!(
-            passes_through(&["worktree", "add", "-b", "b", "/wt"]),
-            Reason::UnsupportedAddForm
-        );
+    fn a_missing_commit_is_the_implicit_head_and_stays_none() {
+        for (args, want) in [
+            (
+                &["worktree", "add", "--detach", "/wt"][..],
+                AddTarget::Detached { commit: None },
+            ),
+            (
+                &["worktree", "add", "-b", "b", "/wt"],
+                AddTarget::NewBranch {
+                    name: "b".into(),
+                    commit: None,
+                },
+            ),
+            (
+                &["worktree", "add", "/wt", "-b", "b"],
+                AddTarget::NewBranch {
+                    name: "b".into(),
+                    commit: None,
+                },
+            ),
+            (&["worktree", "add", "../wt"], AddTarget::AutoBranch),
+        ] {
+            let Parsed::WorktreeAdd { add, .. } = supported(args) else {
+                unreachable!()
+            };
+            assert_eq!(add.target, want, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn auto_branch_is_only_the_bare_path() {
+        // With a commit it is a checkout of an existing branch or another
+        // Git decision; with anything else it is not this form.
+        for args in [
+            &["worktree", "add", "/wt", "main"][..],
+            &["worktree", "add", "--force", "/wt"],
+            &["worktree", "add", "-B", "b", "/wt"],
+            &["worktree", "add", "--no-checkout", "/wt"],
+            &["worktree", "add", "-d", "-b", "b", "/wt"],
+            &["worktree", "add"],
+            &["worktree", "add", ""],
+        ] {
+            assert_eq!(passes_through(args), Reason::UnsupportedAddForm, "{args:?}");
+        }
     }
 
     #[test]

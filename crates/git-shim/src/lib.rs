@@ -18,4 +18,6 @@ pub mod entry;
 pub mod guard;
 pub mod handler;
 pub mod parse;
+pub mod report;
 pub mod signals;
+pub mod spool;

@@ -150,17 +150,45 @@ impl Run {
 
 /// Run the `treepool` binary against `socket` with `args`, in `cwd` if given.
 pub fn treepool(socket: &Path, args: &[&str], cwd: Option<&Path>) -> Run {
+    treepool_with(socket, args, cwd, &[], None)
+}
+
+/// Like [`treepool`], with extra environment variables (the child only) and optional
+/// standard input. Without `stdin` the child reads from /dev/null, as it would in a script.
+pub fn treepool_with(
+    socket: &Path,
+    args: &[&str],
+    cwd: Option<&Path>,
+    env: &[(&str, &std::ffi::OsStr)],
+    stdin: Option<&str>,
+) -> Run {
+    use std::io::Write as _;
+    use std::process::Stdio;
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_treepool"));
     cmd.arg("--socket").arg(socket).args(args);
     cmd.env_remove("TREEPOOL_SOCKET");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
+    }
+    cmd.stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    if let Some(text) = stdin {
+        let _ = child.stdin.take().unwrap().write_all(text.as_bytes());
     }
     let Output {
         status,
         stdout,
         stderr,
-    } = cmd.output().unwrap();
+    } = child.wait_with_output().unwrap();
     Run {
         code: status.code().unwrap(),
         stdout: String::from_utf8(stdout).unwrap(),

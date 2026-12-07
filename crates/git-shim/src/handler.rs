@@ -77,11 +77,15 @@ use std::sync::Arc;
 
 use treepool_core::clone::backend::{CloneBackend, CreateOptions, RepoResolver};
 use treepool_core::git::Git;
-use treepool_core::types::{BackendError, CommitId, CreateOutcome, CreateRequest, RepoId, Target};
+use treepool_core::types::{
+    BackendError, CommitId, CreateOutcome, CreateRequest, DelegateReason, RepoId, Target,
+};
 
 use crate::dispatch::{AddHandler, Context, Dispatch};
 use crate::guard::MARKER_ENV;
 use crate::parse::{AddTarget, WorktreeAdd};
+use crate::report::{delegate_wire_name, Form, Outcome};
+use crate::spool;
 
 /// Largest marker the shim reads. `enabled\n` is 8 bytes.
 pub const MARKER_MAX_LEN: u64 = 16;
@@ -154,56 +158,155 @@ pub struct CloneHandler;
 
 impl AddHandler for CloneHandler {
     fn worktree_add(&self, ctx: &Context, add: &WorktreeAdd) -> Dispatch {
-        match attempt(ctx, add) {
+        let mut rec = Rec::new(ctx);
+        match attempt(ctx, add, &mut rec) {
             Some(code) => Dispatch::Handled(code),
             None => Dispatch::Passthrough,
         }
+    }
+
+    fn unreproducible_flag(&self, ctx: &Context, reason: &'static str) {
+        let mut rec = Rec::new(ctx);
+        let dir = ctx.globals.base_dir(&ctx.cwd);
+        let Some((common, _)) = repo_facts(ctx, &dir) else {
+            return;
+        };
+        match rec.enable_if_marked(&common) {
+            Marker::Enabled => rec.note(Outcome::Delegated { reason }),
+            Marker::Paused => rec.note(Outcome::Declined { why: "paused" }),
+            Marker::Off => rec.note(Outcome::Declined {
+                why: "not_enrolled",
+            }),
+        }
+    }
+}
+
+/// Where this invocation's outcome goes: always the report (the explain line),
+/// and the spool as well once the repository is known to be enabled.
+struct Rec<'a> {
+    ctx: &'a Context,
+    /// The git common directory, once known to be enabled.
+    spool_to: Option<PathBuf>,
+}
+
+impl<'a> Rec<'a> {
+    fn new(ctx: &'a Context) -> Self {
+        Rec {
+            ctx,
+            spool_to: None,
+        }
+    }
+
+    /// Reads the marker of `common` and remembers `common` as the spool's home
+    /// when it says `enabled`.
+    fn enable_if_marked(&mut self, common: &Path) -> Marker {
+        let marker = read_marker(common);
+        self.spool_to = (marker == Marker::Enabled).then(|| common.to_path_buf());
+        marker
+    }
+
+    fn note(&self, outcome: Outcome) {
+        if let Some(common) = &self.spool_to {
+            spool::record(common, &outcome, &spool::Launcher::current());
+        }
+        self.ctx.report.set(outcome);
+    }
+
+    /// Records a decline and answers `None` (pass through).
+    fn decline<T>(&self, why: &'static str) -> Option<T> {
+        self.note(Outcome::Declined { why });
+        None
     }
 }
 
 /// `Some(exit status)` when this process finished the request, `None` to pass
 /// through. Nothing is changed before a `None`.
-fn attempt(ctx: &Context, add: &WorktreeAdd) -> Option<u8> {
-    let (Some(typed_commit), target_name) = (
-        match &add.target {
-            AddTarget::Detached { commit } | AddTarget::NewBranch { commit, .. } => commit.to_str(),
-        },
-        match &add.target {
-            AddTarget::Detached { .. } => None,
-            AddTarget::NewBranch { name, .. } => Some(name.to_str()),
-        },
-    ) else {
-        return None;
+fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
+    // What the request names: the commit-ish as typed (`None` is Git's
+    // implicit `HEAD`), the branch, and which form it was.
+    let (typed, explicit_branch, form) = match &add.target {
+        AddTarget::Detached { commit } => (commit.as_deref(), None, None),
+        AddTarget::NewBranch { name, commit } => (commit.as_deref(), Some(name.as_os_str()), None),
+        AddTarget::AutoBranch => (None, None, Some(Form::AutoBranch)),
     };
-    let branch = match target_name {
+    let Some(typed_commit) = (match typed {
+        None => Some("HEAD"),
+        Some(c) => c.to_str(),
+    }) else {
+        return rec.decline("not_utf8");
+    };
+    let form = form.unwrap_or(if typed.is_some() {
+        Form::ExplicitCommit
+    } else {
+        Form::ImplicitHead
+    });
+    let mut branch: Option<String> = match explicit_branch {
         None => None,
-        Some(Some(n)) => Some(n),
-        Some(None) => return None,
+        Some(n) => match n.to_str() {
+            Some(n) => Some(n.to_owned()),
+            None => return rec.decline("not_utf8"),
+        },
     };
 
     let dir = ctx.globals.base_dir(&ctx.cwd);
-    let worktree_path = absolute_path(&dir, &add.path)?;
+    let Some(worktree_path) = absolute_path(&dir, &add.path) else {
+        return rec.decline("path_form");
+    };
 
     // The repository, and whether it is ours to take over. One Git call.
-    let (common, is_bare) = repo_facts(ctx, &dir)?;
-    if is_bare || read_marker(&common) != Marker::Enabled {
-        return None;
+    let Some((common, is_bare)) = repo_facts(ctx, &dir) else {
+        return rec.decline("repo_unreadable");
+    };
+    let marker = rec.enable_if_marked(&common);
+    if is_bare {
+        return rec.decline("bare_repository");
+    }
+    match marker {
+        Marker::Enabled => {}
+        Marker::Paused => return rec.decline("paused"),
+        Marker::Off => return rec.decline("not_enrolled"),
     }
     if ctx.cancel.load(std::sync::atomic::Ordering::SeqCst) {
-        return None;
+        return rec.decline("cancelled");
+    }
+
+    if form == Form::AutoBranch {
+        // `add <path>`: Git names the branch after the path's last component and
+        // checks an existing branch out instead. Only a new, plainly named
+        // branch is ours.
+        let name = match auto_branch_name(&add.path) {
+            Some(n) => n,
+            None => return rec.decline("not_utf8"),
+        };
+        match auto_branch_is_new(ctx, &dir, &name) {
+            Some(AutoBranch::New) => {}
+            Some(AutoBranch::Invalid) => return rec.decline("branch_name_invalid"),
+            Some(AutoBranch::Exists) => return rec.decline("branch_exists"),
+            Some(AutoBranch::RemoteHasIt) => return rec.decline("remote_branch_guess"),
+            None => return rec.decline("repo_unreadable"),
+        }
+        branch = Some(name);
     }
 
     // The request, resolved here so the backend works on object ids.
-    let commit = resolve_commit(ctx, &dir, typed_commit)?;
-    if branch.is_some() && may_set_up_tracking(ctx, &dir, typed_commit)? {
-        return None;
+    let Some(commit) = resolve_commit(ctx, &dir, typed_commit) else {
+        return rec.decline("not_resolvable");
+    };
+    // Git resolves a symbolic `HEAD` to its branch when it sets up tracking, so the
+    // implicit start point is checked like any typed one.
+    if branch.is_some() {
+        match may_set_up_tracking(ctx, &dir, typed_commit) {
+            Some(false) => {}
+            Some(true) => return rec.decline("tracking_possible"),
+            None => return rec.decline("tracking_unknown"),
+        }
     }
     let req = CreateRequest {
         repo: RepoId::new(common.to_string_lossy()),
         worktree_path: worktree_path.clone(),
-        target: match branch {
+        target: match &branch {
             Some(name) => Target::NewBranch {
-                name: name.to_owned(),
+                name: name.clone(),
                 at: commit.clone(),
             },
             None => Target::Detached(commit.clone()),
@@ -211,7 +314,9 @@ fn attempt(ctx: &Context, add: &WorktreeAdd) -> Option<u8> {
     };
     let opts = CreateOptions {
         git_config: ctx.globals.config.clone(),
-        start_point: branch.map(|_| typed_commit.to_owned()),
+        // The typed start point only when there is one; an implicit `HEAD`
+        // stays `None`.
+        start_point: branch.as_ref().and(typed).map(|_| typed_commit.to_owned()),
         cancel: Some(ctx.cancel.clone()),
         ..CreateOptions::default()
     };
@@ -227,17 +332,34 @@ fn attempt(ctx: &Context, add: &WorktreeAdd) -> Option<u8> {
     let check = || leftovers(ctx, &dir, &worktree_path);
     match create(&backend, &req, &opts, &check) {
         Created::Yes => {
-            announce(ctx, &dir, &commit, branch);
+            rec.note(Outcome::Created {
+                path: worktree_path.clone(),
+                branch: branch.clone(),
+                form,
+            });
+            announce(ctx, &dir, &commit, branch.as_deref());
             Some(0)
         }
-        Created::Delegate | Created::NothingChanged => None,
+        Created::Delegate(reason) => {
+            rec.note(Outcome::Delegated {
+                reason: delegate_wire_name(reason),
+            });
+            None
+        }
+        Created::NothingChanged(why) => rec.decline(why),
         Created::Failed { op, no_space } => {
+            rec.note(Outcome::Failed {
+                path: worktree_path.clone(),
+                op: op.clone(),
+                no_space,
+            });
             let shown = Path::new(&add.path).display();
             let what = if no_space {
                 "no space left on the device"
             } else {
                 "it could not be completed"
             };
+            let op = op.map(|o| format!(" (operation {o})")).unwrap_or_default();
             eprintln!(
                 "fatal: Tadpole started creating the worktree '{shown}' but {what}{op}; \
                  the unfinished worktree was kept and recorded so it can be recovered, \
@@ -246,6 +368,11 @@ fn attempt(ctx: &Context, add: &WorktreeAdd) -> Option<u8> {
             Some(EXIT_FATAL)
         }
         Created::Unknown => {
+            rec.note(Outcome::Failed {
+                path: worktree_path.clone(),
+                op: None,
+                no_space: false,
+            });
             let shown = Path::new(&add.path).display();
             eprintln!(
                 "fatal: Tadpole could not tell whether the worktree '{shown}' was created; \
@@ -259,13 +386,14 @@ fn attempt(ctx: &Context, add: &WorktreeAdd) -> Option<u8> {
 /// How one backend call ended, in the shim's terms.
 enum Created {
     Yes,
-    /// The backend declined; nothing was changed.
-    Delegate,
-    /// A refusal before anything was registered; nothing was changed.
-    NothingChanged,
-    /// Work began and did not finish. `op` is ` (operation <id>)` or empty.
+    /// The backend declined with a typed reason; nothing was changed.
+    Delegate(DelegateReason),
+    /// A refusal before anything was registered; nothing was changed. The code
+    /// is the spool's `why`.
+    NothingChanged(&'static str),
+    /// Work began and did not finish. `op` is the operation id, if any.
     Failed {
-        op: String,
+        op: Option<String>,
         no_space: bool,
     },
     /// An error after which the shim cannot say whether anything exists.
@@ -281,17 +409,15 @@ fn create(
 ) -> Created {
     match backend.create(req, opts) {
         Ok(CreateOutcome::Created(_)) => Created::Yes,
-        Ok(CreateOutcome::Delegate(_)) => Created::Delegate,
+        Ok(CreateOutcome::Delegate(reason)) => Created::Delegate(reason),
         // Refused before registration: Git reports the same condition itself.
-        Err(
-            BackendError::PathExists { .. }
-            | BackendError::BranchInUse { .. }
-            | BackendError::InvalidRequest(_)
-            | BackendError::VolumeOffline
-            | BackendError::Busy,
-        ) => Created::NothingChanged,
+        Err(BackendError::PathExists { .. }) => Created::NothingChanged("refused_path_exists"),
+        Err(BackendError::BranchInUse { .. }) => Created::NothingChanged("refused_branch_in_use"),
+        Err(BackendError::InvalidRequest(_)) => Created::NothingChanged("refused_invalid_request"),
+        Err(BackendError::VolumeOffline) => Created::NothingChanged("refused_volume_offline"),
+        Err(BackendError::Busy) => Created::NothingChanged("refused_busy"),
         Err(BackendError::NeedsRecovery { op_id }) => Created::Failed {
-            op: format!(" (operation {op_id})"),
+            op: Some(op_id.to_string()),
             no_space: false,
         },
         Err(other) => {
@@ -299,15 +425,64 @@ fn create(
             // Anything else may have happened before or after registration:
             // plain Git runs only when nothing exists under the name.
             match leftovers() {
-                Some(false) => Created::NothingChanged,
-                Some(true) => Created::Failed {
-                    op: String::new(),
-                    no_space,
-                },
+                Some(false) => Created::NothingChanged("refused_other"),
+                Some(true) => Created::Failed { op: None, no_space },
                 None => Created::Unknown,
             }
         }
     }
+}
+
+/// What `add <path>` would do about the branch it names after the path.
+enum AutoBranch {
+    /// A valid name, no such branch, no remote-tracking branch of that name.
+    New,
+    Invalid,
+    /// Git checks the existing branch out.
+    Exists,
+    /// With `worktree.guessRemote` Git would track a remote branch.
+    RemoteHasIt,
+}
+
+/// The branch name `add <path>` derives: the last component of the path as
+/// typed, trailing slashes ignored (the handler already declined those).
+fn auto_branch_name(path: &OsStr) -> Option<String> {
+    let bytes = path.as_bytes();
+    let last = bytes.rsplit(|b| *b == b'/').next()?;
+    std::str::from_utf8(last).ok().map(str::to_owned)
+}
+
+fn auto_branch_is_new(ctx: &Context, dir: &Path, name: &str) -> Option<AutoBranch> {
+    // Names Git's branch rules reject, and names that would be read as
+    // something else (`-x`, `@{-1}`, `@`), are Git's to refuse in its words.
+    if name.is_empty() || name.starts_with('-') || name.starts_with('@') {
+        return Some(AutoBranch::Invalid);
+    }
+    let mut cmd = git_read(ctx, dir);
+    cmd.args(["check-ref-format", "--branch"]).arg(name);
+    match run_read(ctx, cmd)? {
+        (Some(0), out) if out.strip_suffix(b"\n") == Some(name.as_bytes()) => {}
+        (Some(1 | 128), _) | (Some(0), _) => return Some(AutoBranch::Invalid),
+        _ => return None,
+    }
+    let mut cmd = git_read(ctx, dir);
+    cmd.args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("refs/heads/{name}"));
+    match run_read(ctx, cmd)?.0 {
+        Some(0) => return Some(AutoBranch::Exists),
+        Some(1) => {}
+        _ => return None,
+    }
+    // `name` has no glob characters (it passed the branch-name rules).
+    let mut cmd = git_read(ctx, dir);
+    cmd.args(["for-each-ref", "--count=1", "--format=%(refname)"])
+        .arg(format!("refs/remotes/*/{name}"));
+    let out = stdout_of(ctx, cmd)?;
+    Some(if out.is_empty() {
+        AutoBranch::New
+    } else {
+        AutoBranch::RemoteHasIt
+    })
 }
 
 /// Whether anything exists for the request after a failed creation: the path,

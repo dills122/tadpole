@@ -164,6 +164,8 @@ pub enum Hint {
     Repo(RepoId),
     /// A path somewhere inside a registered repository or one of its worktrees. A path
     /// that belongs to no registered repository is ignored.
+    #[allow(dead_code)]
+    // The daemon hints by repository; paths are for tests and later events.
     Path(PathBuf),
 }
 
@@ -204,6 +206,7 @@ impl Reconciler {
     // ---- passes -----------------------------------------------------------
 
     /// Reconcile every registered repository.
+    #[allow(dead_code)] // Single-threaded variants for tests; the daemon uses `pass`.
     pub fn reconcile_all(&self, reg: &mut Registry) -> Result<PassReport, RegistryError> {
         let targets = targets(reg, None)?;
         let mut report = PassReport::default();
@@ -215,6 +218,7 @@ impl Reconciler {
     }
 
     /// Reconcile only the repositories `hints` point at. Unknown hints are ignored.
+    #[allow(dead_code)] // See `reconcile_all`.
     pub fn reconcile_hinted(
         &self,
         reg: &mut Registry,
@@ -231,6 +235,7 @@ impl Reconciler {
     }
 
     /// Reconcile one repository. `None` when it is not registered.
+    #[allow(dead_code)] // See `reconcile_all`.
     pub fn reconcile_repo(
         &self,
         reg: &mut Registry,
@@ -267,6 +272,7 @@ impl Reconciler {
     }
 
     /// Observe one repository. Runs Git; call it without holding a shared registry lock.
+    #[allow(dead_code)] // See `reconcile_all`.
     pub fn plan_repo(&self, reg: &Registry, id: &RepoId) -> Result<Option<Plan>, RegistryError> {
         let Some(repo) = reg.repo(id)? else {
             return Ok(None);
@@ -605,6 +611,7 @@ impl LoopHandle {
     }
 
     /// Stop after the current pass and wait for the thread.
+    #[allow(dead_code)] // Dropping the handle stops the loop; this names the intent.
     pub fn stop(self) {
         drop(self);
     }

@@ -6,11 +6,19 @@ import TreepoolClient
 /// arrive with 3.4 and 5.5.
 public struct WorktreesView: View {
     let model: WorktreesModel
+    let onRemove: ((String) -> Void)?
 
-    public init(model: WorktreesModel) { self.model = model }
+    /// `onRemove` receives a worktree id when its remove button is pressed. Nil shows no
+    /// button. The caller owns the confirmation; this view never removes anything.
+    public init(model: WorktreesModel, onRemove: ((String) -> Void)? = nil) {
+        self.model = model
+        self.onRemove = onRemove
+    }
 
     public var body: some View {
-        WorktreesListView(presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError)
+        WorktreesListView(
+            presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError,
+            onRemove: onRemove)
     }
 }
 
@@ -19,11 +27,16 @@ public struct WorktreesListView: View {
     let presentation: WorktreesPresentation
     let hasLoaded: Bool
     let loadError: String?
+    let onRemove: ((String) -> Void)?
 
-    public init(presentation: WorktreesPresentation, hasLoaded: Bool = true, loadError: String? = nil) {
+    public init(
+        presentation: WorktreesPresentation, hasLoaded: Bool = true, loadError: String? = nil,
+        onRemove: ((String) -> Void)? = nil
+    ) {
         self.presentation = presentation
         self.hasLoaded = hasLoaded
         self.loadError = loadError
+        self.onRemove = onRemove
     }
 
     public var body: some View {
@@ -37,7 +50,7 @@ public struct WorktreesListView: View {
             } else if presentation.rows.isEmpty {
                 Text("No worktrees").foregroundStyle(.secondary)
             } else {
-                ForEach(presentation.rows) { row in WorktreeRowView(row: row) }
+                ForEach(presentation.rows) { row in WorktreeRowView(row: row, onRemove: onRemove) }
             }
         }
     }
@@ -45,6 +58,7 @@ public struct WorktreesListView: View {
 
 struct WorktreeRowView: View {
     let row: WorktreesPresentation.Row
+    let onRemove: ((String) -> Void)?
     @State private var expanded = false
 
     var body: some View {
@@ -55,6 +69,12 @@ struct WorktreeRowView: View {
                         Text(d.label).font(.caption).foregroundStyle(.secondary).frame(width: 84, alignment: .trailing)
                         Text(d.value).font(.caption).textSelection(.enabled)
                     }
+                }
+                if let onRemove {
+                    // Opens the review dialog; nothing is deleted until its own confirm button.
+                    Button("Remove this worktree…", role: .destructive) { onRemove(row.id) }
+                        .buttonStyle(.link).font(.caption)
+                        .accessibilityLabel("Remove worktree \(row.title)…")
                 }
             }
             .padding(.top, 2)

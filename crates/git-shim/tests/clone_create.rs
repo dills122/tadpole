@@ -767,7 +767,6 @@ fn unsupported_forms_pass_through_even_when_enabled() {
             "{root}/wt",
             "{head}",
         ],
-        &["worktree", "add", "-b", "feat", "{root}/wt"],
         &["worktree", "add", "--detach", "{root}/wt/", "{head}"],
         &["worktree", "list"],
         &["status", "--porcelain"],
@@ -1329,5 +1328,867 @@ fn sigterm_at_every_git_call_leaves_recoverable_state() {
 fn sigkill_at_every_git_call_leaves_recoverable_state() {
     for n in 1..=git_call_count() {
         run_killed_at(n, libc::SIGKILL);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Forms without a commit-ish (implicit HEAD) and `add <path>` (SHIM-1)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn forms_without_a_commit_are_created_by_clones_and_equal_plain_git() {
+    // (label, cwd relative to the root, arguments, expected branch name)
+    let cases: &[(&str, &str, &[&str], Option<&str>)] = &[
+        (
+            "-b without a commit",
+            "repo",
+            &["worktree", "add", "-b", "feat", "../wt"],
+            Some("feat"),
+        ),
+        (
+            "--detach without a commit",
+            "repo",
+            &["worktree", "add", "--detach", "../wt"],
+            None,
+        ),
+        (
+            "-d without a commit, absolute path",
+            "repo",
+            &["worktree", "add", "-d", "{root}/wt"],
+            None,
+        ),
+        (
+            "add <path> alone names the branch after the path",
+            "repo",
+            &["worktree", "add", "../wt"],
+            Some("wt"),
+        ),
+        (
+            "add <path> alone, absolute path",
+            "repo",
+            &["worktree", "add", "{root}/wt"],
+            Some("wt"),
+        ),
+        (
+            "-C and no commit",
+            ".",
+            &["-C", "repo", "worktree", "add", "-b", "feat", "../wt"],
+            Some("feat"),
+        ),
+        (
+            "options after the path",
+            "repo",
+            &["worktree", "add", "../wt", "-b", "feat"],
+            Some("feat"),
+        ),
+        (
+            "launcher -c overrides and no commit",
+            "repo",
+            &[
+                "-c",
+                "core.fsmonitor=false",
+                "worktree",
+                "add",
+                "--detach",
+                "../wt",
+            ],
+            None,
+        ),
+        (
+            "from a subdirectory",
+            "repo/sub",
+            &["worktree", "add", "-b", "feat", "../../wt"],
+            Some("feat"),
+        ),
+    ];
+    for (label, cwd, args, branch) in cases {
+        let twin = Twin::new();
+        twin.enable();
+        let (shim, plain) = twin.run_both(cwd, args, &[]);
+        assert_eq!(
+            plain.code,
+            Some(0),
+            "{label}: plain Git must succeed: {plain:?}"
+        );
+        assert_eq!(
+            shim, plain,
+            "{label}: output and status must equal plain Git"
+        );
+        twin.assert_same_state("wt", label);
+        assert_managed(&twin.shim, "wt", label);
+        if let Some(b) = branch {
+            let head = twin
+                .shim
+                .git_in(&twin.shim.root.join("wt"), &["symbolic-ref", "HEAD"]);
+            assert_eq!(head.stdout.trim(), format!("refs/heads/{b}"), "{label}");
+        }
+    }
+}
+
+#[test]
+fn a_commit_less_form_on_a_detached_head_equals_plain_git() {
+    for args in [
+        &["worktree", "add", "-b", "feat", "{root}/wt"][..],
+        &["worktree", "add", "{root}/wt"],
+        &["worktree", "add", "--detach", "{root}/wt"],
+    ] {
+        let twin = Twin::with(&|s| {
+            s.git(&["checkout", "-q", "--detach"]);
+        });
+        twin.enable();
+        let (shim, plain) = twin.run_both("repo", args, &[]);
+        assert_eq!(plain.code, Some(0), "{args:?}: {plain:?}");
+        assert_eq!(shim, plain, "{args:?}");
+        twin.assert_same_state("wt", &format!("{args:?}"));
+        assert_managed(&twin.shim, "wt", &format!("{args:?}"));
+    }
+}
+
+#[test]
+fn commit_less_requests_plain_git_refuses_or_decides_itself_get_plain_gits_answer() {
+    type Prep = &'static dyn Fn(&Side);
+    // (label, prepare both sides, arguments, is the result still ours)
+    let cases: &[(&str, Prep, &[&str])] = &[
+        (
+            "-b, path exists",
+            &|s| {
+                fs::create_dir_all(s.root.join("wt")).unwrap();
+                fs::write(s.root.join("wt/occupied"), "x").unwrap();
+            },
+            &["worktree", "add", "-b", "feat", "{root}/wt"],
+        ),
+        (
+            "--detach, path exists",
+            &|s| fs::write(s.root.join("wt"), "x").unwrap(),
+            &["worktree", "add", "--detach", "{root}/wt"],
+        ),
+        (
+            "add <path>, path exists",
+            &|s| fs::create_dir_all(s.root.join("wt")).unwrap(),
+            &["worktree", "add", "{root}/wt"],
+        ),
+        (
+            "-b, branch exists",
+            &|_| {},
+            &["worktree", "add", "-b", "existing", "{root}/wt"],
+        ),
+        (
+            "add <path> with an existing branch of that name: Git checks it out",
+            &|_| {},
+            &["worktree", "add", "{root}/existing"],
+        ),
+        (
+            "add <path> with an invalid branch name",
+            &|_| {},
+            &["worktree", "add", "{root}/bad..name"],
+        ),
+        (
+            "add <path> with a branch name that starts with a dash",
+            &|_| {},
+            &["worktree", "add", "{root}/-dash"],
+        ),
+        (
+            "add <path> named like a remote-tracking branch (guessRemote)",
+            &|s| {
+                s.git(&["update-ref", "refs/remotes/origin/wt", "HEAD"]);
+                s.git(&["config", "worktree.guessRemote", "true"]);
+            },
+            &["worktree", "add", "{root}/wt"],
+        ),
+        (
+            "-b with an invalid branch name",
+            &|_| {},
+            &["worktree", "add", "-b", "bad..name", "{root}/wt"],
+        ),
+        (
+            "--force, no commit",
+            &|_| {},
+            &["worktree", "add", "--force", "-b", "feat", "{root}/wt"],
+        ),
+        (
+            "-B, no commit",
+            &|_| {},
+            &["worktree", "add", "-B", "feat", "{root}/wt"],
+        ),
+        (
+            "--no-checkout, no commit",
+            &|_| {},
+            &["worktree", "add", "--detach", "--no-checkout", "{root}/wt"],
+        ),
+        (
+            "-b and --detach together",
+            &|_| {},
+            &["worktree", "add", "-b", "feat", "--detach", "{root}/wt"],
+        ),
+    ];
+    for (label, prep, args) in cases {
+        let twin = Twin::new();
+        twin.enable();
+        prep(&twin.shim);
+        prep(&twin.plain);
+        let (shim, plain) = twin.run_both("repo", args, &[]);
+        assert_eq!(
+            shim, plain,
+            "{label}: output and status must equal plain Git"
+        );
+        twin.assert_same_state("wt", label);
+        twin.assert_same_state("existing", label);
+        assert_not_ours(&twin.shim, "wt", label);
+        assert_not_ours(&twin.shim, "existing", label);
+        assert_not_ours(&twin.shim, "-dash", label);
+    }
+}
+
+#[test]
+fn an_unborn_head_with_no_commit_is_plain_git() {
+    let twin = Twin::with(&|s| {
+        s.git(&["checkout", "-q", "--orphan", "fresh"]);
+        s.git(&["rm", "-rq", "--cached", "."]);
+    });
+    twin.enable();
+    for args in [
+        &["worktree", "add", "-b", "feat", "{root}/wt"][..],
+        &["worktree", "add", "--detach", "{root}/wt"],
+        &["worktree", "add", "{root}/wt"],
+    ] {
+        let (shim, plain) = twin.run_both("repo", args, &[]);
+        assert_eq!(shim, plain, "{args:?}");
+        assert_not_ours(&twin.shim, "wt", &format!("{args:?}"));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TREEPOOL_GIT_SHIM_EXPLAIN: one stderr line on request, nothing by default
+// ---------------------------------------------------------------------------
+
+/// Drops the explain line (the one starting `treepool-shim:`) from stderr.
+fn without_explain(out: &Out) -> (Out, Vec<String>) {
+    let (mine, rest): (Vec<&str>, Vec<&str>) = out
+        .stderr
+        .lines()
+        .partition(|l| l.starts_with("treepool-shim:"));
+    let mut stderr = rest.join("\n");
+    if out.stderr.ends_with('\n') && !stderr.is_empty() {
+        stderr.push('\n');
+    }
+    (
+        Out {
+            code: out.code,
+            stdout: out.stdout.clone(),
+            stderr,
+        },
+        mine.into_iter().map(str::to_owned).collect(),
+    )
+}
+
+#[test]
+fn explain_prints_one_line_and_changes_nothing_else() {
+    let explain = OsString::from("1");
+    // (label, prepare, enable?, arguments, words the line must hold)
+    type Prep = &'static dyn Fn(&Side);
+    let cases: &[(&str, Prep, bool, &[&str], &str)] = &[
+        (
+            "created",
+            &|_| {},
+            true,
+            &["worktree", "add", "-b", "feat", "{root}/wt"],
+            "clone backend",
+        ),
+        (
+            "created, auto branch",
+            &|_| {},
+            true,
+            &["worktree", "add", "{root}/wt"],
+            "auto_branch",
+        ),
+        (
+            "not enrolled",
+            &|_| {},
+            false,
+            &["worktree", "add", "--detach", "{root}/wt"],
+            "not enrolled",
+        ),
+        (
+            "paused",
+            &|s| s.write_marker(b"paused\n"),
+            false,
+            &["worktree", "add", "--detach", "{root}/wt"],
+            "paused",
+        ),
+        (
+            "backend delegated",
+            &|s| {
+                s.git(&["sparse-checkout", "init", "--cone"]);
+                s.git(&["sparse-checkout", "set", "sub"]);
+            },
+            true,
+            &["worktree", "add", "--detach", "{root}/wt"],
+            "sparse_checkout",
+        ),
+        (
+            "unreproducible flag",
+            &|_| {},
+            true,
+            &["worktree", "add", "-B", "feat", "{root}/wt"],
+            "reset_branch_flag",
+        ),
+        (
+            "unsupported form, repository not enrolled",
+            &|_| {},
+            false,
+            &["worktree", "add", "{root}/wt", "existing"],
+            "unsupported_form",
+        ),
+        (
+            "another subcommand",
+            &|_| {},
+            true,
+            &["status", "--porcelain"],
+            "not a worktree add",
+        ),
+        (
+            "refused by git",
+            &|_| {},
+            true,
+            &["worktree", "add", "-b", "feat", "{root}/wt", "no-such-rev"],
+            "start point names no commit",
+        ),
+    ];
+    for (label, prep, enable, args, words) in cases {
+        // Two identical pairs: one run with explain, one without.
+        let (with_pair, without_pair) = (Twin::new(), Twin::new());
+        for twin in [&with_pair, &without_pair] {
+            if *enable {
+                twin.enable();
+            }
+            prep(&twin.shim);
+            // A paused marker belongs to the shim side only.
+            if !matches!(*label, "paused") {
+                prep(&twin.plain);
+            }
+        }
+        let (without, plain) = without_pair.run_both("repo", args, &[]);
+        assert_eq!(
+            without, plain,
+            "{label}: default output must equal plain Git"
+        );
+        assert!(!without.stderr.contains("treepool-shim:"), "{label}");
+        let (with, _) =
+            with_pair.run_both("repo", args, &[("TREEPOOL_GIT_SHIM_EXPLAIN", &explain)]);
+        let (rest, lines) = without_explain(&with);
+        assert_eq!(
+            lines.len(),
+            1,
+            "{label}: exactly one explain line: {with:?}"
+        );
+        assert!(
+            lines[0].contains(words),
+            "{label}: line {:?} should mention {words:?}",
+            lines[0]
+        );
+        assert_eq!(
+            rest, plain,
+            "{label}: apart from the line, plain Git's output"
+        );
+    }
+}
+
+#[test]
+fn explain_is_off_unless_the_value_is_exactly_one() {
+    for val in ["0", "", "true", "yes", "2", "1 "] {
+        let twin = Twin::new();
+        twin.enable();
+        let v = OsString::from(val);
+        let (shim, plain) = twin.run_both(
+            "repo",
+            &["worktree", "add", "--detach", "{root}/wt"],
+            &[("TREEPOOL_GIT_SHIM_EXPLAIN", &v)],
+        );
+        assert_eq!(shim, plain, "value {val:?} must not turn explain on");
+    }
+}
+
+#[test]
+fn explain_output_for_a_created_worktree_is_plain_gits_plus_one_line() {
+    let twin = Twin::new();
+    twin.enable();
+    let one = OsString::from("1");
+    let (shim, plain) = twin.run_both(
+        "repo",
+        &["worktree", "add", "-b", "feat", "{root}/wt"],
+        &[("TREEPOOL_GIT_SHIM_EXPLAIN", &one)],
+    );
+    let (rest, lines) = without_explain(&shim);
+    assert_eq!(rest, plain);
+    assert_eq!(lines.len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// The spool (docs/gates/evidence/shim-spool.md)
+// ---------------------------------------------------------------------------
+
+impl Side {
+    fn spool_dir(&self) -> PathBuf {
+        self.common().join("treepool/spool")
+    }
+
+    fn spool(&self) -> Vec<serde_json::Value> {
+        let mut lines = Vec::new();
+        for name in ["events.old.jsonl", "events.jsonl"] {
+            if let Ok(text) = fs::read_to_string(self.spool_dir().join(name)) {
+                for l in text.lines() {
+                    lines.push(
+                        serde_json::from_str(l)
+                            .unwrap_or_else(|e| panic!("a spool line must be JSON: {e}: {l:?}")),
+                    );
+                }
+            }
+        }
+        lines
+    }
+}
+
+fn str_of<'a>(v: &'a serde_json::Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or_else(|| panic!("{k} in {v}"))
+}
+
+#[test]
+fn a_creation_appends_one_created_line_with_the_documented_fields() {
+    let twin = Twin::new();
+    twin.enable();
+    let label = OsString::from("claude_cli");
+    let (shim, plain) = twin.run_both(
+        "repo",
+        &["worktree", "add", "-b", "feat", "../wt"],
+        &[("TREEPOOL_LAUNCHER", &label)],
+    );
+    assert_eq!(shim, plain, "the spool must not change Git's output");
+    let events = twin.shim.spool();
+    assert_eq!(events.len(), 1, "{events:?}");
+    let e = &events[0];
+    assert_eq!(e["v"], 1);
+    assert_eq!(str_of(e, "kind"), "created");
+    assert_eq!(str_of(e, "repo"), twin.shim.common().to_str().unwrap());
+    assert_eq!(
+        str_of(e, "path"),
+        twin.shim.root.join("wt").to_str().unwrap()
+    );
+    assert_eq!(str_of(e, "target"), "new_branch");
+    assert_eq!(str_of(e, "branch"), "feat");
+    assert_eq!(str_of(e, "form"), "implicit_head");
+    assert!(e["at"].as_i64().unwrap() > 1_700_000_000);
+    let id = str_of(e, "id");
+    assert!(id.contains('-'), "{id}");
+    let l = &e["launcher"];
+    assert_eq!(l["label"], "claude_cli");
+    assert!(l["shim_dir"].as_str().unwrap().ends_with("/debug") || l["shim_dir"].is_string());
+    assert!(l["parent_pid"].as_u64().unwrap() > 0);
+    // The parent is this test binary: a final component, never a path.
+    let parent = l["parent_exe"].as_str().unwrap();
+    assert!(!parent.contains('/') && !parent.is_empty(), "{parent}");
+    // The line holds no repository contents.
+    let raw = fs::read_to_string(twin.shim.spool_dir().join("events.jsonl")).unwrap();
+    assert!(
+        !raw.contains("first commit subject") && !raw.contains("a.txt"),
+        "{raw}"
+    );
+    assert!(raw.ends_with('\n') && raw.matches('\n').count() == 1);
+    assert!(raw.len() <= 2048);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            fs::metadata(twin.shim.spool_dir()).unwrap().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(twin.shim.spool_dir().join("events.jsonl"))
+                .unwrap()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
+fn created_lines_name_the_form_and_the_target() {
+    for (args, target, branch, form) in [
+        (
+            &["worktree", "add", "--detach", "{root}/wt", "{head}"][..],
+            "detached",
+            None,
+            "explicit_commit",
+        ),
+        (
+            &["worktree", "add", "--detach", "{root}/wt"],
+            "detached",
+            None,
+            "implicit_head",
+        ),
+        (
+            &["worktree", "add", "{root}/wt"],
+            "new_branch",
+            Some("wt"),
+            "auto_branch",
+        ),
+        (
+            &["worktree", "add", "-b", "b", "{root}/wt", "HEAD"],
+            "new_branch",
+            Some("b"),
+            "explicit_commit",
+        ),
+    ] {
+        let twin = Twin::new();
+        twin.enable();
+        let (shim, plain) = twin.run_both("repo", args, &[]);
+        assert_eq!(shim, plain);
+        let events = twin.shim.spool();
+        assert_eq!(events.len(), 1, "{args:?}: {events:?}");
+        assert_eq!(str_of(&events[0], "target"), target);
+        assert_eq!(str_of(&events[0], "form"), form, "{args:?}");
+        assert_eq!(events[0]["branch"].as_str(), branch);
+    }
+}
+
+#[test]
+fn a_backend_delegation_appends_a_delegated_line_with_the_typed_reason() {
+    let twin = Twin::with(&|s| {
+        s.git(&["sparse-checkout", "init", "--cone"]);
+        s.git(&["sparse-checkout", "set", "sub"]);
+    });
+    twin.enable();
+    let (shim, plain) = twin.run_both("repo", &["worktree", "add", "--detach", "{root}/wt"], &[]);
+    assert_eq!(shim, plain);
+    let events = twin.shim.spool();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(str_of(&events[0], "kind"), "delegated");
+    assert_eq!(str_of(&events[0], "reason"), "sparse_checkout");
+}
+
+#[test]
+fn flags_the_backend_cannot_reproduce_append_a_delegated_line() {
+    for (args, reason) in [
+        (
+            &[
+                "worktree",
+                "add",
+                "--force",
+                "-b",
+                "feat",
+                "{root}/wt",
+                "{head}",
+            ][..],
+            "force_flag",
+        ),
+        (
+            &["worktree", "add", "-f", "--detach", "{root}/wt", "{head}"],
+            "force_flag",
+        ),
+        (
+            &[
+                "worktree",
+                "add",
+                "--no-track",
+                "-B",
+                "feat",
+                "{root}/wt",
+                "HEAD",
+            ],
+            "reset_branch_flag",
+        ),
+        (
+            &["worktree", "add", "--orphan", "-b", "feat", "{root}/wt"],
+            "orphan_flag",
+        ),
+        (
+            &[
+                "worktree",
+                "add",
+                "-d",
+                "--no-checkout",
+                "{root}/wt",
+                "{head}",
+            ],
+            "no_checkout_flag",
+        ),
+    ] {
+        let twin = Twin::new();
+        twin.enable();
+        let (shim, plain) = twin.run_both("repo", args, &[]);
+        assert_eq!(shim, plain, "{args:?}");
+        let events = twin.shim.spool();
+        assert_eq!(events.len(), 1, "{args:?}: {events:?}");
+        assert_eq!(str_of(&events[0], "kind"), "delegated", "{args:?}");
+        assert_eq!(str_of(&events[0], "reason"), reason, "{args:?}");
+    }
+}
+
+#[test]
+fn a_refusal_or_a_decline_is_a_declined_line_and_never_a_delegation() {
+    let twin = Twin::new();
+    twin.enable();
+    let (shim, plain) = twin.run_both(
+        "repo",
+        &["worktree", "add", "-b", "existing", "{root}/wt", "{head}"],
+        &[],
+    );
+    assert_eq!(shim, plain);
+    let events = twin.shim.spool();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(str_of(&events[0], "kind"), "declined");
+    assert_eq!(str_of(&events[0], "why"), "refused_branch_in_use");
+}
+
+#[test]
+fn nothing_is_written_unless_the_repository_is_enabled() {
+    // Not enrolled, paused, marker not exact, and other subcommands.
+    for (label, setup) in [
+        ("no marker", None),
+        ("paused", Some(&b"paused\n"[..])),
+        ("garbage", Some(&b"on\n"[..])),
+    ] {
+        let twin = Twin::new();
+        if let Some(m) = setup {
+            twin.shim.write_marker(m);
+        }
+        let (shim, plain) =
+            twin.run_both("repo", &["worktree", "add", "--detach", "{root}/wt"], &[]);
+        assert_eq!(shim, plain, "{label}");
+        assert!(!twin.shim.spool_dir().exists(), "{label}: no spool");
+        if setup.is_none() {
+            assert!(
+                !twin.shim.common().join("treepool").exists(),
+                "{label}: no treepool dir"
+            );
+        }
+    }
+    let twin = Twin::new();
+    twin.enable();
+    let (shim, plain) = twin.run_both("repo", &["status", "--porcelain"], &[]);
+    assert_eq!(shim, plain);
+    assert!(
+        twin.shim.spool().is_empty(),
+        "a non-worktree command leaves no event"
+    );
+}
+
+#[test]
+fn an_unwritable_spool_never_changes_git_or_fails_it() {
+    type Prep = &'static dyn Fn(&Side);
+    let cases: &[(&str, Prep)] = &[
+        ("spool is a file", &|s| {
+            fs::write(s.spool_dir(), "x").unwrap();
+        }),
+        ("spool is a symlink", &|s| {
+            let elsewhere = s.root.join("elsewhere");
+            fs::create_dir_all(&elsewhere).unwrap();
+            symlink(&elsewhere, s.spool_dir()).unwrap();
+        }),
+        ("events.jsonl is a directory", &|s| {
+            fs::create_dir_all(s.spool_dir().join("events.jsonl")).unwrap();
+        }),
+        ("events.jsonl is a symlink", &|s| {
+            fs::create_dir_all(s.spool_dir()).unwrap();
+            fs::write(s.root.join("target"), "").unwrap();
+            symlink(s.root.join("target"), s.spool_dir().join("events.jsonl")).unwrap();
+        }),
+        ("spool directory is read only", &|s| {
+            fs::create_dir_all(s.spool_dir()).unwrap();
+            fs::set_permissions(s.spool_dir(), fs::Permissions::from_mode(0o500)).unwrap();
+        }),
+    ];
+    for (label, prep) in cases {
+        let twin = Twin::new();
+        twin.enable();
+        prep(&twin.shim);
+        let (shim, plain) =
+            twin.run_both("repo", &["worktree", "add", "-b", "feat", "{root}/wt"], &[]);
+        assert_eq!(plain.code, Some(0));
+        assert_eq!(shim, plain, "{label}");
+        twin.assert_same_state("wt", label);
+        assert_managed(&twin.shim, "wt", label);
+        if *label == "spool is a symlink" {
+            assert!(
+                fs::read_dir(twin.shim.root.join("elsewhere"))
+                    .unwrap()
+                    .next()
+                    .is_none(),
+                "a symlinked spool must not be followed"
+            );
+        }
+        if *label == "events.jsonl is a symlink" {
+            assert_eq!(
+                fs::read_to_string(twin.shim.root.join("target")).unwrap(),
+                ""
+            );
+        }
+        let _ = fs::set_permissions(twin.shim.spool_dir(), fs::Permissions::from_mode(0o700));
+    }
+}
+
+#[test]
+fn a_fifo_in_place_of_the_spool_file_does_not_block_the_shim() {
+    let twin = Twin::new();
+    twin.enable();
+    fs::create_dir_all(twin.shim.spool_dir()).unwrap();
+    let fifo = twin.shim.spool_dir().join("events.jsonl");
+    let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    // SAFETY: `c` is a valid NUL-terminated path for the call.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let started = Instant::now();
+    let (shim, plain) = twin.run_both("repo", &["worktree", "add", "--detach", "{root}/wt"], &[]);
+    assert_eq!(shim, plain);
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "the shim must not wait on a FIFO"
+    );
+}
+
+#[test]
+fn the_spool_rotates_at_the_size_cap_and_keeps_two_files() {
+    let twin = Twin::new();
+    twin.enable();
+    fs::create_dir_all(twin.shim.spool_dir()).unwrap();
+    // A full file made of valid lines.
+    let line = "{\"v\":1,\"id\":\"1-1\",\"at\":1,\"kind\":\"declined\",\"repo\":\"/x\",\"launcher\":{\"label\":null,\"shim_dir\":null,\"parent_pid\":1,\"parent_exe\":null},\"why\":\"filler\"}\n";
+    let cap = 256 * 1024;
+    let mut body = String::new();
+    while body.len() < cap {
+        body.push_str(line);
+    }
+    fs::write(twin.shim.spool_dir().join("events.jsonl"), &body).unwrap();
+    let (shim, plain) = twin.run_both("repo", &["worktree", "add", "--detach", "{root}/wt"], &[]);
+    assert_eq!(shim, plain);
+    let old = fs::read_to_string(twin.shim.spool_dir().join("events.old.jsonl")).unwrap();
+    assert_eq!(
+        old, body,
+        "the full file becomes events.old.jsonl untouched"
+    );
+    let current = fs::read_to_string(twin.shim.spool_dir().join("events.jsonl")).unwrap();
+    assert_eq!(current.matches('\n').count(), 1, "{current}");
+    assert!(current.contains("\"kind\":\"created\""));
+    // The new line's id is not the filler's, so a reader that dedupes on id
+    // across the two files keeps it.
+    assert!(!old.contains(&current.lines().next().unwrap()[..40]));
+    // Never beyond the cap plus one line.
+    assert!(
+        fs::metadata(twin.shim.spool_dir().join("events.jsonl"))
+            .unwrap()
+            .len()
+            < cap as u64
+    );
+}
+
+#[test]
+fn a_launcher_label_that_is_not_plain_is_not_recorded() {
+    for (val, expect_null) in [
+        ("orchestrator", false),
+        ("a b", true),
+        ("x/y", true),
+        ("", true),
+        (&"l".repeat(65)[..], true),
+        ("ok.name-1_2", false),
+    ] {
+        let twin = Twin::new();
+        twin.enable();
+        let v = OsString::from(val);
+        let (shim, plain) = twin.run_both(
+            "repo",
+            &["worktree", "add", "--detach", "{root}/wt"],
+            &[("TREEPOOL_LAUNCHER", &v)],
+        );
+        assert_eq!(shim, plain);
+        let events = twin.shim.spool();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0]["launcher"]["label"].is_null(),
+            expect_null,
+            "{val:?}"
+        );
+        if !expect_null {
+            assert_eq!(events[0]["launcher"]["label"], val);
+        }
+    }
+}
+
+#[test]
+fn two_shims_at_once_append_whole_lines() {
+    let twin = Twin::new();
+    twin.enable();
+    let repo = twin.shim.repo();
+    let home = twin.shim.home();
+    let conf = twin.shim.root.join("shim.conf");
+    let handles: Vec<_> = (0..6)
+        .map(|i| {
+            let repo = repo.clone();
+            let home = home.clone();
+            let conf = conf.clone();
+            let wt = twin.shim.root.join(format!("wt{i}"));
+            std::thread::spawn(move || {
+                let out = base_command(SHIM, &repo, &home)
+                    .args(["worktree", "add", "--detach"])
+                    .arg(&wt)
+                    .env("TREEPOOL_GIT_SHIM_CONFIG", conf)
+                    .output()
+                    .unwrap();
+                out.status.code()
+            })
+        })
+        .collect();
+    let codes: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let events = twin.shim.spool();
+    // Whatever Git did with concurrent creations (it may refuse some), every
+    // line in the spool is whole JSON and each success has a created line.
+    let created = events.iter().filter(|e| e["kind"] == "created").count();
+    let ok = codes.iter().filter(|c| **c == Some(0)).count();
+    assert_eq!(
+        created, ok,
+        "every success has exactly one created line: {codes:?}"
+    );
+}
+
+#[test]
+fn an_implicit_head_that_sets_up_tracking_equals_plain_git() {
+    // `branch.autoSetupMerge` makes Git track the branch HEAD names, also when
+    // the start point is implicit: the shim must hand those to Git.
+    for setting in ["always", "inherit", "true", "simple"] {
+        let cfg = format!("branch.autoSetupMerge={setting}");
+        for args in [
+            vec![
+                "-c",
+                cfg.as_str(),
+                "worktree",
+                "add",
+                "-b",
+                "feat",
+                "{root}/wt",
+            ],
+            vec!["-c", cfg.as_str(), "worktree", "add", "{root}/wt"],
+        ] {
+            let twin = Twin::new();
+            twin.enable();
+            let (shim, plain) = twin.run_both("repo", &args, &[]);
+            assert_eq!(plain.code, Some(0), "{args:?}: {plain:?}");
+            assert_eq!(
+                shim, plain,
+                "{args:?}: words and status must equal plain Git"
+            );
+            twin.assert_same_state("wt", &format!("{args:?}"));
+            assert_eq!(
+                twin.shim.branch_config(),
+                twin.plain.branch_config(),
+                "{args:?}: tracking configuration must equal plain Git"
+            );
+            // Whatever Git decided, the result is plain Git's: only an `always`
+            // style setting shows tracking, and then the shim did not create it.
+            if setting == "always" {
+                assert!(
+                    twin.shim.branch_config().contains("branch.feat.merge")
+                        || twin.shim.branch_config().contains("branch.wt.merge")
+                );
+                assert_not_ours(&twin.shim, "wt", &format!("{args:?}"));
+            }
+        }
     }
 }
