@@ -180,9 +180,10 @@ fn a_worktree_added_and_removed_through_git_follows_git() {
     let main = sb.repo("proj");
     let repo = sb.enroll(&mut reg, &main);
     assert_eq!(rows(&reg, &repo).len(), 1);
+    let rc = sb.reconciler(); // one running daemon: it remembers where it saw things
 
     let wt = sb.linked(&main, "wts/feat", "feat");
-    let report = reconcile(&sb, &mut reg);
+    let report = rc.reconcile_all(&mut reg).unwrap();
     let row = row_at(&reg, &repo, &wt).expect("new worktree appears");
     assert_eq!(row.presence, Presence::Present);
     assert_eq!(row.admin_id, "feat");
@@ -201,7 +202,7 @@ fn a_worktree_added_and_removed_through_git_follows_git() {
 
     // Removed through Git: directory and registration both go, the row follows.
     sb.run(&main, &["worktree", "remove", wt.to_str().unwrap()]);
-    let report = reconcile(&sb, &mut reg);
+    let report = rc.reconcile_all(&mut reg).unwrap();
     assert!(row_at(&reg, &repo, &wt).is_none(), "Git removed it");
     assert_eq!(outcome(&report, &repo).removed.len(), 1);
     assert_eq!(outcome(&report, &repo).removed[0].path, wt);
@@ -780,6 +781,81 @@ fn a_registration_git_pruned_while_the_volume_was_away_keeps_its_record() {
     );
     assert!(row_at(&reg, &repo, &wt).is_none());
     assert!(wt.join("README").exists(), "the directory is never touched");
+}
+
+#[test]
+fn after_a_restart_an_unlisted_row_on_an_offline_volume_is_kept() {
+    // Review finding on PR 56: the device memory is gone after a restart, so a leftover
+    // mount point (an empty directory on the repository's own device) looks like a
+    // deleted directory. A row Git no longer lists must not be dropped on that evidence.
+    let sb = Sandbox::new();
+    let Some(mut img) = image_or_skip(&sb, "mnt4") else {
+        return;
+    };
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let wt = sb.linked_at(&main, &img.mount.join("wt"), "usb");
+    let repo = sb.enroll(&mut reg, &main);
+    let id = row_at(&reg, &repo, &wt).unwrap().id;
+    reg.set_coverage(&id, Coverage::Managed).unwrap();
+    reg.set_last_activity(&id, Some(77)).unwrap();
+
+    img.detach().expect("detach");
+    sb.run(&main, &["worktree", "prune"]);
+    let restarted = sb.reconciler(); // no device memory
+    for _ in 0..2 {
+        let report = restarted.reconcile_all(&mut reg).unwrap();
+        let o = outcome(&report, &repo);
+        assert!(o.removed.is_empty(), "{o:?}");
+        assert_ne!(obs(o, &wt).presence, Presence::Present);
+        assert_ne!(obs(o, &wt).presence, Presence::Missing);
+    }
+    let row = reg.worktree(&id).unwrap().expect("record kept");
+    assert_eq!(row.coverage, Coverage::Managed);
+    assert_eq!(row.last_activity, Some(77));
+}
+
+#[test]
+fn after_a_restart_a_worktree_git_removed_from_a_populated_directory_is_dropped() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/gone", "gone");
+    sb.linked(&main, "wts/stay", "stay");
+    let repo = sb.enroll(&mut reg, &main);
+    sb.run(&main, &["worktree", "remove", wt.to_str().unwrap()]);
+    let restarted = sb.reconciler();
+    let report = restarted.reconcile_all(&mut reg).unwrap();
+    assert_eq!(outcome(&report, &repo).removed.len(), 1);
+    assert!(row_at(&reg, &repo, &wt).is_none());
+}
+
+#[test]
+fn after_a_restart_a_sole_child_git_removed_lingers_as_unknown_by_design() {
+    // The price of the rule above: an empty parent directory cannot be told from the
+    // mount point an unmounted volume leaves behind, and nothing persists the device
+    // (open question in the PR). The row is kept, never dropped on that evidence.
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/only", "only");
+    let repo = sb.enroll(&mut reg, &main);
+    sb.run(&main, &["worktree", "remove", wt.to_str().unwrap()]);
+    let restarted = sb.reconciler();
+    let report = restarted.reconcile_all(&mut reg).unwrap();
+    assert!(outcome(&report, &repo).removed.is_empty());
+    assert_eq!(
+        row_at(&reg, &repo, &wt).unwrap().presence,
+        Presence::Unknown
+    );
+    // The same running daemon that saw it present does drop it.
+    let wt2 = sb.linked(&main, "wts2/only", "only2");
+    let running = sb.reconciler();
+    running.reconcile_all(&mut reg).unwrap();
+    sb.run(&main, &["worktree", "remove", wt2.to_str().unwrap()]);
+    let report = running.reconcile_all(&mut reg).unwrap();
+    assert_eq!(outcome(&report, &repo).removed.len(), 1);
+    assert!(row_at(&reg, &repo, &wt2).is_none());
 }
 
 #[test]

@@ -33,10 +33,15 @@
 //!   copy or a new location never creates a second row. Re-enrolling at the new path is
 //!   the enroll item's job (`MovedCandidate`, `confirm_move`).
 //! - **A registration Git no longer lists** is dropped from the registry only when the
-//!   disk shows the volume is there (path absent or present, parent reachable). If the
-//!   path is `Unknown` or `VolumeOffline` the row is kept: the cause may be Git's own
-//!   prune of a worktree on a volume that went away (E13), and that is never a deletion
-//!   by anyone we know of. The report lists what was dropped ([`RemovedRow`]).
+//!   disk shows the volume is there: the directory is present, or it is `Missing` and
+//!   that is vouched for ([`Reconciler::vouches_for_missing`]: the device was seen this
+//!   run, or the parent directory is populated and on the repository's volume). If the
+//!   path is `Unknown`, `VolumeOffline` or unvouched `Missing` the row is kept as
+//!   `Unknown`: the cause may be Git's own prune of a worktree on a volume that went
+//!   away (E13), and that is never a deletion by anyone we know of. After a restart the
+//!   device memory is empty, so a worktree Git removed from an empty directory lingers
+//!   as `Unknown` rather than risk dropping state for an offline volume. The report
+//!   lists what was dropped ([`RemovedRow`]).
 //! - **Registry state that only the owner holds is kept** (coverage, activity,
 //!   management, settings): [`apply_facts`] already preserves it, and new rows start
 //!   `Coverage::Unknown`. Reconcile never claims `Managed`.
@@ -423,7 +428,12 @@ impl Reconciler {
             });
         }
         for row in rows.iter().filter(|r| !listed.contains(&r.id)) {
-            let presence = self.presence(&row.path, repo.volume);
+            let mut presence = self.presence(&row.path, repo.volume);
+            // Dropping a row is the one irreversible thing reconcile does, so `Missing`
+            // must be vouched for before it counts (see `vouches_for_missing`).
+            if presence == Presence::Missing && !self.vouches_for_missing(&row.path, repo.volume) {
+                presence = Presence::Unknown;
+            }
             match presence {
                 // The volume cannot be vouched for: Git's prune of a worktree whose
                 // volume went away looks exactly like this (E13). Keep the record.
@@ -510,6 +520,23 @@ impl Reconciler {
             }
             Err(_) => Presence::Unknown,
         }
+    }
+
+    /// Whether `Missing` for `path` is safe to act on by dropping a row. It is when this
+    /// run saw the worktree on a device that is still the one the path resolves to (then
+    /// the volume is mounted and the directory was deleted), or, with no such memory
+    /// (after a restart), when the parent directory holds other entries on the
+    /// repository's own device. An empty parent on that device may be the mount point an
+    /// unmounted volume leaves behind, which says nothing about the directory.
+    fn vouches_for_missing(&self, path: &Path, repo_volume: VolumeId) -> bool {
+        if lock(&self.seen_devices).contains_key(path) {
+            return true;
+        }
+        let Some(parent) = path.parent() else {
+            return false;
+        };
+        let same_device = fs::metadata(parent).is_ok_and(|m| m.dev() == repo_volume.0);
+        same_device && fs::read_dir(parent).is_ok_and(|mut entries| entries.next().is_some())
     }
 
     // ---- loop -------------------------------------------------------------
