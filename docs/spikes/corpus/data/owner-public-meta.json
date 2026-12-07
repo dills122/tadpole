@@ -1,0 +1,1367 @@
+[
+ {
+  "createdAt": "2026-12-06T01:15:51Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 3753,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Rust",
+  "name": "treepool",
+  "pushedAt": "2026-12-07T14:18:21Z",
+  "url": "https://github.com/dills122/treepool"
+ },
+ {
+  "createdAt": "2026-12-07T14:15:16Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 1047015,
+  "isArchived": false,
+  "isFork": true,
+  "language": "TypeScript",
+  "name": "agent-orchestrator",
+  "pushedAt": "2026-12-07T14:15:04Z",
+  "url": "https://github.com/dills122/agent-orchestrator"
+ },
+ {
+  "createdAt": "2019-04-20T05:06:28Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 57095,
+  "isArchived": false,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "MTG-Card-Analyzer",
+  "pushedAt": "2026-12-07T09:08:15Z",
+  "url": "https://github.com/dills122/MTG-Card-Analyzer"
+ },
+ {
+  "createdAt": "2026-08-15T23:41:46Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 63128,
+  "isArchived": false,
+  "isFork": false,
+  "language": "C#",
+  "name": "sandtable",
+  "pushedAt": "2026-12-07T07:37:09Z",
+  "url": "https://github.com/dills122/sandtable"
+ },
+ {
+  "createdAt": "2026-02-27T03:27:14Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 54951,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Rust",
+  "name": "wap-labs",
+  "pushedAt": "2026-12-07T06:28:48Z",
+  "url": "https://github.com/dills122/wap-labs"
+ },
+ {
+  "createdAt": "2019-09-25T02:59:06Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 206,
+  "isArchived": false,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "weasyprint-wrapper",
+  "pushedAt": "2026-12-06T22:09:09Z",
+  "url": "https://github.com/dills122/weasyprint-wrapper"
+ },
+ {
+  "createdAt": "2025-10-11T01:47:00Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 13912,
+  "isArchived": false,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "footy-data-kit",
+  "pushedAt": "2026-12-04T05:35:13Z",
+  "url": "https://github.com/dills122/footy-data-kit"
+ },
+ {
+  "createdAt": "2026-06-12T03:31:56Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 1365,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Astro",
+  "name": "dev-landing",
+  "pushedAt": "2026-12-04T04:10:01Z",
+  "url": "https://github.com/dills122/dev-landing"
+ },
+ {
+  "createdAt": "2026-11-23T03:06:24Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 677,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Rust",
+  "name": "wtls-lab",
+  "pushedAt": "2026-12-03T02:29:41Z",
+  "url": "https://github.com/dills122/wtls-lab"
+ },
+ {
+  "createdAt": "2026-08-14T21:09:50Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 734,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "package-spelunker",
+  "pushedAt": "2026-12-01T03:22:26Z",
+  "url": "https://github.com/dills122/package-spelunker"
+ },
+ {
+  "createdAt": "2026-09-07T03:24:53Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 1877,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "independent-reviewer",
+  "pushedAt": "2026-11-30T04:56:31Z",
+  "url": "https://github.com/dills122/independent-reviewer"
+ },
+ {
+  "createdAt": "2022-03-12T05:09:39Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 48108,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Kotlin",
+  "name": "reef",
+  "pushedAt": "2026-11-20T23:06:54Z",
+  "url": "https://github.com/dills122/reef"
+ },
+ {
+  "createdAt": "2025-08-24T18:56:19Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 19322,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "footy-stats",
+  "pushedAt": "2026-11-20T04:29:32Z",
+  "url": "https://github.com/dills122/footy-stats"
+ },
+ {
+  "createdAt": "2026-10-16T04:43:08Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 4723,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Python",
+  "name": "ask-formly",
+  "pushedAt": "2026-11-20T01:25:07Z",
+  "url": "https://github.com/dills122/ask-formly"
+ },
+ {
+  "createdAt": "2026-04-25T00:54:22Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 1124,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Go",
+  "name": "kyn",
+  "pushedAt": "2026-11-19T22:29:20Z",
+  "url": "https://github.com/dills122/kyn"
+ },
+ {
+  "createdAt": "2026-10-10T15:25:45Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 1481,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "veritas-ai.md",
+  "pushedAt": "2026-11-14T02:23:00Z",
+  "url": "https://github.com/dills122/veritas-ai.md"
+ },
+ {
+  "createdAt": "2026-08-25T21:09:56Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 1808,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "formly-contract",
+  "pushedAt": "2026-11-14T01:31:12Z",
+  "url": "https://github.com/dills122/formly-contract"
+ },
+ {
+  "createdAt": "2021-08-23T22:24:49Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 2979,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Rust",
+  "name": "session-chat",
+  "pushedAt": "2026-11-14T01:21:01Z",
+  "url": "https://github.com/dills122/session-chat"
+ },
+ {
+  "createdAt": "2020-08-01T00:57:21Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 3344,
+  "isArchived": false,
+  "isFork": true,
+  "language": "JavaScript",
+  "name": "image-fingerprint",
+  "pushedAt": "2026-11-14T01:16:22Z",
+  "url": "https://github.com/dills122/image-fingerprint"
+ },
+ {
+  "createdAt": "2021-09-23T23:53:52Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 1986,
+  "isArchived": false,
+  "isFork": true,
+  "language": "JavaScript",
+  "name": "nedb",
+  "pushedAt": "2026-11-10T16:22:41Z",
+  "url": "https://github.com/dills122/nedb"
+ },
+ {
+  "createdAt": "2026-11-05T01:57:24Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 50,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Python",
+  "name": "renovate-gitlab-pilot",
+  "pushedAt": "2026-11-07T01:55:49Z",
+  "url": "https://github.com/dills122/renovate-gitlab-pilot"
+ },
+ {
+  "createdAt": "2026-06-10T02:05:02Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 10544,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Astro",
+  "name": "corp-marketing",
+  "pushedAt": "2026-11-03T03:18:45Z",
+  "url": "https://github.com/dills122/corp-marketing"
+ },
+ {
+  "createdAt": "2026-10-14T01:10:39Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 500,
+  "isArchived": false,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "angular-usage-lookup",
+  "pushedAt": "2026-11-01T10:28:13Z",
+  "url": "https://github.com/dills122/angular-usage-lookup"
+ },
+ {
+  "createdAt": "2026-08-09T22:06:53Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 8423,
+  "isArchived": false,
+  "isFork": true,
+  "language": "Rust",
+  "name": "llrt",
+  "pushedAt": "2026-10-27T00:40:27Z",
+  "url": "https://github.com/dills122/llrt"
+ },
+ {
+  "createdAt": "2026-10-24T23:00:42Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 131467,
+  "isArchived": false,
+  "isFork": true,
+  "language": "TypeScript",
+  "name": "scriptc",
+  "pushedAt": "2026-10-24T22:59:58Z",
+  "url": "https://github.com/dills122/scriptc"
+ },
+ {
+  "createdAt": "2026-10-27T00:22:59Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 282692,
+  "isArchived": false,
+  "isFork": true,
+  "language": "Rust",
+  "name": "libkrun",
+  "pushedAt": "2026-10-23T13:52:42Z",
+  "url": "https://github.com/dills122/libkrun"
+ },
+ {
+  "createdAt": "2026-10-02T14:48:02Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 150800,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Kotlin",
+  "name": "reef-records",
+  "pushedAt": "2026-10-17T02:07:13Z",
+  "url": "https://github.com/dills122/reef-records"
+ },
+ {
+  "createdAt": "2022-01-12T23:40:31Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 452,
+  "isArchived": false,
+  "isFork": true,
+  "language": "JavaScript",
+  "name": "tmdb",
+  "pushedAt": "2026-10-15T22:13:21Z",
+  "url": "https://github.com/dills122/tmdb"
+ },
+ {
+  "createdAt": "2026-06-04T21:44:58Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 2288,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Python",
+  "name": "ai-central",
+  "pushedAt": "2026-09-15T03:02:49Z",
+  "url": "https://github.com/dills122/ai-central"
+ },
+ {
+  "createdAt": "2026-08-21T02:21:22Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 2,
+  "isArchived": false,
+  "isFork": false,
+  "language": null,
+  "name": "scoop-bucket",
+  "pushedAt": "2026-09-05T17:05:11Z",
+  "url": "https://github.com/dills122/scoop-bucket"
+ },
+ {
+  "createdAt": "2026-08-21T02:21:19Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 3,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Ruby",
+  "name": "homebrew-tap",
+  "pushedAt": "2026-09-05T17:05:10Z",
+  "url": "https://github.com/dills122/homebrew-tap"
+ },
+ {
+  "createdAt": "2026-08-22T02:03:17Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 839030,
+  "isArchived": false,
+  "isFork": true,
+  "language": null,
+  "name": "winget-pkgs",
+  "pushedAt": "2026-09-05T17:05:08Z",
+  "url": "https://github.com/dills122/winget-pkgs"
+ },
+ {
+  "createdAt": "2022-01-08T01:36:46Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 2169,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "where-my-cage-at",
+  "pushedAt": "2026-08-24T21:55:13Z",
+  "url": "https://github.com/dills122/where-my-cage-at"
+ },
+ {
+  "createdAt": "2021-12-18T05:45:51Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 16,
+  "isArchived": false,
+  "isFork": false,
+  "language": null,
+  "name": "dills122",
+  "pushedAt": "2026-08-20T02:58:09Z",
+  "url": "https://github.com/dills122/dills122"
+ },
+ {
+  "createdAt": "2026-07-23T23:36:49Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 214922,
+  "isArchived": false,
+  "isFork": true,
+  "language": "Rust",
+  "name": "pnpm",
+  "pushedAt": "2026-08-12T03:44:34Z",
+  "url": "https://github.com/dills122/pnpm"
+ },
+ {
+  "createdAt": "2022-02-18T21:38:15Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 40891,
+  "isArchived": false,
+  "isFork": true,
+  "language": "TypeScript",
+  "name": "extension",
+  "pushedAt": "2026-08-07T21:09:54Z",
+  "url": "https://github.com/dills122/extension"
+ },
+ {
+  "createdAt": "2022-02-21T01:46:28Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 824,
+  "isArchived": false,
+  "isFork": true,
+  "language": "TypeScript",
+  "name": "hd-keyring",
+  "pushedAt": "2026-08-07T18:39:42Z",
+  "url": "https://github.com/dills122/hd-keyring"
+ },
+ {
+  "createdAt": "2026-08-07T01:15:51Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 119574,
+  "isArchived": false,
+  "isFork": true,
+  "language": "Java",
+  "name": "runelite",
+  "pushedAt": "2026-08-07T01:06:29Z",
+  "url": "https://github.com/dills122/runelite"
+ },
+ {
+  "createdAt": "2026-08-07T01:15:37Z",
+  "defaultBranchRef": {
+   "name": "274"
+  },
+  "diskUsage": 56765,
+  "isArchived": false,
+  "isFork": true,
+  "language": "Shell",
+  "name": "Content",
+  "pushedAt": "2026-08-04T16:03:54Z",
+  "url": "https://github.com/dills122/Content"
+ },
+ {
+  "createdAt": "2026-05-20T00:46:30Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 4234,
+  "isArchived": false,
+  "isFork": false,
+  "language": "HTML",
+  "name": "trove",
+  "pushedAt": "2026-08-03T00:57:05Z",
+  "url": "https://github.com/dills122/trove"
+ },
+ {
+  "createdAt": "2026-06-25T21:54:57Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 864,
+  "isArchived": false,
+  "isFork": true,
+  "language": "Python",
+  "name": "liars-dice",
+  "pushedAt": "2026-07-02T16:33:57Z",
+  "url": "https://github.com/dills122/liars-dice"
+ },
+ {
+  "createdAt": "2021-09-11T15:36:45Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 909,
+  "isArchived": true,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "patent-view-api",
+  "pushedAt": "2026-06-29T22:34:20Z",
+  "url": "https://github.com/dills122/patent-view-api"
+ },
+ {
+  "createdAt": "2026-06-05T22:44:08Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 350,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "forage",
+  "pushedAt": "2026-06-11T13:18:47Z",
+  "url": "https://github.com/dills122/forage"
+ },
+ {
+  "createdAt": "2021-11-19T01:37:30Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 5982,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Go",
+  "name": "p2p-test",
+  "pushedAt": "2026-03-21T02:53:50Z",
+  "url": "https://github.com/dills122/p2p-test"
+ },
+ {
+  "createdAt": "2021-10-03T01:12:58Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 22,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Dockerfile",
+  "name": "rushjs-base-img",
+  "pushedAt": "2026-03-20T03:00:00Z",
+  "url": "https://github.com/dills122/rushjs-base-img"
+ },
+ {
+  "createdAt": "2022-02-18T02:06:12Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 74,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Shell",
+  "name": "backbone-infa",
+  "pushedAt": "2026-02-15T04:50:30Z",
+  "url": "https://github.com/dills122/backbone-infa"
+ },
+ {
+  "createdAt": "2025-07-23T03:20:23Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 324,
+  "isArchived": false,
+  "isFork": false,
+  "language": "HTML",
+  "name": "angular-mat-tailwind-starter",
+  "pushedAt": "2026-01-18T05:25:17Z",
+  "url": "https://github.com/dills122/angular-mat-tailwind-starter"
+ },
+ {
+  "createdAt": "2026-01-17T19:41:20Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 295,
+  "isArchived": false,
+  "isFork": false,
+  "language": "HTML",
+  "name": "collatix",
+  "pushedAt": "2026-01-18T03:48:47Z",
+  "url": "https://github.com/dills122/collatix"
+ },
+ {
+  "createdAt": "2025-11-16T02:23:43Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 25,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "capsule-orchestrator",
+  "pushedAt": "2025-11-16T02:23:45Z",
+  "url": "https://github.com/dills122/capsule-orchestrator"
+ },
+ {
+  "createdAt": "2025-10-16T01:23:01Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 44,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "schematics-demo",
+  "pushedAt": "2025-10-17T00:53:01Z",
+  "url": "https://github.com/dills122/schematics-demo"
+ },
+ {
+  "createdAt": "2020-07-03T02:24:44Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 25480,
+  "isArchived": true,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "mtg-processor",
+  "pushedAt": "2025-09-06T01:01:30Z",
+  "url": "https://github.com/dills122/mtg-processor"
+ },
+ {
+  "createdAt": "2021-01-18T05:25:15Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 4512,
+  "isArchived": true,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "trader-tools",
+  "pushedAt": "2025-09-06T00:58:50Z",
+  "url": "https://github.com/dills122/trader-tools"
+ },
+ {
+  "createdAt": "2025-07-23T03:45:21Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 107,
+  "isArchived": false,
+  "isFork": false,
+  "language": "HTML",
+  "name": "puttr",
+  "pushedAt": "2025-07-23T03:45:23Z",
+  "url": "https://github.com/dills122/puttr"
+ },
+ {
+  "createdAt": "2025-03-04T00:47:04Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 138,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "test-ang",
+  "pushedAt": "2025-03-04T00:47:06Z",
+  "url": "https://github.com/dills122/test-ang"
+ },
+ {
+  "createdAt": "2025-01-19T23:59:11Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 1362,
+  "isArchived": false,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "cardboard-crack",
+  "pushedAt": "2025-02-07T02:22:45Z",
+  "url": "https://github.com/dills122/cardboard-crack"
+ },
+ {
+  "createdAt": "2025-01-14T02:14:35Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 400,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "checklist-parser",
+  "pushedAt": "2025-01-21T00:38:51Z",
+  "url": "https://github.com/dills122/checklist-parser"
+ },
+ {
+  "createdAt": "2024-12-16T00:23:48Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 13,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Go",
+  "name": "receipt-rack",
+  "pushedAt": "2024-12-16T00:23:49Z",
+  "url": "https://github.com/dills122/receipt-rack"
+ },
+ {
+  "createdAt": "2024-12-12T22:06:35Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 723,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "work-nest",
+  "pushedAt": "2024-12-12T22:22:44Z",
+  "url": "https://github.com/dills122/work-nest"
+ },
+ {
+  "createdAt": "2024-12-12T21:14:09Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 88,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "work-nest-api",
+  "pushedAt": "2024-12-12T21:14:11Z",
+  "url": "https://github.com/dills122/work-nest-api"
+ },
+ {
+  "createdAt": "2024-12-06T03:11:48Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 831,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "stellar-archives",
+  "pushedAt": "2024-12-06T04:15:12Z",
+  "url": "https://github.com/dills122/stellar-archives"
+ },
+ {
+  "createdAt": "2021-08-15T23:07:17Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 4573,
+  "isArchived": false,
+  "isFork": true,
+  "language": "HTML",
+  "name": "archive-dsteele.dev",
+  "pushedAt": "2023-12-16T02:27:52Z",
+  "url": "https://github.com/dills122/archive-dsteele.dev"
+ },
+ {
+  "createdAt": "2020-01-19T03:01:01Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 410,
+  "isArchived": false,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "Aries",
+  "pushedAt": "2023-03-13T18:13:32Z",
+  "url": "https://github.com/dills122/Aries"
+ },
+ {
+  "createdAt": "2019-01-10T20:53:42Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 247,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "Pokemon-FS",
+  "pushedAt": "2023-03-07T08:57:05Z",
+  "url": "https://github.com/dills122/Pokemon-FS"
+ },
+ {
+  "createdAt": "2023-02-10T03:29:41Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 281,
+  "isArchived": true,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "excelium",
+  "pushedAt": "2023-02-18T05:10:55Z",
+  "url": "https://github.com/dills122/excelium"
+ },
+ {
+  "createdAt": "2018-12-28T17:48:03Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 101,
+  "isArchived": false,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "Stock-Talk",
+  "pushedAt": "2023-01-16T20:00:45Z",
+  "url": "https://github.com/dills122/Stock-Talk"
+ },
+ {
+  "createdAt": "2019-10-05T01:41:45Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 29,
+  "isArchived": false,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "weasyprint-docker",
+  "pushedAt": "2022-12-11T08:15:59Z",
+  "url": "https://github.com/dills122/weasyprint-docker"
+ },
+ {
+  "createdAt": "2018-12-31T21:12:29Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 172,
+  "isArchived": false,
+  "isFork": false,
+  "language": "HTML",
+  "name": "Marked",
+  "pushedAt": "2022-12-09T09:56:08Z",
+  "url": "https://github.com/dills122/Marked"
+ },
+ {
+  "createdAt": "2018-07-13T01:24:24Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 570,
+  "isArchived": true,
+  "isFork": false,
+  "language": "C#",
+  "name": "TPL-Dataflow-Testing",
+  "pushedAt": "2022-11-21T21:23:23Z",
+  "url": "https://github.com/dills122/TPL-Dataflow-Testing"
+ },
+ {
+  "createdAt": "2019-02-03T02:50:50Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 206,
+  "isArchived": true,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "chitter-chatter",
+  "pushedAt": "2022-11-21T21:22:37Z",
+  "url": "https://github.com/dills122/chitter-chatter"
+ },
+ {
+  "createdAt": "2017-12-19T21:01:52Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 1314,
+  "isArchived": true,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "Employee-Manager",
+  "pushedAt": "2022-11-21T21:21:37Z",
+  "url": "https://github.com/dills122/Employee-Manager"
+ },
+ {
+  "createdAt": "2021-12-09T00:20:20Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 51725,
+  "isArchived": false,
+  "isFork": true,
+  "language": "JavaScript",
+  "name": "hsd",
+  "pushedAt": "2022-02-17T01:15:47Z",
+  "url": "https://github.com/dills122/hsd"
+ },
+ {
+  "createdAt": "2022-02-13T01:21:25Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 286,
+  "isArchived": false,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "web3-blog",
+  "pushedAt": "2022-02-13T01:25:36Z",
+  "url": "https://github.com/dills122/web3-blog"
+ },
+ {
+  "createdAt": "2022-02-09T19:13:08Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 22444,
+  "isArchived": false,
+  "isFork": true,
+  "language": "JavaScript",
+  "name": "endo",
+  "pushedAt": "2022-02-09T11:47:36Z",
+  "url": "https://github.com/dills122/endo"
+ },
+ {
+  "createdAt": "2022-01-30T21:41:02Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 93,
+  "isArchived": false,
+  "isFork": true,
+  "language": "HCL",
+  "name": "terraform-sample-digitalocean-architectures",
+  "pushedAt": "2022-01-31T00:32:45Z",
+  "url": "https://github.com/dills122/terraform-sample-digitalocean-architectures"
+ },
+ {
+  "createdAt": "2022-01-30T01:14:48Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 6,
+  "isArchived": false,
+  "isFork": false,
+  "language": "HCL",
+  "name": "do-terraform-docker",
+  "pushedAt": "2022-01-30T20:17:54Z",
+  "url": "https://github.com/dills122/do-terraform-docker"
+ },
+ {
+  "createdAt": "2021-08-15T22:10:18Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 684,
+  "isArchived": false,
+  "isFork": false,
+  "language": "HTML",
+  "name": "bookmarks",
+  "pushedAt": "2022-01-27T04:56:12Z",
+  "url": "https://github.com/dills122/bookmarks"
+ },
+ {
+  "createdAt": "2022-01-29T04:36:46Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 26331,
+  "isArchived": false,
+  "isFork": true,
+  "language": "JavaScript",
+  "name": "angular-seo",
+  "pushedAt": "2022-01-23T07:24:46Z",
+  "url": "https://github.com/dills122/angular-seo"
+ },
+ {
+  "createdAt": "2021-09-05T16:44:07Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 222,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "angular-nestjs-template",
+  "pushedAt": "2022-01-08T01:31:40Z",
+  "url": "https://github.com/dills122/angular-nestjs-template"
+ },
+ {
+  "createdAt": "2021-12-29T03:41:18Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 85,
+  "isArchived": false,
+  "isFork": true,
+  "language": "Go",
+  "name": "grpc-production-go",
+  "pushedAt": "2021-12-29T04:33:17Z",
+  "url": "https://github.com/dills122/grpc-production-go"
+ },
+ {
+  "createdAt": "2021-12-21T05:43:12Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 16,
+  "isArchived": false,
+  "isFork": false,
+  "language": null,
+  "name": "blockchain-example",
+  "pushedAt": "2021-12-21T05:54:44Z",
+  "url": "https://github.com/dills122/blockchain-example"
+ },
+ {
+  "createdAt": "2021-10-03T00:29:28Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 203,
+  "isArchived": false,
+  "isFork": true,
+  "language": "C#",
+  "name": "webinar-blazor-tickets-actual",
+  "pushedAt": "2021-09-30T06:35:06Z",
+  "url": "https://github.com/dills122/webinar-blazor-tickets-actual"
+ },
+ {
+  "createdAt": "2021-09-16T22:45:35Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 43,
+  "isArchived": false,
+  "isFork": true,
+  "language": "TypeScript",
+  "name": "wagi-examples",
+  "pushedAt": "2021-09-17T02:20:19Z",
+  "url": "https://github.com/dills122/wagi-examples"
+ },
+ {
+  "createdAt": "2021-09-17T00:42:52Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 18,
+  "isArchived": false,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "github-actions-for-packages",
+  "pushedAt": "2021-09-17T00:57:24Z",
+  "url": "https://github.com/dills122/github-actions-for-packages"
+ },
+ {
+  "createdAt": "2021-09-12T18:53:43Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 160,
+  "isArchived": false,
+  "isFork": true,
+  "language": "Rust",
+  "name": "solana-example-helloworld",
+  "pushedAt": "2021-09-12T19:33:03Z",
+  "url": "https://github.com/dills122/solana-example-helloworld"
+ },
+ {
+  "createdAt": "2021-09-05T16:48:48Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 229,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "patent-view-app",
+  "pushedAt": "2021-09-11T15:35:04Z",
+  "url": "https://github.com/dills122/patent-view-app"
+ },
+ {
+  "createdAt": "2021-08-03T22:00:39Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 13,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "dockerize-nodejs-addressbook",
+  "pushedAt": "2021-09-08T01:04:56Z",
+  "url": "https://github.com/dills122/dockerize-nodejs-addressbook"
+ },
+ {
+  "createdAt": "2021-08-04T00:39:11Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 2,
+  "isArchived": false,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "nodejs-nginx-reverse-proxy",
+  "pushedAt": "2021-08-04T00:45:51Z",
+  "url": "https://github.com/dills122/nodejs-nginx-reverse-proxy"
+ },
+ {
+  "createdAt": "2021-07-28T00:23:42Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 481,
+  "isArchived": false,
+  "isFork": false,
+  "language": "TypeScript",
+  "name": "currency-exchange-rates-app",
+  "pushedAt": "2021-07-29T02:06:51Z",
+  "url": "https://github.com/dills122/currency-exchange-rates-app"
+ },
+ {
+  "createdAt": "2022-01-31T15:28:39Z",
+  "defaultBranchRef": {
+   "name": "main"
+  },
+  "diskUsage": 30,
+  "isArchived": false,
+  "isFork": true,
+  "language": "HCL",
+  "name": "terraform-camus",
+  "pushedAt": "2021-05-16T14:14:53Z",
+  "url": "https://github.com/dills122/terraform-camus"
+ },
+ {
+  "createdAt": "2020-01-15T01:34:24Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 15,
+  "isArchived": false,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "grpc-playground",
+  "pushedAt": "2020-04-15T02:46:15Z",
+  "url": "https://github.com/dills122/grpc-playground"
+ },
+ {
+  "createdAt": "2020-01-18T04:13:17Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 108,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Rust",
+  "name": "rust-bucket",
+  "pushedAt": "2020-01-22T02:58:18Z",
+  "url": "https://github.com/dills122/rust-bucket"
+ },
+ {
+  "createdAt": "2020-01-15T21:43:04Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 17,
+  "isArchived": false,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "grpc-bank",
+  "pushedAt": "2020-01-17T16:40:44Z",
+  "url": "https://github.com/dills122/grpc-bank"
+ },
+ {
+  "createdAt": "2018-08-08T22:54:20Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 532,
+  "isArchived": true,
+  "isFork": false,
+  "language": "C#",
+  "name": "PipelineServicePrototype",
+  "pushedAt": "2019-10-21T20:14:14Z",
+  "url": "https://github.com/dills122/PipelineServicePrototype"
+ },
+ {
+  "createdAt": "2019-02-04T01:45:40Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 170,
+  "isArchived": false,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "Snips",
+  "pushedAt": "2019-07-12T02:20:09Z",
+  "url": "https://github.com/dills122/Snips"
+ },
+ {
+  "createdAt": "2018-09-17T23:38:04Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 100,
+  "isArchived": false,
+  "isFork": false,
+  "language": "C#",
+  "name": "ShamWow",
+  "pushedAt": "2019-06-16T20:39:21Z",
+  "url": "https://github.com/dills122/ShamWow"
+ },
+ {
+  "createdAt": "2019-03-23T15:11:45Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 281,
+  "isArchived": false,
+  "isFork": false,
+  "language": "C#",
+  "name": "MTG-Planner",
+  "pushedAt": "2019-03-23T18:19:12Z",
+  "url": "https://github.com/dills122/MTG-Planner"
+ },
+ {
+  "createdAt": "2018-08-11T18:26:36Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 588,
+  "isArchived": false,
+  "isFork": false,
+  "language": "C#",
+  "name": "Orleans-Prototype",
+  "pushedAt": "2019-01-19T19:18:18Z",
+  "url": "https://github.com/dills122/Orleans-Prototype"
+ },
+ {
+  "createdAt": "2016-09-22T17:49:56Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 9041,
+  "isArchived": true,
+  "isFork": false,
+  "language": "ASP",
+  "name": "Personal_Website",
+  "pushedAt": "2019-01-17T02:30:50Z",
+  "url": "https://github.com/dills122/Personal_Website"
+ },
+ {
+  "createdAt": "2019-01-05T07:30:28Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 1218,
+  "isArchived": false,
+  "isFork": false,
+  "language": "HTML",
+  "name": "Blog",
+  "pushedAt": "2019-01-09T23:31:33Z",
+  "url": "https://github.com/dills122/Blog"
+ },
+ {
+  "createdAt": "2018-02-04T22:29:06Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 60,
+  "isArchived": false,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "Stock-Ticker",
+  "pushedAt": "2019-01-09T19:51:05Z",
+  "url": "https://github.com/dills122/Stock-Ticker"
+ },
+ {
+  "createdAt": "2018-01-28T03:04:59Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 1357,
+  "isArchived": false,
+  "isFork": false,
+  "language": "JavaScript",
+  "name": "Portfolio-Manager",
+  "pushedAt": "2018-08-11T04:37:14Z",
+  "url": "https://github.com/dills122/Portfolio-Manager"
+ },
+ {
+  "createdAt": "2017-02-24T14:22:20Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 4,
+  "isArchived": false,
+  "isFork": false,
+  "language": "Python",
+  "name": "Random-Dungeon-Creator",
+  "pushedAt": "2017-10-22T23:21:55Z",
+  "url": "https://github.com/dills122/Random-Dungeon-Creator"
+ },
+ {
+  "createdAt": "2017-04-26T01:48:27Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 312,
+  "isArchived": true,
+  "isFork": false,
+  "language": "C#",
+  "name": "Stock-Trader-Client",
+  "pushedAt": "2017-05-29T23:25:06Z",
+  "url": "https://github.com/dills122/Stock-Trader-Client"
+ },
+ {
+  "createdAt": "2016-10-17T16:57:29Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 282,
+  "isArchived": false,
+  "isFork": false,
+  "language": "C#",
+  "name": "COSC-319-Calculator",
+  "pushedAt": "2016-10-17T17:04:37Z",
+  "url": "https://github.com/dills122/COSC-319-Calculator"
+ },
+ {
+  "createdAt": "2016-03-14T19:56:08Z",
+  "defaultBranchRef": {
+   "name": "master"
+  },
+  "diskUsage": 27,
+  "isArchived": false,
+  "isFork": false,
+  "language": "C",
+  "name": "CMPSC311-ProjectTwo",
+  "pushedAt": "2016-03-17T16:09:38Z",
+  "url": "https://github.com/dills122/CMPSC311-ProjectTwo"
+ }
+]

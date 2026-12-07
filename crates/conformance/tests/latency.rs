@@ -541,8 +541,40 @@ fn run_sequential(kind: ArmKind, rig: &Rig, n: usize) -> Vec<Sample> {
 }
 
 /// `width` creations released at one barrier, distinct branch names and paths,
-/// no rivals and no commits on main.
+/// no rivals and no commits on main. This is the TIMING path: nothing in it is
+/// ever serialized.
 fn run_burst(kind: ArmKind, rig: &Rig, width: usize) -> (Vec<Sample>, f64) {
+    run_burst_gated(kind, rig, width, None)
+}
+
+/// Runs `create` alone when a `gate` is given, and at once with its rivals
+/// when it is not. Only correctness tests pass a gate (see
+/// [`bare_git_gate`]); `measure_pair` goes through [`run_burst`], which never
+/// does.
+fn one_at_a_time<T>(gate: Option<&std::sync::Mutex<()>>, create: impl FnOnce() -> T) -> T {
+    let _alone = gate.map(|g| g.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    create()
+}
+
+/// A gate for the arms whose creation is a bare `git worktree add`, `None` for
+/// the clone arm (which holds its own per-repository `flock`, so it is already
+/// one at a time and is the subject of the test, left fully concurrent).
+///
+/// Plain Git run three or more wide on one repository sometimes dies with
+/// `fatal: failed to read .git/worktrees/<id>/commondir` while a sibling add
+/// is half made: exit 128, no retry in Git (docs/gates/evidence/flakes.md,
+/// section 17). A correctness test that needs every creation to succeed takes
+/// those adds one at a time; a timing run must not.
+fn bare_git_gate(kind: ArmKind, gate: &std::sync::Mutex<()>) -> Option<&std::sync::Mutex<()>> {
+    matches!(kind, ArmKind::Plain | ArmKind::SpikeNative).then_some(gate)
+}
+
+fn run_burst_gated(
+    kind: ArmKind,
+    rig: &Rig,
+    width: usize,
+    gate: Option<&std::sync::Mutex<()>>,
+) -> (Vec<Sample>, f64) {
     let backend =
         matches!(kind, ArmKind::Clone | ArmKind::CloneNoSync).then(|| rig.clone_backend());
     let barrier = Barrier::new(width + 1);
@@ -553,13 +585,15 @@ fn run_burst(kind: ArmKind, rig: &Rig, width: usize) -> (Vec<Sample>, f64) {
                 let (barrier, backend) = (&barrier, backend.as_ref());
                 s.spawn(move || {
                     barrier.wait();
-                    timed_create(
-                        kind,
-                        rig,
-                        backend,
-                        &format!("burst/{i}"),
-                        &rig.wts.join(format!("w{i:02}")),
-                    )
+                    one_at_a_time(gate, || {
+                        timed_create(
+                            kind,
+                            rig,
+                            backend,
+                            &format!("burst/{i}"),
+                            &rig.wts.join(format!("w{i:02}")),
+                        )
+                    })
                 })
             })
             .collect();
@@ -867,13 +901,56 @@ fn every_arm_makes_a_clean_worktree_in_both_shapes() {
             "{kind:?} sequential: {seq:?}"
         );
         let rig2 = Rig::build(&base, &format!("{}-b", kind.label()), 60).unwrap();
-        let (burst, wall) = run_burst(kind, &rig2, 3);
+        // Correctness, not timing: the bare-Git arms take their adds one at a
+        // time so Git's own `commondir` race cannot fail the test.
+        let gate = std::sync::Mutex::new(());
+        let (burst, wall) = run_burst_gated(kind, &rig2, 3, bare_git_gate(kind, &gate));
         assert!(
             burst.iter().all(|s| s.clean && s.error.is_empty()),
             "{kind:?} burst: {burst:?}"
         );
         assert!(wall > 0.0);
     }
+}
+
+/// The gate that keeps a correctness test clear of Git's `commondir` race
+/// really does run creations one at a time, no gate really does run them
+/// together, and only the bare-Git arms are given one.
+#[test]
+fn the_correctness_gate_serializes_only_the_bare_git_arms() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let peak_of = |gate: Option<&std::sync::Mutex<()>>| {
+        let (now, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let barrier = Barrier::new(4);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    barrier.wait();
+                    one_at_a_time(gate, || {
+                        peak.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(60));
+                        now.fetch_sub(1, Ordering::SeqCst);
+                    });
+                });
+            }
+        });
+        peak.load(Ordering::SeqCst)
+    };
+    let gate = std::sync::Mutex::new(());
+    assert_eq!(
+        peak_of(Some(&gate)),
+        1,
+        "a gated creation ran beside another"
+    );
+    assert!(
+        peak_of(None) > 1,
+        "no gate must leave the creations concurrent"
+    );
+
+    assert!(bare_git_gate(ArmKind::Plain, &gate).is_some());
+    assert!(bare_git_gate(ArmKind::SpikeNative, &gate).is_some());
+    assert!(bare_git_gate(ArmKind::Clone, &gate).is_none());
+    assert!(bare_git_gate(ArmKind::CloneNoSync, &gate).is_none());
 }
 
 #[test]

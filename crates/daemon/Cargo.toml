@@ -27,3 +27,4 @@ treepool-core = { version = "0.0.0", path = "../core" }
 [dev-dependencies]
 jsonschema = { version = "0.64", default-features = false }
 tempfile = "3"
+treepool-conformance = { path = "../conformance" }

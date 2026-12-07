@@ -346,13 +346,57 @@ pub fn cleanup_command(root: &std::path::Path) -> String {
             .and_then(|p| p.file_name())
             .is_some_and(|n| n.to_string_lossy().starts_with("treepool-volume-"));
     match (is_image, root.parent()) {
-        (true, Some(dir)) => format!(
-            "hdiutil detach '{}' && rm -rf '{}'",
-            root.display(),
-            dir.display()
-        ),
+        (true, Some(dir)) => image_cleanup(root, dir),
         _ => format!("rm -rf '{}'", root.display()),
     }
+}
+
+/// The cleanup of a kept image arm. A bare `hdiutil detach <mnt> && rm -rf <dir>`
+/// fails for two reasons seen on CI and both leave the user stuck: the volume is busy
+/// for a moment (`couldn't eject "disk9" - Resource busy`), or `hdiutil` unmounts and then
+/// fails to eject, after which `hdiutil detach <mnt>` only answers "No such file or
+/// directory" and the `&&` never reaches the `rm`. So, in a subshell (nothing leaks into
+/// the user's shell), run by `sh -c '...'` so it parses in any interactive shell (fish
+/// included):
+///
+/// 1. while the mount point is still a mount (a directory on a different device from its
+///    parent), detach it, with `-force` from the sixth try, waiting 2 s between tries;
+/// 2. if the image is still attached as a device after being unmounted, eject it: plain
+///    first, `-force` only if that failed;
+/// 3. delete the directory only when `hdiutil info` has been read again and no longer
+///    lists the image **and** the mount point is not a mount. Otherwise (still mounted,
+///    still attached, or `hdiutil info` unreadable) say so and fail without touching it:
+///    deleting the image file of an attached device strands the device.
+///
+/// Running it twice is harmless: a directory that is already gone is already clean.
+fn image_cleanup(mnt: &std::path::Path, dir: &std::path::Path) -> String {
+    const TEMPLATE: &str = concat!(
+        "( m() { [ -d '@M@' ] && [ \"$(stat -f %d '@M@')\" != \"$(stat -f %d '@D@')\" ]; }; ",
+        "dev() { o=$(hdiutil info) || return 1; ",
+        "printf '%s\\n' \"$o\" | awk '/^image-path/{on=index($0,\"@N@\")>0} on && /^\\/dev\\/disk[0-9]+[ \\t]/{print $1; exit}'; }; ",
+        "i=0; ",
+        "while m && [ $i -lt 10 ]; do ",
+        "i=$((i+1)); ",
+        "if [ $i -gt 5 ]; then hdiutil detach -force '@M@'; else hdiutil detach '@M@'; fi || sleep 2; ",
+        "done; ",
+        "d=$(dev) || { echo \"cannot read hdiutil info, not removing '@D@'\" >&2; exit 1; }; ",
+        "if [ -n \"$d\" ]; then hdiutil detach \"$d\" || hdiutil detach -force \"$d\"; fi; ",
+        "d=$(dev) || { echo \"cannot read hdiutil info, not removing '@D@'\" >&2; exit 1; }; ",
+        "if m || [ -n \"$d\" ]; then echo \"still mounted or attached, not removing '@D@'\" >&2; false; else rm -rf '@D@'; fi )"
+    );
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let script = TEMPLATE
+        .replace("@M@", &mnt.display().to_string())
+        .replace("@D@", &dir.display().to_string())
+        .replace("@N@", &name);
+    // The text is printed for a person to paste into their own interactive shell, which may
+    // be fish (`m() { }` and a leading `(` are syntax errors there). Handing the whole
+    // script to `sh -c` in single quotes behaves the same in every shell; each single quote
+    // inside it (around the paths) becomes `'\''`.
+    format!("sh -c '{}'", script.replace('\'', r"'\''"))
 }
 
 fn caveats(r: &Report) -> Vec<String> {
@@ -574,10 +618,44 @@ mod tests {
     #[test]
     fn cleanup_commands() {
         let img = std::path::Path::new("/tmp/treepool-volume-1-2-3/mnt");
-        assert_eq!(
-            cleanup_command(img),
-            "hdiutil detach '/tmp/treepool-volume-1-2-3/mnt' && rm -rf '/tmp/treepool-volume-1-2-3'"
+        let printed = cleanup_command(img);
+        // Printed for pasting into any interactive shell (fish included): one `sh -c '...'`
+        // word, with every inner single quote written as `'\''`.
+        let inner = printed
+            .strip_prefix("sh -c '")
+            .and_then(|r| r.strip_suffix('\''))
+            .unwrap_or_else(|| panic!("not an sh -c '...' command: {printed}"));
+        assert!(!inner.replace("'\\''", "").contains('\''), "{printed}");
+        let c = inner.replace("'\\''", "'");
+        // Every step names the mount point and the directory exactly, and the
+        // `rm -rf` is guarded by the mount check; behaviour is in tests/demo.rs.
+        assert!(
+            c.starts_with("( m() { [ -d '/tmp/treepool-volume-1-2-3/mnt' ]"),
+            "{c}"
         );
+        assert!(
+            c.contains("hdiutil detach '/tmp/treepool-volume-1-2-3/mnt'"),
+            "{c}"
+        );
+        assert!(
+            c.contains("hdiutil detach -force '/tmp/treepool-volume-1-2-3/mnt'"),
+            "{c}"
+        );
+        assert!(
+            c.contains("else rm -rf '/tmp/treepool-volume-1-2-3'; fi )"),
+            "{c}"
+        );
+        assert!(c.contains(r#"index($0,"treepool-volume-1-2-3")"#), "{c}");
+        // The `rm` is reached only after `hdiutil info` was read a second time, and the
+        // eject is plain before forced.
+        let rm = c.find("rm -rf '/tmp/treepool-volume-1-2-3'").unwrap();
+        assert_eq!(c[..rm].matches("d=$(dev)").count(), 2, "{c}");
+        assert!(
+            c.contains(r#"hdiutil detach "$d" || hdiutil detach -force "$d""#),
+            "{c}"
+        );
+        assert!(!c.contains(r#"detach "$d" -force;"#), "{c}");
+        assert!(!c.contains("&& rm -rf"), "{c}");
         let scratch = std::path::Path::new("/tmp/treepool-demo-arena-1");
         assert_eq!(
             cleanup_command(scratch),

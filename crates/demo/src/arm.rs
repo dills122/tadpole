@@ -92,7 +92,8 @@ impl Drop for ImageArena {
 
 /// Removes the leftover directory `dir` of an isolated image whose mount point
 /// is `mount` (`<dir>/mnt`), but only when `dir` is named like one of ours and
-/// no volume is mounted at `mount`. A mounted volume is never touched. Returns
+/// no volume is mounted at `mount` and its image is not attached as a device. A mounted
+/// volume is never touched. Returns
 /// whether `dir` was removed.
 pub fn remove_dir_if_unmounted(mount: &Path, dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -111,7 +112,17 @@ pub fn remove_dir_if_unmounted(mount: &Path, dir: &Path) -> bool {
         // Anything unreadable: do not guess.
         _ => true,
     };
-    !mounted && std::fs::remove_dir_all(dir).is_ok()
+    if mounted {
+        return false;
+    }
+    // Unmounted is not detached: an image whose volume was unmounted can still be attached
+    // as a device, and deleting its backing file then strands the device. An unreadable
+    // `hdiutil info` is not a confirmation either.
+    let image = dir.join("vol.sparseimage");
+    if image.exists() && !matches!(physical::image_attached(&image), Ok(false)) {
+        return false;
+    }
+    std::fs::remove_dir_all(dir).is_ok()
 }
 
 impl Arena {
