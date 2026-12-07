@@ -214,6 +214,25 @@ The probes keep `set -e` **only for setup** and switch it off with `set +e` befo
 - `census.sh` through a patched copy with a fake census binary: with a label `../../tp89-victim` and a pre-existing directory of that name, **the old script deleted the directory and the new one kept it**; the normal label gives identical output. `scripts/census/run.sh` with the real census binary: same result for an id with four `../`.
 - Not run: `census-r10.sh` (differs from `census.sh` in two path lines and has the same edits), `alpha-up.sh` and `alpha-smoke.sh` (one `|| exit 2` each; syntax checked only). The scripts were never run against their real hard-coded inputs.
 
+## 23. Main red from a wall-clock assertion #114 added (run 47906903242, commit 0cf3a29)
+
+- **CI:** `physical::tests::a_create_that_stays_busy_gives_up_with_its_cause_and_leaves_nothing` panicked at `physical.rs:1307` with `took 15.661764459s`; it passed on the PR run and failed on a loaded main run. The test asserted `elapsed < 15 s` on the give-up path of a retry loop whose budget was 3 s of real time. The first exec of a fake script on a loaded macOS runner can alone take seconds, so the loop could spend its budget on one call and the bound measured the machine. That is the load-sensitive pattern this work exists to remove, and it was mine.
+- **Red first, on the old test:** with a fake `hdiutil` that takes 16 s per call (what a loaded exec looks like), the old test fails at `physical.rs:1307` with `took 17.19s`, the same line and message as main, [measured].
+- **Fix (test and test-support code):** the two retry loops, `hdiutil_while_busy` and `detach_within`, read time through a private `Clock` trait (`now`, `wait`); production uses `RealClock` (an `Instant` and `thread::sleep`, same behaviour), tests use a `VirtualClock` whose `wait` only advances a counter. The give-up test now runs on virtual time (budget 100 ms, pause 10 ms) and asserts behaviour only: the error names `Resource busy` and `still busy after 10 attempts`, exactly 10 `create` calls and 9 waits, nothing left in the base directory. With the slow fake (3 s per call, 30 s of real waiting, twice the old bound) it still passes, [measured].
+- **Audit of every wall-clock assertion in the tests the flakes PRs and #114 added, each fixed the same way:**
+  | Test | Was | Now |
+  |---|---|---|
+  | `physical`: `a_create_that_stays_busy...` | `elapsed < 15 s`, `tried >= 2` | virtual clock: 10 calls, 9 waits |
+  | `physical`: `detach_gives_up_after_its_budget_and_says_why` | `took >= 400 ms` and `took < 5 s` | virtual clock: 21 calls, 20 waits, plain for the first 10 calls then `-force` |
+  | `physical`: `a_volume_already_detached_behind_its_back_drops_cleanly` | `drop` under 5 s | `release` (what `Drop` runs) on a virtual clock: zero waits |
+  | `physical`: `detach_mount_treats_a_volume_that_is_already_gone_as_done` | `elapsed < 1 s` | same loop on a virtual clock: zero waits |
+  | `physical`: the busy-create, partial-image, not-busy, detach-busy-then-ok and keep-directory tests | real budgets of 3 to 30 s that a slow first exec could spend | virtual clock (the busy ones also assert the wait count) |
+  | `daemon/reconcile/tests.rs`: `detaching_a_volume_that_is_already_gone...` (#114) | `elapsed < 1 s` | bound dropped: the `Ok` result is the behaviour (the old loop returned the last error); "no retry" is proved on the virtual clock above |
+  | `conformance/tests/indexer.rs`: `the_baseline_wait_gives_up_at_its_cap...` (flakes PR #96) | `elapsed >= 300 ms` and `< 5 s` | `baseline_until_on` takes the clock and the sleeper; the test counts 1 baseline sleep and 15 polls at 20 ms |
+  | `conformance/tests/latency.rs`: `the_correctness_gate_serializes_only_the_bare_git_arms` (#114) | ungated threads had to overlap inside a fixed 60 ms window | a rendezvous (all four inside) instead of a sleep; 10 s only as a hang guard; 10 s to 0.26 s; still red with a gate that does not serialize |
+- **Not changed, not flakes work:** `core/src/git/command.rs:818` (`took < 10 s`, E22 signals, #44) and `git-shim/tests/clone_create.rs:2043` (`< 60 s`, #100) are wall-clock bounds in tests those PRs added, with margins of 10x or more; they are not part of this audit. The grep for `elapsed()` and `took` assertions covered every crate.
+- **Not shown:** the real clock path is unchanged but, as before, only exercised by the volume tests on a real machine.
+
 ## What was and was not run
 
 - Run: the loaded rate runs above; the targeted tests listed in the PR under `nice -n 15`, `CARGO_BUILD_JOBS=2`, `--test-threads=2` after the owner's compute rule (load1 160 to 190 at the time).
