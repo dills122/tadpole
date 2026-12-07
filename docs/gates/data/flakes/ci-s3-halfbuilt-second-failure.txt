@@ -1,0 +1,9 @@
+# CI run 47759496401 (PR #77, ao/ci-speedup/ci-speed), attempt 2, rust job, lines verbatim (with their log line numbers)
+158:rust	scripts/check.sh rust	2026-12-07T06:07:03.9636940Z test swarm::tests::a_flagged_half_built_worktree_is_pending_until_complete_not_a_failure ... FAILED
+180:rust	scripts/check.sh rust	2026-12-07T06:07:12.3704420Z ---- swarm::tests::a_flagged_half_built_worktree_is_pending_until_complete_not_a_failure stdout ----
+182:rust	scripts/check.sh rust	2026-12-07T06:07:12.3705510Z thread 'swarm::tests::a_flagged_half_built_worktree_is_pending_until_complete_not_a_failure' (36481) panicked at crates/conformance/src/swarm.rs:3337:9:
+183:rust	scripts/check.sh rust	2026-12-07T06:07:12.3706710Z S3: FAIL
+184:rust	scripts/check.sh rust	2026-12-07T06:07:12.3707020Z   - subject: branch burst/1 has 0 winners
+185:rust	scripts/check.sh rust	2026-12-07T06:07:12.3707550Z   - subject: 2 requests won, 3 expected
+186:rust	scripts/check.sh rust	2026-12-07T06:07:12.3708080Z   - subject: Git lists 3 worktrees, 4 expected
+191:rust	scripts/check.sh rust	2026-12-07T06:07:12.3709950Z     swarm::tests::a_flagged_half_built_worktree_is_pending_until_complete_not_a_failure
