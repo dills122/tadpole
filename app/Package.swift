@@ -24,7 +24,7 @@ let package = Package(
         // Item 3.1: SwiftUI views and the app model. Main/ is the executable below.
         .target(
             name: "TreepoolApp",
-            dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolWorktrees"],
+            dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolWorktrees", "TreepoolEnroll"],
             path: "Sources/App",
             exclude: ["Main"],
             // Plain PNGs for the menu bar template and the in-app mark (docs/brand.md).

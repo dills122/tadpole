@@ -164,5 +164,10 @@ final class ConnectionBannerTests: XCTestCase {
         let approval = ConnectionBanner.make(state: down, launchAgent: .requiresApproval)
         XCTAssertEqual(approval?.action, .approveInSystemSettings)
         XCTAssertTrue(ConnectionBanner.make(state: down, launchAgent: .enabled)?.message.contains("start it yourself") == true)
+        // Whatever the launch agent says, the by-hand way is named, so the person is never left guessing.
+        for agent in [LaunchAgentStatus.notFound, .notRegistered, .requiresApproval, .enabled] {
+            XCTAssertTrue(ConnectionBanner.make(state: down, launchAgent: agent)?.message
+                .contains("run `treepoold` in a terminal") == true, "\(agent)")
+        }
     }
 }

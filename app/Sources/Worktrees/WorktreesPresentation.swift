@@ -83,27 +83,37 @@ public struct WorktreesPresentation: Equatable, Sendable {
         return out
     }
 
-    /// The one place that words the space numbers. Until the daemon's space report
-    /// ships (item 4.1) it sends 0 for every space field, which means "not measured"
-    /// and not "no bytes" (docs/gates/evidence/2.2b.md section 3). A worktree whose three
-    /// numbers are all 0 is therefore shown as unknown, never as "0 B". One zero beside
-    /// non-zero numbers is a real answer (a primary checkout shares nothing) and is shown.
-    /// When D3c adds `space.unmeasurable`, files counted there are worded here too.
+    /// The one place that words the space numbers. A daemon that has not measured a
+    /// worktree sends 0 for the three byte fields and no unmeasurable files
+    /// (docs/gates/evidence/2.2b.md section 3), which means "not measured", not "no
+    /// bytes". All three 0 with no unmeasurable files is therefore shown as unknown, never
+    /// as "0 B". One zero beside non-zero numbers is a real answer (a primary checkout
+    /// shares nothing) and is shown. Files the daemon could not measure (`unmeasurable`)
+    /// are counted in words and never added to the byte numbers.
     static func isUnmeasured(_ s: WorktreeSpace) -> Bool {
         s.sharedBytes == 0 && s.privateBytes == 0 && s.estimatedReclaimableBytes == 0
     }
 
+    private static func files(_ n: Int) -> String { "\(n) file\(n == 1 ? "" : "s")" }
+
     static func spaceSummary(_ s: WorktreeSpace) -> String {
-        if isUnmeasured(s) { return "space unknown" }
-        return "\(ByteFormat.string(s.privateBytes)) private, \(ByteFormat.string(s.sharedBytes)) shared"
+        let n = s.unmeasurable.files
+        if isUnmeasured(s) { return n > 0 ? "space not measured (\(files(n)))" : "space unknown" }
+        let measured = "\(ByteFormat.string(s.privateBytes)) private, \(ByteFormat.string(s.sharedBytes)) shared"
+        return n > 0 ? measured + ", \(files(n)) not measured" : measured
     }
 
     static func spaceDetail(_ s: WorktreeSpace) -> String {
+        let n = s.unmeasurable.files
+        let missing = n > 0
+            ? "\(files(n)) could not be measured (at most \(ByteFormat.string(s.unmeasurable.allocatedUpperBoundBytes)) allocated, not counted above)"
+            : nil
         if isUnmeasured(s) {
-            return "unknown (not measured yet)"
+            return missing.map { "not measured: " + $0 } ?? "unknown (not measured yet)"
         }
-        return "shared \(ByteFormat.string(s.sharedBytes)), private \(ByteFormat.string(s.privateBytes)), "
+        let measured = "shared \(ByteFormat.string(s.sharedBytes)), private \(ByteFormat.string(s.privateBytes)), "
             + "reclaimable \(ByteFormat.string(s.estimatedReclaimableBytes))"
+        return missing.map { measured + "; " + $0 } ?? measured
     }
 
     // MARK: Wording
