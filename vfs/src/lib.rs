@@ -10,13 +10,21 @@
 //! This is a first-cut passthrough. It makes no attempt to be fast beyond
 //! caching attributes and a bounded set of open file descriptors. See
 //! docs/gates/vfs-v1.md and vfs/DIAGNOSIS.md.
+//!
+//! V.2 prototype (docs/gates/evidence/v2-prototype.md): with
+//! [`PassthroughFs::open`] the logical file ids and the file handles survive a
+//! server restart. They are kept in a journal in a private state directory and
+//! checked against the pinned source on every cold resolution. Still read-only.
+
+pub mod identity;
+pub mod rpcclient;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
@@ -26,12 +34,15 @@ use nfsserve::nfs::{
 };
 use nfsserve::vfs::{DirEntry, NFSFileSystem, ReadDirResult, VFSCapabilities};
 
-pub mod rpcclient;
+use identity::{ExportError, Journal, Key, Persisted, Rec, Recovery, Stamp, ViewRec, ROOT_VID};
 
 /// Id of the synthetic directory that lists the views.
 pub const ROOT_ID: fileid3 = 1;
 const FSID: u64 = 0x7470_7631; // "tpv1"
-const GIT_FILE_BIT: u64 = 1 << 55;
+/// Logical id of the synthetic `.git` file of the view with persistent id `vid`.
+const GIT_ID_BASE: u64 = 0x1_0000;
+/// First id handed out to a real file. Everything below is reserved.
+const FIRST_ID: u64 = 0x10_0000;
 /// macOS refuses a soft RLIMIT_NOFILE above OPEN_MAX even when the hard limit is higher.
 const OPEN_MAX: u64 = 10240;
 
@@ -60,26 +71,51 @@ enum Kind {
 struct Node {
     /// (st_dev, st_ino) of the source file: the key of the descriptor cache, shared by all views.
     src_key: (u64, u64),
+    /// Position in `PassthroughFs::views`.
     view: usize,
     path: PathBuf,
     parent: fileid3,
     kind: Kind,
     attr: fattr3,
+    /// What the source looked like when this node was made. A read re-checks it.
+    stamp: Stamp,
     entries: OnceLock<Listing>,
+}
+
+/// The logical-id table and the warm node cache, behind one lock so the hot
+/// path (`node`) is one read lock and one hash lookup, as in V.1.
+struct Core {
+    /// Every id ever issued (persistent with a state directory).
+    recs: HashMap<fileid3, Rec>,
+    /// (persistent view id, source inode) to id: one id per source file.
+    by_ino: HashMap<(u16, u64), fileid3>,
+    /// Nodes validated against the source in this process.
+    nodes: HashMap<fileid3, Arc<Node>>,
+    next_id: u64,
+    journal: Option<Journal>,
 }
 
 pub struct PassthroughFs {
     views: Vec<ViewSpec>,
+    /// `st_dev` of each view root when the server started.
+    root_dev: Vec<u64>,
+    /// Persistent view id of each view, by position.
+    vids: Vec<u16>,
+    vid_pos: HashMap<u16, usize>,
     git_files: Vec<Option<Vec<u8>>>,
-    nodes: RwLock<HashMap<fileid3, Arc<Node>>>,
+    git_stamps: Vec<Option<Stamp>>,
+    core: RwLock<Core>,
     fds: Mutex<FdCache>,
     /// Open files alive right now: cached ones plus any a reader still holds.
     live_fds: Arc<AtomicUsize>,
     fd_override: Option<(usize, usize)>,
-    secret: [u8; 16],
+    key: Key,
     uid: u32,
     gid: u32,
+    /// Creation time of the export; fixed across restarts with a state directory.
     started: nfstime3,
+    recovery: Recovery,
+    state_dir: Option<PathBuf>,
     /// Counts of protocol-level calls, for the results file.
     pub stats: Arc<Stats>,
 }
@@ -113,6 +149,14 @@ pub struct Stats {
     pub fd_last_errno: AtomicI64,
     pub fd_cache_clears: AtomicU64,
     pub fd_budget_refusals: AtomicU64,
+    /// Handles resolved without a warm node (after a restart or first touch).
+    pub cold_resolves: AtomicU64,
+    /// STALE replies: handle or node no longer matches the pinned source.
+    pub stale_returns: AtomicU64,
+    /// Source files seen changed under a running server (contract violation).
+    pub pinned_violations: AtomicU64,
+    /// Entries hidden because they are on another device than the view root.
+    pub crossdev_hidden: AtomicU64,
 }
 
 impl Stats {
@@ -180,7 +224,7 @@ impl Stats {
             .map(|(k, v)| format!("\"{k}\":{v}"))
             .collect();
         format!(
-            "{{\"ops\":{{{}}},\"errors\":{{{}}},\"read_bytes\":{},\"fd_open_failures\":{},\"fd_last_errno\":{},\"fd_cache_clears\":{},\"fd_budget_refusals\":{}}}",
+            "{{\"ops\":{{{}}},\"errors\":{{{}}},\"read_bytes\":{},\"fd_open_failures\":{},\"fd_last_errno\":{},\"fd_cache_clears\":{},\"fd_budget_refusals\":{},\"cold_resolves\":{},\"stale_returns\":{},\"pinned_violations\":{},\"crossdev_hidden\":{}}}",
             ops.join(","),
             errs.join(","),
             self.read_bytes.load(Ordering::Relaxed),
@@ -188,6 +232,10 @@ impl Stats {
             self.fd_last_errno.load(Ordering::Relaxed),
             self.fd_cache_clears.load(Ordering::Relaxed),
             self.fd_budget_refusals.load(Ordering::Relaxed),
+            self.cold_resolves.load(Ordering::Relaxed),
+            self.stale_returns.load(Ordering::Relaxed),
+            self.pinned_violations.load(Ordering::Relaxed),
+            self.crossdev_hidden.load(Ordering::Relaxed),
         )
     }
 }
@@ -290,17 +338,231 @@ fn io_err(e: &std::io::Error) -> nfsstat3 {
     }
 }
 
+/// Filesystems a pinned source may live on. Network, FUSE and FAT-family volumes
+/// do not give stable inodes, nanosecond times or reliable ctime.
+const ALLOWED_FS: [&str; 2] = ["apfs", "hfs"];
+
+fn fs_type(path: &Path) -> std::io::Result<String> {
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    // SAFETY: zeroed statfs is a valid out-parameter; `c` is NUL-terminated.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(st
+        .f_fstypename
+        .iter()
+        .take_while(|&&c| c != 0)
+        .map(|&c| c as u8 as char)
+        .collect())
+}
+
+fn unsupported(path: &Path, reason: impl Into<String>) -> ExportError {
+    ExportError::UnsupportedRoot {
+        path: path.to_path_buf(),
+        reason: reason.into(),
+    }
+}
+
+/// Checks that `src` can be a pinned source and returns its canonical path and
+/// `st_dev`. The root itself must not be a symlink.
+fn validate_root(src: &Path) -> Result<(PathBuf, u64), ExportError> {
+    let md = std::fs::symlink_metadata(src)
+        .map_err(|e| unsupported(src, format!("cannot stat it: {e}")))?;
+    if md.file_type().is_symlink() {
+        return Err(unsupported(src, "it is a symlink"));
+    }
+    if !md.is_dir() {
+        return Err(unsupported(src, "it is not a directory"));
+    }
+    let canon = std::fs::canonicalize(src).map_err(|e| unsupported(src, e.to_string()))?;
+    let ty = fs_type(&canon).map_err(|e| unsupported(src, format!("statfs failed: {e}")))?;
+    if !ALLOWED_FS.contains(&ty.as_str()) {
+        return Err(unsupported(
+            src,
+            format!("filesystem type {ty:?} is not one of {ALLOWED_FS:?}"),
+        ));
+    }
+    std::fs::read_dir(&canon).map_err(|e| unsupported(src, format!("cannot list it: {e}")))?;
+    let dev = std::fs::metadata(&canon)
+        .map_err(|e| unsupported(src, e.to_string()))?
+        .dev();
+    Ok((canon, dev))
+}
+
+/// Canonical form of a path that may not exist yet: the deepest existing
+/// ancestor is canonicalized and the rest is appended.
+fn resolve_lenient(p: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut cur = p.to_path_buf();
+    if cur.is_relative() {
+        if let Ok(cwd) = std::env::current_dir() {
+            cur = cwd.join(cur);
+        }
+    }
+    loop {
+        if let Ok(c) = std::fs::canonicalize(&cur) {
+            let mut out = c;
+            for r in rest.iter().rev() {
+                out.push(r);
+            }
+            return out;
+        }
+        match (cur.file_name().map(|s| s.to_owned()), cur.parent()) {
+            (Some(n), Some(par)) => {
+                rest.push(n);
+                cur = par.to_path_buf();
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+}
+
+/// True if every component of `rel` is a plain name (no `..`, no root).
+fn rel_is_plain(rel: &[u8]) -> bool {
+    Path::new(OsStr::from_bytes(rel))
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)))
+}
+
 impl PassthroughFs {
+    /// V.1 behavior: ids and handles live only as long as this process.
     pub fn new(views: Vec<ViewSpec>) -> std::io::Result<Self> {
-        assert!(views.len() < 120, "view index must fit the id encoding");
-        let mut secret = [0u8; 16];
-        random_bytes(&mut secret);
+        Self::build(views, None).map_err(|e| match e {
+            ExportError::Io(e) => e,
+            e => std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()),
+        })
+    }
+
+    /// V.2 prototype: ids and handles are kept in `state_dir` and keep working
+    /// after a restart on the same export. `state_dir` must not be inside any
+    /// view's source.
+    pub fn open(views: Vec<ViewSpec>, state_dir: &Path) -> Result<Self, ExportError> {
+        Self::build(views, Some(state_dir))
+    }
+
+    /// What opening the state directory found (for the evidence file).
+    pub fn recovery(&self) -> &Recovery {
+        &self.recovery
+    }
+
+    pub fn state_dir(&self) -> Option<&Path> {
+        self.state_dir.as_deref()
+    }
+
+    fn build(mut views: Vec<ViewSpec>, state: Option<&Path>) -> Result<Self, ExportError> {
+        if views.len() >= ROOT_VID as usize - 1 {
+            return Err(ExportError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "too many views",
+            )));
+        }
+        let mut root_dev = Vec::new();
+        for v in views.iter_mut() {
+            let (canon, dev) = validate_root(&v.src)?;
+            v.src = canon;
+            root_dev.push(dev);
+        }
+        for (i, v) in views.iter().enumerate() {
+            if v.name.is_empty()
+                || v.name.contains('/')
+                || views[..i].iter().any(|w| w.name == v.name)
+            {
+                return Err(ExportError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("bad or duplicate view name {:?}", v.name),
+                )));
+            }
+        }
+        // Nothing we write may land inside a pinned source.
+        let mut outside: Vec<PathBuf> = views
+            .iter()
+            .filter_map(|v| v.git_dir.as_deref().map(resolve_lenient))
+            .collect();
+        if let Some(d) = state {
+            outside.push(resolve_lenient(d));
+        }
+        for p in &outside {
+            for v in &views {
+                if p.starts_with(&v.src) {
+                    return Err(ExportError::InsideSource {
+                        path: p.clone(),
+                        src: v.src.clone(),
+                    });
+                }
+            }
+        }
+
+        let persisted: Option<Persisted> = match state {
+            Some(d) => Some(identity::open_state(d)?),
+            None => None,
+        };
+        let (key, created, mut journal, jviews, jrecs, mut recovery, state_dir) = match persisted {
+            Some(p) => (
+                p.key,
+                p.created,
+                Some(p.journal),
+                p.views,
+                p.recs,
+                p.recovery,
+                Some(p.dir),
+            ),
+            None => (
+                identity::ephemeral_key(),
+                identity::now_pair(),
+                None,
+                Vec::new(),
+                Vec::new(),
+                Recovery::default(),
+                None,
+            ),
+        };
+
+        // Persistent view ids: a view keeps its id while its name and source
+        // path are unchanged. A new or changed view gets the next id.
+        let mut next_vid = jviews.iter().map(|v| v.vid).max().unwrap_or(0) + 1;
+        let mut vids = Vec::new();
+        for v in &views {
+            let name = v.name.as_bytes().to_vec();
+            let src = v.src.as_os_str().as_bytes().to_vec();
+            match jviews.iter().find(|j| j.name == name && j.src == src) {
+                Some(j) => vids.push(j.vid),
+                None => {
+                    let vr = ViewRec {
+                        vid: next_vid,
+                        name,
+                        src,
+                    };
+                    next_vid += 1;
+                    if let Some(j) = journal.as_mut() {
+                        j.append_view(&vr)?;
+                    }
+                    vids.push(vr.vid);
+                }
+            }
+        }
+        let vid_pos: HashMap<u16, usize> = vids.iter().enumerate().map(|(i, v)| (*v, i)).collect();
+
+        let mut recs = HashMap::new();
+        let mut by_ino = HashMap::new();
+        let mut next_id = FIRST_ID;
+        let mut dev_changed = 0;
+        for r in jrecs {
+            next_id = next_id.max(r.id + 1);
+            if let Some(&pos) = vid_pos.get(&r.vid) {
+                by_ino.insert((r.vid, r.stamp.ino), r.id);
+                if r.dev != root_dev[pos] {
+                    dev_changed += 1;
+                }
+            }
+            recs.insert(r.id, r);
+        }
+        recovery.dev_changed_recs = dev_changed;
+
         // SAFETY: getuid and getgid have no preconditions.
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        let git_files = views
+        let git_files: Vec<Option<Vec<u8>>> = views
             .iter()
             .map(|v| {
                 v.git_dir
@@ -308,17 +570,33 @@ impl PassthroughFs {
                     .map(|g| format!("gitdir: {}\n", g.display()).into_bytes())
             })
             .collect();
+        let git_stamps = git_files
+            .iter()
+            .map(|c| c.as_deref().map(Stamp::synthetic))
+            .collect();
         let fs = PassthroughFs {
             views,
+            root_dev,
+            vids,
+            vid_pos,
             git_files,
-            nodes: RwLock::new(HashMap::new()),
+            git_stamps,
+            core: RwLock::new(Core {
+                recs,
+                by_ino,
+                nodes: HashMap::new(),
+                next_id,
+                journal,
+            }),
             fds: Mutex::new(FdCache::default()),
             live_fds: Arc::new(AtomicUsize::new(0)),
             fd_override: None,
-            secret,
+            key,
             uid,
             gid,
-            started: to_time(now.as_secs() as i64, now.subsec_nanos() as i64),
+            started: to_time(created.0, created.1 as i64),
+            recovery,
+            state_dir,
             stats: Arc::new(Stats::default()),
         };
         let root_attr = fattr3 {
@@ -336,7 +614,7 @@ impl PassthroughFs {
             mtime: fs.started,
             ctime: fs.started,
         };
-        fs.nodes.write().unwrap().insert(
+        fs.core.write().unwrap().nodes.insert(
             ROOT_ID,
             Arc::new(Node {
                 src_key: (0, 0),
@@ -345,14 +623,11 @@ impl PassthroughFs {
                 parent: ROOT_ID,
                 kind: Kind::Root,
                 attr: root_attr,
+                stamp: Stamp::default(),
                 entries: OnceLock::new(),
             }),
         );
         Ok(fs)
-    }
-
-    fn view_base(view: usize) -> u64 {
-        (view as u64 + 1) << 56
     }
 
     fn attr_from(&self, id: fileid3, md: &Metadata) -> fattr3 {
@@ -389,42 +664,192 @@ impl PassthroughFs {
         }
     }
 
-    fn node(&self, id: fileid3) -> Result<Arc<Node>, nfsstat3> {
-        self.nodes
-            .read()
-            .unwrap()
-            .get(&id)
-            .cloned()
-            .ok_or(nfsstat3::NFS3ERR_STALE)
+    fn stale(&self) -> nfsstat3 {
+        self.stats.stale_returns.fetch_add(1, Ordering::Relaxed);
+        nfsstat3::NFS3ERR_STALE
     }
 
-    /// Stats `view`'s `rel` path and interns a node for it.
-    fn intern(&self, view: usize, rel: PathBuf, parent: fileid3, md: &Metadata) -> Arc<Node> {
-        let ino = md.ino();
-        assert!(ino < GIT_FILE_BIT, "inode too large for the id encoding");
-        let id = Self::view_base(view) | ino;
-        if let Some(n) = self.nodes.read().unwrap().get(&id) {
-            // Hard links inside a tree share an inode; keep the first path.
-            return n.clone();
-        }
-        let kind = if md.is_dir() { Kind::Dir } else { Kind::Other };
-        let node = Arc::new(Node {
-            src_key: (md.dev(), ino),
+    fn make_node(
+        &self,
+        id: fileid3,
+        view: usize,
+        path: PathBuf,
+        parent: fileid3,
+        md: &Metadata,
+    ) -> Arc<Node> {
+        Arc::new(Node {
+            src_key: (md.dev(), md.ino()),
             view,
-            path: rel,
+            path,
             parent,
-            kind,
+            kind: if md.is_dir() { Kind::Dir } else { Kind::Other },
             attr: self.attr_from(id, md),
+            stamp: Stamp::from_md(md),
             entries: OnceLock::new(),
-        });
-        self.nodes.write().unwrap().insert(id, node.clone());
-        node
+        })
+    }
+
+    fn node(&self, id: fileid3) -> Result<Arc<Node>, nfsstat3> {
+        if let Some(n) = self.core.read().unwrap().nodes.get(&id) {
+            return Ok(n.clone());
+        }
+        self.cold_node(id)
+    }
+
+    /// Builds the node for `id` from the journal row and the live source, with
+    /// no warm state. Fails with STALE unless the source file at the recorded
+    /// path still has the recorded identity.
+    fn cold_node(&self, id: fileid3) -> Result<Arc<Node>, nfsstat3> {
+        if (GIT_ID_BASE..GIT_ID_BASE + 0x1_0000).contains(&id) {
+            let pos = self
+                .vid_pos
+                .get(&((id - GIT_ID_BASE) as u16))
+                .copied()
+                .ok_or_else(|| self.stale())?;
+            if self.git_files[pos].is_none() {
+                return Err(self.stale());
+            }
+            let root = self.view_root(pos)?;
+            return self
+                .git_node(pos, root.attr.fileid)
+                .ok_or_else(|| self.stale());
+        }
+        let rec = self
+            .core
+            .read()
+            .unwrap()
+            .recs
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| self.stale())?;
+        let pos = *self.vid_pos.get(&rec.vid).ok_or_else(|| self.stale())?;
+        if !rel_is_plain(&rec.path) {
+            return Err(self.stale());
+        }
+        let rel = PathBuf::from(OsStr::from_bytes(&rec.path));
+        let md = match std::fs::symlink_metadata(self.views[pos].src.join(&rel)) {
+            Ok(m) => m,
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {
+                return Err(self.stale());
+            }
+            Err(e) => return Err(io_err(&e)),
+        };
+        if md.dev() != self.root_dev[pos] || Stamp::from_md(&md) != rec.stamp {
+            return Err(self.stale());
+        }
+        self.stats.cold_resolves.fetch_add(1, Ordering::Relaxed);
+        let mut c = self.core.write().unwrap();
+        if let Some(n) = c.nodes.get(&id) {
+            return Ok(n.clone());
+        }
+        let node = self.make_node(id, pos, rel, rec.parent, &md);
+        c.nodes.insert(id, node.clone());
+        Ok(node)
+    }
+
+    /// Gives the file at `rel` a logical id (a new one, or the one its inode
+    /// already has) and a warm node. The id is in the journal before this
+    /// returns, so a reply that carries it can never outrun the journal.
+    fn intern(
+        &self,
+        view: usize,
+        rel: PathBuf,
+        parent: fileid3,
+        md: &Metadata,
+    ) -> Result<Arc<Node>, nfsstat3> {
+        if md.dev() != self.root_dev[view] {
+            // A mount point or another volume inside the tree: inode numbers
+            // are only unique per device, so it cannot be named safely.
+            self.stats.crossdev_hidden.fetch_add(1, Ordering::Relaxed);
+            return Err(nfsstat3::NFS3ERR_NOENT);
+        }
+        let vid = self.vids[view];
+        let stamp = Stamp::from_md(md);
+        {
+            let c = self.core.read().unwrap();
+            if let Some(id) = c.by_ino.get(&(vid, stamp.ino)) {
+                if let (Some(n), Some(r)) = (c.nodes.get(id), c.recs.get(id)) {
+                    if r.stamp == stamp && n.stamp == stamp {
+                        // Hard links inside a tree share an inode; keep the first path.
+                        return Ok(n.clone());
+                    }
+                }
+            }
+        }
+        let mut c = self.core.write().unwrap();
+        let existing = c.by_ino.get(&(vid, stamp.ino)).copied();
+        let id = match existing {
+            Some(id) => id,
+            None => {
+                let id = c.next_id;
+                c.next_id += 1;
+                id
+            }
+        };
+        let mut rec = Rec {
+            id,
+            vid,
+            parent,
+            kind: if md.is_dir() { 0 } else { 1 },
+            dev: md.dev(),
+            stamp,
+            path: rel.as_os_str().as_bytes().to_vec(),
+        };
+        let mut changed_stamp = false;
+        if let Some(old) = c.recs.get(&id) {
+            changed_stamp = old.stamp != stamp;
+            if old.path != rec.path
+                && rel_is_plain(&old.path)
+                && std::fs::symlink_metadata(
+                    self.views[view].src.join(OsStr::from_bytes(&old.path)),
+                )
+                .map(|m| m.ino() == stamp.ino && m.dev() == md.dev())
+                .unwrap_or(false)
+            {
+                // The recorded path still names this inode (a hard link): keep it.
+                rec.path = old.path.clone();
+                rec.parent = old.parent;
+            }
+            if *old == rec {
+                // Known row, no node yet (first touch after a restart).
+                let node = self.make_node(
+                    id,
+                    view,
+                    PathBuf::from(OsStr::from_bytes(&rec.path)),
+                    rec.parent,
+                    md,
+                );
+                c.nodes.insert(id, node.clone());
+                return Ok(node);
+            }
+        }
+        if changed_stamp {
+            // The pinned source changed under us. The row is rewritten, so
+            // handles issued for the old content stop verifying.
+            self.stats.pinned_violations.fetch_add(1, Ordering::Relaxed);
+            let mut fds = self.fds.lock().unwrap();
+            fds.map.remove(&(md.dev(), md.ino()));
+        }
+        if let Some(j) = c.journal.as_mut() {
+            j.append_rec(&rec).map_err(|e| io_err(&e))?;
+        }
+        let node = self.make_node(
+            id,
+            view,
+            PathBuf::from(OsStr::from_bytes(&rec.path)),
+            rec.parent,
+            md,
+        );
+        c.nodes.insert(id, node.clone());
+        c.by_ino.insert((vid, stamp.ino), id);
+        c.recs.insert(id, rec);
+        Ok(node)
     }
 
     fn git_node(&self, view: usize, parent: fileid3) -> Option<Arc<Node>> {
         let content = self.git_files[view].as_ref()?;
-        let id = Self::view_base(view) | GIT_FILE_BIT;
-        if let Some(n) = self.nodes.read().unwrap().get(&id) {
+        let id = GIT_ID_BASE + self.vids[view] as u64;
+        if let Some(n) = self.core.read().unwrap().nodes.get(&id) {
             return Some(n.clone());
         }
         let node = Arc::new(Node {
@@ -448,15 +873,16 @@ impl PassthroughFs {
                 mtime: self.started,
                 ctime: self.started,
             },
+            stamp: self.git_stamps[view].unwrap_or_default(),
             entries: OnceLock::new(),
         });
-        self.nodes.write().unwrap().insert(id, node.clone());
+        self.core.write().unwrap().nodes.insert(id, node.clone());
         Some(node)
     }
 
     fn view_root(&self, view: usize) -> Result<Arc<Node>, nfsstat3> {
         let md = std::fs::symlink_metadata(&self.views[view].src).map_err(|e| io_err(&e))?;
-        Ok(self.intern(view, PathBuf::new(), ROOT_ID, &md))
+        self.intern(view, PathBuf::new(), ROOT_ID, &md)
     }
 
     fn list(&self, dir_id: fileid3, dir: &Node) -> Result<Listing, nfsstat3> {
@@ -477,8 +903,11 @@ impl PassthroughFs {
                     let ent = ent.map_err(|e| io_err(&e))?;
                     let md = ent.metadata().map_err(|e| io_err(&e))?;
                     let name = ent.file_name();
-                    let n = self.intern(dir.view, dir.path.join(&name), dir_id, &md);
-                    out.push((name.as_bytes().to_vec(), n.attr.fileid));
+                    match self.intern(dir.view, dir.path.join(&name), dir_id, &md) {
+                        Ok(n) => out.push((name.as_bytes().to_vec(), n.attr.fileid)),
+                        Err(nfsstat3::NFS3ERR_NOENT) => {} // other device: hidden, counted
+                        Err(e) => return Err(e),
+                    }
                 }
                 if dir.path.as_os_str().is_empty() {
                     if let Some(g) = self.git_node(dir.view, dir_id) {
@@ -506,7 +935,7 @@ impl PassthroughFs {
         c.map.drain().map(|(_, f)| f).collect()
     }
 
-    fn open(&self, node: &Node) -> Result<Arc<OpenFile>, nfsstat3> {
+    fn open_fd(&self, node: &Node) -> Result<Arc<OpenFile>, nfsstat3> {
         let key = node.src_key;
         if let Some(f) = self.fds.lock().unwrap().map.get(&key) {
             return Ok(f.clone());
@@ -536,6 +965,11 @@ impl PassthroughFs {
         };
         let file = match opened {
             Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // The node was valid when it was made; its file is gone.
+                self.stats.pinned_violations.fetch_add(1, Ordering::Relaxed);
+                return Err(self.stale());
+            }
             Err(e) => {
                 self.stats.fd_open_failures.fetch_add(1, Ordering::Relaxed);
                 self.stats
@@ -586,12 +1020,30 @@ impl PassthroughFs {
     #[doc(hidden)]
     pub fn hold_open(&self, id: fileid3) -> Result<Box<dyn std::any::Any + Send + Sync>, nfsstat3> {
         let node = self.node(id)?;
-        Ok(Box::new(self.open(&node)?))
+        Ok(Box::new(self.open_fd(&node)?))
     }
 
     /// Open files alive now (cached plus held).
     pub fn live_fds(&self) -> usize {
         self.live_fds.load(Ordering::Relaxed)
+    }
+
+    /// The id's persistent view id and the stamp its handle is bound to.
+    fn identity_of(&self, id: fileid3) -> Option<(u16, Stamp)> {
+        if id == ROOT_ID {
+            return Some((ROOT_VID, Stamp::default()));
+        }
+        if (GIT_ID_BASE..GIT_ID_BASE + 0x1_0000).contains(&id) {
+            let vid = (id - GIT_ID_BASE) as u16;
+            let pos = *self.vid_pos.get(&vid)?;
+            return Some((vid, self.git_stamps[pos]?));
+        }
+        self.core
+            .read()
+            .unwrap()
+            .recs
+            .get(&id)
+            .map(|r| (r.vid, r.stamp))
     }
 }
 
@@ -635,7 +1087,7 @@ impl PassthroughFs {
                 let rel = dir.path.join(OsStr::from_bytes(name));
                 let md = std::fs::symlink_metadata(self.views[dir.view].src.join(&rel))
                     .map_err(|e| io_err(&e))?;
-                Ok(self.intern(dir.view, rel, dirid, &md).attr.fileid)
+                Ok(self.intern(dir.view, rel, dirid, &md)?.attr.fileid)
             }
             _ => Err(nfsstat3::NFS3ERR_NOTDIR),
         }
@@ -662,7 +1114,16 @@ impl PassthroughFs {
         if !matches!(node.attr.ftype, ftype3::NF3REG) {
             return Err(nfsstat3::NFS3ERR_INVAL);
         }
-        let f = self.open(&node)?;
+        let f = self.open_fd(&node)?;
+        // Pinned-source check, on every read: the open file must still be the
+        // file this node was made from. A replaced or modified source is an
+        // error (STALE), never other bytes under this id.
+        let md = f.file.metadata().map_err(|e| io_err(&e))?;
+        if Stamp::from_md(&md) != node.stamp {
+            self.stats.pinned_violations.fetch_add(1, Ordering::Relaxed);
+            self.fds.lock().unwrap().map.remove(&node.src_key);
+            return Err(self.stale());
+        }
         let size = node.attr.size;
         if offset >= size {
             return Ok((Vec::new(), true));
@@ -721,8 +1182,16 @@ impl PassthroughFs {
         if node.kind != Kind::Other {
             return Err(nfsstat3::NFS3ERR_INVAL);
         }
-        let t = std::fs::read_link(self.views[node.view].src.join(&node.path))
-            .map_err(|e| io_err(&e))?;
+        let full = self.views[node.view].src.join(&node.path);
+        let md = std::fs::symlink_metadata(&full).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => self.stale(),
+            _ => io_err(&e),
+        })?;
+        if Stamp::from_md(&md) != node.stamp {
+            self.stats.pinned_violations.fetch_add(1, Ordering::Relaxed);
+            return Err(self.stale());
+        }
+        let t = std::fs::read_link(&full).map_err(|e| io_err(&e))?;
         Ok(t.as_os_str().as_bytes().to_vec().into())
     }
 }
@@ -847,22 +1316,23 @@ impl NFSFileSystem for PassthroughFs {
         r
     }
 
-    // File handles carry a per-run random secret, so a local process that did
-    // not receive a handle from the mount protocol cannot forge one.
+    // Handle: version || view id || logical id || HMAC tag (see identity.rs). The
+    // tag is bound to the identity stamp in the id table, so a handle stops
+    // verifying when the file behind its id has changed.
     fn id_to_fh(&self, id: fileid3) -> nfs_fh3 {
-        let mut d = Vec::with_capacity(24);
-        d.extend_from_slice(&self.secret);
-        d.extend_from_slice(&id.to_le_bytes());
-        nfs_fh3 { data: d }
+        let data = match self.identity_of(id) {
+            Some((vid, stamp)) => self.key.issue(vid, id, &stamp),
+            // Not an id this server issued: a handle that can never verify.
+            None => self.key.issue(0xFFFE, id, &Stamp::default()),
+        };
+        nfs_fh3 { data }
     }
 
     fn fh_to_id(&self, fh: &nfs_fh3) -> Result<fileid3, nfsstat3> {
-        if fh.data.len() != 24 {
-            return Err(nfsstat3::NFS3ERR_BADHANDLE);
+        let (vid, id, tag) = Key::parse(&fh.data).ok_or(nfsstat3::NFS3ERR_BADHANDLE)?;
+        match self.identity_of(id) {
+            Some((v, stamp)) if v == vid && self.key.verify(vid, id, &stamp, tag) => Ok(id),
+            _ => Err(self.stale()),
         }
-        if fh.data[..16] != self.secret {
-            return Err(nfsstat3::NFS3ERR_STALE);
-        }
-        Ok(u64::from_le_bytes(fh.data[16..24].try_into().unwrap()))
     }
 }
