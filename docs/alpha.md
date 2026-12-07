@@ -12,7 +12,7 @@ Tadpole makes `git worktree add` cheaper on disk. In a repository you have **enr
 
 ## Try it in 10 minutes
 
-Everything below happens in **one terminal** and in `/tmp/tadpole-try`. Nothing is installed, no login item or launchd job is created, your PATH, shell profile and Git config are not touched (the one `export PATH` line affects only the shell you paste it into), and your original repository is never opened for writing. Needs macOS on APFS. Replace the two `/path/to/...` placeholders; paste the block in sections if you like. Every command in it was run, in order, in one bash shell, and the output is in the [evidence file](gates/evidence/alpha-e2e.md#a-real-run-of-the-try-it-block) [measured].
+Everything below happens in **one terminal** and in `/tmp/tadpole-try`. Nothing is installed, no login item or launchd job is created, your PATH, shell profile and Git config are not touched (the one `export PATH` line affects only the shell you paste it into), and your original repository is never opened for writing. Needs macOS on APFS. **Paste it into bash or zsh** (zsh is macOS's default). It is not valid fish or other non-POSIX shell syntax: the `treepool() { ... }` line is a syntax error there, `export PATH="$TRY/shimbin:$PATH"` mangles fish's list-valued `PATH`, and the `${PATH#...}` restore in step 6 fails too. If your shell is something else, type `bash` first and paste there (`exit` leaves it again). Replace the two `/path/to/...` placeholders; paste the block in sections if you like. Every command in it was run, in order, in one bash shell, and the output is in the [evidence file](gates/evidence/alpha-e2e.md#a-real-run-of-the-try-it-block) [measured].
 
 ```sh
 # 1. Build once, from the root of the treepool repository (about a minute).
@@ -130,7 +130,7 @@ treepool release --purge        # asks first; add --yes to skip the question
 ## Turn it all off
 
 - **Per repository:** `treepool pause` (reversible) or `treepool release`.
-- **This terminal:** close the shell, or `export PATH="${PATH#"$TRY/shimbin:"}"` (Step 6 of the block does this). Nothing was ever written to a profile, so a new terminal has no shim.
+- **This terminal:** close the shell, or, in bash or zsh only (not fish), `export PATH="${PATH#"$TRY/shimbin:"}"` (Step 6 of the block does this). In fish, or if unsure, just close the terminal: the shim was only ever on that shell's PATH. Nothing was ever written to a profile, so a new terminal has no shim.
 - **The service:** `treepool service stop --dir "$TRY/svc"` (it only stops a `treepoold` it started, found by its pid file). With the service stopped, the shim still creates through clones in repositories whose marker says `enabled` (it does not need the service). To be certain nothing is active, pause or release first, then stop the service.
 - **Everything:** stop the service, then `rm -rf "$TRY"`. This removes the throwaway repository, its worktrees, the socket, the registry and the shim copy. (`scripts/alpha-up.sh --down` does both for a directory it made.)
 
