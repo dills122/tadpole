@@ -32,7 +32,7 @@ public final class AppModel {
     public init(client: DaemonClient, registrar: LaunchAgentRegistrar) {
         self.client = client
         self.registrar = registrar
-        self.repos = ReposModel(source: DaemonReposSource(client: client))
+        self.repos = ReposModel(source: DaemonReposSource(client: client), actions: DaemonRepoActions(client: client))
         self.connection = client.state
         self.launchAgent = registrar.status()
     }

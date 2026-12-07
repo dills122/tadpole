@@ -6,10 +6,11 @@
 //!
 //! **Handlers are wired one at a time.** [`HANDLERS`] lists all 15 methods. A method with
 //! no real handler yet answers with a typed not-implemented error ([`RpcError::not_implemented`]),
-//! never a made-up success. Today the real handlers are `settings.get`, `settings.set` and
-//! `events.subscribe`; they need only the registry. The others (repository and worktree
-//! views, cleanup, diagnostics) need data that later items produce (volume probing, activity,
-//! merge status, enrollment), and their results cannot be built honestly without it.
+//! never a made-up success. Real handlers: `settings.get`, `settings.set`, `events.subscribe`,
+//! and (item 2.2b, in `repos.rs`) `repos.list`, `repos.enroll`, `repos.pause`, `repos.resume`,
+//! `repos.remove`, `worktrees.list`, `worktrees.inspect` and `diagnostics.status`. Removal
+//! and cleanup (`worktrees.remove`, `worktrees.forceRemove`, `cleanup.*`) wait for the
+//! removal phase.
 //!
 //! **Events.** `events.subscribe` registers a subscription on the connection. Each
 //! notification carries the subscription id and a strictly increasing `seq`. Every
@@ -26,15 +27,21 @@ use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use serde_json::{json, Map, Value};
+use treepool_core::git::Git;
 use treepool_core::types::RepoId;
 
+use crate::enroll::Enroller;
 use crate::registry::{Registry, RegistryError, RepoSettingsChange, SettingsChange};
 
+mod repos;
+#[cfg(test)]
+mod repos_tests;
 #[cfg(test)]
 mod tests;
 
@@ -377,20 +384,20 @@ type Handler = fn(&Server, &Call<'_>) -> Result<Reply, RpcError>;
 /// All 15 `treepool/0` methods. Replace `None` (typed not-implemented) with a real
 /// handler one method at a time. A test pins this list to `x-methods` in the schema.
 const HANDLERS: [(&str, Option<Handler>); 15] = [
-    ("repos.list", None),
-    ("repos.enroll", None),
-    ("repos.pause", None),
-    ("repos.resume", None),
-    ("repos.remove", None),
-    ("worktrees.list", None),
-    ("worktrees.inspect", None),
+    ("repos.list", Some(Server::repos_list)),
+    ("repos.enroll", Some(Server::repos_enroll)),
+    ("repos.pause", Some(Server::repos_pause)),
+    ("repos.resume", Some(Server::repos_resume)),
+    ("repos.remove", Some(Server::repos_remove)),
+    ("worktrees.list", Some(Server::worktrees_list)),
+    ("worktrees.inspect", Some(Server::worktrees_inspect)),
     ("worktrees.remove", None),
     ("worktrees.forceRemove", None),
     ("cleanup.candidates", None),
     ("cleanup.remove", None),
     ("settings.get", Some(Server::settings_get)),
     ("settings.set", Some(Server::settings_set)),
-    ("diagnostics.status", None),
+    ("diagnostics.status", Some(Server::diagnostics_status)),
     ("events.subscribe", Some(Server::events_subscribe)),
 ];
 
@@ -640,6 +647,9 @@ fn repo_overrides_value(reg: &Registry) -> Result<Value, RpcError> {
 /// The daemon's RPC endpoint. Cheap to share: wrap in an `Arc`.
 pub struct Server {
     registry: Mutex<Registry>,
+    enroller: Enroller,
+    socket_path: PathBuf,
+    started: SystemTime,
     hub: Mutex<Hub>,
     next_conn: Mutex<u64>,
     queue: usize,
@@ -664,10 +674,29 @@ impl Server {
     pub fn with_queue(registry: Registry, queue: usize) -> Self {
         Self {
             registry: Mutex::new(registry),
+            enroller: Enroller::new(Git::new()),
+            socket_path: PathBuf::from("/"),
+            started: SystemTime::now(),
             hub: Mutex::new(Hub::new(queue)),
             next_conn: Mutex::new(1),
             queue,
         }
+    }
+
+    /// Use `enroller` for enrollment, pause and resume instead of the default (real Git,
+    /// real volume probe). Tests pass a scrubbed Git and a fake probe.
+    #[must_use]
+    #[allow(dead_code)] // Used by tests; the daemon binary takes the default.
+    pub fn with_enroller(mut self, enroller: Enroller) -> Self {
+        self.enroller = enroller;
+        self
+    }
+
+    /// The socket path `diagnostics.status` reports. Must be absolute.
+    #[must_use]
+    pub fn with_socket_path(mut self, path: PathBuf) -> Self {
+        self.socket_path = path;
+        self
     }
 
     /// Register a connection. Returns its handle and the receiving end of its outbound

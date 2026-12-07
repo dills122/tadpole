@@ -137,8 +137,33 @@ public struct CleanupInfo: Codable, Sendable, Equatable {
     public let reasons: [CleanupReason]
 }
 
+/// Files with no trustworthy physical extents. They are in none of the other
+/// byte fields; `allocatedUpperBoundBytes` is an upper bound for display only.
+public struct Unmeasurable: Codable, Sendable, Equatable {
+    public let files: Int
+    public let allocatedUpperBoundBytes: Int
+}
+
 public struct WorktreeSpace: Codable, Sendable, Equatable {
     public let sharedBytes, privateBytes, estimatedReclaimableBytes: Int
+    public let unmeasurable: Unmeasurable
+}
+
+/// Why a request was handed to plain Git. Raw values are the wire names.
+public enum DelegateReason: String, Codable, Sendable, CaseIterable {
+    case forceFlag = "force_flag", resetBranchFlag = "reset_branch_flag", orphanFlag = "orphan_flag",
+         noCheckoutFlag = "no_checkout_flag", sparseCheckout = "sparse_checkout",
+         partialClone = "partial_clone", submodules, transformingAttributes = "transforming_attributes",
+         transformingConfig = "transforming_config", postCheckoutHook = "post_checkout_hook",
+         hooksUnresolved = "hooks_unresolved", staleFacts = "stale_facts",
+         factsUnavailable = "facts_unavailable", startPointMoved = "start_point_moved",
+         noSource = "no_source", volumeUnsupported = "volume_unsupported", volumeUnknown = "volume_unknown"
+}
+
+public struct DelegationCount: Codable, Sendable, Equatable {
+    public let repoId: String
+    public let reason: DelegateReason
+    public let count: Int
 }
 
 public struct Worktree: Codable, Sendable, Equatable {
@@ -456,6 +481,7 @@ public struct StatusResult: Codable, Sendable, Equatable {
     public let volumes: [Volume]
     public let counts: StatusCounts
     public let launchers: [LauncherCoverage]
+    public let delegations: [DelegationCount]
     public let attention: [AttentionItem]
 }
 public struct SubscribeParams: Codable, Sendable, Equatable {

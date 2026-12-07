@@ -38,7 +38,7 @@ use treepool_conformance::swarm::GitEnv;
 use treepool_core::backend::StorageBackend;
 use treepool_core::clone::backend::{CloneBackend, PathRepoResolver};
 use treepool_core::git::Git;
-use treepool_core::types::{CommitId, CreateRequest, RepoId, Target};
+use treepool_core::types::{CommitId, CreateOutcome, CreateRequest, RepoId, Target};
 
 // ---------------------------------------------------------------------------
 // Load gate (timing rule)
@@ -306,6 +306,15 @@ fn volume_mib(files: usize, width: usize) -> u64 {
 // Arms
 // ---------------------------------------------------------------------------
 
+/// A sample counts as created only when the backend created a worktree. A
+/// delegation made nothing, so it is an error here, never a silent success.
+fn created_only(outcome: CreateOutcome) -> Result<(), String> {
+    match outcome {
+        CreateOutcome::Created(_) => Ok(()),
+        CreateOutcome::Delegate(reason) => Err(format!("delegated: {reason}")),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArmKind {
     /// `git worktree add -b` through the conformance adapter.
@@ -439,13 +448,13 @@ fn timed_create(
     let result: Result<(), String> = match kind {
         ArmKind::Plain => PlainGit
             .create_view(&req)
-            .map(|_| ())
-            .map_err(|e| e.to_string()),
+            .map_err(|e| e.to_string())
+            .and_then(created_only),
         ArmKind::Clone | ArmKind::CloneNoSync => backend
             .expect("clone arm needs a backend")
             .create_view(&req)
-            .map(|_| ())
-            .map_err(|e| e.to_string()),
+            .map_err(|e| e.to_string())
+            .and_then(created_only),
         ArmKind::SpikeNative => spike_native_create(rig, branch, path),
     };
     let call = started.elapsed();
@@ -1228,8 +1237,8 @@ fn profile_once(
                     let t0 = epoch();
                     let r = backend
                         .create_view(&req)
-                        .map(|_| ())
-                        .map_err(|e| e.to_string());
+                        .map_err(|e| e.to_string())
+                        .and_then(created_only);
                     let t1 = epoch();
                     let (clean, _) = first_clean_status(&rig.git(), &path);
                     (path, t0, t1, epoch(), clean, r)

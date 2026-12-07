@@ -47,7 +47,11 @@
         "space": {
           "shared_bytes": 0,
           "private_bytes": 2400000000,
-          "estimated_reclaimable_bytes": 0
+          "estimated_reclaimable_bytes": 0,
+          "unmeasurable": {
+            "files": 0,
+            "allocated_upper_bound_bytes": 0
+          }
         }
       },
       {
@@ -92,7 +96,11 @@
         "space": {
           "shared_bytes": 2100000000,
           "private_bytes": 48000000,
-          "estimated_reclaimable_bytes": 48000000
+          "estimated_reclaimable_bytes": 48000000,
+          "unmeasurable": {
+            "files": 0,
+            "allocated_upper_bound_bytes": 0
+          }
         }
       },
       {
@@ -137,7 +145,11 @@
         "space": {
           "shared_bytes": 0,
           "private_bytes": 2400000000,
-          "estimated_reclaimable_bytes": 0
+          "estimated_reclaimable_bytes": 0,
+          "unmeasurable": {
+            "files": 0,
+            "allocated_upper_bound_bytes": 0
+          }
         }
       },
       {
@@ -186,7 +198,11 @@
         "space": {
           "shared_bytes": 2000000000,
           "private_bytes": 310000000,
-          "estimated_reclaimable_bytes": 310000000
+          "estimated_reclaimable_bytes": 310000000,
+          "unmeasurable": {
+            "files": 0,
+            "allocated_upper_bound_bytes": 0
+          }
         }
       },
       {
@@ -231,7 +247,11 @@
         "space": {
           "shared_bytes": 0,
           "private_bytes": 2400000000,
-          "estimated_reclaimable_bytes": 0
+          "estimated_reclaimable_bytes": 0,
+          "unmeasurable": {
+            "files": 0,
+            "allocated_upper_bound_bytes": 0
+          }
         }
       }
     ]

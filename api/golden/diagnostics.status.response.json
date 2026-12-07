@@ -62,6 +62,23 @@
         }
       }
     ],
+    "delegations": [
+      {
+        "repo_id": "repo_a1b2c3",
+        "reason": "post_checkout_hook",
+        "count": 3
+      },
+      {
+        "repo_id": "repo_a1b2c3",
+        "reason": "no_source",
+        "count": 1
+      },
+      {
+        "repo_id": "repo_d4e5f6",
+        "reason": "sparse_checkout",
+        "count": 2
+      }
+    ],
     "attention": [
       {
         "kind": "missed_coverage",

@@ -14,7 +14,7 @@
 //!
 //! 1. **Eligibility before any mutation.** Facts come from the Git inspector
 //!    and [`decide`] answers. `Delegate` is returned as
-//!    [`CreateOutcome::Delegate`] with a typed [`DelegateCause`]; nothing was
+//!    [`CreateOutcome::Delegate`] with a typed [`DelegateReason`]; nothing was
 //!    created and the caller runs plain Git. So are "no checkout to share with",
 //!    "volume cannot clone" and "start point moved".
 //! 2. **Register** with `git worktree add --no-checkout` under the
@@ -66,9 +66,11 @@
 //!   it. The staging side is descriptor-relative (item 1.2).
 //! - `inspect` measures tracked regular files only, against the same path in
 //!   the repository's other worktrees. Ignored and untracked files are not
-//!   counted. A non-empty file whose extents cannot be mapped counts as private
-//!   at its allocated size, an upper bound, because `ViewReport` has no slot for
-//!   "unmeasurable". Production space accounting is item 4.1.
+//!   counted. A non-empty file whose extents cannot be mapped is counted in the
+//!   report's `unmeasurable` slot (files, and `st_blocks * 512` as an upper
+//!   bound, a hard-linked file once). It is in no other number: not shared, not
+//!   private, not reclaimable. Zero-length files are exactly zero bytes and are
+//!   not in the slot. Production space accounting is item 4.1.
 //!
 //! No file contents are read into logs, errors or the journal.
 
@@ -88,9 +90,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::backend::{JournalReader, StorageBackend};
-use crate::clone::eligibility::{
-    decide, gather_facts, AddFlags, CloneEntry, Decision, DelegateReason, FileMode,
-};
+use crate::clone::eligibility::{decide, gather_facts, AddFlags, CloneEntry, Decision, FileMode};
 use crate::clone::journal::{
     classify, ensure_state_dirs, in_progress_paths, new_op_id, op_record, remove_op_record,
     scan_op_records, state_dir, write_durable, write_op_record, OpScan, RecordState,
@@ -102,10 +102,12 @@ use crate::clone::publish::{self, Layout};
 use crate::clone::recovery;
 use crate::clone::reshare::{self, IdleCheck, ReshareConfig};
 use crate::git::{Git, GitError, Worktree};
+pub use crate::types::CreateOutcome;
 use crate::types::{
-    BackendError, BackendId, Candidate, Capability, CommitId, Coverage, CreateRequest, Expectation,
-    JournalState, OpId, PendingReason, ReclaimEstimate, RecoveryReport, ReleaseReport, RepoId,
-    ReshareOutcome, SkipReason, Support, Target, UnsupportedReason, ViewHandle, ViewReport,
+    BackendError, BackendId, Candidate, Capability, CommitId, Coverage, CreateRequest,
+    DelegateReason, Expectation, JournalState, OpId, PendingReason, ReclaimEstimate,
+    RecoveryReport, ReleaseReport, RepoId, ReshareOutcome, SkipReason, Support, Target,
+    Unmeasurable, ViewHandle, ViewReport,
 };
 
 pub use crate::clone::journal::FileJournal;
@@ -184,46 +186,6 @@ pub struct CreateOptions {
     pub start_point: Option<String>,
     /// Interrupt switch. See [`CancelToken`].
     pub cancel: Option<CancelToken>,
-}
-
-/// Why a request must be run by plain Git. Nothing was created.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DelegateCause {
-    /// The eligibility engine said so.
-    Eligibility(DelegateReason),
-    /// Facts about the repository could not be read.
-    FactsUnavailable,
-    /// The destination volume is not APFS or cannot clone.
-    CloneUnsupported(UnsupportedReason),
-    /// The destination volume could not be classified.
-    VolumeUnknown,
-    /// No other checkout of this repository on the destination volume.
-    NoSource,
-    /// The typed start point no longer names the request's commit.
-    StartPointMoved,
-}
-
-impl std::fmt::Display for DelegateCause {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Eligibility(r) => write!(f, "{r}"),
-            Self::FactsUnavailable => f.write_str("repository facts unavailable"),
-            Self::CloneUnsupported(r) => write!(f, "volume cannot clone: {r:?}"),
-            Self::VolumeUnknown => f.write_str("volume could not be classified"),
-            Self::NoSource => f.write_str("no checkout of the repository to share with"),
-            Self::StartPointMoved => f.write_str("start point moved since it was resolved"),
-        }
-    }
-}
-
-/// Result of [`CloneBackend::create`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CreateOutcome {
-    /// The worktree exists, is registered with Git and is ready.
-    Created(ViewHandle),
-    /// Nothing was changed. The caller runs plain Git with the original
-    /// arguments.
-    Delegate(DelegateCause),
 }
 
 /// The clone backend.
@@ -388,24 +350,22 @@ impl CloneBackend {
         }
         let (listed, anchor) = anchor_of(&git, &common)?;
         if listed.is_empty() {
-            return Ok(delegate(DelegateCause::NoSource));
+            return Ok(delegate(DelegateReason::NoSource));
         }
 
         // 1. Eligibility, read-only and outside the lock.
         let facts = match gather_facts(&git, &anchor, commit, opts.add_flags) {
             Ok(f) => f,
-            Err(_) => return Ok(delegate(DelegateCause::FactsUnavailable)),
+            Err(_) => return Ok(delegate(DelegateReason::FactsUnavailable)),
         };
         let clone_set = match decide(req, &facts) {
             Decision::Eligible { clone_set } => clone_set,
-            Decision::Delegate { reason } => {
-                return Ok(delegate(DelegateCause::Eligibility(reason)))
-            }
+            Decision::Delegate { reason } => return Ok(delegate(reason.kind())),
         };
         if let Some(sp) = &opts.start_point {
             match git.rev_parse(&anchor, sp) {
                 Ok(Some(c)) if c == *commit => {}
-                Ok(_) => return Ok(delegate(DelegateCause::StartPointMoved)),
+                Ok(_) => return Ok(delegate(DelegateReason::StartPointMoved)),
                 Err(e) => return Err(map_git("resolve start point", &e)),
             }
         }
@@ -413,8 +373,8 @@ impl CloneBackend {
         let cap = probe::probe(&dst_anchor)?;
         match cap.support {
             Support::Supported => {}
-            Support::Unsupported(r) => return Ok(delegate(DelegateCause::CloneUnsupported(r))),
-            Support::Unknown => return Ok(delegate(DelegateCause::VolumeUnknown)),
+            Support::Unsupported(_) => return Ok(delegate(DelegateReason::VolumeUnsupported)),
+            Support::Unknown => return Ok(delegate(DelegateReason::VolumeUnknown)),
         }
 
         // 2. Register under the per-repository lock.
@@ -451,7 +411,7 @@ impl CloneBackend {
         }
         let sources = rank_sources(&listed, commit, &scan, &common, cap.volume.0);
         if sources.is_empty() {
-            return Ok(delegate(DelegateCause::NoSource));
+            return Ok(delegate(DelegateReason::NoSource));
         }
 
         let op = new_op_id();
@@ -791,7 +751,11 @@ impl CloneBackend {
         }
     }
 
-    fn measure(&self, view: &ViewHandle, l: &Located) -> Result<(u64, u64), BackendError> {
+    fn measure(
+        &self,
+        view: &ViewHandle,
+        l: &Located,
+    ) -> Result<(u64, u64, Unmeasurable), BackendError> {
         let files = tracked_files(&self.git, &view.path)?;
         let me = canon(&view.path);
         let siblings: Vec<&Worktree> = l
@@ -800,6 +764,9 @@ impl CloneBackend {
             .filter(|w| canon(&w.path) != me && w.path.is_dir() && w.prunable.is_none())
             .collect();
         let (mut shared, mut private) = (0u64, 0u64);
+        let mut unmeasurable = Unmeasurable::default();
+        // A hard-linked file is one file: count each inode once.
+        let mut seen_unmeasurable: HashSet<(u64, u64)> = HashSet::new();
         for f in &files {
             let path = view.path.join(&f.rel);
             let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -822,11 +789,17 @@ impl CloneBackend {
                     shared += both;
                     private += total - both;
                 }
-                // Unmeasurable: allocated size is an upper bound, counted private.
-                None => private += meta.st_blocks() * 512,
+                // Unmeasurable: in no total. Counted once per inode, with the
+                // allocated size as a display-only upper bound.
+                None => {
+                    if seen_unmeasurable.insert((meta.dev(), meta.ino())) {
+                        unmeasurable.files += 1;
+                        unmeasurable.allocated_upper_bound_bytes += meta.st_blocks() * 512;
+                    }
+                }
             }
         }
-        Ok((shared, private))
+        Ok((shared, private, unmeasurable))
     }
 }
 
@@ -843,8 +816,8 @@ fn registration_error(message: String, branch: Option<&str>) -> BackendError {
     BackendError::Internal(message)
 }
 
-fn delegate(cause: DelegateCause) -> CreateOutcome {
-    CreateOutcome::Delegate(cause)
+fn delegate(reason: DelegateReason) -> CreateOutcome {
+    CreateOutcome::Delegate(reason)
 }
 
 impl StorageBackend for CloneBackend {
@@ -856,20 +829,11 @@ impl StorageBackend for CloneBackend {
         probe::probe(volume)
     }
 
-    /// Creates a worktree with default options. A request that must go to
-    /// plain Git is `InvalidRequest("delegate: ...")` here, because the frozen
-    /// trait has no typed delegation; callers that can act on it use
-    /// [`CloneBackend::create`].
-    fn create_view(&self, req: &CreateRequest) -> Result<ViewHandle, BackendError> {
-        match self.create(req, &CreateOptions::default())? {
-            CreateOutcome::Created(v) => Ok(v),
-            CreateOutcome::Delegate(DelegateCause::CloneUnsupported(r)) => {
-                Err(BackendError::Unsupported(r))
-            }
-            CreateOutcome::Delegate(c) => Err(BackendError::InvalidRequest(format!(
-                "delegate to plain git: {c}"
-            ))),
-        }
+    /// Creates a worktree with default options. A request that must go to plain
+    /// Git is `Ok(CreateOutcome::Delegate(reason))`. Callers that need other
+    /// options use [`CloneBackend::create`].
+    fn create_view(&self, req: &CreateRequest) -> Result<CreateOutcome, BackendError> {
+        self.create(req, &CreateOptions::default())
     }
 
     fn inspect(&self, view: &ViewHandle) -> Result<ViewReport, BackendError> {
@@ -881,19 +845,22 @@ impl StorageBackend for CloneBackend {
                 },
                 shared_bytes: 0,
                 private_bytes: 0,
+                unmeasurable: Unmeasurable::default(),
             }),
             // A missing path is never deletion: report it as unknown.
             LocatedState::Missing => Ok(ViewReport {
                 coverage: Coverage::Unknown,
                 shared_bytes: 0,
                 private_bytes: 0,
+                unmeasurable: Unmeasurable::default(),
             }),
             LocatedState::Managed => {
-                let (shared_bytes, private_bytes) = self.measure(view, &l)?;
+                let (shared_bytes, private_bytes, unmeasurable) = self.measure(view, &l)?;
                 Ok(ViewReport {
                     coverage: Coverage::Managed,
                     shared_bytes,
                     private_bytes,
+                    unmeasurable,
                 })
             }
         }
@@ -924,9 +891,10 @@ impl StorageBackend for CloneBackend {
 
     fn estimate_reclaim(&self, view: &ViewHandle) -> Result<ReclaimEstimate, BackendError> {
         let l = self.locate_ready(view)?;
-        let (_, private) = self.measure(view, &l)?;
+        let (_, private, unmeasurable) = self.measure(view, &l)?;
         Ok(ReclaimEstimate {
             reclaimable_bytes: private,
+            unmeasurable,
         })
     }
 

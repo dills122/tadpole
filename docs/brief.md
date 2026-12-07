@@ -246,3 +246,14 @@ Decided 2026-12-06 by the owner, answering the orchestrator's questions in priva
 - **Also decided the same day:** the alpha lane (1.6b, 2.2b, 2.5, a savings demo) starts now, in parallel with D3c. That is recorded in the backlog, not here.
 
 This entry changes no frozen contract and no measured number. R1 needs its own owner-approved change request, because it touches frozen files ([backlog v2, R1](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#r1-rename-to-tadpole-after-gate-1-and-the-availability-check)).
+
+## 2026-12-06 Brand kit received, Undercurrent follows the kit provisionally
+
+The owner worked with another agent on a logo and brand identity and handed the result to the swarm as a zip (`tadpole-brand-assets.zip`, 175 files, kept outside Git; no source id is assigned). The owner's request to the worker was relayed by the coordinating orchestrator (session treepool-1). The summary, the committed assets and the open questions are in [brand.md](brand.md); the kit's own README is kept in [brand/README-source.md](brand/README-source.md).
+
+- **Recorded as a fact, not an owner decision:** the kit README names **Undercurrent** the official product mark and **Pip** a friendly alternate mascot and alternate app icon. The repository followed that. **The owner's explicit confirmation of the choice is not on file**, so the choice is **provisional**; Pip is kept in `docs/brand/alt/` so it can be chosen instead.
+- **Palette** (kit values): deep pine `#164E38`, pond sage `#78A88D`, warm ivory `#F7F4EA`, optional dark surface `#132B22`, dark-mode adaptations `#B5DDC5` and `#83B79A`.
+- **Not checked, not claimed:** trademark and name availability (the kit says it did not check either), the licence and ownership of the artwork, fonts (the kit specifies none), and whether the concept images the marks were reconstructed from raise any rights question. These are listed for the owner in [brand.md, Open questions](brand.md#5-open-questions-for-the-owner-not-decided-here).
+- **Not yet seen on a real Dock or menu bar** by anyone, per the kit and this repository.
+
+This entry changes no frozen contract and no measured number. It adds brand items to [backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#brand-and-identity-items-added-2026-12-06).

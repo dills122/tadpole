@@ -1,0 +1,169 @@
+//! A golden-replay daemon for CLI tests, on a temporary socket.
+//!
+//! It answers each request with `api/golden/<method>.response.json` (id replaced), unless
+//! a test installs a result override or a forced error golden for the method. It records
+//! every request so tests can compare what the CLI sent with the golden request.
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{json, Value};
+
+pub fn golden_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../api/golden")
+}
+
+pub fn golden(name: &str) -> Value {
+    let text = std::fs::read_to_string(golden_dir().join(format!("{name}.json")))
+        .unwrap_or_else(|e| panic!("golden {name}: {e}"));
+    serde_json::from_str(&text).unwrap()
+}
+
+#[derive(Default)]
+struct Script {
+    /// method -> result to send instead of the golden response
+    results: HashMap<String, Value>,
+    /// method -> error golden name, for example `repos.remove.error.busy`
+    errors: HashMap<String, String>,
+    /// method -> raw line to send back instead of any JSON
+    raw: HashMap<String, String>,
+    seen: Vec<Value>,
+}
+
+pub struct Daemon {
+    pub socket: PathBuf,
+    script: Arc<Mutex<Script>>,
+    _dir: tempfile::TempDir,
+}
+
+impl Daemon {
+    pub fn start() -> Daemon {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("t.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let script = Arc::new(Mutex::new(Script::default()));
+        let shared = Arc::clone(&script);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || serve(stream, shared));
+            }
+        });
+        Daemon {
+            socket,
+            script,
+            _dir: dir,
+        }
+    }
+
+    pub fn override_result(&self, method: &str, result: Value) {
+        self.script
+            .lock()
+            .unwrap()
+            .results
+            .insert(method.into(), result);
+    }
+
+    pub fn force_error(&self, method: &str, golden_name: &str) {
+        self.script
+            .lock()
+            .unwrap()
+            .errors
+            .insert(method.into(), golden_name.into());
+    }
+
+    pub fn reply_raw(&self, method: &str, line: &str) {
+        self.script
+            .lock()
+            .unwrap()
+            .raw
+            .insert(method.into(), line.into());
+    }
+
+    /// Every request received, in order.
+    pub fn seen(&self) -> Vec<Value> {
+        self.script.lock().unwrap().seen.clone()
+    }
+
+    pub fn seen_methods(&self) -> Vec<String> {
+        self.seen()
+            .iter()
+            .map(|r| r["method"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    pub fn params_of(&self, method: &str) -> Value {
+        self.seen()
+            .iter()
+            .find(|r| r["method"] == method)
+            .unwrap_or_else(|| panic!("no {method} request seen"))["params"]
+            .clone()
+    }
+}
+
+fn serve(stream: UnixStream, script: Arc<Mutex<Script>>) {
+    let mut write_half = stream.try_clone().unwrap();
+    for line in BufReader::new(stream).lines() {
+        let Ok(line) = line else { return };
+        let req: Value = serde_json::from_str(&line).unwrap();
+        let method = req["method"].as_str().unwrap().to_string();
+        let id = req["id"].clone();
+        let mut s = script.lock().unwrap();
+        s.seen.push(req);
+        let reply = if let Some(raw) = s.raw.get(&method) {
+            raw.clone()
+        } else {
+            let mut doc = if let Some(name) = s.errors.get(&method) {
+                golden(name)
+            } else if let Some(result) = s.results.get(&method) {
+                json!({"jsonrpc": "2.0", "id": null, "result": result})
+            } else {
+                golden(&format!("{method}.response"))
+            };
+            doc["id"] = id;
+            doc.to_string()
+        };
+        drop(s);
+        if writeln!(write_half, "{reply}").is_err() {
+            return;
+        }
+    }
+}
+
+pub struct Run {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl Run {
+    pub fn json(&self) -> Value {
+        serde_json::from_str(&self.stdout)
+            .unwrap_or_else(|e| panic!("stdout is not JSON ({e}): {}", self.stdout))
+    }
+}
+
+/// Run the `treepool` binary against `socket` with `args`, in `cwd` if given.
+pub fn treepool(socket: &Path, args: &[&str], cwd: Option<&Path>) -> Run {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_treepool"));
+    cmd.arg("--socket").arg(socket).args(args);
+    cmd.env_remove("TREEPOOL_SOCKET");
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = cmd.output().unwrap();
+    Run {
+        code: status.code().unwrap(),
+        stdout: String::from_utf8(stdout).unwrap(),
+        stderr: String::from_utf8(stderr).unwrap(),
+    }
+}
