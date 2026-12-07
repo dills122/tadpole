@@ -704,7 +704,7 @@ fn image_or_skip(sb: &Sandbox, name: &str) -> Option<Image> {
 /// or directory"`. `hdiutil detach <path>` answers that for a path that is no
 /// longer a mounted volume, however often it is asked, so a detach that finds the
 /// volume already gone (an earlier attempt unmounted it, or someone else did) is
-/// done, not failed. Red when `detach` retries a detach that can never succeed.
+/// done, not failed. Red when `detach` returns the error of a detach that can never succeed.
 #[test]
 fn detaching_a_volume_that_is_already_gone_is_done_not_an_error() {
     let sb = Sandbox::new();
@@ -718,14 +718,11 @@ fn detaching_a_volume_that_is_already_gone_is_done_not_an_error() {
         .status()
         .unwrap();
     assert!(st.success());
-    let t = std::time::Instant::now();
+    // The result is the behaviour: the old loop retried a detach that can never succeed
+    // and returned the last error. That it makes no retry at all is proved without a
+    // wall clock, on a virtual one, in conformance's `physical` tests.
     img.detach()
         .expect("an already detached volume is detached");
-    assert!(
-        t.elapsed() < Duration::from_secs(1),
-        "kept retrying a detach that cannot succeed: {:?}",
-        t.elapsed()
-    );
     assert!(!img.attached);
     // Attaching again still works: nothing was left half done.
     img.attach().expect("attach");

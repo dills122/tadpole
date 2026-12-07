@@ -390,10 +390,34 @@ fn baseline_until(
     cap: Duration,
     interval: Duration,
 ) -> f64 {
-    std::thread::sleep(baseline);
-    let waited = Instant::now();
-    while sampler.samples_so_far() < min_samples && waited.elapsed() < cap {
-        std::thread::sleep(interval);
+    let started = Instant::now();
+    baseline_until_on(
+        sampler,
+        baseline,
+        min_samples,
+        cap,
+        interval,
+        &|| started.elapsed(),
+        &std::thread::sleep,
+    )
+}
+
+/// [`baseline_until`] on a given clock: `now` is the time since an arbitrary origin and
+/// `sleep` waits. A test passes a virtual one, so the cap can be proved from how many
+/// polls were made, never from how long a loaded machine took.
+fn baseline_until_on(
+    sampler: &Sampler,
+    baseline: Duration,
+    min_samples: usize,
+    cap: Duration,
+    interval: Duration,
+    now: &dyn Fn() -> Duration,
+    sleep: &dyn Fn(Duration),
+) -> f64 {
+    sleep(baseline);
+    let waited = now();
+    while sampler.samples_so_far() < min_samples && now() - waited < cap {
+        sleep(interval);
     }
     sampler.now_ms()
 }
@@ -1716,20 +1740,30 @@ mod unit {
             None
         }
         let sampler = Sampler::start_with(Duration::from_millis(20), never);
-        let t = Instant::now();
-        let end = baseline_until(
+        // Virtual time: `sleep` only advances it and is counted. The cap is then exactly
+        // 300 ms / 20 ms = 15 polls after the one baseline sleep, however loaded the
+        // machine is (the old form asserted `elapsed < 5 s`).
+        let (clock, sleeps) = (
+            std::cell::Cell::new(Duration::ZERO),
+            std::cell::RefCell::new(Vec::new()),
+        );
+        let end = baseline_until_on(
             &sampler,
             Duration::from_millis(50),
             2,
             Duration::from_millis(300),
             Duration::from_millis(20),
+            &|| clock.get(),
+            &|d| {
+                clock.set(clock.get() + d);
+                sleeps.borrow_mut().push(d);
+            },
         );
-        assert!(
-            t.elapsed() >= Duration::from_millis(300),
-            "{:?}",
-            t.elapsed()
-        );
-        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        let sleeps = sleeps.into_inner();
+        assert_eq!(sleeps.len(), 1 + 15, "{sleeps:?}");
+        assert_eq!(sleeps[0], Duration::from_millis(50), "the baseline first");
+        assert!(sleeps[1..].iter().all(|d| *d == Duration::from_millis(20)));
+        assert_eq!(clock.get(), Duration::from_millis(50 + 300));
         let samples = sampler.finish();
         assert_eq!(window_stats(&samples, 0.0, end, "x").samples, 0);
     }

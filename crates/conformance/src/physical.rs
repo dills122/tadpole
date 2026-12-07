@@ -405,6 +405,33 @@ fn hdiutil(tool: &str, args: &[&std::ffi::OsStr]) -> Result<(), VolumeError> {
     }
 }
 
+/// Time as the retry loops below see it. Production uses the real clock; tests swap in one
+/// that never really waits, so what a loop does when its budget runs out can be proved from
+/// call counts and error text, not from how long a loaded machine happened to take.
+trait Clock {
+    /// Time since an arbitrary fixed origin; never goes backwards.
+    fn now(&self) -> Duration;
+    /// Wait for `d`.
+    fn wait(&self, d: Duration);
+}
+
+struct RealClock(std::time::Instant);
+
+impl RealClock {
+    fn new() -> Self {
+        Self(std::time::Instant::now())
+    }
+}
+
+impl Clock for RealClock {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+    fn wait(&self, d: Duration) {
+        std::thread::sleep(d);
+    }
+}
+
 /// `hdiutil` again and again while it answers "Resource busy", for at most
 /// `budget`; `before_retry` runs between attempts. Any other failure, and the
 /// last busy one, is returned at once, the busy one with the attempts made and
@@ -415,8 +442,10 @@ fn hdiutil_while_busy(
     budget: Duration,
     pause: Duration,
     before_retry: impl Fn(),
+    clock: &dyn Clock,
 ) -> Result<(), VolumeError> {
-    let started = std::time::Instant::now();
+    let began = clock.now();
+    let elapsed = || clock.now() - began;
     let mut attempts = 1_u32;
     loop {
         let err = match hdiutil(tool, args) {
@@ -426,15 +455,15 @@ fn hdiutil_while_busy(
         if !err.0.contains("Resource busy") {
             return Err(err);
         }
-        if started.elapsed() + pause >= budget {
+        if elapsed() + pause >= budget {
             return Err(VolumeError(format!(
                 "{err}; still busy after {attempts} attempts in {:.1} s. Disk-image processes: {}",
-                started.elapsed().as_secs_f64(),
+                elapsed().as_secs_f64(),
                 disk_image_processes()
             )));
         }
         before_retry();
-        std::thread::sleep(pause);
+        clock.wait(pause);
         attempts += 1;
     }
 }
@@ -496,7 +525,18 @@ impl IsolatedVolume {
         Self::create_with(base, size_mib, tool, CREATE_BUDGET, CREATE_PAUSE)
     }
 
-    /// `create_in` with the patience made explicit.
+    /// `create_in` with the patience made explicit, on the real clock.
+    fn create_with(
+        base: &Path,
+        size_mib: u64,
+        tool: &str,
+        budget: Duration,
+        pause: Duration,
+    ) -> Result<Self, VolumeError> {
+        Self::create_timed(base, size_mib, tool, budget, pause, &RealClock::new())
+    }
+
+    /// `create_with` on a given clock.
     ///
     /// `hdiutil create` and `hdiutil attach` sometimes answer `Resource busy`
     /// when the machine is busy with other disk images (CI run 47872789740:
@@ -504,12 +544,13 @@ impl IsolatedVolume {
     /// is retried until `budget` is spent, the partial image removed before
     /// each retry; every other failure is final at once. Only one volume per
     /// process is being created at any moment.
-    fn create_with(
+    fn create_timed(
         base: &Path,
         size_mib: u64,
         tool: &str,
         budget: Duration,
         pause: Duration,
+        clock: &dyn Clock,
     ) -> Result<Self, VolumeError> {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -552,6 +593,7 @@ impl IsolatedVolume {
                 // A create that failed half way may have left its file.
                 let _ = fs::remove_file(&image);
             },
+            clock,
         )?;
         hdiutil_while_busy(
             tool,
@@ -567,6 +609,7 @@ impl IsolatedVolume {
             budget,
             pause,
             || {},
+            clock,
         )?;
         vol.mount = mount;
         File::create(vol.mount.join(".metadata_never_index"))
@@ -725,7 +768,14 @@ const DETACH_PAUSE: Duration = Duration::from_millis(250);
 /// that is no longer a mount is already detached. For test helpers that attach
 /// their own images and must not keep a private, weaker copy of this loop.
 pub fn detach_mount(mount: &Path) -> Result<(), String> {
-    detach_within("hdiutil", mount, DETACH_BUDGET, DETACH_PAUSE, &is_mounted)
+    detach_within(
+        "hdiutil",
+        mount,
+        DETACH_BUDGET,
+        DETACH_PAUSE,
+        &is_mounted,
+        &RealClock::new(),
+    )
 }
 
 /// `hdiutil detach` of `mount` until it succeeds or `budget` is spent: plain
@@ -736,8 +786,10 @@ fn detach_within(
     budget: Duration,
     pause: Duration,
     mounted: &dyn Fn(&Path) -> bool,
+    clock: &dyn Clock,
 ) -> Result<(), String> {
-    let started = std::time::Instant::now();
+    let began = clock.now();
+    let elapsed = || clock.now() - began;
     loop {
         // `hdiutil detach <path>` on a path that is no longer a mounted volume
         // answers "No such file or directory" however often it is asked (CI,
@@ -747,7 +799,7 @@ fn detach_within(
         if !mounted(mount) {
             return Ok(());
         }
-        let force = started.elapsed() * 2 >= budget;
+        let force = elapsed() * 2 >= budget;
         let mut args: Vec<&std::ffi::OsStr> = vec!["detach".as_ref()];
         if force {
             args.push("-force".as_ref());
@@ -760,10 +812,10 @@ fn detach_within(
         if !mounted(mount) {
             return Ok(());
         }
-        if started.elapsed() >= budget {
+        if elapsed() >= budget {
             return Err(err);
         }
-        std::thread::sleep(pause);
+        clock.wait(pause);
     }
 }
 
@@ -777,10 +829,11 @@ impl IsolatedVolume {
         budget: Duration,
         pause: Duration,
         mounted: &dyn Fn(&Path) -> bool,
+        clock: &dyn Clock,
     ) -> Result<(), String> {
         // An empty mount means attach never succeeded.
         if !self.mount.as_os_str().is_empty() {
-            detach_within(tool, &self.mount, budget, pause, mounted)?;
+            detach_within(tool, &self.mount, budget, pause, mounted, clock)?;
         }
         // Unmounted is not ejected: a detach that failed after unmounting leaves the
         // image attached as a device, and deleting its backing file then strands it.
@@ -789,13 +842,25 @@ impl IsolatedVolume {
         if image.exists() {
             eject_confirmed(tool, &image)?;
         }
-        fs::remove_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))
+        // Already gone (an earlier `release`) is as good as removed.
+        match fs::remove_dir_all(&self.dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("{}: {e}", self.dir.display()))
+            }
+            _ => Ok(()),
+        }
     }
 }
 
 impl Drop for IsolatedVolume {
     fn drop(&mut self) {
-        if let Err(why) = self.release("hdiutil", DETACH_BUDGET, DETACH_PAUSE, &is_mounted) {
+        if let Err(why) = self.release(
+            "hdiutil",
+            DETACH_BUDGET,
+            DETACH_PAUSE,
+            &is_mounted,
+            &RealClock::new(),
+        ) {
             // Never delete a directory that may still hold a live mount or an attached image.
             eprintln!(
                 "treepool physical: could not detach {} ({why}); leaving {} for manual cleanup. Holding it: {}",
@@ -1229,6 +1294,36 @@ mod tests {
 
     const TEST_PAUSE: Duration = Duration::from_millis(10);
 
+    /// A clock that never really waits: `wait` only moves the time forward and is counted.
+    /// Everything a retry loop does when its budget runs out is then a function of the
+    /// budget and the pause, not of how fast or loaded the machine is.
+    struct VirtualClock {
+        now: std::cell::Cell<Duration>,
+        waits: std::cell::Cell<usize>,
+    }
+
+    impl VirtualClock {
+        fn new() -> Self {
+            Self {
+                now: std::cell::Cell::new(Duration::ZERO),
+                waits: std::cell::Cell::new(0),
+            }
+        }
+        fn waits(&self) -> usize {
+            self.waits.get()
+        }
+    }
+
+    impl Clock for VirtualClock {
+        fn now(&self) -> Duration {
+            self.now.get()
+        }
+        fn wait(&self, d: Duration) {
+            self.now.set(self.now.get() + d);
+            self.waits.set(self.waits.get() + 1);
+        }
+    }
+
     /// A busy `create` (the first two calls) is retried and the volume comes
     /// up. Red when `create` gives up at the first refusal.
     #[test]
@@ -1236,14 +1331,17 @@ mod tests {
         let dir = ScratchDir::new("phys-create-busy").unwrap();
         let (tool, log) = fake_hdiutil(dir.path(), 2);
         let base = ScratchDir::new("phys-create-busy-base").unwrap();
-        let v = IsolatedVolume::create_with(
+        let clock = VirtualClock::new();
+        let v = IsolatedVolume::create_timed(
             base.path(),
             64,
             tool.to_str().unwrap(),
             Duration::from_secs(5),
             TEST_PAUSE,
+            &clock,
         )
         .expect("a busy create must be retried");
+        assert_eq!(clock.waits(), 2, "waited once per busy answer");
         let calls: Vec<String> = fs::read_to_string(&log)
             .unwrap()
             .lines()
@@ -1273,46 +1371,49 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         let base = ScratchDir::new("phys-create-partial-base").unwrap();
-        let v = IsolatedVolume::create_with(
+        let v = IsolatedVolume::create_timed(
             base.path(),
             64,
             script.to_str().unwrap(),
             Duration::from_secs(5),
             TEST_PAUSE,
+            &VirtualClock::new(),
         )
         .expect("the partial image must be cleared before the retry");
         drop(v);
     }
 
-    /// A create that never stops being busy gives up inside its budget, says
-    /// it was busy and how often it tried, and leaves nothing behind.
+    /// A create that never stops being busy gives up when its budget is spent, says it was
+    /// busy and how often it tried, and leaves nothing behind. Deterministic: the clock is
+    /// virtual (budget 100 ms, pause 10 ms), so it must be exactly 10 attempts and 9 waits
+    /// however slow the machine or the first exec of the fake is. CI main run 47906903242
+    /// failed the previous wall-clock form of this test ("took 15.66 s") under load.
     #[test]
     fn a_create_that_stays_busy_gives_up_with_its_cause_and_leaves_nothing() {
         let dir = ScratchDir::new("phys-create-stuck").unwrap();
         let (tool, log) = fake_hdiutil(dir.path(), usize::MAX / 2);
         let base = ScratchDir::new("phys-create-stuck-base").unwrap();
-        let t = std::time::Instant::now();
-        let err = IsolatedVolume::create_with(
+        let clock = VirtualClock::new();
+        let err = IsolatedVolume::create_timed(
             base.path(),
             64,
             tool.to_str().unwrap(),
-            Duration::from_secs(3),
+            Duration::from_millis(100),
             TEST_PAUSE,
+            &clock,
         )
         .err()
         .expect("must give up");
         let msg = err.to_string();
         assert!(msg.contains("Resource busy"), "{msg}");
-        assert!(msg.contains("attempts"), "{msg}");
-        assert!(
-            t.elapsed() < Duration::from_secs(15),
-            "took {:?}",
-            t.elapsed()
-        );
-        // The first call of a script written a moment ago can take most of a
-        // second on macOS, so the count is only "more than one".
-        let tried = fs::read_to_string(&log).unwrap().lines().count();
-        assert!(tried >= 2, "only {tried} attempt in 3 s");
+        assert!(msg.contains("still busy after 10 attempts"), "{msg}");
+        let calls: Vec<String> = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| l.split_whitespace().next().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(calls, vec!["create"; 10], "{calls:?}");
+        assert_eq!(clock.waits(), 9);
         assert_eq!(fs::read_dir(base.path()).unwrap().count(), 0);
     }
 
@@ -1334,16 +1435,19 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         let base = ScratchDir::new("phys-create-final-base").unwrap();
-        let err = IsolatedVolume::create_with(
+        let clock = VirtualClock::new();
+        let err = IsolatedVolume::create_timed(
             base.path(),
             64,
             script.to_str().unwrap(),
             Duration::from_secs(30),
             TEST_PAUSE,
+            &clock,
         )
         .err()
         .expect("must fail");
         assert!(err.to_string().contains("No space"), "{err}");
+        assert_eq!(clock.waits(), 0, "a final failure must not wait");
         assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
     }
 
@@ -1416,15 +1520,18 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
     fn detach_keeps_trying_while_the_volume_is_busy_within_its_budget() {
         let dir = ScratchDir::new("phys-detach-busy").unwrap();
         let (tool, log) = fake_hdiutil(dir.path(), 8);
+        let clock = VirtualClock::new();
         let r = detach_within(
             tool.to_str().unwrap(),
             Path::new("/mnt/x"),
             Duration::from_secs(20),
             Duration::from_millis(5),
             &|_| true,
+            &clock,
         );
         assert_eq!(r, Ok(()));
         assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 9);
+        assert_eq!(clock.waits(), 8);
     }
 
     /// And it does give up: never hangs, reports the last error, and goes from
@@ -1433,23 +1540,25 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
     fn detach_gives_up_after_its_budget_and_says_why() {
         let dir = ScratchDir::new("phys-detach-never").unwrap();
         let (tool, log) = fake_hdiutil(dir.path(), usize::MAX / 2);
-        let t = std::time::Instant::now();
+        let clock = VirtualClock::new();
         let r = detach_within(
             tool.to_str().unwrap(),
             Path::new("/mnt/x"),
             Duration::from_millis(400),
             Duration::from_millis(20),
             &|_| true,
+            &clock,
         );
-        let took = t.elapsed();
         let err = r.unwrap_err();
         assert!(err.contains("Resource busy"), "{err}");
-        assert!(took >= Duration::from_millis(400), "{took:?}");
-        assert!(took < Duration::from_secs(5), "{took:?}");
+        // Virtual time, so exact: a call at 0, 20, ... 400 ms is 21 calls and 20 waits;
+        // plain for the first half of the budget (calls at 0..180 ms), `-force` from 200 ms.
+        assert_eq!(clock.waits(), 20);
         let calls = fs::read_to_string(&log).unwrap();
-        let mut lines = calls.lines();
-        assert!(!lines.next().unwrap().contains("-force"), "{calls}");
-        assert!(calls.lines().any(|l| l.contains("-force")), "{calls}");
+        let lines: Vec<&str> = calls.lines().collect();
+        assert_eq!(lines.len(), 21, "{calls}");
+        assert!(lines[..10].iter().all(|l| !l.contains("-force")), "{calls}");
+        assert!(lines[10..].iter().all(|l| l.contains("-force")), "{calls}");
     }
 
     /// The failure message names who holds the mount: this process, here.
@@ -1485,17 +1594,22 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
             .unwrap();
         assert!(status.status.success(), "setup: detach by hand");
         assert!(!is_mount_point(&mount), "setup: it is gone");
-        let t = std::time::Instant::now();
-        drop(v);
-        assert!(
-            t.elapsed() < Duration::from_secs(5),
-            "drop kept retrying a detach that cannot succeed: {:?}",
-            t.elapsed()
+        // The same `release` that `Drop` runs, on a virtual clock: a detach that cannot
+        // succeed must not be retried (no waits at all), whatever the machine's speed.
+        let clock = VirtualClock::new();
+        let mut v = v;
+        v.release("hdiutil", DETACH_BUDGET, DETACH_PAUSE, &is_mounted, &clock)
+            .expect("an already detached volume is released");
+        assert_eq!(
+            clock.waits(),
+            0,
+            "kept retrying a detach that cannot succeed"
         );
         assert!(
             !dir.exists(),
             "the directory of a detached volume is removed"
         );
+        drop(v); // a second release finds nothing left and stays quiet
     }
 
     /// The shared detach for test helpers that keep their own images (daemon
@@ -1517,13 +1631,19 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
             .status()
             .unwrap();
         assert!(st.success());
-        let t = std::time::Instant::now();
         detach_mount(&mount).expect("already gone is detached");
-        assert!(
-            t.elapsed() < Duration::from_secs(1),
-            "took {:?}",
-            t.elapsed()
-        );
+        // And without a single retry: the same loop on a virtual clock never waits.
+        let clock = VirtualClock::new();
+        detach_within(
+            "hdiutil",
+            &mount,
+            DETACH_BUDGET,
+            DETACH_PAUSE,
+            &is_mounted,
+            &clock,
+        )
+        .expect("already gone is detached");
+        assert_eq!(clock.waits(), 0);
         drop(v);
     }
 
@@ -1626,12 +1746,13 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         let base = ScratchDir::new("phys-keep-dir-base").unwrap();
         let tooldir = ScratchDir::new("phys-keep-dir-tool").unwrap();
         let (tool, _log, info) = fake_eject_tool(tooldir.path(), false, None);
-        let mut v = IsolatedVolume::create_with(
+        let mut v = IsolatedVolume::create_timed(
             base.path(),
             64,
             tool.to_str().unwrap(),
             Duration::from_secs(5),
             TEST_PAUSE,
+            &VirtualClock::new(),
         )
         .expect("the fake creates and attaches");
         let dir = v.mount_path().parent().unwrap().to_path_buf();
@@ -1644,6 +1765,7 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
                 Duration::from_millis(200),
                 TEST_PAUSE,
                 &|_| false,
+                &VirtualClock::new(),
             )
             .expect_err("a device that will not eject is an error");
         assert!(err.contains("still attached"), "{err}");
@@ -1690,6 +1812,7 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
             Duration::from_secs(20),
             Duration::from_millis(5),
             &is_mounted,
+            &VirtualClock::new(),
         );
         assert_eq!(r, Ok(()));
         // Not a mount from the start: no `hdiutil` call is needed (a missing
@@ -1715,6 +1838,7 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
             Duration::from_millis(5),
             // Mounted at the first check (before the attempt), gone after it failed.
             &|_| checks.fetch_add(1, Ordering::SeqCst) == 0,
+            &VirtualClock::new(),
         );
         assert_eq!(r, Ok(()));
         assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
@@ -1726,6 +1850,7 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
             Duration::from_millis(100),
             Duration::from_millis(5),
             &|_| true,
+            &VirtualClock::new(),
         );
         assert!(r.is_err(), "a volume that is still mounted is not done");
     }
