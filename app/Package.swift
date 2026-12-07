@@ -23,7 +23,11 @@ let package = Package(
             name: "TreepoolApp",
             dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolWorktrees"],
             path: "Sources/App",
-            exclude: ["Main"]
+            exclude: ["Main"],
+            // Plain PNGs for the menu bar template and the in-app mark (docs/brand.md).
+            // Not an asset catalog: `swift build` copies .xcassets without compiling it.
+            // The full catalog and the AppIcon live in docs/brand/macos/ for item 6.1a.
+            resources: [.process("Resources")]
         ),
         .executableTarget(
             name: "TreepoolMenuBar",

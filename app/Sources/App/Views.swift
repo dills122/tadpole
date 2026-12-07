@@ -55,12 +55,19 @@ public struct ConnectionBannerView: View {
 
 public struct MenuBarContentView: View {
     let model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
 
     public init(model: AppModel) { self.model = model }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Treepool").font(.title3.bold())
+            HStack(spacing: 8) {
+                // Decorative: the title next to it names the app.
+                if let mark = BrandImages.mark(for: colorScheme) {
+                    Image(nsImage: mark).accessibilityHidden(true)
+                }
+                Text("Treepool").font(.title3.bold())
+            }
             if let banner = model.banner {
                 ConnectionBannerView(banner: banner) { action in
                     switch action {
@@ -120,16 +127,19 @@ public struct TreepoolMenuBarScene: Scene {
         MenuBarExtra {
             MenuBarContentView(model: model)
         } label: {
-            Image(systemName: symbol)
+            switch model.connection {
+            case .connected, .connecting, .idle:
+                // Template image: the system tints it for light, dark and selected states.
+                // Falls back to the old symbol if the resource cannot be loaded.
+                if let mark = BrandImages.menuBarTemplate() {
+                    Image(nsImage: mark)
+                } else {
+                    Image(systemName: "tree")
+                }
+            case .registryUnavailable, .incompatible, .daemonDown:
+                Image(systemName: "exclamationmark.triangle")
+            }
         }
         .menuBarExtraStyle(.window)
-    }
-
-    private var symbol: String {
-        switch model.connection {
-        case .connected: return "tree"
-        case .connecting, .idle: return "tree"
-        case .registryUnavailable, .incompatible, .daemonDown: return "exclamationmark.triangle"
-        }
     }
 }
