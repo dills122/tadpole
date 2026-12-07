@@ -97,6 +97,50 @@ fn wait_for_load(
     }
 }
 
+/// The shared timing lock (orchestrator rule, 2026-12-06): one timed pair at a
+/// time across every worker, taken with `mkdir` and released with `rmdir`.
+const TIMING_LOCK: &str = "/tmp/tp-timing.lock";
+/// How long to wait for the lock before skipping the pair.
+const TIMING_LOCK_WAIT: Duration = Duration::from_secs(30 * 60);
+
+/// Holds [`TIMING_LOCK`]; released on drop, including on a panic. While held a
+/// marker file (`TREEPOOL_E1_LOCK_MARK`, if set) lets the driver script release
+/// the lock if this process is killed.
+struct TimingLock {
+    waited_s: f64,
+}
+
+impl TimingLock {
+    fn acquire() -> Option<TimingLock> {
+        let t = Instant::now();
+        loop {
+            match fs::create_dir(TIMING_LOCK) {
+                Ok(()) => {
+                    if let Some(m) = std::env::var_os("TREEPOOL_E1_LOCK_MARK") {
+                        let _ = fs::write(m, b"held");
+                    }
+                    return Some(TimingLock {
+                        waited_s: t.elapsed().as_secs_f64(),
+                    });
+                }
+                Err(_) if t.elapsed() < TIMING_LOCK_WAIT => {
+                    std::thread::sleep(Duration::from_secs(15));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
+impl Drop for TimingLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(TIMING_LOCK);
+        if let Some(m) = std::env::var_os("TREEPOOL_E1_LOCK_MARK") {
+            let _ = fs::remove_file(m);
+        }
+    }
+}
+
 fn settle_machine() -> Settled {
     // Exploration only: the recorded runs use the full wait.
     let wait = std::env::var("TREEPOOL_E1_LOAD_WAIT_S")
@@ -587,6 +631,13 @@ fn measure_pair(
     pair: usize,
     arms: &[ArmKind],
 ) -> Result<Vec<(ArmKind, Vec<Sample>, f64)>, String> {
+    // One timed pair at a time on the whole machine; the load check comes after
+    // the lock is held. A pair that cannot get the lock in 30 minutes is skipped
+    // (and said so), never run unlocked.
+    let Some(lock) = TimingLock::acquire() else {
+        eprintln!("SKIPPED files={files} width={width} pair={pair}: timing lock not obtained in 30 minutes");
+        return Ok(Vec::new());
+    };
     let settle = settle_machine();
     let mut order: Vec<ArmKind> = arms.to_vec();
     order.rotate_left(pair % arms.len());
@@ -627,6 +678,7 @@ fn measure_pair(
                 "load1_after_arm": load_after,
                 "settled": settle.settled,
                 "waited_s": settle.waited_s,
+                "lock_wait_s": round1(lock.waited_s),
                 "noisy": !settle.settled,
                 "wall_ms": round1(wall),
                 "fixture_build_ms": round1(rig.build_ms),

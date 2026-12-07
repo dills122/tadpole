@@ -39,13 +39,15 @@
 //! is complete, so nothing can write into it early and a crash leaves nothing
 //! behind that looks finished.
 
-use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::collections::{BTreeMap, HashSet};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+
+use crate::clone::primitive::Dir;
 
 /// Where a worktree is built before it carries its final name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -103,6 +105,185 @@ impl Layout {
 /// Used to publish a privately built index without replacing an existing one.
 pub(crate) fn link_exclusive(src: &Path, dst: &Path) -> io::Result<()> {
     fs::hard_link(src, dst)
+}
+
+/// The staged files as a tree of names, to be moved into the worktree.
+#[derive(Debug, Default)]
+pub(crate) struct Node {
+    files: Vec<OsString>,
+    dirs: BTreeMap<OsString, Node>,
+}
+
+impl Node {
+    pub(crate) fn insert(&mut self, rel: &Path) {
+        let mut node = self;
+        let mut parts = rel.components().peekable();
+        while let Some(c) = parts.next() {
+            let name = c.as_os_str().to_os_string();
+            if parts.peek().is_none() {
+                node.files.push(name);
+            } else {
+                node = node.dirs.entry(name).or_default();
+            }
+        }
+    }
+
+    /// Does the directory at `dir` hold exactly the names this node lists and
+    /// nothing else (no leftover of a rejected clone, no other kind of entry)?
+    /// Anything unreadable or unexpected is "no".
+    fn is_exactly(&self, dir: &Path) -> bool {
+        let Ok(rd) = fs::read_dir(dir) else {
+            return false;
+        };
+        let (mut files, mut dirs) = (0, 0);
+        for e in rd {
+            let Ok(e) = e else { return false };
+            let Ok(kind) = e.file_type() else {
+                return false;
+            };
+            let name = e.file_name();
+            if kind.is_dir() {
+                match self.dirs.get(&name) {
+                    Some(n) if n.is_exactly(&dir.join(&name)) => dirs += 1,
+                    _ => return false,
+                }
+            } else if kind.is_file() && self.files.contains(&name) {
+                files += 1;
+            } else {
+                return false;
+            }
+        }
+        files == self.files.len() && dirs == self.dirs.len()
+    }
+
+    fn collect(&self, prefix: &Path, out: &mut HashSet<PathBuf>) {
+        for f in &self.files {
+            out.insert(prefix.join(f));
+        }
+        for (d, n) in &self.dirs {
+            n.collect(&prefix.join(d), out);
+        }
+    }
+}
+
+/// Moves `from/name` to `to/name` and fails with `AlreadyExists` if the name is
+/// taken in `to` (`renameatx_np` with `RENAME_EXCL`). Nothing is replaced.
+pub(crate) fn rename_excl(from: &Dir, to: &Dir, name: &OsStr) -> io::Result<()> {
+    let c =
+        CString::new(name.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: valid descriptors and one NUL-terminated name used for both sides.
+    let rc = unsafe {
+        libc::renameatx_np(
+            from.raw_fd(),
+            c.as_ptr(),
+            to.raw_fd(),
+            c.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Opens directory `name` under `parent` without following a final symlink.
+fn open_dir_at(parent: &Dir, name: &OsStr) -> io::Result<Dir> {
+    let c =
+        CString::new(name.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    parent.open_child(&c)
+}
+
+/// Moves what `node` names from `from` to `to`, never replacing an existing
+/// name. `whole` allows a directory that is free in `to` to move in one call;
+/// otherwise (and for a directory that exists) the entries move one by one.
+/// Files and directories that were moved are added to `published` as paths under
+/// `prefix`. A name that is taken is skipped, and so is everything under a
+/// directory name taken by something that is not a directory (or is a symlink).
+/// A directory moves whole only if reading it shows exactly the entries `node`
+/// lists: a rejected clone whose removal failed (an immutable flag, say) is
+/// still in staging and must not travel with its directory. `from_path` is the
+/// path of `from`, for that reading only. `tick` runs once per entry and may
+/// stop the walk.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn move_tree<E: From<MoveError>>(
+    from: &Dir,
+    from_path: &Path,
+    to: &Dir,
+    node: &Node,
+    prefix: &Path,
+    whole: bool,
+    published: &mut HashSet<PathBuf>,
+    tick: &mut dyn FnMut() -> Result<(), E>,
+) -> Result<(), E> {
+    for name in &node.files {
+        tick()?;
+        match rename_excl(from, to, name) {
+            Ok(()) => {
+                published.insert(prefix.join(name));
+            }
+            // Taken: left for Git, which refuses it and fails the creation.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(MoveError::new("publish", &e).into()),
+        }
+    }
+    for (name, child) in &node.dirs {
+        tick()?;
+        let path = prefix.join(name);
+        if whole && child.is_exactly(&from_path.join(name)) {
+            match rename_excl(from, to, name) {
+                Ok(()) => {
+                    child.collect(&path, published);
+                    continue;
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(MoveError::new("publish", &e).into()),
+            }
+        }
+        // Enter what is there, or make the directory as Git would.
+        let into = match open_dir_at(to, name) {
+            Ok(d) => d,
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
+                to.make_dir(name, 0o777)
+                    .map_err(|e| MoveError::new("publish dir", &e))?;
+                open_dir_at(to, name).map_err(|e| MoveError::new("publish dir", &e))?
+            }
+            // A file or a symlink where a directory is needed is somebody's.
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) => continue,
+            Err(e) => return Err(MoveError::new("publish dir", &e).into()),
+        };
+        let out = open_dir_at(from, name).map_err(|e| MoveError::new("publish", &e))?;
+        move_tree(
+            &out,
+            &from_path.join(name),
+            &into,
+            child,
+            &path,
+            whole,
+            published,
+            tick,
+        )?;
+    }
+    Ok(())
+}
+
+/// A failure while moving staged names, with the caller's failure type made
+/// from it.
+#[derive(Debug)]
+pub(crate) struct MoveError {
+    pub(crate) no_space: bool,
+    pub(crate) what: String,
+}
+
+impl MoveError {
+    fn new(what: &str, e: &io::Error) -> Self {
+        MoveError {
+            no_space: e.raw_os_error() == Some(libc::ENOSPC)
+                || e.raw_os_error() == Some(libc::EDQUOT),
+            what: format!("{what}: {}", e.kind()),
+        }
+    }
 }
 
 /// The paths among `paths` that already exist in `wt` (a file, a link, a
@@ -289,5 +470,163 @@ mod tests {
         let err = link_exclusive(&d.path().join("tmp"), &d.path().join("index")).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(d.path().join("index")).unwrap(), b"theirs");
+    }
+
+    // ---- E1b: moving a staged tree ---------------------------------------
+
+    fn staged_tree(root: &Path, files: &[&str]) -> Node {
+        let mut node = Node::default();
+        for f in files {
+            let p = root.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, format!("staged {f}")).unwrap();
+            node.insert(Path::new(f));
+        }
+        node
+    }
+
+    fn run(
+        from: &Path,
+        to: &Path,
+        node: &Node,
+        whole: bool,
+    ) -> Result<HashSet<PathBuf>, MoveError> {
+        let (f, t) = (Dir::open(from).unwrap(), Dir::open(to).unwrap());
+        let mut published = HashSet::new();
+        move_tree(
+            &f,
+            from,
+            &t,
+            node,
+            Path::new(""),
+            whole,
+            &mut published,
+            &mut || Ok::<(), MoveError>(()),
+        )?;
+        Ok(published)
+    }
+
+    #[test]
+    fn a_free_directory_moves_whole_and_every_file_is_published() {
+        let d = tempfile::tempdir().unwrap();
+        let (from, to) = (d.path().join("from"), d.path().join("to"));
+        fs::create_dir(&from).unwrap();
+        fs::create_dir(&to).unwrap();
+        let node = staged_tree(&from, &["top", "a/b/one", "a/two", "c/three"]);
+        let got = run(&from, &to, &node, true).unwrap();
+        let want: HashSet<PathBuf> = ["top", "a/b/one", "a/two", "c/three"]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        assert_eq!(got, want);
+        assert_eq!(fs::read(to.join("a/b/one")).unwrap(), b"staged a/b/one");
+        assert!(!from.join("a").exists(), "moved, not copied");
+    }
+
+    #[test]
+    fn a_taken_name_is_never_replaced_and_what_is_free_beside_it_still_moves() {
+        for whole in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let (from, to) = (d.path().join("from"), d.path().join("to"));
+            fs::create_dir(&from).unwrap();
+            fs::create_dir(&to).unwrap();
+            let node = staged_tree(&from, &["a/mine", "a/theirs", "b/new", "top"]);
+            // An early editor saved these before publication.
+            fs::create_dir(to.join("a")).unwrap();
+            fs::write(to.join("a/theirs"), b"early edit").unwrap();
+            fs::write(to.join("top"), b"early top").unwrap();
+            let got = run(&from, &to, &node, whole).unwrap();
+            assert_eq!(fs::read(to.join("a/theirs")).unwrap(), b"early edit");
+            assert_eq!(fs::read(to.join("top")).unwrap(), b"early top");
+            assert_eq!(fs::read(to.join("a/mine")).unwrap(), b"staged a/mine");
+            assert_eq!(fs::read(to.join("b/new")).unwrap(), b"staged b/new");
+            assert!(got.contains(Path::new("a/mine")) && got.contains(Path::new("b/new")));
+            assert!(!got.contains(Path::new("a/theirs")) && !got.contains(Path::new("top")));
+            // The refused files are still in staging for cleanup.
+            assert!(from.join("a/theirs").exists() && from.join("top").exists());
+        }
+    }
+
+    #[test]
+    fn a_file_or_symlink_where_a_directory_is_needed_is_left_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let (from, to, outside) = (
+            d.path().join("from"),
+            d.path().join("to"),
+            d.path().join("outside"),
+        );
+        for p in [&from, &to, &outside] {
+            fs::create_dir(p).unwrap();
+        }
+        let node = staged_tree(&from, &["dir/x", "link/y", "ok/z"]);
+        fs::write(to.join("dir"), b"a file").unwrap();
+        std::os::unix::fs::symlink(&outside, to.join("link")).unwrap();
+        let got = run(&from, &to, &node, true).unwrap();
+        assert_eq!(fs::read(to.join("dir")).unwrap(), b"a file");
+        assert!(
+            fs::read_dir(&outside).unwrap().next().is_none(),
+            "no escape"
+        );
+        assert_eq!(got, HashSet::from([PathBuf::from("ok/z")]));
+    }
+
+    #[test]
+    fn without_whole_moves_directories_are_made_with_the_umask_and_files_move_singly() {
+        let d = tempfile::tempdir().unwrap();
+        let (from, to) = (d.path().join("from"), d.path().join("to"));
+        fs::create_dir(&from).unwrap();
+        fs::create_dir(&to).unwrap();
+        let node = staged_tree(&from, &["a/b/one"]);
+        run(&from, &to, &node, false).unwrap();
+        assert!(from.join("a/b").is_dir(), "the staged directory stayed");
+        assert_eq!(fs::read(to.join("a/b/one")).unwrap(), b"staged a/b/one");
+        let probe = to.join("probe");
+        fs::create_dir(&probe).unwrap();
+        assert_eq!(
+            fs::metadata(to.join("a")).unwrap().mode() & 0o7777,
+            fs::metadata(&probe).unwrap().mode() & 0o7777
+        );
+    }
+
+    #[test]
+    fn rename_excl_refuses_an_existing_name() {
+        let d = tempfile::tempdir().unwrap();
+        let (from, to) = (d.path().join("from"), d.path().join("to"));
+        fs::create_dir(&from).unwrap();
+        fs::create_dir(&to).unwrap();
+        fs::write(from.join("n"), b"mine").unwrap();
+        fs::write(to.join("n"), b"theirs").unwrap();
+        let (f, t) = (Dir::open(&from).unwrap(), Dir::open(&to).unwrap());
+        let err = rename_excl(&f, &t, OsStr::new("n")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(to.join("n")).unwrap(), b"theirs");
+        assert_eq!(fs::read(from.join("n")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn a_directory_holding_a_leftover_never_moves_whole() {
+        // A rejected clone that could not be removed is still in staging.
+        let d = tempfile::tempdir().unwrap();
+        let (from, to) = (d.path().join("from"), d.path().join("to"));
+        fs::create_dir(&from).unwrap();
+        fs::create_dir(&to).unwrap();
+        let node = staged_tree(&from, &["d/good", "d/sub/also", "e/fine"]);
+        fs::write(from.join("d/bad"), b"rejected, not hashed").unwrap();
+        fs::create_dir(from.join("d/sub/empty")).unwrap();
+        let got = run(&from, &to, &node, true).unwrap();
+        assert!(!to.join("d/bad").exists(), "the leftover was published");
+        assert!(!to.join("d/sub/empty").exists());
+        assert_eq!(fs::read(to.join("d/good")).unwrap(), b"staged d/good");
+        assert_eq!(
+            fs::read(to.join("d/sub/also")).unwrap(),
+            b"staged d/sub/also"
+        );
+        // The clean sibling still moves in one call.
+        assert!(!from.join("e").exists());
+        assert_eq!(
+            got,
+            HashSet::from(["d/good", "d/sub/also", "e/fine"].map(PathBuf::from))
+        );
+        assert!(from.join("d/bad").exists(), "left in staging for cleanup");
     }
 }

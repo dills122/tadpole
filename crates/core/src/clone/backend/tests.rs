@@ -2827,3 +2827,252 @@ fn colliding_names_of_different_sizes_or_kinds_equal_plain_git() {
         assert_no_leftovers(&fx);
     }
 }
+
+// ---------------------------------------------------------------------------
+// E1b: sources whose index is clean and old (the case a stat-trust shortcut
+// would have taken). Bytes are still verified, so none of these may differ.
+// ---------------------------------------------------------------------------
+
+/// A fixture with `n` extra small files in a few directories, committed.
+fn fx_many(label: &str, n: usize) -> Fx {
+    let tmp = tempfile::Builder::new()
+        .prefix(&format!("treepool-clone-{label}-"))
+        .tempdir()
+        .expect("tempdir");
+    let root = tmp.path().canonicalize().expect("canonicalize");
+    let extra: Vec<(String, Vec<u8>)> = (0..n)
+        .map(|i| {
+            (
+                format!("data/d{:02}/f{i:05}.txt", i % 7),
+                noise(100 + i as u64, 600 + (i % 5) * 100),
+            )
+        })
+        .collect();
+    let extra: Vec<(&str, Vec<u8>)> = extra.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
+    Fx::build(Some(tmp), root, &extra)
+}
+
+/// Makes every entry of the source's index older than the index file itself,
+/// as it is once Git has refreshed a checkout that has sat for a while.
+fn age_the_source_index(fx: &Fx) {
+    std::thread::sleep(Duration::from_millis(1100));
+    fx.g(&fx.main, &["update-index", "-q", "--really-refresh"]);
+    // Rewrite the index now, after every entry's mtime.
+    fx.g(&fx.main, &["update-index", "--chmod=-x", "bin/run.sh"]);
+    fx.g(&fx.main, &["update-index", "--chmod=+x", "bin/run.sh"]);
+}
+
+fn create_in(b: &CloneBackend, fx: &Fx, name: &str) -> PathBuf {
+    created(
+        b.create(&fx.detached(name), &CreateOptions::default())
+            .unwrap(),
+    )
+    .path
+}
+
+#[test]
+fn a_clean_aged_source_of_many_files_equals_plain_git() {
+    for mode in MODES {
+        let fx = fx_many("aged-clean", 200);
+        age_the_source_index(&fx);
+        let b = fx.backend_with(mode);
+        let path = create_in(&b, &fx, "t");
+        assert_same_as_plain_git(&fx, &path);
+        assert_no_leftovers(&fx);
+    }
+}
+
+#[test]
+fn a_dirty_aged_source_never_leaks_its_bytes_into_the_new_worktree() {
+    for mode in MODES {
+        let fx = fx_many("trust-dirty", 200);
+        age_the_source_index(&fx);
+        let dirty = |rel: &str| fx.main.join(rel);
+        // 1. New content, new size.
+        fs::write(
+            dirty("data/d01/f00001.txt"),
+            b"edited and longer than before\n",
+        )
+        .unwrap();
+        // 2. Same size, same mtime restored: the ctime still moves.
+        let same = dirty("data/d02/f00002.txt");
+        let before = fs::metadata(&same).unwrap();
+        let mut bytes = fs::read(&same).unwrap();
+        bytes[0] ^= 0xFF;
+        fs::write(&same, &bytes).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&same)
+            .unwrap()
+            .set_modified(before.modified().unwrap())
+            .unwrap();
+        // 3. Deleted, 4. mode changed.
+        fs::remove_file(dirty("data/d03/f00003.txt")).unwrap();
+        fs::set_permissions(
+            dirty("data/d04/f00004.txt"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let b = fx.backend_with(mode);
+        let path = create_in(&b, &fx, "t");
+        // The new worktree holds the committed bytes everywhere.
+        assert_same_as_plain_git(&fx, &path);
+        for rel in [
+            "data/d01/f00001.txt",
+            "data/d02/f00002.txt",
+            "data/d03/f00003.txt",
+            "data/d04/f00004.txt",
+        ] {
+            assert_eq!(
+                fs::read(path.join(rel)).unwrap(),
+                committed(&fx, rel),
+                "{mode:?}: {rel} is not the committed content"
+            );
+        }
+    }
+}
+
+/// The committed bytes of `rel`, read with Git, not from any worktree.
+fn committed(fx: &Fx, rel: &str) -> Vec<u8> {
+    let out = Command::new("/usr/bin/git")
+        .current_dir(&fx.main)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &fx.home)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .args(["cat-file", "blob", &format!("HEAD:{rel}")])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    out.stdout
+}
+
+#[test]
+fn a_clean_aged_source_with_a_normalized_file_still_gets_the_committed_bytes() {
+    // Review of PR 88: `text eol=lf` is an eligible attribute. A CRLF file added
+    // under it is stored as LF; the source keeps its CRLF bytes, and Git's index
+    // stat for it is the CRLF file's stat. A stat match does not make the raw
+    // source the blob, so the new worktree must still get the LF bytes.
+    for mode in MODES {
+        let fx = fx_many("trust-normalized", 200);
+        fs::create_dir_all(fx.main.join("crlf")).unwrap();
+        fs::write(fx.main.join(".gitattributes"), "crlf/* text eol=lf\n").unwrap();
+        fs::write(fx.main.join("crlf/a.txt"), b"one\r\ntwo\r\n").unwrap();
+        fx.g(&fx.main, &["add", "-A"]);
+        fx.g(&fx.main, &["commit", "-q", "-m", "normalized"]);
+        let head = CommitId::new(fx.g(&fx.main, &["rev-parse", "HEAD"]));
+        let fx = Fx { commit: head, ..fx };
+        assert_eq!(committed(&fx, "crlf/a.txt"), b"one\ntwo\n");
+        assert_eq!(
+            fs::read(fx.main.join("crlf/a.txt")).unwrap(),
+            b"one\r\ntwo\r\n"
+        );
+        age_the_source_index(&fx);
+        let b = fx.backend_with(mode);
+        let path = create_in(&b, &fx, "t");
+        assert_eq!(
+            fs::read(path.join("crlf/a.txt")).unwrap(),
+            b"one\ntwo\n",
+            "{mode:?}: the source's CRLF bytes were passed off as the committed blob"
+        );
+        assert_same_as_plain_git(&fx, &path);
+    }
+}
+
+#[test]
+fn a_source_side_clean_filter_is_seen_by_eligibility_and_delegated() {
+    // The source's own attributes (`.git/info/attributes`) and config can run a
+    // clean filter on `git add` that the commit's tree knows nothing about. The
+    // blob is the filter's output and the source file keeps the raw bytes (the
+    // filter below keeps the size equal, so a stat would match). Git's attribute
+    // lookup sees `info/attributes`, so the request is delegated to plain Git
+    // and never reaches the clone path, whatever the source's stat says.
+    for mode in MODES {
+        let fx = fx_many("filter-source", 200);
+        let home = fx.home.clone();
+        fs::write(fx.main.join(".git/info/attributes"), "up/* filter=up\n").unwrap();
+        raw(
+            &home,
+            &fx.main,
+            &["config", "filter.up.clean", "tr a-z A-Z"],
+        );
+        fs::create_dir_all(fx.main.join("up")).unwrap();
+        fs::write(fx.main.join("up/a.txt"), b"hello world\n").unwrap();
+        fx.g(&fx.main, &["add", "-A"]);
+        fx.g(&fx.main, &["commit", "-q", "-m", "filtered"]);
+        let head = CommitId::new(fx.g(&fx.main, &["rev-parse", "HEAD"]));
+        let fx = Fx { commit: head, ..fx };
+        assert_eq!(committed(&fx, "up/a.txt"), b"HELLO WORLD\n");
+        age_the_source_index(&fx);
+        let b = fx.backend_with(mode);
+        let out = b
+            .create(&fx.detached("t"), &CreateOptions::default())
+            .unwrap();
+        assert!(
+            matches!(out, CreateOutcome::Delegate(_)),
+            "{mode:?}: expected a delegation, got {out:?}"
+        );
+        assert!(
+            !fx.wt("t").exists(),
+            "{mode:?}: a delegation mutates nothing"
+        );
+    }
+}
+
+/// Clears the immutable flag everywhere under `root` so the tempdir can go.
+fn clear_immutable(root: &Path) {
+    let _ = Command::new("/usr/bin/chflags")
+        .args(["-R", "-h", "nouchg"])
+        .arg(root)
+        .status();
+}
+
+#[test]
+fn a_rejected_clone_that_cannot_be_removed_never_travels_with_its_directory() {
+    // Review of PR 88: a same-size dirty source file marked `uchg` is cloned
+    // with its flag, the metadata check rejects it, and its removal fails. It
+    // is still in staging, in a directory that also holds a good file. Moving
+    // that directory whole would publish bytes nobody verified.
+    for mode in MODES {
+        let fx = Fx::build(
+            None,
+            {
+                let tmp = tempfile::Builder::new()
+                    .prefix("treepool-clone-uchg-")
+                    .tempdir()
+                    .unwrap();
+                let root = tmp.path().canonicalize().unwrap();
+                std::mem::forget(tmp);
+                root
+            },
+            &[
+                ("d/good", b"good\n".to_vec()),
+                ("d/bad", b"bad1\n".to_vec()),
+            ],
+        );
+        let root = fx.root.clone();
+        fs::write(fx.main.join("d/bad"), b"bad2\n").unwrap();
+        let st = Command::new("/usr/bin/chflags")
+            .arg("uchg")
+            .arg(fx.main.join("d/bad"))
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let b = fx.backend_with(mode);
+        let _ = b.create(&fx.detached("t"), &CreateOptions::default());
+        let leaked = fs::read(fx.wt("t").join("d/bad"))
+            .ok()
+            .filter(|bytes| bytes.as_slice() == b"bad2\n");
+        clear_immutable(&root);
+        let all = snapshot(&fx.root);
+        let any_copy = all.iter().any(|(k, (bytes, _))| {
+            k.starts_with(b"wts/")
+                && bytes.as_slice() == b"bad2\n"
+                && !String::from_utf8_lossy(k).contains(".treepool-stage-")
+        });
+        let _ = fs::remove_dir_all(&root);
+        assert!(leaked.is_none(), "{mode:?}: dirty bytes were published");
+        assert!(!any_copy, "{mode:?}: dirty bytes are in the worktree tree");
+    }
+}

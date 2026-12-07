@@ -95,7 +95,9 @@ use crate::clone::journal::{
     classify, ensure_state_dirs, in_progress_paths, new_op_id, op_record, remove_op_record,
     scan_op_records, state_dir, write_durable, write_op_record, OpScan, RecordState,
 };
-use crate::clone::primitive::{clone_file, BlobExpect, CloneError, Dir, Oid};
+use crate::clone::primitive::{
+    clone_file_walked, BlobExpect, CloneError, CloneOpts, Dir, DirWalk, Oid,
+};
 use crate::clone::probe;
 pub use crate::clone::publish::Publication;
 use crate::clone::publish::{self, Layout};
@@ -952,6 +954,16 @@ enum Fail {
     Preserved(#[allow(dead_code)] Vec<PathBuf>),
 }
 
+impl From<publish::MoveError> for Fail {
+    fn from(e: publish::MoveError) -> Self {
+        if e.no_space {
+            Fail::NoSpace
+        } else {
+            Fail::Other(e.what)
+        }
+    }
+}
+
 impl From<BackendError> for Fail {
     fn from(e: BackendError) -> Self {
         match e {
@@ -1228,8 +1240,17 @@ impl Cx<'_> {
         }
         let sizes = self.blob_sizes(wt, clone_set)?;
         let dst = Dir::open(staging).map_err(io)?;
-        let srcs: Vec<Dir> = sources.iter().filter_map(|s| Dir::open(s).ok()).collect();
-        let mut staged: Vec<PathBuf> = Vec::new();
+        let mut dst_walk = DirWalk::new();
+        let mut srcs: Vec<Source> = sources
+            .iter()
+            .filter_map(|s| {
+                Some(Source {
+                    dir: Dir::open(s).ok()?,
+                    walk: DirWalk::new(),
+                })
+            })
+            .collect();
+        let mut cloned: Vec<PathBuf> = Vec::new();
         let mut withheld: HashSet<PathBuf> = HashSet::new();
         let mut bail = false;
         'files: for (i, entry) in clone_set.iter().enumerate() {
@@ -1245,10 +1266,23 @@ impl Cx<'_> {
                 size: *size,
                 executable: entry.mode == FileMode::Executable,
             };
-            for src in &srcs {
-                match clone_file(src, &entry.path, &dst, &expect) {
+            for src in &mut srcs {
+                let opts = CloneOpts {
+                    // Directories are made as Git makes them; staging itself
+                    // is private (0700) and is never published.
+                    dir_mode: 0o777,
+                };
+                match clone_file_walked(
+                    &mut src.walk,
+                    &src.dir,
+                    &entry.path,
+                    &mut dst_walk,
+                    &dst,
+                    &expect,
+                    &opts,
+                ) {
                     Ok(_) => {
-                        staged.push(entry.path.clone());
+                        cloned.push(entry.path.clone());
                         continue 'files;
                     }
                     // This source cannot supply the file: try the next, or let
@@ -1283,16 +1317,17 @@ impl Cx<'_> {
                 }
             }
         }
-        if bail {
-            staged.clear();
-        }
-        staged.retain(|p| !p.ancestors().any(|a| withheld.contains(a)));
+        let (files, discard): (Vec<PathBuf>, Vec<PathBuf>) = cloned
+            .into_iter()
+            .partition(|p| !bail && !p.ancestors().any(|a| withheld.contains(a)));
         let sizes = clone_set
             .iter()
             .filter_map(|e| sizes.get(&e.blob).map(|n| (e.path.clone(), *n)))
             .collect();
         Ok(Staged {
-            files: staged,
+            files,
+            discard,
+            created_dirs: dst_walk.created().to_vec(),
             sizes,
         })
     }
@@ -1324,43 +1359,84 @@ impl Cx<'_> {
         Ok(sizes)
     }
 
-    /// Hard-links staged files into the worktree, exclusively: an existing
-    /// name is never overwritten.
+    /// Moves staged files into the worktree, exclusively: an existing name is
+    /// never overwritten.
+    ///
+    /// Staging holds exactly the verified files (everything else was removed
+    /// first), so a directory that does not exist in the worktree is moved with
+    /// **one** `renameatx_np(RENAME_EXCL)` and carries all its files with it.
+    /// A name that does exist (an early editor's file or directory, or another
+    /// spelling of one) is never replaced: a file is left for Git, which then
+    /// refuses it and the creation fails visibly; a directory is entered and
+    /// its entries are moved one by one under the same rule. Per-file hard
+    /// links and the staging tree's unlink pass are gone.
     fn publish(
         &self,
         wt: &Path,
         staging: &Path,
         staged: &Staged,
     ) -> Result<HashSet<PathBuf>, Fail> {
-        let mut published = HashSet::new();
-        for (i, rel) in staged.files.iter().enumerate() {
-            if i % 64 == 0 {
-                self.check()?;
+        let fail = |what: &str, e: &io::Error| {
+            if is_enospc(e) {
+                Fail::NoSpace
+            } else {
+                Fail::Other(format!("{what}: {}", e.kind()))
             }
-            let dst = wt.join(rel);
-            if let Some(parent) = dst.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    if is_enospc(&e) {
-                        Fail::NoSpace
-                    } else {
-                        Fail::Other(format!("publish dir: {}", e.kind()))
-                    }
-                })?;
-            }
-            match fs::hard_link(staging.join(rel), &dst) {
-                Ok(()) => {
-                    published.insert(rel.clone());
-                }
-                // Left for Git to write.
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(e) if is_enospc(&e) => return Err(Fail::NoSpace),
-                Err(e) => return Err(Fail::Other(format!("publish: {}", e.kind()))),
+        };
+        // What is not to be published goes first, so what remains in staging is
+        // exactly the files to move and the directories that hold them. If any
+        // removal fails, directories are no longer moved whole.
+        let mut exact = true;
+        for p in &staged.discard {
+            match fs::remove_file(staging.join(p)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => exact = false,
             }
         }
-        // The staged names have done their job. Drop them now: unlinking a hard
-        // link changes the ctime of the published file, so doing it after the
-        // index refresh would leave every published entry stale. Staging is
-        // ours alone: private and created by this operation.
+        let live: HashSet<&Path> = staged
+            .files
+            .iter()
+            .flat_map(|p| p.ancestors().skip(1))
+            .filter(|a| !a.as_os_str().is_empty())
+            .collect();
+        for d in staged.created_dirs.iter().rev() {
+            if !live.contains(d.as_path()) {
+                match fs::remove_dir(staging.join(d)) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => exact = false,
+                }
+            }
+        }
+        let mut tree = publish::Node::default();
+        for p in &staged.files {
+            tree.insert(p);
+        }
+        let from = Dir::open(staging).map_err(|e| fail("open staging", &e))?;
+        let to = Dir::open(wt).map_err(|e| fail("open worktree", &e))?;
+        let mut published = HashSet::new();
+        let mut moved = 0usize;
+        publish::move_tree(
+            &from,
+            staging,
+            &to,
+            &tree,
+            Path::new(""),
+            exact,
+            &mut published,
+            &mut || {
+                moved += 1;
+                if moved.is_multiple_of(64) {
+                    self.check()
+                } else {
+                    Ok(())
+                }
+            },
+        )?;
+        // Whatever is left in staging was not published (a name that was taken)
+        // or is an emptied directory. Staging is ours alone: private and created
+        // by this operation.
         match fs::remove_dir_all(staging) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -1506,8 +1582,19 @@ impl Cx<'_> {
 
 struct Staged {
     files: Vec<PathBuf>,
+    /// Cloned files that must not be published (withheld by a collision or by a
+    /// bail-out). They are removed from staging before anything is moved.
+    discard: Vec<PathBuf>,
+    /// Directories staging created, parents before children.
+    created_dirs: Vec<PathBuf>,
     /// Blob size of every file in the clone set, by path.
     sizes: HashMap<PathBuf, u64>,
+}
+
+/// One clone source with its kept directory walk.
+struct Source {
+    dir: Dir,
+    walk: DirWalk,
 }
 
 struct Located {
@@ -1666,16 +1753,23 @@ pub(crate) fn run_git(
                 let _ = pipe.write_all(data);
             });
         }
-        let status = loop {
-            if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            match child.try_wait() {
-                Ok(Some(st)) => break Some(Ok(st)),
-                Ok(None) => std::thread::sleep(Duration::from_millis(2)),
-                Err(e) => break Some(Err(e)),
+        let status = if cancel.is_none() {
+            // Nothing can ask for a kill: block until the child exits instead
+            // of polling for it (E1b: a poll adds up to its interval to every
+            // one of the creation's Git processes).
+            Some(child.wait())
+        } else {
+            loop {
+                if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                match child.try_wait() {
+                    Ok(Some(st)) => break Some(Ok(st)),
+                    Ok(None) => std::thread::sleep(Duration::from_millis(2)),
+                    Err(e) => break Some(Err(e)),
+                }
             }
         };
         (
