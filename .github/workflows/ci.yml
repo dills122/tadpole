@@ -58,9 +58,10 @@ jobs:
               git fetch --no-tags --depth=1 origin "$base" || base=""
             fi
           fi
-          # ci-changes.sh prints code=, rust= and swift= lines. A push to main
-          # always gets all three true (post-merge safety net); so does any
-          # doubt. Fail closed here too: if the script fails or prints anything
+          # ci-changes.sh prints code=, rust= and swift= lines. On a pull request
+          # the macOS jobs are gated per job. A push to main keeps the docs-only
+          # classification (all false) but any code change gets all three true
+          # (full post-merge check); so does any doubt. Fail closed here too: if the script fails or prints anything
           # but the three flags, run everything.
           result="$(scripts/ci-changes.sh "$base" HEAD "$EVENT_NAME")" || result=""
           echo "classifier output:"

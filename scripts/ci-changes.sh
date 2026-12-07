@@ -14,11 +14,16 @@
 # change needs", for the rules and the reason for each dependency.
 #
 # Fail closed. Everything below that is in doubt prints all three true:
-#   - <event> is not `pull_request` (a push to main always runs everything: the
-#     post-merge safety net; a missing or unknown event is also a doubt),
+#   - <event> is neither `pull_request` nor `push` (a missing or unknown event
+#     is a doubt),
 #   - a missing argument, a failed diff or search, or no changed path at all,
 #   - a changed path the rules below do not recognise.
 # Always exits 0 so the answer can be used as a job output.
+#
+# Events. A pull request gets the per-job gating below. A push to main keeps the
+# docs-only classification (docs-only: all false, as before), but any code
+# change runs BOTH macOS jobs: the full post-merge check, with no per-job
+# gating on main (owner, 2026-12-07, Gate 1 answer 7).
 #
 # Per path (first match wins), after the docs rules:
 #   Markdown (*.md), docs/brand/*, docs/images/*   no gate, unless code reads the file
@@ -87,7 +92,14 @@ classify() {
     # classify runs in a command substitution, so this reaches only its pipelines.
     set -o pipefail
 
-    if [ -z "$base" ] || [ -z "$head" ] || [ "$event" != "pull_request" ]; then
+    case "$event" in
+    pull_request | push) ;;
+    *)
+        echo "$ALL"
+        return 0
+        ;;
+    esac
+    if [ -z "$base" ] || [ -z "$head" ]; then
         echo "$ALL"
         return 0
     fi
@@ -151,8 +163,9 @@ classify() {
         echo "$NONE"
         return 0
     fi
+    # A push to main runs the full check for any code change: no per-job gating.
     # Code with no gate cannot happen by construction; if it does, run everything.
-    if [ "$need_rust" = 0 ] && [ "$need_swift" = 0 ]; then
+    if [ "$event" = push ] || { [ "$need_rust" = 0 ] && [ "$need_swift" = 0 ]; }; then
         echo "$ALL"
         return 0
     fi

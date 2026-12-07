@@ -266,13 +266,36 @@ expect_all "classifier error (git unavailable)" \
 expect_all "classifier error (not a repository)" \
     "$(cd / && GIT_DIR=/nonexistent "$CLASSIFY" HEAD~1 HEAD pull_request 2>/dev/null)"
 
-# Push to main: everything runs, even for a docs-only change.
-(cd "$M" && echo x >>docs/a.md && git add -A && git commit -q -m docs)
-expect_all "push to main with a docs-only change" "$(cd "$M" && "$CLASSIFY" HEAD~1 HEAD push 2>/dev/null)"
-report "same docs-only change as a pull request" "$(word "$(cd "$M" && "$CLASSIFY" HEAD~1 HEAD pull_request 2>/dev/null)")" none
+# Push to main: the docs-only classification is kept, any code change runs both
+# macOS jobs (no per-job gating on main). Unknown events are a doubt.
+push_check() { # push_check <name> <want> <commands...>
+    local name="$1" want="$2" cmds="$3" got
+    (cd "$M" && eval "$cmds") >/dev/null 2>&1
+    git -C "$M" add -A
+    git -C "$M" commit -q --allow-empty -m case
+    got="$(word "$(cd "$M" && "$CLASSIFY" HEAD~1 HEAD push 2>/dev/null)")"
+    report "push to main: $name" "$got" "$want"
+    got="$(word "$(cd "$M" && "$CLASSIFY" HEAD~1 HEAD pull_request 2>/dev/null)")"
+    PR_WORD="$got"
+    git -C "$M" reset -q --hard HEAD~1
+}
+echo "-- push to main"
+push_check "docs-only change skips every gate" none 'echo x >>docs/a.md'
+report "  same docs-only change as a pull request" "$PR_WORD" none
+push_check "Markdown plus a brand asset skips every gate" none 'echo x >>NOTES.md; echo x >>docs/brand/logo.png'
+push_check "app-only change runs both (no per-job gating)" both 'echo x >>app/Package.swift'
+report "  same app-only change as a pull request" "$PR_WORD" swift
+push_check "rust-only crate runs both" both 'echo x >>crates/cli/src/new.rs'
+report "  same rust-only change as a pull request" "$PR_WORD" rust
+push_check "docs file read by a conformance test runs both" both 'echo x >>docs/spikes/parity.py'
+push_check "unrecognised path runs both" both 'echo x >Makefile'
+push_check "workflow edit runs both" both 'echo x >>.github/workflows/ci.yml'
+push_check "Markdown plus code runs both" both 'echo x >>docs/a.md; echo x >>crates/cli/src/new.rs'
+expect_all "push with no usable base (empty)" "$(cd "$M" && "$CLASSIFY" "" HEAD push 2>/dev/null)"
+expect_all "push with an unknown base (new branch, force push)" "$(cd "$M" && "$CLASSIFY" 0000000000000000000000000000000000000000 HEAD push 2>/dev/null)"
+expect_all "push with no changed paths" "$(cd "$M" && "$CLASSIFY" HEAD HEAD push 2>/dev/null)"
 expect_all "missing event" "$(cd "$M" && "$CLASSIFY" HEAD~1 HEAD 2>/dev/null)"
 expect_all "unknown event" "$(cd "$M" && "$CLASSIFY" HEAD~1 HEAD workflow_dispatch 2>/dev/null)"
-git -C "$M" reset -q --hard HEAD~1
 
 # The `check` aggregate: run the real step from ci.yml against a matrix of results.
 AGG="$(awk '
