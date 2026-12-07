@@ -115,6 +115,10 @@ fn run(config: Config) -> Result<(), String> {
     );
     // The socket path is reported by diagnostics.status; the schema wants it absolute.
     let socket = std::path::absolute(&config.socket).unwrap_or_else(|_| config.socket.clone());
+    // Settle anything a crash or a kill left half-done (item 2.8) before serving: the
+    // backend finishes or rolls back from the journal and the disk, and keeps what it
+    // cannot prove safe to remove. One line of counts is logged if anything happened.
+    recovery::at_startup(&registry, &treepool_core::git::Git::new());
     let server = server::Server::new(registry).with_socket_path(socket);
     // Make every repository's shim marker agree with the registry before serving.
     let failed = server.sync_markers();

@@ -427,7 +427,7 @@ fn merge_value(w: &WorktreeRecord, target_setting: Value, now: i64) -> Value {
     })
 }
 
-fn worktree_value(
+pub(super) fn worktree_value(
     reg: &Registry,
     repo: &RepoRecord,
     w: &WorktreeRecord,
@@ -735,23 +735,53 @@ impl Server {
 
     // ---- repos.remove -------------------------------------------------------
 
-    /// Deregister a repository. Worktrees, branches and files stay exactly where they
-    /// are; only the registry rows go. The marker is set to `paused`, never deleted.
+    /// Deregister a repository through `leave::leave` (item 2.9). Worktrees, branches and
+    /// files stay exactly where they are; only the registry rows go. The marker is set to
+    /// `paused`, never deleted. Refused with `busy` (nothing changed) while a creation is
+    /// unfinished or a worktree is held. The schema has no purge flag, so Tadpole's own
+    /// state directory is never purged here.
     pub(super) fn repos_remove(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
+        use crate::leave::{self, LeaveError};
         let id = repo_id_param(call)?;
         let released = {
             let mut reg = self.registry();
-            let repo = reg
-                .repo(&id)?
-                .ok_or_else(|| RpcError::repo_not_found(id.as_str()))?;
-            let linked = reg
-                .worktrees(&id)?
-                .iter()
-                .filter(|w| !w.admin_id.is_empty())
-                .count();
-            write_marker(&repo.common_dir, Marker::Paused, MARKER_UNCHANGED)?;
-            reg.remove_repo(&id)?;
-            linked
+            let rows = reg.worktrees(&id)?;
+            match leave::leave(&mut reg, &id, false) {
+                Ok(left) => left.released_worktrees,
+                Err(LeaveError::NotFound(_)) => return Err(RpcError::repo_not_found(id.as_str())),
+                Err(LeaveError::Busy(why)) => {
+                    let paths: Vec<&Path> =
+                        why.iter()
+                            .filter_map(|b| match b {
+                                leave::Busy::WriterActive(p)
+                                | leave::Busy::OperationInProgress(p) => Some(p.as_path()),
+                                leave::Busy::CreationUnfinished => None,
+                            })
+                            .collect();
+                    let ids: Vec<&str> = rows
+                        .iter()
+                        .filter(|w| paths.contains(&w.path.as_path()))
+                        .map(|w| w.id.as_str())
+                        .collect();
+                    return Err(RpcError::new(
+                        ErrorKind::Busy,
+                        "A worktree is busy. The repository stays registered.",
+                    )
+                    .with_details(json!({ "repo_id": id.as_str(), "worktree_ids": ids })));
+                }
+                Err(LeaveError::Marker(e)) => {
+                    eprintln!("treepoold: marker for repository {}: {e}", id.as_str());
+                    return Err(internal(&format!(
+                        "The repository marker could not be written. {MARKER_UNCHANGED}"
+                    )));
+                }
+                Err(LeaveError::Registry(e)) => return Err(e.into()),
+                // Not reachable: no purge is asked for.
+                Err(e @ LeaveError::PurgeBlocked(_)) => {
+                    eprintln!("treepoold: release: {e}");
+                    return Err(internal("The repository could not be released."));
+                }
+            }
         };
         self.publish_repo("removed", &id);
         Ok(Reply::ok(

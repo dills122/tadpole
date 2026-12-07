@@ -35,7 +35,9 @@ use treepool_core::types::{Coverage, RepoId};
 use super::repos::now_secs;
 use super::{lock, Hub, Server, Topic};
 use crate::adopt::Adopter;
+use crate::collect::{Collected, Collector, Request as CollectRequest, Volume, VolumeKind};
 use crate::coverage::{apply_pass, LauncherBook, Ledger};
+use crate::enroll::{reach, Reach};
 use crate::reconcile::{Hint, LoopHandle, PassReport, Reconciler};
 use crate::registry::{Head, Management, Presence, Registry, WorktreeId, WorktreeRecord};
 use crate::spool::{name_launcher, Kind, SpoolReader};
@@ -278,6 +280,46 @@ fn announce(hub: &Mutex<Hub>, report: &PassReport, events: &[WtEvent]) {
     }
 }
 
+/// Collect Treepool's own bookkeeping for worktrees that left Git (item 5.4). Runs after a
+/// pass, for the rows that pass dropped. The collector looks again at Git and the disk and
+/// touches no directory, branch or registry row; a path that is still there, a volume that
+/// is away, or a registration Git may have pruned collects nothing.
+///
+/// No volume-kind probe exists yet, so a repository under `/Volumes` is treated as
+/// removable (nothing is collected for a missing path) and any other as internal.
+fn collect_removed(reg: &mut Registry, report: &PassReport, collector: &Collector) {
+    for outcome in &report.repos {
+        if outcome.raced || outcome.applied.is_none() || outcome.removed.is_empty() {
+            continue;
+        }
+        let Ok(Some(repo)) = reg.repo(&outcome.repo) else {
+            continue;
+        };
+        let volume = Volume {
+            kind: if repo.common_dir.starts_with("/Volumes") {
+                VolumeKind::Removable
+            } else {
+                VolumeKind::Internal
+            },
+            mounted: reach(&repo) != Reach::VolumeOffline,
+        };
+        for row in &outcome.removed {
+            let req = CollectRequest {
+                repo_dir: &repo.primary_path,
+                worktree: &row.path,
+                volume,
+            };
+            match collector.collect(reg, &outcome.repo, &req) {
+                Ok(Collected::Collected {
+                    pending_adoption: true,
+                }) => eprintln!("treepoold: collected a pending adoption for a removed worktree"),
+                Ok(_) => {}
+                Err(e) => eprintln!("treepoold: collection: {e}"),
+            }
+        }
+    }
+}
+
 /// One spool poll over every enabled repository: feed the ledger and the launcher book,
 /// and return the repositories that had events (their worktrees may have changed, so
 /// reconcile is hinted). A paused repository's spool is not read: an event says nothing
@@ -342,6 +384,7 @@ impl Server {
         let observed = Arc::clone(&self.observed);
 
         let reconciler = Arc::new(Reconciler::new(git));
+        let collector = Collector::inherit();
         // The report exists from the first moment, before any pass has run.
         refresh_adoption(&lock(&registry), &observed);
         let on_pass = {
@@ -355,6 +398,7 @@ impl Server {
                     if let Err(e) = apply_pass(&mut reg, report) {
                         eprintln!("treepoold: coverage: {e}");
                     }
+                    collect_removed(&mut reg, report, &collector);
                     // After coverage is applied, so the report sees what this pass settled.
                     refresh_adoption(&reg, &observed);
                     diff_pass(&reg, report, &mut lock(&snaps))

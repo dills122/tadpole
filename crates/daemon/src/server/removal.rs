@@ -1,0 +1,978 @@
+//! Removal and cleanup handlers (backlog item WIRE-1).
+//!
+//! Wires the merged engines to the RPC methods `worktrees.remove`, `worktrees.forceRemove`,
+//! `cleanup.candidates` and `cleanup.remove`. Params and results are exactly those pinned
+//! in `api/schema.json`; this module adds no field and no method.
+//!
+//! **The engines decide.** A handler gathers ids and settings from the registry, drops the
+//! registry lock, and asks the engine ([`crate::remove`], [`crate::cleanup`],
+//! [`crate::force`]), which reads Git and the disk fresh. Nothing is deleted without the
+//! engine's own classification, and the registry is never written here: the next reconcile
+//! pass, hinted after every removal, observes the result through Git.
+//!
+//! # Mapping to the wire
+//!
+//! - `dry_run` defaults to **false** (the golden `cleanup.remove` request omits it and its
+//!   response says `dry_run: false`). The app always sends it explicitly.
+//! - A worktree the engine will not remove is a `skipped` result, never an error, with
+//!   `reason`: `busy` (something is using it), `unavailable` (missing, an absent volume, or
+//!   a check could not run), `protected` (kept for review: local data, unmerged or unproven
+//!   history, recent activity, a paused repository) or `changed` (it is not what was
+//!   reviewed). Only `worktrees.remove` has errors for the main checkout and locked
+//!   worktrees (`protected`, also for a paused repository) and for a worktree that differs
+//!   from what was checked, or is no longer known (`changed`). `worktrees.forceRemove` never
+//!   answers with anything but `confirmation_mismatch`, `invalid_params` and `skipped` or
+//!   `failed` results, because the schema declares nothing else for it.
+//! - Git refusing or failing is a `failed` result with `git_refused`.
+//! - A paused repository is not touched, and a repository on an absent volume is not read.
+//! - An unknown id is `changed` for `worktrees.remove`, `confirmation_mismatch` for
+//!   `worktrees.forceRemove` (the typed path cannot match a worktree that is not there)
+//!   and `invalid_params` for the two cleanup methods: their declared errors have nothing
+//!   closer.
+//!
+//! # What the schema cannot carry (and what is done about it)
+//!
+//! Requests are stateless and the schema has no review token. For **normal** removal the
+//! confirmation is made from a fresh preview inside the same call, so the engine's
+//! "differs from what was confirmed" check only covers the window inside the call.
+//! For **force**, a dry run of `worktrees.remove` on a worktree that normal removal would
+//! refuse keeps the engine's review (file content digest) in memory, and
+//! `worktrees.forceRemove` confirms against that review when there is one, so an edit made
+//! after the user looked withdraws the removal (`changed`). With no kept review (a daemon
+//! restart, a client that skipped the dry run) the review is made at call time and the
+//! typed path is the only confirmation.
+//!
+//! # Not covered here
+//!
+//! `measured_reclaimed_bytes` is `null` per item and `0` in the total: no free-space delta
+//! is measured. `pending_free_bytes` is `0`. The idle detector runs with the engine's
+//! default (strict) policy, which on a stock Mac can answer unknown, and unknown is never
+//! ready.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Map, Value};
+use treepool_core::classify::activity::{InactivityPolicy, SystemClock};
+use treepool_core::classify::groups::{Classification, Group, LocalItem, Protection, Reason};
+use treepool_core::classify::merge::TargetSpec;
+use treepool_core::clone::idle::{Busy, Idle, IdlePolicy};
+use treepool_core::git::{Git, StatusCode, StatusEntry, StatusOptions, UntrackedMode};
+use treepool_core::types::RepoId;
+
+use super::repos::{now_secs, rfc3339};
+use super::{id_with_prefix, lock, unknown_keys, Call, ErrorKind, Reply, RpcError, Server};
+use crate::cleanup::{Cleaner, Item, SkipReason};
+use crate::enroll::{reach, Reach};
+use crate::force::{self, ForceConfirmation, ForceRemover, ForceReview, Risk};
+use crate::registry::{Management, Registry, RepoRecord, WorktreeId, WorktreeRecord};
+use crate::remove::{self, Confirmation, Preview, Remover, Request, Settings};
+
+/// The methods item WIRE-1 wires, for tests that tell them from the rest.
+#[cfg(test)]
+pub(super) const WIRED_WIRE1: [&str; 4] = [
+    "worktrees.remove",
+    "worktrees.forceRemove",
+    "cleanup.candidates",
+    "cleanup.remove",
+];
+
+/// A replacement for the idle detector. Tests give a deterministic one.
+pub type IdleFn = Arc<dyn Fn(&Path, Duration, IdlePolicy) -> Idle + Send + Sync>;
+
+/// How the removal engines run. The default is the daemon's own: the caller's Git
+/// environment and the real idle detector.
+#[derive(Clone, Default)]
+pub struct RemovalEnv {
+    /// Run Git with a scrubbed environment and this `HOME`. For tests.
+    pub git_home: Option<PathBuf>,
+    /// Replace the idle detector. For tests.
+    pub idle: Option<IdleFn>,
+}
+
+/// What the removal handlers keep between calls.
+#[derive(Default)]
+pub(super) struct RemovalState {
+    env: RemovalEnv,
+    /// Force reviews made by a dry run, by worktree id. See the module docs.
+    reviews: Mutex<HashMap<String, ForceReview>>,
+}
+
+impl RemovalState {
+    pub(super) fn with_env(env: RemovalEnv) -> Self {
+        Self {
+            env,
+            reviews: Mutex::default(),
+        }
+    }
+}
+
+/// Why the service will not look at a repository's worktrees.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Untouchable {
+    Paused,
+    Offline,
+}
+
+impl Untouchable {
+    /// The `skipped` reason on the wire.
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Paused => "protected",
+            Self::Offline => "unavailable",
+        }
+    }
+}
+
+/// A worktree the registry names, with what the engines need to look at it.
+struct Subject {
+    repo: RepoRecord,
+    wt: WorktreeRecord,
+    /// Every worktree of the repository, for the space estimate.
+    siblings: Vec<WorktreeRecord>,
+    settings: Settings,
+}
+
+impl Subject {
+    fn request(&self) -> Request<'_> {
+        Request {
+            repo_dir: &self.repo.primary_path,
+            worktree: &self.wt.path,
+            last_activity: self.wt.last_activity,
+        }
+    }
+
+    fn estimate(&self) -> u64 {
+        crate::space_report::space_value(&self.repo, &self.siblings, &self.wt)
+            ["estimated_reclaimable_bytes"]
+            .as_u64()
+            .unwrap_or(0)
+    }
+
+    fn id(&self) -> &str {
+        self.wt.id.as_str()
+    }
+
+    fn item(&self) -> Item {
+        Item {
+            repo_dir: self.repo.primary_path.clone(),
+            worktree: self.wt.path.clone(),
+            last_activity: self.wt.last_activity,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Params and errors
+// ---------------------------------------------------------------------------
+
+fn worktree_id_of(v: Option<&Value>, field: &str) -> Result<WorktreeId, RpcError> {
+    match v {
+        Some(Value::String(s)) if id_with_prefix(s, "wt_") => Ok(WorktreeId::new(s.clone())),
+        _ => Err(RpcError::invalid_params(field, "Needs a worktree id.")),
+    }
+}
+
+fn dry_run_of(params: &Map<String, Value>) -> Result<bool, RpcError> {
+    match params.get("dry_run") {
+        None => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(RpcError::invalid_params(
+            "dry_run",
+            "Must be true or false.",
+        )),
+    }
+}
+
+fn with_ids(e: RpcError, ids: &[&str]) -> RpcError {
+    e.with_details(json!({ "worktree_ids": ids }))
+}
+
+fn protected(id: &str, message: &str) -> RpcError {
+    with_ids(RpcError::new(ErrorKind::Protected, message), &[id])
+}
+
+fn changed(id: &str) -> RpcError {
+    with_ids(
+        RpcError::new(
+            ErrorKind::Changed,
+            "The worktree changed since it was reviewed. Review it again.",
+        ),
+        &[id],
+    )
+}
+
+fn not_found(ids: &[&str]) -> RpcError {
+    RpcError::new(ErrorKind::WorktreeNotFound, "The worktree id is unknown.")
+        .with_details(json!({ "worktree_ids": ids, "field": "worktree_id" }))
+}
+
+/// An id the registry does not hold, for the cleanup methods, which do not declare
+/// `worktree_not_found`: a bad parameter.
+fn unknown_id(field: &str, ids: &[&str]) -> RpcError {
+    RpcError::new(ErrorKind::InvalidParams, "The worktree id is unknown.")
+        .with_details(json!({ "field": field, "worktree_ids": ids }))
+}
+
+fn git_unreadable() -> RpcError {
+    RpcError::new(
+        ErrorKind::InternalError,
+        "Git could not list the repository's worktrees.",
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Classification to the wire
+// ---------------------------------------------------------------------------
+
+/// Whether a check could not run or the directory is not there.
+fn is_unavailable(r: &Reason) -> bool {
+    matches!(
+        r,
+        Reason::DirectoryMissing
+            | Reason::PresenceUnknown
+            | Reason::ProtectionUnknown(_)
+            | Reason::IdleNotChecked
+            | Reason::IdleUnknown(_)
+            | Reason::ActivityUnknown(_)
+            | Reason::HeadNotObserved
+            | Reason::LocalDataUnknown(_)
+    )
+}
+
+/// The reason a not-ready worktree is `skipped`.
+fn removal_reason(c: &Classification) -> &'static str {
+    if c.reasons.iter().any(|r| matches!(r, Reason::InUse(_))) {
+        "busy"
+    } else if c.reasons.iter().any(is_unavailable) {
+        "unavailable"
+    } else {
+        "protected"
+    }
+}
+
+/// `blockers` of a preview: what stops removal whatever the user confirms.
+fn blockers_of(c: &Classification) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    let mut add = |b: &'static str| {
+        if !out.contains(&b) {
+            out.push(b);
+        }
+    };
+    if matches!(c.protection, Some(Protection::MainCheckout)) {
+        add("main");
+    }
+    if matches!(c.protection, Some(Protection::Locked)) {
+        add("locked");
+    }
+    for r in &c.reasons {
+        match r {
+            Reason::MainCheckout => add("main"),
+            Reason::Locked => add("locked"),
+            Reason::InUse(Busy::RecentChange) => add("changing"),
+            Reason::InUse(_) => add("busy"),
+            r if is_unavailable(r) => add("unavailable"),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn cleanup_group(g: Group) -> &'static str {
+    match g {
+        Group::Current => "current",
+        Group::ReadyToRemove => "ready_to_remove",
+        // Nothing unanswered is ever offered as ready; it stays visible for review.
+        Group::NeedsReview | Group::Unknown => "needs_review",
+    }
+}
+
+fn cleanup_reasons(c: &Classification) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    let mut add = |s: &'static str| {
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    for r in &c.reasons {
+        match r {
+            Reason::RecentActivity { .. } => add("recently_active"),
+            Reason::Inactive { .. } => add("idle_beyond_threshold"),
+            Reason::IncludedInTarget => add("integration_confirmed"),
+            Reason::MergeNotConfirmed => add("integration_unconfirmed"),
+            Reason::MergeNotChecked | Reason::MergeUnknown(_) | Reason::HeadMoved { .. } => {
+                add("integration_unknown");
+            }
+            Reason::LocalData(LocalItem::CommitsAtRisk) => add("commits_at_risk"),
+            Reason::LocalData(_) => add("local_data"),
+            Reason::IdleNotChecked | Reason::IdleUnknown(_) | Reason::ActivityUnknown(_) => {
+                add("activity_unknown");
+            }
+            Reason::InUse(_) => add("busy"),
+            Reason::DirectoryMissing
+            | Reason::PresenceUnknown
+            | Reason::ProtectionUnknown(_)
+            | Reason::HeadNotObserved
+            | Reason::LocalDataUnknown(_) => add("unavailable"),
+            Reason::MainCheckout | Reason::Locked => add("protected"),
+            Reason::NeverAdvanced | Reason::HistoryUnproven => add("new_branch_at_old_commit"),
+            Reason::IdleChecked | Reason::BranchAdvanced => {}
+        }
+    }
+    if c.protection.is_some() {
+        add("protected");
+    }
+    out
+}
+
+fn result_value(
+    id: &str,
+    path: &Path,
+    status: &str,
+    reason: Option<&str>,
+    estimated: u64,
+) -> Value {
+    json!({
+        "worktree_id": id,
+        "path": path.to_string_lossy(),
+        "status": status,
+        "reason": reason,
+        "estimated_bytes": estimated,
+        "measured_reclaimed_bytes": null,
+        "pending_free_bytes": 0,
+    })
+}
+
+/// How a normal-removal refusal reads on the wire: an error or a `skipped`/`failed`
+/// result with its reason.
+fn refusal(id: &str, refused: &remove::Refused) -> Result<(&'static str, &'static str), RpcError> {
+    match refused {
+        remove::Refused::NotReady(c) if c.protection.is_some() => Err(protected(
+            id,
+            "The main checkout and locked worktrees cannot be removed.",
+        )),
+        remove::Refused::NotReady(c) => Ok(("skipped", removal_reason(c))),
+        remove::Refused::NotRegistered => Ok(("skipped", "unavailable")),
+        remove::Refused::ListFailed(_) => Ok(("failed", "error")),
+    }
+}
+
+/// A force refusal is always a result, never an error: `worktrees.forceRemove` declares
+/// only `confirmation_mismatch`, and `RemovalReason` has the words for the rest.
+fn force_refusal(refused: &force::Refused) -> (&'static str, &'static str) {
+    match refused {
+        force::Refused::Blocked(reasons) => {
+            if reasons
+                .iter()
+                .any(|r| matches!(r, Reason::MainCheckout | Reason::Locked))
+            {
+                ("skipped", "protected")
+            } else if reasons.iter().any(|r| matches!(r, Reason::InUse(_))) {
+                ("skipped", "busy")
+            } else {
+                ("skipped", "unavailable")
+            }
+        }
+        force::Refused::NotRegistered => ("skipped", "unavailable"),
+        // Normal removal would work now: the worktree is no longer what was reviewed.
+        force::Refused::NotNeeded => ("skipped", "changed"),
+        force::Refused::ListFailed(_) | force::Refused::StateUnreadable(_) => ("failed", "error"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Preview
+// ---------------------------------------------------------------------------
+
+/// Counts for `local_data`. All four are `null` when Git could not say.
+fn local_data(git: &Git, path: &Path) -> Value {
+    let status = git.status(
+        path,
+        StatusOptions {
+            untracked: UntrackedMode::Normal,
+            ignored: true,
+        },
+    );
+    let Ok(status) = status else {
+        return json!({"staged_files": null, "unstaged_files": null,
+                      "untracked_files": null, "ignored_files": null});
+    };
+    let (mut staged, mut unstaged, mut untracked, mut ignored) = (0u64, 0u64, 0u64, 0u64);
+    for e in &status.entries {
+        match e {
+            StatusEntry::Changed {
+                index, worktree, ..
+            }
+            | StatusEntry::Renamed {
+                index, worktree, ..
+            }
+            | StatusEntry::Unmerged {
+                index, worktree, ..
+            } => {
+                staged += u64::from(*index != StatusCode::Unmodified);
+                unstaged += u64::from(*worktree != StatusCode::Unmodified);
+            }
+            StatusEntry::Untracked { .. } => untracked += 1,
+            StatusEntry::Ignored { .. } => ignored += 1,
+        }
+    }
+    json!({"staged_files": staged, "unstaged_files": unstaged,
+           "untracked_files": untracked, "ignored_files": ignored})
+}
+
+impl Server {
+    fn git_for_removal(&self) -> Git {
+        match &self.removal.env.git_home {
+            Some(home) => Git::new().scrubbed(home.clone()),
+            None => Git::new(),
+        }
+    }
+
+    fn remover<'a>(&self, clock: &'a SystemClock, settings: Settings) -> Remover<'a> {
+        let remover = match &self.removal.env.git_home {
+            Some(home) => Remover::scrubbed(home.clone(), clock),
+            None => Remover::inherit(clock),
+        }
+        .with_settings(settings);
+        match self.removal.env.idle.clone() {
+            Some(f) => remover.with_idle_probe(move |p, d, pol| f(p, d, pol)),
+            None => remover,
+        }
+    }
+
+    fn force_remover<'a>(&self, clock: &'a SystemClock, settings: Settings) -> ForceRemover<'a> {
+        let remover = match &self.removal.env.git_home {
+            Some(home) => ForceRemover::scrubbed(home.clone(), clock),
+            None => ForceRemover::inherit(clock),
+        }
+        .with_settings(settings);
+        match self.removal.env.idle.clone() {
+            Some(f) => remover.with_idle_probe(move |p, d, pol| f(p, d, pol)),
+            None => remover,
+        }
+    }
+
+    /// The repository's settings as the engines take them.
+    fn removal_settings(reg: &Registry, repo: &RepoRecord) -> Result<Settings, RpcError> {
+        let days = reg.resolve_setting(Some(&repo.id), "inactivity_days")?;
+        let policy = InactivityPolicy::from_settings(
+            days.app_default.and_then(|v| v.as_i64()),
+            days.repo_override.and_then(|v| v.as_i64()),
+        );
+        let target = reg
+            .resolve_setting(Some(&repo.id), "merge_target")?
+            .repo_override
+            .and_then(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned))
+            .map_or(TargetSpec::Auto, TargetSpec::Ref);
+        Ok(Settings {
+            policy,
+            target,
+            ..Settings::default()
+        })
+    }
+
+    /// The service does not touch a paused repository or one on an absent volume.
+    fn untouchable(repo: &RepoRecord) -> Option<Untouchable> {
+        if repo.management != Management::Enabled {
+            Some(Untouchable::Paused)
+        } else if reach(repo) == Reach::VolumeOffline {
+            Some(Untouchable::Offline)
+        } else {
+            None
+        }
+    }
+
+    fn subject(&self, id: &WorktreeId) -> Result<Subject, RpcError> {
+        let reg = self.registry();
+        let wt = reg.worktree(id)?.ok_or_else(|| not_found(&[id.as_str()]))?;
+        let repo = reg
+            .repo(&wt.repo)?
+            .ok_or_else(|| not_found(&[id.as_str()]))?;
+        let siblings = reg.worktrees(&repo.id)?;
+        let settings = Self::removal_settings(&reg, &repo)?;
+        Ok(Subject {
+            repo,
+            wt,
+            siblings,
+            settings,
+        })
+    }
+
+    fn preview_value(&self, s: &Subject, p: &Preview, review: Option<&ForceReview>) -> Value {
+        let c = &p.classification;
+        let nested: Vec<String> = review
+            .map(|r| {
+                r.risks
+                    .iter()
+                    .filter_map(|risk| match risk {
+                        Risk::NestedRepositories(paths) => Some(paths),
+                        _ => None,
+                    })
+                    .flatten()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        // A branch stays after removal, so its commits are not at risk. A detached HEAD's
+        // commit may be on no branch; how many is not counted, so the count is unknown.
+        let commits_at_risk = if p.branch.is_some() {
+            json!(0)
+        } else {
+            Value::Null
+        };
+        json!({
+            "worktree_id": s.id(),
+            "path": p.path.to_string_lossy(),
+            "local_data": local_data(&self.git_for_removal(), &p.path),
+            "commits_at_risk": commits_at_risk,
+            "blockers": blockers_of(c),
+            "nested_repositories": nested,
+            "estimated_reclaimable_bytes": s.estimate(),
+        })
+    }
+
+    // ---- worktrees.remove ---------------------------------------------------
+
+    pub(super) fn worktrees_remove(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
+        unknown_keys(call.params, &["worktree_id", "dry_run"], "")?;
+        let id = worktree_id_of(call.params.get("worktree_id"), "worktree_id")?;
+        let dry_run = dry_run_of(call.params)?;
+        // An id the registry no longer holds is a worktree that changed since the list.
+        let s = self.subject(&id).map_err(|e| {
+            if e.kind == ErrorKind::WorktreeNotFound {
+                changed(id.as_str())
+            } else {
+                e
+            }
+        })?;
+        match Self::untouchable(&s.repo) {
+            Some(Untouchable::Paused) => {
+                return Err(protected(id.as_str(), "The repository is paused."))
+            }
+            Some(Untouchable::Offline) => {
+                // Nothing can be read: say so, and do not touch Git or the disk.
+                let reason = (!dry_run).then_some("unavailable");
+                return Ok(Reply::ok(json!({
+                    "dry_run": dry_run,
+                    "preview": {
+                        "worktree_id": s.id(),
+                        "path": s.wt.path.to_string_lossy(),
+                        "local_data": {"staged_files": null, "unstaged_files": null,
+                                       "untracked_files": null, "ignored_files": null},
+                        "commits_at_risk": null,
+                        "blockers": ["unavailable"],
+                        "nested_repositories": [],
+                        "estimated_reclaimable_bytes": 0,
+                    },
+                    "result": reason.map(|r| result_value(s.id(), &s.wt.path, "skipped", Some(r), 0)),
+                })));
+            }
+            None => {}
+        }
+        let clock = SystemClock;
+        let remover = self.remover(&clock, s.settings.clone());
+        let req = s.request();
+
+        let preview = remover.preview(&req).map_err(|e| match e {
+            remove::Refused::NotRegistered => changed(id.as_str()),
+            _ => git_unreadable(),
+        })?;
+
+        if dry_run {
+            // Keep the force review of a worktree normal removal would refuse, so a later
+            // forceRemove confirms against what was shown.
+            let mut review = None;
+            if !preview.removable() && blockers_of(&preview.classification).is_empty() {
+                let forcer = self.force_remover(&clock, s.settings.clone());
+                if let Ok(r) = forcer.review(&req) {
+                    lock(&self.removal.reviews).insert(id.as_str().to_owned(), r.clone());
+                    review = Some(r);
+                }
+            }
+            return Ok(Reply::ok(json!({
+                "dry_run": true,
+                "preview": self.preview_value(&s, &preview, review.as_ref()),
+                "result": null,
+            })));
+        }
+
+        let estimate = s.estimate();
+        let (status, reason) = match Confirmation::from_preview(&preview) {
+            None => refusal(
+                id.as_str(),
+                &remove::Refused::NotReady(preview.classification.clone()),
+            )?,
+            Some(confirm) => match remover.remove(&req, &confirm) {
+                remove::Outcome::Removed(_) => ("removed", ""),
+                remove::Outcome::Refused(r) => refusal(id.as_str(), &r)?,
+                remove::Outcome::Withdrawn(_) => return Err(changed(id.as_str())),
+                remove::Outcome::Failed { .. } => ("failed", "git_refused"),
+            },
+        };
+        if status == "removed" {
+            lock(&self.removal.reviews).remove(id.as_str());
+        }
+        self.hint_repo(&s.repo.id);
+        let reason = (!reason.is_empty()).then_some(reason);
+        let estimated = if status == "removed" { estimate } else { 0 };
+        Ok(Reply::ok(json!({
+            "dry_run": false,
+            "preview": self.preview_value(&s, &preview, None),
+            "result": result_value(s.id(), &s.wt.path, status, reason, estimated),
+        })))
+    }
+
+    // ---- worktrees.forceRemove ----------------------------------------------
+
+    pub(super) fn worktrees_force_remove(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
+        unknown_keys(call.params, &["worktree_id", "confirm_path"], "")?;
+        let id = worktree_id_of(call.params.get("worktree_id"), "worktree_id")?;
+        let typed = match call.params.get("confirm_path") {
+            Some(Value::String(p)) if p.starts_with('/') => p.clone(),
+            _ => {
+                return Err(RpcError::invalid_params(
+                    "confirm_path",
+                    "Needs the absolute path of the worktree.",
+                ))
+            }
+        };
+        // No such worktree: the typed path cannot match one.
+        let s = self.subject(&id).map_err(|e| {
+            if e.kind == ErrorKind::WorktreeNotFound {
+                with_ids(
+                    RpcError::new(
+                        ErrorKind::ConfirmationMismatch,
+                        "No such worktree. Nothing was deleted.",
+                    ),
+                    &[id.as_str()],
+                )
+            } else {
+                e
+            }
+        })?;
+        let clock = SystemClock;
+        let forcer = self.force_remover(&clock, s.settings.clone());
+        let req = s.request();
+        let estimate = s.estimate();
+        let skipped = |status: &str, reason: &str| {
+            Reply::ok(json!({
+                "result": result_value(s.id(), &s.wt.path, status, Some(reason), 0),
+            }))
+        };
+
+        if let Some(why) = Self::untouchable(&s.repo) {
+            return Ok(skipped("skipped", why.reason()));
+        }
+        // The review the user was shown, if the daemon still holds it; else one made now.
+        let kept = lock(&self.removal.reviews).get(id.as_str()).cloned();
+        let review = match kept {
+            Some(r) => r,
+            None => match forcer.review(&req) {
+                Ok(r) => r,
+                Err(refused) => {
+                    let (status, reason) = force_refusal(&refused);
+                    return Ok(skipped(status, reason));
+                }
+            },
+        };
+        let Ok(confirm) = ForceConfirmation::new(&review, &typed) else {
+            return Err(with_ids(
+                RpcError::new(
+                    ErrorKind::ConfirmationMismatch,
+                    "The typed path does not match the worktree path. Nothing was deleted.",
+                ),
+                &[id.as_str()],
+            ));
+        };
+        lock(&self.removal.reviews).remove(id.as_str());
+
+        let (status, reason) = match forcer.force_remove(&req, &confirm) {
+            force::Outcome::Removed(_) => ("removed", None),
+            force::Outcome::Refused(r) => {
+                let (st, re) = force_refusal(&r);
+                (st, Some(re))
+            }
+            // The files are not what was reviewed. Nothing was deleted; review again.
+            force::Outcome::Withdrawn(_) => ("skipped", Some("changed")),
+            force::Outcome::Failed { .. } => ("failed", Some("git_refused")),
+        };
+        self.hint_repo(&s.repo.id);
+        let estimated = if status == "removed" { estimate } else { 0 };
+        Ok(Reply::ok(json!({
+            "result": result_value(s.id(), &s.wt.path, status, reason, estimated),
+        })))
+    }
+
+    // ---- cleanup.candidates -------------------------------------------------
+
+    pub(super) fn cleanup_candidates(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
+        unknown_keys(call.params, &["repo_id", "groups"], "")?;
+        let only = match call.params.get("repo_id") {
+            None => None,
+            Some(Value::String(s)) if id_with_prefix(s, "repo_") => Some(s.clone()),
+            Some(_) => return Err(RpcError::invalid_params("repo_id", "Needs a repo id.")),
+        };
+        let wanted: Vec<&str> = match call.params.get("groups") {
+            None => vec!["needs_review", "ready_to_remove"],
+            Some(Value::Array(list)) if !list.is_empty() => {
+                let mut out: Vec<&str> = Vec::new();
+                for g in list {
+                    match g.as_str() {
+                        Some(g @ ("current" | "needs_review" | "ready_to_remove"))
+                            if !out.contains(&g) =>
+                        {
+                            out.push(g);
+                        }
+                        _ => {
+                            return Err(RpcError::invalid_params(
+                                "groups",
+                                "Groups must be unique and known.",
+                            ))
+                        }
+                    }
+                }
+                out
+            }
+            Some(_) => {
+                return Err(RpcError::invalid_params(
+                    "groups",
+                    "Give at least one group.",
+                ))
+            }
+        };
+
+        // Registry first, with the lock held only for reading.
+        struct Entry {
+            repo: RepoRecord,
+            settings: Settings,
+            rows: Vec<(WorktreeRecord, Value)>,
+        }
+        let now = now_secs();
+        let mut entries = Vec::new();
+        {
+            let reg = self.registry();
+            let repos = match &only {
+                None => reg.repos()?,
+                Some(id) => vec![reg.repo(&RepoId::new(id.clone()))?.ok_or_else(|| {
+                    RpcError::new(ErrorKind::InvalidParams, "The repository id is unknown.")
+                        .with_details(json!({ "field": "repo_id", "repo_id": id }))
+                })?],
+            };
+            for repo in repos {
+                if repo.management != Management::Enabled || reach(&repo) == Reach::VolumeOffline {
+                    continue;
+                }
+                let settings = Self::removal_settings(&reg, &repo)?;
+                let mut rows = Vec::new();
+                for w in reg.worktrees(&repo.id)? {
+                    if w.admin_id.is_empty() {
+                        continue; // the main checkout is never a candidate
+                    }
+                    let value = super::repos::worktree_value(&reg, &repo, &w, now)?;
+                    rows.push((w, value));
+                }
+                entries.push(Entry {
+                    repo,
+                    settings,
+                    rows,
+                });
+            }
+        }
+
+        let clock = SystemClock;
+        let mut candidates = Vec::new();
+        let mut combined = 0u64;
+        for e in entries {
+            let items: Vec<Item> = e
+                .rows
+                .iter()
+                .map(|(w, _)| Item {
+                    repo_dir: e.repo.primary_path.clone(),
+                    worktree: w.path.clone(),
+                    last_activity: w.last_activity,
+                })
+                .collect();
+            let cleaner = Cleaner::new(self.remover(&clock, e.settings.clone()));
+            let offer = cleaner.offer(&items);
+            combined += cleaner.estimate(&offer.select_all()).reclaimable_bytes;
+            let mut by_path: BTreeMap<&Path, (&Classification, bool)> = BTreeMap::new();
+            for o in &offer.ready {
+                by_path.insert(&o.item.worktree, (&o.preview.classification, true));
+            }
+            for n in &offer.not_offered {
+                if let remove::Refused::NotReady(c) = &n.why {
+                    by_path.insert(&n.item.worktree, (c, false));
+                }
+            }
+            for (w, mut value) in e.rows {
+                let Some((c, selectable)) = by_path.get(w.path.as_path()) else {
+                    continue; // Git does not list it: not a candidate
+                };
+                let group = cleanup_group(c.group);
+                if !wanted.contains(&group) {
+                    continue;
+                }
+                value["cleanup"] = json!({ "group": group, "reasons": cleanup_reasons(c) });
+                candidates.push(json!({ "worktree": value, "selectable": *selectable }));
+            }
+        }
+        Ok(Reply::ok(json!({
+            "generated_at": rfc3339(now),
+            "candidates": candidates,
+            "combined_estimate_bytes": combined,
+        })))
+    }
+
+    // ---- cleanup.remove -----------------------------------------------------
+
+    pub(super) fn cleanup_remove(&self, call: &Call<'_>) -> Result<Reply, RpcError> {
+        unknown_keys(call.params, &["worktree_ids", "dry_run"], "")?;
+        let dry_run = dry_run_of(call.params)?;
+        let list = call
+            .params
+            .get("worktree_ids")
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty())
+            .ok_or_else(|| RpcError::invalid_params("worktree_ids", "Give at least one id."))?;
+        let mut ids: Vec<WorktreeId> = Vec::new();
+        for v in list {
+            let id = worktree_id_of(Some(v), "worktree_ids")?;
+            if ids.contains(&id) {
+                return Err(RpcError::invalid_params(
+                    "worktree_ids",
+                    "Ids must be unique.",
+                ));
+            }
+            ids.push(id);
+        }
+        let mut subjects = Vec::new();
+        let mut unknown: Vec<&str> = Vec::new();
+        for id in &ids {
+            match self.subject(id) {
+                Ok(s) => subjects.push(s),
+                Err(e) if e.kind == ErrorKind::WorktreeNotFound => unknown.push(id.as_str()),
+                Err(e) => return Err(e),
+            }
+        }
+        if !unknown.is_empty() {
+            return Err(unknown_id("worktree_ids", &unknown));
+        }
+
+        let mut removed = Vec::new();
+        let mut skipped = Vec::new();
+        let mut failed = Vec::new();
+        let mut combined = 0u64;
+        let clock = SystemClock;
+        let mut by_repo: BTreeMap<String, Vec<&Subject>> = BTreeMap::new();
+        for s in &subjects {
+            // A paused repository or an absent volume is skipped, not looked at.
+            if let Some(why) = Self::untouchable(&s.repo) {
+                skipped.push(result_value(
+                    s.id(),
+                    &s.wt.path,
+                    "skipped",
+                    Some(why.reason()),
+                    0,
+                ));
+                continue;
+            }
+            by_repo
+                .entry(s.repo.id.as_str().to_owned())
+                .or_default()
+                .push(s);
+        }
+        for group in by_repo.values() {
+            let repo = &group[0].repo;
+            let cleaner = Cleaner::new(self.remover(&clock, group[0].settings.clone()));
+            let items: Vec<Item> = group.iter().map(|s| s.item()).collect();
+            let offer = cleaner.offer(&items);
+            let subject_of = |path: &Path| group.iter().find(|s| s.wt.path == path).copied();
+            let skip = |s: &Subject, reason: &str| {
+                result_value(s.id(), &s.wt.path, "skipped", Some(reason), 0)
+            };
+            for n in &offer.not_offered {
+                let Some(s) = subject_of(&n.item.worktree) else {
+                    continue;
+                };
+                // A refusal that is an error elsewhere (main, locked) is a skip here: one
+                // entry never stops the others.
+                let (status, reason) = refusal(s.id(), &n.why).unwrap_or(("skipped", "protected"));
+                let v = result_value(s.id(), &s.wt.path, status, Some(reason), 0);
+                if status == "failed" {
+                    failed.push(v);
+                } else {
+                    skipped.push(v);
+                }
+            }
+            let selection = offer.select_all();
+            combined += cleaner.estimate(&selection).reclaimable_bytes;
+            if dry_run {
+                for o in &offer.ready {
+                    if let Some(s) = subject_of(&o.item.worktree) {
+                        removed.push(result_value(
+                            s.id(),
+                            &s.wt.path,
+                            "removed",
+                            None,
+                            s.estimate(),
+                        ));
+                    }
+                }
+                continue;
+            }
+            // Activity is read again now, not taken from the offer.
+            let report = cleaner.run(&selection, |path| {
+                let reg = lock(&self.registry);
+                reg.worktrees(&repo.id)
+                    .ok()?
+                    .into_iter()
+                    .find(|w| w.path == path)
+                    .and_then(|w| w.last_activity)
+            });
+            for r in &report.removed {
+                if let Some(s) = subject_of(&r.path) {
+                    removed.push(result_value(
+                        s.id(),
+                        &s.wt.path,
+                        "removed",
+                        None,
+                        s.estimate(),
+                    ));
+                }
+            }
+            for k in &report.skipped {
+                if let Some(s) = subject_of(&k.path) {
+                    let reason = match &k.why {
+                        SkipReason::Refused(remove::Refused::NotReady(c)) => removal_reason(c),
+                        SkipReason::Refused(remove::Refused::NotRegistered) => "unavailable",
+                        SkipReason::Refused(remove::Refused::ListFailed(_)) => "error",
+                        SkipReason::Withdrawn(_) => "changed",
+                    };
+                    skipped.push(skip(s, reason));
+                }
+            }
+            for f in &report.failed {
+                if let Some(s) = subject_of(&f.path) {
+                    failed.push(result_value(
+                        s.id(),
+                        &s.wt.path,
+                        "failed",
+                        Some("git_refused"),
+                        0,
+                    ));
+                }
+            }
+            self.hint_repo(&repo.id);
+        }
+        Ok(Reply::ok(json!({
+            "dry_run": dry_run,
+            "removed": removed,
+            "skipped": skipped,
+            "failed": failed,
+            "combined_estimate_bytes": combined,
+            "measured_reclaimed_bytes": 0,
+        })))
+    }
+}

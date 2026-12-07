@@ -1,0 +1,665 @@
+//! End-to-end wiring tests for the removal and cleanup methods (item WIRE-1).
+//!
+//! The real `Server` with the real engines and real Git, on disposable repositories in a
+//! temp directory. Git runs with an empty HOME and no global or system config. Replies are
+//! checked against `api/schema.json`. Plain Git is the oracle: a twin repository gets the
+//! same history and the same removal done by plain `git worktree remove`, and the Git state
+//! must match. The idle detector is replaced with a fixed answer (the real one is strict
+//! and answers unknown for processes a normal account cannot see); everything else is the
+//! daemon's own.
+
+use super::*;
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+use std::process::Command;
+use treepool_core::clone::idle::Idle;
+use treepool_core::types::{Capability, Support, VolumeId};
+
+use crate::enroll::Enroller;
+use crate::registry::WorktreeId;
+
+const DAY: i64 = 86_400;
+
+struct Sandbox {
+    root: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        std::fs::create_dir_all(root.join("db")).unwrap();
+        Sandbox { root, _dir: dir }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.root.join("home")
+    }
+
+    fn git(&self, cwd: &Path, args: &[&str]) -> String {
+        let out = Command::new("/usr/bin/git")
+            .args(args)
+            .current_dir(cwd)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", self.home())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .env("LC_ALL", "C")
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim_end().to_owned()
+    }
+
+    fn repo(&self, rel: &str) -> PathBuf {
+        let dir = self.root.join(rel);
+        std::fs::create_dir_all(&dir).unwrap();
+        self.git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("README"), "hello\n").unwrap();
+        self.git(&dir, &["add", "-A"]);
+        self.git(&dir, &["commit", "-q", "-m", "first"]);
+        dir
+    }
+
+    fn add_worktree(&self, repo: &Path, at: &Path, branch: &str) {
+        self.git(
+            repo,
+            &["worktree", "add", "-q", "-b", branch, at.to_str().unwrap()],
+        );
+    }
+
+    /// A linked worktree whose branch gained a commit and was merged into `main`: the one
+    /// shape that can be ready to remove.
+    fn merged(&self, repo: &Path, at: &Path, name: &str) {
+        self.add_worktree(repo, at, name);
+        std::fs::write(at.join(format!("{name}.txt")), "work\n").unwrap();
+        self.git(at, &["add", "-A"]);
+        self.git(at, &["commit", "-q", "-m", name]);
+        self.git(repo, &["merge", "-q", "--no-ff", "-m", name, name]);
+    }
+
+    /// A linked worktree with a commit that is not in `main` and an untracked file.
+    fn dirty(&self, repo: &Path, at: &Path, name: &str) {
+        self.add_worktree(repo, at, name);
+        std::fs::write(at.join(format!("{name}.txt")), "work\n").unwrap();
+        self.git(at, &["add", "-A"]);
+        self.git(at, &["commit", "-q", "-m", name]);
+        std::fs::write(at.join("notes.txt"), "mine\n").unwrap();
+    }
+
+    fn server(&self) -> Server {
+        let enroller = Enroller::with_probe(
+            treepool_core::git::Git::new().scrubbed(self.home()),
+            Box::new(|p| {
+                Ok(Capability {
+                    volume: VolumeId(std::fs::metadata(p).unwrap().dev()),
+                    support: Support::Supported,
+                })
+            }),
+        );
+        Server::new(Registry::open(&self.root.join("db/registry.db")).unwrap())
+            .with_enroller(enroller)
+            .with_socket_path(self.root.join("run/t.sock"))
+            .with_removal_env(RemovalEnv {
+                git_home: Some(self.home()),
+                idle: Some(Arc::new(|_, _, _| Idle::Yes)),
+            })
+    }
+
+    /// Every worktree path Git lists for `repo`, and the local branches.
+    fn git_state(&self, repo: &Path) -> (Vec<String>, Vec<String>) {
+        let listed = self
+            .git(repo, &["worktree", "list", "--porcelain"])
+            .lines()
+            .filter_map(|l| l.strip_prefix("worktree "))
+            .map(|p| p.replace(repo.to_str().unwrap(), "<repo>"))
+            .collect();
+        let branches = self
+            .git(repo, &["branch", "--format=%(refname:short)"])
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        (listed, branches)
+    }
+}
+
+fn req(id: i64, method: &str, params: Value) -> String {
+    json!({"jsonrpc": "2.0", "treepool": API_VERSION, "id": id, "method": method, "params": params})
+        .to_string()
+}
+
+fn schema() -> Value {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../api/schema.json");
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+}
+
+/// Send one request and check the reply against the schema.
+fn rpc(server: &Server, method: &str, params: Value) -> Value {
+    let (conn, _rx) = server.connect();
+    let out = server.handle_line(&conn, &req(1, method, params));
+    assert_eq!(out.lines.len(), 1);
+    let reply: Value = serde_json::from_str(&out.lines[0]).unwrap();
+    let s = schema();
+    let composed = if reply.get("error").is_some() {
+        json!({"$schema": "https://json-schema.org/draft/2020-12/schema",
+               "$defs": s["$defs"], "allOf": [{"$ref": "#/$defs/ErrorResponse"}]})
+    } else {
+        json!({"$schema": "https://json-schema.org/draft/2020-12/schema",
+               "$defs": s["$defs"], "allOf": [{"$ref": "#/$defs/Response",
+               "properties": {"result": s["x-methods"][method]["result"]}}]})
+    };
+    let v = jsonschema::validator_for(&composed).unwrap();
+    let bad: Vec<String> = v
+        .iter_errors(&reply)
+        .map(|e| format!("{e} at {}", e.instance_path()))
+        .collect();
+    assert!(bad.is_empty(), "{method}: {bad:?}\n{reply}");
+    reply
+}
+
+fn ok(server: &Server, method: &str, params: Value) -> Value {
+    let reply = rpc(server, method, params);
+    assert!(reply.get("error").is_none(), "{method}: {reply}");
+    reply["result"].clone()
+}
+
+fn err_kind(server: &Server, method: &str, params: Value) -> String {
+    let reply = rpc(server, method, params);
+    reply["error"]["data"]["kind"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{method} should fail: {reply}"))
+        .to_owned()
+}
+
+/// Enroll `main`, mark every linked worktree as quiet for 40 days, and return the
+/// repository id and a path-to-id map of its worktrees.
+fn enroll(server: &Server, main: &Path) -> (String, std::collections::BTreeMap<PathBuf, String>) {
+    let r = ok(
+        server,
+        "repos.enroll",
+        json!({"path": main.to_str().unwrap()}),
+    );
+    let repo = r["repo"]["id"].as_str().unwrap().to_owned();
+    let list = ok(server, "worktrees.list", json!({"repo_id": repo}));
+    let mut ids = std::collections::BTreeMap::new();
+    for w in list["worktrees"].as_array().unwrap() {
+        ids.insert(
+            PathBuf::from(w["path"].as_str().unwrap()),
+            w["id"].as_str().unwrap().to_owned(),
+        );
+    }
+    let quiet = repos::now_secs() - 40 * DAY;
+    let mut reg = server.registry();
+    for id in ids.values() {
+        reg.set_last_activity(&WorktreeId::new(id.clone()), Some(quiet))
+            .unwrap();
+    }
+    drop(reg);
+    (repo, ids)
+}
+
+// ---- the wiring -------------------------------------------------------------
+
+#[test]
+fn every_method_has_a_handler() {
+    assert!(
+        HANDLERS.iter().all(|(_, h)| h.is_some()),
+        "a method answers not_implemented"
+    );
+}
+
+// ---- normal removal, end to end ---------------------------------------------
+
+#[test]
+fn preview_then_remove_leaves_the_same_git_state_as_plain_git() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let done = sb.root.join("wts/done");
+    sb.merged(&main, &done, "done");
+    // The twin gets the same history and a plain `git worktree remove`.
+    let twin = sb.repo("twin");
+    let twin_done = sb.root.join("wts/twin-done");
+    sb.merged(&twin, &twin_done, "done");
+
+    let server = sb.server();
+    let (repo, ids) = enroll(&server, &main);
+    let id = &ids[&done];
+
+    // Preview: nothing changes.
+    let before = sb.git_state(&main);
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    assert_eq!(p["dry_run"], true);
+    assert_eq!(p["result"], Value::Null);
+    assert_eq!(p["preview"]["worktree_id"], *id);
+    assert_eq!(p["preview"]["path"], done.to_str().unwrap());
+    assert_eq!(p["preview"]["blockers"], json!([]));
+    assert_eq!(
+        p["preview"]["local_data"],
+        json!({"staged_files": 0, "unstaged_files": 0, "untracked_files": 0, "ignored_files": 0})
+    );
+    assert!(done.join("done.txt").is_file());
+    assert_eq!(sb.git_state(&main), before);
+
+    // The cleanup list offers it as ready and selectable.
+    let c = ok(&server, "cleanup.candidates", json!({"repo_id": repo}));
+    let rows = c["candidates"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{c}");
+    assert_eq!(rows[0]["worktree"]["id"], *id);
+    assert_eq!(rows[0]["worktree"]["cleanup"]["group"], "ready_to_remove");
+    assert_eq!(rows[0]["selectable"], true);
+
+    // Remove.
+    let r = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
+    assert_eq!(r["dry_run"], false);
+    assert_eq!(r["result"]["status"], "removed", "{r}");
+    assert_eq!(r["result"]["reason"], Value::Null);
+    assert!(!done.exists(), "directory gone");
+
+    // Plain Git does the same on the twin; the Git state matches.
+    sb.git(&twin, &["worktree", "remove", twin_done.to_str().unwrap()]);
+    let (listed, branches) = sb.git_state(&main);
+    let (twin_listed, twin_branches) = sb.git_state(&twin);
+    assert_eq!(listed, vec!["<repo>".to_owned()]);
+    assert_eq!(twin_listed, vec!["<repo>".to_owned()]);
+    assert_eq!(
+        branches, twin_branches,
+        "the branch is kept, as plain Git keeps it"
+    );
+    assert!(branches.contains(&"done".to_owned()));
+    assert_eq!(sb.git(&main, &["status", "--porcelain"]), "");
+
+    // The registry is not written by the handler; the next pass observes the removal.
+    assert!(server
+        .registry()
+        .worktree(&WorktreeId::new(id.clone()))
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn normal_removal_refuses_what_it_should_and_changes_nothing() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let dirty = sb.root.join("wts/dirty");
+    sb.dirty(&main, &dirty, "dirty");
+    let locked = sb.root.join("wts/held");
+    sb.merged(&main, &locked, "held");
+    sb.git(&main, &["worktree", "lock", locked.to_str().unwrap()]);
+
+    let server = sb.server();
+    let (_repo, ids) = enroll(&server, &main);
+    let before = sb.git_state(&main);
+
+    // Local files and unmerged work: skipped, kept for review. The preview names the data.
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&dirty], "dry_run": true}),
+    );
+    assert_eq!(p["preview"]["local_data"]["untracked_files"], 1);
+    assert_eq!(p["preview"]["blockers"], json!([]));
+    let r = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&dirty]}),
+    );
+    assert_eq!(r["result"]["status"], "skipped");
+    assert_eq!(r["result"]["reason"], "protected");
+    assert!(dirty.join("notes.txt").is_file());
+
+    // Main checkout and locked worktrees: the protected error, in a dry run's blockers too.
+    assert_eq!(
+        err_kind(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": ids[&main]})
+        ),
+        "protected"
+    );
+    let m = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&main], "dry_run": true}),
+    );
+    assert_eq!(m["preview"]["blockers"], json!(["main"]));
+    assert_eq!(
+        err_kind(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": ids[&locked]})
+        ),
+        "protected"
+    );
+    assert!(locked.is_dir() && main.join("README").is_file());
+
+    // Unknown id and a bad request.
+    assert_eq!(
+        err_kind(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": "wt_nope"})
+        ),
+        "changed"
+    );
+    assert_eq!(
+        err_kind(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": ids[&dirty], "dry_run": "yes"})
+        ),
+        "invalid_params"
+    );
+    assert_eq!(sb.git_state(&main), before);
+}
+
+#[test]
+fn a_paused_repository_is_not_touched() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let done = sb.root.join("wts/done");
+    sb.merged(&main, &done, "done");
+    let server = sb.server();
+    let (repo, ids) = enroll(&server, &main);
+    ok(&server, "repos.pause", json!({"repo_id": repo}));
+
+    assert_eq!(
+        err_kind(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": ids[&done]})
+        ),
+        "protected"
+    );
+    let r = ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": [ids[&done]]}),
+    );
+    assert_eq!(r["removed"], json!([]));
+    assert_eq!(r["skipped"][0]["reason"], "protected");
+    let f = ok(
+        &server,
+        "worktrees.forceRemove",
+        json!({"worktree_id": ids[&done], "confirm_path": done.to_str().unwrap()}),
+    );
+    assert_eq!(f["result"]["status"], "skipped");
+    assert_eq!(f["result"]["reason"], "protected");
+    assert!(done.join("done.txt").is_file());
+    // Paused repositories are not offered for cleanup.
+    let c = ok(&server, "cleanup.candidates", json!({}));
+    assert_eq!(c["candidates"], json!([]));
+}
+
+/// Every error a handler answers is one the schema declares for that method (or a
+/// transport error), so a client written from the schema can handle it.
+#[test]
+fn errors_are_the_kinds_the_schema_declares() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let dirty = sb.root.join("wts/dirty");
+    sb.dirty(&main, &dirty, "dirty");
+    let server = sb.server();
+    let (_repo, ids) = enroll(&server, &main);
+    let s = schema();
+    let declared = |method: &str, kind: &str| {
+        s["x-methods"][method]["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k == kind)
+            || s["x-transport-errors"].as_array().unwrap().iter().any(|k| k == kind)
+            // Malformed params are `invalid_params` for every method.
+            || kind == "invalid_params"
+    };
+    for (method, params) in [
+        ("worktrees.remove", json!({"worktree_id": "wt_nope"})),
+        ("worktrees.remove", json!({"worktree_id": ids[&main]})),
+        (
+            "worktrees.forceRemove",
+            json!({"worktree_id": "wt_nope", "confirm_path": "/x"}),
+        ),
+        (
+            "worktrees.forceRemove",
+            json!({"worktree_id": ids[&dirty], "confirm_path": "/x"}),
+        ),
+        (
+            "worktrees.forceRemove",
+            json!({"worktree_id": ids[&main], "confirm_path": "/x"}),
+        ),
+        ("cleanup.candidates", json!({"repo_id": "repo_nope"})),
+        ("cleanup.remove", json!({"worktree_ids": ["wt_nope"]})),
+    ] {
+        let reply = rpc(&server, method, params.clone());
+        if let Some(kind) = reply["error"]["data"]["kind"].as_str() {
+            assert!(
+                declared(method, kind),
+                "{method} {params}: undeclared {kind}"
+            );
+        }
+    }
+}
+
+// ---- force removal ----------------------------------------------------------
+
+#[test]
+fn force_on_a_dirty_worktree_needs_the_exact_path() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let dirty = sb.root.join("wts/dirty");
+    sb.dirty(&main, &dirty, "dirty");
+    let server = sb.server();
+    let (_repo, ids) = enroll(&server, &main);
+    let id = &ids[&dirty];
+
+    // Without a confirmation, or with the wrong one, nothing is deleted.
+    for typed in [
+        "/not/the/path",
+        &format!("{}/", dirty.to_str().unwrap()),
+        "/",
+    ] {
+        assert_eq!(
+            err_kind(
+                &server,
+                "worktrees.forceRemove",
+                json!({"worktree_id": id, "confirm_path": typed})
+            ),
+            "confirmation_mismatch",
+            "{typed}"
+        );
+    }
+    assert_eq!(
+        err_kind(&server, "worktrees.forceRemove", json!({"worktree_id": id})),
+        "invalid_params"
+    );
+    assert_eq!(
+        err_kind(
+            &server,
+            "worktrees.forceRemove",
+            json!({"worktree_id": id, "confirm_path": "relative"})
+        ),
+        "invalid_params"
+    );
+    assert!(dirty.join("notes.txt").is_file(), "still there");
+    assert!(sb.git(&main, &["worktree", "list"]).contains("dirty"));
+
+    // The review the user was shown binds the confirmation: an edit after the preview
+    // withdraws the removal.
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    assert_eq!(p["preview"]["local_data"]["untracked_files"], 1);
+    std::fs::write(dirty.join("notes.txt"), "edited after the preview\n").unwrap();
+    let w = ok(
+        &server,
+        "worktrees.forceRemove",
+        json!({"worktree_id": id, "confirm_path": dirty.to_str().unwrap()}),
+    );
+    assert_eq!(w["result"]["status"], "skipped");
+    assert_eq!(w["result"]["reason"], "changed");
+    assert!(
+        dirty.join("notes.txt").is_file(),
+        "withdrawn, nothing deleted"
+    );
+
+    // Reviewed again and typed exactly: removed, and the branch stays.
+    ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    let r = ok(
+        &server,
+        "worktrees.forceRemove",
+        json!({"worktree_id": id, "confirm_path": dirty.to_str().unwrap()}),
+    );
+    assert_eq!(r["result"]["status"], "removed", "{r}");
+    assert!(!dirty.exists());
+    let (listed, branches) = sb.git_state(&main);
+    assert_eq!(listed, vec!["<repo>".to_owned()]);
+    assert!(branches.contains(&"dirty".to_owned()), "branch kept");
+}
+
+#[test]
+fn force_is_refused_for_main_and_for_a_worktree_normal_removal_can_take() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let done = sb.root.join("wts/done");
+    sb.merged(&main, &done, "done");
+    let server = sb.server();
+    let (_repo, ids) = enroll(&server, &main);
+
+    let m = ok(
+        &server,
+        "worktrees.forceRemove",
+        json!({"worktree_id": ids[&main], "confirm_path": main.to_str().unwrap()}),
+    );
+    assert_eq!(m["result"]["status"], "skipped");
+    assert_eq!(m["result"]["reason"], "protected");
+    assert!(main.join("README").is_file());
+    // Nothing to force: normal removal works, so force does not run.
+    let r = ok(
+        &server,
+        "worktrees.forceRemove",
+        json!({"worktree_id": ids[&done], "confirm_path": done.to_str().unwrap()}),
+    );
+    assert_eq!(r["result"]["status"], "skipped");
+    assert!(done.join("done.txt").is_file());
+}
+
+// ---- cleanup ----------------------------------------------------------------
+
+#[test]
+fn cleanup_offers_and_removes_only_what_is_ready() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let a = sb.root.join("wts/a");
+    let b = sb.root.join("wts/b");
+    let dirty = sb.root.join("wts/dirty");
+    sb.merged(&main, &a, "a");
+    sb.merged(&main, &b, "b");
+    sb.dirty(&main, &dirty, "dirty");
+    let server = sb.server();
+    let (repo, ids) = enroll(&server, &main);
+
+    let c = ok(&server, "cleanup.candidates", json!({"repo_id": repo}));
+    let by_path = |path: &Path| -> Value {
+        c["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["worktree"]["path"] == path.to_str().unwrap())
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    assert_eq!(
+        by_path(&a)["worktree"]["cleanup"]["group"],
+        "ready_to_remove"
+    );
+    assert_eq!(by_path(&a)["selectable"], true);
+    assert_eq!(
+        by_path(&dirty)["worktree"]["cleanup"]["group"],
+        "needs_review"
+    );
+    assert_eq!(by_path(&dirty)["selectable"], false);
+    assert_eq!(
+        by_path(&main),
+        Value::Null,
+        "the main checkout is not a candidate"
+    );
+    // The group filter, and a bad one.
+    let ready = ok(
+        &server,
+        "cleanup.candidates",
+        json!({"groups": ["ready_to_remove"]}),
+    );
+    assert_eq!(ready["candidates"].as_array().unwrap().len(), 2);
+    for bad in [
+        json!([]),
+        json!(["ready_to_remove", "ready_to_remove"]),
+        json!(["nope"]),
+    ] {
+        assert_eq!(
+            err_kind(&server, "cleanup.candidates", json!({"groups": bad})),
+            "invalid_params"
+        );
+    }
+
+    // Preview of a selection that includes the dirty one: nothing is removed.
+    let all = json!([ids[&a], ids[&b], ids[&dirty]]);
+    let p = ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": all, "dry_run": true}),
+    );
+    assert_eq!(p["dry_run"], true);
+    assert_eq!(p["removed"].as_array().unwrap().len(), 2);
+    assert_eq!(p["skipped"].as_array().unwrap().len(), 1);
+    assert_eq!(p["skipped"][0]["worktree_id"], ids[&dirty]);
+    assert!(a.is_dir() && b.is_dir() && dirty.is_dir());
+
+    // The real run removes the two and leaves the dirty one.
+    let r = ok(&server, "cleanup.remove", json!({"worktree_ids": all}));
+    assert_eq!(r["dry_run"], false);
+    assert_eq!(r["removed"].as_array().unwrap().len(), 2, "{r}");
+    assert_eq!(r["skipped"][0]["worktree_id"], ids[&dirty]);
+    assert_eq!(r["skipped"][0]["reason"], "protected");
+    assert_eq!(r["failed"], json!([]));
+    assert!(!a.exists() && !b.exists());
+    assert!(dirty.join("notes.txt").is_file());
+    let (listed, branches) = sb.git_state(&main);
+    assert_eq!(listed.len(), 2, "main and the dirty worktree: {listed:?}");
+    assert!(branches.contains(&"a".to_owned()) && branches.contains(&"b".to_owned()));
+
+    // Bad requests.
+    assert_eq!(
+        err_kind(&server, "cleanup.remove", json!({"worktree_ids": []})),
+        "invalid_params"
+    );
+    assert_eq!(
+        err_kind(
+            &server,
+            "cleanup.remove",
+            json!({"worktree_ids": ["wt_nope"]})
+        ),
+        "invalid_params"
+    );
+}
