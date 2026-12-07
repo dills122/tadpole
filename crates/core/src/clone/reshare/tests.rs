@@ -1458,6 +1458,10 @@ impl MapChild {
         self.step("map", "mapped");
     }
 
+    fn pid(&self) -> i32 {
+        self.child.lock().unwrap().id() as i32
+    }
+
     /// Stores the marker through the mapping (flushing it if asked to).
     fn store(&self) {
         self.step("store", "stored");
@@ -1553,6 +1557,32 @@ fn e18_mmap_child() {
         // SAFETY: the region mapped above, once.
         unsafe { libc::munmap(map, len) };
     }
+}
+
+/// Does `pid` still have an open descriptor on the file `id`? A probe that
+/// claims "closed descriptor" must show this is false before it scans.
+fn pid_has_fd_on(pid: i32, id: FileId) -> bool {
+    let Ok(Some(fds)) = list_fds(pid) else {
+        return false;
+    };
+    fds.iter()
+        .filter(|f| f.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32)
+        .any(|fd| {
+            // SAFETY: plain data; all-zero is valid.
+            let mut info: VnodeFdInfo = unsafe { std::mem::zeroed() };
+            let size = std::mem::size_of::<VnodeFdInfo>() as libc::c_int;
+            // SAFETY: `info` is `size` writable bytes.
+            let got = unsafe {
+                libc::proc_pidfdinfo(
+                    pid,
+                    fd.proc_fd,
+                    PROC_PIDFDVNODEINFO,
+                    (&raw mut info).cast(),
+                    size,
+                )
+            };
+            got == size && (info.pvi.vi_stat.vst_dev, info.pvi.vi_stat.vst_ino) == id
+        })
 }
 
 const MAP_MARKER: &[u8] = b"<e18-marker>";
@@ -1844,6 +1874,10 @@ fn the_scan_sees_a_closed_descriptor_mapping_the_idle_detector_does_not() {
     );
     eprintln!("e18 idle detector with a closed-fd mapping present: strict {strict:?}, lenient {lenient:?}");
     let id = file_id(&snap(&s.path(A)).unwrap());
+    assert!(
+        !pid_has_fd_on(w.pid(), id),
+        "the writer must hold no descriptor on the file, or this tests the descriptor scan"
+    );
     let ids: HashSet<FileId> = std::iter::once(id).collect();
     let scan = scan_holders(&ids, true);
     w.exit();
@@ -2147,12 +2181,16 @@ fn record_e18_libproc_coverage() {
     //    closed-descriptor writable mapping of the probe file.
     let mine = MapChild::start(&probe_file, MAP_MARKER, MAP_OFFSET, true);
     mine.map();
+    let own_fd_retained = pid_has_fd_on(mine.pid(), id);
     let own_writer = scan_holders(&ids, true).held.contains(&id);
     mine.exit();
 
     let (platform, platform_note) = {
         use std::io::{BufRead, BufReader};
-        let script = "import mmap,sys\nf=open(sys.argv[1],'r+b')\nm=mmap.mmap(f.fileno(),0)\nf.close()\nprint('ready',flush=True)\nsys.stdin.readline()\n";
+        // `mmap.mmap` keeps a duplicate of the descriptor, so it would not be a
+        // closed-descriptor mapping. Call mmap(2) through ctypes instead, close
+        // the file, and let the parent verify that no descriptor is left.
+        let script = "import ctypes,sys,os\nl=ctypes.CDLL(None)\nl.mmap.restype=ctypes.c_void_p\nl.mmap.argtypes=[ctypes.c_void_p,ctypes.c_size_t,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_longlong]\nf=open(sys.argv[1],'r+b')\nn=os.fstat(f.fileno()).st_size\np=l.mmap(None,n,3,1,f.fileno(),0)\nf.close()\nif p is None or p==(1<<64)-1: sys.exit(3)\nprint('ready',flush=True)\nsys.stdin.readline()\n";
         match std::process::Command::new("/usr/bin/python3")
             .args(["-I", "-c", script])
             .arg(&probe_file)
@@ -2170,12 +2208,15 @@ fn record_e18_libproc_coverage() {
                 let pid = child.id() as i32;
                 let result = if ready {
                     let (class, name) = path_class(pid);
+                    let retained = pid_has_fd_on(pid, id);
                     let held = scan_holders(&ids, true).held.contains(&id);
                     let row = probe_pid(pid, me);
                     (
-                        Some(held),
+                        // A probe that still holds a descriptor proves nothing
+                        // about mappings: no verdict.
+                        (!retained).then_some(held),
                         format!(
-                            "class {class}, name {name}, region_first {}, regions {}, listfds {}",
+                            "descriptor retained on the probe file: {retained}; class {class}, name {name}, region_first {}, regions {}, listfds {}",
                             row.region_first, row.regions, row.listfds
                         ),
                     )
@@ -2247,6 +2288,10 @@ fn record_e18_libproc_coverage() {
             scan_strict.broken,
             scan_strict.inconclusive()
         ),
+    );
+    put(
+        "test_binary_child_descriptor_retained",
+        own_fd_retained.to_string(),
     );
     put(
         "scan_sees_closed_fd_mapping_in_test_binary_child",
