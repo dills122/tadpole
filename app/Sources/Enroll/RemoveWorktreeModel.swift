@@ -116,11 +116,12 @@ public final class RemoveWorktreeModel {
 
     /// Sends the real removal, only from a review with no blockers.
     public func confirm() async {
-        guard case .reviewing(let review) = phase, review.canConfirm, let id = worktreeId else { return }
+        guard case .reviewing(let review) = phase, review.canConfirm else { return }
         phase = .removing
         let mine = session
         do {
-            let r = try await performer.remove(worktreeId: id, dryRun: false)
+            // The id that was reviewed, so what is removed is what was shown.
+            let r = try await performer.remove(worktreeId: review.worktreeId, dryRun: false)
             guard mine == session else { return }
             phase = .finished(Self.outcome(r, path: review.path))
         } catch {

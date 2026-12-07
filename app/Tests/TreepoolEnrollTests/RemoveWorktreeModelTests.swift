@@ -125,10 +125,14 @@ final class RemoveWorktreeStalePreviewTests: XCTestCase {
         private var waiting: [CheckedContinuation<Void, Never>] = []
         private func park(_ c: CheckedContinuation<Void, Never>) { lock.lock(); waiting.append(c); lock.unlock() }
         private func take(_ n: Int) -> CheckedContinuation<Void, Never> { lock.lock(); defer { lock.unlock() }; return waiting.remove(at: n) }
+        private var _last: String?
+        private func note(_ id: String) { lock.lock(); _last = id; lock.unlock() }
+        var lastId: String? { lock.lock(); defer { lock.unlock() }; return _last }
         var parked: Int { lock.lock(); defer { lock.unlock() }; return waiting.count }
         func release(_ n: Int) { take(n).resume() }
 
         func remove(worktreeId: String, dryRun: Bool) async throws -> WorktreeRemoveResult {
+            note(worktreeId)
             await withCheckedContinuation { park($0) }
             return try golden("worktrees.remove") { r in
                 var p = r["preview"] as! [String: Any]
@@ -155,6 +159,12 @@ final class RemoveWorktreeStalePreviewTests: XCTestCase {
         XCTAssertEqual(r.worktreeId, "wt_b")
         XCTAssertEqual(r.path, "/path/of/wt_b")
         XCTAssertEqual(m.worktreeId, "wt_b")
+        // Confirm removes the worktree that was reviewed.
+        let confirm = Task { await m.confirm() }
+        await waitUntil { g.parked == 1 }
+        XCTAssertEqual(g.lastId, "wt_b")
+        g.release(0)
+        await confirm.value
     }
 
     func testALatePreviewDoesNotReopenAClosedDialog() async {
