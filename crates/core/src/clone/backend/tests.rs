@@ -10,7 +10,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
 use treepool_conformance::physical::{cohort, IsolatedVolume, REQUIRE_VOLUME_ENV};
 
 static N: AtomicU64 = AtomicU64::new(0);
@@ -2830,7 +2829,8 @@ fn colliding_names_of_different_sizes_or_kinds_equal_plain_git() {
 }
 
 // ---------------------------------------------------------------------------
-// E1b: trusting a matching source stat (Git's own rule)
+// E1b: sources whose index is clean and old (the case a stat-trust shortcut
+// would have taken). Bytes are still verified, so none of these may differ.
 // ---------------------------------------------------------------------------
 
 /// A fixture with `n` extra small files in a few directories, committed.
@@ -2862,55 +2862,28 @@ fn age_the_source_index(fx: &Fx) {
     fx.g(&fx.main, &["update-index", "--chmod=+x", "bin/run.sh"]);
 }
 
-fn trusted_clones_of(b: &CloneBackend, fx: &Fx, name: &str) -> (usize, PathBuf) {
-    TRUSTED.with(|n| n.set(0));
-    let view = created(
+fn create_in(b: &CloneBackend, fx: &Fx, name: &str) -> PathBuf {
+    created(
         b.create(&fx.detached(name), &CreateOptions::default())
             .unwrap(),
-    );
-    (TRUSTED.with(std::cell::Cell::get), view.path)
+    )
+    .path
 }
 
 #[test]
-fn a_clean_aged_source_is_trusted_and_the_tree_equals_plain_git() {
+fn a_clean_aged_source_of_many_files_equals_plain_git() {
     for mode in MODES {
-        let fx = fx_many("trust-clean", 200);
+        let fx = fx_many("aged-clean", 200);
         age_the_source_index(&fx);
         let b = fx.backend_with(mode);
-        let (trusted, path) = trusted_clones_of(&b, &fx, "t");
-        // Every regular file of the clone set qualifies (the index is clean and
-        // old); the empty file is cloned too, so allow a little slack either way.
-        assert!(
-            trusted >= 200,
-            "{mode:?}: only {trusted} files were trusted"
-        );
+        let path = create_in(&b, &fx, "t");
         assert_same_as_plain_git(&fx, &path);
         assert_no_leftovers(&fx);
     }
 }
 
 #[test]
-fn a_racily_clean_source_is_hashed_not_trusted() {
-    for mode in MODES {
-        // The index file is older than the entries it holds: Git cannot tell a
-        // later write from the recorded one, so it re-reads. So must we.
-        let fx = fx_many("trust-racy", 200);
-        let index = fx.main.join(".git/index");
-        fs::File::options()
-            .write(true)
-            .open(&index)
-            .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(3600))
-            .unwrap();
-        let b = fx.backend_with(mode);
-        let (trusted, path) = trusted_clones_of(&b, &fx, "t");
-        assert_eq!(trusted, 0, "{mode:?}: a racy entry was trusted");
-        assert_same_as_plain_git(&fx, &path);
-    }
-}
-
-#[test]
-fn a_dirty_source_never_leaks_its_bytes_into_the_new_worktree() {
+fn a_dirty_aged_source_never_leaks_its_bytes_into_the_new_worktree() {
     for mode in MODES {
         let fx = fx_many("trust-dirty", 200);
         age_the_source_index(&fx);
@@ -2941,10 +2914,7 @@ fn a_dirty_source_never_leaks_its_bytes_into_the_new_worktree() {
         )
         .unwrap();
         let b = fx.backend_with(mode);
-        let (trusted, path) = trusted_clones_of(&b, &fx, "t");
-        let total = fx.g(&fx.main, &["ls-files"]).lines().count();
-        // Everything but the four files that were touched is trusted.
-        assert_eq!(trusted, total - 4, "{mode:?}");
+        let path = create_in(&b, &fx, "t");
         // The new worktree holds the committed bytes everywhere.
         assert_same_as_plain_git(&fx, &path);
         for rel in [
@@ -2976,4 +2946,76 @@ fn committed(fx: &Fx, rel: &str) -> Vec<u8> {
         .unwrap();
     assert!(out.status.success());
     out.stdout
+}
+
+#[test]
+fn a_clean_aged_source_with_a_normalized_file_still_gets_the_committed_bytes() {
+    // Review of PR 88: `text eol=lf` is an eligible attribute. A CRLF file added
+    // under it is stored as LF; the source keeps its CRLF bytes, and Git's index
+    // stat for it is the CRLF file's stat. A stat match does not make the raw
+    // source the blob, so the new worktree must still get the LF bytes.
+    for mode in MODES {
+        let fx = fx_many("trust-normalized", 200);
+        fs::create_dir_all(fx.main.join("crlf")).unwrap();
+        fs::write(fx.main.join(".gitattributes"), "crlf/* text eol=lf\n").unwrap();
+        fs::write(fx.main.join("crlf/a.txt"), b"one\r\ntwo\r\n").unwrap();
+        fx.g(&fx.main, &["add", "-A"]);
+        fx.g(&fx.main, &["commit", "-q", "-m", "normalized"]);
+        let head = CommitId::new(fx.g(&fx.main, &["rev-parse", "HEAD"]));
+        let fx = Fx { commit: head, ..fx };
+        assert_eq!(committed(&fx, "crlf/a.txt"), b"one\ntwo\n");
+        assert_eq!(
+            fs::read(fx.main.join("crlf/a.txt")).unwrap(),
+            b"one\r\ntwo\r\n"
+        );
+        age_the_source_index(&fx);
+        let b = fx.backend_with(mode);
+        let path = create_in(&b, &fx, "t");
+        assert_eq!(
+            fs::read(path.join("crlf/a.txt")).unwrap(),
+            b"one\ntwo\n",
+            "{mode:?}: the source's CRLF bytes were passed off as the committed blob"
+        );
+        assert_same_as_plain_git(&fx, &path);
+    }
+}
+
+#[test]
+fn a_source_side_clean_filter_is_seen_by_eligibility_and_delegated() {
+    // The source's own attributes (`.git/info/attributes`) and config can run a
+    // clean filter on `git add` that the commit's tree knows nothing about. The
+    // blob is the filter's output and the source file keeps the raw bytes (the
+    // filter below keeps the size equal, so a stat would match). Git's attribute
+    // lookup sees `info/attributes`, so the request is delegated to plain Git
+    // and never reaches the clone path, whatever the source's stat says.
+    for mode in MODES {
+        let fx = fx_many("filter-source", 200);
+        let home = fx.home.clone();
+        fs::write(fx.main.join(".git/info/attributes"), "up/* filter=up\n").unwrap();
+        raw(
+            &home,
+            &fx.main,
+            &["config", "filter.up.clean", "tr a-z A-Z"],
+        );
+        fs::create_dir_all(fx.main.join("up")).unwrap();
+        fs::write(fx.main.join("up/a.txt"), b"hello world\n").unwrap();
+        fx.g(&fx.main, &["add", "-A"]);
+        fx.g(&fx.main, &["commit", "-q", "-m", "filtered"]);
+        let head = CommitId::new(fx.g(&fx.main, &["rev-parse", "HEAD"]));
+        let fx = Fx { commit: head, ..fx };
+        assert_eq!(committed(&fx, "up/a.txt"), b"HELLO WORLD\n");
+        age_the_source_index(&fx);
+        let b = fx.backend_with(mode);
+        let out = b
+            .create(&fx.detached("t"), &CreateOptions::default())
+            .unwrap();
+        assert!(
+            matches!(out, CreateOutcome::Delegate(_)),
+            "{mode:?}: expected a delegation, got {out:?}"
+        );
+        assert!(
+            !fx.wt("t").exists(),
+            "{mode:?}: a delegation mutates nothing"
+        );
+    }
 }

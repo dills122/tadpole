@@ -96,14 +96,13 @@ use crate::clone::journal::{
     scan_op_records, state_dir, write_durable, write_op_record, OpScan, RecordState,
 };
 use crate::clone::primitive::{
-    clone_file_walked, BlobExpect, CloneError, CloneOpts, Dir, DirWalk, Oid, StatTrust,
+    clone_file_walked, BlobExpect, CloneError, CloneOpts, Dir, DirWalk, Oid,
 };
 use crate::clone::probe;
 pub use crate::clone::publish::Publication;
 use crate::clone::publish::{self, Layout};
 use crate::clone::recovery;
 use crate::clone::reshare::{self, IdleCheck, ReshareConfig};
-use crate::clone::trust::{self, SourceIndex};
 use crate::git::{Git, GitError, Worktree};
 pub use crate::types::CreateOutcome;
 use crate::types::{
@@ -1239,6 +1238,7 @@ impl Cx<'_> {
             Ok(()) => {}
             Err(e) => return Err(if is_enospc(&e) { Fail::NoSpace } else { io(e) }),
         }
+        let sizes = self.blob_sizes(wt, clone_set)?;
         let dst = Dir::open(staging).map_err(io)?;
         let mut dst_walk = DirWalk::new();
         let mut srcs: Vec<Source> = sources
@@ -1246,36 +1246,10 @@ impl Cx<'_> {
             .filter_map(|s| {
                 Some(Source {
                     dir: Dir::open(s).ok()?,
-                    path: s.clone(),
                     walk: DirWalk::new(),
-                    index: IndexState::Unread,
                 })
             })
             .collect();
-        let use_trust = clone_set.len() >= TRUST_MIN_FILES;
-        // Sizes: a file Git's own rule vouches for in the best source has its
-        // blob size in that index entry (its stat equals the entry, and the
-        // entry names the blob). Only the rest is asked of Git.
-        let mut sizes: HashMap<String, u64> = HashMap::new();
-        let mut vouched: Vec<Option<StatTrust>> = vec![None; clone_set.len()];
-        if use_trust {
-            if let Some(first) = srcs.first_mut() {
-                for (i, e) in clone_set.iter().enumerate() {
-                    let exec = e.mode == FileMode::Executable;
-                    if let Some(t) = first.trust_for(self.git, &e.path, &e.blob, exec) {
-                        sizes.insert(e.blob.clone(), t.size);
-                        vouched[i] = Some(t);
-                    }
-                }
-            }
-        }
-        let unknown: Vec<&CloneEntry> = clone_set
-            .iter()
-            .filter(|e| !sizes.contains_key(&e.blob))
-            .collect();
-        if !unknown.is_empty() {
-            sizes.extend(self.blob_sizes(wt, &unknown)?);
-        }
         let mut cloned: Vec<PathBuf> = Vec::new();
         let mut withheld: HashSet<PathBuf> = HashSet::new();
         let mut bail = false;
@@ -1292,19 +1266,11 @@ impl Cx<'_> {
                 size: *size,
                 executable: entry.mode == FileMode::Executable,
             };
-            for (n, src) in srcs.iter_mut().enumerate() {
-                let vouch = if n == 0 {
-                    vouched[i]
-                } else if use_trust {
-                    src.trust_for(self.git, &entry.path, &entry.blob, expect.executable)
-                } else {
-                    None
-                };
+            for src in &mut srcs {
                 let opts = CloneOpts {
                     // Directories are made as Git makes them; staging itself
                     // is private (0700) and is never published.
                     dir_mode: 0o777,
-                    trust: vouch.as_ref(),
                 };
                 match clone_file_walked(
                     &mut src.walk,
@@ -1315,12 +1281,7 @@ impl Cx<'_> {
                     &expect,
                     &opts,
                 ) {
-                    Ok(done) => {
-                        #[cfg(test)]
-                        if done.by_stat {
-                            TRUSTED.with(|n| n.set(n.get() + 1));
-                        }
-                        let _ = done;
+                    Ok(_) => {
                         cloned.push(entry.path.clone());
                         continue 'files;
                     }
@@ -1374,7 +1335,7 @@ impl Cx<'_> {
     fn blob_sizes(
         &self,
         wt: &Path,
-        clone_set: &[&CloneEntry],
+        clone_set: &[CloneEntry],
     ) -> Result<HashMap<String, u64>, Fail> {
         let mut input = Vec::new();
         for e in clone_set {
@@ -1629,74 +1590,10 @@ struct Staged {
     sizes: HashMap<PathBuf, u64>,
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Files whose bytes were not read because a source stat matched (tests).
-    pub(crate) static TRUSTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Fewer files than this are hashed rather than trusted: reading the source
-/// index costs a Git process, which a handful of files does not repay.
-const TRUST_MIN_FILES: usize = 128;
-
-/// One clone source with its kept directory walk and, once needed, its index.
+/// One clone source with its kept directory walk.
 struct Source {
     dir: Dir,
-    path: PathBuf,
     walk: DirWalk,
-    index: IndexState,
-}
-
-enum IndexState {
-    Unread,
-    /// Read (or found unreadable: nothing is trusted).
-    Read(Option<SourceIndex>),
-}
-
-impl Source {
-    /// The stat Git's own rule lets us trust for `rel`, if any. Reads the
-    /// source's index once.
-    fn trust_for(
-        &mut self,
-        git: &Git,
-        rel: &Path,
-        blob: &str,
-        executable: bool,
-    ) -> Option<StatTrust> {
-        if matches!(self.index, IndexState::Unread) {
-            self.index = IndexState::Read(read_source_index(git, &self.path));
-        }
-        match &self.index {
-            IndexState::Read(Some(idx)) => idx.trust(rel, blob, executable),
-            _ => None,
-        }
-    }
-}
-
-/// The source worktree's index with stat data. The index file must not change
-/// while Git reads it: its mtime is taken before and after and must agree, or
-/// nothing from this index is trusted (a newer mtime would hide a racy entry).
-fn read_source_index(git: &Git, src: &Path) -> Option<SourceIndex> {
-    // A linked worktree's Git directory is named by its `.git` file; the main
-    // checkout's is the `.git` directory itself.
-    let admin = git_dir_of(src).or_else(|| {
-        let dot = src.join(".git");
-        fs::symlink_metadata(&dot)
-            .ok()
-            .filter(|m| m.is_dir())
-            .map(|_| dot)
-    })?;
-    let index = trust::index_path(&admin);
-    let before = trust::index_mtime(&index)?;
-    let args: Vec<&OsStr> = trust::LS_FILES_ARGS.iter().map(OsStr::new).collect();
-    let out = run_git(git, src, &args, None, None).ok()?;
-    if out.code != Some(0) {
-        return None;
-    }
-    if trust::index_mtime(&index)? != before {
-        return None;
-    }
-    SourceIndex::parse(&out.stdout, before)
 }
 
 struct Located {

@@ -9,4 +9,3 @@ pub mod probe;
 pub mod publish;
 pub mod recovery;
 pub mod reshare;
-mod trust;
