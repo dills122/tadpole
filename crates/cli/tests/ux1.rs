@@ -697,6 +697,8 @@ fn coverage_reports_counts_launchers_and_delegations() {
         "no source",
         "missed coverage, repository repo_a1b2c3, worktree wt_feat04",
         "treepool doctor",
+        "-q or --lock",
+        "TREEPOOL_GIT_SHIM_EXPLAIN=1",
     ] {
         assert!(
             run.stdout.contains(want),
