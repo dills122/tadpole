@@ -656,9 +656,29 @@ impl Image {
         Ok(())
     }
 
+    /// Whether the mount point is itself a mounted volume: it exists and is on a
+    /// different device from its parent. A plain directory, including the empty
+    /// mount point of a volume that is gone, is not.
+    fn is_mounted(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(m), Some(parent)) = (std::fs::metadata(&self.mount), self.mount.parent()) else {
+            return false;
+        };
+        std::fs::metadata(parent).is_ok_and(|p| p.dev() != m.dev())
+    }
+
     fn detach(&mut self) -> Result<(), String> {
         let mut last = String::new();
         for attempt in 0..6 {
+            // `hdiutil detach <path>` on a path that is no longer a mounted volume
+            // answers "No such file or directory" however often it is asked (CI,
+            // PR #110): an earlier attempt, or someone else, already detached it.
+            // Checked before each attempt and after each failure; a path that is
+            // still a mount is never treated as gone.
+            if !self.is_mounted() {
+                self.attached = false;
+                return Ok(());
+            }
             let mut cmd = Command::new("hdiutil");
             cmd.arg("detach");
             if attempt >= 3 {
@@ -670,6 +690,10 @@ impl Image {
                 return Ok(());
             }
             last = String::from_utf8_lossy(&out.stderr).into_owned();
+            if !self.is_mounted() {
+                self.attached = false;
+                return Ok(());
+            }
             std::thread::sleep(Duration::from_millis(250));
         }
         Err(last)
@@ -696,6 +720,37 @@ fn image_or_skip(sb: &Sandbox, name: &str) -> Option<Image> {
             None
         }
     }
+}
+
+/// CI (PR #110, run 47873334162): `detach: "hdiutil: detach failed - No such file
+/// or directory"`. `hdiutil detach <path>` answers that for a path that is no
+/// longer a mounted volume, however often it is asked, so a detach that finds the
+/// volume already gone (an earlier attempt unmounted it, or someone else did) is
+/// done, not failed. Red when `detach` retries a detach that can never succeed.
+#[test]
+fn detaching_a_volume_that_is_already_gone_is_done_not_an_error() {
+    let sb = Sandbox::new();
+    let Some(mut img) = image_or_skip(&sb, "mnt-gone") else {
+        return;
+    };
+    // Gone behind its back, as the earlier attempt or another process would.
+    let st = Command::new("hdiutil")
+        .arg("detach")
+        .arg(&img.mount)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let t = std::time::Instant::now();
+    img.detach()
+        .expect("an already detached volume is detached");
+    assert!(
+        t.elapsed() < Duration::from_secs(1),
+        "kept retrying a detach that cannot succeed: {:?}",
+        t.elapsed()
+    );
+    assert!(!img.attached);
+    // Attaching again still works: nothing was left half done.
+    img.attach().expect("attach");
 }
 
 #[test]
