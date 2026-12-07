@@ -109,23 +109,23 @@ Every step is written to a journal as started, then done. Between registration a
 
 ## Current status
 
-**As of 2026-12-06, main at `20db5fb`. Early build, no installer.** The first-try path for testers will be `docs/alpha.md` once the end-to-end alpha work lands; until that file exists, use [the demo](#what-you-can-try-today). Numbers below carry a label: **[measured]** committed raw data, **[modeled]** arithmetic on stated inputs, **[inferred]** reasoning from code, **[unverified]** nobody has checked. Details and sources are in the [tech design](docs/design/tech-design.md) and the [evidence files](docs/gates/evidence/).
+**As of 2026-12-06, main at `bde6486`. Early build, no installer.** Testers start with the [alpha tester guide](docs/alpha.md), which also lists the known gaps. Numbers below carry a label: **[measured]** committed raw data, **[modeled]** arithmetic on stated inputs, **[inferred]** reasoning from code, **[unverified]** nobody has checked. Details and sources are in the [tech design](docs/design/tech-design.md) and the [evidence files](docs/gates/evidence/).
 
 | Part | State |
 |---|---|
 | Clone engine (`crates/core`): eligibility, volume probe, verified clone, Git inspector, create path, journal and crash recovery, idle detector | Built and merged |
 | Re-share (put sharing back after Git rewrites a file) | Merged but **off by default**. Safety is not established for processes the OS cannot describe. Adopting existing worktrees depends on it, so that is unavailable for now |
 | Conformance harness (disposable fixtures, plain-Git oracle, physical disk measurement) | Built |
-| Git shim | Built. Eligible `worktree add` requests are created in-process through the clone engine; everything else passes straight to real Git (PR #73) |
+| Git shim | Built. Eligible `worktree add` requests are created in-process through the clone engine; everything else passes straight to real Git (PR #73). Only two command shapes are taken over today (`-b <name> <path> <commit>` and `--detach <path> <commit>`, with the commit written out); other shapes pass to Git and get no sharing, silently ([alpha gaps](docs/alpha.md)) |
 | Background service | Registry, enrollment and the reconcile loop built. 8 of the 15 RPC methods answer for real (repositories, worktree list and inspect, diagnostics); the rest, such as worktree removal, cleanup, settings and events, answer "not implemented" (PRs #68, #69) |
 | CLI | Built as a client of the service: `enroll`, `pause`, `resume`, `release`, `status`, `inventory`, `doctor` (PR #68). It needs the service running |
-| Menu bar app | SwiftUI shell with repositories and worktrees views, plus enroll, pause, resume and remove-from-app, each behind a confirmation that says no files are deleted. Space shows "unknown" until measured, never 0 B. Space, cleanup and removal screens not started (PR #78) |
+| Menu bar app | SwiftUI shell with repositories and worktrees views, plus enroll, pause, resume and remove-from-app, each behind a confirmation that says no files are deleted. Space shows "unknown" until measured, never 0 B. Space, cleanup and removal screens not started (PR #78). The app is not part of the alpha path and has not been checked against the real service [unverified] |
 | Savings demo | Merged: `treepool-demo`, see [what you can try today](#what-you-can-try-today) |
 | Space accounting, cleanup, removal | Planned. A building block (a one-pass physical extent inventory) is merged |
 | Brand kit | Provisional logo and menu bar mark merged ([brand](docs/brand.md)); name availability still unchecked |
 | Virtual filesystem track | Research experiment, see below |
 
-**Open right now:** the typed Delegate outcome and an "unmeasurable" space slot (D3c, PR #72); post-merge fixes to the demo (PR #76); faster CI that skips macOS for docs-only changes (PR #77); the end-to-end alpha flow with real binaries and a tester guide (PR #79).
+**Done since this table was first drafted:** the typed Delegate outcome and an "unmeasurable" space slot (D3c), the demo's post-merge fixes, and the end-to-end alpha flow with real binaries and a tester guide. **Open right now:** faster CI that skips macOS for docs-only changes (PR #77), launcher coverage reporting (PR #83), merge-target and ancestry checks (PR #82), activity and inactivity classification (PR #81), and the app's enroll and coverage dialogs (PR #84). Until coverage reporting lands, the CLI shows coverage as unknown and space as `0 B`, which means not measured.
 
 ### What the evidence says so far
 
@@ -184,7 +184,7 @@ The service is optional for creating a worktree: the shim runs the engine in its
 
 ## What you can try today
 
-There is no installer and no supported way to use Tadpole inside your own projects yet. The tester guide, `docs/alpha.md`, arrives with the alpha work (open PR #79); this README will link it then. What works today:
+There is no installer and no supported way to use Tadpole inside your own projects yet. The [alpha tester guide](docs/alpha.md) shows the closest thing: enroll a repository, run the real service and CLI, and create worktrees through the shim. What works today:
 
 - **Read how it was designed and tested.** Start with the [tech design](docs/design/tech-design.md) and the [evidence files](docs/gates/evidence/).
 - **Run the checks** (see [Build and test](#build-and-test)). The conformance tests create small disposable APFS disk images and compare the clone path with plain Git.
@@ -194,7 +194,7 @@ There is no installer and no supported way to use Tadpole inside your own projec
   cargo run -p treepool-demo --release -- <path-to-a-git-repository> --worktrees 5
   ```
 
-  Options, a no-repository-of-your-own recipe and how disk is measured are in [docs/demo.md](docs/demo.md). It prints the creation-time cost every run, which today is slower than plain Git on small files. Post-merge fixes are in [open PR #76](https://github.com/dills122/treepool/pull/76).
+  Options, a no-repository-of-your-own recipe and how disk is measured are in [docs/demo.md](docs/demo.md). It prints the creation-time cost every run, which today is slower than plain Git on small files. 
 - **The research scripts** in [docs/spikes](docs/spikes/README.md) reset and delete their own temporary worktrees. Run them only on disposable repositories, as that guide says.
 
 ## Build and test
@@ -229,7 +229,7 @@ That is the single check command. It runs, in order, and stops at the first fail
 |---|---|
 | The whole technical design, with every diagram and number labelled | [Tech design](docs/design/tech-design.md) |
 | What the first release includes and the screens | [First release](docs/first-release.md), [developer walkthrough](docs/developer-walkthrough.md), [overview](docs/overview.md) |
-| Try it, and the name | [Savings demo](docs/demo.md), [naming](docs/naming.md), [brand](docs/brand.md) |
+| Try it, and the name | [Alpha tester guide](docs/alpha.md), [savings demo](docs/demo.md), [naming](docs/naming.md), [brand](docs/brand.md) |
 | What we judge it against | [Use cases and scenarios](docs/use-cases.md) |
 | Measured results and gate records | [Gates](docs/gates/README.md) and [evidence](docs/gates/evidence/) |
 | What is left to build, item by item | [Backlog v2](docs/superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md) |
