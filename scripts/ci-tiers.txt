@@ -1,0 +1,212 @@
+# Test tiers for scripts/check.sh (docs/ci.md, "Test tiers"). Read by check.sh only.
+#
+#   target <package> <selector> <default-tier>
+#       selector: lib | bin:<name> | test:<name>   (a cargo test target)
+#   override <tier> <exact test name>
+#       the test runs in <tier>, not in its target's default tier; the name is
+#       what `cargo test -- --list` prints, matched exactly.
+#
+# Tiers:
+#   fast      every PR. No evidence harness, nothing slower than about a second
+#             in a clone-path suite.
+#   clone     clone-path correctness suites (disk images, kill-at-every-step,
+#             parity). Runs on a PR that touches the clone path (scripts/check.sh
+#             pick-tiers), and on every push to main and nightly.
+#   extended  measurement harnesses, evidence-only suites and the heavy swarm,
+#             build and demo runs. Main pushes and nightly only, never on a PR.
+#
+# A test or target that is not listed runs in the fast tier (the safe direction:
+# it can only cost time). `scripts/check.sh tiers` proves that every test in the
+# workspace runs in exactly one tier and that every override still names a test.
+# Ignored tests (`#[ignore]`, run by hand) stay ignored in every tier.
+#
+# Generated from the per-test timings in docs/ci-test-profile.md: a test in a
+# clone-path module that took 1.0 s or more, run alone, is an override into the
+# clone tier; cheaper ones stay fast. Edit by hand when tests are added or renamed.
+
+target treepool-cli bin:treepool fast
+
+target treepool-cli test:commands fast
+
+target treepool-cli test:not_running fast
+
+target treepool-cli test:usage fast
+
+target treepool-cli test:ux1 fast
+
+# conformance helpers. Fast by default; runner and swarm self-tests (they run whole scenarios against real Git) are overrides into clone.
+target treepool-conformance lib fast
+override clone runner::tests::a_git_step_that_fails_in_both_arms_is_a_trace_bug
+override clone runner::tests::git_progress_meter_timing_cannot_make_the_arms_differ
+override clone runner::tests::plain_git_passes_s1_against_itself
+override clone runner::tests::plain_git_passes_s2_against_itself
+override clone runner::tests::report_never_carries_file_contents
+override clone runner::tests::subject_git_option_routes_only_the_subject_arm_through_the_program
+override clone runner::tests::tampered_worktree_is_named_field_by_field
+override clone swarm::tests::a_flagged_half_built_worktree_is_pending_until_complete_not_a_failure
+override clone swarm::tests::a_flagged_half_built_worktree_still_fails_under_the_fail_policy
+override clone swarm::tests::an_unflagged_half_built_worktree_fails_even_while_pending_is_allowed
+override clone swarm::tests::first_clean_status_sees_a_clean_and_a_dirty_worktree
+override clone swarm::tests::s3_catches_a_backend_that_shows_a_half_built_worktree
+override clone swarm::tests::s5_catches_a_backend_whose_worktrees_share_files_by_name
+override clone swarm::tests::the_leaky_double_never_overlaps_two_git_worktree_adds
+override clone swarm::tests::the_slow_fill_double_never_overlaps_two_git_worktree_adds
+
+target treepool-conformance test:alpha_e2e clone
+override fast without_a_running_service_git_works_and_the_cli_explains
+
+target treepool-conformance test:build extended
+
+target treepool-conformance test:corpus_census extended
+
+target treepool-conformance test:g1_space extended
+
+target treepool-conformance test:g1b_space extended
+
+target treepool-conformance test:hooks_path clone
+override fast the_trace_expects_a_post_checkout_delegation
+
+target treepool-conformance test:indexer extended
+
+target treepool-conformance test:latency extended
+
+target treepool-conformance test:latency_cold extended
+
+target treepool-conformance test:metadata_scale extended
+
+target treepool-conformance test:parity clone
+override fast an_oracle_that_exits_unexpectedly_is_a_case_bug_not_a_pass
+override fast bad_cases_are_rejected
+override fast bundled_cases_are_the_fifteen_of_the_spike_in_order
+
+target treepool-conformance test:prune extended
+
+target treepool-conformance test:s2_idle_disk extended
+
+target treepool-conformance test:swarm extended
+
+# core unit tests. Fast by default; the slow image and kill-at-every-step tests of clone::{backend,reshare,recovery} are overrides into clone.
+target treepool-core lib fast
+override clone clone::backend::tests::a_burst_of_distinct_requests_all_succeed_and_equal_plain_git
+override clone clone::backend::tests::a_clean_aged_source_of_many_files_equals_plain_git
+override clone clone::backend::tests::a_clean_aged_source_with_a_normalized_file_still_gets_the_committed_bytes
+override clone clone::backend::tests::a_dirty_aged_source_never_leaks_its_bytes_into_the_new_worktree
+override clone clone::backend::tests::a_file_saved_where_a_directory_is_needed_is_preserved
+override clone clone::backend::tests::a_process_killed_at_any_step_of_a_hidden_creation_leaves_a_recoverable_state
+override clone clone::backend::tests::a_process_killed_between_or_inside_any_step_is_never_reported_complete
+override clone clone::backend::tests::a_really_full_volume_fails_the_append_cleanly
+override clone clone::backend::tests::a_rise_of_free_space_inside_a_window_is_a_negative_cost_not_a_panic
+override clone clone::backend::tests::a_sibling_created_from_a_worktree_with_collisions_still_equals_plain_git
+override clone clone::backend::tests::a_source_side_clean_filter_is_seen_by_eligibility_and_delegated
+override clone clone::backend::tests::an_early_editor_save_is_never_overwritten
+override clone clone::backend::tests::an_early_editor_save_over_a_published_file_is_kept_as_an_edit
+override clone clone::backend::tests::an_early_staged_change_is_never_reset
+override clone clone::backend::tests::colliding_names_of_different_sizes_or_kinds_equal_plain_git
+override clone clone::backend::tests::concurrent_requests_for_one_branch_name_have_one_winner_and_clear_errors
+override clone clone::backend::tests::concurrent_requests_for_one_path_have_one_winner
+override clone clone::backend::tests::created_worktree_equals_plain_git_and_leaves_no_scaffolding
+override clone clone::backend::tests::creation_costs_far_less_disk_than_a_copy_on_an_isolated_volume
+override clone clone::backend::tests::disk_full_mid_creation_is_recoverable_and_visible
+override clone clone::backend::tests::hidden_creation_keeps_the_final_name_unused_until_the_worktree_is_complete
+override clone clone::backend::tests::interruption_keeps_user_data_and_leaves_a_recoverable_visible_state
+override clone clone::backend::tests::new_branch_from_a_remote_ref_gets_tracking_like_plain_git
+override clone clone::backend::tests::passes_backend_contract_with_real_backend_options
+override clone clone::backend::tests::spaces_unicode_and_collisions_in_names_equal_plain_git
+override clone clone::backend::tests::the_early_writer_trace_parses_and_both_modes_equal_plain_git_after_the_edits
+override clone clone::backend::tests::two_restarts_leave_every_unfinished_creation_visible_and_replayable
+override clone clone::recovery::tests::a_branch_creation_killed_midway_recovers_with_one_registration_and_one_branch
+override clone clone::recovery::tests::a_creation_killed_at_every_step_recovers_hidden
+override clone clone::recovery::tests::a_creation_killed_at_every_step_recovers_in_place
+override clone clone::recovery::tests::a_file_somebody_holds_open_is_never_unlinked_by_recovery
+override clone clone::recovery::tests::a_removed_file_keeps_the_kept_original
+override clone clone::recovery::tests::a_reshare_batch_killed_at_each_step_recovers_twice_with_no_byte_lost
+override clone clone::recovery::tests::a_reshare_that_never_swapped_anything_recovers_to_a_closed_record
+override clone clone::recovery::tests::an_edit_in_a_swapped_file_keeps_both_copies_and_the_rest_settle
+override clone clone::recovery::tests::an_edit_saved_before_recovery_is_kept_and_reported_until_the_owner_resolves_it
+override clone clone::recovery::tests::git_worktree_remove_outside_the_service_leaves_nothing_to_recover
+override clone clone::recovery::tests::records_name_what_they_work_on
+override clone clone::reshare::tests::a_batch_shares_every_file_in_one_swap_and_one_verify_step
+override clone clone::reshare::tests::a_branch_switch_replacing_the_file_mid_swap_is_not_overwritten
+override clone clone::reshare::tests::a_change_that_hides_its_timestamps_is_caught_by_rehashing_the_original
+override clone clone::reshare::tests::a_forked_child_that_has_not_exec_d_yet_makes_the_file_look_held_then_not
+override clone clone::reshare::tests::a_handle_on_the_new_copy_is_never_orphaned
+override clone clone::reshare::tests::a_held_file_handle_is_seen_by_the_real_detector
+override clone clone::reshare::tests::a_hold_that_goes_away_costs_one_fresh_fixture_not_a_failure
+override clone clone::reshare::tests::a_hold_that_stays_is_still_reported_after_every_attempt
+override clone clone::reshare::tests::a_holder_found_before_the_swap_means_nothing_is_swapped
+override clone clone::reshare::tests::a_refusal_before_the_swap_is_retried_not_judged_in_the_held_writer_scenario
+override clone clone::reshare::tests::a_rewritten_copy_is_shared_again_and_nothing_is_left_behind
+override clone clone::reshare::tests::a_store_through_a_writable_mapping_with_a_closed_descriptor_is_not_lost
+override clone clone::reshare::tests::a_write_just_before_the_original_is_deleted_is_caught
+override clone clone::reshare::tests::a_write_through_a_handle_opened_before_the_swap_undoes_the_swap
+override clone clone::reshare::tests::a_write_to_the_new_copy_is_kept
+override clone clone::reshare::tests::adversarial_writers_never_lose_a_write
+override clone clone::reshare::tests::an_unflushed_store_through_a_closed_descriptor_mapping_is_not_lost
+override clone clone::reshare::tests::both_copies_changed_is_a_conflict_that_keeps_both_and_names_the_newer
+override clone clone::reshare::tests::conflict_copies_are_kept_outside_the_worktree
+override clone clone::reshare::tests::deleting_the_new_copy_after_the_original_was_edited_restores_the_edit
+override clone clone::reshare::tests::deleting_the_new_copy_outside_the_service_loses_nothing
+override clone clone::reshare::tests::disk_full_while_staging_the_copy_leaves_the_original
+override clone clone::reshare::tests::executable_files_keep_their_mode
+override clone clone::reshare::tests::files_without_an_identical_base_are_skipped_with_the_right_reason
+override clone clone::reshare::tests::removing_the_original_by_name_outside_the_service_keeps_the_shared_copy_correct
+override clone clone::reshare::tests::removing_the_worktree_mid_swap_does_not_touch_anything_else
+override clone clone::reshare::tests::resharing_refreshes_the_index_so_reset_hard_keeps_the_sharing
+override clone clone::reshare::tests::resharing_returns_the_duplicated_bytes_to_the_volume
+override clone clone::reshare::tests::the_default_policy_either_shares_or_refuses_cleanly
+override clone clone::reshare::tests::the_kept_original_is_invisible_to_git_while_a_batch_is_in_flight
+override clone clone::reshare::tests::the_operation_record_lists_the_files_of_the_batch
+override clone clone::reshare::tests::two_operations_on_one_view_never_overlap
+override clone clone::reshare::tests::when_both_copies_are_held_both_are_kept
+
+target treepool-daemon bin:treepool-stub fast
+
+target treepool-daemon bin:treepoold fast
+
+target treepool-demo lib fast
+
+target treepool-demo test:demo extended
+
+target treepool-git-shim lib fast
+
+target treepool-git-shim test:clone_create clone
+override fast a_backend_delegation_appends_a_delegated_line_with_the_typed_reason
+override fast a_fifo_in_place_of_the_spool_file_does_not_block_the_shim
+override fast a_hooks_path_of_dev_null_is_delegated_today_and_equals_plain_git
+override fast a_marker_in_another_repository_does_not_enable_this_one
+override fast a_refusal_or_a_decline_is_a_declined_line_and_never_a_delegation
+override fast an_unborn_head_with_no_commit_is_plain_git
+override fast explain_output_for_a_created_worktree_is_plain_gits_plus_one_line
+override fast redirecting_environment_passes_through_even_when_enabled
+override fast the_spool_rotates_at_the_size_cap_and_keeps_two_files
+override fast the_start_point_that_sets_up_tracking_equals_plain_git
+
+target treepool-git-shim test:conformance clone
+
+target treepool-git-shim test:shim clone
+override fast a_branch_that_exists_fails_exactly_like_real_git
+override fast a_chain_of_distinct_shims_ends_at_the_depth_limit
+override fast a_nested_git_call_through_path_does_not_recurse
+override fast a_shim_pinned_to_itself_stops_instead_of_looping
+override fast an_absolute_path_to_real_git_bypasses_the_shim
+override fast an_unknown_worktree_add_option_matches
+override fast bare_git_prints_real_usage_and_status
+override fast claude_shape_matches
+override fast codex_creation_shape_with_overrides_matches
+override fast codex_restore_shape_matches
+override fast dash_lowercase_c_matches_and_is_repeatable
+override fast detached_at_an_explicit_commit_matches
+override fast environment_is_preserved
+override fast failing_commands_keep_their_exit_status
+override fast git_progress_meter_timing_cannot_make_a_comparison_differ
+override fast missing_or_bad_configuration_fails_closed_without_searching_path
+override fast new_branch_at_an_explicit_commit_matches
+override fast no_checkout_matches
+override fast stdin_is_passed_through
+override fast the_config_next_to_the_binary_is_used
+override fast working_directory_is_preserved
+
+target treepool-git-shim test:signals clone
+override fast an_inherited_ignore_of_sigint_and_sigterm_survives_the_passthrough_exec
+override fast child_probe
+override fast passthrough_signal_status_and_output_equal_real_git

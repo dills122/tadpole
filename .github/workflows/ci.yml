@@ -5,6 +5,10 @@ on:
     branches: [main]
   push:
     branches: [main]
+  # Nightly: every gate and every test tier, on main (scheduled runs use the
+  # default branch). 06:17 UTC is 01:17 in Toronto (EST) or 02:17 (EDT).
+  schedule:
+    - cron: "17 6 * * *"
 
 permissions:
   contents: read
@@ -15,10 +19,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # scripts/check.sh stays the single source of truth: each job below runs one of
-# its subcommands (fmt | rust | swift), and `scripts/check.sh` with no argument
-# runs all three in order for local use. Do not use trigger-level paths-ignore:
-# a docs-only PR must still get a `check` status, so the `check` job at the
-# bottom always runs and aggregates the others.
+# its subcommands (fmt | rust <tiers> | swift), and `scripts/check.sh` with no
+# argument runs everything for local use. The rust tests are tiered (docs/ci.md,
+# "Test tiers"): a PR runs the fast tier, plus the clone-path correctness tier
+# when it touches the clone path; a push to main and the nightly run all tiers.
+# Do not use trigger-level paths-ignore: a docs-only PR must still get a `check`
+# status, so the `check` job at the bottom always runs and aggregates the others.
 jobs:
   # Cheap ubuntu job: decides whether the macOS jobs are needed at all.
   changes:
@@ -29,6 +35,7 @@ jobs:
       code: ${{ steps.classify.outputs.code }}
       rust: ${{ steps.classify.outputs.rust }}
       swift: ${{ steps.classify.outputs.swift }}
+      tiers: ${{ steps.classify.outputs.tiers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,6 +46,10 @@ jobs:
       # Self-contained checks of the classifier on throwaway repositories.
       - name: Check the classifier (scripts/test-ci-changes.sh)
         run: scripts/test-ci-changes.sh
+
+      # Self-contained checks of the test-tier path rule (scripts/check.sh pick-tiers).
+      - name: Check the tier path rule (scripts/test-ci-tiers.sh)
+        run: scripts/test-ci-tiers.sh
 
       - name: Classify the change (which gates it needs)
         id: classify
@@ -58,11 +69,14 @@ jobs:
               git fetch --no-tags --depth=1 origin "$base" || base=""
             fi
           fi
-          # ci-changes.sh prints code=, rust= and swift= lines. A push to main
-          # always gets all three true (post-merge safety net); so does any
-          # doubt. Fail closed here too: if the script fails or prints anything
-          # but the three flags, run everything.
-          result="$(scripts/ci-changes.sh "$base" HEAD "$EVENT_NAME")" || result=""
+          # ci-changes.sh prints code=, rust= and swift= lines. Fail closed:
+          # a missing base, an unknown event (the nightly schedule) or any doubt
+          # runs every gate. A push to main is classified on its own diff by
+          # asking the classifier as if it were a pull request: a docs-only push
+          # skips every gate, and any other push runs everything.
+          class_event="$EVENT_NAME"
+          if [ "$EVENT_NAME" = "push" ]; then class_event=pull_request; fi
+          result="$(scripts/ci-changes.sh "$base" HEAD "$class_event")" || result=""
           echo "classifier output:"
           echo "$result"
           out=""
@@ -79,7 +93,29 @@ jobs:
             echo "::warning::unusable classifier output; running every gate"
             out=$'code=true\nrust=true\nswift=true\n'
           fi
+          if [ "$EVENT_NAME" = "push" ] && printf '%s' "$out" | grep -q '^code=true$'; then
+            out=$'code=true\nrust=true\nswift=true\n'
+          fi
           printf '%s' "$out" >> "$GITHUB_OUTPUT"
+
+          # Which rust test tiers to run (scripts/check.sh pick-tiers, docs/ci.md,
+          # "Test tiers"). A PR gets the fast tier, plus the clone-path
+          # correctness tier when it touches that path. Never the evidence tier.
+          # A push to main and the nightly run every tier.
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            tiers="$(scripts/check.sh pick-tiers "$base" HEAD)" || tiers=""
+            case "$tiers" in
+            "fast" | "fast clone") ;;
+            *)
+              echo "::warning::unusable tier choice; running fast and clone"
+              tiers="fast clone"
+              ;;
+            esac
+          else
+            tiers=all
+          fi
+          echo "tiers=${tiers}" >> "$GITHUB_OUTPUT"
+          echo "tiers: ${tiers}"
 
   fmt:
     name: fmt
@@ -126,8 +162,13 @@ jobs:
           shared-key: check
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: scripts/check.sh rust
-        run: scripts/check.sh rust
+      - name: scripts/check.sh rust (test tiers per the changes job)
+        env:
+          TIERS: ${{ needs.changes.outputs.tiers }}
+        run: |
+          # TIERS is "fast", "fast clone" or "all": deliberately split into words.
+          # shellcheck disable=SC2086
+          scripts/check.sh rust $TIERS
 
   swift:
     name: swift
