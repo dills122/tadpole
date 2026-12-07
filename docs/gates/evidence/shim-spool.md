@@ -53,7 +53,7 @@ Common fields (every kind):
 | Field | Type | Meaning |
 |---|---|---|
 | `v` | integer | format version, `1` |
-| `id` | string | `"<unix ms>-<shim pid>"`. Unique enough to drop a duplicate line (see rotation); not a secret, not a sequence |
+| `id` | string | `"<unix ms>-<shim pid>-<n>"`, `n` a per-process counter from 0. **Unique per event**: two shims running at once have different pids even within one millisecond, one process never repeats `n`, and rotation does not enter the id, so it stays unique across `events.jsonl` and `events.old.jsonl`. Treat it as an opaque string for dropping a duplicate line; not a secret, not an ordering |
 | `at` | integer | unix seconds when the shim finished (the shim's own clock; a reader clamps a future value to its own now, as [2.6](2.6.md) does) |
 | `kind` | string | `created`, `delegated`, `declined` or `failed` |
 | `repo` | string | the git common dir, absolute, as above. Redundant with the file's location; a reader trusts the location and may compare |
@@ -84,9 +84,9 @@ A path or branch that is not valid UTF-8 is written with U+FFFD in place of each
 Example lines (wrapped here for reading; on disk each is one line):
 
 ```json
-{"v":1,"id":"1765065600123-4242","at":1765065600,"kind":"created","repo":"/work/r/.git","launcher":{"label":null,"shim_dir":"/tmp/shims/claude_cli","parent_pid":4100,"parent_exe":"claude"},"path":"/work/wt","target":"new_branch","branch":"feat","form":"implicit_head"}
-{"v":1,"id":"1765065700456-4390","at":1765065700,"kind":"delegated","repo":"/work/r/.git","launcher":{"label":"orchestrator","shim_dir":null,"parent_pid":812,"parent_exe":"ao"},"reason":"reset_branch_flag"}
-{"v":1,"id":"1765065800789-4411","at":1765065800,"kind":"declined","repo":"/work/r/.git","launcher":{"label":null,"shim_dir":"/tmp/shims/x","parent_pid":3,"parent_exe":null},"why":"refused_path_exists"}
+{"v":1,"id":"1765065600123-4242-0","at":1765065600,"kind":"created","repo":"/work/r/.git","launcher":{"label":null,"shim_dir":"/tmp/shims/claude_cli","parent_pid":4100,"parent_exe":"claude"},"path":"/work/wt","target":"new_branch","branch":"feat","form":"implicit_head"}
+{"v":1,"id":"1765065700456-4390-0","at":1765065700,"kind":"delegated","repo":"/work/r/.git","launcher":{"label":"orchestrator","shim_dir":null,"parent_pid":812,"parent_exe":"ao"},"reason":"reset_branch_flag"}
+{"v":1,"id":"1765065800789-4411-0","at":1765065800,"kind":"declined","repo":"/work/r/.git","launcher":{"label":null,"shim_dir":"/tmp/shims/x","parent_pid":3,"parent_exe":null},"why":"refused_path_exists"}
 ```
 
 ## What the spool does not hold

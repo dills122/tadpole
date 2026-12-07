@@ -13,6 +13,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::report::Outcome;
@@ -100,10 +101,14 @@ pub fn record(common: &Path, outcome: &Outcome, launcher: &Launcher) {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    if let Some(line) = build_line(common, outcome, launcher, now_ms, std::process::id()) {
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    if let Some(line) = build_line(common, outcome, launcher, now_ms, std::process::id(), seq) {
         append(&common.join("treepool").join("spool"), line.as_bytes());
     }
 }
+
+/// Per-process counter: two events of one process never share an id.
+static SEQ: AtomicU32 = AtomicU32::new(0);
 
 /// The finished line (with its newline), or `None` if it would exceed
 /// [`MAX_LINE`]. `now_ms` is unix milliseconds.
@@ -113,6 +118,7 @@ pub fn build_line(
     launcher: &Launcher,
     now_ms: u128,
     pid: u32,
+    seq: u32,
 ) -> Option<String> {
     let kind = match outcome {
         Outcome::Created { .. } => "created",
@@ -122,7 +128,7 @@ pub fn build_line(
     };
     let mut out = String::with_capacity(512);
     out.push_str("{\"v\":1,\"id\":");
-    string(&mut out, &format!("{now_ms}-{pid}"));
+    string(&mut out, &format!("{now_ms}-{pid}-{seq}"));
     out.push_str(&format!(",\"at\":{}", now_ms / 1000));
     out.push_str(",\"kind\":");
     string(&mut out, kind);
@@ -296,11 +302,12 @@ mod tests {
             &launcher(),
             1_765_065_600_123,
             42,
+            0,
         )
         .unwrap();
         assert_eq!(
             line,
-            "{\"v\":1,\"id\":\"1765065600123-42\",\"at\":1765065600,\"kind\":\"created\",\
+            "{\"v\":1,\"id\":\"1765065600123-42-0\",\"at\":1765065600,\"kind\":\"created\",\
 \"repo\":\"/r/.git\",\"launcher\":{\"label\":\"claude_cli\",\"shim_dir\":\"/s/claude_cli\",\
 \"parent_pid\":7,\"parent_exe\":\"claude\"},\"path\":\"/w/wt\",\"target\":\"new_branch\",\
 \"branch\":\"feat\",\"form\":\"implicit_head\"}\n"
@@ -324,6 +331,7 @@ mod tests {
             &l,
             5000,
             1,
+            0,
         )
         .unwrap();
         assert!(d.contains("\"kind\":\"delegated\"") && d.contains("\"reason\":\"force_flag\""));
@@ -337,6 +345,7 @@ mod tests {
             &l,
             5000,
             1,
+            0,
         )
         .unwrap();
         assert!(n.contains("\"kind\":\"declined\"") && n.contains("\"why\":\"refused_busy\""));
@@ -350,6 +359,7 @@ mod tests {
             &l,
             5000,
             1,
+            0,
         )
         .unwrap();
         assert!(f.contains("\"kind\":\"failed\"") && f.contains("\"op\":\"op-1\""));
@@ -364,6 +374,7 @@ mod tests {
             &l,
             5000,
             1,
+            0,
         )
         .unwrap();
         assert!(detached.contains("\"target\":\"detached\"") && !detached.contains("branch"));
@@ -376,7 +387,7 @@ mod tests {
             branch: None,
             form: Form::ExplicitCommit,
         };
-        let line = build_line(Path::new("/r"), &weird, &launcher(), 1000, 1).unwrap();
+        let line = build_line(Path::new("/r"), &weird, &launcher(), 1000, 1, 0).unwrap();
         assert!(
             line.ends_with("}\n") && line.matches('\n').count() == 1,
             "{line:?}"
@@ -390,7 +401,7 @@ mod tests {
             branch: None,
             form: Form::ExplicitCommit,
         };
-        let line = build_line(Path::new("/r"), &long, &launcher(), 1000, 1).unwrap();
+        let line = build_line(Path::new("/r"), &long, &launcher(), 1000, 1, 0).unwrap();
         let start = line.find("\"path\":\"").unwrap() + 8;
         let end = line[start..].find('"').unwrap();
         assert_eq!(line[start..start + end].len(), 512);
@@ -410,7 +421,45 @@ mod tests {
             form: Form::ExplicitCommit,
         };
         // repo + shim_dir + exe + path + branch at 512 each is 2.5 KiB.
-        assert!(build_line(Path::new(&"r".repeat(600)), &out, &big, 1, 1).is_none());
+        assert!(build_line(Path::new(&"r".repeat(600)), &out, &big, 1, 1, 0).is_none());
+    }
+
+    fn id_of(line: &str) -> String {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        v["id"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn ids_differ_for_the_same_millisecond_across_pids_and_within_one_process() {
+        let c = Path::new("/r/.git");
+        let (o, l) = (created(), launcher());
+        let mut ids = std::collections::HashSet::new();
+        // Same millisecond: different shims (pids) and one shim's own events.
+        for pid in [100u32, 101, 102] {
+            for seq in 0..3u32 {
+                let line = build_line(c, &o, &l, 1_765_065_600_123, pid, seq).unwrap();
+                assert!(
+                    ids.insert(id_of(&line)),
+                    "duplicate id for pid {pid} seq {seq}"
+                );
+            }
+        }
+        // Rotation does not enter the id: the same inputs would collide, the
+        // distinct ones above cannot, in either file.
+        assert_eq!(ids.len(), 9);
+    }
+
+    #[test]
+    fn record_gives_each_event_of_a_process_a_fresh_sequence_number() {
+        let tmp = tempdir("seq");
+        fs::create_dir_all(tmp.join("treepool")).unwrap();
+        for _ in 0..5 {
+            record(&tmp, &created(), &launcher());
+        }
+        let text = fs::read_to_string(tmp.join("treepool/spool").join(CURRENT)).unwrap();
+        let ids: std::collections::HashSet<_> = text.lines().map(id_of).collect();
+        assert_eq!(ids.len(), 5, "{text}");
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

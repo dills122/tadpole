@@ -2068,6 +2068,9 @@ fn the_spool_rotates_at_the_size_cap_and_keeps_two_files() {
     let current = fs::read_to_string(twin.shim.spool_dir().join("events.jsonl")).unwrap();
     assert_eq!(current.matches('\n').count(), 1, "{current}");
     assert!(current.contains("\"kind\":\"created\""));
+    // The new line's id is not the filler's, so a reader that dedupes on id
+    // across the two files keeps it.
+    assert!(!old.contains(&current.lines().next().unwrap()[..40]));
     // Never beyond the cap plus one line.
     assert!(
         fs::metadata(twin.shim.spool_dir().join("events.jsonl"))
