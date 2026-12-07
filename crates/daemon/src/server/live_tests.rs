@@ -6,6 +6,7 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::reconcile::Reconciler;
 
 fn fast() -> live::LiveConfig {
     live::LiveConfig {
@@ -362,4 +363,38 @@ fn a_paused_repositorys_spool_is_not_read_until_it_is_resumed() {
         let st = ok(&server, "diagnostics.status", json!({}));
         (st["delegations"].as_array().unwrap().len() == 1).then_some(())
     });
+}
+
+#[test]
+fn inspect_does_not_present_a_stale_commits_merge_status_as_current() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/moving", "moving");
+    let server = sb.server();
+    let id = enroll(&server, &main);
+    let wid = row_for(&server, &id, &wt).unwrap()["id"].clone();
+    let merge_of = || {
+        ok(&server, "worktrees.inspect", json!({"worktree_id": wid}))["worktree"]["merge"].clone()
+    };
+    assert_eq!(merge_of()["state"], "included");
+
+    // A commit lands after the last pass; no hint is raised for commits.
+    std::fs::write(wt.join("new.txt"), "work\n").unwrap();
+    sb.run(&wt, &["add", "-A"]);
+    sb.run(&wt, &["commit", "-q", "-m", "work"]);
+    let after = merge_of();
+    assert_eq!(after["state"], "unknown", "{after}");
+    assert_eq!(after["checked_at"], Value::Null);
+
+    // Once the registry has caught up, the real answer is given.
+    {
+        let rec = Reconciler::new(sb.git());
+        let hint = [crate::reconcile::Hint::Repo(RepoId::new(id.clone()))];
+        rec.pass(&server.registry, Some(&hint)).unwrap();
+    }
+    assert_eq!(merge_of()["state"], "not_confirmed");
+
+    // A vanished worktree directory is unknown too.
+    std::fs::remove_dir_all(&wt).unwrap();
+    assert_eq!(merge_of()["state"], "unknown");
 }

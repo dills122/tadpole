@@ -384,25 +384,33 @@ fn activity_value(
 /// `unknown`. The repository's `merge_target` setting names the target, else Git's own
 /// default is detected. `stale` is true when the answer leans on a target that may be out
 /// of date or never fetched.
-fn merge_value(repo: &RepoRecord, w: &WorktreeRecord, target_setting: Value, now: i64) -> Value {
+fn merge_value(w: &WorktreeRecord, target_setting: Value, now: i64) -> Value {
     let spec = match target_setting.as_str() {
         Some(r) if !r.is_empty() => TargetSpec::Ref(r.to_owned()),
         _ => TargetSpec::Auto,
     };
-    let head = match &w.head {
-        Head::Branch { name, commit } => commit
-            .as_ref()
-            .map_or_else(|| name.clone(), |c| c.as_str().to_owned()),
-        Head::Detached(c) => c.as_str().to_owned(),
-    };
-    // Run Git where the worktree is; fall back to the primary checkout when it is gone.
-    let dir = if w.path.is_dir() {
-        w.path.as_path()
-    } else {
-        repo.primary_path.as_path()
-    };
-    let request = MergeRequest::new(dir, &head).with_target(spec);
+    // The registry's commit is as old as the last reconcile pass, and commits and
+    // checkouts raise no hint. Ask the worktree for its own HEAD, so the answer is about
+    // what is checked out now. If the worktree is gone, or its HEAD is not the commit the
+    // row shows (the row is about to be refreshed), nothing can be said consistently: the
+    // answer is `unknown`, never a cached commit's ancestry shown as a fresh check.
+    let unknown = |target: Value| json!({"state": "unknown", "target": target, "checked_at": null, "stale": false});
+    if !w.path.is_dir() {
+        return unknown(target_setting);
+    }
+    let request = MergeRequest::new(&w.path, "HEAD").with_target(spec);
     let assessment = merge::assess(&Git::new(), &request);
+    let cached = match &w.head {
+        Head::Branch { commit, .. } => commit.as_ref(),
+        Head::Detached(c) => Some(c),
+    };
+    if assessment.head.as_ref() != cached {
+        return unknown(
+            assessment
+                .target
+                .map_or(target_setting, |t| Value::from(t.reference)),
+        );
+    }
     let stale = assessment
         .notes
         .iter()
@@ -810,7 +818,7 @@ impl Server {
         // Git can be slow: never ask it with the registry locked.
         drop(reg);
         // Git is asked here and not in the list: one worktree at a time.
-        worktree["merge"] = merge_value(&repo, &w, target_setting, now);
+        worktree["merge"] = merge_value(&w, target_setting, now);
         Ok(Reply::ok(json!({
             "worktree": worktree,
             "details": worktree_details(&repo, &w),
