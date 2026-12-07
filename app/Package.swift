@@ -11,6 +11,7 @@ let package = Package(
         .library(name: "TreepoolEnroll", targets: ["TreepoolEnroll"]),
         .library(name: "TreepoolSpace", targets: ["TreepoolSpace"]),
         .library(name: "TreepoolCleanup", targets: ["TreepoolCleanup"]),
+        .library(name: "TreepoolRemove", targets: ["TreepoolRemove"]),
         .library(name: "TreepoolApp", targets: ["TreepoolApp"]),
         .executable(name: "TreepoolMenuBar", targets: ["TreepoolMenuBar"]),
     ],
@@ -27,6 +28,8 @@ let package = Package(
         .target(name: "TreepoolSpace", dependencies: ["TreepoolClient", "TreepoolRepos"], path: "Sources/Space"),
         // Item 4.6: cleanup screen over cleanup.candidates and cleanup.remove.
         .target(name: "TreepoolCleanup", dependencies: ["TreepoolClient", "TreepoolRepos"], path: "Sources/Cleanup"),
+        // Item 5.5: removal screens, the single-worktree flow and the separate force flow.
+        .target(name: "TreepoolRemove", dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolEnroll"], path: "Sources/Remove"),
         // Item 3.1: SwiftUI views and the app model. Main/ is the executable below.
         .target(
             name: "TreepoolApp",
@@ -83,6 +86,11 @@ let package = Package(
             name: "TreepoolCleanupTests",
             dependencies: ["TreepoolCleanup", "TreepoolClient"],
             path: "Tests/TreepoolCleanupTests"
+        ),
+        .testTarget(
+            name: "TreepoolRemoveTests",
+            dependencies: ["TreepoolRemove", "TreepoolEnroll", "TreepoolClient"],
+            path: "Tests/TreepoolRemoveTests"
         ),
         .testTarget(
             name: "TreepoolAppTests",
