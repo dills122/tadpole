@@ -10,7 +10,7 @@ Labels: **FOUND** means a thing with that name exists. **NOT FOUND** means the l
 
 **Conflicts.** The name is not blocked by any registry that matters for the MVP, but a same-name product already sits in this product's market.
 
-1. **Direct conflict (FOUND):** a macOS app called **Tadpole** for Claude Code users, "a quiet switchboard for Claude Code sessions", with Apple-silicon DMG releases v0.1.1 to v0.1.5 published 2026-11-17 to 2026-11-19 on GitHub (`Tadpole-App/tadpole`, organisation created 2026-11-15). Same platform, same audience (developers running AI coding agents), same distribution form as the planned menu bar app and DMG. Section 3.1.
+1. **Same name, platform and audience (FOUND; originally worded "direct conflict", corrected 2026-12-07, see section 9):** a macOS app called **Tadpole** for Claude Code users, "a quiet switchboard for Claude Code sessions", with Apple-silicon DMG releases v0.1.1 to v0.1.5 published 2026-11-17 to 2026-11-19 on GitHub (`Tadpole-App/tadpole`, organisation created 2026-11-15). Same name, same platform, same audience (developers running AI coding agents), same distribution form as the planned menu bar app and DMG. The function differs: it is a Claude Code session switchboard, not a worktree or disk tool (read by the owner and orchestrator, section 9). Section 3.1.
 2. **Smaller conflicts (FOUND):** a worktree manager (`Ebonsignori/bufo`) that calls each worktree a "tadpole" (0 stars); a browser-automation DSL named Tadpole (`tadpolehq/tadpole`, 95 stars); and older stale packages named `tadpole` on npm and PyPI. `tadpole` and `tadpole-cli` on npm and `tadpole` on PyPI are taken; the crates.io and Homebrew names are free.
 3. **Trademark: COULD NOT CHECK** the official registers (USPTO, EUIPO, WIPO, TMview are script-driven pages a plain read cannot query; mirrors refused automated reads). Search-engine snippets suggest a live US "TADPOLE" mark in class 42 held by an individual. Unverified. Section 5.
 4. **Domains (FOUND, registered):** `tadpole.com`, `.dev`, `.app`, `.ai`, `.cloud`, `.org`, `.net`. Nothing short and obvious is free. Section 6.
@@ -37,12 +37,12 @@ Reading: the **crates.io and Homebrew** names are free today, but a later cask `
 
 ## 3. GitHub and existing products
 
-### 3.1 Same-category product: Tadpole for Mac (FOUND, direct conflict)
+### 3.1 Same-name product: Tadpole for Mac (FOUND; same name, platform and audience, not the same function)
 
 - Organisation `Tadpole-App` (created 2026-11-15), repository `Tadpole-App/tadpole`, created 2026-11-15, last push 2026-11-19, 0 stars, no licence, no topics, no homepage set.
 - Description: "Tadpole for Mac: download and release notes. A quiet switchboard for Claude Code sessions." The README says it "shows all your Claude Code sessions in one window, sorted by what each one is doing, so you can see at a glance which ones are waiting on you", needs Apple silicon and macOS 15, installs from a DMG and "checks for updates once a day". The source is not public.
 - Releases v0.1.1 to v0.1.5, 2026-11-17 to 2026-11-19.
-- Why it matters: it is a macOS developer-tool app for people who run Claude Code, which is the audience of this product's agent use case. A user or search engine seeing "Tadpole" plus "Claude Code" plus "Mac app" would find that app first. Whether it is a likelihood-of-confusion issue in law is for an attorney; as a practical collision it is the strongest signal in this check.
+- Why it matters (the worker's reading at the time): it is a macOS developer-tool app for people who run Claude Code, which is the audience of this product's agent use case. A user or search engine seeing "Tadpole" plus "Claude Code" plus "Mac app" would find that app first. Whether it is a likelihood-of-confusion issue in law is for an attorney; as a practical overlap of name, platform and audience it was the strongest signal in this check. **Corrected 2026-12-07:** the worker called this a same-market product; the owner and the orchestrator read its README and it is a Claude Code session switchboard with PR review, not a worktree or disk tool, so the overlap is the name, the platform and the audience, not the function (section 9).
 - Sources: <https://github.com/Tadpole-App/tadpole>, <https://api.github.com/orgs/Tadpole-App/repos>, <https://api.github.com/repos/Tadpole-App/tadpole/releases>.
 - The owner of that organisation is not identified by the public profile fields read here. No one was contacted.
 
@@ -127,5 +127,14 @@ Reading: all three are common English words with no clean registry slate. **Hatc
 - Not checked: Docker Hub, Maven Central, NuGet, Go module paths, VS Code marketplace, App Store, social handles, non-US trademark registers, common-law use, non-English meanings.
 - Checks are a snapshot on 2026-12-07; the Tadpole for Mac repository is days old and moving fast, so re-read section 3.1 before any decision.
 - Source IDs: none assigned (this file is not yet in [sources.md](sources.md)); the orchestrator or owner can assign one.
+
+## 9. Owner decision (2026-12-07)
+
+The owner reviewed this report and **keeps the name Tadpole**. This section records the answer; the findings above are unchanged except for the wording correction below. The dated record is the [brief entry](brief.md#2026-12-07-r1b-answered-the-owner-keeps-the-name-tadpole-and-accepts-the-remaining-risk); the decision was relayed by the coordinating orchestrator (session treepool-1) and no source id is assigned yet.
+
+- **Same-name Mac app judged a non-issue.** The owner and the orchestrator read the `Tadpole-App/tadpole` README. It is a Claude Code session switchboard with PR review, not a worktree or disk tool. The overlap with this product is the name, the platform and the audience, not the function.
+- **Wording corrected.** Section 1 item 1 and section 3.1 originally said "direct conflict" and "same-category product". That was the worker's claim that the app is in the same market. It is replaced above by "same name, platform and audience". No finding, date or source was changed or removed.
+- **Risk accepted in writing.** No official trademark register was checked (section 5). An unverified signal of a live US class 42 TADPOLE mark exists. The owner may still commission a real trademark search and that result could change this decision.
+- **Effect.** R1b is answered by "accept risk in writing", which satisfies R1's precondition. R1 stays slotted alone just before packaging 6.1a and still needs its own owner-approved change request. Nothing here authorizes publishing or registering a crate, tap, domain or release asset.
 
 Back to [naming.md](naming.md).

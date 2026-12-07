@@ -287,3 +287,18 @@ Decided 2026-12-07 by the owner, in writing, "as recommended" for every open Gat
 Not decided here and left to the owner: whether Tier B is on by default in the pilot, the scripts-on policy, whether Tadpole may install a seed on the user's behalf, and the change request that adds a setting to the frozen schema (all in the design's [open decisions](design/tier-b-dependency-sharing.md#10-risks-stop-conditions-and-open-owner-decisions)).
 
 This entry changes no frozen contract and no measured number.
+
+## 2026-12-07 R1b answered: the owner keeps the name Tadpole and accepts the remaining risk
+
+Decided 2026-12-07 by the owner, who reviewed the worker's availability report ([naming-availability.md](naming-availability.md), PR #109); relayed by the coordinating orchestrator (session treepool-1) in a brief kept outside Git. No source id is assigned yet.
+
+- **Decision:** the product name stays **Tadpole**. The owner judged the same-name Mac app (`Tadpole-App/tadpole`, last pushed 2026-11-19) **a non-issue** after the owner and the orchestrator read its README. It is a Claude Code session switchboard with PR review, **not a worktree or disk tool**. The overlap with this product is the name, the platform (macOS) and the audience (developers running Claude Code), not the function. The report's original wording "direct conflict" for that app was the worker's claim of a same-market product and has been corrected in the report.
+- **Risk accepted, in writing, plainly:**
+  - **No official trademark register was checked.** USPTO, EUIPO, WIPO and TMview could not be queried by the worker, and the mirror sites refused automated reads. Nobody has searched them since.
+  - **An unverified signal exists** of a live US class 42 "TADPOLE" word mark (serial 97720747, registration 7075320) held by an individual. Goods, status and ownership were not read from an official record.
+  - **The owner may still commission a real trademark search** (their own, or an attorney's) at any time, and a result could change this decision.
+  - The domains `tadpole.com`, `.dev`, `.app`, `.ai`, `.cloud`, `.org` and `.net` are registered by others; npm `tadpole` and `tadpole-cli` and PyPI `tadpole` are taken by stale projects; the crates.io and Homebrew names are free as of 2026-12-07. All of this is as recorded in the report; nothing in it is retracted.
+- **What this answers:** R1b is **answered by "accept risk in writing"**. That satisfies R1's precondition ([backlog v2, R1](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#r1-rename-to-tadpole-after-gate-1-and-the-availability-check)) and the R1b requirement before 6.1a puts a name on an artifact.
+- **What this does not do:** R1 stays slotted **alone, just before packaging (6.1a)**, and still needs its **own owner-approved change request** for the frozen files. This entry does not authorize publishing a crate, a tap, a domain registration, a release asset or any other registration; each of those stays under its own item and approval. No worker is asked to register or buy anything to protect the name.
+
+This entry changes no frozen contract and no measured number.

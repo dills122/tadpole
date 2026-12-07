@@ -337,7 +337,7 @@ pub fn coverage_report(r: &Value) -> String {
         out.push("Missed worktrees:".into());
         out.extend(missed.iter().map(|m| format!("  - {m}")));
         out.push(
-            "  Check that the shim directory is first on PATH for whatever created them: `treepool doctor`.".into(),
+            "  Missed means plain Git made it. Either the shim directory was not first on PATH (`treepool doctor` checks),\n  or the request used a form Tadpole leaves to Git, for example -q or --lock. Run the command with\n  TREEPOOL_GIT_SHIM_EXPLAIN=1 and the shim prints which.".into(),
         );
     }
     out.join("\n")
