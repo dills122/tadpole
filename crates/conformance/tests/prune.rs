@@ -955,23 +955,12 @@ impl Image {
         Ok(())
     }
 
+    /// Detached through the shared helper, which treats a mount point that is no
+    /// longer a mount as done (CI run 47873334162).
     fn detach(&mut self) -> Result<(), String> {
-        let mut last = String::new();
-        for attempt in 0..6 {
-            let mut cmd = Command::new("hdiutil");
-            cmd.arg("detach");
-            if attempt >= 3 {
-                cmd.arg("-force");
-            }
-            let out = cmd.arg(&self.mount).output().map_err(|e| e.to_string())?;
-            if out.status.success() {
-                self.attached = false;
-                return Ok(());
-            }
-            last = String::from_utf8_lossy(&out.stderr).into_owned();
-            std::thread::sleep(Duration::from_millis(250));
-        }
-        Err(last)
+        treepool_conformance::physical::detach_mount(&self.mount)?;
+        self.attached = false;
+        Ok(())
     }
 }
 

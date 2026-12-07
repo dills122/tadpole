@@ -656,47 +656,12 @@ impl Image {
         Ok(())
     }
 
-    /// Whether the mount point is itself a mounted volume: it exists and is on a
-    /// different device from its parent. A plain directory, including the empty
-    /// mount point of a volume that is gone, is not.
-    fn is_mounted(&self) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let (Ok(m), Some(parent)) = (std::fs::metadata(&self.mount), self.mount.parent()) else {
-            return false;
-        };
-        std::fs::metadata(parent).is_ok_and(|p| p.dev() != m.dev())
-    }
-
+    /// Detached through the shared helper, which treats a mount point that is no
+    /// longer a mount as done (CI run 47873334162).
     fn detach(&mut self) -> Result<(), String> {
-        let mut last = String::new();
-        for attempt in 0..6 {
-            // `hdiutil detach <path>` on a path that is no longer a mounted volume
-            // answers "No such file or directory" however often it is asked (CI,
-            // PR #110): an earlier attempt, or someone else, already detached it.
-            // Checked before each attempt and after each failure; a path that is
-            // still a mount is never treated as gone.
-            if !self.is_mounted() {
-                self.attached = false;
-                return Ok(());
-            }
-            let mut cmd = Command::new("hdiutil");
-            cmd.arg("detach");
-            if attempt >= 3 {
-                cmd.arg("-force");
-            }
-            let out = cmd.arg(&self.mount).output().map_err(|e| e.to_string())?;
-            if out.status.success() {
-                self.attached = false;
-                return Ok(());
-            }
-            last = String::from_utf8_lossy(&out.stderr).into_owned();
-            if !self.is_mounted() {
-                self.attached = false;
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-        Err(last)
+        treepool_conformance::physical::detach_mount(&self.mount)?;
+        self.attached = false;
+        Ok(())
     }
 }
 

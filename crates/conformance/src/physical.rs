@@ -661,6 +661,14 @@ fn eject_if_attached(tool: &str, image: &Path) {
 const DETACH_BUDGET: Duration = Duration::from_secs(20);
 const DETACH_PAUSE: Duration = Duration::from_millis(250);
 
+/// Detach the volume mounted at `mount` with the patience of `IsolatedVolume`'s
+/// `Drop` (plain first, then `-force`, 20 s [PROPOSED]) and its rule that a path
+/// that is no longer a mount is already detached. For test helpers that attach
+/// their own images and must not keep a private, weaker copy of this loop.
+pub fn detach_mount(mount: &Path) -> Result<(), String> {
+    detach_within("hdiutil", mount, DETACH_BUDGET, DETACH_PAUSE, &is_mounted)
+}
+
 /// `hdiutil detach` of `mount` until it succeeds or `budget` is spent: plain
 /// for the first half of the budget, then `-force`. Returns the last error.
 fn detach_within(
@@ -1417,6 +1425,35 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
             !dir.exists(),
             "the directory of a detached volume is removed"
         );
+    }
+
+    /// The shared detach for test helpers that keep their own images (daemon
+    /// `reconcile` tests, `tests/prune.rs`): CI run 47873334162 failed with
+    /// `hdiutil: detach failed - No such file or directory` from a private
+    /// six-attempt copy. A volume already gone is done, and quickly.
+    #[test]
+    fn detach_mount_treats_a_volume_that_is_already_gone_as_done() {
+        let Some(v) = volume_or_skip(
+            "detach_mount_treats_a_volume_that_is_already_gone_as_done",
+            64,
+        ) else {
+            return;
+        };
+        let mount = v.mount_path().to_path_buf();
+        let st = std::process::Command::new("hdiutil")
+            .arg("detach")
+            .arg(&mount)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let t = std::time::Instant::now();
+        detach_mount(&mount).expect("already gone is detached");
+        assert!(
+            t.elapsed() < Duration::from_secs(1),
+            "took {:?}",
+            t.elapsed()
+        );
+        drop(v);
     }
 
     /// A detach that fails but did unmount (here: the fake `hdiutil` fails and
