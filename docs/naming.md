@@ -5,8 +5,9 @@ Decided by the owner on 2026-12-06 (relayed to the worker by the coordinating or
 ## 1. The decision
 
 - The product name is **Tadpole**, adopted 2026-12-06. Use "Tadpole" in new user-facing strings and in documentation.
-- **Availability is UNCHECKED.** Nobody has searched crates.io, Homebrew, GitHub, domain names or trademark registers. The name may collide. Until the owner's availability check is done ([backlog item R1b](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#r1-rename-to-tadpole-after-gate-1-and-the-availability-check)), nothing public may use it (no published crate, no tap, no domain, no release asset).
-- **Worker evidence for R1b (2026-12-07):** [naming-availability.md](naming-availability.md) records a read-only availability check. Its verdict is "conflicts" (a same-name Mac app for Claude Code users exists). It is evidence for the owner's decision, not the decision, and availability stays unresolved until the owner answers R1b.
+- **Availability was UNCHECKED when written (2026-12-06); superseded 2026-12-07, see the next two bullets.** Nobody has searched crates.io, Homebrew, GitHub, domain names or trademark registers. The name may collide. Until the owner's availability check is done ([backlog item R1b](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#r1-rename-to-tadpole-after-gate-1-and-the-availability-check)), nothing public may use it (no published crate, no tap, no domain, no release asset).
+- **Worker evidence for R1b (2026-12-07):** [naming-availability.md](naming-availability.md) records a read-only availability check. Its verdict is "conflicts" (a same-name Mac app for Claude Code users exists). It is evidence for the owner's decision, not the decision.
+- **Owner decision, 2026-12-07 (R1b answered):** the owner **keeps the name Tadpole** and **accepts the remaining risk in writing**: no official trademark register was checked, an unverified signal of a US class 42 TADPOLE mark exists, and the owner may still commission a trademark search. The same-name Mac app is judged a non-issue (it is a Claude Code session switchboard, not a worktree or disk tool). Record: [brief entry](brief.md#2026-12-07-r1b-answered-the-owner-keeps-the-name-tadpole-and-accepts-the-remaining-risk). This does not authorize publishing a crate, tap, domain or release asset; those stay under their own items.
 - **Internal identifiers stay `treepool` for now:** crate names, the binary, the `treepool/0` protocol string, the `<git common dir>/treepool/` paths (journal, marker, registry), the app bundle and source paths. They change together in **one rename PR after Gate 1** (item R1), not piecemeal. Do not rename anything mechanical before then. The repository and its documents keep the working title in file names and headings; new prose says Tadpole where it addresses a user.
 
 ## 2. Vocabulary: what it means here
@@ -52,8 +53,8 @@ Cheap to check later, and no more than that: the proposal's operation states (qu
 
 ## 5. What is next
 
-- **R1** renames the internals in one PR right after Gate 1 and before W6. See the [backlog](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#r1-rename-to-tadpole-after-gate-1-and-the-availability-check).
-- **R1b** is the owner's availability check. R1 does not start before it is answered, or before the owner accepts the risk in writing.
+- **R1** renames the internals in one PR. *(Superseded 2026-12-07: R1 now runs alone just before packaging 6.1a and does not block W6; earlier text: "right after Gate 1 and before W6".)* See the [backlog](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#r1-rename-to-tadpole-after-gate-1-and-the-availability-check).
+- **R1b** was the owner's availability check. **Answered 2026-12-07 by accepting the risk in writing** (see section 1). R1 still needs its own owner-approved change request for the frozen files, and runs alone just before packaging (6.1a).
 - Until then: new docs and user-facing strings say Tadpole; identifiers say `treepool`.
 
 ## 6. Sources
