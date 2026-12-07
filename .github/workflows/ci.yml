@@ -34,6 +34,10 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      # Self-contained checks of the classifier on throwaway repositories.
+      - name: Check the classifier (scripts/test-ci-changes.sh)
+        run: scripts/test-ci-changes.sh
+
       - name: Classify the change (docs-only or code)
         id: classify
         env:

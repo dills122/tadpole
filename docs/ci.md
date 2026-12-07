@@ -17,7 +17,7 @@ The owner approved the split into the jobs below on 2026-12-06 (the only workflo
 
 | Job | Runner | Does | Runs when |
 | --- | --- | --- | --- |
-| `changes` | ubuntu | Classifies the diff with `scripts/ci-changes.sh`: `docs-only` or `code`. | always |
+| `changes` | ubuntu | Runs `scripts/test-ci-changes.sh`, then classifies the diff with `scripts/ci-changes.sh`: `docs-only` or `code`. | always |
 | `fmt` | ubuntu | `scripts/check.sh fmt` with the toolchain pinned in `rust-toolchain.toml`. | code change |
 | `rust` | macOS | `scripts/check.sh rust` (clippy, then tests, one shared target directory) with `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` and `Swatinem/rust-cache` (restore on PRs, save on `main`). | code change |
 | `swift` | macOS | `scripts/check.sh swift`. No SwiftPM cache: `app/Package.swift` has no external dependencies. | code change |
@@ -33,9 +33,26 @@ The `rust` job uses `shared-key: check` for `Swatinem/rust-cache`, the key the o
 
 ## What counts as docs-only
 
-A change is docs-only only if every changed path is a Markdown file (`*.md` anywhere) or lives under `docs/` (including images and brand assets such as `docs/brand`), except files that source code reads. Today that is `docs/spikes/parity.py`, which `crates/conformance/tests/parity.rs` compiles in with `include_str!` and checks against its case list, so editing it is a code change. The list is not hard-coded: `scripts/ci-changes.sh` searches the non-docs, non-Markdown files at the head commit for string literals that are a bare path to a `docs/` file (for example `"../../../docs/spikes/parity.py"`, including `include_str!` split over several lines) or a relative path to a Markdown file, and treats those files as code. A new compiled-in docs file is picked up automatically as long as it is written as such a literal. Renames count both the old and the new path. Anything else is code, including changes under `.github/` and `scripts/`. On any doubt (no diff, a failed git command, no known base commit) the change is treated as code and the full checks run.
+Docs-only is strict. A change is docs-only only if every changed path is
+
+- a Markdown file (`*.md` anywhere), or
+- an asset under `docs/brand/` or `docs/images/`,
+
+and none of those files is read by code. **Everything else is code**, including every other file under `docs/` (spike scripts, evidence data, probes) and everything under `.github/` and `scripts/`. Renames and deletions count both the old and the new path. On any doubt (no diff, a failed git command, no known base commit) the change is treated as code and the full checks run.
 
 The base is the first parent of the PR merge commit for pull requests, and the previous tip (`github.event.before`) for pushes to `main`.
+
+### Files that code reads
+
+A file that a build or test reads must not be able to skip the gates, even if it is Markdown or sits in an asset directory. `scripts/ci-changes.sh` derives this list from the source at the head commit, so it needs no maintenance: it searches the non-`docs/`, non-Markdown files for a string literal that is
+
+- a bare path to a `docs/` file, such as `"../../../docs/spikes/parity.py"` (also when `include_str!(` and the literal are on different lines),
+- a relative path to a Markdown file, such as `"../../README.md"`, or
+- the `docs/` directory itself, such as `join("docs")`; then every file under `docs/` counts as read.
+
+Today that finds exactly one file: `docs/spikes/parity.py`, which `crates/conformance/tests/parity.rs` compiles in with `include_str!` and checks against its case list (`bundled_cases_are_the_fifteen_of_the_spike_in_order`). Editing, deleting or renaming it is a code change. The audit that produced this (2026-12-07) covered `include_str!`, `include_bytes!` and `include!`, `env!("CARGO_MANIFEST_DIR")` joins, `#filePath`-relative paths in the Swift tests, the app's `Resources` (in-tree copies of the brand PNGs, not links into `docs/`), tracked symlinks (none), and shell scripts and workflows (none parse `docs/`). The other files the tests read (`api/golden`, `api/schema.json`, `crates/conformance/traces/`) are outside `docs/`, so they are code anyway.
+
+To keep this current: write a compiled-in docs path as a plain string literal so the search can see it, or move the file out of `docs/`. A path assembled at run time from pieces (for example `format!("{}/parity.py", dir)`) is invisible to the search; avoid it for `docs/` files. `scripts/test-ci-changes.sh` checks the classifier (parity.py edited, deleted and renamed; a docs file read through a multi-line include; `README.md` read through a relative include; a docs data file; Markdown only; a brand or image asset only; mixed changes; the `join("docs")` case; no diff; bad arguments) on throwaway repositories, using the real `parity.rs`. The `changes` job runs it before classifying, and you can run it locally.
 
 ## Concurrency and limits
 

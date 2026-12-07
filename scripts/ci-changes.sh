@@ -3,17 +3,24 @@
 #
 #   scripts/ci-changes.sh <base-rev> <head-rev>
 #
-# Prints `docs-only` or `code` on stdout. Docs-only means every changed path is
-# a Markdown file (*.md anywhere) or lives under docs/ (including images and
-# brand assets under docs/brand), EXCEPT a file that source code reads: a
-# string literal in a non-docs, non-Markdown file that is a bare path to a
-# docs/ file (or a relative path to a Markdown file), such as
-# include_str!("../../../docs/spikes/parity.py"). Changing such a file can
-# break a test, so it counts as code. The list is derived from the source at
-# <head-rev>, so it needs no maintenance. Anything else is code. On any doubt
-# (a diff or search that fails, or no changed paths at all) it prints `code`,
-# so the full checks run. Always exits 0 so the caller can use the answer as a
-# job output.
+# Prints `docs-only` or `code` on stdout. Docs-only is strict: every changed
+# path must be
+#   - a Markdown file (*.md anywhere), or
+#   - an asset under docs/brand/ or docs/images/,
+# and none of them may be read by code. Everything else is code, including
+# every other file under docs/ (spike scripts, evidence data, probes): a test
+# or a build can read them, and the cost of a wrong "docs-only" is a skipped
+# gate, so any doubt means code.
+#
+# "Read by code" is derived from the source at <head-rev>, so it needs no
+# maintenance: a string literal in a non-docs, non-Markdown file that is a bare
+# path to a docs/ file, a relative path to a Markdown file (for example
+# include_str!("../../../docs/spikes/parity.py"), also when split over several
+# lines), or the docs/ directory itself (join("docs")). A deleted or renamed
+# file is judged by its old path too (git diff --no-renames lists both).
+#
+# A diff or search that fails, or no changed paths at all, prints `code`.
+# Always exits 0 so the caller can use the answer as a job output.
 set -u
 
 base="${1:-}"
@@ -40,7 +47,7 @@ fi
 # 2 or more for a real error (doubt, so code).
 refs=""
 rc=0
-refs="$(git grep -hoE '"((\.\./)*docs/[^" ]+|(\.\./)+[^" ]+\.md)"' "$head" \
+refs="$(git grep -hoE '"((\.\./)*docs(/[^" ]*)?|(\.\./)+[^" ]+\.md)"' "$head" \
     -- ':!docs' ':!*.md' 2>/dev/null)" || rc=$?
 if [ "$rc" -gt 1 ]; then
     echo "code"
@@ -56,6 +63,10 @@ read_by_code() {
         rel="${rel%\"}"
         while [ "${rel#../}" != "$rel" ]; do rel="${rel#../}"; done
         if [ "$path" = "$rel" ]; then return 0; fi
+        # The docs/ directory itself is named: everything under it is read.
+        case "$rel" in
+        docs | docs/) case "$path" in docs/*) return 0 ;; esac ;;
+        esac
         # A relative Markdown include cannot be anchored to the repo root here,
         # so match it by trailing path.
         case "$ref" in
@@ -71,7 +82,7 @@ while IFS= read -r path; do
         exit 0
     fi
     case "$path" in
-    docs/* | *.md) ;;
+    *.md | docs/brand/* | docs/images/*) ;;
     *)
         echo "code"
         exit 0
