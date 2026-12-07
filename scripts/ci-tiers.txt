@@ -162,6 +162,9 @@ override clone clone::reshare::tests::when_both_copies_are_held_both_are_kept
 target treepool-daemon bin:treepool-stub fast
 
 target treepool-daemon bin:treepoold fast
+# Restart recovery (item 2.8, S8): each test kills creation at every Git call and restarts twice, about 10 s each. Clone-path correctness suites, so the clone tier.
+override clone recovery::tests::s8_a_creation_killed_at_every_git_call_in_place_is_settled
+override clone recovery::tests::s8_a_creation_killed_at_every_git_call_hidden_is_settled
 
 target treepool-demo lib fast
 
