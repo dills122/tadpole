@@ -495,6 +495,59 @@ impl IsolatedVolume {
     }
 }
 
+/// Whether `path` is itself a mounted volume: it exists and is on a different
+/// device from its parent directory. A missing path, or a plain directory
+/// (including the empty mount point of a volume that is gone), is not.
+fn is_mounted(path: &Path) -> bool {
+    let (Ok(here), Some(parent)) = (fs::metadata(path), path.parent()) else {
+        return false;
+    };
+    fs::metadata(parent).is_ok_and(|up| up.dev() != here.dev())
+}
+
+/// `/private/tmp/x` and `/tmp/x` are the same place; `hdiutil info` and the
+/// caller may spell it either way.
+fn without_private(p: &Path) -> PathBuf {
+    p.strip_prefix("/private")
+        .map_or_else(|_| p.to_path_buf(), |r| Path::new("/").join(r))
+}
+
+/// The whole-disk device (`/dev/diskN`, the first one listed) of `image` in
+/// `hdiutil info` text, if the image is still attached.
+fn device_of_image(info: &str, image: &Path) -> Option<String> {
+    let want = without_private(image);
+    let mut in_block = false;
+    for line in info.lines() {
+        if line.starts_with("====") {
+            in_block = false;
+        } else if let Some(rest) = line.strip_prefix("image-path") {
+            let path = rest.trim_start().trim_start_matches(':').trim();
+            in_block = without_private(Path::new(path)) == want;
+        } else if in_block {
+            if let Some(dev) = line
+                .split_whitespace()
+                .next()
+                .filter(|d| d.starts_with("/dev/disk"))
+            {
+                return Some(dev.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// An image whose volume is already unmounted can still be attached as a
+/// device (a detach that failed after unmounting). Eject it, best effort;
+/// nothing to do when it is gone.
+fn eject_if_attached(tool: &str, image: &Path) {
+    let Ok(out) = Command::new(tool).arg("info").output() else {
+        return;
+    };
+    if let Some(dev) = device_of_image(&String::from_utf8_lossy(&out.stdout), image) {
+        let _ = Command::new(tool).args(["detach", &dev, "-force"]).output();
+    }
+}
+
 /// How long `Drop` keeps trying to detach a volume that reports busy, in total.
 /// [PROPOSED], not measured: the detach that failed on CI (PR #71 attempt 1)
 /// gave up after six attempts 250 ms apart, about 1.5 s of waiting; locally a
@@ -511,9 +564,18 @@ fn detach_within(
     mount: &Path,
     budget: Duration,
     pause: Duration,
+    mounted: &dyn Fn(&Path) -> bool,
 ) -> Result<(), String> {
     let started = std::time::Instant::now();
     loop {
+        // `hdiutil detach <path>` on a path that is no longer a mounted volume
+        // answers "No such file or directory" however often it is asked (CI,
+        // PR #90): an earlier attempt, or someone else, already detached it.
+        // Checked before each attempt and after each failure; a volume that
+        // is still a mount is never treated as gone.
+        if !mounted(mount) {
+            return Ok(());
+        }
         let force = started.elapsed() * 2 >= budget;
         let mut args: Vec<&std::ffi::OsStr> = vec!["detach".as_ref()];
         if force {
@@ -524,6 +586,9 @@ fn detach_within(
             Ok(()) => return Ok(()),
             Err(e) => e.0,
         };
+        if !mounted(mount) {
+            return Ok(());
+        }
         if started.elapsed() >= budget {
             return Err(err);
         }
@@ -537,8 +602,19 @@ impl Drop for IsolatedVolume {
         let mut detached = self.mount.as_os_str().is_empty();
         let mut why = String::new();
         if !detached {
-            match detach_within("hdiutil", &self.mount, DETACH_BUDGET, DETACH_PAUSE) {
-                Ok(()) => detached = true,
+            match detach_within(
+                "hdiutil",
+                &self.mount,
+                DETACH_BUDGET,
+                DETACH_PAUSE,
+                &is_mounted,
+            ) {
+                Ok(()) => {
+                    detached = true;
+                    // Unmounted is not ejected: a detach that failed after
+                    // unmounting leaves the image attached as a device.
+                    eject_if_attached("hdiutil", &self.dir.join("vol.sparseimage"));
+                }
                 Err(e) => why = e,
             }
         }
@@ -977,6 +1053,7 @@ mod tests {
             Path::new("/mnt/x"),
             Duration::from_secs(20),
             Duration::from_millis(5),
+            &|_| true,
         );
         assert_eq!(r, Ok(()));
         assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 9);
@@ -994,6 +1071,7 @@ mod tests {
             Path::new("/mnt/x"),
             Duration::from_millis(400),
             Duration::from_millis(20),
+            &|_| true,
         );
         let took = t.elapsed();
         let err = r.unwrap_err();
@@ -1016,6 +1094,135 @@ mod tests {
         assert!(who.contains(&std::process::id().to_string()), "{who}");
         drop(_open);
         assert_eq!(holders_of(&root), "nothing found by lsof");
+    }
+
+    /// The CI failure behind this (PR #90, demo `image_run_creates_compares_and_cleans_up`):
+    /// the volume was already detached when `Drop` ran, `hdiutil detach <mount>`
+    /// answered `No such file or directory` on every attempt, and `Drop` spent
+    /// its whole budget and left the directory behind.
+    #[test]
+    fn a_volume_already_detached_behind_its_back_drops_cleanly() {
+        let Some(v) = volume_or_skip(
+            "a_volume_already_detached_behind_its_back_drops_cleanly",
+            64,
+        ) else {
+            return;
+        };
+        let mount = v.mount_path().to_path_buf();
+        let dir = mount.parent().unwrap().to_path_buf();
+        let status = std::process::Command::new("hdiutil")
+            .arg("detach")
+            .arg(&mount)
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "setup: detach by hand");
+        assert!(!is_mount_point(&mount), "setup: it is gone");
+        let t = std::time::Instant::now();
+        drop(v);
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "drop kept retrying a detach that cannot succeed: {:?}",
+            t.elapsed()
+        );
+        assert!(
+            !dir.exists(),
+            "the directory of a detached volume is removed"
+        );
+    }
+
+    /// A detach that fails but did unmount (here: the fake `hdiutil` fails and
+    /// the path is a plain directory, not a mount) is a success, at once.
+    #[test]
+    fn detach_treats_a_path_that_is_no_longer_a_mount_as_done() {
+        let dir = ScratchDir::new("phys-detach-gone").unwrap();
+        let (tool, log) = fake_hdiutil(dir.path(), usize::MAX / 2);
+        let plain = dir.path().join("mnt");
+        fs::create_dir(&plain).unwrap();
+        let r = detach_within(
+            tool.to_str().unwrap(),
+            &plain,
+            Duration::from_secs(20),
+            Duration::from_millis(5),
+            &is_mounted,
+        );
+        assert_eq!(r, Ok(()));
+        // Not a mount from the start: no `hdiutil` call is needed (a missing
+        // log means none was made).
+        assert!(
+            fs::read_to_string(&log).map_or(0, |t| t.lines().count()) <= 1,
+            "at most the one attempt that said it failed"
+        );
+    }
+
+    /// An attempt that reports failure but did unmount (the case a later
+    /// `No such file or directory` comes from): done, after that one call. And
+    /// while the path stays a mount it is never reported as done.
+    #[test]
+    fn detach_stops_when_a_failed_attempt_left_the_volume_unmounted_and_not_before() {
+        let dir = ScratchDir::new("phys-detach-after-fail").unwrap();
+        let (tool, log) = fake_hdiutil(dir.path(), usize::MAX / 2);
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let r = detach_within(
+            tool.to_str().unwrap(),
+            Path::new("/mnt/x"),
+            Duration::from_secs(20),
+            Duration::from_millis(5),
+            // Mounted at the first check (before the attempt), gone after it failed.
+            &|_| checks.fetch_add(1, Ordering::SeqCst) == 0,
+        );
+        assert_eq!(r, Ok(()));
+        assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+
+        let (tool, _) = fake_hdiutil(dir.path(), usize::MAX / 2);
+        let r = detach_within(
+            tool.to_str().unwrap(),
+            Path::new("/mnt/x"),
+            Duration::from_millis(100),
+            Duration::from_millis(5),
+            &|_| true,
+        );
+        assert!(r.is_err(), "a volume that is still mounted is not done");
+    }
+
+    #[test]
+    fn is_mounted_tells_a_volume_from_a_directory_and_a_missing_path() {
+        let Some(v) = volume_or_skip(
+            "is_mounted_tells_a_volume_from_a_directory_and_a_missing_path",
+            64,
+        ) else {
+            return;
+        };
+        assert!(is_mounted(v.mount_path()));
+        let sub = v.mount_path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        assert!(
+            !is_mounted(&sub),
+            "a directory inside a volume is not a mount"
+        );
+        assert!(!is_mounted(&v.mount_path().join("missing")));
+    }
+
+    #[test]
+    fn the_device_of_an_image_is_read_from_hdiutil_info() {
+        let text = "framework       : 600\n================================================\n\
+                    image-path      : /tmp/a/vol.sparseimage\nimage-alias     : /tmp/a/vol.sparseimage\n\
+                    /dev/disk7          \tGUID_partition_scheme\t\n/dev/disk7s1        \tApple_APFS\t\n\
+                    /dev/disk8          \tEF57347C-0000-11AA-AA11-0030654\t/private/tmp/a/mnt\n\
+                    ================================================\nimage-path      : /tmp/b/vol.sparseimage\n\
+                    /dev/disk9          \tGUID_partition_scheme\t\n";
+        assert_eq!(
+            device_of_image(text, Path::new("/tmp/a/vol.sparseimage")),
+            Some("/dev/disk7".to_string())
+        );
+        assert_eq!(
+            device_of_image(text, Path::new("/private/tmp/b/vol.sparseimage")),
+            Some("/dev/disk9".to_string()),
+            "/private/tmp and /tmp are the same place"
+        );
+        assert_eq!(
+            device_of_image(text, Path::new("/tmp/c/vol.sparseimage")),
+            None
+        );
     }
 
     fn is_mount_point(path: &Path) -> bool {
