@@ -10,7 +10,10 @@ The owner approved the split into the jobs below on 2026-12-06 (the only workflo
 | --- | --- |
 | `scripts/check.sh` or `scripts/check.sh all` | `fmt`, then `rust`, then `swift` (unchanged for developers) |
 | `scripts/check.sh fmt` | `cargo fmt --check` |
-| `scripts/check.sh rust` | `cargo clippy --workspace --all-targets -- -D warnings`, then `cargo test --workspace` |
+| `scripts/check.sh rust` | `clippy`, then `test` (below) |
+| `scripts/check.sh clippy` | `cargo clippy --workspace --all-targets -- -D warnings` |
+| `scripts/check.sh test` | `cargo test --workspace` (everything, one process; the local default) |
+| `scripts/check.sh test <group>` | One CI shard: `core`, `conformance-1`, `conformance-2` or `rest` |
 | `scripts/check.sh swift` | `swift build`, then `swift test` in `app/` |
 
 ## Jobs
@@ -19,11 +22,23 @@ The owner approved the split into the jobs below on 2026-12-06 (the only workflo
 | --- | --- | --- | --- |
 | `changes` | ubuntu | Classifies the diff with `scripts/ci-changes.sh`: `docs-only` or `code`. | always |
 | `fmt` | ubuntu | `scripts/check.sh fmt` with the toolchain pinned in `rust-toolchain.toml`. | code change |
-| `rust` | macOS | `scripts/check.sh rust` with `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` and `Swatinem/rust-cache` (restore on PRs, save on `main`). | code change |
+| `clippy` | macOS | `scripts/check.sh clippy` (macOS because the code has macOS-only paths). | code change |
+| `test (core)` | macOS | `cargo test -p treepool-core`. | code change |
+| `test (conformance-1)` | macOS | `treepool-conformance` lib and doc tests plus `s2_idle_disk`, `hooks_path`, `latency_cold`, `alpha_e2e`. | code change |
+| `test (conformance-2)` | macOS | `treepool-conformance` tests `parity`, `build`, `metadata_scale`, `swarm`, `prune`, `latency`. | code change |
+| `test (rest)` | macOS | `cargo test --workspace --exclude treepool-core --exclude treepool-conformance` (cli, daemon, demo, git-shim, and any new crate). | code change |
 | `swift` | macOS | `scripts/check.sh swift`. No SwiftPM cache: `app/Package.swift` has no external dependencies. | code change |
 | `check` | ubuntu | Aggregate. Needs all of the above, runs even if they fail or are skipped. | always |
 
-`fmt`, `rust` and `swift` run in parallel, so wall-clock is the slowest macOS job instead of the sum of all steps.
+All jobs run in parallel, so wall-clock is the slowest job instead of the sum of all steps. The test jobs set `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1`.
+
+### Test shards
+
+The shards together cover `cargo test --workspace`; they exist because the test binaries run one after another and `cargo test` was about 13.5 min of the old 14 min `rust` job. The split follows measured per-binary time (core unit tests about 207 s; conformance about 413 s; the rest about 165 s). A guard in `scripts/check.sh` (`check_conformance_shards`) fails the conformance shards if a file in `crates/conformance/tests/` is not listed in exactly one of `CONF1_TESTS` or `CONF2_TESTS`, so a new test file cannot be silently skipped; new crates fall into `rest` automatically.
+
+### Caches
+
+Each Rust job has its own `Swatinem/rust-cache` key (`check-clippy`, `check-test-<group>`). Parallel jobs must not share one key: on `main` the first job to save would win and the others would restore the wrong build profile. PRs restore from main's cache; only `main` saves. The first push to `main` after a key change saves the new caches, so runs before that start cold (about 1 min slower in the earlier single-job measurements).
 
 ## The `check` status
 
@@ -37,9 +52,9 @@ The base is the first parent of the PR merge commit for pull requests, and the p
 
 ## Concurrency and limits
 
-Superseded PR runs are cancelled; runs on `main` are never cancelled. Permissions are `contents: read`. Actions are pinned by commit SHA. Timeouts: `changes` and `check` 5 min, `fmt` 10 min, `rust` and `swift` 20 min.
+Superseded PR runs are cancelled; runs on `main` are never cancelled. Permissions are `contents: read`. Actions are pinned by commit SHA. Timeouts: `changes` and `check` 5 min, `fmt` 10 min, `clippy`, `test` and `swift` 20 min.
 
-## Measured timings (PR #77, 2026-12-06 and 2026-12-07 UTC)
+## Measured timings, first layout (PR #77, one `rust` job; superseded by the sharded layout above)
 
 Baseline before the split (measured by the orchestrator): one macOS job running `scripts/check.sh`, about 12.7 min of a 13 to 14 min run, plus 0 to 11 min queue wait.
 

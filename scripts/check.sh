@@ -50,7 +50,7 @@ step_fmt() {
 }
 
 # Balanced by measured time (about 3.5 min each on a CI macOS runner).
-CONF1_TESTS=(s2_idle_disk hooks_path latency_cold)
+CONF1_TESTS=(s2_idle_disk hooks_path latency_cold alpha_e2e)
 CONF2_TESTS=(parity build metadata_scale swarm prune latency)
 
 check_conformance_shards() {
