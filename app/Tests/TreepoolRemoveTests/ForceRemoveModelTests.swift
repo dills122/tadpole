@@ -85,7 +85,30 @@ final class ForceRemoveModelTests: XCTestCase {
         XCTAssertTrue(msg.contains("Nothing was deleted"))
     }
 
-    func testSkippedAndFailedResultsAreNotCalledRemoved() async throws {
+    func testALostConnectionOrUnreadableReplyDuringRemovalNeverSaysNothingWasChanged() async throws {
+        for error in [ClientError.connectionLost, ClientError.decoding("RemovalResult")] {
+            let p = try FakeForce(force: .failure(error))
+            let m = await opened(p)
+            m.typed = reviewedPath
+            await m.confirm()
+            XCTAssertEqual(p.calls.last, "force wt_feat01 \(reviewedPath)")
+            guard case .finished(.failed(let msg)) = m.phase else { return XCTFail("\(m.phase)") }
+            XCTAssertTrue(msg.contains("may be partly or fully deleted"), "\(error)")
+            XCTAssertTrue(msg.contains("Check it before trying again"), "\(error)")
+            XCTAssertFalse(msg.contains("nothing was changed"), "\(error)")
+        }
+    }
+
+    func testNotConnectedBeforeSendingStillSaysNothingWasChanged() async throws {
+        let p = try FakeForce(force: .failure(ClientError.notConnected))
+        let m = await opened(p)
+        m.typed = reviewedPath
+        await m.confirm()
+        guard case .finished(.failed(let msg)) = m.phase else { return XCTFail("\(m.phase)") }
+        XCTAssertTrue(msg.contains("nothing was changed"))
+    }
+
+    func testSkippedAndFailedResultsAreNotCalledRemoved()async throws {
         let skipped = try FakeForce(force: .success(try forceResult(status: "skipped", reason: "busy")))
         let m1 = await opened(skipped)
         m1.typed = reviewedPath

@@ -129,7 +129,14 @@ public final class ForceRemoveModel {
         if case ClientError.rpc(let e) = error, e.data.kind == "confirmation_mismatch" {
             return "The path you typed did not match the worktree path. Nothing was deleted."
         }
-        return RepoActionWording.failure(error)
+        // The request may have reached the service before the connection dropped or the
+        // reply became unreadable, so the folder may be partly or fully deleted.
+        switch error as? ClientError {
+        case .connectionLost?, .decoding?:
+            return "The service stopped answering while removing. The folder may be partly or fully deleted. Check it before trying again."
+        default:
+            return RepoActionWording.failure(error)
+        }
     }
 
     static func outcome(_ r: RemovalResult, path: String) -> RepoActionOutcome {
