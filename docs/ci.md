@@ -2,30 +2,170 @@
 
 One workflow, `.github/workflows/ci.yml`, runs on every pull request to `main` and every push to `main`. `scripts/check.sh` is the single source of truth for what is checked; CI calls its subcommands.
 
-The owner approved the split into the jobs below on 2026-12-06 (the only workflow change covered by that approval). On 2026-12-07 the orchestrator narrowed it to two macOS jobs after a finer split measured worse under runner contention (see the measurements below). Also on 2026-12-07 the owner approved path gating for the two macOS jobs (CI-3): the `swift` job runs only when Swift-relevant paths change and the `rust` job only when Rust-relevant paths change, see "Which gates a change needs" below. Moving the heavy disk-image suites off pull requests is a separate owner decision and is not part of this.
+The owner approved the split into the jobs below on 2026-12-06 (the only workflow change covered by that approval). On 2026-12-07 the orchestrator narrowed it to two macOS jobs after a finer split measured worse under runner contention (see the measurements below). Also on 2026-12-07 the owner approved path gating for the two macOS jobs (CI-3): the `swift` job runs only when Swift-relevant paths change and the `rust` job only when Rust-relevant paths change, see "Which gates a change needs" below. Moving the heavy disk-image suites off pull requests was a separate owner decision. The owner made it on 2026-12-07 (CI-5), in the owner's words "Yes that is what I'd prefer, so lets do that", after the orchestrator proposed tiering the CI: a pull request gets a fast gate, and the slow suites run on pushes to `main` and nightly. See "Test tiers" below. CI-5 supersedes CI-4 (PR #108, a main-push policy): pushes to `main` now skip docs-only changes and run every tier on any code change.
 
 ## Local entry point
 
 | Command | Runs |
 | --- | --- |
-| `scripts/check.sh` or `scripts/check.sh all` | `fmt`, then `rust`, then `swift` (unchanged for developers) |
+| `scripts/check.sh` or `scripts/check.sh all` | `fmt`, then `rust` with every test tier, then `swift`. The full check, unchanged for developers. |
+| `scripts/check.sh fast` | The gate a pull request gets: `fmt`, clippy, a build of every target, the **fast** test tier, then `swift`. |
+| `scripts/check.sh slow` | Only the slow test tiers (`clone` and `extended`). No `fmt`, clippy or `swift`. |
 | `scripts/check.sh fmt` | `cargo fmt --check` |
-| `scripts/check.sh rust` | `cargo clippy --workspace --all-targets -- -D warnings`, then `cargo test --workspace` |
+| `scripts/check.sh rust [tier...]` | Clippy (when `fast` is selected), a build of every target, the tier-table check, then the named tiers (`fast`, `clone`, `extended`; `slow` is `clone` plus `extended`; no argument is all of them). |
 | `scripts/check.sh swift` | `swift build`, then `swift test` in `app/` |
+| `scripts/check.sh tiers` | Builds every test target and checks that every test is in exactly one tier. |
+| `scripts/check.sh pick-tiers <base> <head>` | Prints `fast` or `fast clone`: the tiers a pull request needs (CI uses this). |
+
+Plain `cargo test --workspace` is unchanged and still runs every test: nothing is `#[ignore]`d to make a tier, so a developer who never uses the script loses nothing.
 
 ## Jobs
 
 | Job | Runner | Does | Runs when |
 | --- | --- | --- | --- |
-| `changes` | ubuntu | Runs `scripts/test-ci-changes.sh`, then classifies the diff with `scripts/ci-changes.sh` into three flags: `code`, `rust`, `swift`. | always |
+| `changes` | ubuntu | Runs `scripts/test-ci-changes.sh` and `scripts/test-ci-tiers.sh`, classifies the diff with `scripts/ci-changes.sh` into three flags (`code`, `rust`, `swift`), and picks the test tiers with `scripts/check.sh pick-tiers`. | always |
 | `fmt` | ubuntu | `scripts/check.sh fmt` with the toolchain pinned in `rust-toolchain.toml`. | `code` flag (anything but a docs-only change) |
-| `rust` | macOS | `scripts/check.sh rust` (clippy, then tests, one shared target directory) with `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` and `Swatinem/rust-cache` (restore on PRs, save on `main`). | `rust` flag |
+| `rust` | macOS | `scripts/check.sh rust <tiers>` (clippy, build, tier-table check, then the picked test tiers, one shared target directory) with `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` and `Swatinem/rust-cache` (restore on PRs, save on `main`). | `rust` flag |
 | `swift` | macOS | `scripts/check.sh swift`. No SwiftPM cache: `app/Package.swift` has no external dependencies. | `swift` flag |
 | `check` | ubuntu | Aggregate. Needs all of the above, runs even if they fail or are skipped. | always |
 
 The jobs run in parallel, so wall-clock is the slowest job (`rust`) instead of the sum. Only two macOS jobs are used on purpose: macOS runners are scarce and shared by every open PR, and each extra macOS job repeats checkout, toolchain install and a dependency build, so a finer split used more macOS minutes and waited longer (measured below). What this layout buys: docs-only changes use no macOS minutes at all, a change that touches only one side uses only that side's macOS job, `cargo fmt` runs on cheap Linux, and a Swift failure shows up on its own without waiting for the Rust tests. It does not make a code PR faster than the old single job by itself; its wall time is about the `cargo test` time, which was about 13.5 min of the old 14 min `rust` job.
 
 The `rust` job uses `shared-key: check` for `Swatinem/rust-cache`, the key the old single job used, so main's existing cache is reused.
+
+## Test tiers (CI-5, 2026-12-07)
+
+**Owner approval (2026-12-07):** after the orchestrator proposed option 1, the owner answered "Yes that is what I'd prefer, so lets do that": tier the CI so a pull request gets a fast gate, and the slow suites run on pushes to `main` and nightly. That approves edits to `.github/workflows/ci.yml`, `scripts/check.sh` and this file, and only test-attribute or feature-gate changes in test code. This item changed no test code at all: tests are moved between tiers by a table (`scripts/ci-tiers.txt`), not by attributes. No test was deleted or weakened, and every moved test still runs on pushes to `main` and nightly.
+
+### The tiers
+
+| Tier | What is in it | Runs on |
+| --- | --- | --- |
+| `fast` | Every test that needs no disk image and runs in seconds (the CLI, the daemon, the shim's own unit tests, the core unit tests of Git, classification, idle, eligibility, primitive, probe and space, the fixture and oracle helpers), plus the cheap tests of the clone-path suites (a clone-path test that ran under 1 s alone stays here: that is the image-based smoke of each correctness area, 809 tests in all). | every pull request, push to `main`, nightly |
+| `clone` | The clone-path correctness suites: `parity`, `hooks_path`, `alpha_e2e`, the git-shim suites (`clone_create`, `shim`, `signals`, `conformance`), and in the library tests the slow image and kill-at-every-step tests of `clone::backend`, `clone::reshare` and `clone::recovery` and the runner and swarm self-tests of the conformance crate (157 tests). | a pull request that touches the clone path (next section), every push to `main`, nightly |
+| `extended` | Measurement harnesses and evidence-only suites: `g1_space`, `g1b_space`, `metadata_scale`, `latency`, `latency_cold`, `s2_idle_disk`, `indexer`, `build`, `prune`, the `swarm` suite and the demo's end-to-end tests (118 tests). | push to `main` and nightly only, **never on a pull request** |
+
+The hand-run `#[ignore]`d measurements (28 tests such as `record_g1_line3`) stay ignored in every tier, as before.
+
+### The path rule
+
+`scripts/check.sh pick-tiers <base> <head>` prints `fast clone` when the pull request changes a path under `crates/core/src/clone/`, `crates/core/src/git/`, `crates/git-shim/` or `crates/conformance/` (the owner's rule), and `fast` otherwise. It also prints `fast clone` for four things the clone suites depend on or that define the tiers: `crates/core/src/backend.rs` and `types.rs` (the frozen contract the suites exercise), `docs/spikes/parity.py` (compiled into `parity.rs`), and the tiering itself (`scripts/check.sh`, `scripts/ci-tiers.txt`, `scripts/test-ci-tiers.sh`, `.github/`, `rust-toolchain.toml`, `Cargo.toml`, `Cargo.lock`). It fails closed: no base, no diff or a failed `git` command gives `fast clone`. It never prints `extended`. `scripts/test-ci-tiers.sh` checks it on a throwaway repository (33 cases) and the `changes` job runs that before trusting it.
+
+### Pushes to `main` and the nightly
+
+A push to `main` is classified on its own diff (`github.event.before` to the new tip, through the same classifier a pull request uses): a docs-only push runs no gate, and `check` still reports green; any other push runs every gate (`fmt`, `rust`, `swift`) and every test tier. The nightly (`schedule`, 06:17 UTC, which is 01:17 in Toronto in winter and 02:17 in summer) always runs every gate and every tier on `main`. A missing base (a first push, a force-push whose old tip is gone) is a doubt, so it runs everything. CI-4 (PR #108) is superseded by this and nothing here depends on it.
+
+### Mechanism
+
+`scripts/ci-tiers.txt` lists every test target with its default tier, plus an exact-name `override` line for each test that runs in another tier. `scripts/check.sh rust <tiers>` runs, per target, the default-tier tests minus the overrides (`cargo test -p <pkg> <target> -- --exact --skip <name>...`) and the overrides moved into the tier (`-- --exact <name>...`). Why not `#[ignore = "slow tier: ..."]` with `cargo test -- --ignored`: the workspace already has 28 hand-run `#[ignore]`d measurements (one needs about an hour and 12 GiB), and `--ignored` would run them in the slow tier; and a cargo feature would hide tests from a plain `cargo test`. With a table, plain `cargo test --workspace` runs every test exactly as before, and no test file changes.
+
+Safety nets, all run in every `rust` job by `scripts/check.sh tiers` (about 12 s with the binaries built): the table is well formed; every `tests/*.rs` target has an entry; every override names a test that exists (a rename that left a stale name fails the job instead of silently moving a test to the fast tier); no override repeats its target's default tier. Because a target runs its default tier minus its overrides and each override runs in exactly one tier, every test is in exactly one tier. The three tier runs on this change passed 809, 157 and 118 tests, 1,084 in all, which is every non-ignored test in the workspace (the profile below lists 1,112 tests, 1,084 that run and 28 `#[ignore]`d). A test that is added and not listed runs in the fast tier, the safe direction, and a new `tests/*.rs` file fails the table check until it is placed.
+
+The fast gate also builds every target (`cargo test --workspace --no-run`, so the slow suites still have to compile and link on every pull request), runs clippy with `-D warnings` on all targets, and runs `cargo test --doc` (no doctests today; this keeps a future one from being skipped).
+
+### Per-test profile
+
+Measured on 2026-12-07, one test per process, one at a time, `nice -n 10`, `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` as in CI, on the worker's Apple Silicon Mac at commit `54ae7fe` ([measured]). Seconds are wall time of that process (start-up and image setup included), so they sum to more than a parallel run. The machine was shared with other swarm workers, so absolute seconds carry noise, but test-to-test ratios held across repeat runs. Two signal tests failed in the profile harness only because a background process starts with SIGINT ignored; they passed through `cargo test` (0.9 s and 1.8 s) and those timings are used.
+
+**Every one of the 1,112 tests (seconds, what it needs, what it protects, its tier) is in [ci-test-profile.md](ci-test-profile.md).** Per test binary:
+
+| Test binary | Tests | Serial s | CI s (brief) | Tiers: tests, serial s |
+| --- | ---: | ---: | ---: | --- |
+| `cli bin:treepool` | 30 | 0 |  | fast 30 / 0 |
+| `cli test:commands` | 24 | 0 |  | fast 24 / 0 |
+| `cli test:not_running` | 5 | 0 |  | fast 5 / 0 |
+| `cli test:usage` | 3 | 0 |  | fast 3 / 0 |
+| `cli test:ux1` | 31 | 1 |  | fast 31 / 1 |
+| `conformance lib:treepool_conformance` | 82 (+1 ignored) | 172 | 63 | fast 67 / 54, clone 15 / 119 |
+| `conformance test:alpha_e2e` | 4 | 14 | 10 | fast 1 / 1, clone 3 / 13 |
+| `conformance test:build` | 9 (+2 ignored) | 70 |  | extended 9 / 70 |
+| `conformance test:g1_space` | 9 (+2 ignored) | 0 | 32 | extended 9 / 0 |
+| `conformance test:g1b_space` | 9 (+2 ignored) | 0 |  | extended 9 / 0 |
+| `conformance test:hooks_path` | 3 | 9 |  | fast 1 / 0, clone 2 / 9 |
+| `conformance test:indexer` | 11 (+3 ignored) | 15 |  | extended 11 / 15 |
+| `conformance test:latency` | 17 (+5 ignored) | 17 |  | extended 17 / 17 |
+| `conformance test:latency_cold` | 13 (+3 ignored) | 2 |  | extended 13 / 2 |
+| `conformance test:metadata_scale` | 9 (+2 ignored) | 48 | 26 | extended 9 / 48 |
+| `conformance test:parity` | 32 (+1 ignored) | 186 | 65 | fast 3 / 1, clone 29 / 185 |
+| `conformance test:prune` | 17 | 8 |  | extended 17 / 8 |
+| `conformance test:s2_idle_disk` | 4 (+1 ignored) | 103 | 82 | extended 4 / 103 |
+| `conformance test:swarm` | 6 (+2 ignored) | 93 | 26 | extended 6 / 93 |
+| `core lib:treepool_core` | 414 (+4 ignored) | 456 | 217 | fast 343 / 120, clone 71 / 336 |
+| `daemon bin:treepool-stub` | 19 | 0 |  | fast 19 / 0 |
+| `daemon bin:treepoold` | 174 | 43 | 22 | fast 174 / 43 |
+| `demo lib:treepool_demo` | 21 | 0 |  | fast 21 / 0 |
+| `demo test:demo` | 14 | 33 | 37 | extended 14 / 33 |
+| `git-shim lib:treepool_git_shim` | 53 | 0 |  | fast 53 / 1 |
+| `git-shim test:clone_create` | 37 | 209 | 107 | fast 10 / 8, clone 27 / 201 |
+| `git-shim test:conformance` | 3 | 28 |  | clone 3 / 28 |
+| `git-shim test:shim` | 25 | 17 | 25 | fast 21 / 11, clone 4 / 5 |
+| `git-shim test:signals` | 6 | 22 |  | fast 3 / 2, clone 3 / 20 |
+
+The per-binary seconds of the brief (CI log, parallel) and the local serial seconds differ by the parallelism of `cargo test`, as expected, with one exception that did not reproduce: the brief lists `g1_space.rs` at 32 s, but its 9 non-ignored tests are pure arithmetic and take 0.00 s here (the two `record_g1_line*` tests that do real work are `#[ignore]`d and not run by CI). Treat that line as a mislabelled row of the CI log.
+
+The 47 tests that take 8 s or more alone:
+
+| Test | Binary | Serial s | Needs | Tier |
+| --- | --- | ---: | --- | --- |
+| `clone::reshare::tests::adversarial_writers_never_lose_a_write` | `core lib:treepool_core` | 70.5 | real Git + disk image | clone |
+| `lenient_experiment_reports_its_outcomes_and_keeps_every_file_intact` | `conformance test:s2_idle_disk` | 36.7 | disk image (measurement) | extended |
+| `sigterm_at_every_git_call_leaves_recoverable_state` | `git-shim test:clone_create` | 36.0 | real Git + clones (some images) | clone |
+| `idle_gate_override_is_labelled_and_keeps_every_file_intact` | `conformance test:s2_idle_disk` | 35.0 | disk image (measurement) | extended |
+| `off_arm_measures_the_work_and_nothing_returns_by_itself` | `conformance test:s2_idle_disk` | 31.1 | disk image (measurement) | extended |
+| `sigkill_at_every_git_call_leaves_recoverable_state` | `git-shim test:clone_create` | 27.8 | real Git + clones (some images) | clone |
+| `the_clone_arm_records_every_rung_shares_extents_and_costs_less` | `conformance test:metadata_scale` | 24.5 | disk image, many files (measurement) | extended |
+| `s4_conflicting_edits_stay_private_and_commits_equal_plain_git` | `conformance test:swarm` | 22.5 | real Git + disk image, parallel | extended |
+| `s3_timing_run_has_the_observer_off` | `conformance test:swarm` | 22.4 | real Git + disk image, parallel | extended |
+| `s5_parallel_writers_lose_no_write_and_leak_nothing` | `conformance test:swarm` | 21.7 | real Git + disk image, parallel | extended |
+| `s6_ten_worktrees_with_a_shared_cache_that_copies` | `conformance test:build` | 21.6 | disk image, build workload | extended |
+| `s6_ten_worktrees_with_a_shared_cache_that_clones` | `conformance test:build` | 20.8 | disk image, build workload | extended |
+| `s6_ten_worktrees_without_a_cache` | `conformance test:build` | 19.6 | disk image, build workload | extended |
+| `runner::tests::subject_git_option_routes_only_the_subject_arm_through_the_program` | `conformance lib:treepool_conformance` | 18.7 | real Git (whole scenarios) | clone |
+| `s1_manual_flow_equals_plain_git_on_the_clone_arm` | `conformance test:parity` | 17.5 | real Git + disk image (clone arm) | clone |
+| `s1_through_the_shim_with_the_clone_path_active_equals_the_oracle` | `git-shim test:clone_create` | 17.5 | real Git + clones (some images) | clone |
+| `swarm::tests::s5_catches_a_backend_whose_worktrees_share_files_by_name` | `conformance lib:treepool_conformance` | 17.2 | real Git, some disk image | clone |
+| `s1_through_the_shim_equals_plain_git` | `git-shim test:conformance` | 16.5 | real Git + clones | clone |
+| `runner::tests::git_progress_meter_timing_cannot_make_the_arms_differ` | `conformance lib:treepool_conformance` | 16.2 | real Git (whole scenarios) | clone |
+| `clone::recovery::tests::a_reshare_batch_killed_at_each_step_recovers_twice_with_no_byte_lost` | `core lib:treepool_core` | 16.2 | real Git (kill at every step) | clone |
+| `runner::tests::plain_git_passes_s1_against_itself` | `conformance lib:treepool_conformance` | 16.1 | real Git (whole scenarios) | clone |
+| `lifecycle` | `conformance test:parity` | 15.4 | real Git + disk image (clone arm) | clone |
+| `clone::backend::tests::a_process_killed_at_any_step_of_a_hidden_creation_leaves_a_recoverable_state` | `core lib:treepool_core` | 14.7 | real Git + disk image | clone |
+| `clone::recovery::tests::a_creation_killed_at_every_step_recovers_hidden` | `core lib:treepool_core` | 13.7 | real Git (kill at every step) | clone |
+| `creation_cost_on_an_isolated_volume_clone_arm_against_plain_git` | `conformance test:parity` | 13.6 | real Git + disk image (clone arm) | clone |
+| `sigterm_at_every_git_call_leaves_no_child_and_a_recoverable_state` | `git-shim test:signals` | 13.1 | real Git, signals | clone |
+| `s3_burst_at_ten_worktrees_is_correct_and_reports_winners_and_rejected_apart` | `conformance test:swarm` | 12.4 | real Git + disk image, parallel | extended |
+| `a_small_run_finds_both_burst_windows` | `conformance test:indexer` | 12.1 | disk image (measurement) | extended |
+| `parallel` | `conformance test:parity` | 11.9 | real Git + disk image (clone arm) | clone |
+| `forms_without_a_commit_are_created_by_clones_and_equal_plain_git` | `git-shim test:clone_create` | 11.8 | real Git + clones (some images) | clone |
+| `the_oracle_arm_records_every_rung_and_shares_nothing` | `conformance test:metadata_scale` | 11.6 | disk image, many files (measurement) | extended |
+| `arm_records_state_the_setup_and_the_load` | `conformance test:metadata_scale` | 11.5 | disk image, many files (measurement) | extended |
+| `no_checkout` | `conformance test:parity` | 11.2 | real Git + disk image (clone arm) | clone |
+| `clone::recovery::tests::a_creation_killed_at_every_step_recovers_in_place` | `core lib:treepool_core` | 11.2 | real Git (kill at every step) | clone |
+| `explain_prints_one_line_and_changes_nothing_else` | `git-shim test:clone_create` | 11.1 | real Git + clones (some images) | clone |
+| `supported_forms_in_an_enabled_repository_are_created_by_clones_and_equal_plain_git` | `git-shim test:clone_create` | 11.0 | real Git + clones (some images) | clone |
+| `commit_less_requests_plain_git_refuses_or_decides_itself_get_plain_gits_answer` | `git-shim test:clone_create` | 10.4 | real Git + clones (some images) | clone |
+| `s2_through_the_shim_with_the_clone_path_active_equals_the_oracle` | `git-shim test:clone_create` | 10.3 | real Git + clones (some images) | clone |
+| `swarm::tests::s3_catches_a_backend_that_shows_a_half_built_worktree` | `conformance lib:treepool_conformance` | 10.2 | real Git, some disk image | clone |
+| `rival_requests_give_one_winner_and_clear_errors_for_the_rest` | `conformance test:swarm` | 10.2 | real Git + disk image, parallel | extended |
+| `s2_restore_and_rewrite_equals_plain_git_on_the_clone_arm` | `conformance test:parity` | 10.1 | real Git + disk image (clone arm) | clone |
+| `s2_through_the_shim_equals_plain_git` | `git-shim test:conformance` | 9.9 | real Git + clones | clone |
+| `clone::backend::tests::a_really_full_volume_fails_the_append_cleanly` | `core lib:treepool_core` | 9.9 | real Git + disk image | clone |
+| `runner::tests::plain_git_passes_s2_against_itself` | `conformance lib:treepool_conformance` | 9.8 | real Git (whole scenarios) | clone |
+| `only_the_enabled_marker_turns_the_clone_path_on` | `git-shim test:clone_create` | 9.8 | real Git + clones (some images) | clone |
+| `other` | `conformance test:parity` | 9.7 | real Git + disk image (clone arm) | clone |
+| `clone::backend::tests::a_burst_of_distinct_requests_all_succeed_and_equal_plain_git` | `core lib:treepool_core` | 8.9 | real Git + disk image | clone |
+
+### Measured effect
+
+Local, one run of each tier on this change (a shared machine with a load average of 10 to 16 from other workers, so slower than an idle runner):
+
+| Tier | Tests | Wall time here |
+| --- | ---: | --- |
+| `fast`, including clippy and the build | 809 | 1 min 28 s |
+| `clone` | 157 | 5 min 44 s |
+| `extended` | 118 | 3 min 20 s |
+
+CI_MEASURE_PLACEHOLDER
 
 ## The `check` status
 
@@ -35,7 +175,7 @@ The `rust` job uses `shared-key: check` for `Swatinem/rust-cache`, the key the o
 
 `scripts/ci-changes.sh <base> <head> <event>` prints `code=`, `rust=` and `swift=` lines (true or false). The `changes` job appends them to `$GITHUB_OUTPUT`; if the script fails or prints anything else, the job writes all three as true.
 
-**Fail closed.** All three are true when: the event is not `pull_request` (**a push to `main` always runs everything**, the post-merge safety net; a missing or unknown event is also a doubt), an argument is missing, the diff or the search fails, no path changed, or any changed path is not in the table below (an unknown top-level directory, `.gitignore`, a new crate, `vfs/`, a docs data file nobody is seen to read). A docs-only change is all false.
+**Fail closed.** All three are true when: the event is not `pull_request` (a missing or unknown event, such as the nightly schedule, is a doubt; **a push to `main` is classified on its own diff since CI-5**, see "Pushes to `main` and the nightly"), an argument is missing, the diff or the search fails, no path changed, or any changed path is not in the table below (an unknown top-level directory, `.gitignore`, a new crate, `vfs/`, a docs data file nobody is seen to read). A docs-only change is all false.
 
 Owner rule (2026-12-07): `swift` runs only when `app/`, `api/` or the daemon (`crates/daemon/`) changes; `rust` runs only when `crates/`, `scripts/` or workflow paths change. The table is that rule after checking, in the source, what each job really reads. Rows marked **beyond the owner's list** add a gate the list alone would miss.
 
@@ -93,7 +233,7 @@ To keep this current: write a compiled-in docs path as a plain string literal so
 
 The 40 PRs sort into: 4 docs-only (no macOS job), 5 rust only, 3 swift only, 28 both. Against the current rule the PR runs save 8 of 72 macOS jobs (11%) and 45 of 508 job-minutes (9%): three swift-only PRs skip `rust` (38 min) and five PRs skip the 1.4 min `swift` job. Against no gating the saving is 20% of jobs and 18% of minutes. The saving is small because `swift` is cheap and 28 of 40 PRs touch `crates/core`, `crates/daemon`, `api/`, a Cargo file or the workflow, so they need both jobs.
 
-**The push rule costs more than the PR rule saves.** The owner's rule runs every gate on every push to `main`. The current rule skips docs-only pushes, so the 4 docs-only merges in the sample would each add one full run (+56 min). Adding one push run per merged PR, current rule against new rule is 1,015 against 1,026 job-minutes: about 1% more, not less. Against no gating at all it is 9% less (1,128 against 1,026). If the push rule were changed to gate on the same classification, the combined saving would be about 9%.
+**The push rule costs more than the PR rule saves.** (Superseded on 2026-12-07 by CI-5: a docs-only push to `main` now skips every gate, see "Pushes to `main` and the nightly". The numbers below are kept as measured.) The owner's rule runs every gate on every push to `main`. The current rule skips docs-only pushes, so the 4 docs-only merges in the sample would each add one full run (+56 min). Adding one push run per merged PR, current rule against new rule is 1,015 against 1,026 job-minutes: about 1% more, not less. Against no gating at all it is 9% less (1,128 against 1,026). If the push rule were changed to gate on the same classification, the combined saving would be about 9%.
 
 Sensitivity, not implemented: most "both" results outside the code paths come from `docs/` data files (evidence data, spike scripts) and `vfs/`, which the strict rule treats as unrecognised. If unread `docs/` files and `vfs/` carried no gate, 6 more PRs would skip macOS entirely, and the PR-run saving against the current rule would be 40% of jobs and 28% of minutes (142 of 508). That needs the owner's call, because a docs file can be read through a path built at run time, which the search cannot see.
 
@@ -101,7 +241,7 @@ Not modeled: once PR #97 lands, the `swift` job also builds the daemon with carg
 
 ## Concurrency and limits
 
-Superseded PR runs are cancelled; runs on `main` are never cancelled. Permissions are `contents: read`. Actions are pinned by commit SHA. Timeouts: `changes` and `check` 5 min, `fmt` 10 min, `rust` and `swift` 20 min.
+Superseded PR runs are cancelled; runs on `main` (pushes and the nightly) are never cancelled. Permissions are `contents: read`. Actions are pinned by commit SHA. Timeouts: `changes` and `check` 5 min, `fmt` 10 min, `rust` and `swift` 20 min.
 
 ## Measured timings, sharded layout (PR #77, run 47757433532, 2026-12-07 UTC; tried and superseded)
 

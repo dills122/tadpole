@@ -1,16 +1,33 @@
 #!/usr/bin/env bash
 # The one local check command. Runs every gate in order; stops at the first failure.
 #
-#   scripts/check.sh [all]   every gate: fmt, rust, swift (the default)
-#   scripts/check.sh fmt     cargo fmt --check
-#   scripts/check.sh rust    cargo clippy, then cargo test (whole workspace)
-#   scripts/check.sh swift   swift build, then swift test (app/)
+#   scripts/check.sh [all]        every gate and every test tier: fmt, rust, swift (the default)
+#   scripts/check.sh fast         the gate a pull request gets: fmt, clippy, build of every
+#                                 target, the fast test tier, swift
+#   scripts/check.sh slow         only the slow test tiers (clone and extended); no fmt,
+#                                 clippy or swift
+#   scripts/check.sh fmt          cargo fmt --check
+#   scripts/check.sh rust [tier...]
+#                                 the Rust gate for the named test tiers (default: all).
+#                                 Tiers: fast, clone, extended; `slow` is clone + extended,
+#                                 `all` is every tier. Clippy runs when `fast` is among them.
+#   scripts/check.sh swift        swift build, then swift test (app/)
+#   scripts/check.sh tiers        check that every test runs in exactly one tier
+#   scripts/check.sh pick-tiers <base> <head>
+#                                 print the tiers a pull request needs (CI uses this)
 #
-# CI runs the same subcommands as separate jobs; `all` runs them in the same
-# order as before, so developers see no change.
+# Test tiers (docs/ci.md, "Test tiers"; the table is scripts/ci-tiers.txt):
+#   fast      no evidence harness, no slow test; runs on every pull request
+#   clone     clone-path correctness suites; runs on a pull request that touches the clone
+#             path, and on every push to main and nightly
+#   extended  measurement harnesses and evidence-only suites; main and nightly only
+#
+# Plain `cargo test --workspace` still runs every test (nothing is ignored), so a developer
+# who never uses this script loses nothing. CI chooses the tiers per event.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TIERS_FILE="$ROOT/scripts/ci-tiers.txt"
 CURRENT="(setup)"
 
 on_exit() {
@@ -31,14 +48,245 @@ run_step() {
 
 cd "$ROOT"
 
+# ---------------------------------------------------------------------------
+# Tier table (scripts/ci-tiers.txt)
+# ---------------------------------------------------------------------------
+
+# Prints "<package> <selector> <default-tier>" for every target, in file order.
+table_targets() {
+    awk '$1 == "target" { print $2, $3, $4 }' "$TIERS_FILE"
+}
+
+# Prints "<tier> <test name>" for the overrides of one target.
+table_overrides() {
+    awk -v pkg="$1" -v sel="$2" '
+        $1 == "target" { cur = ($2 == pkg && $3 == sel) }
+        $1 == "override" && cur { print $2, $3 }
+    ' "$TIERS_FILE"
+}
+
+# cargo test target flags for a selector: lib | bin:<name> | test:<name>.
+target_flags() {
+    case "$1" in
+    lib) echo "--lib" ;;
+    bin:*) echo "--bin ${1#bin:}" ;;
+    test:*) echo "--test ${1#test:}" ;;
+    *)
+        echo "bad selector in $TIERS_FILE: $1" >&2
+        return 1
+        ;;
+    esac
+}
+
+# Runs the tests of one target that belong to one tier.
+#   run_target <tier> <package> <selector> <default-tier>
+run_target() {
+    local tier="$1" pkg="$2" sel="$3" def="$4" flags ovr names skips n
+    flags="$(target_flags "$sel")"
+    ovr="$(table_overrides "$pkg" "$sel")"
+    if [ "$def" = "$tier" ]; then
+        # Everything in the target except what an override moved to another tier.
+        skips=()
+        while read -r t n; do
+            [ -n "${n:-}" ] || continue
+            if [ "$t" != "$tier" ]; then skips+=(--skip "$n"); fi
+        done <<<"$ovr"
+        if [ "${#skips[@]}" -eq 0 ]; then
+            # shellcheck disable=SC2086
+            run_step "cargo test -p $pkg $flags   [$tier]" cargo test -p "$pkg" $flags
+        else
+            # shellcheck disable=SC2086
+            run_step "cargo test -p $pkg $flags   [$tier, ${#skips[@]} moved out]" \
+                cargo test -p "$pkg" $flags -- --exact "${skips[@]}"
+        fi
+    else
+        # Only the tests an override moved into this tier.
+        names=()
+        while read -r t n; do
+            [ -n "${n:-}" ] || continue
+            if [ "$t" = "$tier" ]; then names+=("$n"); fi
+        done <<<"$ovr"
+        if [ "${#names[@]}" -eq 0 ]; then
+            return 0
+        fi
+        # shellcheck disable=SC2086
+        run_step "cargo test -p $pkg $flags   [$tier, ${#names[@]} moved in]" \
+            cargo test -p "$pkg" $flags -- --exact "${names[@]}"
+    fi
+}
+
+run_tier() {
+    local tier="$1" pkg sel def
+    echo "==> test tier: $tier"
+    while read -r pkg sel def; do
+        run_target "$tier" "$pkg" "$sel" "$def"
+    done < <(table_targets)
+}
+
+# Proves the table is complete and consistent, so no test can silently drop out
+# of every tier:
+#   - the table is well formed, and every tests/*.rs integration target is listed;
+#   - every override names a test that exists in its target;
+#   - therefore every test of every target is in exactly one tier (a target runs
+#     its default tier minus its overrides, and each override runs in one tier).
+# Needs the test binaries built (`cargo test --workspace --no-run`).
+check_tiers() {
+    local tmp bad=0 pkg sel def flags n t
+    tmp="$(mktemp -d "${TMPDIR:-/tmp}/check-tiers.XXXXXX")"
+
+    # Well-formed lines.
+    if ! awk '
+        /^[[:space:]]*$/ || /^#/ { next }
+        $1 == "target"   { if (NF != 4 || $4 !~ /^(fast|clone|extended)$/) { print "bad target line: " $0; bad = 1 } next }
+        $1 == "override" { if (NF != 3 || $2 !~ /^(fast|clone|extended)$/) { print "bad override line: " $0; bad = 1 } next }
+        { print "unrecognised line: " $0; bad = 1 }
+        END { exit bad }
+    ' "$TIERS_FILE" >&2; then
+        bad=1
+    fi
+
+    # Duplicate targets, duplicate overrides.
+    if [ -n "$(table_targets | awk '{ print $1, $2 }' | sort | uniq -d)" ]; then
+        echo "a target is listed twice in $TIERS_FILE" >&2
+        bad=1
+    fi
+    if [ -n "$(awk '$1 == "target" { cur = $2 " " $3 } $1 == "override" { print cur, $3 }' "$TIERS_FILE" | sort | uniq -d)" ]; then
+        echo "a test is overridden twice in $TIERS_FILE" >&2
+        bad=1
+    fi
+
+    # Every integration test file has a table entry (a new one defaults to the
+    # fast tier at run time, but it must be placed on purpose).
+    local f dir
+    for f in crates/*/tests/*.rs crates/*/tests/*/main.rs; do
+        [ -e "$f" ] || continue
+        dir="${f#crates/}"
+        dir="crates/${dir%%/*}"
+        pkg="$(awk -F'"' '/^name *=/ { print $2; exit }' "$dir/Cargo.toml")"
+        case "$f" in
+        */tests/*/main.rs) n="$(basename "$(dirname "$f")")" ;;
+        *) n="$(basename "$f" .rs)" ;;
+        esac
+        if ! table_targets | grep -qx "$pkg test:$n [a-z]*"; then
+            echo "test target $pkg test:$n ($f) is not in $TIERS_FILE" >&2
+            bad=1
+        fi
+    done
+
+    # Every override names a test that the target really has.
+    while read -r pkg sel def; do
+        [ -n "$(table_overrides "$pkg" "$sel")" ] || continue
+        flags="$(target_flags "$sel")"
+        # shellcheck disable=SC2086
+        cargo test -q -p "$pkg" $flags -- --list --format terse 2>/dev/null |
+            sed -n 's/: test$//p' | sort >"$tmp/list"
+        if [ ! -s "$tmp/list" ]; then
+            echo "no tests listed for $pkg $sel" >&2
+            bad=1
+            continue
+        fi
+        while read -r t n; do
+            [ -n "${n:-}" ] || continue
+            if ! grep -qxF -- "$n" "$tmp/list"; then
+                echo "override names a test that does not exist: $pkg $sel $n" >&2
+                bad=1
+            elif [ "$t" = "$def" ]; then
+                echo "override moves a test into its own default tier: $pkg $sel $n" >&2
+                bad=1
+            fi
+        done < <(table_overrides "$pkg" "$sel")
+    done < <(table_targets)
+
+    rm -rf "$tmp"
+    if [ "$bad" -ne 0 ]; then
+        return 1
+    fi
+    echo "tiers OK: every test is in exactly one tier"
+}
+
+# Which test tiers a pull request needs, from the paths it changes. Prints
+# "fast" or "fast clone". The clone tier runs when the change touches the clone
+# path (crates/core/src/clone/, crates/core/src/git/, crates/git-shim/,
+# crates/conformance/), the frozen contract those suites exercise
+# (crates/core/src/backend.rs, types.rs), the parity cases they compile in
+# (docs/spikes/parity.py), or the tiering itself (this script, its table, the
+# workflow, the toolchain and the workspace manifests). Fails closed: no base,
+# no diff, a failed git command all mean "fast clone". Never prints the extended
+# tier: measurement harnesses run on main and nightly only.
+pick_tiers() {
+    local base="${1:-}" head="${2:-}" files path
+    if [ -z "$base" ] || [ -z "$head" ]; then
+        echo "fast clone"
+        return 0
+    fi
+    if ! files="$(git diff --name-only --no-renames "$base" "$head" 2>/dev/null)"; then
+        echo "fast clone"
+        return 0
+    fi
+    if [ -z "$files" ]; then
+        echo "fast clone"
+        return 0
+    fi
+    while IFS= read -r path; do
+        case "$path" in
+        crates/core/src/clone/* | crates/core/src/git/* | crates/git-shim/* | crates/conformance/*)
+            echo "fast clone"
+            return 0
+            ;;
+        crates/core/src/backend.rs | crates/core/src/types.rs | docs/spikes/parity.py)
+            echo "fast clone"
+            return 0
+            ;;
+        scripts/check.sh | scripts/ci-tiers.txt | scripts/test-ci-tiers.sh | .github/* | rust-toolchain.toml | Cargo.toml | Cargo.lock)
+            echo "fast clone"
+            return 0
+            ;;
+        esac
+    done <<<"$files"
+    echo "fast"
+}
+
+# ---------------------------------------------------------------------------
+# Gates
+# ---------------------------------------------------------------------------
+
 step_fmt() {
     run_step "cargo fmt --check" cargo fmt --check
 }
 
+# step_rust [tier...]: fast, clone, extended, slow (clone + extended), all.
 step_rust() {
-    run_step "cargo clippy --workspace --all-targets -- -D warnings" \
-        cargo clippy --workspace --all-targets -- -D warnings
-    run_step "cargo test --workspace" cargo test --workspace
+    local want_fast=0 want_clone=0 want_extended=0 t
+    if [ "$#" -eq 0 ]; then set -- all; fi
+    for t in "$@"; do
+        case "$t" in
+        fast) want_fast=1 ;;
+        clone) want_clone=1 ;;
+        extended) want_extended=1 ;;
+        slow) want_clone=1 want_extended=1 ;;
+        all) want_fast=1 want_clone=1 want_extended=1 ;;
+        *)
+            echo "unknown test tier: $t (fast, clone, extended, slow, all)" >&2
+            exit 2
+            ;;
+        esac
+    done
+
+    if [ "$want_fast" = 1 ]; then
+        run_step "cargo clippy --workspace --all-targets -- -D warnings" \
+            cargo clippy --workspace --all-targets -- -D warnings
+    fi
+    # Builds every test target, including those of tiers that are not run here.
+    run_step "cargo test --workspace --no-run" cargo test --workspace --no-run
+    run_step "tier table (scripts/ci-tiers.txt)" check_tiers
+
+    if [ "$want_fast" = 1 ]; then
+        run_tier fast
+        # Doc tests: none today; this keeps a future one from being skipped.
+        run_step "cargo test --workspace --doc" cargo test --workspace --doc
+    fi
+    if [ "$want_clone" = 1 ]; then run_tier clone; fi
+    if [ "$want_extended" = 1 ]; then run_tier extended; fi
 }
 
 step_swift() {
@@ -46,17 +294,35 @@ step_swift() {
     run_step "swift test (app/)" bash -c 'cd "$1/app" && swift test' _ "$ROOT"
 }
 
-case "${1:-all}" in
+mode="${1:-all}"
+if [ "$#" -gt 0 ]; then shift; fi
+case "$mode" in
 all)
     step_fmt
-    step_rust
+    step_rust all
     step_swift
     ;;
+fast)
+    step_fmt
+    step_rust fast
+    step_swift
+    ;;
+slow) step_rust slow ;;
 fmt) step_fmt ;;
-rust) step_rust ;;
+rust) step_rust "$@" ;;
 swift) step_swift ;;
+tiers)
+    run_step "cargo test --workspace --no-run" cargo test --workspace --no-run
+    run_step "tier table (scripts/ci-tiers.txt)" check_tiers
+    ;;
+pick-tiers)
+    # Prints the answer and nothing else, for the workflow to capture.
+    pick_tiers "$@"
+    CURRENT="(done)"
+    exit 0
+    ;;
 *)
-    echo "usage: scripts/check.sh [all|fmt|rust|swift]" >&2
+    echo "usage: scripts/check.sh [all|fast|slow|fmt|rust [tier...]|swift|tiers|pick-tiers <base> <head>]" >&2
     exit 2
     ;;
 esac
