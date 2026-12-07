@@ -1,0 +1,214 @@
+import Foundation
+import TreepoolClient
+import TreepoolRepos
+
+/// Where one worktree's ignored-folder scan stands.
+public enum ScanState: Equatable, Sendable {
+    case notScanned
+    case scanning
+    case done(IgnoredScan)
+    case failed(String)
+}
+
+/// The space screen's words. Display only: the daemon owns the physical numbers, the
+/// scanner owns the logical ones, and this type labels each for what it is.
+///
+/// Two kinds of number are never mixed:
+/// - **logical** (sum of file sizes) and **allocated** (blocks reserved) come from the app's
+///   own bounded walk of the ignored folders; both count blocks shared with other
+///   worktrees in full;
+/// - **incremental physical** (private and shared bytes) comes from the service, per
+///   whole worktree. It is not available per folder, and no per-folder physical number
+///   is invented here.
+public struct SpacePresentation: Equatable, Sendable {
+    public struct DirectoryRow: Equatable, Sendable, Identifiable {
+        public let name: String
+        public let logicalText: String
+        /// Empty when the folder was not measured.
+        public let allocatedText: String
+        public let linksText: String
+        public var id: String { name }
+    }
+
+    public struct Section: Equatable, Sendable, Identifiable {
+        public let id: String
+        public let title: String
+        public let path: String
+        /// The service's incremental physical estimate, or "not measured" in words.
+        public let physicalText: String
+        public let scanText: String
+        /// The summed logical size of the ignored folders, nil until a scan produced numbers.
+        public let logicalTotalText: String?
+        public let directories: [DirectoryRow]
+        public let looseFilesText: String?
+        public let advice: [String]
+        public let canScan: Bool
+    }
+
+    public let notice: [String]
+    public let sections: [Section]
+
+    public static let noticeLines = [
+        "Logical size is the sum of file sizes. It counts bytes shared with other worktrees in full.",
+        "Allocated size is what the disk reserves for the files, shared blocks included in full. Neither number is what removing a folder would free.",
+        "Incremental physical bytes are the service's estimate for one whole worktree: bytes only this worktree holds (private) and bytes it shares. They are not available per folder.",
+        "Folder sizes come from a bounded scan run on request in this app. If it hits its limit, the numbers say \"at least\" or \"not measured\".",
+    ]
+
+    public static func make(worktrees: [Worktree], scans: [String: ScanState]) -> SpacePresentation {
+        SpacePresentation(
+            notice: noticeLines,
+            sections: worktrees.map { section($0, scans[$0.id] ?? .notScanned) })
+    }
+
+    // MARK: Section
+
+    private static func section(_ w: Worktree, _ state: ScanState) -> Section {
+        let scan: IgnoredScan? = { if case .done(let s) = state { return s } else { return nil } }()
+        let usable = scan?.unavailableReason == nil ? scan : nil
+        let (blocked, canScanState) = scanability(w.presence, state)
+        return Section(
+            id: w.id,
+            title: w.branch ?? "detached at \(w.head.prefix(7))",
+            path: w.path,
+            physicalText: physical(w.space),
+            scanText: blocked ?? scanText(state),
+            logicalTotalText: usable.flatMap(logicalTotal),
+            directories: usable?.directories.map(row) ?? [],
+            looseFilesText: usable?.looseFiles.map(loose),
+            advice: usable.map(advice) ?? [],
+            canScan: canScanState)
+    }
+
+    private static func scanability(_ p: Presence, _ state: ScanState) -> (blocked: String?, can: Bool) {
+        switch p {
+        case .present: return (nil, state != .scanning)
+        case .missing: return ("Not scanned: the folder is missing", false)
+        case .volumeOffline: return ("Not scanned: the volume is offline", false)
+        case .unknown: return ("Not scanned: presence unknown", false)
+        }
+    }
+
+    private static func scanText(_ s: ScanState) -> String {
+        switch s {
+        case .notScanned: return "Ignored folders not scanned yet"
+        case .scanning: return "Scanning ignored folders"
+        case .failed(let why): return "Ignored folders could not be scanned: \(why)"
+        case .done(let scan):
+            if let why = scan.unavailableReason { return "Ignored folders could not be listed by Git: \(why)" }
+            if !scan.isComplete {
+                return "Partial scan: the limit was reached, so sizes marked \"at least\" or \"not measured\" are lower bounds or missing"
+            }
+            if scan.directories.isEmpty && scan.looseFiles == nil { return "Nothing ignored by Git in this worktree" }
+            return "Scanned ignored folders"
+        }
+    }
+
+    // MARK: The service's numbers
+
+    private static func files(_ n: Int) -> String { "\(n) file\(n == 1 ? "" : "s")" }
+
+    /// Same rule as the worktree list (WorktreesPresentation.isUnmeasured): all three byte
+    /// fields zero means the service has not measured it, which is not "0 B".
+    static func physical(_ s: WorktreeSpace) -> String {
+        let n = s.unmeasurable.files
+        let unmeasured = s.sharedBytes == 0 && s.privateBytes == 0 && s.estimatedReclaimableBytes == 0
+        if unmeasured {
+            return n > 0
+                ? "Incremental physical: not measured (\(files(n)) could not be measured)"
+                : "Incremental physical: not measured"
+        }
+        let base = "Incremental physical (service estimate): \(ByteFormat.string(s.privateBytes)) private to this worktree, "
+            + "\(ByteFormat.string(s.sharedBytes)) shared with others"
+        guard n > 0 else { return base }
+        return base + "; \(files(n)) could not be measured (at most \(ByteFormat.string(s.unmeasurable.allocatedUpperBoundBytes)) allocated, not counted)"
+    }
+
+    // MARK: The app's scan
+
+    private static func logicalTotal(_ scan: IgnoredScan) -> String? {
+        var total = 0
+        var lowerBound = false
+        for d in scan.directories {
+            guard let s = d.stats else { lowerBound = true; continue }
+            total += s.logicalBytes
+            if s.truncated { lowerBound = true }
+        }
+        if let l = scan.looseFiles {
+            total += l.logicalBytes
+            if l.truncated { lowerBound = true }
+        }
+        return "Logical size of ignored folders: " + (lowerBound ? "at least " : "") + ByteFormat.string(total)
+    }
+
+    private static func row(_ d: IgnoredDirectory) -> DirectoryRow {
+        guard let s = d.stats else {
+            return DirectoryRow(name: d.name, logicalText: "not measured (scan limit reached)", allocatedText: "", linksText: "")
+        }
+        let bound = s.truncated ? "at least " : ""
+        return DirectoryRow(
+            name: d.name,
+            logicalText: "\(bound)\(ByteFormat.string(s.logicalBytes)) logical (\(bound)\(files(s.files)))",
+            allocatedText: "\(bound)\(ByteFormat.string(s.allocatedBytes)) allocated on disk, shared blocks counted in full",
+            linksText: links(s))
+    }
+
+    private static func links(_ s: DirectoryStats) -> String {
+        switch s.linkEvidence {
+        case .noFiles: return "no files"
+        case .hardLinks: return "\(s.hardLinkedFiles) of \(s.files) files are hard-linked (shared with other paths)"
+        case .someHardLinks: return "\(s.hardLinkedFiles) of \(s.files) files are hard-linked"
+        case .noHardLinks: return "no hard links found (a copy-on-write clone cannot be told from a copy this way)"
+        }
+    }
+
+    private static func loose(_ s: DirectoryStats) -> String {
+        "\(files(s.files).replacingOccurrences(of: "file", with: "ignored file")) outside those folders: \(ByteFormat.string(s.logicalBytes)) logical"
+    }
+
+    // MARK: Advice
+
+    /// Package-manager facts from docs/gates/evidence/node-deps-spike.md: one Mac, installs
+    /// with lifecycle scripts off, a handful of repositories. Worded as that, never as a
+    /// promise. Only the managers the spike measured get advice.
+    static func advice(_ scan: IgnoredScan) -> [String] {
+        let pms = scan.packageManagers
+        guard !pms.isEmpty else { return [] }
+        var out: [String] = []
+        if pms.count > 1 {
+            out.append("More than one lockfile was found (\(pms.map(\.displayName).joined(separator: ", "))), so the tree may come from either.")
+        }
+        let modules = scan.directories.first { $0.name == "node_modules" || $0.name.hasSuffix("/node_modules") }?.stats
+        for pm in pms {
+            switch pm {
+            case .npm, .yarnClassic:
+                out.append("\(pm.displayName): every worktree gets its own full copy of node_modules. "
+                    + "In the spike, an added worktree cost 611.9 MiB (npm) and 1262.1 MiB (yarn classic) of new disk, "
+                    + "measured in a spike on one Mac with install scripts off. Tadpole does not share these files today.")
+            case .pnpm:
+                out.append(pnpmAdvice(modules))
+            case .bun:
+                out.append("bun: on a Mac volume that supports it, bun clones files instead of copying them. "
+                    + "In the spike an added worktree cost under the 64 MiB measurement floor, measured on one small repository.")
+            case .yarnOther:
+                out.append("\(pm.displayName): not measured, so there is no advice.")
+            }
+        }
+        return out
+    }
+
+    private static func pnpmAdvice(_ modules: DirectoryStats?) -> String {
+        guard let m = modules, m.files > 0 else {
+            return "pnpm: no node_modules files were counted, so nothing can be said about sharing."
+        }
+        switch m.linkEvidence {
+        case .hardLinks, .someHardLinks:
+            return "pnpm: \(m.hardLinkedFiles) of \(m.files) files are hard-linked from a store, which costs little per extra worktree "
+                + "while the store is on the same volume as the worktrees (spike: 0.5 MiB per added worktree, measured on one repository)."
+        case .noHardLinks, .noFiles:
+            return "pnpm: no hard links were found in node_modules. pnpm falls back to copying when its store is on a different volume "
+                + "(spike: 309.9 MiB against 0.5 MiB, one run). Whether that is the cause here is not confirmed; "
+                + "a copy-on-write clone also shows no hard links."
+        }
+    }
+}

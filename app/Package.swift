@@ -9,6 +9,8 @@ let package = Package(
         .library(name: "TreepoolRepos", targets: ["TreepoolRepos"]),
         .library(name: "TreepoolWorktrees", targets: ["TreepoolWorktrees"]),
         .library(name: "TreepoolEnroll", targets: ["TreepoolEnroll"]),
+        .library(name: "TreepoolSpace", targets: ["TreepoolSpace"]),
+        .library(name: "TreepoolCleanup", targets: ["TreepoolCleanup"]),
         .library(name: "TreepoolApp", targets: ["TreepoolApp"]),
         .executable(name: "TreepoolMenuBar", targets: ["TreepoolMenuBar"]),
     ],
@@ -21,6 +23,10 @@ let package = Package(
         .target(name: "TreepoolWorktrees", dependencies: ["TreepoolClient", "TreepoolRepos"], path: "Sources/Worktrees"),
         // Item 3.4: enroll, pause, resume, remove dialogs and honest launcher coverage wording.
         .target(name: "TreepoolEnroll", dependencies: ["TreepoolClient", "TreepoolRepos"], path: "Sources/Enroll"),
+        // Item 4.6: space screen (ignored bytes by directory, package manager detection).
+        .target(name: "TreepoolSpace", dependencies: ["TreepoolClient", "TreepoolRepos"], path: "Sources/Space"),
+        // Item 4.6: cleanup screen over cleanup.candidates and cleanup.remove.
+        .target(name: "TreepoolCleanup", dependencies: ["TreepoolClient", "TreepoolRepos"], path: "Sources/Cleanup"),
         // Item 3.1: SwiftUI views and the app model. Main/ is the executable below.
         .target(
             name: "TreepoolApp",
@@ -67,6 +73,16 @@ let package = Package(
             name: "TreepoolEnrollTests",
             dependencies: ["TreepoolEnroll", "TreepoolRepos", "TreepoolClient"],
             path: "Tests/TreepoolEnrollTests"
+        ),
+        .testTarget(
+            name: "TreepoolSpaceTests",
+            dependencies: ["TreepoolSpace", "TreepoolClient"],
+            path: "Tests/TreepoolSpaceTests"
+        ),
+        .testTarget(
+            name: "TreepoolCleanupTests",
+            dependencies: ["TreepoolCleanup", "TreepoolClient"],
+            path: "Tests/TreepoolCleanupTests"
         ),
         .testTarget(
             name: "TreepoolAppTests",
