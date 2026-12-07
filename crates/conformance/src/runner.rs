@@ -965,10 +965,6 @@ mod tests {
 
     #[test]
     fn subject_git_option_routes_only_the_subject_arm_through_the_program() {
-        // The wrapper execs the same `git` the oracle arm resolves from PATH. A
-        // hardcoded /usr/bin/git can be a different Git version than PATH's on a
-        // runner (Apple vs Homebrew), and the arms then differ in `git rebase`
-        // stderr for reasons that have nothing to do with the runner.
         use std::os::unix::fs::PermissionsExt;
         let scratch = ScratchDir::new("subject-git-test").unwrap();
         let log = scratch.path().join("hits.log");
@@ -976,7 +972,7 @@ mod tests {
         fs::write(
             &wrapper,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$PWD\" >> '{}'\nexec git \"$@\"\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$PWD\" >> '{}'\nexec /usr/bin/git \"$@\"\n",
                 log.display()
             ),
         )
@@ -1013,7 +1009,7 @@ mod tests {
         // machine one arm can cross that line and the other not. A delay of 0
         // makes every checkout cross it; the runner must not let that show.
         let options = RunOptions {
-            subject_git: Some(GitProgram::new("git").with_env("GIT_PROGRESS_DELAY", "0")),
+            subject_git: Some(GitProgram::new("/usr/bin/git").with_env("GIT_PROGRESS_DELAY", "0")),
         };
         let report = run_trace_with(&PlainGit, &Trace::s01(), &options);
         assert!(report.passed(), "{report}");
