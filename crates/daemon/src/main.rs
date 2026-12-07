@@ -3,6 +3,7 @@
 #[allow(dead_code)] // The live loop uses refresh and to_value; the rest is for tests.
 mod adopt;
 mod cleanup;
+mod collect;
 mod coverage;
 #[allow(dead_code)] // confirm_move and allows_new_work are not exposed over RPC yet.
 mod enroll;
