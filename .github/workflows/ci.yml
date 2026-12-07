@@ -108,7 +108,7 @@ jobs:
     # Stays on macos-latest (arm64): on macos-26-intel the parity tests that
     # create isolated APFS volumes with hdiutil hung until the job timeout
     # (CI-2, 2026-12-07). macos-15 fails too (older Apple Git than the tests assume).
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 20
     env:
       TREEPOOL_REQUIRE_ISOLATED_VOLUME: "1"
@@ -141,7 +141,7 @@ jobs:
     # stale-artifact risk for little gain. Pinned to macos-26-intel (x64, same
     # macOS 26 / Xcode 26.6 image as macos-latest, separate pool): swift jobs on
     # macos-latest sat queued 20+ minutes on 2026-12-07 (CI-2).
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
