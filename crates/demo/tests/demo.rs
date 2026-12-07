@@ -202,12 +202,15 @@ fn keep_leaves_worktrees_and_prints_working_cleanup() {
     assert!(to_text(&r).contains("Kept for inspection"));
     // The printed commands remove what was kept.
     for k in &r.kept {
-        let status = Command::new("sh")
-            .arg("-c")
-            .arg(cleanup_command(&k.root))
-            .status()
-            .unwrap();
-        assert!(status.success(), "{}", cleanup_command(&k.root));
+        // Run as printed, in the shell a person pastes it into (see `pasting_shell`).
+        let out = paste(&cleanup_command(&k.root), None);
+        assert!(
+            out.status.success(),
+            "{} ({}): {}",
+            cleanup_command(&k.root),
+            pasting_shell(),
+            text(&out)
+        );
         assert!(!k.root.exists(), "{:?} still exists", k.root);
     }
     // Only the arms' parent directories can remain, never a mount.
@@ -241,9 +244,23 @@ fn image_attached(dir: &Path) -> bool {
     String::from_utf8_lossy(&info.stdout).contains(&*dir.file_name().unwrap().to_string_lossy())
 }
 
-fn sh(cmd: &str, path_first: Option<&Path>) -> std::process::Output {
-    let mut c = Command::new("sh");
-    c.arg("-c").arg(cmd);
+/// The shell a person pastes the printed command into: the owner's is fish, so fish when it
+/// is installed, else zsh (the macOS default), else `sh`. The printed text is handed over
+/// exactly as printed, with no wrapper of ours in between to hide a shell it does not parse in.
+fn pasting_shell() -> &'static str {
+    ["fish", "zsh", "sh"]
+        .into_iter()
+        .find(|shell| {
+            ["/bin", "/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+                .iter()
+                .any(|d| Path::new(d).join(shell).exists())
+        })
+        .unwrap_or("sh")
+}
+
+fn paste(printed: &str, path_first: Option<&Path>) -> std::process::Output {
+    let mut c = Command::new(pasting_shell());
+    c.arg("-c").arg(printed);
     if let Some(dir) = path_first {
         let old = std::env::var("PATH").unwrap_or_default();
         c.env("PATH", format!("{}:{old}", dir.display()));
@@ -279,7 +296,7 @@ fn the_printed_cleanup_finishes_a_volume_that_unmounted_but_did_not_eject() {
         image_attached(&dir),
         "setup: image should still be attached"
     );
-    let out = sh(&cleanup_command(&mnt), None);
+    let out = paste(&cleanup_command(&mnt), None);
     assert!(out.status.success(), "{}", text(&out));
     assert!(!dir.exists(), "directory still there");
     assert!(!image_attached(&dir), "device left attached");
@@ -294,7 +311,7 @@ fn the_printed_cleanup_is_safe_to_run_twice() {
     let mnt = v.mount_path().to_path_buf();
     let dir = mnt.parent().unwrap().to_path_buf();
     for round in 1..=2 {
-        let out = sh(&cleanup_command(&mnt), None);
+        let out = paste(&cleanup_command(&mnt), None);
         assert!(out.status.success(), "run {round}: {}", text(&out));
         assert!(!dir.exists(), "run {round}: directory still there");
     }
@@ -319,7 +336,7 @@ fn the_printed_cleanup_never_removes_a_directory_that_is_still_a_mount() {
         std::fs::write(&p, body).unwrap();
         std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
-    let out = sh(&cleanup_command(&mnt), Some(fake.path()));
+    let out = paste(&cleanup_command(&mnt), Some(fake.path()));
     assert!(!out.status.success(), "must say it failed: {}", text(&out));
     assert!(
         mnt.join("precious").exists(),
@@ -368,7 +385,7 @@ fn the_printed_cleanup_keeps_the_directory_when_the_device_will_not_eject() {
         "setup: image should still be attached"
     );
     let fake = hdiutil_that_cannot_detach();
-    let out = sh(&cleanup_command(&mnt), Some(fake.path()));
+    let out = paste(&cleanup_command(&mnt), Some(fake.path()));
     assert!(!out.status.success(), "must say it failed: {}", text(&out));
     assert!(
         dir.join("vol.sparseimage").exists(),
@@ -450,6 +467,28 @@ fn the_printed_cleanup_works_when_pasted_into_any_interactive_shell() {
     assert!(
         ran.contains(&"sh") && ran.contains(&"zsh"),
         "ran only {ran:?}"
+    );
+}
+
+/// What is printed is one `sh -c '...'` word whose every inner single quote is escaped as
+/// `'\\''`, so that no interactive shell has to parse the script itself.
+#[test]
+fn the_printed_cleanup_is_one_sh_c_word_with_no_unescaped_quote() {
+    let mnt = Path::new("/private/var/folders/x y/T/treepool-volume-12-3-456/mnt");
+    let printed = cleanup_command(mnt);
+    let inner = printed
+        .strip_prefix("sh -c '")
+        .and_then(|r| r.strip_suffix('\''))
+        .unwrap_or_else(|| panic!("not `sh -c '...'`: {printed}"));
+    assert!(
+        !inner.replace("'\\''", "").contains('\''),
+        "an unescaped single quote: {printed}"
+    );
+    assert!(!printed.starts_with('('), "{printed}");
+    // A scratch arm is a plain `rm -rf`, unchanged.
+    assert_eq!(
+        cleanup_command(Path::new("/tmp/treepool-demo-arena-9")),
+        "rm -rf '/tmp/treepool-demo-arena-9'"
     );
 }
 
