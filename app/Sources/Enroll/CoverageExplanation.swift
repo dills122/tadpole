@@ -1,0 +1,171 @@
+import Foundation
+import TreepoolClient
+
+/// What the dialogs say about launcher coverage. A pure function of `diagnostics.status`
+/// (and, for one repository, its `Repo.counts`). It decides nothing: the daemon reports
+/// which launchers it has seen and which worktrees it manages, the app only words it.
+///
+/// The wording rule: coverage is a claim about what Tadpole has *observed*. Only
+/// `managed` is ever worded as covered. `missed`, `unknown`, `unmanaged` and `pending`
+/// are all worded as "not covered (yet)", and nothing here says "protected" or "all covered".
+public struct CoverageExplanation: Equatable, Sendable {
+    public struct LauncherLine: Equatable, Sendable, Identifiable {
+        public var id: String { launcher }
+        public let launcher: String
+        public let state: CoverageState
+        /// One short label: "Seen using Tadpole", "Not seen yet", ...
+        public let label: String
+        public let detail: String
+        public var isCovered: Bool { state == .managed }
+    }
+
+    public struct DelegationLine: Equatable, Sendable, Identifiable {
+        public var id: String { reason.rawValue }
+        public let reason: DelegateReason
+        public let count: Int
+        public let text: String
+    }
+
+    /// First sentence of the section.
+    public let headline: String
+    /// Always shown: what the word "covered" means here.
+    public let footnote: String
+    public let launchers: [LauncherLine]
+    /// Requests Tadpole handed to plain Git, summed per reason (across repositories unless
+    /// the explanation is for one repository).
+    public let delegations: [DelegationLine]
+    /// Explains Missed worktrees. Nil when none are reported missed.
+    public let missed: MissedExplanation?
+    /// The repository's own counts as sentences, nil for the global (before enrolling) view.
+    public let repoLines: [String]
+
+    public struct MissedExplanation: Equatable, Sendable {
+        public let count: Int
+        /// "Missed because re-share is off".
+        public let title: String
+        public let text: String
+    }
+
+    public static let footnoteText =
+        "Covered means Tadpole has seen the worktree created through its Git shim. "
+        + "It is not a promise about worktrees made some other way."
+
+    /// `repo` nil: the global picture (before a repository is chosen).
+    public static func make(status: StatusResult, repo: Repo? = nil) -> CoverageExplanation {
+        let c = repo.map { ($0.counts.worktrees, $0.counts.managed, $0.counts.missed) }
+            ?? (status.counts.worktrees, status.counts.managed, status.counts.missed)
+        let (total, managed, missed) = c
+
+        let headline: String
+        if total == 0 {
+            headline = "No worktrees to report on yet."
+        } else if managed == total {
+            headline = total == 1
+                ? "The 1 worktree here was created through Tadpole."
+                : "All \(total) worktrees here were created through Tadpole."
+        } else {
+            headline = "\(managed) of \(total) worktrees are covered. The rest are not, or are not known to be."
+        }
+
+        var perReason: [DelegateReason: Int] = [:]
+        for d in status.delegations where repo == nil || d.repoId == repo?.id {
+            perReason[d.reason, default: 0] += d.count
+        }
+        let delegations = DelegateReason.allCases.compactMap { reason -> DelegationLine? in
+            guard let n = perReason[reason], n > 0 else { return nil }
+            return DelegationLine(reason: reason, count: n, text: delegationText(reason, count: n))
+        }
+
+        return CoverageExplanation(
+            headline: headline,
+            footnote: footnoteText,
+            launchers: status.launchers.map(launcherLine),
+            delegations: delegations,
+            missed: missed > 0 ? missedExplanation(count: missed) : nil,
+            repoLines: repo.map { repoLines($0.counts) } ?? [])
+    }
+
+    // MARK: Launchers
+
+    static func launcherLine(_ l: LauncherCoverage) -> LauncherLine {
+        let (label, detail): (String, String)
+        switch l.coverage.state {
+        case .managed:
+            (label, detail) = ("Seen using Tadpole", "Worktrees it creates go through Tadpole.")
+        case .missed:
+            (label, detail) = ("Not seen yet",
+                "Until Tadpole sees it create a worktree through the Git shim, assume it bypasses Tadpole.")
+        case .pending:
+            (label, detail) = ("Being checked", pendingText(l.coverage.reason))
+        case .unmanaged:
+            (label, detail) = ("Bypasses Tadpole", "It creates worktrees without Tadpole. Those worktrees are not covered.")
+        case .unknown:
+            (label, detail) = ("Not known", "Tadpole could not tell. Treat it as not covered.")
+        }
+        return LauncherLine(launcher: l.launcher, state: l.coverage.state, label: label, detail: detail)
+    }
+
+    static func pendingText(_ reason: PendingReason?) -> String {
+        switch reason {
+        case .busyProcess?: return "A program is still using it, so Tadpole is waiting. Not covered yet."
+        case .recentChange?: return "It changed a moment ago, so Tadpole is waiting. Not covered yet."
+        case .awaitingSettle?: return "Tadpole is waiting for it to settle. Not covered yet."
+        case .permissionUnknown?: return "Tadpole is not sure it may look at it. Not covered yet."
+        case nil: return "Tadpole is still checking. Not covered yet."
+        }
+    }
+
+    // MARK: Missed
+
+    /// Wire coverage has no "why" for Missed. This sentence is the app's wording of the
+    /// owner's decision (backlog v2, item 2.7r: adoption is unavailable while re-share is
+    /// off), not something the daemon reported. When re-share is switched on, change it here.
+    static func missedExplanation(count: Int) -> MissedExplanation {
+        MissedExplanation(
+            count: count,
+            title: "Missed because re-share is off",
+            text: (count == 1 ? "1 worktree was" : "\(count) worktrees were")
+                + " not created through Tadpole. Tadpole cannot take over existing worktrees while re-share is off, "
+                + "so they stay ordinary Git worktrees with their own copy of every file. "
+                + "Nothing in them is changed or moved. Tadpole looks again after a restart.")
+    }
+
+    static func repoLines(_ n: RepoCounts) -> [String] {
+        var out = ["\(n.worktrees) worktree\(n.worktrees == 1 ? "" : "s"), \(n.managed) covered."]
+        let rest: [(Int, String)] = [
+            (n.pending, "being checked (not covered yet)"), (n.missed, "missed (not covered)"),
+            (n.unmanaged, "unmanaged (not covered)"), (n.unknown, "not known (treat as not covered)"),
+        ]
+        for (count, text) in rest where count > 0 { out.append("\(count) \(text).") }
+        return out
+    }
+
+    // MARK: Delegations
+
+    static func delegationText(_ reason: DelegateReason, count: Int) -> String {
+        let n = count == 1 ? "1 request" : "\(count) requests"
+        return "\(n) used plain Git " + delegateWhy(reason) + "."
+    }
+
+    static func delegateWhy(_ reason: DelegateReason) -> String {
+        switch reason {
+        case .forceFlag: return "because --force was used"
+        case .resetBranchFlag: return "because the branch was being reset (-B)"
+        case .orphanFlag: return "because an orphan branch was requested"
+        case .noCheckoutFlag: return "because --no-checkout was used"
+        case .sparseCheckout: return "because the repository uses sparse checkout"
+        case .partialClone: return "because the repository is a partial clone"
+        case .submodules: return "because the repository has submodules"
+        case .transformingAttributes: return "because .gitattributes rewrite file contents"
+        case .transformingConfig: return "because Git settings rewrite file contents"
+        case .postCheckoutHook: return "because a post-checkout hook is set"
+        case .hooksUnresolved: return "because Tadpole could not find out which hooks apply"
+        case .staleFacts: return "because what Tadpole knew about the repository was out of date"
+        case .factsUnavailable: return "because Tadpole could not read the repository's details"
+        case .startPointMoved: return "because the starting point had moved"
+        case .noSource: return "because no existing worktree was available to copy from"
+        case .volumeUnsupported: return "because the disk does not support copy-on-write clones"
+        case .volumeUnknown: return "because Tadpole could not tell what the disk supports"
+        }
+    }
+}
