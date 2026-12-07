@@ -35,12 +35,13 @@
 //! # Known limits
 //!
 //! - Listings are capped by the preview ([`Listing::shown`]); totals are exact. Nested
-//!   repositories are looked for among the shown untracked entries only.
+//!   repositories are searched for below the shown untracked entries only, to a bounded depth
+//!   and size.
 //! - Time of check to time of use, as in `remove.rs`: a process can start between the last
 //!   recheck and the Git call.
 //! - The branch is never touched. A detached HEAD's commit is reported
 //!   ([`ForceRemoved::detached_commit`]) so it can be kept with `git branch`; it stays
-//!   reachable by `git reflog` until Git collects it.
+//!   in the object database until Git prunes it (the worktree's own reflog is deleted with it).
 
 #![allow(dead_code)] // Not served over RPC yet; the removal screens (5.5) call it.
 
@@ -90,6 +91,9 @@ pub enum Risk {
     DetachedCommit(CommitId),
     /// The branch is not confirmed merged. It is kept, so its commits stay.
     BranchNotConfirmedMerged,
+    /// Normal removal refuses and no more specific risk applies (for example history that
+    /// could not be proven merged).
+    NotProvenSafe,
     /// Activity was recorded inside the inactivity period.
     RecentActivity {
         days: u32,
@@ -101,7 +105,8 @@ pub enum Risk {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForceReview {
     preview: Preview,
-    /// Everything that will be lost, named. Never empty.
+    /// Everything that will be lost, named. Never empty: when no specific risk applies,
+    /// [`Risk::NotProvenSafe`] says normal removal still refused.
     pub risks: Vec<Risk>,
     /// The text the user must type to confirm: the worktree's full path.
     pub phrase: String,
@@ -469,17 +474,60 @@ fn risks_of(preview: &Preview) -> Vec<Risk> {
             });
         }
     }
+    if risks.is_empty() {
+        risks.push(Risk::NotProvenSafe);
+    }
     risks
 }
 
-/// Shown untracked directories that are repositories themselves.
+/// Deepest directory level searched below a shown untracked entry.
+const NESTED_DEPTH: usize = 8;
+/// Most directory entries read per shown untracked entry.
+const NESTED_BUDGET: usize = 20_000;
+
+/// Repositories inside the shown untracked entries: the entry itself or a directory below it
+/// that holds a `.git`. `git status` collapses an untracked directory to its top entry, so
+/// the search goes down. It is bounded and does not follow symlinks.
 fn nested_repositories(worktree: &Path, untracked: &Listing) -> Vec<PathBuf> {
-    untracked
-        .shown
-        .iter()
-        .filter(|p| fs::symlink_metadata(worktree.join(p).join(".git")).is_ok())
-        .cloned()
-        .collect()
+    let mut found = Vec::new();
+    for entry in &untracked.shown {
+        let mut budget = NESTED_BUDGET;
+        if let Some(repo) = find_repository(worktree, entry, NESTED_DEPTH, &mut budget) {
+            found.push(repo);
+        }
+    }
+    found
+}
+
+/// The first directory at or below `rel` (relative to `root`) that holds a `.git`.
+fn find_repository(root: &Path, rel: &Path, depth: usize, budget: &mut usize) -> Option<PathBuf> {
+    let dir = root.join(rel);
+    match fs::symlink_metadata(&dir) {
+        Ok(m) if m.is_dir() => {}
+        _ => return None,
+    }
+    if fs::symlink_metadata(dir.join(".git")).is_ok() {
+        return Some(rel.to_path_buf());
+    }
+    if depth == 0 {
+        return None;
+    }
+    let mut children: Vec<_> = fs::read_dir(&dir).ok()?.flatten().collect();
+    children.sort_by_key(|c| c.file_name());
+    for child in children {
+        if *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        if child.file_type().is_ok_and(|t| t.is_dir()) {
+            if let Some(found) =
+                find_repository(root, &rel.join(child.file_name()), depth - 1, budget)
+            {
+                return Some(found);
+            }
+        }
+    }
+    None
 }
 
 fn differences(seen: &Preview, now: &Preview) -> Vec<Changed> {
@@ -977,6 +1025,26 @@ mod tests {
             Outcome::Removed(_)
         ));
         assert!(!wt.exists());
+    }
+
+    #[test]
+    fn a_repository_below_a_collapsed_untracked_directory_is_named() {
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let deep = wt.join("tools/vendor/copy");
+        fs::create_dir_all(&deep).unwrap();
+        fx.git(&deep, &["init", "-q", "-b", "main"]);
+        fs::write(deep.join("f"), "x").unwrap();
+        fx.git(&deep, &["add", "-A"]);
+        fx.git(&deep, &["commit", "-q", "-m", "unpushed"]);
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let review = r.review(&req(&main, &wt)).unwrap();
+        assert!(review
+            .risks
+            .contains(&Risk::NestedRepositories(vec![PathBuf::from(
+                "tools/vendor/copy"
+            )])));
     }
 
     #[test]
