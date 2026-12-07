@@ -10,6 +10,7 @@ mod marker;
 mod reconcile;
 #[allow(dead_code)] // Wired into the server by item 2.2; handlers use more of it over time.
 mod registry;
+mod remove;
 mod server;
 mod space_report;
 mod spool;
