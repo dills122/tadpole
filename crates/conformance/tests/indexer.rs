@@ -27,7 +27,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -310,23 +310,33 @@ fn ps_snapshot() -> Option<Vec<Proc>> {
 struct Sampler {
     epoch: Instant,
     stop: Arc<AtomicBool>,
+    /// Samples taken so far, readable while the sampler runs.
+    count: Arc<AtomicUsize>,
     handle: JoinHandle<Vec<Sample>>,
 }
 
 impl Sampler {
     fn start(interval: Duration) -> Sampler {
+        Sampler::start_with(interval, ps_snapshot)
+    }
+
+    /// `start` with the process snapshot injected, so a test can make it slow
+    /// the way `ps` is on a loaded runner.
+    fn start_with(interval: Duration, snapshot: fn() -> Option<Vec<Proc>>) -> Sampler {
         let epoch = Instant::now();
         let stop = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&stop);
+        let count = Arc::new(AtomicUsize::new(0));
+        let (flag, taken) = (Arc::clone(&stop), Arc::clone(&count));
         let handle = std::thread::spawn(move || {
             let mut out = Vec::new();
             let mut prev: Option<(HashMap<u32, u64>, f64)> = None;
             loop {
                 let last = flag.load(Ordering::SeqCst);
-                if let Some(now) = ps_snapshot() {
+                if let Some(now) = snapshot() {
                     let t_ms = epoch.elapsed().as_secs_f64() * 1000.0;
                     if let Some((before, t0)) = &prev {
                         out.push(delta_sample(before, &now, t_ms, t_ms - t0, load1()));
+                        taken.store(out.len(), Ordering::SeqCst);
                     }
                     prev = Some((now.iter().map(|p| (p.pid, p.cpu_cs)).collect(), t_ms));
                 }
@@ -340,8 +350,13 @@ impl Sampler {
         Sampler {
             epoch,
             stop,
+            count,
             handle,
         }
+    }
+
+    fn samples_so_far(&self) -> usize {
+        self.count.load(Ordering::SeqCst)
     }
 
     fn ms(&self, at: Instant) -> f64 {
@@ -356,6 +371,31 @@ impl Sampler {
         self.stop.store(true, Ordering::SeqCst);
         self.handle.join().expect("sampler thread")
     }
+}
+
+/// How long a run waits past its baseline for the sampler to take the samples
+/// the baseline needs. [PROPOSED], not measured: far above what a `ps` snapshot
+/// costs (about 25 ms here, much more on a loaded runner); if it is ever spent
+/// the run says so by having too few samples, it is never padded.
+const BASELINE_CAP: Duration = Duration::from_secs(30);
+
+/// Sleeps for `baseline`, then keeps waiting (at most `cap` more) until the
+/// sampler has taken `min_samples`, and returns the window end in ms. Samples
+/// need two process snapshots each and a snapshot is slow on a loaded machine,
+/// so a fixed sleep alone can end the baseline before it has any.
+fn baseline_until(
+    sampler: &Sampler,
+    baseline: Duration,
+    min_samples: usize,
+    cap: Duration,
+    interval: Duration,
+) -> f64 {
+    std::thread::sleep(baseline);
+    let waited = Instant::now();
+    while sampler.samples_so_far() < min_samples && waited.elapsed() < cap {
+        std::thread::sleep(interval);
+    }
+    sampler.now_ms()
 }
 
 // ---------------------------------------------------------------------------
@@ -512,6 +552,8 @@ struct Timing {
     settle: Duration,
     tail: Duration,
     interval: Duration,
+    /// Samples the baseline must hold before the run goes on; 0 for real runs.
+    min_baseline_samples: usize,
     /// Wait for the load to fall before the run (off in the smoke test).
     gated: bool,
 }
@@ -523,6 +565,7 @@ impl Timing {
             settle: Duration::from_secs(5),
             tail: Duration::from_secs(15),
             interval: Duration::from_millis(200),
+            min_baseline_samples: 0,
             gated: true,
         }
     }
@@ -676,8 +719,13 @@ fn one_run(
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_default();
     let sampler = Sampler::start(timing.interval);
-    std::thread::sleep(timing.baseline);
-    let t_base_end = sampler.now_ms();
+    let t_base_end = baseline_until(
+        &sampler,
+        timing.baseline,
+        timing.min_baseline_samples,
+        BASELINE_CAP,
+        timing.interval,
+    );
 
     // Where the arms live.
     let (_volume, _scratch, root): (Option<IsolatedVolume>, Option<Scratch>, PathBuf) =
@@ -1148,6 +1196,7 @@ fn a_small_run_finds_both_burst_windows() {
         settle: Duration::from_millis(200),
         tail: Duration::from_millis(400),
         interval: Duration::from_millis(100),
+        min_baseline_samples: 2,
         gated: false,
     };
     let run = one_run(
@@ -1635,11 +1684,67 @@ mod unit {
         assert!(!g.noisy && g.waited_s == 0.0);
     }
 
+    /// CI (PR #95, rust job): `a_small_run_finds_both_burst_windows` found fewer
+    /// than 2 samples in its 400 ms baseline. A sample needs two `ps`
+    /// snapshots; when a snapshot is slow the fixed sleep ends first. A snapshot
+    /// that takes 300 ms makes that deterministic: with a plain sleep the
+    /// baseline holds none.
+    #[test]
+    fn a_slow_snapshot_still_leaves_the_baseline_its_samples() {
+        fn slow() -> Option<Vec<Proc>> {
+            std::thread::sleep(Duration::from_millis(300));
+            Some(Vec::new())
+        }
+        let sampler = Sampler::start_with(Duration::from_millis(50), slow);
+        let end = baseline_until(
+            &sampler,
+            Duration::from_millis(400),
+            2,
+            Duration::from_secs(30),
+            Duration::from_millis(50),
+        );
+        let samples = sampler.finish();
+        let base = window_stats(&samples, 0.0, end, "x");
+        assert!(base.samples >= 2, "{} samples by {end} ms", base.samples);
+    }
+
+    /// And the wait is bounded: a sampler that never gets a sample does not
+    /// hold the run for ever, and the shortfall stays visible.
+    #[test]
+    fn the_baseline_wait_gives_up_at_its_cap_and_does_not_pad_the_count() {
+        fn never() -> Option<Vec<Proc>> {
+            None
+        }
+        let sampler = Sampler::start_with(Duration::from_millis(20), never);
+        let t = Instant::now();
+        let end = baseline_until(
+            &sampler,
+            Duration::from_millis(50),
+            2,
+            Duration::from_millis(300),
+            Duration::from_millis(20),
+        );
+        assert!(
+            t.elapsed() >= Duration::from_millis(300),
+            "{:?}",
+            t.elapsed()
+        );
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        let samples = sampler.finish();
+        assert_eq!(window_stats(&samples, 0.0, end, "x").samples, 0);
+    }
+
     #[test]
     fn the_sampler_sees_a_cpu_burner_and_cuts_windows() {
         let sampler = Sampler::start(Duration::from_millis(100));
-        std::thread::sleep(Duration::from_millis(300));
-        let a = sampler.now_ms();
+        // The quiet window must hold a sample however slow `ps` is.
+        let a = baseline_until(
+            &sampler,
+            Duration::from_millis(300),
+            1,
+            BASELINE_CAP,
+            Duration::from_millis(100),
+        );
         // A child that burns CPU for about a second.
         let status = Command::new("sh")
             .args(["-c", "i=0; while [ $i -lt 60000 ]; do i=$((i+1)); done"])

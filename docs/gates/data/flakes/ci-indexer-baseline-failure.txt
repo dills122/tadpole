@@ -1,0 +1,7 @@
+# CI run 47798750207 (PR #95, branch ao/treepool-g1-gate/g1-record), attempt 1, rust job, lines verbatim (runner prefix trimmed)
+256:rust	scripts/check.sh rust	2026-12-07T10:26:20.5611360Z test a_small_run_finds_both_burst_windows ... FAILED
+261:rust	scripts/check.sh rust	2026-12-07T10:26:20.5670530Z ---- a_small_run_finds_both_burst_windows stdout ----
+263:rust	scripts/check.sh rust	2026-12-07T10:26:20.5671380Z thread 'a_small_run_finds_both_burst_windows' (86659) panicked at crates/conformance/tests/indexer.rs:1174:5:
+264:rust	scripts/check.sh rust	2026-12-07T10:26:20.5672300Z assertion failed: run["windows"]["baseline"]["stats"]["samples"].as_u64() >= Some(2)
+269:rust	scripts/check.sh rust	2026-12-07T10:26:20.5676300Z     a_small_run_finds_both_burst_windows
+271:rust	scripts/check.sh rust	2026-12-07T10:26:20.5678090Z test result: FAILED. 8 passed; 1 failed; 3 ignored; 0 measured; 0 filtered out; finished in 9.68s
