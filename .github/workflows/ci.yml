@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # scripts/check.sh stays the single source of truth: each job below runs one of
-# its subcommands (fmt | rust | swift), and `scripts/check.sh` with no argument
+# its subcommands (fmt | clippy | test <group> | swift), and `scripts/check.sh` with no argument
 # runs all three in order for local use. Do not use trigger-level paths-ignore:
 # a docs-only PR must still get a `check` status, so the `check` job at the
 # bottom always runs and aggregates the others.
@@ -80,14 +80,47 @@ jobs:
       - name: scripts/check.sh fmt
         run: scripts/check.sh fmt
 
-  rust:
-    name: rust
+  clippy:
+    name: clippy
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    # macOS: the isolated APFS volume the tests require is a macOS facility.
-    # Private-repo macOS minutes bill at a multiplier, so keep this one lean.
+    # macOS: the code has macOS-only paths (APFS clone), which ubuntu would not lint.
     runs-on: macos-latest
     timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+
+      # One cache key per job: parallel jobs must not share a key, or the
+      # first to save on main would win and the others would restore the wrong
+      # profile. Cache key includes Cargo.lock and the toolchain version. PRs
+      # restore from main's cache; only main saves.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: check-clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: scripts/check.sh clippy
+        run: scripts/check.sh clippy
+
+  # `cargo test --workspace`, sharded by measured time (see scripts/check.sh).
+  # macOS: the isolated APFS volume the tests require is a macOS facility.
+  # Private-repo macOS minutes bill at a multiplier, so the shards are balanced
+  # (about 3.5 min each) rather than numerous.
+  test:
+    name: test (${{ matrix.group }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [core, conformance-1, conformance-2, rest]
     env:
       TREEPOOL_REQUIRE_ISOLATED_VOLUME: "1"
     steps:
@@ -98,17 +131,16 @@ jobs:
       - name: Install Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install
 
-      # Cache key includes Cargo.lock and the toolchain version. PRs restore
-      # from main's cache; only main saves. shared-key keeps the key the old
-      # single `check` job used (rust-cache otherwise keys on the job id), so
-      # main's existing cache is reused instead of starting cold.
+      # Distinct key per shard (see the clippy job).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: check
+          shared-key: check-test-${{ matrix.group }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: scripts/check.sh rust
-        run: scripts/check.sh rust
+      - name: scripts/check.sh test ${{ matrix.group }}
+        run: scripts/check.sh test "$GROUP"
+        env:
+          GROUP: ${{ matrix.group }}
 
   swift:
     name: swift
@@ -132,7 +164,7 @@ jobs:
   # because the change is docs-only.
   check:
     name: check
-    needs: [changes, fmt, rust, swift]
+    needs: [changes, fmt, clippy, test, swift]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -142,10 +174,11 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
           FMT: ${{ needs.fmt.result }}
-          RUST: ${{ needs.rust.result }}
+          CLIPPY: ${{ needs.clippy.result }}
+          TEST: ${{ needs.test.result }}
           SWIFT: ${{ needs.swift.result }}
         run: |
-          echo "changes=$CHANGES (code=$CODE) fmt=$FMT rust=$RUST swift=$SWIFT"
+          echo "changes=$CHANGES (code=$CODE) fmt=$FMT clippy=$CLIPPY test=$TEST swift=$SWIFT"
           if [ "$CHANGES" != "success" ]; then
             echo "::error::changes job did not succeed ($CHANGES)"
             exit 1
@@ -158,7 +191,7 @@ jobs:
             echo "::error::unexpected classification output: '$CODE'"
             exit 1
           fi
-          for pair in "fmt=$FMT" "rust=$RUST" "swift=$SWIFT"; do
+          for pair in "fmt=$FMT" "clippy=$CLIPPY" "test=$TEST" "swift=$SWIFT"; do
             if [ "${pair#*=}" != "$want" ]; then
               echo "::error::${pair%%=*} was ${pair#*=}, expected $want"
               exit 1
