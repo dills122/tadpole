@@ -8,9 +8,11 @@
 //! changes, merge status and the file counts of `worktrees.inspect` are `unknown` or
 //! `null`. Cleanup grouping belongs to a later item, so every worktree is `current` with
 //! no reasons and the `needs_review` and `ready_to_remove` counts are 0. Space fields are
-//! 0 (`shared_bytes`, `private_bytes`, `estimated_reclaimable_bytes`): the schema has no
-//! null for them, and the Unmeasurable-aware space report (D3c, then item 4.1) is not
+//! 0 (`shared_bytes`, `private_bytes`, `estimated_reclaimable_bytes`, and the
+//! `unmeasurable` slot with 0 files): the schema has no null for them, and the
+//! Unmeasurable-aware space report (D3c adds the type, item 4.1 uses it) is not
 //! wired into the daemon yet, so a 0 here means "not measured", not "no bytes".
+//! `diagnostics.status` reports an empty `delegations` list until item 2.6 counts them.
 //!
 //! **Marker ordering.** Pausing and removing write the `paused` marker first and change
 //! the registry second, so a failure between the two leaves the shim on plain Git (the
@@ -389,6 +391,7 @@ fn worktree_value(
             "shared_bytes": 0,
             "private_bytes": 0,
             "estimated_reclaimable_bytes": 0,
+            "unmeasurable": { "files": 0, "allocated_upper_bound_bytes": 0 },
         },
     }))
 }
@@ -793,6 +796,8 @@ impl Server {
             // No launcher has been observed yet; coverage is "missed until observed" and
             // an empty list says no launcher is known.
             "launchers": [],
+            // Delegations are counted by item 2.6; none are known yet.
+            "delegations": [],
             "attention": attention,
         })))
     }

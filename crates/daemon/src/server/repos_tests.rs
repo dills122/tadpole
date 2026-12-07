@@ -558,6 +558,10 @@ fn worktrees_list_and_inspect_show_git_facts_and_never_prune_a_missing_path() {
         json!({"group": "current", "reasons": []})
     );
     assert_eq!(linked["space"]["private_bytes"], 0);
+    assert_eq!(
+        linked["space"]["unmeasurable"],
+        json!({"files": 0, "allocated_upper_bound_bytes": 0})
+    );
 
     let detail = ok(
         &server,
@@ -755,6 +759,7 @@ fn diagnostics_status_reports_counts_registry_and_socket() {
     assert_eq!(sum, 2, "every worktree has exactly one coverage state");
     assert_eq!(st["attention"], json!([]));
     assert_eq!(st["launchers"], json!([]));
+    assert_eq!(st["delegations"], json!([]));
     assert_eq!(st["volumes"].as_array().unwrap().len(), 1);
     assert_eq!(
         err_kind(&server, "diagnostics.status", json!({"x": 1})),
