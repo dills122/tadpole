@@ -4,6 +4,7 @@ Run: python3 -B -m unittest discover -s vfs/harness -p "test_*.py"   (from the r
 """
 import importlib.util
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -161,6 +162,8 @@ class FakeRun(v1.Run):
         self._remaining = remaining
         self.out = Path(tempfile.mkdtemp(prefix="tpv1-test-"))
         self.root = self.out
+        import atexit
+        atexit.register(shutil.rmtree, self.out, ignore_errors=True)
         self.mounted = []
         self.cleaned = False
         self.stopped_index = False
@@ -268,6 +271,7 @@ class StopRuleTests(unittest.TestCase):
 class CleanupTests(unittest.TestCase):
     def make(self, script_body, mounts=()):
         d = Path(tempfile.mkdtemp(prefix="tpv1-clean-"))
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
         script = d / "cleanup.sh"
         script.write_text("#!/bin/sh\n" + script_body)
         script.chmod(0o755)
@@ -313,6 +317,7 @@ class CleanupTests(unittest.TestCase):
 class IndexTests(unittest.TestCase):
     def repo(self):
         d = Path(tempfile.mkdtemp(prefix="tpv1-idx-"))
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
         env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
                "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
@@ -333,6 +338,7 @@ class IndexTests(unittest.TestCase):
         v1.Run.assert_index_stat(r, ("plain",))  # a normal checkout has stat data: no exception
         # an index built by read-tree into an empty directory has none
         z = Path(tempfile.mkdtemp(prefix="tpv1-idx0-"))
+        self.addCleanup(shutil.rmtree, z, ignore_errors=True)
         env = {**os.environ, "GIT_DIR": str(d / ".git"), "GIT_WORK_TREE": str(z), "GIT_INDEX_FILE": str(z / "idx")}
         subprocess.run(["git", "read-tree", "HEAD"], env=env, check=True)
         # check the helper's detector the same way the harness does
