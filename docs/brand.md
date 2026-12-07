@@ -134,4 +134,4 @@ Kept so the owner can still choose, as SVG masters only (light, dark, black, whi
 
 ## 6. Plan items
 
-Brand and identity items are in the [backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#brand-and-identity-items-added-2026-12-06): the app icon and menu bar wiring (done in this PR, with what remains), the CLI banner (after PR #68 merges), the README header, packaging icons for 6.1a, and the rename PR R1 carrying the brand strings.
+Brand and identity items are in the [backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#brand-and-identity-items-added-2026-12-06): the app icon and menu bar wiring (done in this PR, with what remains), the CLI banner (after PR #68 merges), the README header (done in this PR), packaging icons for 6.1a, and the rename PR R1 carrying the brand strings.
