@@ -54,9 +54,14 @@ struct Entry {
     result: BTreeMap<String, SpaceState>,
 }
 
+type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
+type Scanner = Box<dyn Fn(&[Tree], &MeasureOptions) -> BTreeMap<String, SpaceState> + Send + Sync>;
+
 pub struct SpaceReporter {
     ttl: Duration,
     opts: MeasureOptions,
+    clock: Clock,
+    scanner: Scanner,
     cache: Mutex<HashMap<PathBuf, Entry>>,
     scans: std::sync::atomic::AtomicU64,
 }
@@ -66,8 +71,21 @@ impl SpaceReporter {
         Self {
             ttl,
             opts,
+            clock: Box::new(Instant::now),
+            scanner: Box::new(measure),
             cache: Mutex::new(HashMap::new()),
             scans: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// A reporter with an injected clock and scanner, so tests can make a scan outlast
+    /// the TTL without waiting.
+    #[cfg(test)]
+    fn with_hooks(ttl: Duration, opts: MeasureOptions, clock: Clock, scanner: Scanner) -> Self {
+        Self {
+            clock,
+            scanner,
+            ..Self::new(ttl, opts)
         }
     }
 
@@ -78,12 +96,15 @@ impl SpaceReporter {
     }
 
     /// The state of `wanted` among `siblings` (all worktrees of `repo`, `wanted` included).
+    ///
+    /// The cache is stamped when the scan **completes**, not when it starts: a scan that
+    /// outlasts the TTL is still reusable by the next sibling of the same list call, so one
+    /// list is one scan per repository, never one per worktree.
     pub fn state_of(
         &self,
         repo: &RepoRecord,
         siblings: &[WorktreeRecord],
         wanted: &WorktreeRecord,
-        now: Instant,
     ) -> SpaceState {
         let mut set: SetKey = siblings
             .iter()
@@ -91,6 +112,7 @@ impl SpaceReporter {
             .collect();
         set.sort();
         let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+        let now = (self.clock)();
         let fresh = cache.get(&repo.common_dir).is_some_and(|e| {
             e.set == set
                 && now
@@ -110,11 +132,11 @@ impl SpaceReporter {
                 .collect();
             self.scans
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let result = measure(&trees, &self.opts);
+            let result = (self.scanner)(&trees, &self.opts);
             cache.insert(
                 repo.common_dir.clone(),
                 Entry {
-                    at: now,
+                    at: (self.clock)(),
                     set,
                     result,
                 },
@@ -146,7 +168,7 @@ pub fn space_value(
     siblings: &[WorktreeRecord],
     wanted: &WorktreeRecord,
 ) -> Value {
-    wire(&reporter().state_of(repo, siblings, wanted, Instant::now()))
+    wire(&reporter().state_of(repo, siblings, wanted))
 }
 
 /// The one place "not measured" is encoded for the wire (see the module docs).
@@ -256,45 +278,120 @@ mod tests {
         std::fs::write(dir.path().join("a/empty"), b"").unwrap();
         let w = wt("wt_a", &dir.path().join("a"));
         let r = SpaceReporter::new(CACHE_TTL, MeasureOptions::default());
-        let st = r.state_of(
-            &repo(dir.path()),
-            std::slice::from_ref(&w),
-            &w,
-            Instant::now(),
-        );
+        let st = r.state_of(&repo(dir.path()), std::slice::from_ref(&w), &w);
         assert!(matches!(st, SpaceState::Measured(_)));
         assert!(!all_zero(&wire(&st)), "{st:?}");
         // The documented exception: a truly empty worktree is measured and all-zero.
         assert!(all_zero(&wire(&SpaceState::Measured(Measured::default()))));
     }
 
+    /// A clock tests move by hand, and a scanner that costs `scan_cost` of that time.
+    struct Fake {
+        base: Instant,
+        offset: Mutex<Duration>,
+    }
+
+    impl Fake {
+        fn advance(&self, d: Duration) {
+            *self.offset.lock().unwrap() += d;
+        }
+        fn now(&self) -> Instant {
+            self.base + *self.offset.lock().unwrap()
+        }
+    }
+
+    fn fake_reporter(ttl: Duration, scan_cost: Duration) -> (std::sync::Arc<Fake>, SpaceReporter) {
+        let fake = std::sync::Arc::new(Fake {
+            base: Instant::now(),
+            offset: Mutex::new(Duration::ZERO),
+        });
+        let (c, sc) = (fake.clone(), fake.clone());
+        let r = SpaceReporter::with_hooks(
+            ttl,
+            MeasureOptions::default(),
+            Box::new(move || c.now()),
+            Box::new(move |trees, opts| {
+                let out = measure(trees, opts);
+                sc.advance(scan_cost);
+                out
+            }),
+        );
+        (fake, r)
+    }
+
+    fn two_worktrees(dir: &std::path::Path) -> (RepoRecord, WorktreeRecord, WorktreeRecord) {
+        for n in ["a", "b"] {
+            std::fs::create_dir_all(dir.join(n)).unwrap();
+            std::fs::write(dir.join(n).join("f"), vec![1u8; 9000]).unwrap();
+        }
+        (
+            repo(dir),
+            wt("wt_a", &dir.join("a")),
+            wt("wt_b", &dir.join("b")),
+        )
+    }
+
     #[test]
     fn one_scan_serves_every_worktree_of_a_repository_until_it_expires_or_changes() {
         let dir = tempfile::tempdir().unwrap();
-        for n in ["a", "b"] {
-            std::fs::create_dir_all(dir.path().join(n)).unwrap();
-            std::fs::write(dir.path().join(n).join("f"), vec![1u8; 9000]).unwrap();
-        }
-        let repo = repo(dir.path());
-        let (a, b) = (
-            wt("wt_a", &dir.path().join("a")),
-            wt("wt_b", &dir.path().join("b")),
-        );
+        let (repo, a, b) = two_worktrees(dir.path());
         let both = [a.clone(), b.clone()];
-        let r = SpaceReporter::new(Duration::from_secs(10), MeasureOptions::default());
-        let t0 = Instant::now();
-        r.state_of(&repo, &both, &a, t0);
-        r.state_of(&repo, &both, &b, t0 + Duration::from_secs(1));
+        let (clock, r) = fake_reporter(Duration::from_secs(10), Duration::ZERO);
+        r.state_of(&repo, &both, &a);
+        clock.advance(Duration::from_secs(1));
+        r.state_of(&repo, &both, &b);
         assert_eq!(r.scans(), 1, "second worktree reads the cache");
-        r.state_of(&repo, &both, &a, t0 + Duration::from_secs(11));
+        clock.advance(Duration::from_secs(10));
+        r.state_of(&repo, &both, &a);
         assert_eq!(r.scans(), 2, "expired");
-        r.state_of(
-            &repo,
-            std::slice::from_ref(&a),
-            &a,
-            t0 + Duration::from_secs(12),
-        );
+        clock.advance(Duration::from_secs(1));
+        r.state_of(&repo, std::slice::from_ref(&a), &a);
         assert_eq!(r.scans(), 3, "a changed worktree set is a new measurement");
+    }
+
+    #[test]
+    fn a_scan_that_outlasts_the_ttl_is_still_reused_by_the_next_worktree_of_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let both = [a.clone(), b.clone()];
+        // The scan takes three times the TTL on the injected clock.
+        let ttl = Duration::from_secs(30);
+        let (_clock, r) = fake_reporter(ttl, ttl * 3);
+        // One list call: each worktree in turn, as `worktrees_list` renders them.
+        for w in [&a, &b, &a, &b] {
+            let st = r.state_of(&repo, &both, w);
+            assert!(matches!(st, SpaceState::Measured(_)));
+        }
+        assert_eq!(
+            r.scans(),
+            1,
+            "one scan for the whole list, not one per worktree"
+        );
+    }
+
+    #[test]
+    fn a_measured_tree_with_allocated_blocks_never_reports_zero_private_and_shared() {
+        // A file and its own clone: blocks shared only inside the tree (E24 shared_within).
+        let dir = tempfile::tempdir().unwrap();
+        let w = dir.path().join("w");
+        std::fs::create_dir_all(&w).unwrap();
+        std::fs::write(w.join("orig"), vec![7u8; 20_000]).unwrap();
+        let (s, d) = (w.join("orig"), w.join("copy"));
+        let (cs, cd) = (
+            std::ffi::CString::new(s.to_str().unwrap()).unwrap(),
+            std::ffi::CString::new(d.to_str().unwrap()).unwrap(),
+        );
+        // SAFETY: valid NUL-terminated paths.
+        if unsafe { libc::clonefile(cs.as_ptr(), cd.as_ptr(), 0) } != 0 {
+            return; // not APFS: no clones to test
+        }
+        let rec = wt("wt_w", &w);
+        let r = SpaceReporter::new(CACHE_TTL, MeasureOptions::default());
+        let v = wire(&r.state_of(&repo(dir.path()), std::slice::from_ref(&rec), &rec));
+        assert!(
+            v["private_bytes"].as_u64().unwrap() + v["shared_bytes"].as_u64().unwrap() > 0,
+            "{v}"
+        );
     }
 
     #[test]
@@ -303,7 +400,7 @@ mod tests {
         let repo = repo(dir.path());
         let gone = wt("wt_gone", &dir.path().join("gone"));
         let r = SpaceReporter::new(CACHE_TTL, MeasureOptions::default());
-        let st = r.state_of(&repo, std::slice::from_ref(&gone), &gone, Instant::now());
+        let st = r.state_of(&repo, std::slice::from_ref(&gone), &gone);
         assert_eq!(st, SpaceState::NotMeasured(NotMeasured::Missing));
     }
 }
