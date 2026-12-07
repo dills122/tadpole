@@ -20,7 +20,9 @@
 //! 1. **Unknown is never Ready.** Every input starts as unknown ([`Evidence::default`])
 //!    and a missing, unanswered or failed input yields [`Group::Unknown`] (or
 //!    [`Group::Current`] when other evidence already proves the worktree is in use).
-//! 2. **Age alone is never Ready.** `Ready` needs an `Inactive` activity *and* a
+//! 2. **Age alone is never Ready.** `Ready` needs an `Inactive` activity *and* a positive
+//!    idle check ([`Evidence::idle`] is `Some(Idle::Yes)`; `activity::assess` can say
+//!    `Inactive` from a recorded time with no check run) *and* a
 //!    verified inclusion *and* a proven-advanced branch *and* clean local data.
 //! 3. **Inclusion must come from a fresh HEAD check.** [`MergeAssessment`] answers for the
 //!    commit it was asked about. If the worktree's HEAD moved after that (a commit, a
@@ -38,7 +40,7 @@
 //! Pure functions over values: no Git, no clock, no registry. The caller (daemon) gathers
 //! the evidence.
 
-use crate::clone::idle::Busy;
+use crate::clone::idle::{Busy, Idle, UnknownReason};
 use crate::types::CommitId;
 
 use super::activity::{ActiveReason, Activity, UnknownCause};
@@ -129,6 +131,11 @@ impl LocalData {
 pub struct Evidence {
     /// From [`activity::assess`](super::activity::assess). `None` if not assessed.
     pub activity: Option<Activity>,
+    /// The idle detector's answer for this worktree, kept apart from `activity` because
+    /// [`activity::assess`](super::activity::assess) can return `Inactive` from a recorded
+    /// time alone when no idle check ran. Ready needs `Some(Idle::Yes)`: a check that was
+    /// not performed, or could not finish, blocks readiness. `None` if not asked.
+    pub idle: Option<Idle>,
     /// From [`merge::assess`](super::merge::assess) on this worktree's head. `None` if not
     /// assessed.
     pub merge: Option<MergeAssessment>,
@@ -179,6 +186,12 @@ pub enum Reason {
         days: u32,
         threshold_days: u32,
     },
+    /// The idle detector ran and found nothing using the directory.
+    IdleChecked,
+    /// No idle check was performed, so nothing shows the directory is not in use.
+    IdleNotChecked,
+    /// The idle check could not finish.
+    IdleUnknown(UnknownReason),
     /// `None` when activity was not assessed at all.
     ActivityUnknown(Option<UnknownCause>),
     DirectoryMissing,
@@ -248,6 +261,13 @@ impl Reason {
                 "No activity for {days} days (the period is {threshold_days}). \
                  Inactivity alone never makes a worktree ready."
             ),
+            Self::IdleChecked => "Nothing is using this worktree right now.".into(),
+            Self::IdleNotChecked => {
+                "Whether anything is using this worktree was not checked.".into()
+            }
+            Self::IdleUnknown(_) => {
+                "Could not finish checking whether anything is using this worktree.".into()
+            }
             Self::ActivityUnknown(_) => "Could not tell whether this worktree is in use.".into(),
             Self::DirectoryMissing => {
                 "The directory is missing: the registration may be stale or the volume offline."
@@ -380,6 +400,20 @@ pub fn classify(ev: &Evidence) -> Classification {
         }),
     }
 
+    // The idle check, separate from the recorded time: `Inactive` can be returned with no
+    // check at all, and only a positive check shows nothing holds the directory.
+    match ev.idle {
+        None => s.unknown.push(Reason::IdleNotChecked),
+        Some(Idle::Unknown(why)) => s.unknown.push(Reason::IdleUnknown(why)),
+        Some(Idle::No(busy)) => {
+            let reason = Reason::InUse(busy);
+            if !s.current.contains(&reason) {
+                s.current.push(reason);
+            }
+        }
+        Some(Idle::Yes) => s.ok.push(Reason::IdleChecked),
+    }
+
     merge_evidence(ev, &mut s);
 
     // Local data.
@@ -466,7 +500,9 @@ fn ready_gate(ev: &Evidence) -> bool {
         }
         _ => false,
     };
+    let idle_ok = ev.idle == Some(Idle::Yes);
     activity_ok
+        && idle_ok
         && merge_ok
         && ev.presence == Presence::Present
         && ev.protections.main_checkout == Check::Clear
@@ -484,7 +520,7 @@ mod tests {
     };
     use super::super::merge::{assess as assess_merge, MergeRequest, TargetInfo};
     use super::*;
-    use crate::clone::idle::Idle;
+    use crate::clone::idle::{Idle, UnknownReason};
     use crate::git::Git;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -552,6 +588,7 @@ mod tests {
     fn ready_evidence() -> Evidence {
         Evidence {
             activity: Some(inactive()),
+            idle: Some(Idle::Yes),
             merge: Some(assessment(
                 MergeVerdict::Included,
                 "aaa",
@@ -593,6 +630,10 @@ mod tests {
         type Mutate = fn(&mut Evidence);
         let cases: Vec<(&str, Mutate)> = vec![
             ("activity not assessed", |e| e.activity = None),
+            ("idle check not performed", |e| e.idle = None),
+            ("idle check unknown", |e| {
+                e.idle = Some(Idle::Unknown(UnknownReason::Permission))
+            }),
             ("activity unknown", |e| {
                 e.activity = Some(Activity::Unknown(UnknownCause::NoRecord))
             }),
@@ -631,6 +672,58 @@ mod tests {
             assert_eq!(c.group, Group::Unknown, "{name}: {:?}", c.reasons);
             assert!(!c.selectable(), "{name}");
         }
+    }
+
+    #[test]
+    fn inactive_from_a_time_alone_without_an_idle_check_is_not_ready() {
+        // Review finding: `activity::assess` returns Inactive for an old recorded time
+        // with no idle check at all. A process may still hold the directory.
+        let obs = Observation {
+            last_activity: Some(60 * DAY),
+            idle: None,
+        };
+        let a = assess_activity(
+            &obs,
+            &InactivityPolicy::default(),
+            &ManualClock::at(100 * DAY),
+        );
+        assert!(a.clears_activity_check(), "premise: assess says Inactive");
+        let ev = Evidence {
+            activity: Some(a),
+            idle: None,
+            ..ready_evidence()
+        };
+        let c = classify(&ev);
+        assert_eq!(c.group, Group::Unknown, "{:?}", c.reasons);
+        assert!(!c.selectable());
+        assert!(c.reasons.contains(&Reason::IdleNotChecked));
+    }
+
+    #[test]
+    fn a_busy_idle_result_is_current_even_if_the_time_says_inactive() {
+        let ev = Evidence {
+            idle: Some(Idle::No(Busy::OpenFile { pid: 7 })),
+            ..ready_evidence()
+        };
+        let c = classify(&ev);
+        assert_eq!(c.group, Group::Current);
+        assert!(c
+            .reasons
+            .contains(&Reason::InUse(Busy::OpenFile { pid: 7 })));
+        assert!(!c.selectable());
+    }
+
+    #[test]
+    fn unknown_idle_result_is_unknown_and_says_why() {
+        let ev = Evidence {
+            idle: Some(Idle::Unknown(UnknownReason::Permission)),
+            ..ready_evidence()
+        };
+        let c = classify(&ev);
+        assert_eq!(c.group, Group::Unknown);
+        assert!(c
+            .reasons
+            .contains(&Reason::IdleUnknown(UnknownReason::Permission)));
     }
 
     #[test]
@@ -837,6 +930,12 @@ mod tests {
             Some(inactive()),
             Some(Activity::Unknown(UnknownCause::NoRecord)),
         ];
+        let idles = [
+            None,
+            Some(Idle::Yes),
+            Some(Idle::No(Busy::RecentChange)),
+            Some(Idle::Unknown(UnknownReason::Other)),
+        ];
         let verdicts = [
             None,
             Some((MergeVerdict::Included, BranchHistory::Advanced)),
@@ -869,40 +968,44 @@ mod tests {
         }
         let mut ready_seen = 0;
         for activity in activities {
-            for verdict in verdicts {
-                for head in heads {
-                    for presence in presences {
-                        for main in checks {
-                            for locked in checks {
-                                for local in &local_variants {
-                                    let ev = Evidence {
-                                        activity,
-                                        merge: verdict.map(|(v, h)| assessment(v, "aaa", h)),
-                                        live_head: head.map(id),
-                                        presence,
-                                        protections: Protections {
-                                            main_checkout: main,
-                                            locked,
-                                        },
-                                        local: *local,
-                                    };
-                                    let all_hold =
-                                        matches!(activity, Some(Activity::Inactive { .. }))
-                                            && verdict
-                                                == Some((
-                                                    MergeVerdict::Included,
-                                                    BranchHistory::Advanced,
-                                                ))
-                                            && head == Some("aaa")
-                                            && presence == Presence::Present
-                                            && main == Check::Clear
-                                            && locked == Check::Clear
-                                            && *local == clear_local();
-                                    let c = classify(&ev);
-                                    let is_ready = c.group == Group::ReadyToRemove;
-                                    assert_eq!(is_ready, all_hold, "{ev:?} -> {c:?}");
-                                    assert_eq!(c.selectable(), all_hold);
-                                    ready_seen += usize::from(is_ready);
+            for idle in idles {
+                for verdict in verdicts {
+                    for head in heads {
+                        for presence in presences {
+                            for main in checks {
+                                for locked in checks {
+                                    for local in &local_variants {
+                                        let ev = Evidence {
+                                            activity,
+                                            idle,
+                                            merge: verdict.map(|(v, h)| assessment(v, "aaa", h)),
+                                            live_head: head.map(id),
+                                            presence,
+                                            protections: Protections {
+                                                main_checkout: main,
+                                                locked,
+                                            },
+                                            local: *local,
+                                        };
+                                        let all_hold =
+                                            matches!(activity, Some(Activity::Inactive { .. }))
+                                                && verdict
+                                                    == Some((
+                                                        MergeVerdict::Included,
+                                                        BranchHistory::Advanced,
+                                                    ))
+                                                && idle == Some(Idle::Yes)
+                                                && head == Some("aaa")
+                                                && presence == Presence::Present
+                                                && main == Check::Clear
+                                                && locked == Check::Clear
+                                                && *local == clear_local();
+                                        let c = classify(&ev);
+                                        let is_ready = c.group == Group::ReadyToRemove;
+                                        assert_eq!(is_ready, all_hold, "{ev:?} -> {c:?}");
+                                        assert_eq!(c.selectable(), all_hold);
+                                        ready_seen += usize::from(is_ready);
+                                    }
                                 }
                             }
                         }
@@ -999,6 +1102,7 @@ mod tests {
             let live = self.g(repo, &["rev-parse", "HEAD"]);
             Evidence {
                 activity: Some(activity),
+                idle: Some(Idle::Yes),
                 merge: Some(merge),
                 live_head: Some(id(&live)),
                 presence: Presence::Present,
