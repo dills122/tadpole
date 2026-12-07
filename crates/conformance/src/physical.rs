@@ -708,11 +708,22 @@ pub fn image_attached(image: &Path) -> Result<bool, String> {
 }
 
 /// An image whose volume is already unmounted can still be attached as a device (a detach
-/// that failed after unmounting). Eject it and **confirm**: a plain `detach <device>`
-/// first, `-force` only after the plain one left the device listed, and `Ok` only when
-/// `hdiutil info`, read again after the last attempt, no longer lists the image. Anything
-/// else, including an unreadable `info`, is an error and the caller must keep the image.
-fn eject_confirmed(tool: &str, image: &Path) -> Result<(), String> {
+/// that failed after unmounting). Eject it and **confirm**. CI run 47908080650 (the fourth
+/// failure of `isolated_volume_is_detached_on_panic`) showed the eject itself answering
+/// `couldn't eject "disk7" - Resource busy` to both a plain and a forced `detach <device>`
+/// made back to back, with nothing found holding the volume: a busy device is waited out
+/// like a busy mount. So, until `budget` is spent: a plain `detach <device>` for the first
+/// half of the budget, `-force` for the second half, `pause` between attempts, and `Ok`
+/// only when `hdiutil info`, read again after an attempt, no longer lists the image.
+/// Anything else, including an unreadable `info`, is an error and the caller must keep the
+/// image.
+fn eject_confirmed(
+    tool: &str,
+    image: &Path,
+    budget: Duration,
+    pause: Duration,
+    clock: &dyn Clock,
+) -> Result<(), String> {
     let device_of = || -> Result<Option<String>, String> {
         let out = Command::new(tool)
             .arg("info")
@@ -733,12 +744,17 @@ fn eject_confirmed(tool: &str, image: &Path) -> Result<(), String> {
     let Some(dev) = device_of()? else {
         return Ok(());
     };
+    let began = clock.now();
+    let elapsed = || clock.now() - began;
     let mut last = String::new();
-    for force in [false, true] {
+    let mut attempts = 0_u32;
+    loop {
+        let force = elapsed() * 2 >= budget;
         let mut args = vec!["detach".to_string(), dev.clone()];
         if force {
             args.push("-force".to_string());
         }
+        attempts += 1;
         match Command::new(tool).args(&args).output() {
             Ok(o) if o.status.success() => {}
             Ok(o) => last = String::from_utf8_lossy(&o.stderr).trim().to_string(),
@@ -747,11 +763,14 @@ fn eject_confirmed(tool: &str, image: &Path) -> Result<(), String> {
         if device_of()?.is_none() {
             return Ok(());
         }
+        if elapsed() >= budget {
+            return Err(format!(
+                "{} is still attached as {dev} after {attempts} attempts, plain and then forced ({last})",
+                image.display()
+            ));
+        }
+        clock.wait(pause);
     }
-    Err(format!(
-        "{} is still attached as {dev} after a plain and a forced detach ({last})",
-        image.display()
-    ))
 }
 
 /// How long `Drop` keeps trying to detach a volume that reports busy, in total.
@@ -840,7 +859,7 @@ impl IsolatedVolume {
         // An image that was never created has nothing to eject.
         let image = self.dir.join("vol.sparseimage");
         if image.exists() {
-            eject_confirmed(tool, &image)?;
+            eject_confirmed(tool, &image, budget, pause, clock)?;
         }
         // Already gone (an earlier `release`) is as good as removed.
         match fs::remove_dir_all(&self.dir) {
@@ -852,15 +871,33 @@ impl IsolatedVolume {
     }
 }
 
-impl Drop for IsolatedVolume {
-    fn drop(&mut self) {
-        if let Err(why) = self.release(
-            "hdiutil",
-            DETACH_BUDGET,
-            DETACH_PAUSE,
-            &is_mounted,
-            &RealClock::new(),
-        ) {
+/// Volumes whose directory was left behind because the image could not be confirmed
+/// detached, with the reason: `Drop` cannot return an error, so tests ask here and fail
+/// with the explanation instead of with a bare "the directory is still there".
+static LEFT_BEHIND: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+/// Why the directory `dir` of an isolated volume was left behind by `Drop`, if it was.
+pub fn why_left_behind(dir: &Path) -> Option<String> {
+    let list = LEFT_BEHIND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    list.iter()
+        .find(|(d, _)| d == dir)
+        .map(|(_, why)| why.clone())
+}
+
+impl IsolatedVolume {
+    /// `release`, and when it fails: keep the directory, say so loudly, and remember why
+    /// (see [`why_left_behind`]).
+    fn finish(
+        &mut self,
+        tool: &str,
+        budget: Duration,
+        pause: Duration,
+        mounted: &dyn Fn(&Path) -> bool,
+        clock: &dyn Clock,
+    ) {
+        if let Err(why) = self.release(tool, budget, pause, mounted, clock) {
             // Never delete a directory that may still hold a live mount or an attached image.
             eprintln!(
                 "treepool physical: could not detach {} ({why}); leaving {} for manual cleanup. Holding it: {}",
@@ -868,7 +905,23 @@ impl Drop for IsolatedVolume {
                 self.dir.display(),
                 holders_of(&self.mount)
             );
+            LEFT_BEHIND
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((self.dir.clone(), why));
         }
+    }
+}
+
+impl Drop for IsolatedVolume {
+    fn drop(&mut self) {
+        self.finish(
+            "hdiutil",
+            DETACH_BUDGET,
+            DETACH_PAUSE,
+            &is_mounted,
+            &RealClock::new(),
+        );
     }
 }
 
@@ -877,7 +930,13 @@ impl Drop for IsolatedVolume {
 /// the image's directory only after this returned `Ok`.
 pub fn detach_and_confirm(mount: &Path, image: &Path) -> Result<(), String> {
     detach_mount(mount)?;
-    eject_confirmed("hdiutil", image)
+    eject_confirmed(
+        "hdiutil",
+        image,
+        DETACH_BUDGET,
+        DETACH_PAUSE,
+        &RealClock::new(),
+    )
 }
 
 /// Who has files open under `mount`, for the failure message: `lsof` output as
@@ -1236,8 +1295,21 @@ mod tests {
         assert!(is_mount_point(&mount), "not mounted: {}", mount.display());
         assert!(v.free_bytes().unwrap() > 32 * 1024 * 1024);
         drop(v);
-        assert!(!is_mount_point(&mount));
-        assert!(!mount.exists(), "mount dir should be deleted");
+        assert_released(&mount);
+    }
+
+    /// After a `Drop`: the mount point and its directory are gone. When they are not, fail
+    /// with what `Drop` recorded (the image that would not eject, the error `hdiutil` gave)
+    /// rather than with a bare "the path still exists" that explains nothing (CI run
+    /// 47908080650).
+    fn assert_released(mount: &Path) {
+        let dir = mount.parent().unwrap();
+        let why = why_left_behind(dir).unwrap_or_else(|| "no reason was recorded".to_string());
+        assert!(
+            !is_mount_point(mount) && !mount.exists() && !dir.exists(),
+            "the volume was not released and its directory {} was left behind: {why}",
+            dir.display()
+        );
     }
 
     #[test]
@@ -1281,8 +1353,7 @@ mod tests {
             panic!("deliberate");
         }));
         assert!(result.is_err());
-        assert!(!is_mount_point(&mount));
-        assert!(!mount.exists());
+        assert_released(&mount);
     }
 
     // ---- creating a volume: `hdiutil create` refused with "Resource busy" ----
@@ -1691,22 +1762,72 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         )
     }
 
+    /// Budget 100 ms, pause 10 ms, virtual time: attempts at 0, 10 ... 100 ms, plain while
+    /// the elapsed time is under half the budget (0 to 40 ms), `-force` from then on.
     #[test]
     fn an_eject_that_fails_is_an_error_and_tries_plain_before_force() {
         let dir = ScratchDir::new("phys-eject-fails").unwrap();
         let image = dir.path().join("vol.sparseimage");
         let (tool, log, info) = fake_eject_tool(dir.path(), false, None);
         fs::write(&info, attached_info(&image)).unwrap();
-        let err =
-            eject_confirmed(tool.to_str().unwrap(), &image).expect_err("must not claim success");
+        let clock = VirtualClock::new();
+        let err = eject_confirmed(
+            tool.to_str().unwrap(),
+            &image,
+            Duration::from_millis(100),
+            TEST_PAUSE,
+            &clock,
+        )
+        .expect_err("must not claim success");
         assert!(err.contains("still attached"), "{err}");
+        assert!(err.contains("11 attempts"), "{err}");
         let calls = fs::read_to_string(&log).unwrap();
         let detaches: Vec<&str> = calls.lines().filter(|l| l.starts_with("detach")).collect();
-        assert_eq!(
-            detaches,
-            ["detach /dev/disk99", "detach /dev/disk99 -force"],
+        assert_eq!(detaches.len(), 11, "{calls}");
+        assert!(
+            detaches[..5].iter().all(|l| !l.contains("-force")),
             "{calls}"
         );
+        assert!(
+            detaches[5..].iter().all(|l| l.ends_with("-force")),
+            "{calls}"
+        );
+        assert_eq!(clock.waits(), 10);
+    }
+
+    /// CI run 47908080650: `couldn't eject "disk7" - Resource busy` to a plain and a forced
+    /// detach made back to back. A device that stays busy for a while must be waited out.
+    /// Red when the eject makes only its two immediate attempts (budget zero is that).
+    #[test]
+    fn a_device_that_is_busy_for_a_while_is_ejected_once_it_lets_go() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = ScratchDir::new("phys-eject-transient").unwrap();
+        let image = dir.path().join("vol.sparseimage");
+        let (log, info) = (dir.path().join("calls.log"), dir.path().join("info.txt"));
+        let script = dir.path().join("fake-hdiutil");
+        // `info` lists the image until a `detach` call after the fifth succeeds.
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{log}'\ncase \"$1\" in\n  info) cat '{info}' 2>/dev/null; exit 0;;\n  detach) n=$(grep -c '^detach' '{log}'); if [ \"$n\" -le 5 ]; then echo 'hdiutil: couldn'\\''t eject \"disk7\" - Resource busy' >&2; exit 16; fi; rm -f '{info}'; exit 0;;\nesac\nexit 0\n",
+                log = log.display(),
+                info = info.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&info, attached_info(&image)).unwrap();
+        let clock = VirtualClock::new();
+        eject_confirmed(
+            script.to_str().unwrap(),
+            &image,
+            Duration::from_secs(20),
+            Duration::from_millis(250),
+            &clock,
+        )
+        .expect("the sixth attempt works");
+        assert_eq!(clock.waits(), 5, "waited out five busy answers");
+        assert!(!info.exists(), "the device should be gone");
     }
 
     #[test]
@@ -1715,18 +1836,39 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         let image = dir.path().join("vol.sparseimage");
         let (tool, log, info) = fake_eject_tool(dir.path(), false, Some(false));
         fs::write(&info, attached_info(&image)).unwrap();
-        eject_confirmed(tool.to_str().unwrap(), &image).expect("plain eject works");
+        let clock = VirtualClock::new();
+        eject_confirmed(
+            tool.to_str().unwrap(),
+            &image,
+            Duration::from_secs(20),
+            TEST_PAUSE,
+            &clock,
+        )
+        .expect("plain eject works");
         assert!(!fs::read_to_string(&log).unwrap().contains("-force"));
+        assert_eq!(clock.waits(), 0);
     }
 
     #[test]
     fn force_is_used_only_after_a_plain_eject_failed_and_is_then_verified() {
         let dir = ScratchDir::new("phys-eject-force").unwrap();
         let image = dir.path().join("vol.sparseimage");
-        let (tool, _log, info) = fake_eject_tool(dir.path(), false, Some(true));
+        let (tool, log, info) = fake_eject_tool(dir.path(), false, Some(true));
         fs::write(&info, attached_info(&image)).unwrap();
-        eject_confirmed(tool.to_str().unwrap(), &image).expect("force works");
+        eject_confirmed(
+            tool.to_str().unwrap(),
+            &image,
+            Duration::from_millis(100),
+            TEST_PAUSE,
+            &VirtualClock::new(),
+        )
+        .expect("force works");
         assert!(!info.exists(), "the device should be gone");
+        let calls = fs::read_to_string(&log).unwrap();
+        let detaches: Vec<&str> = calls.lines().filter(|l| l.starts_with("detach")).collect();
+        // Five plain attempts failed (0 to 40 ms), the first forced one (50 ms) worked.
+        assert_eq!(detaches.len(), 6, "{calls}");
+        assert!(detaches[5].ends_with("-force"), "{calls}");
     }
 
     #[test]
@@ -1734,7 +1876,14 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         let dir = ScratchDir::new("phys-eject-info").unwrap();
         let image = dir.path().join("vol.sparseimage");
         let (tool, _log, _info) = fake_eject_tool(dir.path(), true, Some(false));
-        let err = eject_confirmed(tool.to_str().unwrap(), &image).expect_err("cannot confirm");
+        let err = eject_confirmed(
+            tool.to_str().unwrap(),
+            &image,
+            Duration::from_millis(100),
+            TEST_PAUSE,
+            &VirtualClock::new(),
+        )
+        .expect_err("cannot confirm");
         assert!(err.contains("info"), "{err}");
     }
 
@@ -1776,6 +1925,45 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         assert_eq!(fs::read(&image).unwrap(), b"backing image");
         // The device is "gone" now, so the real Drop at the end of the test finishes it.
         fs::remove_file(&info).unwrap();
+    }
+
+    /// `Drop` cannot return an error, so when it keeps a directory it records why and the
+    /// tests that drop volumes read it (`assert_released`): a device that will not eject
+    /// leaves the directory, a loud message, and a reason a test can print.
+    #[test]
+    fn a_dropped_volume_that_cannot_be_ejected_leaves_its_directory_and_records_why() {
+        let base = ScratchDir::new("phys-record-base").unwrap();
+        let tooldir = ScratchDir::new("phys-record-tool").unwrap();
+        let (tool, _log, info) = fake_eject_tool(tooldir.path(), false, None);
+        let mut v = IsolatedVolume::create_timed(
+            base.path(),
+            64,
+            tool.to_str().unwrap(),
+            Duration::from_secs(5),
+            TEST_PAUSE,
+            &VirtualClock::new(),
+        )
+        .expect("the fake creates and attaches");
+        let dir = v.mount_path().parent().unwrap().to_path_buf();
+        let image = dir.join("vol.sparseimage");
+        fs::write(&image, b"backing image").unwrap();
+        fs::write(&info, attached_info(&image)).unwrap();
+        assert_eq!(why_left_behind(&dir), None);
+        v.finish(
+            tool.to_str().unwrap(),
+            Duration::from_millis(100),
+            TEST_PAUSE,
+            &|_| false,
+            &VirtualClock::new(),
+        );
+        let why = why_left_behind(&dir).expect("the reason is recorded");
+        assert!(why.contains("still attached as /dev/disk99"), "{why}");
+        assert!(dir.exists(), "the directory must be kept");
+        // `assert_released` fails with that reason, not with a bare "still exists".
+        let failed = std::panic::catch_unwind(|| assert_released(&dir.join("mnt")));
+        let msg = *failed.expect_err("must fail").downcast::<String>().unwrap();
+        assert!(msg.contains("still attached as /dev/disk99"), "{msg}");
+        fs::remove_file(&info).unwrap(); // the real `Drop` now finishes it
     }
 
     /// `remove_dir_if_unmounted`-style callers ask this before deleting anything.

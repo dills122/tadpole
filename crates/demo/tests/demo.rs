@@ -397,6 +397,52 @@ fn the_printed_cleanup_keeps_the_directory_when_the_device_will_not_eject() {
     assert!(!dir.exists() && !image_attached(&dir));
 }
 
+/// CI run 47908080650: `couldn't eject "disk7" - Resource busy` to a plain and a forced
+/// eject made back to back. A device that stays busy for a moment must be waited out by the
+/// printed command, not given two immediate tries. The fake lets go of the device on its
+/// fourth eject attempt (`sleep` does not wait); every other `hdiutil` call is the real one.
+#[test]
+fn the_printed_cleanup_waits_out_a_device_that_is_busy_for_a_while() {
+    let _g = serial();
+    let Some(v) = keep_volume_or_skip("the_printed_cleanup_waits_out_a_device") else {
+        return;
+    };
+    let mnt = v.mount_path().to_path_buf();
+    let dir = mnt.parent().unwrap().to_path_buf();
+    let un = Command::new("diskutil")
+        .arg("unmount")
+        .arg(&mnt)
+        .output()
+        .unwrap();
+    assert!(un.status.success(), "{}", text(&un));
+    assert!(
+        image_attached(&dir),
+        "setup: image should still be attached"
+    );
+    let fake = ScratchDir::new("demo-fake-hdiutil-busy").unwrap();
+    let counter = fake.path().join("ejects");
+    let p = fake.path().join("hdiutil");
+    std::fs::write(
+        &p,
+        format!(
+            "#!/bin/sh\nfor a; do last=$a; done\ncase \"$last\" in\n  /dev/*) echo x >> '{c}'; n=$(wc -l < '{c}'); if [ \"$n\" -le 3 ]; then echo 'hdiutil: couldn'\\''t eject \"disk7\" - Resource busy' >&2; exit 16; fi;;\nesac\nexec /usr/bin/hdiutil \"$@\"\n",
+            c = counter.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let sleep = fake.path().join("sleep");
+    std::fs::write(&sleep, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&sleep, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let out = paste(&cleanup_command(&mnt), Some(fake.path()));
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!dir.exists(), "directory still there: {}", text(&out));
+    assert!(!image_attached(&dir), "device left attached");
+    let tries = std::fs::read_to_string(&counter).unwrap().lines().count();
+    assert_eq!(tries, 4, "three busy answers, then the eject that works");
+    drop(v);
+}
+
 /// The backstop that removes a leftover volume directory checks the mount only; it must
 /// also leave the directory of an image that is unmounted but still attached.
 #[test]

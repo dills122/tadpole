@@ -1,0 +1,9 @@
+# CI run 47908080650 (PR #110's branch), job rust: excerpt of 'gh run view 47908080650 --log-failed'. Fourth failure of physical::tests::isolated_volume_is_detached_on_panic, after #114.
+# The detach of the mount worked; the eject of the device did not. Captured stdout of the failing test (printed at the end of the run):
+2026-12-07T20:40:47.1630050Z test physical::tests::isolated_volume_is_detached_on_panic ... FAILED
+2026-12-07T20:41:33.0045240Z ---- physical::tests::isolated_volume_is_detached_on_panic stdout ----
+2026-12-07T20:41:33.0046640Z thread 'physical::tests::isolated_volume_is_detached_on_panic' (22353) panicked at crates/conformance/src/physical.rs:1216:13:
+2026-12-07T20:41:33.0047170Z deliberate
+2026-12-07T20:41:33.0049400Z treepool physical: could not detach /private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/treepool-volume-2727-12-20317000/mnt (/private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/treepool-volume-2727-12-20317000/vol.sparseimage is still attached as /dev/disk7 after a plain and a forced detach (hdiutil: couldn't eject "disk7" - Resource busy)); leaving /private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/treepool-volume-2727-12-20317000 for manual cleanup. Holding it: nothing found by lsof
+2026-12-07T20:41:33.0052870Z thread 'physical::tests::isolated_volume_is_detached_on_panic' (22353) panicked at crates/conformance/src/physical.rs:1220:9:
+2026-12-07T20:41:33.0054120Z     physical::tests::isolated_volume_is_detached_on_panic

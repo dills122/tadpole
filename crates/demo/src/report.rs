@@ -361,8 +361,10 @@ pub fn cleanup_command(root: &std::path::Path) -> String {
 ///
 /// 1. while the mount point is still a mount (a directory on a different device from its
 ///    parent), detach it, with `-force` from the sixth try, waiting 2 s between tries;
-/// 2. if the image is still attached as a device after being unmounted, eject it: plain
-///    first, `-force` only if that failed;
+/// 2. if the image is still attached as a device after being unmounted, eject it and
+///    check `hdiutil info` after each try: plain for the first five tries, `-force` for
+///    the rest, 2 s apart, at most ten (CI run 47908080650: `couldn't eject "disk7" -
+///    Resource busy` to a plain and a forced eject made back to back);
 /// 3. delete the directory only when `hdiutil info` has been read again and no longer
 ///    lists the image **and** the mount point is not a mount. Otherwise (still mounted,
 ///    still attached, or `hdiutil info` unreadable) say so and fail without touching it:
@@ -380,8 +382,12 @@ fn image_cleanup(mnt: &std::path::Path, dir: &std::path::Path) -> String {
         "if [ $i -gt 5 ]; then hdiutil detach -force '@M@'; else hdiutil detach '@M@'; fi || sleep 2; ",
         "done; ",
         "d=$(dev) || { echo \"cannot read hdiutil info, not removing '@D@'\" >&2; exit 1; }; ",
-        "if [ -n \"$d\" ]; then hdiutil detach \"$d\" || hdiutil detach -force \"$d\"; fi; ",
+        "j=0; while [ -n \"$d\" ] && [ $j -lt 10 ]; do ",
+        "j=$((j+1)); ",
+        "if [ $j -gt 5 ]; then hdiutil detach -force \"$d\"; else hdiutil detach \"$d\"; fi; ",
         "d=$(dev) || { echo \"cannot read hdiutil info, not removing '@D@'\" >&2; exit 1; }; ",
+        "[ -z \"$d\" ] || sleep 2; ",
+        "done; ",
         "if m || [ -n \"$d\" ]; then echo \"still mounted or attached, not removing '@D@'\" >&2; false; else rm -rf '@D@'; fi )"
     );
     let name = dir
@@ -651,7 +657,9 @@ mod tests {
         let rm = c.find("rm -rf '/tmp/treepool-volume-1-2-3'").unwrap();
         assert_eq!(c[..rm].matches("d=$(dev)").count(), 2, "{c}");
         assert!(
-            c.contains(r#"hdiutil detach "$d" || hdiutil detach -force "$d""#),
+            c.contains(
+                r#"if [ $j -gt 5 ]; then hdiutil detach -force "$d"; else hdiutil detach "$d"; fi"#
+            ),
             "{c}"
         );
         assert!(!c.contains(r#"detach "$d" -force;"#), "{c}");
