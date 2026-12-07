@@ -1,0 +1,227 @@
+import Foundation
+import SwiftUI
+import XCTest
+import TreepoolClient
+@testable import TreepoolRepos
+
+/// Records what the model sends and answers with the real golden results. No daemon.
+final class FakePerformer: RepoActionsPerformer, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _calls: [String] = []
+    var failure: Error?
+
+    var calls: [String] { lock.lock(); defer { lock.unlock() }; return _calls }
+    private func record(_ s: String) { lock.lock(); _calls.append(s); lock.unlock() }
+
+    func enroll(path: String) async throws -> EnrollResult {
+        record("enroll \(path)")
+        if let failure { throw failure }
+        return try golden("repos.enroll")
+    }
+    func pause(repoId: String) async throws -> RepoResult {
+        record("pause \(repoId)")
+        if let failure { throw failure }
+        return try golden("repos.pause")
+    }
+    func resume(repoId: String) async throws -> ResumeResult {
+        record("resume \(repoId)")
+        if let failure { throw failure }
+        return try golden("repos.resume")
+    }
+    func remove(repoId: String) async throws -> RepoRemoveResult {
+        record("remove \(repoId)")
+        if let failure { throw failure }
+        return try golden("repos.remove")
+    }
+}
+
+func goldenURL(_ name: String, from file: String = #filePath) -> URL {
+    var root = URL(fileURLWithPath: file)
+    for _ in 0..<4 { root.deleteLastPathComponent() }
+    return root.appendingPathComponent("api/golden/\(name)")
+}
+
+func golden<R: Codable & Sendable>(_ method: String) throws -> R {
+    try TreepoolCoding.makeDecoder().decode(
+        RPCResponse<R>.self, from: Data(contentsOf: goldenURL("\(method).response.json"))).result
+}
+
+func goldenError(_ name: String) throws -> RPCError {
+    try TreepoolCoding.makeDecoder().decode(
+        ErrorResponse.self, from: Data(contentsOf: goldenURL("\(name).json"))).error
+}
+
+@MainActor
+final class RepoActionsTests: XCTestCase {
+    func loadedModel(_ performer: FakePerformer?) async throws -> ReposModel {
+        let list: ReposListResult = try golden("repos.list")
+        let status: StatusResult = try golden("diagnostics.status")
+        let model = ReposModel(
+            source: FakeReposSource([.success((list, status.attention))]), actions: performer)
+        await model.refresh()
+        return model
+    }
+
+    // MARK: Confirmation before anything is sent
+
+    func testRequestingAnActionSendsNothingUntilConfirmed() async throws {
+        let performer = FakePerformer()
+        let model = try await loadedModel(performer)
+        model.request(.pause, repoId: "repo_a1b2c3")
+        XCTAssertNotNil(model.confirmation)
+        XCTAssertEqual(performer.calls, [])
+        model.cancelPending()
+        XCTAssertNil(model.pending)
+        await model.confirmPending()
+        XCTAssertEqual(performer.calls, [], "cancel must leave nothing to confirm")
+    }
+
+    func testConfirmSendsExactlyTheOneActionAndRefetches() async throws {
+        let performer = FakePerformer()
+        let source = FakeReposSource([.success(try stubList())])
+        let model = ReposModel(source: source, actions: performer)
+        await model.refresh()
+        model.request(.pause, repoId: "repo_a1b2c3")
+        await model.confirmPending()
+        XCTAssertEqual(performer.calls, ["pause repo_a1b2c3"])
+        XCTAssertEqual(source.loads, 2, "the list is refetched after the action")
+        XCTAssertEqual(model.outcome, .done("acme-web is paused. New worktrees use plain Git."))
+        XCTAssertNil(model.pending)
+        // A second confirm has nothing to send.
+        await model.confirmPending()
+        XCTAssertEqual(performer.calls.count, 1)
+    }
+
+    func stubList() throws -> (list: ReposListResult, attention: [AttentionItem]) {
+        let list: ReposListResult = try golden("repos.list")
+        let status: StatusResult = try golden("diagnostics.status")
+        return (list, status.attention)
+    }
+
+    func testEachActionSendsItsOwnMethodWithTheRepoId() async throws {
+        let performer = FakePerformer()
+        let model = try await loadedModel(performer)
+        model.request(.resume, repoId: "repo_d4e5f6")
+        await model.confirmPending()
+        model.request(.remove, repoId: "repo_a1b2c3")
+        await model.confirmPending()
+        model.request(.enroll(path: "/tmp/some/repo"))
+        await model.confirmPending()
+        XCTAssertEqual(performer.calls, ["resume repo_d4e5f6", "remove repo_a1b2c3", "enroll /tmp/some/repo"])
+    }
+
+    func testAnUnknownRepoIdOpensNoConfirmation() async throws {
+        let model = try await loadedModel(FakePerformer())
+        model.request(.remove, repoId: "repo_nope")
+        XCTAssertNil(model.pending)
+    }
+
+    func testAModelWithoutAPerformerIsReadOnly() async throws {
+        let model = try await loadedModel(nil)
+        XCTAssertFalse(model.canAct)
+        model.request(.pause, repoId: "repo_a1b2c3")
+        XCTAssertNil(model.pending)
+    }
+
+    // MARK: Errors
+
+    func testADaemonErrorIsShownInTheDaemonsWordsAndTheListIsRefetched() async throws {
+        let performer = FakePerformer()
+        performer.failure = ClientError.rpc(try goldenError("repos.resume.error.volume_unavailable"))
+        let source = FakeReposSource([.success(try stubList())])
+        let model = ReposModel(source: source, actions: performer)
+        await model.refresh()
+        model.request(.resume, repoId: "repo_d4e5f6")
+        await model.confirmPending()
+        XCTAssertEqual(model.outcome, .failed("The repository volume is offline. Nothing was changed."))
+        XCTAssertEqual(source.loads, 2)
+        XCTAssertTrue(model.canAct, "a failure must not leave the model stuck")
+    }
+
+    func testNotImplementedIsPlainAndNotRawJSON() throws {
+        let e = ClientError.rpc(try goldenError("rpc.error.not_implemented"))
+        XCTAssertEqual(RepoActionWording.failure(e), "This version of the Tadpole service does not support that yet.")
+    }
+
+    func testALostConnectionSaysNothingWasChanged() {
+        XCTAssertTrue(RepoActionWording.failure(ClientError.connectionLost).contains("nothing was changed"))
+        XCTAssertTrue(RepoActionWording.failure(ClientError.notConnected).contains("not running"))
+    }
+
+    func testEnrollNotARepositoryUsesTheDaemonsMessage() throws {
+        let e = ClientError.rpc(try goldenError("repos.enroll.error.not_a_repository"))
+        XCTAssertEqual(RepoActionWording.failure(e), "The path is not inside a Git repository.")
+    }
+
+    // MARK: Words
+
+    func testEveryConfirmationSaysWhatItDoesAndDoesNotDo() throws {
+        let ref = RepoRef(id: "r", name: "acme-web", path: "/p", worktreeCount: 3)
+        let actions: [RepoAction] = [.enroll(path: "/p"), .pause(ref), .resume(ref), .remove(ref)]
+        for action in actions {
+            let c = ActionConfirmation.make(for: action)
+            XCTAssertFalse(c.does.isEmpty, "\(action)")
+            XCTAssertFalse(c.doesNot.isEmpty, "\(action)")
+            let all = (c.does + c.doesNot).joined(separator: " ").lowercased()
+            XCTAssertFalse(all.replacingOccurrences(of: "treepool/enabled", with: "").contains("treepool"),
+                           "user text says Tadpole: \(action)")
+            XCTAssertTrue(c.doesNot.joined(separator: " ").contains("delete") || c.doesNot.joined(separator: " ").contains("change"),
+                          "\(action) must say what it leaves alone")
+        }
+    }
+
+    func testRemoveSaysPlainlyThatNoFileIsDeletedAndCountsWorktrees() {
+        let c = ActionConfirmation.make(for: .remove(RepoRef(id: "r", name: "acme-web", path: "/p", worktreeCount: 5)))
+        XCTAssertEqual(c.title, "Remove acme-web from Tadpole?")
+        XCTAssertTrue(c.does.contains("5 worktrees stop being tracked."))
+        XCTAssertTrue(c.doesNot.contains("Does not delete the repository, any worktree, branch, commit or file on disk."))
+        let one = ActionConfirmation.make(for: .remove(RepoRef(id: "r", name: "x", path: "/p", worktreeCount: 1)))
+        XCTAssertTrue(one.does.contains("1 worktree stops being tracked."))
+        let none = ActionConfirmation.make(for: .remove(RepoRef(id: "r", name: "x", path: "/p", worktreeCount: 0)))
+        XCTAssertFalse(none.does.contains { $0.contains("stop being tracked") })
+    }
+
+    func testEnrollSaysItWritesOneMarkerAndChangesNoWorkingFile() {
+        let c = ActionConfirmation.make(for: .enroll(path: "/Users/dev/code/acme-web"))
+        XCTAssertTrue(c.does.contains { $0.contains("/Users/dev/code/acme-web") })
+        XCTAssertTrue(c.does.contains { $0.contains("marker file") && $0.contains(".git") })
+        XCTAssertTrue(c.doesNot.contains("Does not change, move or delete any file in your working tree."))
+    }
+
+    func testResultWordingFromTheGoldenResults() throws {
+        let enroll: EnrollResult = try golden("repos.enroll")
+        XCTAssertEqual(RepoActionWording.success(enroll),
+                       "That folder belongs to acme-web, which is already enrolled. Nothing new was added.")
+        let resume: ResumeResult = try golden("repos.resume")
+        XCTAssertTrue(RepoActionWording.success(resume).hasSuffix("is managed again. Its worktrees are being checked.")
+                      || RepoActionWording.success(resume).hasSuffix("is managed again."))
+        let removed: RepoRemoveResult = try golden("repos.remove")
+        XCTAssertEqual(RepoActionWording.success(removed, name: "acme-web"),
+                       "acme-web was removed from Tadpole. 3 worktrees are no longer tracked. No file was deleted.")
+    }
+
+    func testEnrollPathNormalizing() {
+        XCTAssertEqual(EnrollPath.normalized("  /a/b/../c  ", home: "/h"), "/a/c")
+        XCTAssertEqual(EnrollPath.normalized("~/code/x", home: "/h"), "/h/code/x")
+        XCTAssertEqual(EnrollPath.normalized("~", home: "/h"), "/h")
+        XCTAssertNil(EnrollPath.normalized("relative/path", home: "/h"))
+        XCTAssertNil(EnrollPath.normalized("   ", home: "/h"))
+        XCTAssertNil(EnrollPath.normalized("/", home: "/h"))
+    }
+
+    func testTheNewViewsRender() throws {
+        let (list, attention) = try stubList()
+        let rows = ReposListView(
+            presentation: ReposPresentation.make(list: list, attention: attention), onSelect: { _ in },
+            onRowAction: { _, _ in })
+        let confirm = ActionConfirmationView(
+            confirmation: .make(for: .remove(RepoRef(id: "r", name: "acme-web", path: "/p", worktreeCount: 5))),
+            onConfirm: {}, onCancel: {})
+        let done = ActionOutcomeView(outcome: .failed("The path is not inside a Git repository."), onDismiss: {})
+        for view in [AnyView(rows), AnyView(confirm), AnyView(done)] {
+            let renderer = ImageRenderer(content: view.frame(width: 320))
+            renderer.scale = 1
+            XCTAssertGreaterThan(try XCTUnwrap(renderer.cgImage).height, 10)
+        }
+    }
+}
