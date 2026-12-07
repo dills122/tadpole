@@ -184,3 +184,37 @@ Later on 2026-12-06 the owner approved four more items [S88], relayed by the orc
 - **Census copies.** The owner confirmed the census list may be cloned into disposable temp directories (copies only). The list stays outside Git; no names, paths or contents appear in a commit, PR or log. The final list itself is still not recorded here.
 
 [Backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md) and the [tech design](design/tech-design.md) now say "decided 2026-12-06" where they had these as proposed or open. Their earlier text stays and is marked superseded. Earlier text in this brief stays.
+
+## 2026-12-06 E20 outcome: early-writer overwrite closed, hidden path not adopted, S3 relabelled
+
+This entry records a result and the application of a rule the owner fixed before the run (D1, decision 4 above [S87]). It is **not a new owner decision**: the orchestrator applied the owner's rule to the worker's measurements ([E20 evidence](gates/evidence/e20.md), PR 54).
+
+- **Early-writer overwrite is closed.** An occupied destination is a preservation failure. An editor save or a staged index landing between registration and fill survives, and creation stops visibly (`NeedsRecovery`, `Pending`).
+- **Plain Git has the same exposure** [measured, 3 of 3 trials]: `git worktree add` overwrote an early editor save, reset an early staged index and overwrote a save during fill. How wide the window is for an unassisted writer on a real tree was not measured.
+- **The hidden-path prototype met the interruption half of the rule** (kill at every step, 14 of 14 kill points; registration and the caller's final path correct; nothing visible under the final name until complete) **and missed the latency half**. At 2,000 files: prototype median 3,193 ms, in-place 3,158 ms, plain Git 486 ms; the Gate 1 line for that Git median is 736 ms [modeled] (6 fresh isolated images, arm order rotated, shared host with load 3.7 to 4.0 before each timing; [raw data](gates/data/e20/latency-2000.csv)). The code before E20 measured 3,299 ms in a separate run, so the miss is the clone path's existing cost (E1 reconciles it), not something the hidden path added.
+- **Outcome under the rule: not adopted.** The prototype stays in the code as opt-in (`Publication::Hidden`); the default is `Publication::InPlace`. S3 is relabelled "no worse than plain Git, flagged Pending until complete" in [use-cases.md](use-cases.md#s3-relabelled-2026-12-06-e20-decision-rule). Earlier text stays and is marked superseded there.
+- **Still open:** the prototype's recovery (a killed hidden build leaves a complete tree under the operation directory) is item 1.11; the clone path's creation latency miss against the Gate 1 line is E1's question and Gate 1's to record.
+
+## 2026-12-06 V.1 corrected run: plan and decision rule
+
+Decided 2026-12-06 by the owner [S89], after two independent final reviews of Track V [S90] that agree. The fixed V.1 targets in [vfs-v1-targets.md](gates/vfs-v1-targets.md) are **not changed**: `git status` at most 1.5x plain Git, real build at most 1.3x, editor-style scan at most max(1.5x, plain Git + 250 ms) (the 250 ms floor is decided, see "owner approvals" above). A miss is a result.
+
+**Reviews' conclusions** (reviewer positions, not decisions; see [the tech design](design/tech-design.md#vfs-status)): keep NFS loopback provisionally; own the `nfsserve` fork; defer V.2; FSKit stays the fallback; one worker for at most about two engineer days; Track 1 keeps 80 to 90% of engineering. The owner approved that investment shape in the same message.
+
+**Part 1, fixes first (one PR, test-first, under `vfs/` plus one CI line):**
+
+1. Harness: timers span first launch to last exit with `rmtree`, target-directory creation and output validation outside every timed window; isolated `HOME` with explicit existing `RUSTUP_HOME` and `CARGO_HOME`; record `ulimit -n`, binary hash, mount options and revision; assert clean status and an index with stat data after the warm-ups; sample both arms identically and report server CPU apart from client and system CPU; per-pass `nfsstat -c` delta, synchronously flushed dispatch-level counters and server rusage; one absolute deadline across all process groups; stop at the first unexpected I/O error, dirty status, checksum mismatch or timeout; cleanup that ignores SIGINT, bounds unmounts, checks all mounts under the temp root, and counts a cleanup failure as a failed run; a fresh `CARGO_TARGET_DIR` per build trial.
+2. Tracker (`vfs/vendor/nfsserve`): disable it for TCP connections or replace it with a small bounded per-connection ring; in-progress entries expire; `PATCHES.md` stays accurate; tests for a dropped response, reconnect and xid reuse.
+3. File descriptors: map EMFILE and ENFILE to `NFS3ERR_JUKEBOX`; key the cache by source inode; close evicted files outside the lock; budget outstanding opens; a test that builds the filesystem after lowering the limit and reads concurrently.
+4. Docs honesty: correct `vfs/DIAGNOSIS.md` and [vfs-v1.md](gates/vfs-v1.md) where the reviews showed overclaims (the 49 to 123 ms READDIRPLUS floor; the "20,777 operations" figure; the unattributed `TimedOut 1120` counter).
+5. CI: add the `vfs/` unit tests to `scripts/check.sh` only if they add under about 30 seconds on CI; otherwise leave CI alone and say so.
+
+**Part 2, the corrected full run** (a script the owner runs in Terminal.app, as before): the workloads exactly as in the targets file (status, scan, build; modes S and C; 9 status and scan trials and 5 build trials, arm order alternated), plus **informational, ungated** arms: a cold-client remount of the same server and source with a saved refreshed index, a revisit after 65 s idle, and `cargo check` as a low-CPU build. Informational arms are not compared against an invented cold-APFS baseline.
+
+**Run controls, fixed before the run:** `--diagnose` must pass first (status 1 clean, status 2 at most 3x the plain single-view time, zero open failures, no errors besides NOENT). Hard deadlines: 30 s per status pass, 60 s per scan pass, 120 s per build pass, 15 minutes for the run, 90 seconds for cleanup. If the preflight projects the full sample cannot fit, stop before starting and report. Futility: after the warm-ups and 3 trials per mode, an NFS median above 2x the limit is recorded NOT MET and the run moves on; a pass longer than 10x the plain median plus 2 s also stops that workload. Aborted samples are incomplete, never passing. Safety cutoffs do not redefine the targets. No retry-to-pass. A projection is printed after the first trial of each workload.
+
+**Predictions** (predictions, not measurements, not to be tuned to): warm status 1.3 to 2.0x (S) and 1.5 to 3x (C); scan 1.3 to 8x, the likeliest miss; build 1.0 to 1.5x; server RSS bounded after the tracker fix.
+
+**Decision rule (owner, fixed now):** if all three targets are met in both modes with zero correctness failures and complete telemetry, Track V continues with a bounded V.2 durability prototype (a handle scheme plus an in-process kill and restart test), which is **not** promotion. Anything else parks Track V behind FSKit, and the docs say the NFS route was tried twice. The orchestrator applies the rule and records it.
+
+**Status:** the Part 1 fixes and the owner's run are queued ([backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#1-status-of-every-v1-item)); no corrected-run number exists. The earlier, aborted run and the diagnosis stay as recorded in [vfs-v1.md](gates/vfs-v1.md).

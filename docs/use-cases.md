@@ -1,6 +1,6 @@
 # Use cases and evaluation matrix
 
-2026-12-05 · Source [S51, S55, S56] · Defines what every backend and release is judged against. Numeric thresholds are provisional and fixed before each run, never after.
+2026-12-05 · S3 relabelled 2026-12-06 [S87] · Source [S51, S55, S56] · Defines what every backend and release is judged against. Numeric thresholds are provisional and fixed before each run, never after.
 
 ## The four use cases
 
@@ -19,7 +19,7 @@ Assumption for UC2: "same repo and files" means separate worktrees containing th
 |---|---|---|---|
 | S1 Manual flow | UC1 | add, edit, stage, commit, switch, merge, rebase, remove with ordinary Git | Bytes, index, status, diff, hooks and exit codes equal plain Git at every step |
 | S2 Restore and rewrite | UC1, UC3 | Edit, stage, save again by atomic rename, restore from the index ([lifecycle.md](lifecycle.md)) | Git-visible equality. Disk returns toward baseline after idle |
-| S3 Burst creation | UC2 | Ten worktrees requested within a second at one or several revisions while main moves | All appear complete, no half-built tree, one lock-free winner per source, no leak between worktrees |
+| S3 Burst creation | UC2 | Ten worktrees requested within a second at one or several revisions while main moves | **Relabelled 2026-12-06 (see below): no worse than plain Git, flagged Pending until complete.** One lock-free winner per source, no leak between worktrees, nothing a Treepool step writes replaces another process's file or index. *Superseded wording:* "All appear complete, no half-built tree" |
 | S4 Conflicting edits | UC2 | Ten agents edit overlapping files, stage and commit independently | Every edit stays private to its worktree. Commits match plain Git |
 | S5 Parallel writers | UC2 | In one worktree an editor, build and formatter write at once, including atomic saves and mmap writers | No lost or torn write. Open handles keep working |
 | S6 Build-heavy | UC2, UC3 | Real build per worktree with shared compiler cache | Build output correct, no stale artifact, generated files stay private |
@@ -29,6 +29,18 @@ Assumption for UC2: "same repo and files" means separate worktrees containing th
 | S10 Inventory truth | UC4 | Create, remove and move worktrees through Git, the shim and by hand, including offline volume | App list equals `git worktree list` plus unmanaged entries. Missing path is never treated as deleted |
 | S11 Space truth | UC4 | Compare shown shared, private, reclaimable against measured volume deltas | Estimate error bounded. Reclaimed is reported separately from pending |
 | S12 Cleanup safety | UC4 | Integrated, pushed-only, squash-merged, dirty, locked, busy and resumed-activity worktrees | Only confirmed ready items are selectable. Recheck withdraws changed ones. Force is single-item |
+
+## S3 relabelled 2026-12-06 (E20 decision rule)
+
+Owner decision D1 (decided 2026-12-06 [S87]) set a rule: adopt a hidden creation path (build out of sight, then `git worktree move` into place) if it stays safe across interruption **and** keeps creation latency at 2,000 files within the Gate 1 line; otherwise relabel S3. Item E20 measured both halves ([evidence](gates/evidence/e20.md)):
+
+- **Interruption half: met** [measured]. The hidden-path prototype survived a kill at every journaled step (14 of 14 kill points); no worktree was visible under the final name until complete.
+- **Latency half: not met** [measured]. At 2,000 files the prototype's creation median was 3,193 ms against a plain-Git median of 486 ms; the Gate 1 line for that Git median is 736 ms [modeled]. The in-place path misses the same line (3,158 ms), as did the code before E20 (3,299 ms): the miss is the clone path's existing cost, which E1 reconciles. Six paired images, shared host, load 3.7 to 4.0 before each timing.
+- **Outcome: the hidden path is not adopted.** It stays in the code as an opt-in prototype (`Publication::Hidden`); the default is `Publication::InPlace`. A latency miss on the prototype is a result, not a reason to loosen the rule.
+
+S3 therefore reads, in the wording the E20 evidence proposed: *Creation is no worse than plain Git: the worktree is visible to Git and to other tools from registration until it is complete, and Treepool flags it Pending until then. Nothing a Treepool step writes replaces a file or an index another process created in that window, which plain Git does not guarantee; if something is there, creation stops and says so.* The S3 results from item 1.8r are **Pending until complete** cases, not passes on the old "no half-built tree" wording ([evidence](gates/evidence/1.8r.md)).
+
+The early-writer exposure itself is closed: an editor save or a staged index landing between registration and fill now survives and creation stops visibly. Plain Git has the same exposure [measured, 3 of 3 trials]: `git worktree add` overwrote an early editor save and reset an early staged index. The trace flip in the conformance suite (`half_built` policy) stays at `pending-until-complete`.
 
 ## Scale ladder
 
