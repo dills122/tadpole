@@ -5,7 +5,8 @@
 //! This module implements `probe`, `create_view`, `inspect` and `release`.
 //! `reshare_candidates` and `estimate_reclaim` are real; `reshare` checks its
 //! expectation and then declines (`SkipReason::Unsupported`) until item 1.10,
-//! and `recover` only reports from the journal until item 1.11.
+//! and the trait's `recover` only reports from the journal. Acting on an
+//! interrupted operation is [`CloneBackend::recover_repo`] (item 1.11).
 //!
 //! # Creation path
 //!
@@ -49,8 +50,10 @@
 //! [`CancelToken`] after registration stops running Git children, keeps the
 //! worktree, staging and operation record, and returns `NeedsRecovery`
 //! (`NoSpace` when the disk is full). The view then reports
-//! `Coverage::Pending`. Nothing is deleted automatically. Recovery proper is
-//! item 1.11; the journal format here is the seam it reads. The journal and
+//! `Coverage::Pending`. Nothing is deleted by the operation itself.
+//! [`CloneBackend::recover_repo`] settles what a dead process left (rules and
+//! limits in [`crate::clone::recovery`]); the journal format here is the seam it
+//! reads. The journal and
 //! the operation records live in [`crate::clone::journal`], which also states
 //! the process-crash and power-loss guarantees and why the file journal, not
 //! SQLite, decides what an interrupted operation did. `recover` calls an
@@ -96,6 +99,7 @@ use crate::clone::primitive::{clone_file, BlobExpect, CloneError, Dir, Oid};
 use crate::clone::probe;
 pub use crate::clone::publish::Publication;
 use crate::clone::publish::{self, Layout};
+use crate::clone::recovery;
 use crate::clone::reshare::{self, IdleCheck, ReshareConfig};
 use crate::git::{Git, GitError, Worktree};
 use crate::types::{
@@ -318,6 +322,35 @@ impl CloneBackend {
         Ok(FileJournal::at(state_dir(&common).join("journal.log")))
     }
 
+    /// Settles what a dead process left in `repo`: finishes a creation that is
+    /// provably complete, rolls back one that never registered anything, settles a
+    /// re-share batch whose two copies are provably identical, and reports
+    /// (leaving everything as found) any operation it cannot prove. Idempotent.
+    /// See [`crate::clone::recovery`] for the rules.
+    ///
+    /// This is the acting counterpart of [`StorageBackend::recover`]. The frozen
+    /// trait method receives only a journal, which names no repository, so it can
+    /// report but not act; a caller that knows the repository (the shim at start
+    /// and the daemon at restart) calls this.
+    pub fn recover_repo(&self, repo: &RepoId) -> Result<recovery::Recovered, BackendError> {
+        let common = self.resolver.common_dir(repo)?;
+        #[cfg(test)]
+        let scan_guard = self.scan_override.lock().unwrap();
+        let scan = |ids: &HashSet<reshare::FileId>, ignore: bool| {
+            #[cfg(test)]
+            if let Some(f) = scan_guard.as_ref() {
+                return f(ids, ignore);
+            }
+            reshare::scan_holders(ids, ignore)
+        };
+        recovery::run(&recovery::Env {
+            git: &self.git,
+            common: &common,
+            ignore_unreadable: self.reshare_cfg.ignore_unreadable,
+            scan: &scan,
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn set_step_hook(&self, hook: StepHook) {
         *self.step_hook.lock().unwrap() = Some(hook);
@@ -422,6 +455,8 @@ impl CloneBackend {
         }
 
         let op = new_op_id();
+        // Recovery never touches an operation a thread of this process is in.
+        let _running = recovery::Active::enter(&op);
         let journal = FileJournal::at(state_dir(&common).join("journal.log"));
         let parent = req.worktree_path.parent().unwrap_or(&dst_anchor);
         let layout = Layout::new(self.publication, &req.worktree_path, parent, op.as_str());
@@ -483,6 +518,7 @@ impl CloneBackend {
     ) -> Result<Vec<ReshareOutcome>, BackendError> {
         let l = self.locate_ready(view)?;
         let op = new_op_id();
+        let _running = recovery::Active::enter(&op);
         {
             // One operation per view at a time; the record makes it visible.
             let _lock = RepoLock::acquire(&l.common)?;
@@ -635,6 +671,10 @@ impl CloneBackend {
                 scan: &scan,
             };
             let outcomes = reshare::run(&env, &jobs, &bases);
+            #[cfg(test)]
+            if let Some(h) = self.done_hook.lock().unwrap().as_ref() {
+                h("reshare-end");
+            }
             for (&i, o) in tryable.iter().zip(outcomes) {
                 results[i] = Some(match o {
                     reshare::Outcome::Shared(bytes) => ReshareOutcome::Shared { bytes },
@@ -918,7 +958,8 @@ impl StorageBackend for CloneBackend {
     /// Reports from the journal without changing anything: complete operations
     /// are `completed`, fully undone ones `rolled_back`, and anything
     /// unfinished is `needs_attention`, left visible and never guessed at.
-    /// Rolling back is item 1.11.
+    /// The frozen signature carries a journal and no repository, so it cannot
+    /// act; settling interrupted operations is [`CloneBackend::recover_repo`].
     fn recover(&self, journal: &dyn JournalReader) -> Result<RecoveryReport, BackendError> {
         Ok(classify(&journal.entries()?))
     }
@@ -928,7 +969,7 @@ impl StorageBackend for CloneBackend {
 // Operation context and steps
 // ---------------------------------------------------------------------------
 
-const MARKER: &str = "treepool-managed";
+pub(crate) const MARKER: &str = "treepool-managed";
 
 /// Why a step after registration stopped.
 #[derive(Debug)]
@@ -1545,14 +1586,14 @@ fn colliding_peer(staging: &Path, rel: &Path) -> Option<PathBuf> {
 // Per-repository state: lock, operation records
 // ---------------------------------------------------------------------------
 
-struct RepoLock {
+pub(crate) struct RepoLock {
     _file: File,
 }
 
 impl RepoLock {
     /// Blocks until this process holds the repository's exclusive `flock`.
     /// Released when dropped, including when the process dies.
-    fn acquire(common: &Path) -> Result<Self, BackendError> {
+    pub(crate) fn acquire(common: &Path) -> Result<Self, BackendError> {
         let dir = state_dir(common);
         let io = |context: &str| {
             let context = context.to_owned();
@@ -1599,20 +1640,20 @@ fn map_git(context: &str, e: &GitError) -> BackendError {
     }
 }
 
-enum RunError {
+pub(crate) enum RunError {
     Cancelled,
     Io(io::ErrorKind),
 }
 
-struct RunOut {
-    code: Option<i32>,
-    stdout: Vec<u8>,
-    stderr: String,
+pub(crate) struct RunOut {
+    pub(crate) code: Option<i32>,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: String,
 }
 
 /// Runs the pinned Git with its environment policy, feeding `stdin`, and kills
 /// the child if `cancel` is set while it runs.
-fn run_git(
+pub(crate) fn run_git(
     git: &Git,
     cwd: &Path,
     args: &[&OsStr],
@@ -1689,7 +1730,10 @@ fn run_git(
 /// The registered worktrees and a directory Git can run in. For a repository
 /// with no existing checkout the anchor is the Git directory itself and the
 /// returned list is empty.
-fn anchor_of(git: &Git, common: &Path) -> Result<(Vec<Worktree>, PathBuf), BackendError> {
+pub(crate) fn anchor_of(
+    git: &Git,
+    common: &Path,
+) -> Result<(Vec<Worktree>, PathBuf), BackendError> {
     let listed = git
         .worktree_list(common)
         .map_err(|e| map_git("list worktrees", &e))?;
@@ -1841,7 +1885,7 @@ fn rank_sources(
 }
 
 /// The Git directory a linked worktree's `.git` file points at.
-fn git_dir_of(wt: &Path) -> Option<PathBuf> {
+pub(crate) fn git_dir_of(wt: &Path) -> Option<PathBuf> {
     let text = fs::read(wt.join(".git")).ok()?;
     let text = text.strip_suffix(b"\n").unwrap_or(&text);
     let rest = text.strip_prefix(b"gitdir: ")?;
@@ -1872,7 +1916,7 @@ fn admin_dir(wt: &Path, common: &Path) -> Option<PathBuf> {
 // Paths and metadata
 // ---------------------------------------------------------------------------
 
-fn exists(p: &Path) -> bool {
+pub(crate) fn exists(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok()
 }
 
@@ -1925,7 +1969,7 @@ fn lacks_room(dir: &Path, bytes: u64) -> bool {
     full
 }
 
-fn is_enospc(e: &io::Error) -> bool {
+pub(crate) fn is_enospc(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT))
 }
 

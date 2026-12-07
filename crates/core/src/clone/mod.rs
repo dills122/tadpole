@@ -7,4 +7,5 @@ pub mod journal;
 pub mod primitive;
 pub mod probe;
 pub mod publish;
+pub mod recovery;
 pub mod reshare;
