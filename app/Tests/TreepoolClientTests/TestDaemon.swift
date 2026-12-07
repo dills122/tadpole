@@ -70,20 +70,23 @@ final class TestDaemon: @unchecked Sendable {
         if unlink { Darwin.unlink(path) }
     }
 
+    /// Shuts down every open connection. Each serving thread then sees its own EOF and closes
+    /// its descriptor (see `serve`). Done under the lock, and a serving thread leaves `conns`
+    /// before it closes, so a number that was closed and reused is never shut down here.
     func dropConnections() {
         lock.lock()
-        let all = conns
+        for fd in conns { shutdown(fd, SHUT_RDWR) }
         conns = []
         lock.unlock()
-        for fd in all { shutdown(fd, SHUT_RDWR) }
     }
 
     /// Sends a golden notification to every connection.
     func push(_ goldenName: String) throws {
         let data = try Data(contentsOf: Self.goldenDir.appendingPathComponent(goldenName))
         let one = try JSONSerialization.data(withJSONObject: JSONSerialization.jsonObject(with: data))
-        lock.lock(); let all = conns; lock.unlock()
-        for fd in all { write(fd, one) }
+        lock.lock()
+        for fd in conns { write(fd, one) }
+        lock.unlock()
     }
 
     private func acceptLoop(_ listenFd: Int32) {
@@ -95,11 +98,22 @@ final class TestDaemon: @unchecked Sendable {
         }
     }
 
+    /// Reads requests until the peer or `shutdown` ends the connection, then closes the
+    /// descriptor. Closing matters: a daemon that only `shutdown`s leaves the client's blocked
+    /// `read` without its wakeup about 1 time in 1,500 on macOS (52 and 36 stalls in 30,000 drops
+    /// in plain C, 0 and 0 when the server also closes; docs/gates/evidence/flakes.md).
     private func serve(_ fd: Int32) {
+        defer {
+            lock.lock()
+            conns.removeAll { $0 == fd }
+            lock.unlock()
+            Darwin.close(fd)
+        }
         var pending = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
         while true {
             let n = chunk.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+            if n < 0 && errno == EINTR { continue }
             if n <= 0 { return }
             pending.append(chunk, count: n)
             while let nl = pending.firstIndex(of: 0x0A) {

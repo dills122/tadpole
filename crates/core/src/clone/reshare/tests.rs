@@ -641,50 +641,126 @@ fn two_operations_on_one_view_never_overlap() {
 // Races inside the window (review focus 2 and 4): no lost write, no lost data
 // ---------------------------------------------------------------------------
 
+/// What one run of the held-writer scenario saw.
+struct HeldWriter {
+    out: ReshareOutcome,
+    /// Whether the swap began: the `BeforeSwap` hook ran, so the writer opened
+    /// the file. A refusal before that (the idle gate or the scan found the
+    /// file held) tested nothing about a write through a handle.
+    started: bool,
+    content: Vec<u8>,
+    leftovers: Vec<String>,
+}
+
 /// A writer that opened the file before the swap writes into the original
-/// after it: the swap is undone and the write is where the user expects it.
+/// after it. `before_reshare` runs just before the request (for a disturbance).
+fn held_writer_once(idle: IdleCheck, before_reshare: impl FnOnce(&Setup)) -> HeldWriter {
+    let s = setup("held-writer", idle);
+    let c = s.duplicate(A);
+    let target = s.path(A);
+    let fd: Arc<Mutex<Option<fs::File>>> = Arc::new(Mutex::new(None));
+    let started = Arc::new(AtomicBool::new(false));
+    let (f2, flag) = (Arc::clone(&fd), Arc::clone(&started));
+    set_hook(&s, move |phase, _| match phase {
+        Phase::BeforeSwap => {
+            flag.store(true, Ordering::SeqCst);
+            *f2.lock().unwrap() = Some(OpenOptions::new().append(true).open(&target).unwrap());
+        }
+        Phase::AfterSwap => {
+            f2.lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .write_all(b"<w1>")
+                .unwrap();
+        }
+        _ => {}
+    });
+    before_reshare(&s);
+    let out = s.reshare(&c);
+    let content = fs::read(s.path(A)).unwrap();
+    drop(fd.lock().unwrap().take());
+    HeldWriter {
+        out,
+        started: started.load(Ordering::SeqCst),
+        content,
+        leftovers: s.leftovers(),
+    }
+}
+
+/// `held_writer_once`, again on a fresh fixture while the request was refused
+/// as `NotIdle` before the swap began (see `TRANSIENT_HOLD_ATTEMPTS`). A
+/// refusal after the swap began is a result and is returned at once.
+fn held_writer(
+    make_idle: fn() -> IdleCheck,
+    mut before_reshare: impl FnMut(&Setup, usize),
+) -> HeldWriter {
+    let mut attempt = 0;
+    loop {
+        let run = held_writer_once(make_idle(), |s| before_reshare(s, attempt));
+        attempt += 1;
+        let refused_early = !run.started
+            && matches!(
+                run.out,
+                ReshareOutcome::Skipped {
+                    reason: SkipReason::NotIdle
+                }
+            );
+        if !refused_early || attempt == TRANSIENT_HOLD_ATTEMPTS {
+            return run;
+        }
+        eprintln!(
+            "held-writer: refused before the swap on attempt {attempt}, trying a fresh fixture"
+        );
+    }
+}
+
+fn assert_held_writer_undone(r: &HeldWriter) {
+    assert!(
+        r.started,
+        "refused before the swap on every attempt, nothing was tested: {:?}",
+        r.out
+    );
+    // The stat check and the open-file scan each catch it; either may report.
+    assert!(
+        matches!(
+            r.out,
+            ReshareOutcome::Skipped {
+                reason: SkipReason::ChangedDuringSwap | SkipReason::NotIdle
+            }
+        ),
+        "{:?}",
+        r.out
+    );
+    let mut want = a_bytes();
+    want.extend_from_slice(b"<w1>");
+    assert_eq!(r.content, want, "the write is in the file");
+    assert_eq!(r.leftovers, Vec::<String>::new());
+}
+
 #[test]
 fn a_write_through_a_handle_opened_before_the_swap_undoes_the_swap() {
-    for idle in [yes(), lenient()] {
-        let s = setup("held-writer", idle);
-        let c = s.duplicate(A);
-        let target = s.path(A);
-        let fd: Arc<Mutex<Option<fs::File>>> = Arc::new(Mutex::new(None));
-        let f2 = Arc::clone(&fd);
-        set_hook(&s, move |phase, _| match phase {
-            Phase::BeforeSwap => {
-                *f2.lock().unwrap() = Some(OpenOptions::new().append(true).open(&target).unwrap());
-            }
-            Phase::AfterSwap => {
-                f2.lock()
-                    .unwrap()
-                    .as_mut()
-                    .unwrap()
-                    .write_all(b"<w1>")
-                    .unwrap();
-            }
-            _ => {}
-        });
-        // The stat check and the open-file scan each catch it; either may report.
-        let out = s.reshare(&c);
-        assert!(
-            matches!(
-                out,
-                ReshareOutcome::Skipped {
-                    reason: SkipReason::ChangedDuringSwap | SkipReason::NotIdle
-                }
-            ),
-            "{out:?}"
-        );
-        let mut want = a_bytes();
-        want.extend_from_slice(b"<w1>");
-        assert_eq!(
-            fs::read(s.path(A)).unwrap(),
-            want,
-            "the write is in the file"
-        );
-        drop(fd.lock().unwrap().take());
-        assert_eq!(s.leftovers(), Vec::<String>::new());
+    for make_idle in [yes as fn() -> IdleCheck, lenient] {
+        assert_held_writer_undone(&held_writer(make_idle, |_, _| {}));
+    }
+}
+
+/// CI run 47744920787 failed this test with the outcome accepted but the write
+/// missing: the file was held for a moment (a forked child that had not
+/// `exec`'d), the request was refused before the swap, the hooks never ran,
+/// and nothing was written. Such a run is no evidence either way.
+#[test]
+fn a_refusal_before_the_swap_is_retried_not_judged_in_the_held_writer_scenario() {
+    let _alone = exclusive_gate();
+    let mut parked = Vec::new();
+    let r = held_writer(lenient, |s, attempt| {
+        if attempt == 0 {
+            parked.push(Lingering::start(&s.path(A)));
+        }
+    });
+    assert_held_writer_undone(&r);
+    for child in parked {
+        child.finish();
     }
 }
 
@@ -1826,13 +1902,25 @@ impl Lingering {
     }
 
     /// Lets the child exec and waits for it to be gone.
-    fn finish(mut self) {
-        // SAFETY: the write end of the release pipe, closed once below.
+    fn finish(self) {
+        drop(self);
+    }
+}
+
+/// A test that fails before `finish` must still release the child: a parked
+/// child holds the test binary's output pipe open, so cargo would wait for it
+/// for ever.
+impl Drop for Lingering {
+    fn drop(&mut self) {
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        // SAFETY: the write end of the release pipe, closed once here.
         unsafe {
             libc::write(self.release, b"x".as_ptr().cast(), 1);
             libc::close(self.release);
         }
-        self.thread.take().unwrap().join().unwrap();
+        let _ = thread.join();
     }
 }
 

@@ -1,0 +1,11 @@
+# Plain C, no Treepool code (sockrace3.c; sockrace2.c is the first version): a reader thread blocks in read() on the client end of an
+# AF_UNIX stream socket; the server reads one line, then drops. 30,000 iterations per mode, no burners of mine, load1 5.8 to 49 (others).
+# [measured] Stall = the client read does not return within 2 s.
+mode 0  server shutdown(SHUT_RDWR) only (what TestDaemon did):  stalls=52   (sockrace2, load1 10.0)
+mode 0  server shutdown(SHUT_RDWR) only                      :  stalls=36   (sockrace3, load1 49)
+mode 1  server close() only                                  :  stalls=0    (sockrace2 and sockrace3)
+mode 2  server shutdown(SHUT_RDWR) then close()              :  stalls=0    (sockrace3)
+# Earlier variant with poll() instead of a reader thread (sockrace.c): mode 0, 20000 iterations: stalls=0.
+# Self-shutdown, the Swift client's own teardown (sockrace4.c): UnixSocketConnection.close() = shutdown(SHUT_RDWR) on the client socket
+# while its own reader thread is blocked in read(); the server end stays open and silent. 30,000 iterations per mode, load1 8.3.
+# [measured] mode 0 (reader certainly blocked first): stalls=0;  mode 1 (shutdown straight after starting the reader): stalls=0

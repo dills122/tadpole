@@ -338,6 +338,48 @@ final class DaemonClientTests: XCTestCase {
         daemon.stop()
     }
 
+    /// The test above is about 0.1% flaky when the daemon drops with `shutdown` alone: macOS
+    /// sometimes never wakes the client's blocked `read` (reproduced in plain C: 52 and 36 stalls
+    /// in 30,000 drops with `shutdown` only, 0 in 30,000 with `close` or with both; see
+    /// docs/gates/evidence/flakes.md). `TestDaemon` therefore closes what it shuts down. This runs
+    /// the drop many times so a regression there shows up here, not once a month on CI.
+    func testManyDroppedHandshakesAllFailFastNone() async throws {
+        let drops = 6000
+        var stalled: [Int] = []
+        for i in 0..<drops {
+            let daemon = try TestDaemon { method in
+                method == "diagnostics.status" ? .drop : TestDaemon.defaultHandler(method)
+            }
+            try daemon.start()
+            let client = makeClient(daemon.path, timeout: .seconds(30))
+            await client.start()
+            let stream = client.stateUpdates()
+            let failedFast = await withTaskGroup(of: Bool.self) { group -> Bool in
+                group.addTask {
+                    for await state in stream {
+                        if case .daemonDown(.handshakeFailed, _) = state { return true }
+                    }
+                    return false
+                }
+                group.addTask {
+                    try? await Task.sleep(for: .seconds(2))
+                    return false
+                }
+                let first = await group.next() ?? false
+                group.cancelAll()
+                return first
+            }
+            if failedFast {
+                await client.stop()
+            } else {
+                // A client still waiting for an EOF that never comes cannot be stopped; leave it.
+                stalled.append(i)
+            }
+            daemon.stop()
+        }
+        XCTAssertEqual(stalled, [], "handshakes that did not fail fast, of \(drops)")
+    }
+
     func testStopDuringAStalledHandshakeReturnsPromptly() async throws {
         let daemon = try TestDaemon { method in
             method == "diagnostics.status" ? .silence : TestDaemon.defaultHandler(method)

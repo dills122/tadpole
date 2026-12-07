@@ -1,0 +1,8 @@
+# CI run 47743533105 attempt 1, a test this item does not own, lines verbatim (with their log line numbers)
+294:check	scripts/check.sh	2026-12-07T03:42:47.2766080Z test physical::tests::isolated_volume_is_mounted_and_detached_on_drop ... FAILED
+325:check	scripts/check.sh	2026-12-07T03:43:22.8521940Z ---- physical::tests::isolated_volume_is_mounted_and_detached_on_drop stdout ----
+326:check	scripts/check.sh	2026-12-07T03:43:22.8522840Z treepool physical: could not detach /private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/treepool-volume-3401-5-99115000/mnt; leaving /private/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/treepool-volume-3401-5-99115000 for manual cleanup
+328:check	scripts/check.sh	2026-12-07T03:43:22.8524630Z thread 'physical::tests::isolated_volume_is_mounted_and_detached_on_drop' (23380) panicked at crates/conformance/src/physical.rs:858:9:
+329:check	scripts/check.sh	2026-12-07T03:43:22.8525160Z mount dir should be deleted
+333:check	scripts/check.sh	2026-12-07T03:43:22.8527370Z     physical::tests::isolated_volume_is_mounted_and_detached_on_drop
+335:check	scripts/check.sh	2026-12-07T03:43:22.8527750Z test result: FAILED. 71 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 56.55s

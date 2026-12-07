@@ -3228,6 +3228,38 @@ mod tests {
         assert_eq!(missing_count(&wt, &exp), Some(0));
     }
 
+    /// Runs the closures it is given one at a time and remembers how many ran
+    /// at once. The test doubles below wrap plain Git and are not the thing
+    /// under test where `git worktree add` is concerned: Git itself, run 10
+    /// wide, sometimes dies with `failed to read .git/worktrees/<id>/commondir`
+    /// (a sibling add is half made), which a double without a retry reports as
+    /// a lost request (docs/gates/evidence/flakes.md). Taking them one at a
+    /// time removes that without touching what each double is there to show.
+    #[derive(Default)]
+    struct OneGitAtATime {
+        gate: std::sync::Mutex<()>,
+        in_flight: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+    }
+
+    impl OneGitAtATime {
+        fn run<T>(&self, git: impl FnOnce() -> T) -> T {
+            let _one_at_a_time = self
+                .gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(now, Ordering::SeqCst);
+            let out = git();
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            out
+        }
+
+        fn peak(&self) -> usize {
+            self.peak.load(Ordering::SeqCst)
+        }
+    }
+
     /// Plain Git that registers a worktree, waits, then fills it: the
     /// half-built state S3 must catch. Proves the observer and the check fail
     /// when they should.
@@ -3235,6 +3267,7 @@ mod tests {
         /// Says `Pending` from `inspect` while the worktree is incomplete, the
         /// way a backend that flags its in-flight creations would.
         flags_pending: bool,
+        git: OneGitAtATime,
     }
 
     impl StorageBackend for SlowFill {
@@ -3253,18 +3286,20 @@ mod tests {
             let path = req.worktree_path.to_string_lossy().into_owned();
             let run =
                 |cwd: &Path, args: &[&str]| env.run(cwd, 0, args).map_err(BackendError::Internal);
-            let out = run(
-                repo,
-                &[
-                    "worktree",
-                    "add",
-                    "--no-checkout",
-                    "-b",
-                    name,
-                    &path,
-                    at.as_str(),
-                ],
-            )?;
+            let out = self.git.run(|| {
+                run(
+                    repo,
+                    &[
+                        "worktree",
+                        "add",
+                        "--no-checkout",
+                        "-b",
+                        name,
+                        &path,
+                        at.as_str(),
+                    ],
+                )
+            })?;
             if out.code != Some(0) {
                 return Err(BackendError::BranchInUse { name: name.clone() });
             }
@@ -3317,7 +3352,10 @@ mod tests {
         let mut subject = Arm::build(dir.path(), "subject", kind, Scale::Tiny).unwrap();
         run_s3_with(
             &spec,
-            &SlowFill { flags_pending },
+            &SlowFill {
+                flags_pending,
+                git: OneGitAtATime::default(),
+            },
             &mut oracle_arm,
             &mut subject,
             ArmVolumes::default(),
@@ -3372,11 +3410,7 @@ mod tests {
     /// worktree's file: the leak S5 exists to catch.
     #[derive(Default)]
     struct HardLinker {
-        /// Held across `git worktree add`: Git cannot add two worktrees to
-        /// one repository at the same moment (see the test below).
-        gate: std::sync::Mutex<()>,
-        in_flight: std::sync::atomic::AtomicUsize,
-        peak: std::sync::atomic::AtomicUsize,
+        git: OneGitAtATime,
     }
 
     impl StorageBackend for HardLinker {
@@ -3387,17 +3421,7 @@ mod tests {
             PlainGit.probe(v)
         }
         fn create_view(&self, req: &CreateRequest) -> Result<CreateOutcome, BackendError> {
-            let created = {
-                let _one_at_a_time = self
-                    .gate
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-                self.peak.fetch_max(now, Ordering::SeqCst);
-                let created = PlainGit.create_view(req);
-                self.in_flight.fetch_sub(1, Ordering::SeqCst);
-                created
-            };
+            let created = self.git.run(|| PlainGit.create_view(req));
             let CreateOutcome::Created(view) = created? else {
                 return Err(BackendError::Internal("plain git delegated".into()));
             };
@@ -3461,7 +3485,29 @@ mod tests {
         let created = create_worktrees(&double, &mut arm, "main", 10, None, false).unwrap();
         assert_eq!(created.wts.len(), 10);
         assert_eq!(
-            double.peak.load(Ordering::SeqCst),
+            double.git.peak(),
+            1,
+            "the double ran Git worktree adds concurrently"
+        );
+    }
+
+    /// The S3 doubles had the same exposure as the S5 one: `SlowFill` reports
+    /// any failed `git worktree add` as `BranchInUse`, so Git's race exit 128
+    /// showed up as "branch burst/0 has 0 winners" (CI run 47743533105).
+    #[test]
+    fn the_slow_fill_double_never_overlaps_two_git_worktree_adds() {
+        let dir = ScratchDir::new("swarm-s3-serial").unwrap();
+        let spec = BurstSpec::s03();
+        let kind = fixture_kind(spec.fixture);
+        let mut arm = Arm::build(dir.path(), "subject", kind, Scale::Tiny).unwrap();
+        let double = SlowFill {
+            flags_pending: true,
+            git: OneGitAtATime::default(),
+        };
+        let created = create_worktrees(&double, &mut arm, "main", 10, None, false).unwrap();
+        assert_eq!(created.wts.len(), 10);
+        assert_eq!(
+            double.git.peak(),
             1,
             "the double ran Git worktree adds concurrently"
         );
