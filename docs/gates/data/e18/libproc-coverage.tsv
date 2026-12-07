@@ -1,0 +1,896 @@
+owner	class	name	listfds	fds	vnode_fds	fdinfo_eperm	region_first	regions	region_end
+self	application		ok	3	3	0	ok	50	errno22
+self	user-home		ok	3	0	0	ok	62	errno22
+self	other		ok	7	1	0	ok	169	errno22
+self	user-home		ok	11	6	0	ok	864	errno22
+self	usr-bin	bash	ok	3	3	0	ok	62	errno22
+self	usr-bin	bash	ok	3	2	0	ok	62	errno22
+self	user-home		ok	11	6	0	ok	883	errno22
+self	usr-bin	bash	ok	3	3	0	ok	62	errno22
+self	usr-bin	bash	ok	3	2	0	ok	62	errno22
+self	user-home		ok	11	4	0	ok	198	errno22
+self	user-home		ok	11	4	0	ok	199	errno22
+self	user-home		ok	4	1	0	ok	88	errno22
+self	user-home		ok	3	2	0	ok	66	errno22
+self	usr-bin	zsh	ok	4	3	0	ok	63	errno22
+self	usr-bin	zsh	ok	5	3	0	ok	66	errno22
+self	application		ok	19	13	0	ok	12074	errno22
+root	system	ManagedClient	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	mdmclient	EPERM	0	0	0	EPERM	0	EPERM
+self	usr-bin	sleep	ok	3	1	0	ok	47	errno22
+self	usr-bin	sleep	ok	3	3	0	ok	47	errno22
+self	usr-bin	sleep	ok	3	3	0	ok	47	errno22
+self	usr-bin	sleep	ok	3	1	0	ok	47	errno22
+self	usr-bin	sleep	ok	3	1	0	ok	47	errno22
+self	usr-bin	sleep	ok	3	1	0	ok	47	errno22
+self	system	mdworker_shared	ok	3	3	0	ok	59	errno22
+self	system	mdworker_shared	ok	3	3	0	ok	59	errno22
+self	usr-bin	sleep	ok	3	2	0	ok	47	errno22
+self	usr-bin	bash	ok	4	3	0	ok	57	errno22
+self	system	diskimages-helper	ok	4	4	0	ok	87	errno22
+self	usr-bin	zsh	ok	5	4	0	ok	63	errno22
+self	usr-bin	zsh	ok	5	4	0	ok	62	errno22
+self	user-home		ok	6	2	0	ok	78	errno22
+self	user-home		ok	49	0	0	ok	163	errno22
+self	application		ok	18	4	0	ok	376	errno22
+self	application		ok	12	5	0	ok	126	errno22
+self	usr-bin	tail	ok	5	2	0	ok	47	errno22
+self	usr-bin	zsh	ok	5	2	0	ok	63	errno22
+self	other		ok	3	1	0	ok	91	errno22
+self	usr-bin	tail	ok	5	2	0	ok	47	errno22
+self	usr-bin	zsh	ok	5	2	0	ok	62	errno22
+self	usr-bin	zsh	ok	5	2	0	ok	63	errno22
+self	user-home		ok	7	6	0	ok	119	errno22
+self	user-home		ok	4	3	0	ok	83	errno22
+self	usr-bin	bash	ok	4	3	0	ok	57	errno22
+self	usr-bin	zsh	ok	5	2	0	ok	63	errno22
+self	usr-bin	zsh	ok	5	2	0	ok	63	errno22
+self	user-home		ok	3	0	0	ok	68	errno22
+self	usr-bin	zsh	ok	4	1	0	ok	59	errno22
+self	usr-bin	tail	ok	5	3	0	ok	47	errno22
+self	usr-bin	zsh	ok	6	2	0	ok	62	errno22
+self	usr-bin	zsh	ok	6	2	0	ok	63	errno22
+self	system	diskimages-helper	ok	4	4	0	ok	88	errno22
+self	system	diskimages-helper	ok	4	4	0	ok	88	errno22
+self	system	diskimages-helper	ok	4	4	0	ok	89	errno22
+self	system	diskimages-helper	ok	4	4	0	ok	89	errno22
+self	usr-bin	zsh	ok	5	2	0	ok	63	errno22
+self	system	MTLCompilerService	ok	3	3	0	ok	559	errno22
+root	system	hdiejectd	EPERM	0	0	0	EPERM	0	EPERM
+self	application		ok	3	0	0	ok	109	errno22
+self	user-home		ok	6	2	0	ok	77	errno22
+self	user-home		ok	25	0	0	ok	154	errno22
+self	application		ok	18	4	0	ok	391	errno22
+self	application		ok	12	5	0	ok	136	errno22
+self	application		ok	3	0	0	ok	108	errno22
+self	user-home		ok	6	2	0	ok	77	errno22
+self	user-home		ok	21	0	0	ok	169	errno22
+self	application		ok	18	4	0	ok	385	errno22
+self	application		ok	12	5	0	ok	132	errno22
+self	application		ok	3	0	0	ok	107	errno22
+self	user-home		ok	6	2	0	ok	76	errno22
+self	user-home		ok	19	0	0	ok	166	errno22
+self	application		ok	18	4	0	ok	377	errno22
+self	application		ok	12	5	0	ok	133	errno22
+self	application		ok	3	0	0	ok	107	errno22
+self	user-home		ok	6	2	0	ok	78	errno22
+self	user-home		ok	18	0	0	ok	168	errno22
+self	application		ok	18	4	0	ok	383	errno22
+self	application		ok	12	5	0	ok	131	errno22
+self	usr-bin	remindd	ok	30	29	0	ok	251	errno22
+self	application		ok	3	0	0	ok	106	errno22
+self	user-home		ok	6	2	0	ok	77	errno22
+self	user-home		ok	21	0	0	ok	156	errno22
+self	application		ok	18	4	0	ok	385	errno22
+self	application		ok	12	5	0	ok	132	errno22
+self	application		ok	3	0	0	ok	108	errno22
+self	user-home		ok	6	2	0	ok	76	errno22
+self	user-home		ok	31	0	0	ok	167	errno22
+self	application		ok	18	4	0	ok	400	errno22
+self	application		ok	12	5	0	ok	138	errno22
+self	application		ok	19	13	0	ok	11955	errno22
+self	application		ok	21	15	0	ok	16316	errno22
+self	system	MTLCompilerService	ok	3	3	0	ok	510	errno22
+self	application		ok	15	10	0	ok	12929	errno22
+self	user-home		ok	6	2	0	ok	78	errno22
+self	user-home		ok	15	0	0	ok	157	errno22
+self	application		ok	18	4	0	ok	377	errno22
+self	application		ok	12	5	0	ok	132	errno22
+self	user-home		ok	6	2	0	ok	75	errno22
+self	user-home		ok	15	0	0	ok	155	errno22
+self	application		ok	18	4	0	ok	369	errno22
+self	application		ok	12	5	0	ok	129	errno22
+self	application		ok	3	0	0	ok	106	errno22
+self	user-home		ok	6	2	0	ok	76	errno22
+self	user-home		ok	19	0	0	ok	155	errno22
+self	application		ok	18	4	0	ok	376	errno22
+self	application		ok	12	5	0	ok	132	errno22
+self	application		ok	3	0	0	ok	107	errno22
+self	user-home		ok	6	2	0	ok	77	errno22
+self	user-home		ok	18	0	0	ok	153	errno22
+self	application		ok	18	4	0	ok	385	errno22
+self	application		ok	12	5	0	ok	130	errno22
+self	application		ok	3	0	0	ok	108	errno22
+self	user-home		ok	6	2	0	ok	75	errno22
+self	user-home		ok	18	0	0	ok	163	errno22
+self	application		ok	18	4	0	ok	400	errno22
+self	application		ok	12	5	0	ok	132	errno22
+self	user-home		ok	6	2	0	ok	78	errno22
+self	user-home		ok	15	0	0	ok	164	errno22
+self	application		ok	18	4	0	ok	379	errno22
+self	application		ok	12	5	0	ok	132	errno22
+self	system	homeenergyd	ok	22	22	0	ok	95	errno22
+self	user-home		ok	11	0	0	ok	11159	errno22
+self	user-home		ok	3	0	0	ok	76	errno22
+self	user-home		ok	5	0	0	ok	244	errno22
+self	user-home		ok	14	4	0	ok	156	errno22
+self	user-home		ok	6	2	0	ok	78	errno22
+self	application		ok	17	0	0	ok	142	errno22
+self	application		ok	17	0	0	ok	142	errno22
+self	user-home		ok	8	1	0	ok	122	errno22
+self	user-home		ok	16	2	0	ok	223	errno22
+self	user-home		ok	7	1	0	ok	110	errno22
+self	user-home		ok	7	1	0	ok	111	errno22
+self	user-home		ok	55	13	0	ok	181	errno22
+self	application		ok	11	4	0	ok	109	errno22
+self	user-home		ok	6	3	0	ok	317	errno22
+self	user-home		ok	6	2	0	ok	78	errno22
+self	user-home		ok	15	0	0	ok	166	errno22
+self	application		ok	18	4	0	ok	377	errno22
+self	application		ok	12	5	0	ok	132	errno22
+self	user-home		ok	6	2	0	ok	75	errno22
+self	user-home		ok	15	0	0	ok	163	errno22
+self	application		ok	18	4	0	ok	376	errno22
+self	application		ok	12	5	0	ok	131	errno22
+self	application		ok	20	14	0	ok	12136	errno22
+self	user-home		ok	6	2	0	ok	76	errno22
+self	user-home		ok	15	0	0	ok	165	errno22
+self	application		ok	18	4	0	ok	369	errno22
+self	application		ok	12	5	0	ok	131	errno22
+self	application		ok	3	0	0	ok	107	errno22
+self	user-home		ok	6	2	0	ok	76	errno22
+self	user-home		ok	18	0	0	ok	165	errno22
+self	application		ok	18	4	0	ok	387	errno22
+self	application		ok	12	5	0	ok	130	errno22
+self	application		ok	20	14	0	ok	14217	errno22
+self	application		ok	20	14	0	ok	12148	errno22
+self	application		ok	20	14	0	ok	13885	errno22
+self	user-home		ok	6	2	0	ok	78	errno22
+self	user-home		ok	15	0	0	ok	155	errno22
+self	application		ok	18	4	0	ok	369	errno22
+self	application		ok	12	5	0	ok	128	errno22
+self	application		ok	3	0	0	ok	107	errno22
+self	user-home		ok	6	2	0	ok	77	errno22
+self	user-home		ok	18	0	0	ok	170	errno22
+self	application		ok	18	4	0	ok	390	errno22
+self	application		ok	12	5	0	ok	132	errno22
+self	user-home		ok	6	2	0	ok	76	errno22
+self	user-home		ok	15	0	0	ok	167	errno22
+self	application		ok	18	4	0	ok	371	errno22
+self	application		ok	12	5	0	ok	130	errno22
+self	user-home		ok	6	2	0	ok	77	errno22
+self	user-home		ok	15	0	0	ok	168	errno22
+self	application		ok	18	4	0	ok	383	errno22
+self	application		ok	12	5	0	ok	133	errno22
+self	other		ok	13	4	0	ok	70	errno22
+self	application		ok	12	3	0	ok	157	errno22
+self	application		ok	3	0	0	ok	107	errno22
+self	user-home		ok	6	2	0	ok	78	errno22
+self	user-home		ok	18	0	0	ok	171	errno22
+self	application		ok	18	4	0	ok	400	errno22
+self	application		ok	12	5	0	ok	130	errno22
+self	application		ok	3	0	0	ok	106	errno22
+self	user-home		ok	6	2	0	ok	79	errno22
+self	user-home		ok	18	0	0	ok	157	errno22
+self	application		ok	18	4	0	ok	382	errno22
+self	application		ok	12	5	0	ok	130	errno22
+self	application		ok	3	0	0	ok	114	errno22
+self	user-home		ok	6	2	0	ok	78	errno22
+self	user-home		ok	18	0	0	ok	154	errno22
+self	application		ok	18	4	0	ok	401	errno22
+self	application		ok	12	5	0	ok	136	errno22
+self	application		ok	3	0	0	ok	107	errno22
+self	user-home		ok	6	2	0	ok	78	errno22
+self	user-home		ok	19	0	0	ok	169	errno22
+self	application		ok	18	4	0	ok	388	errno22
+self	application		ok	12	5	0	ok	134	errno22
+self	application		ok	3	0	0	ok	106	errno22
+self	user-home		ok	6	2	0	ok	77	errno22
+self	user-home		ok	18	0	0	ok	168	errno22
+self	application		ok	18	4	0	ok	391	errno22
+self	application		ok	12	5	0	ok	134	errno22
+self	application		ok	3	0	0	ok	110	errno22
+self	user-home		ok	6	2	0	ok	78	errno22
+self	user-home		ok	19	0	0	ok	156	errno22
+self	application		ok	18	4	0	ok	391	errno22
+self	application		ok	12	5	0	ok	130	errno22
+self	system	com.apple.audio.SandboxHelper	ok	3	3	0	ok	71	errno22
+self	application		ok	3	0	0	ok	107	errno22
+self	user-home		ok	6	2	0	ok	77	errno22
+self	user-home		ok	18	0	0	ok	157	errno22
+self	application		ok	18	4	0	ok	400	errno22
+self	application		ok	12	5	0	ok	135	errno22
+self	application		ok	3	0	0	ok	108	errno22
+self	user-home		ok	6	2	0	ok	78	errno22
+self	user-home		ok	18	0	0	ok	153	errno22
+self	application		ok	18	4	0	ok	396	errno22
+self	application		ok	12	5	0	ok	137	errno22
+self	application		ok	19	13	0	ok	12015	errno22
+self	application		ok	19	13	0	ok	13275	errno22
+self	system	DisplayControls	ok	3	3	0	ok	98	errno22
+self	application		ok	3	0	0	ok	107	errno22
+self	user-home		ok	6	2	0	ok	77	errno22
+self	user-home		ok	18	0	0	ok	154	errno22
+self	application		ok	18	4	0	ok	398	errno22
+self	application		ok	12	5	0	ok	132	errno22
+self	user-home		ok	6	2	0	ok	78	errno22
+self	user-home		ok	20	7	0	ok	166	errno22
+self	application		ok	7	3	0	ok	149	errno22
+self	application		ok	9	3	0	ok	162	errno22
+self	user-home		ok	6	2	0	ok	77	errno22
+self	user-home		ok	15	0	0	ok	166	errno22
+self	application		ok	18	4	0	ok	368	errno22
+self	application		ok	12	5	0	ok	131	errno22
+root	system	accessoryd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	EAUpdaterService	EPERM	0	0	0	EPERM	0	EPERM
+self	system	MTLCompilerService	ok	3	3	0	ok	517	errno22
+root	system	CVMServer	EPERM	0	0	0	EPERM	0	EPERM
+self	system	webprivacyd	ok	5	3	0	ok	80	errno22
+self	system	com.apple.SafariServices	ok	3	3	0	ok	215	errno22
+self	usr-bin	mobilerepaird	ok	3	3	0	ok	62	errno22
+self	system	EscrowSecurityAlert	ok	6	6	0	ok	59	errno22
+root	usr-bin	PerfPowerServices	EPERM	0	0	0	EPERM	0	EPERM
+self	application		ok	3	0	0	ok	107	errno22
+self	user-home		ok	6	2	0	ok	78	errno22
+self	user-home		ok	18	0	0	ok	158	errno22
+self	application		ok	18	4	0	ok	429	errno22
+self	application		ok	12	5	0	ok	130	errno22
+other-user	usr-bin	DataDetectorsSourceAccess	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	GameControllerConfigService	EPERM	0	0	0	EPERM	0	EPERM
+self	system	mbuseragent	ok	3	3	0	ok	59	errno22
+other-user	system	UARPUpdaterServiceLegacyAudio	EPERM	0	0	0	EPERM	0	EPERM
+self	system	XprotectService	ok	3	3	0	ok	66	errno22
+self	system	PlugInLibraryService	ok	3	3	0	ok	59	errno22
+self	system	ImageThumbnailExtension	ok	3	3	0	ok	214	errno22
+self	system	QuickLookUIService	ok	3	3	0	ok	483	errno22
+self	system	com.apple.appkit.xpc.openAndSavePanelService	ok	6	4	0	ok	263	errno22
+self	system	TextThumbnailExtension	ok	3	3	0	ok	140	errno22
+self	system	extensionkitservice	ok	3	3	0	ok	66	errno22
+self	system	PlugInLibraryService	ok	3	3	0	ok	58	errno22
+root	system	com.apple.ColorSyncXPCAgent	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	secinitd	EPERM	0	0	0	EPERM	0	EPERM
+root	system	com.apple.AmbientDisplayAgent	EPERM	0	0	0	EPERM	0	EPERM
+self	usr-bin	spindump_agent	ok	3	3	0	ok	56	errno22
+self	usr-bin	usbnotificationagent	ok	3	3	0	ok	60	errno22
+root	usr-bin	colorsyncd	EPERM	0	0	0	EPERM	0	EPERM
+root	system	com.apple.ColorSyncXPCAgent	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	kernelmanager_helper	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	colorsync.displayservices	EPERM	0	0	0	EPERM	0	EPERM
+root	library-apple	deviceinterfaced	EPERM	0	0	0	EPERM	0	EPERM
+self	system	VTDecoderXPCService	ok	8	7	0	ok	448	errno22
+self	library-apple	MobileDeviceUpdater	ok	6	3	0	ok	140	errno22
+root	system	com.apple.ifdreader	EPERM	0	0	0	EPERM	0	EPERM
+self	system	AMPArtworkAgent	ok	6	6	0	ok	74	errno22
+self	system	PlugInLibraryService	ok	3	3	0	ok	57	errno22
+self	system	com.apple.BKAgentService	ok	3	3	0	ok	65	errno22
+self	system	PodcastContentService	ok	3	3	0	ok	73	errno22
+self	system	AMPLibraryAgent	ok	19	17	0	ok	104	errno22
+self	system	media-indexer	ok	3	3	0	ok	62	errno22
+other-user	system	UARPUpdaterServiceDisplay	EPERM	0	0	0	EPERM	0	EPERM
+self	system	sirittsd	ok	3	3	0	ok	90	errno22
+root	usr-bin	sysdiagnosed	EPERM	0	0	0	EPERM	0	EPERM
+root	system	XProtectUpdateService	EPERM	0	0	0	EPERM	0	EPERM
+self	usr-bin	seserviced	ok	3	3	0	ok	74	errno22
+root	system	PlugInLibraryService	EPERM	0	0	0	EPERM	0	EPERM
+self	system	stickersd	ok	11	10	0	ok	75	errno22
+root	usr-bin	microstackshot	EPERM	0	0	0	EPERM	0	EPERM
+root	system	AppleCredentialManagerDaemon	EPERM	0	0	0	EPERM	0	EPERM
+self	other		ok	12	4	0	ok	77	errno22
+root	usr-bin	login	EPERM	0	0	0	EPERM	0	EPERM
+self	system	Terminal	ok	14	9	0	ok	361	errno22
+other-user	usr-bin	seld	EPERM	0	0	0	EPERM	0	EPERM
+self	system	passd	ok	10	9	0	ok	159	errno22
+self	system	CloudTelemetryService	ok	8	7	0	ok	68	errno22
+root	usr-bin	mmaintenanced	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	trustd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	tzd	EPERM	0	0	0	EPERM	0	EPERM
+self	system	localizationswitcherd	ok	3	3	0	ok	66	errno22
+self	system	devicecheckd	ok	3	3	0	ok	65	errno22
+self	system	DockHelper	ok	8	8	0	ok	195	errno22
+self	system	com.apple.fskit.msdos	ok	3	3	0	ok	60	errno22
+self	user-home		ok	55	19	0	ok	417	errno22
+self	system	replicatord	ok	19	6	0	ok	237	errno22
+self	system	SiriSuggestionsBookkeepingService	ok	3	3	0	ok	67	errno22
+self	system	siriinferenced	ok	7	7	0	ok	145	errno22
+root	system	SetStoreUpdateService	EPERM	0	0	0	EPERM	0	EPERM
+self	system	IDSBlastDoorService	ok	3	3	0	ok	198	errno22
+self	system	localspeechrecognition	ok	3	3	0	ok	69	errno22
+self	usr-bin	gamecontrolleragentd	ok	3	3	0	ok	61	errno22
+other-user	usr-bin	gamecontrollerd	EPERM	0	0	0	EPERM	0	EPERM
+self	system	callintelligenced	ok	3	3	0	ok	67	errno22
+self	system	facetimemessagestored	ok	18	18	0	ok	135	errno22
+self	system	com.apple.tonelibraryd	ok	3	3	0	ok	56	errno22
+self	system	CallHistorySyncHelper	ok	8	7	0	ok	107	errno22
+self	system	CallHistoryPluginHelper	ok	6	6	0	ok	97	errno22
+self	system	localspeechrecognition	ok	3	3	0	ok	69	errno22
+self	system	translationd	ok	12	11	0	ok	75	errno22
+root	system	GSSCred	EPERM	0	0	0	EPERM	0	EPERM
+self	system	UserNotificationCenter	ok	3	3	0	ok	146	errno22
+self	system	PlugInLibraryService	ok	3	3	0	ok	56	errno22
+root	usr-bin	dirhelper	EPERM	0	0	0	EPERM	0	EPERM
+root	system	com.apple.audio.SandboxHelper	EPERM	0	0	0	EPERM	0	EPERM
+self	system	com.apple.audio.SandboxHelper	ok	3	3	0	ok	68	errno22
+self	application		ok	13	9	0	ok	680	errno22
+self	system	VTEncoderXPCService	ok	4	3	0	ok	113	errno22
+self	system	VTDecoderXPCService	ok	4	3	0	ok	452	errno22
+self	system	MTLCompilerService	ok	3	3	0	ok	881	errno22
+self	system	VTEncoderXPCService	ok	4	3	0	ok	116	errno22
+self	system	com.apple.audio.SandboxHelper	ok	3	3	0	ok	68	errno22
+self	application		ok	21	15	0	ok	17095	errno22
+root	system	AudioComponentRegistrar	EPERM	0	0	0	EPERM	0	EPERM
+self	application		ok	3	0	0	ok	107	errno22
+self	user-home		ok	15	0	0	ok	166	errno22
+self	application		ok	18	4	0	ok	405	errno22
+self	application		ok	12	5	0	ok	137	errno22
+root	usr-bin	taskgated	EPERM	0	0	0	EPERM	0	EPERM
+self	usr-bin	assessmentagent	ok	3	3	0	ok	61	errno22
+self	application		ok	14	9	0	ok	733	errno22
+self	application		ok	14	9	0	ok	693	errno22
+root	system	MTLCompilerService	EPERM	0	0	0	EPERM	0	EPERM
+self	usr-bin	icloudwebd	ok	19	17	0	ok	151	errno22
+self	system	SecurityPrivacyExtension	ok	8	8	0	ok	500	errno22
+self	system	contactsdonationagent	ok	3	3	0	ok	93	errno22
+self	usr-bin	studentd	ok	5	4	0	ok	281	errno22
+self	system	ClassroomSettings	ok	3	3	0	ok	100	errno22
+self	system	FamilySettings	ok	3	3	0	ok	191	errno22
+self	system	VPN	ok	3	3	0	ok	102	errno22
+self	system	HeadphoneSettingsExtension	ok	3	3	0	ok	101	errno22
+self	system	FollowUpSettingsExtension	ok	3	3	0	ok	101	errno22
+self	system	com.apple.CloudPhotosConfiguration	ok	6	6	0	ok	70	errno22
+self	system	AppleIDSettings	ok	10	9	0	ok	234	errno22
+self	system	GeneralSettings	ok	3	3	0	ok	163	errno22
+self	system	extensionkitservice	ok	3	3	0	ok	66	errno22
+self	system	System Settings	ok	6	5	0	ok	442	errno22
+self	application		ok	19	13	0	ok	12100	errno22
+self	system	com.apple.SafariPlatformSupport.Helper	ok	4	4	0	ok	671	errno22
+self	system	MTLCompilerService	ok	3	3	0	ok	902	errno22
+self	system	SpeechSynthesisServerXPC	ok	3	3	0	ok	56	errno22
+other-user	usr-bin	trustd	EPERM	0	0	0	EPERM	0	EPERM
+root	system	nbstated	EPERM	0	0	0	EPERM	0	EPERM
+self	system	nbagent	ok	13	11	0	ok	160	errno22
+root	usr-bin	betaenrollmentd	EPERM	0	0	0	EPERM	0	EPERM
+self	usr-bin	betaenrollmentagent	ok	3	3	0	ok	65	errno22
+self	system	CloudTelemetryService	ok	8	7	0	ok	68	errno22
+self	usr-bin	proactiveeventtrackerd	ok	7	7	0	ok	71	errno22
+self	system	mapssyncd	ok	15	15	0	ok	114	errno22
+self	system	AppleIntelligenceReportingProcessingService	ok	3	3	0	ok	61	errno22
+self	system	extensionkitservice	ok	3	3	0	ok	66	errno22
+self	system	ManagedSettingsSubscriber	ok	3	3	0	ok	64	errno22
+self	system	ASConfigurationSubscriber	ok	3	3	0	ok	67	errno22
+self	system	ManagementTestSubscriber	ok	3	3	0	ok	60	errno22
+self	system	ManagedAppsSubscriber	ok	3	3	0	ok	61	errno22
+self	system	AccountSubscriber	ok	3	3	0	ok	62	errno22
+self	system	PasscodeSettingsSubscriber	ok	3	3	0	ok	58	errno22
+self	system	LegacyProfilesSubscriber	ok	3	3	0	ok	58	errno22
+self	system	ScreenSharingSubscriber	ok	3	3	0	ok	65	errno22
+self	system	InteractiveLegacyProfilesSubscriber	ok	3	3	0	ok	58	errno22
+self	system	SecuritySubscriber	ok	3	3	0	ok	60	errno22
+self	system	SafariConfigurationSubscriber	ok	3	3	0	ok	67	errno22
+self	system	RemoteManagementAgent	ok	6	6	0	ok	71	errno22
+self	system	appleaccounttransparencyd	ok	4	4	0	ok	70	errno22
+self	system	MessagesBlastDoorService	ok	3	3	0	ok	279	errno22
+root	system	akd	EPERM	0	0	0	EPERM	0	EPERM
+root	system	FindMyDeviceSharedConfigurationXPCService	EPERM	0	0	0	EPERM	0	EPERM
+self	usr-bin	backgroundassets.user	ok	3	3	0	ok	60	errno22
+self	system	businessservicesd	ok	4	3	0	ok	105	errno22
+self	usr-bin	mlhostd	ok	8	7	0	ok	74	errno22
+other-user	usr-bin	containermanagerd	EPERM	0	0	0	EPERM	0	EPERM
+self	usr-bin	textunderstandingd	ok	7	7	0	ok	60	errno22
+other-user	usr-bin	trustd	EPERM	0	0	0	EPERM	0	EPERM
+self	system	privatecloudcomputed	ok	8	6	0	ok	74	errno22
+other-user	usr-bin	cfprefsd	EPERM	0	0	0	EPERM	0	EPERM
+self	system	com.apple.Safari.SafeBrowsing.Service	ok	10	8	0	ok	77	errno22
+other-user	usr-bin	secinitd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	com.apple.geod	EPERM	0	0	0	EPERM	0	EPERM
+self	system	intelligencetasksd	ok	3	3	0	ok	58	errno22
+self	system	PowerChime	ok	3	3	0	ok	131	errno22
+root	system	userfs_helper	EPERM	0	0	0	EPERM	0	EPERM
+root	system	userfsd	EPERM	0	0	0	EPERM	0	EPERM
+self	system	com.apple.fskit.exfat	ok	4	4	0	ok	66	errno22
+root	usr-bin	fskit_helper	EPERM	0	0	0	EPERM	0	EPERM
+self	system	com.apple.fskit.exfat	ok	3	3	0	ok	60	errno22
+self	system	extensionkitservice	ok	3	3	0	ok	67	errno22
+root	system	XprotectService	EPERM	0	0	0	EPERM	0	EPERM
+self	other		ok	10	1	0	ok	97	errno22
+self	other		ok	9	3	0	ok	88	errno22
+self	application		ok	3	0	0	ok	109	errno22
+self	user-home		ok	15	0	0	ok	152	errno22
+self	application		ok	18	4	0	ok	400	errno22
+self	application		ok	12	5	0	ok	138	errno22
+self	usr-bin	naturallanguaged	ok	3	3	0	ok	62	errno22
+self	usr-bin	keyboardservicesd	ok	6	6	0	ok	73	errno22
+self	system	AppleSpell	ok	14	14	0	ok	262	errno22
+self	usr-bin	caffeinate	ok	3	3	0	ok	61	errno22
+self	system	intelligenceplatformd	ok	45	45	0	ok	93	errno22
+self	system	com.apple.SafariPlatformSupport.Helper	ok	4	4	0	ok	671	errno22
+self	application		ok	3	0	0	ok	109	errno22
+self	user-home		ok	23	0	0	ok	155	errno22
+self	application		ok	18	4	0	ok	435	errno22
+self	application		ok	12	5	0	ok	138	errno22
+root	usr-bin	powerdatad	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	ASPCarryLog	EPERM	0	0	0	EPERM	0	EPERM
+self	usr-bin	filevaultd	ok	3	3	0	ok	64	errno22
+root	usr-bin	seputil	EPERM	0	0	0	EPERM	0	EPERM
+self	usr-bin	feedbackd	ok	7	7	0	ok	56	errno22
+self	system	PasswordBreachAgent	ok	5	3	0	ok	65	errno22
+self	system	geoanalyticsd	ok	8	7	0	ok	70	errno22
+self	system	amsondevicestoraged	ok	10	8	0	ok	73	errno22
+self	system	PlugInLibraryService	ok	3	3	0	ok	59	errno22
+self	system	storekitagent	ok	19	17	0	ok	86	errno22
+other-user	system	ManagedConfigurationFilesSubscriber	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	ManagementTestSubscriber	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	ManagedAppsSubscriber	EPERM	0	0	0	EPERM	0	EPERM
+root	system	iconservicesagent	EPERM	0	0	0	EPERM	0	EPERM
+root	system	systemmigrationd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	MigrationSubscriber	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	SoftwareUpdateSubscriber	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	ManagedPreferencesSubscriber	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	DiskManagementSubscriber	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	PasscodeSettingsSubscriber	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	LegacyProfilesSubscriber	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	ScreenSharingSubscriber	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	distnoted	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	remotemanagementd	EPERM	0	0	0	EPERM	0	EPERM
+self	system	spotlightknowledged	ok	3	3	0	ok	66	errno22
+self	usr-bin	proactived	ok	9	9	0	ok	79	errno22
+self	system	peopled	ok	5	5	0	ok	97	errno22
+self	system	SafariBookmarksSyncAgent	ok	14	14	0	ok	79	errno22
+self	system	dataaccessd	ok	15	13	0	ok	117	errno22
+self	system	AquaAppearanceHelper	ok	3	3	0	ok	124	errno22
+root	system	CrashReporterSupportHelper	EPERM	0	0	0	EPERM	0	EPERM
+self	usr-bin	GamePolicyAgent	ok	3	3	0	ok	101	errno22
+root	system	ecosystemd	EPERM	0	0	0	EPERM	0	EPERM
+root	system	managedappdistributiond	EPERM	0	0	0	EPERM	0	EPERM
+self	system	managedappdistributionagent	ok	18	16	0	ok	517	errno22
+self	usr-bin	tipsd	ok	13	11	0	ok	85	errno22
+self	system	mdworker	ok	4	4	0	ok	67	errno22
+self	system	progressd	ok	6	6	3	ok	64	errno22
+self	system	CloudKeychainProxy	ok	6	6	0	ok	56	errno22
+self	system	Keychain Circle Notification	ok	3	3	0	ok	98	errno22
+self	system	analyticsagent	ok	3	3	0	ok	63	errno22
+self	system	contactsd	ok	37	37	0	ok	544	errno22
+root	system	XProtectBridgeService	EPERM	0	0	0	EPERM	0	EPERM
+root	system	CloudTelemetryService	EPERM	0	0	0	EPERM	0	EPERM
+self	usr-bin	MTLAssetUpgraderD	ok	3	3	0	ok	65	errno22
+self	system	DiskUnmountWatcher	ok	3	3	0	ok	76	errno22
+self	system	MessagesActionExtension	ok	3	3	0	ok	82	errno22
+self	system	SafariLinkExtension	ok	3	3	0	ok	70	errno22
+self	system	CalendarIntentsExtension	ok	3	3	0	ok	70	errno22
+self	system	SetStoreUpdateService	ok	3	3	0	ok	63	errno22
+self	system	diagnostics_agent	ok	4	3	0	ok	75	errno22
+root	system	SubmitDiagInfo	EPERM	0	0	0	EPERM	0	EPERM
+self	system	ShortcutsViewService	ok	3	3	0	ok	103	errno22
+self	application		ok	1102	974	0	ok	3215	errno22
+root	usr-bin	systemstats	EPERM	0	0	0	EPERM	0	EPERM
+self	application		ok	15	10	0	ok	28116	errno22
+self	application		ok	55	31	0	ok	970	errno22
+self	application		ok	16	12	0	ok	2396	errno22
+self	application		ok	138	112	0	ok	14478	errno22
+self	system	managedcorespotlightd	ok	65	65	0	ok	261	errno22
+root	system	system_installd	EPERM	0	0	0	EPERM	0	EPERM
+self	system	geodMachServiceBridge	ok	3	3	0	ok	56	errno22
+root	system	installd	EPERM	0	0	0	EPERM	0	EPERM
+self	system	IntelligencePlatformComputeService	ok	78	78	0	ok	155	errno22
+root	usr-bin	sysmond	EPERM	0	0	0	EPERM	0	EPERM
+self	system	ProtectedCloudKeySyncing	ok	12	12	0	ok	67	errno22
+self	system	PlugInLibraryService	ok	3	3	0	ok	58	errno22
+self	system	intelligencecontextd	ok	3	3	0	ok	81	errno22
+root	usr-bin	symptomsd-diag	EPERM	0	0	0	EPERM	0	EPERM
+root	system	ContextService	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	assetsubscriptiond	EPERM	0	0	0	EPERM	0	EPERM
+self	system	com.apple.accessibility.mediaaccessibilityd	ok	3	3	0	ok	58	errno22
+self	system	nsattributedstringagent	ok	4	3	0	ok	189	errno22
+other-user	system	com.apple.accessibility.mediaaccessibilityd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	cfprefsd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	nsattributedstringagent	EPERM	0	0	0	EPERM	0	EPERM
+root	system	liquiddetectiond	EPERM	0	0	0	EPERM	0	EPERM
+root	system	backupd-helper	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	spindump	EPERM	0	0	0	EPERM	0	EPERM
+root	system	com.apple.NRD.UpdateBrainService	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	NRDUpdated	EPERM	0	0	0	EPERM	0	EPERM
+self	system	installerauthagent	ok	3	3	0	ok	53	errno22
+other-user	usr-bin	distnoted	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	aneuserd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	online-auth-agent	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	nfcd	EPERM	0	0	0	EPERM	0	EPERM
+self	application		ok	11	7	0	ok	333	errno22
+self	usr-bin	bash	ok	4	4	0	ok	56	errno22
+self	usr-bin	fskit_agent	ok	4	3	0	ok	69	errno22
+other-user	system	AssetCacheLocatorService	EPERM	0	0	0	EPERM	0	EPERM
+self	system	homeeventsd	ok	8	8	0	ok	69	errno22
+self	system	jetpackassetd	ok	3	3	0	ok	66	errno22
+self	system	financed	ok	18	17	0	ok	85	errno22
+other-user	usr-bin	trustd	EPERM	0	0	0	EPERM	0	EPERM
+self	system	WardaSynthesizer	ok	3	3	0	ok	94	errno22
+self	system	MauiAUSP	ok	3	3	0	ok	78	errno22
+self	system	voicebankingd	ok	17	16	0	ok	79	errno22
+self	system	MacinTalkAUSP	ok	3	3	0	ok	94	errno22
+self	system	KonaSynthesizer	ok	3	3	0	ok	93	errno22
+other-user	system	fairplayd	EPERM	0	0	0	EPERM	0	EPERM
+self	usr-bin	promotedcontentd	ok	10	7	0	ok	88	errno22
+other-user	usr-bin	distnoted	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	distnoted	EPERM	0	0	0	EPERM	0	EPERM
+self	system	appstoreagent	ok	25	23	0	ok	662	errno22
+self	system	postersyncd	ok	14	14	0	ok	103	errno22
+self	system	recentsd	ok	7	6	0	ok	71	errno22
+self	usr-bin	keychainsharingmessagingd	ok	3	3	0	ok	66	errno22
+other-user	system	UARPUpdaterServiceUSBPD	EPERM	0	0	0	EPERM	0	EPERM
+self	system	cdpd	ok	3	3	0	ok	59	errno22
+self	system	CloudTelemetryService	ok	9	7	0	ok	87	errno22
+self	system	SiriAUSP	ok	3	3	0	ok	91	errno22
+self	system	Stocks	ok	33	31	0	ok	197	errno22
+root	system	CloudTelemetryService	EPERM	0	0	0	EPERM	0	EPERM
+self	system	ContainerMetadataExtractor	ok	3	3	0	ok	63	errno22
+self	system	universalAccessAuthWarn	ok	3	3	0	ok	119	errno22
+self	usr-bin	inputanalyticsd	ok	3	3	0	ok	63	errno22
+self	system	CloudTelemetryService	ok	9	7	0	ok	73	errno22
+self	system	askpermissiond	ok	13	11	0	ok	71	errno22
+root	usr-bin	rtcreportingd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	distnoted	EPERM	0	0	0	EPERM	0	EPERM
+self	system	com.apple.sbd	ok	8	6	0	ok	127	errno22
+self	system	SoftwareUpdateNotificationManager	ok	3	3	0	ok	111	errno22
+self	application		ok	3	3	0	ok	174	errno22
+self	system	TextInputSwitcher	ok	3	3	0	ok	122	errno22
+self	system	ctkahp	ok	3	3	0	ok	55	errno22
+self	application		ok	22	16	0	ok	19432	errno22
+self	system	contentlinkingd	ok	3	3	0	ok	64	errno22
+self	system	AirPlayUIAgent	ok	3	3	0	ok	108	errno22
+self	system	SafariLaunchAgent	ok	3	3	0	ok	62	errno22
+self	system	heard	ok	17	17	0	ok	115	errno22
+self	system	icdd	ok	13	3	0	ok	63	errno22
+self	system	TextInputMenuAgent	ok	5	5	0	ok	153	errno22
+root	system	ctkahp	EPERM	0	0	0	EPERM	0	EPERM
+self	application		ok	21	15	0	ok	13888	errno22
+self	application		ok	19	13	0	ok	13280	errno22
+self	application		ok	37	32	0	ok	909	errno22
+self	usr-bin	adprivacyd	ok	10	8	0	ok	83	errno22
+self	system	weatherd	ok	4	4	0	ok	68	errno22
+self	system	mdbulkimport	ok	3	3	0	ok	74	errno22
+self	system	axassetsd	ok	6	6	0	ok	81	errno22
+other-user	usr-bin	distnoted	EPERM	0	0	0	EPERM	0	EPERM
+root	system	coresymbolicationd	EPERM	0	0	0	EPERM	0	EPERM
+self	system	UsageTrackingAgent	ok	7	7	0	ok	127	errno22
+self	system	lockdownmoded	ok	3	3	0	ok	59	errno22
+self	system	NewsScoringService	ok	3	3	0	ok	77	errno22
+self	system	ModelCatalogAgent	ok	7	7	0	ok	66	errno22
+self	system	maild	ok	8	8	0	ok	400	errno22
+self	usr-bin	swcd	ok	3	3	0	ok	66	errno22
+root	system	ReportCrash	EPERM	0	0	0	EPERM	0	EPERM
+self	system	com.apple.SafariPlatformSupport.Helper	ok	4	4	0	ok	671	errno22
+self	system	AuthenticationServicesAgent	ok	3	3	0	ok	79	errno22
+self	application		ok	43	19	0	ok	1580	errno22
+self	application		ok	17	12	0	ok	3570	errno22
+self	system	VoiceMemosSettingsWidgetExtension	ok	3	3	0	ok	82	errno22
+self	system	JournalWidgets	ok	3	3	0	ok	110	errno22
+self	system	PodcastsWidget	ok	3	3	0	ok	138	errno22
+other-user	system	IOUserBluetoothSerialDriver	EPERM	0	0	0	EPERM	0	EPERM
+self	system	JournalWidgetsSecure	ok	3	3	0	ok	112	errno22
+self	system	HomeWidget	ok	3	3	0	ok	125	errno22
+self	system	HomeEnergyWidgetsExtension	ok	3	3	0	ok	117	errno22
+other-user	usr-bin	netbiosd	EPERM	0	0	0	EPERM	0	EPERM
+self	application		ok	3	3	0	ok	502	errno22
+self	system	BatteriesAvocadoWidgetExtension	ok	3	3	0	ok	94	errno22
+self	system	FindMyWidgetItems	ok	3	3	0	ok	104	errno22
+self	system	WeatherIntents	ok	3	3	0	ok	76	errno22
+self	system	RecordWidgetExtension	ok	3	3	0	ok	81	errno22
+self	system	CategoriesService	ok	12	11	0	ok	76	errno22
+self	system	PlugInLibraryService	ok	3	3	0	ok	60	errno22
+self	system	ScreenTimeWidgetIntentsExtension	ok	3	3	0	ok	78	errno22
+self	system	NewsTodayIntents	ok	9	8	0	ok	88	errno22
+self	system	MobileTimerIntents	ok	5	5	0	ok	71	errno22
+self	system	TrialArchivingService	ok	4	4	0	ok	75	errno22
+self	system	WorldClockWidget	ok	5	5	0	ok	128	errno22
+self	usr-bin	BTLEServerAgent	ok	4	4	0	ok	64	errno22
+self	system	NewsTag	ok	9	8	0	ok	119	errno22
+self	system	FindMyWidgetPeople	ok	3	3	0	ok	132	errno22
+self	system	AppPredictionIntentsHelperService	ok	3	3	0	ok	69	errno22
+root	system	osanalyticshelper	EPERM	0	0	0	EPERM	0	EPERM
+self	system	UniversalControl	ok	5	5	0	ok	81	errno22
+self	usr-bin	SidecarRelay	ok	3	3	0	ok	65	errno22
+self	system	ScreenTimeWidgetExtension	ok	13	13	0	ok	206	errno22
+self	other		ok	12	4	0	ok	75	errno22
+self	system	FeatureAccessAgent	ok	13	11	0	ok	90	errno22
+root	usr-bin	login	EPERM	0	0	0	EPERM	0	EPERM
+self	user-home		ok	8	2	0	ok	61	errno22
+self	system	StocksWidget	ok	30	27	0	ok	157	errno22
+self	usr-bin	swtransparencyd	ok	11	9	0	ok	77	errno22
+self	system	NewsToday2	ok	13	10	0	ok	138	errno22
+other-user	usr-bin	AssetCache	EPERM	0	0	0	EPERM	0	EPERM
+self	system	AssetCacheLocatorService	ok	4	3	0	ok	68	errno22
+self	system	cloudphotod	ok	12	10	0	ok	69	errno22
+root	usr-bin	ospredictiond	EPERM	0	0	0	EPERM	0	EPERM
+self	system	ContextService	ok	3	3	0	ok	80	errno22
+self	application		ok	3	3	0	ok	69	errno22
+self	system	photoanalysisd	ok	11	11	0	ok	144	errno22
+self	system	amsengagementd	ok	21	19	0	ok	129	errno22
+root	usr-bin	gamepolicyd	EPERM	0	0	0	EPERM	0	EPERM
+root	system	deleted_helper	EPERM	0	0	0	EPERM	0	EPERM
+self	system	WeatherWidget	ok	27	24	0	ok	163	errno22
+self	system	commerce	ok	7	6	0	ok	70	errno22
+self	system	ReportCrash	ok	3	3	0	ok	137	errno22
+self	system	mediaremoteagent	ok	3	3	0	ok	52	errno22
+self	usr-bin	bluetoothuserd	ok	5	5	0	ok	89	errno22
+self	usr-bin	avconferenced	ok	3	3	0	ok	606	errno22
+self	system	iCloudNotificationAgent	ok	13	11	0	ok	77	errno22
+self	system	ScopedBookmarkAgent	ok	3	3	0	ok	72	errno22
+other-user	system	adid	EPERM	0	0	0	EPERM	0	EPERM
+root	system	AppSSODaemon	EPERM	0	0	0	EPERM	0	EPERM
+self	system	ContextStoreAgent	ok	20	20	0	ok	111	errno22
+self	system	WiFiAgent	ok	4	3	0	ok	199	errno22
+self	system	extensionkitservice	ok	3	3	0	ok	68	errno22
+self	system	AppSSOAgent	ok	3	3	0	ok	112	errno22
+self	usr-bin	searchpartyuseragent	ok	20	18	0	ok	233	errno22
+self	usr-bin	frauddefensed	ok	3	3	0	ok	65	errno22
+self	system	photolibraryd	ok	19	19	0	ok	161	errno22
+self	usr-bin	networkserviceproxy	ok	20	8	0	ok	96	errno22
+self	system	amsaccountsd	ok	25	23	0	ok	85	errno22
+self	system	PAH_Extension	ok	3	3	0	ok	100	errno22
+self	system	IMDPersistenceAgent	ok	6	6	0	ok	794	errno22
+self	usr-bin	duetexpertd	ok	40	40	0	ok	173	errno22
+self	usr-bin	triald	ok	9	9	0	ok	81	errno22
+self	system	CursorUIViewService	ok	4	3	0	ok	138	errno22
+self	system	mediaanalysisd	ok	22	22	0	ok	144	errno22
+self	system	imklaunchagent	ok	3	3	0	ok	74	errno22
+self	system	pbs	ok	3	3	0	ok	64	errno22
+self	usr-bin	milod	ok	10	10	0	ok	89	errno22
+self	system	com.apple.geod	ok	15	13	0	ok	86	errno22
+self	usr-bin	appleaccountd	ok	13	11	0	ok	129	errno22
+self	system	useractivityd	ok	3	3	0	ok	63	errno22
+self	system	com.apple.dock.external.extra.arm64	ok	3	3	0	ok	124	errno22
+self	system	com.apple.dock.extra	ok	3	3	0	ok	110	errno22
+self	usr-bin	spotlightknowledged.updater	ok	37	37	0	ok	367	errno22
+self	system	com.apple.CloudDocs.iCloudDriveFileProvider	ok	4	3	0	ok	65	errno22
+self	system	Spotlight	ok	32	30	0	ok	1720	errno22
+self	system	liveactivitiesd	ok	7	6	0	ok	73	errno22
+self	system	akd	ok	19	18	0	ok	86	errno22
+self	system	CMFSyncAgent	ok	3	3	0	ok	58	errno22
+self	system	StatusKitAgent	ok	14	13	0	ok	162	errno22
+self	system	UIKitSystem	ok	6	6	0	ok	98	errno22
+other-user	usr-bin	nearbyd	EPERM	0	0	0	EPERM	0	EPERM
+self	system	deleted	ok	3	3	0	ok	80	errno22
+self	system	communicationtrustd	ok	3	3	0	ok	95	errno22
+self	system	corespotlightd	ok	117	117	0	ok	1083	errno22
+other-user	usr-bin	oahd	EPERM	0	0	0	EPERM	0	EPERM
+self	system	fileproviderd	ok	24	21	0	ok	92	errno22
+self	system	chronod	ok	11	9	0	ok	159	errno22
+self	usr-bin	replayd	ok	7	7	0	ok	116	errno22
+self	system	WallpaperAerialsExtension	ok	6	4	0	ok	139	errno22
+self	system	AudioComponentRegistrar	ok	25	22	0	ok	62	errno22
+root	usr-bin	systemsoundserverd	EPERM	0	0	0	EPERM	0	EPERM
+self	system	mobiletimerd	ok	6	6	0	ok	69	errno22
+self	usr-bin	intelligentroutingd	ok	6	6	0	ok	69	errno22
+self	system	AMPDeviceDiscoveryAgent	ok	7	3	0	ok	96	errno22
+self	system	suggestd	ok	54	54	0	ok	191	errno22
+self	system	bird	ok	18	17	0	ok	138	errno22
+self	system	iconservicesagent	ok	13	12	0	ok	290	errno22
+self	system	sociallayerd	ok	3	3	0	ok	86	errno22
+self	system	ViewBridgeAuxiliary	ok	3	3	0	ok	73	errno22
+self	system	calaccessd	ok	4	3	0	ok	103	errno22
+root	usr-bin	automountd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	countryd	EPERM	0	0	0	EPERM	0	EPERM
+self	system	com.apple.quicklook.ThumbnailsAgent	ok	12	12	9	ok	601	errno22
+self	system	NotificationCenter	ok	5	5	0	ok	270	errno22
+self	system	QuickLookUIService	ok	7	7	0	ok	1058	errno22
+root	usr-bin	wifianalyticsd	EPERM	0	0	0	EPERM	0	EPERM
+self	system	siriactionsd	ok	42	40	0	ok	304	errno22
+self	system	WallpaperAgent	ok	3	3	0	ok	116	errno22
+self	system	AccessibilityUIServer	ok	3	3	0	ok	150	errno22
+root	usr-bin	filecoordinationd	EPERM	0	0	0	EPERM	0	EPERM
+self	system	Finder	ok	12	10	0	ok	898	errno22
+self	system	SystemUIServer	ok	3	3	0	ok	122	errno22
+self	system	followupd	ok	4	4	0	ok	58	errno22
+self	system	ControlCenter	ok	20	11	0	ok	398	errno22
+self	system	Dock	ok	5	4	0	ok	270	errno22
+self	system	imagent	ok	10	9	0	ok	733	errno22
+self	system	sharedfilelistd	ok	3	3	0	ok	91	errno22
+self	system	fontworker	ok	3	3	0	ok	66	errno22
+self	usr-bin	findmylocateagent	ok	18	18	0	ok	111	errno22
+self	application		ok	49	37	0	ok	491	errno22
+self	system	ManagedSettingsAgent	ok	3	3	0	ok	64	errno22
+root	usr-bin	aned	EPERM	0	0	0	EPERM	0	EPERM
+self	usr-bin	ContinuityCaptureAgent	ok	3	3	0	ok	78	errno22
+self	usr-bin	pkd	ok	3	3	0	ok	70	errno22
+other-user	system	ctkd	EPERM	0	0	0	EPERM	0	EPERM
+self	system	coreauthd	ok	3	3	0	ok	76	errno22
+self	usr-bin	transparencyd	ok	22	21	0	ok	265	errno22
+self	usr-bin	dmd	ok	10	9	6	ok	72	errno22
+self	system	syncdefaultsd	ok	17	17	0	ok	91	errno22
+self	system	ctkd	ok	3	3	0	ok	64	errno22
+self	system	donotdisturbd	ok	12	10	0	ok	114	errno22
+self	system	fontd	ok	47	46	0	ok	76	errno22
+self	system	ScreenTimeAgent	ok	22	21	18	ok	171	errno22
+self	system	audioaccessoryd	ok	5	4	0	ok	88	errno22
+self	system	parsecd	ok	6	5	0	ok	74	errno22
+self	system	itunescloudd	ok	17	14	0	ok	78	errno22
+self	system	callservicesd	ok	7	7	0	ok	931	errno22
+self	system	usernotificationsd	ok	3	3	0	ok	70	errno22
+self	usr-bin	secinitd	ok	3	3	0	ok	67	errno22
+self	application		ok	221	201	0	ok	8140	errno22
+self	usr-bin	sharingd	ok	22	5	0	ok	511	errno22
+self	system	cloudd	ok	11	9	0	ok	107	errno22
+self	system	familycircled	ok	13	11	0	ok	77	errno22
+self	usr-bin	routined	ok	27	26	22	ok	343	errno22
+self	system	lockoutagent	ok	3	3	0	ok	66	errno22
+self	system	CoreLocationAgent	ok	3	3	0	ok	123	errno22
+other-user	usr-bin	distnoted	EPERM	0	0	0	EPERM	0	EPERM
+self	system	assistant_cdmd	ok	5	5	0	ok	69	errno22
+self	usr-bin	siriknowledged	ok	5	5	0	ok	106	errno22
+self	system	homed	ok	35	33	0	ok	335	errno22
+self	usr-bin	usernoted	ok	7	6	0	ok	124	errno22
+self	system	APFSUserAgent	ok	3	3	0	ok	58	errno22
+self	system	identityservicesd	ok	50	15	0	ok	1043	errno22
+self	system	CommCenter	ok	8	3	0	ok	554	errno22
+self	usr-bin	nsurlsessiond	ok	10	6	3	ok	90	errno22
+self	system	com.apple.hiservices-xpcservice	ok	3	3	0	ok	58	errno22
+self	system	talagentd	ok	21	21	0	ok	129	errno22
+self	usr-bin	neagent	ok	3	3	0	ok	63	errno22
+self	system	accountsd	ok	15	15	0	ok	407	errno22
+self	usr-bin	trustd	ok	25	23	0	ok	88	errno22
+self	system	tccd	ok	4	4	0	ok	76	errno22
+self	system	AccessibilityVisualsAgent	ok	3	3	0	ok	131	errno22
+self	usr-bin	findmydevice-user-agent	ok	4	4	0	ok	56	errno22
+self	usr-bin	rapportd	ok	26	3	0	ok	347	errno22
+self	system	BackgroundTaskManagementAgent	ok	3	3	0	ok	105	errno22
+root	usr-bin	wifip2pd	EPERM	0	0	0	EPERM	0	EPERM
+self	usr-bin	linkd	ok	19	18	0	ok	155	errno22
+self	usr-bin	lsd	ok	3	3	0	ok	106	errno22
+root	usr-bin	findmydeviced	EPERM	0	0	0	EPERM	0	EPERM
+self	system	BiomeAgent	ok	15	15	0	ok	81	errno22
+self	usr-bin	UserEventAgent	ok	217	207	1	ok	216	errno22
+self	usr-bin	containermanagerd	ok	3	3	0	ok	56	errno22
+self	system	WindowManager	ok	4	4	0	ok	183	errno22
+self	usr-bin	pboard	ok	4	4	0	ok	64	errno22
+self	system	generativeexperiencesd	ok	10	9	0	ok	71	errno22
+self	system	corespeechd	ok	4	4	0	ok	79	errno22
+self	system	assistantd	ok	26	24	0	ok	119	errno22
+self	usr-bin	knowledge-agent	ok	18	18	0	ok	136	errno22
+self	system	CoreServicesUIAgent	ok	3	3	0	ok	181	errno22
+self	usr-bin	universalaccessd	ok	3	3	0	ok	117	errno22
+self	system	TrustedPeersHelper	ok	6	6	0	ok	103	errno22
+other-user	usr-bin	distnoted	EPERM	0	0	0	EPERM	0	EPERM
+root	system	corekdld	EPERM	0	0	0	EPERM	0	EPERM
+self	usr-bin	secd	ok	23	22	0	ok	633	errno22
+self	usr-bin	cfprefsd	ok	4	4	0	ok	105	errno22
+self	usr-bin	distnoted	ok	4	3	0	ok	55	errno22
+root	system	com.apple.MobileSoftwareUpdate.UpdateBrainService	EPERM	0	0	0	EPERM	0	EPERM
+root	system	coreauthd	EPERM	0	0	0	EPERM	0	EPERM
+root	system	CategoriesService	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	containermanagerd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	cfprefsd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	distnoted	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	com.apple.geod	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	com.apple.AppleUserHIDDrivers	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	distnoted	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	distnoted	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	com.apple.DriverKit-IOUserDockChannelSerial	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	com.apple.DriverKit-AppleBCMWLAN	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	BTLEServer	EPERM	0	0	0	EPERM	0	EPERM
+root	system	suhelperd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	triald_system	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	softwareupdated	EPERM	0	0	0	EPERM	0	EPERM
+root	system	modelcatalogd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	searchpartyd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	mds_stores	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	modelmanagerd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	appleeventsd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	containermanagerd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	audioanalyticsd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	mobileactivationd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	com.apple.audio.Core-Audio-Driver-Service.helper	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	com.apple.audio.Core-Audio-Driver-Service.helper	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	containermanagerd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	com.apple.audio.Core-Audio-Driver-Service.helper	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	audioclocksyncd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	UVCAssistant	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	cameracaptured	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	com.apple.cmio.videodriverkithostextension	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	storagekitd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	appleh13camerad	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	cfprefsd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	softwareupdated	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	iconservicesd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	accessoryupdaterd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	distnoted	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	distnoted	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	com.apple.geod	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	analyticsd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	WirelessRadioManagerd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	mDNSResponderHelper	EPERM	0	0	0	EPERM	0	EPERM
+root	system	cloudd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	audiomxd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	findmybeaconingd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	com.apple.audio.Core-Audio-Driver-Service.helper	EPERM	0	0	0	EPERM	0	EPERM
+root	system	backupd	EPERM	0	0	0	EPERM	0	EPERM
+root	system	backgroundtaskmanagementd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	distnoted	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	distnoted	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	syspolicyd	EPERM	0	0	0	EPERM	0	EPERM
+root	system	com.apple.CodeSigningHelper	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	mDNSResponder	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	distnoted	EPERM	0	0	0	EPERM	0	EPERM
+root	system	sysextd	EPERM	0	0	0	EPERM	0	EPERM
+root	system	authd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	symptomsd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	mobileassetd	EPERM	0	0	0	EPERM	0	EPERM
+root	system	PerfPowerTelemetryClientRegistrationService	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	biomed	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	airportd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	eligibilityd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	socketfilterfw	EPERM	0	0	0	EPERM	0	EPERM
+root	system	systemstatusd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	coreaudiod	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	nsurlsessiond	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	biometrickitd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	locationd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	nehelper	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	lsd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	PowerUIAgent	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	trustdFileHelper	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	apfsd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	containermanagerd_system	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	securityd_system	EPERM	0	0	0	EPERM	0	EPERM
+root	system	coreservicesd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	powerexperienced	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	runningboardd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	fskitd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	corespeechd_system	EPERM	0	0	0	EPERM	0	EPERM
+other-user	library-apple	usbmuxd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	distnoted	EPERM	0	0	0	EPERM	0	EPERM
+other-user	usr-bin	timed	EPERM	0	0	0	EPERM	0	EPERM
+self	system	loginwindow	ok	3	3	0	ok	212	errno22
+root	usr-bin	cfprefsd	EPERM	0	0	0	EPERM	0	EPERM
+other-user	system	WindowServer	EPERM	0	0	0	EPERM	0	EPERM
+root	system	tccd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	logd_helper	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	IOMFB_bics_daemon	EPERM	0	0	0	EPERM	0	EPERM
+root	system	contextstored	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	coreduetd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	endpointsecurityd	EPERM	0	0	0	EPERM	0	EPERM
+root	system	launchservicesd	EPERM	0	0	0	EPERM	0	EPERM
+root	system	revisiond	EPERM	0	0	0	EPERM	0	EPERM
+root	system	mediaremoted	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	usermanagerd	EPERM	0	0	0	EPERM	0	EPERM
+root	system	com.apple.cmio.registerassistantservice	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	systemstats	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	nesessionmanager	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	smd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	dasd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	autofsd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	aslmanager	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	securityd	EPERM	0	0	0	EPERM	0	EPERM
+root	system	apsd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	opendirectoryd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	keybagd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	sandboxd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	bluetoothd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	KernelEventAgent	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	syslogd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	diskarbitrationd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	AirPlayXPCHelper	EPERM	0	0	0	EPERM	0	EPERM
+root	system	fseventsd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	UserEventAgent	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	corebrightnessd	EPERM	0	0	0	EPERM	0	EPERM
+root	system	logind	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	corerepaird	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	xprotectd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	logd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	thermalmonitord	EPERM	0	0	0	EPERM	0	EPERM
+root	system	mds	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	kernelmanagerd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	notifyd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	watchdogd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	remoted	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	amfid	EPERM	0	0	0	EPERM	0	EPERM
+root	system	powerd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	configd	EPERM	0	0	0	EPERM	0	EPERM
+root	usr-bin	launchd	EPERM	0	0	0	EPERM	0	EPERM

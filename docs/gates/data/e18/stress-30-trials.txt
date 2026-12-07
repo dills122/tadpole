@@ -1,0 +1,2 @@
+stress: 30 trials in 69.5s; writes attempted 30, acknowledged 30, lost 0; swap-backs 8, new copy kept after an edit 1, conflicts 0; outcomes [("shared", 21), ("skipped:ChangedDuringSwap", 2), ("skipped:NotIdle", 7)]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 432 filtered out; finished in 70.05s

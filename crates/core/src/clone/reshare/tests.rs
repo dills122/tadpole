@@ -1391,6 +1391,934 @@ fn an_unflushed_store_through_a_closed_descriptor_mapping_is_not_lost() {
 }
 
 // ---------------------------------------------------------------------------
+// E18: a writable mapping held by another process, with and without msync
+// ---------------------------------------------------------------------------
+
+/// A writer in its own process (this test binary run again, see
+/// [`e18_mmap_child`]). It maps a file writable and shared, closes the
+/// descriptor, keeps the mapping, and stores a marker only when told to. The
+/// parent and the child talk through marker files in a control directory, so no
+/// delay is guessed and no pipe is inherited by anything else.
+struct MapChild {
+    child: Mutex<std::process::Child>,
+    ctl: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+const E18_CTL: &str = "TREEPOOL_E18_CTL";
+const E18_FILE: &str = "TREEPOOL_E18_FILE";
+const E18_MARKER: &str = "TREEPOOL_E18_MARKER";
+const E18_OFFSET: &str = "TREEPOOL_E18_OFFSET";
+const E18_MSYNC: &str = "TREEPOOL_E18_MSYNC";
+
+fn wait_for(path: &Path) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !path.exists() {
+        assert!(Instant::now() < end, "timed out waiting for {path:?}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+impl MapChild {
+    /// Starts the writer for `file`. It does nothing until told.
+    fn start(file: &Path, marker: &[u8], offset: usize, msync: bool) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let ctl = dir.path().to_path_buf();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+                "e18_mmap_child",
+            ])
+            .env(E18_CTL, &ctl)
+            .env(E18_FILE, file)
+            .env(E18_MARKER, String::from_utf8_lossy(marker).as_ref())
+            .env(E18_OFFSET, offset.to_string())
+            .env(E18_MSYNC, if msync { "1" } else { "0" })
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_for(&ctl.join("up"));
+        Self {
+            child: Mutex::new(child),
+            ctl,
+            _dir: dir,
+        }
+    }
+
+    fn step(&self, cmd: &str, done: &str) {
+        fs::write(self.ctl.join(cmd), b"").unwrap();
+        wait_for(&self.ctl.join(done));
+    }
+
+    /// Maps the file writable and closes the descriptor.
+    fn map(&self) {
+        self.step("map", "mapped");
+    }
+
+    fn pid(&self) -> i32 {
+        self.child.lock().unwrap().id() as i32
+    }
+
+    /// Stores the marker through the mapping (flushing it if asked to).
+    fn store(&self) {
+        self.step("store", "stored");
+    }
+
+    /// Lets the child exit and waits for it.
+    fn exit(&self) {
+        fs::write(self.ctl.join("exit"), b"").unwrap();
+        let status = self.child.lock().unwrap().wait().unwrap();
+        assert!(status.success(), "the child failed");
+    }
+}
+
+impl Drop for MapChild {
+    fn drop(&mut self) {
+        let mut c = self
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+}
+
+/// The child half of [`MapChild`]. An ordinary test run skips it (ignored); it
+/// does nothing unless its control directory is in the environment.
+#[test]
+#[ignore = "child process of the E18 mapping tests"]
+fn e18_mmap_child() {
+    use std::os::fd::AsRawFd;
+    let Some(ctl) = std::env::var_os(E18_CTL).map(PathBuf::from) else {
+        return;
+    };
+    let file = PathBuf::from(std::env::var_os(E18_FILE).unwrap());
+    let marker = std::env::var(E18_MARKER).unwrap().into_bytes();
+    let offset: usize = std::env::var(E18_OFFSET).unwrap().parse().unwrap();
+    let msync = std::env::var(E18_MSYNC).as_deref() == Ok("1");
+    let touch = |n: &str| fs::write(ctl.join(n), b"").unwrap();
+    let wait = |n: &str| {
+        let end = Instant::now() + Duration::from_secs(120);
+        while !ctl.join(n).exists() {
+            assert!(Instant::now() < end, "the parent went away");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    touch("up");
+    wait("map");
+    let either = |a: &str, b: &str| {
+        let end = Instant::now() + Duration::from_secs(120);
+        while !ctl.join(a).exists() && !ctl.join(b).exists() {
+            assert!(Instant::now() < end, "the parent went away");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&file)
+        .unwrap();
+    let len = f.metadata().unwrap().len() as usize;
+    // SAFETY: shared writable mapping of `len` bytes of a file this process opened.
+    let map = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            f.as_raw_fd(),
+            0,
+        )
+    };
+    assert_ne!(map, libc::MAP_FAILED, "mmap failed");
+    drop(f); // the descriptor is gone; the mapping stays
+    touch("mapped");
+    either("store", "exit");
+    if ctl.join("store").exists() {
+        // SAFETY: `offset + marker.len()` is inside the `len` byte mapping.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                marker.as_ptr(),
+                map.cast::<u8>().add(offset),
+                marker.len(),
+            );
+            if msync {
+                assert_eq!(libc::msync(map, len, libc::MS_SYNC), 0);
+            }
+        }
+        touch("stored");
+    }
+    wait("exit");
+    // Exit without `munmap` when not flushing: dirty pages stay with the file.
+    if msync {
+        // SAFETY: the region mapped above, once.
+        unsafe { libc::munmap(map, len) };
+    }
+}
+
+/// Does `pid` still have an open descriptor on the file `id`? A probe that
+/// claims "closed descriptor" must show this is false before it scans.
+fn pid_has_fd_on(pid: i32, id: FileId) -> bool {
+    let Ok(Some(fds)) = list_fds(pid) else {
+        return false;
+    };
+    fds.iter()
+        .filter(|f| f.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32)
+        .any(|fd| {
+            // SAFETY: plain data; all-zero is valid.
+            let mut info: VnodeFdInfo = unsafe { std::mem::zeroed() };
+            let size = std::mem::size_of::<VnodeFdInfo>() as libc::c_int;
+            // SAFETY: `info` is `size` writable bytes.
+            let got = unsafe {
+                libc::proc_pidfdinfo(
+                    pid,
+                    fd.proc_fd,
+                    PROC_PIDFDVNODEINFO,
+                    (&raw mut info).cast(),
+                    size,
+                )
+            };
+            got == size && (info.pvi.vi_stat.vst_dev, info.pvi.vi_stat.vst_ino) == id
+        })
+}
+
+const MAP_MARKER: &[u8] = b"<e18-marker>";
+const MAP_OFFSET: usize = 1_000;
+
+fn with_marker(base: &[u8]) -> Vec<u8> {
+    let mut want = base.to_vec();
+    want[MAP_OFFSET..MAP_OFFSET + MAP_MARKER.len()].copy_from_slice(MAP_MARKER);
+    want
+}
+
+/// When the writer stores, relative to the re-share.
+#[derive(Clone, Copy, Debug)]
+enum Store {
+    /// Inside the grace period: a flushed store moves size, mtime or ctime and
+    /// the stat check sees it; an unflushed one only the scan sees.
+    InWindow,
+    /// Only after `reshare` returned, as the backlog specifies: nothing at all
+    /// changed during the operation, so only the scan can see the mapping.
+    AfterReturn,
+}
+
+/// Rollback. The writer maps the file just before the swap (so the scan before
+/// the swap saw nothing), the swap happens, and the final scan must see the
+/// mapping and undo the swap. The writer stores (see [`Store`]) and exits after
+/// `reshare` returned; its store is in the file at the path.
+fn mapping_rollback(msync: bool, when: Store) {
+    let s = setup("e18-rollback", yes());
+    let c = s.duplicate(A);
+    let original_ino = fs::metadata(s.path(A)).unwrap().ino();
+    let w = Arc::new(MapChild::start(&s.path(A), MAP_MARKER, MAP_OFFSET, msync));
+    let w2 = Arc::clone(&w);
+    set_hook(&s, move |phase, _| match phase {
+        Phase::BeforeSwap => w2.map(),
+        Phase::AfterSwap if matches!(when, Store::InWindow) => w2.store(),
+        _ => {}
+    });
+    let out = s.reshare(&c);
+    if matches!(when, Store::AfterReturn) {
+        w.store();
+    }
+    w.exit();
+    // Which check fires first depends on the writer: a flushed store moves size,
+    // mtime or ctime (`ChangedDuringSwap`), an unflushed one only the scan sees
+    // (`NotIdle`). Either way the swap is undone.
+    assert!(
+        matches!(
+            out,
+            ReshareOutcome::Skipped {
+                reason: SkipReason::NotIdle | SkipReason::ChangedDuringSwap
+            }
+        ),
+        "msync {msync}, {when:?}: the swap must have been undone, got {out:?}"
+    );
+    if matches!(when, Store::AfterReturn) {
+        assert_eq!(
+            out,
+            ReshareOutcome::Skipped {
+                reason: SkipReason::NotIdle
+            },
+            "nothing changed in the window, so only the scan can have refused"
+        );
+    }
+    eprintln!("e18 rollback, msync {msync}, {when:?}: reshare returned {out:?}");
+    assert_eq!(fs::metadata(s.path(A)).unwrap().ino(), original_ino);
+    assert!(
+        s.copies(A).contains(&with_marker(&a_bytes())),
+        "msync {msync}, {when:?}: the store through the mapping is not in the file at the path"
+    );
+    assert_eq!(s.leftovers(), Vec::<String>::new());
+}
+
+#[test]
+fn a_mapping_in_another_process_undoes_the_swap_and_its_store_survives_with_msync() {
+    mapping_rollback(true, Store::InWindow);
+}
+
+#[test]
+fn a_mapping_in_another_process_undoes_the_swap_and_its_store_survives_without_msync() {
+    mapping_rollback(false, Store::InWindow);
+}
+
+/// The backlog's case: the marker is written only after the operation returned.
+#[test]
+fn a_store_after_the_operation_returned_survives_a_rollback_with_msync() {
+    mapping_rollback(true, Store::AfterReturn);
+}
+
+#[test]
+fn a_store_after_the_operation_returned_survives_a_rollback_without_msync() {
+    mapping_rollback(false, Store::AfterReturn);
+}
+
+/// A mapping that exists before the re-share starts: the scan before the swap
+/// sees it, nothing is cloned or swapped, and the store after the return lands
+/// at the path.
+fn mapping_held_before_the_operation(msync: bool) {
+    let s = setup("e18-held-before", yes());
+    let c = s.duplicate(A);
+    let w = MapChild::start(&s.path(A), MAP_MARKER, MAP_OFFSET, msync);
+    w.map();
+    let out = s.reshare(&c);
+    w.store();
+    w.exit();
+    assert_eq!(
+        out,
+        ReshareOutcome::Skipped {
+            reason: SkipReason::NotIdle
+        },
+        "msync {msync}"
+    );
+    assert_eq!(fs::read(s.path(A)).unwrap(), with_marker(&a_bytes()));
+    assert_eq!(s.leftovers(), Vec::<String>::new());
+}
+
+#[test]
+fn a_mapping_held_before_the_operation_stops_it_with_msync() {
+    mapping_held_before_the_operation(true);
+}
+
+#[test]
+fn a_mapping_held_before_the_operation_stops_it_without_msync() {
+    mapping_held_before_the_operation(false);
+}
+
+/// The strict default and a process the kernel will not describe (modelled by a
+/// scan that reports one unreadable process and no holder). The mapping exists,
+/// the scan cannot say whether it is ours, so nothing is touched.
+#[test]
+fn strict_refuses_when_a_mapping_may_hide_in_an_undescribable_process() {
+    use crate::clone::reshare::HolderScan;
+    let s = setup("e18-strict", yes());
+    let c = s.duplicate(A);
+    let w = MapChild::start(&s.path(A), MAP_MARKER, MAP_OFFSET, false);
+    w.map();
+    let strict =
+        s.fx.backend()
+            .with_reshare_config(ReshareConfig {
+                ignore_unreadable: false,
+                ..fast()
+            })
+            .with_idle_check(yes());
+    strict.set_scan_override(Box::new(|_, ignore| HolderScan {
+        held: Default::default(),
+        broken: false,
+        unreadable: 1,
+        ignore_unreadable: ignore,
+    }));
+    let out = strict.reshare(&c, &c.observed).unwrap();
+    w.store();
+    w.exit();
+    assert_eq!(
+        out,
+        ReshareOutcome::Skipped {
+            reason: SkipReason::IdleUnknown
+        }
+    );
+    assert_eq!(fs::read(s.path(A)).unwrap(), with_marker(&a_bytes()));
+    assert_eq!(s.leftovers(), Vec::<String>::new());
+}
+
+/// **The blind spot, pinned as a known limit (E18 evidence, not a product
+/// behaviour).** The lenient policy (`ignore_unreadable`) treats a process the
+/// kernel will not describe as not ours. If such a process holds the mapping,
+/// no check sees it (size, mtime and ctime did not move, the bytes are
+/// unchanged), the original is deleted, and a store after the return lands on
+/// the unlinked inode. This test models the process by a scan that finds
+/// nothing, and asserts the loss, so that anyone who enables the lenient
+/// policy in the product has to delete this test and answer for it. Re-share is
+/// off in the product and the default is strict (the test above).
+#[test]
+fn blind_spot_lenient_policy_loses_a_store_from_a_process_the_scan_cannot_describe() {
+    use crate::clone::reshare::HolderScan;
+    let s = setup("e18-blind-spot", yes());
+    let c = s.duplicate(A);
+    s.b.set_scan_override(Box::new(|_, ignore| HolderScan {
+        held: Default::default(),
+        broken: false,
+        unreadable: 1,
+        ignore_unreadable: ignore,
+    }));
+    let w = Arc::new(MapChild::start(&s.path(A), MAP_MARKER, MAP_OFFSET, true));
+    w.map();
+    let out = s.reshare(&c);
+    w.store();
+    w.exit();
+    assert!(
+        matches!(out, ReshareOutcome::Shared { .. }),
+        "the blind spot needs the swap to complete: {out:?}"
+    );
+    assert!(
+        !s.copies(A).contains(&with_marker(&a_bytes())),
+        "the lenient policy lost the store (this is the documented blind spot); if this fails the engine got safer, update E18"
+    );
+}
+
+/// Forward swap, writer after. Nothing is mapped while the re-share runs, so it
+/// completes and the original is deleted. A writer that maps and stores after
+/// it returned writes into the shared file at the path: it lands there, and the
+/// file it was cloned from is untouched (copy on write).
+fn mapping_after_a_completed_swap(msync: bool) {
+    let s = setup("e18-forward", yes());
+    let c = s.duplicate(A);
+    let out = s.reshare(&c);
+    assert!(
+        matches!(out, ReshareOutcome::Shared { .. }),
+        "msync {msync}: {out:?}"
+    );
+    let w = MapChild::start(&s.path(A), MAP_MARKER, MAP_OFFSET, msync);
+    w.map();
+    w.store();
+    w.exit();
+    assert_eq!(
+        fs::read(s.path(A)).unwrap(),
+        with_marker(&a_bytes()),
+        "msync {msync}"
+    );
+    assert_eq!(
+        fs::read(s.fx.main.join(A)).unwrap(),
+        a_bytes(),
+        "msync {msync}: the store reached the file this one was cloned from"
+    );
+}
+
+#[test]
+fn a_mapping_made_after_the_swap_completed_writes_to_the_path_with_msync() {
+    mapping_after_a_completed_swap(true);
+}
+
+#[test]
+fn a_mapping_made_after_the_swap_completed_writes_to_the_path_without_msync() {
+    mapping_after_a_completed_swap(false);
+}
+
+/// Forward swap, writer inside. The writer maps the new copy (the file at the
+/// path) after the swap and stores after `reshare` returned. Whatever the
+/// outcome, the store must be in the file at the path or in a kept copy.
+fn mapping_of_the_new_copy(msync: bool) {
+    let s = setup("e18-new-copy", yes());
+    let c = s.duplicate(A);
+    let w = Arc::new(MapChild::start(&s.path(A), MAP_MARKER, MAP_OFFSET, msync));
+    let w2 = Arc::clone(&w);
+    set_hook(&s, move |phase, _| {
+        if phase == Phase::AfterSwap {
+            w2.map();
+        }
+    });
+    let out = s.reshare(&c);
+    eprintln!("e18 mapping of the new copy, msync {msync}: reshare returned {out:?}");
+    w.store();
+    w.exit();
+    assert!(
+        s.copies(A).contains(&with_marker(&a_bytes())),
+        "msync {msync}: the store is nowhere; reshare said {out:?}"
+    );
+    assert_eq!(
+        fs::read(s.fx.main.join(A)).unwrap(),
+        a_bytes(),
+        "msync {msync}: the store reached the base file"
+    );
+}
+
+#[test]
+fn a_mapping_of_the_new_copy_never_loses_its_store_with_msync() {
+    mapping_of_the_new_copy(true);
+}
+
+#[test]
+fn a_mapping_of_the_new_copy_never_loses_its_store_without_msync() {
+    mapping_of_the_new_copy(false);
+}
+
+/// The blind spot the idle gate documents, and what covers it. A mapping whose
+/// descriptor is closed is not an open file, so the idle detector (item 1.9)
+/// does not see it; the per-file scan of this module does. The detector's
+/// answers are printed (they are data for the E18 evidence), not asserted: the
+/// strict one may also be `Unknown` on this machine for unrelated reasons.
+#[test]
+fn the_scan_sees_a_closed_descriptor_mapping_the_idle_detector_does_not() {
+    let s = setup("e18-blind", yes());
+    let w = MapChild::start(&s.path(A), MAP_MARKER, MAP_OFFSET, true);
+    w.map();
+    std::thread::sleep(Duration::from_millis(20));
+    let strict = idle::is_idle(&s.view.path, Duration::ZERO);
+    let lenient = idle::is_idle_with_policy(
+        &s.view.path,
+        Duration::ZERO,
+        IdlePolicy::IgnoreUnreadableOtherUid,
+    );
+    eprintln!("e18 idle detector with a closed-fd mapping present: strict {strict:?}, lenient {lenient:?}");
+    let id = file_id(&snap(&s.path(A)).unwrap());
+    assert!(
+        !pid_has_fd_on(w.pid(), id),
+        "the writer must hold no descriptor on the file, or this tests the descriptor scan"
+    );
+    let ids: HashSet<FileId> = std::iter::once(id).collect();
+    let scan = scan_holders(&ids, true);
+    w.exit();
+    assert!(!scan.broken);
+    assert!(
+        scan.held.contains(&id),
+        "the scan did not see a writable mapping in another process"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// E18 recorder: which processes libproc cannot describe on this Mac
+// ---------------------------------------------------------------------------
+
+fn errno_name(e: i32) -> String {
+    match e {
+        0 => "ok".into(),
+        libc::EPERM => "EPERM".into(),
+        libc::EACCES => "EACCES".into(),
+        libc::ESRCH => "ESRCH".into(),
+        libc::ENOENT => "ENOENT".into(),
+        libc::EBADF => "EBADF".into(),
+        other => format!("errno{other}"),
+    }
+}
+
+/// Where a process's executable lives, as a class. Names are written only for
+/// system classes (Apple's own daemons); anything else is a class label only.
+fn path_class(pid: i32) -> (&'static str, String) {
+    let mut buf = vec![0u8; 4096];
+    // SAFETY: `buf` is 4096 writable bytes and that is the size passed.
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        return ("no-path", String::new());
+    }
+    let p = String::from_utf8_lossy(&buf[..n as usize]).into_owned();
+    let class = if p.starts_with("/System/") {
+        "system"
+    } else if p.starts_with("/usr/") || p.starts_with("/bin/") || p.starts_with("/sbin/") {
+        "usr-bin"
+    } else if p.starts_with("/Library/Apple/") {
+        "library-apple"
+    } else if p.starts_with("/Applications/") {
+        "application"
+    } else if p.starts_with("/Users/") {
+        "user-home"
+    } else {
+        "other"
+    };
+    let name = if matches!(class, "system" | "usr-bin" | "library-apple") {
+        Path::new(&p)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    (class, name)
+}
+
+struct PidRow {
+    class: &'static str,
+    name: String,
+    owner: &'static str,
+    listfds: String,
+    fds: usize,
+    vnode_fds: usize,
+    fdinfo_eperm: usize,
+    region_first: String,
+    regions: usize,
+    region_end: String,
+}
+
+/// What each libproc call the scan makes does for `pid`.
+fn probe_pid(pid: i32, me: u32) -> PidRow {
+    let (class, name) = path_class(pid);
+    let owner = match owner_of(pid) {
+        Some(u) if u == me => "self",
+        Some(0) => "root",
+        Some(_) => "other-user",
+        None => "unknown",
+    };
+    let mut row = PidRow {
+        class,
+        name,
+        owner,
+        listfds: "ok".into(),
+        fds: 0,
+        vnode_fds: 0,
+        fdinfo_eperm: 0,
+        region_first: "ok".into(),
+        regions: 0,
+        region_end: "ok".into(),
+    };
+    match list_fds(pid) {
+        Ok(Some(fds)) => {
+            row.fds = fds.len();
+            for fd in fds
+                .iter()
+                .filter(|f| f.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32)
+            {
+                row.vnode_fds += 1;
+                // SAFETY: plain data; all-zero is valid.
+                let mut info: VnodeFdInfo = unsafe { std::mem::zeroed() };
+                let size = std::mem::size_of::<VnodeFdInfo>() as libc::c_int;
+                clear_errno();
+                // SAFETY: `info` is `size` writable bytes.
+                let got = unsafe {
+                    libc::proc_pidfdinfo(
+                        pid,
+                        fd.proc_fd,
+                        PROC_PIDFDVNODEINFO,
+                        (&raw mut info).cast(),
+                        size,
+                    )
+                };
+                if got != size && matches!(libproc_errno(), libc::EPERM | libc::EACCES) {
+                    row.fdinfo_eperm += 1;
+                }
+            }
+        }
+        Ok(None) => row.listfds = "ESRCH".into(),
+        Err(e) => row.listfds = errno_name(e),
+    }
+    let mut addr: u64 = 0;
+    loop {
+        // SAFETY: plain data; all-zero is valid.
+        let mut info: RegionWithPath = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<RegionWithPath>() as libc::c_int;
+        clear_errno();
+        // SAFETY: `info` is `size` writable bytes.
+        let got = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                PROC_PIDREGIONPATHINFO,
+                addr,
+                (&raw mut info).cast(),
+                size,
+            )
+        };
+        if got != size {
+            let e = errno_name(libproc_errno());
+            if row.regions == 0 {
+                row.region_first = e.clone();
+            }
+            row.region_end = e;
+            break;
+        }
+        row.regions += 1;
+        let next = info.pri.address.saturating_add(info.pri.size);
+        if next <= addr {
+            break;
+        }
+        addr = next;
+    }
+    row
+}
+
+fn sh(cmd: &str, args: &[&str]) -> String {
+    std::process::Command::new(cmd)
+        .args(args)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Writes the raw data for docs/gates/evidence/e18.md into
+/// `$TREEPOOL_E18_OUT`. Not an assertion about the machine. Run it with:
+/// `TREEPOOL_E18_OUT=docs/gates/data/e18 cargo test -p treepool-core --lib record_e18 -- --ignored --nocapture --test-threads=1`
+#[test]
+#[ignore = "recorder: writes raw data for the E18 evidence"]
+fn record_e18_libproc_coverage() {
+    let Some(out_dir) = std::env::var_os("TREEPOOL_E18_OUT").map(PathBuf::from) else {
+        eprintln!("TREEPOOL_E18_OUT is not set; nothing recorded");
+        return;
+    };
+    fs::create_dir_all(&out_dir).unwrap();
+    let _alone = exclusive_gate();
+    // SAFETY: geteuid has no arguments.
+    let me = unsafe { libc::geteuid() };
+
+    // 1. Every process: what each libproc call does.
+    let need = unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
+    let mut pids = vec![0i32; need as usize / 4 + 256];
+    let got = unsafe {
+        libc::proc_listpids(
+            PROC_ALL_PIDS,
+            0,
+            pids.as_mut_ptr().cast(),
+            (pids.len() * 4) as libc::c_int,
+        )
+    };
+    pids.truncate(got as usize / 4);
+    pids.retain(|&p| p > 0);
+    let mut tsv = String::from(
+        "owner\tclass\tname\tlistfds\tfds\tvnode_fds\tfdinfo_eperm\tregion_first\tregions\tregion_end\n",
+    );
+    let mut rows = Vec::new();
+    for pid in &pids {
+        let r = probe_pid(*pid, me);
+        tsv.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            r.owner,
+            r.class,
+            r.name,
+            r.listfds,
+            r.fds,
+            r.vnode_fds,
+            r.fdinfo_eperm,
+            r.region_first,
+            r.regions,
+            r.region_end
+        ));
+        rows.push(r);
+    }
+    fs::write(out_dir.join("libproc-coverage.tsv"), tsv).unwrap();
+    // A process with no listing and no regions at all is one nothing can be
+    // said about; a process with refused descriptors is one it cannot fully
+    // describe.
+    let count = |f: &dyn Fn(&PidRow) -> bool| rows.iter().filter(|r| f(r)).count();
+    let own = |r: &PidRow| r.owner == "self";
+    let classes = [
+        "system",
+        "usr-bin",
+        "library-apple",
+        "application",
+        "user-home",
+        "other",
+        "no-path",
+    ];
+    let mut report: Vec<(String, String)> = vec![
+        ("processes".into(), rows.len().to_string()),
+        ("owner_self".into(), count(&own).to_string()),
+        (
+            "owner_root".into(),
+            count(&|r| r.owner == "root").to_string(),
+        ),
+        (
+            "owner_other_user".into(),
+            count(&|r| r.owner == "other-user").to_string(),
+        ),
+        (
+            "owner_unknown".into(),
+            count(&|r| r.owner == "unknown").to_string(),
+        ),
+        (
+            "self_listfds_refused".into(),
+            count(&|r| own(r) && r.listfds != "ok" && r.listfds != "ESRCH").to_string(),
+        ),
+        (
+            "self_processes_with_some_fdinfo_refused".into(),
+            count(&|r| own(r) && r.fdinfo_eperm > 0).to_string(),
+        ),
+        (
+            "self_fdinfo_refused_total".into(),
+            rows.iter()
+                .filter(|r| own(r))
+                .map(|r| r.fdinfo_eperm)
+                .sum::<usize>()
+                .to_string(),
+        ),
+        (
+            "self_regions_refused_at_first_call".into(),
+            count(&|r| own(r) && matches!(r.region_first.as_str(), "EPERM" | "EACCES")).to_string(),
+        ),
+        (
+            "self_processes_with_zero_regions".into(),
+            count(&|r| own(r) && r.regions == 0).to_string(),
+        ),
+        (
+            "nonself_listfds_refused".into(),
+            count(&|r| !own(r) && r.listfds == "EPERM").to_string(),
+        ),
+        (
+            "nonself_regions_refused_at_first_call".into(),
+            count(&|r| !own(r) && matches!(r.region_first.as_str(), "EPERM" | "EACCES"))
+                .to_string(),
+        ),
+    ];
+    for c in classes {
+        report.push((
+            format!("self_class_{c}"),
+            count(&|r| own(r) && r.class == c).to_string(),
+        ));
+        report.push((
+            format!("self_class_{c}_with_refused_fdinfo"),
+            count(&|r| own(r) && r.class == c && r.fdinfo_eperm > 0).to_string(),
+        ));
+    }
+
+    // 2. The scan itself, as the engine runs it.
+    let probe_dir = tempfile::tempdir().unwrap();
+    let probe_file = probe_dir.path().join("probe.bin");
+    fs::write(&probe_file, noise(9, 70_000)).unwrap();
+    let id = file_id(&snap(&probe_file).unwrap());
+    let ids: HashSet<FileId> = std::iter::once(id).collect();
+    let scan_lenient = scan_holders(&ids, true);
+    let scan_strict = scan_holders(&ids, false);
+
+    // 3. A writer in this test binary and one in a platform binary, each with a
+    //    closed-descriptor writable mapping of the probe file.
+    let mine = MapChild::start(&probe_file, MAP_MARKER, MAP_OFFSET, true);
+    mine.map();
+    let own_fd_retained = pid_has_fd_on(mine.pid(), id);
+    assert!(
+        !own_fd_retained,
+        "setup: the writer still holds a descriptor on the probe file"
+    );
+    let own_writer = scan_holders(&ids, true).held.contains(&id);
+    mine.exit();
+
+    let (platform, platform_note) = {
+        use std::io::{BufRead, BufReader};
+        // `mmap.mmap` keeps a duplicate of the descriptor, so it would not be a
+        // closed-descriptor mapping. Call mmap(2) through ctypes instead, close
+        // the file, and let the parent verify that no descriptor is left.
+        let script = "import ctypes,sys,os\nl=ctypes.CDLL(None)\nl.mmap.restype=ctypes.c_void_p\nl.mmap.argtypes=[ctypes.c_void_p,ctypes.c_size_t,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_longlong]\nf=open(sys.argv[1],'r+b')\nn=os.fstat(f.fileno()).st_size\np=l.mmap(None,n,3,1,f.fileno(),0)\nf.close()\nif p is None or p==(1<<64)-1: sys.exit(3)\nprint('ready',flush=True)\nsys.stdin.readline()\n";
+        match std::process::Command::new("/usr/bin/python3")
+            .args(["-I", "-c", script])
+            .arg(&probe_file)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(mut child) => {
+                let mut line = String::new();
+                let ready = BufReader::new(child.stdout.take().unwrap())
+                    .read_line(&mut line)
+                    .is_ok()
+                    && line.trim() == "ready";
+                let pid = child.id() as i32;
+                let result = if ready {
+                    let (class, name) = path_class(pid);
+                    let retained = pid_has_fd_on(pid, id);
+                    assert!(
+                        !retained,
+                        "setup: the python3 probe still holds a descriptor on the probe file"
+                    );
+                    let held = scan_holders(&ids, true).held.contains(&id);
+                    let row = probe_pid(pid, me);
+                    (
+                        // A probe that still holds a descriptor proves nothing
+                        // about mappings: no verdict.
+                        (!retained).then_some(held),
+                        format!(
+                            "descriptor retained on the probe file: {retained}; class {class}, name {name}, region_first {}, regions {}, listfds {}",
+                            row.region_first, row.regions, row.listfds
+                        ),
+                    )
+                } else {
+                    (None, "python3 did not start (no developer tools?)".into())
+                };
+                drop(child.stdin.take());
+                let _ = child.wait();
+                result
+            }
+            Err(e) => (None, format!("not run: {e}")),
+        }
+    };
+
+    // 4. The idle detector on an idle directory with a closed-fd mapping.
+    let s = setup("e18-record", yes());
+    let w = MapChild::start(&s.path(A), MAP_MARKER, MAP_OFFSET, true);
+    w.map();
+    std::thread::sleep(Duration::from_millis(20));
+    let idle_strict = format!("{:?}", idle::is_idle(&s.view.path, Duration::ZERO));
+    let idle_lenient = format!(
+        "{:?}",
+        idle::is_idle_with_policy(
+            &s.view.path,
+            Duration::ZERO,
+            IdlePolicy::IgnoreUnreadableOtherUid
+        )
+    );
+    w.exit();
+
+    // 5. What the shipped defaults do here, with a file in the worktree.
+    let fx = Fx::new("e18-defaults");
+    let b = fx.backend();
+    let view = created(
+        b.create(&fx.detached("v"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let d = Setup {
+        fx,
+        b,
+        view,
+        _gate: Gate::shared(),
+    };
+    let c = d.duplicate(A);
+    std::thread::sleep(Duration::from_millis(5200));
+    let default_outcome = format!("{:?}", d.reshare(&c));
+
+    let mut put = |k: &str, v: String| report.push((k.to_string(), v));
+    put("os", sh("sw_vers", &["-productVersion"]));
+    put("build", sh("sw_vers", &["-buildVersion"]));
+    put("kernel", sh("uname", &["-sr"]));
+    put("arch", sh("uname", &["-m"]));
+    put("git", sh("git", &["--version"]));
+    put("load_average", sh("sysctl", &["-n", "vm.loadavg"]));
+    put(
+        "scan_no_holder_lenient",
+        format!(
+            "unreadable {}, broken {}, inconclusive {}",
+            scan_lenient.unreadable,
+            scan_lenient.broken,
+            scan_lenient.inconclusive()
+        ),
+    );
+    put(
+        "scan_no_holder_strict",
+        format!(
+            "unreadable {}, broken {}, inconclusive {}",
+            scan_strict.unreadable,
+            scan_strict.broken,
+            scan_strict.inconclusive()
+        ),
+    );
+    put(
+        "test_binary_child_descriptor_retained",
+        own_fd_retained.to_string(),
+    );
+    put(
+        "scan_sees_closed_fd_mapping_in_test_binary_child",
+        own_writer.to_string(),
+    );
+    put(
+        "scan_sees_closed_fd_mapping_in_platform_python3",
+        format!("{platform:?}"),
+    );
+    put("platform_python3", platform_note);
+    put("idle_detector_strict_with_closed_fd_mapping", idle_strict);
+    put("idle_detector_lenient_with_closed_fd_mapping", idle_lenient);
+    put("default_policy_reshare_outcome", default_outcome);
+    let text: String = report.iter().map(|(k, v)| format!("{k}: {v}\n")).collect();
+    fs::write(out_dir.join("summary.txt"), &text).unwrap();
+    eprintln!("{text}");
+}
+
+// ---------------------------------------------------------------------------
 // Adversarial writers inside the window, many trials
 // ---------------------------------------------------------------------------
 

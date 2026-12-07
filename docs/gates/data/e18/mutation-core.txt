@@ -1,0 +1,16 @@
+test clone::reshare::tests::a_mapping_held_before_the_operation_stops_it_without_msync ... FAILED
+test clone::reshare::tests::a_mapping_held_before_the_operation_stops_it_with_msync ... FAILED
+test clone::reshare::tests::a_mapping_in_another_process_undoes_the_swap_and_its_store_survives_without_msync ... ok
+test clone::reshare::tests::a_mapping_in_another_process_undoes_the_swap_and_its_store_survives_with_msync ... ok
+test clone::reshare::tests::a_mapping_made_after_the_swap_completed_writes_to_the_path_with_msync ... ok
+test clone::reshare::tests::a_mapping_made_after_the_swap_completed_writes_to_the_path_without_msync ... ok
+test clone::reshare::tests::a_mapping_of_the_new_copy_never_loses_its_store_with_msync ... ok
+test clone::reshare::tests::a_mapping_of_the_new_copy_never_loses_its_store_without_msync ... ok
+test clone::reshare::tests::a_store_after_the_operation_returned_survives_a_rollback_with_msync ... FAILED
+test clone::reshare::tests::a_store_after_the_operation_returned_survives_a_rollback_without_msync ... FAILED
+test clone::reshare::tests::a_store_through_a_writable_mapping_with_a_closed_descriptor_is_not_lost ... FAILED
+test clone::reshare::tests::an_unflushed_store_through_a_closed_descriptor_mapping_is_not_lost ... FAILED
+test clone::reshare::tests::blind_spot_lenient_policy_loses_a_store_from_a_process_the_scan_cannot_describe ... ok
+test clone::reshare::tests::strict_refuses_when_a_mapping_may_hide_in_an_undescribable_process ... ok
+test clone::reshare::tests::the_scan_sees_a_closed_descriptor_mapping_the_idle_detector_does_not ... FAILED
+test result: FAILED. 8 passed; 7 failed; 0 ignored; 0 measured; 417 filtered out; finished in 23.52s

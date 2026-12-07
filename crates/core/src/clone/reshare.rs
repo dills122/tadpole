@@ -68,6 +68,16 @@
 //! unreadable: held under the strict policy, ignored under the lenient one), a
 //! root or other-user process writing through permissions, and clock tampering.
 //!
+//! On a stock Mac (E18, `docs/gates/evidence/e18.md`): every process of this
+//! user could be listed and every address space of this user could be walked, so
+//! a writable mapping in a same-user process is seen. What the kernel refuses is
+//! individual file descriptors of a few same-user system agents (62 descriptors
+//! in 7 processes in the recorded run), which is why the strict scan is
+//! inconclusive on that machine and the default answers `IdleUnknown`. Under
+//! the lenient policy a mapping held by a process the scan cannot describe is a
+//! lost write (`blind_spot_lenient_policy_loses_a_store_from_a_process_the_scan_cannot_describe`).
+//! The lenient policy is for tests; nothing outside them uses it.
+//!
 //! # After a crash
 //!
 //! Each batch is journaled as `swap` and `verify` steps (`Intent`, then `Done`)
