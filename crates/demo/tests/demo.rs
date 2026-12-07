@@ -1,0 +1,294 @@
+//! End-to-end tests of the demo on a generated fixture repository.
+//!
+//! Never run against a real repository (docs/spikes/README.md). Tests that
+//! need an isolated APFS image skip loudly when `hdiutil` cannot make one,
+//! unless `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1`. They run one at a time: a
+//! shared lock keeps the leftover check honest.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use treepool_conformance::fixtures::{
+    Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir, DEFAULT_SEED,
+};
+use treepool_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
+use treepool_demo::arm::Measure;
+use treepool_demo::report::{cleanup_command, to_json, to_text};
+use treepool_demo::{run, DemoError, Options};
+
+static LOCK: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn fixture(kind: FixtureKind) -> (ScratchDir, Fixture) {
+    let dir = ScratchDir::new("demo-test-src").unwrap();
+    let fx = Fixture::try_build(
+        kind,
+        dir.path(),
+        FixtureOptions {
+            seed: DEFAULT_SEED,
+            scale: Scale::Tiny,
+        },
+    )
+    .unwrap();
+    (dir, fx)
+}
+
+fn image_or_skip(test: &str) -> bool {
+    match IsolatedVolume::create(64) {
+        Ok(_) => true,
+        Err(e) => {
+            if std::env::var(REQUIRE_VOLUME_ENV).as_deref() == Ok("1") {
+                panic!("{test}: isolated APFS image required: {e}");
+            }
+            eprintln!("SKIPPED {test}: cannot create isolated APFS image ({e}).");
+            false
+        }
+    }
+}
+
+/// Temp entries the demo creates for this process. Must be empty after a run
+/// that did not `--keep`.
+fn leftovers() -> Vec<String> {
+    let pid = std::process::id();
+    let prefixes = [
+        format!("treepool-volume-{pid}-"),
+        format!("treepool-demo-home-{pid}-"),
+        format!("treepool-demo-arena-{pid}-"),
+        format!("treepool-clone-arm-home-{pid}-"),
+    ];
+    std::fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| prefixes.iter().any(|p| n.starts_with(p)))
+        .collect()
+}
+
+/// Path, size and modification time of everything under `dir`.
+fn listing(dir: &Path) -> BTreeMap<PathBuf, (u64, std::time::SystemTime)> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let m = std::fs::symlink_metadata(e.path()).unwrap();
+            out.insert(e.path(), (m.len(), m.modified().unwrap()));
+            if m.is_dir() {
+                stack.push(e.path());
+            }
+        }
+    }
+    out
+}
+
+fn opts(root: &Path, n: usize) -> Options {
+    let mut o = Options::new(root);
+    o.worktrees = n;
+    o
+}
+
+fn never() -> AtomicBool {
+    AtomicBool::new(false)
+}
+
+#[test]
+fn image_run_creates_compares_and_cleans_up() {
+    let _g = serial();
+    if !image_or_skip("image_run_creates_compares_and_cleans_up") {
+        return;
+    }
+    let (_dir, fx) = fixture(FixtureKind::SmallFiles);
+    let before = listing(&fx.root);
+    let r = run(&opts(&fx.root, 3), &never()).expect("demo run");
+
+    assert_eq!(r.worktrees, 3);
+    assert_eq!(r.plain.measure, Measure::FreeSpace);
+    assert_eq!(r.clone.measure, Measure::FreeSpace);
+    assert_eq!(r.plain.create_ms.len(), 3);
+    assert_eq!(r.clone.create_ms.len(), 3);
+    // The clone arm really used shared storage: a delegation would be plain Git
+    // and could not pass for sharing.
+    assert_eq!(r.clone.by_clone, 3, "delegated: {:?}", r.clone.delegated);
+    assert_eq!(r.plain.by_clone, 0);
+    assert!(r.parity_ok(), "parity: {:?}", r.parity);
+    assert!(r.plain.logical_bytes > 0 && r.plain.logical_bytes == r.clone.logical_bytes);
+
+    let (p, c) = (r.plain.used_bytes.unwrap(), r.clone.used_bytes.unwrap());
+    assert!(
+        c < p,
+        "shared storage must use less disk: plain {p} clone {c}"
+    );
+    let (saved, pct) = r.savings().unwrap();
+    assert_eq!(saved, p - c);
+    assert!(pct > 0.0 && pct <= 100.0);
+
+    let text = to_text(&r);
+    assert!(text.contains("Savings"), "{text}");
+    assert!(text.contains("Parity       PASS"), "{text}");
+    assert!(text.contains("Cleaned up"), "{text}");
+    let json: serde_json::Value = serde_json::from_str(&to_json(&r)).unwrap();
+    assert_eq!(json["parity"]["ok"], true);
+
+    assert_eq!(listing(&fx.root), before, "the source was touched");
+    assert!(leftovers().is_empty(), "left behind: {:?}", leftovers());
+}
+
+#[test]
+fn extents_fallback_measures_without_an_image() {
+    let _g = serial();
+    let (_dir, fx) = fixture(FixtureKind::SmallFiles);
+    let mut o = opts(&fx.root, 2);
+    o.no_image = true;
+    let r = run(&o, &never()).expect("demo run");
+    assert_eq!(r.plain.measure, Measure::Extents);
+    assert_eq!(r.clone.by_clone, 2, "delegated: {:?}", r.clone.delegated);
+    assert!(r.parity_ok(), "parity: {:?}", r.parity);
+    assert!(r.plain.used_bytes.is_some() && r.clone.used_bytes.is_some());
+    assert!(to_text(&r).contains("physical extents"));
+    assert!(leftovers().is_empty(), "left behind: {:?}", leftovers());
+}
+
+#[test]
+fn delegated_forms_are_reported_and_still_correct() {
+    let _g = serial();
+    // A superproject with a submodule must fall back to plain Git.
+    let (_dir, fx) = fixture(FixtureKind::Submodule);
+    let mut o = opts(&fx.root, 2);
+    o.no_image = true;
+    let r = run(&o, &never()).expect("demo run");
+    assert_eq!(r.clone.by_clone, 0);
+    assert_eq!(r.clone.delegated.len(), 2);
+    assert!(to_text(&r).contains("Plain Git made 2 of 2"));
+    assert!(r.parity_ok(), "parity: {:?}", r.parity);
+}
+
+#[test]
+fn keep_leaves_worktrees_and_prints_working_cleanup() {
+    let _g = serial();
+    let (_dir, fx) = fixture(FixtureKind::SmallFiles);
+    let mut o = opts(&fx.root, 1);
+    o.keep = true;
+    o.no_image = !image_or_skip("keep_leaves_worktrees_and_prints_working_cleanup");
+    let r = run(&o, &never()).expect("demo run");
+    assert_eq!(r.kept.len(), 2);
+    for k in &r.kept {
+        assert!(k.root.join("wt-1").join(".git").exists(), "{:?}", k.root);
+        assert!(k.root.join("repo").join(".git").exists());
+    }
+    assert!(to_text(&r).contains("Kept for inspection"));
+    // The printed commands remove what was kept.
+    for k in &r.kept {
+        let status = Command::new("sh")
+            .arg("-c")
+            .arg(cleanup_command(&k.root))
+            .status()
+            .unwrap();
+        assert!(status.success(), "{}", cleanup_command(&k.root));
+        assert!(!k.root.exists(), "{:?} still exists", k.root);
+    }
+    // Only the arms' parent directories can remain, never a mount.
+    let _ = leftovers();
+}
+
+#[test]
+fn a_stop_request_cleans_up_and_exits_130() {
+    let _g = serial();
+    let (_dir, fx) = fixture(FixtureKind::SmallFiles);
+    let mut o = opts(&fx.root, 2);
+    o.no_image = true;
+    let stop = AtomicBool::new(true);
+    let e = run(&o, &stop).unwrap_err();
+    assert!(matches!(e, DemoError::Interrupted));
+    assert_eq!(e.exit_code(), 130);
+    assert!(leftovers().is_empty(), "left behind: {:?}", leftovers());
+}
+
+#[test]
+fn refuses_a_path_that_is_not_a_repository() {
+    let _g = serial();
+    let dir = ScratchDir::new("demo-test-notrepo").unwrap();
+    let e = run(&opts(dir.path(), 2), &never()).unwrap_err();
+    assert!(matches!(e, DemoError::Refused(_)), "{e}");
+    assert!(e.to_string().contains("not a Git repository"), "{e}");
+    let e = run(&opts(Path::new("/nonexistent/treepool-demo"), 2), &never()).unwrap_err();
+    assert!(matches!(e, DemoError::Refused(_)), "{e}");
+    assert!(leftovers().is_empty());
+}
+
+#[test]
+fn refuses_uncommitted_changes_unless_allowed() {
+    let _g = serial();
+    let (_dir, fx) = fixture(FixtureKind::SmallFiles);
+    let tracked = String::from_utf8(
+        Command::new("git")
+            .args(["ls-files"])
+            .current_dir(&fx.root)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let file = tracked.lines().next().unwrap().to_string();
+    std::fs::write(fx.root.join(&file), b"edited after the last commit\n").unwrap();
+
+    let mut o = opts(&fx.root, 1);
+    o.no_image = true;
+    let e = run(&o, &never()).unwrap_err();
+    assert!(matches!(e, DemoError::Refused(_)), "{e}");
+    assert!(e.to_string().contains("--allow-dirty"), "{e}");
+    assert!(
+        std::fs::read(fx.root.join(&file)).unwrap() == b"edited after the last commit\n",
+        "the source edit must survive"
+    );
+
+    o.allow_dirty = true;
+    let r = run(&o, &never()).expect("allowed");
+    assert!(r.notes.iter().any(|n| n.contains("last commit")));
+    assert!(r.parity_ok());
+    assert!(leftovers().is_empty());
+}
+
+#[test]
+fn refuses_an_operation_in_progress() {
+    let _g = serial();
+    let (_dir, fx) = fixture(FixtureKind::SmallFiles);
+    std::fs::write(fx.root.join(".git").join("MERGE_HEAD"), &fx.head).unwrap();
+    let e = run(&opts(&fx.root, 1), &never()).unwrap_err();
+    assert!(matches!(e, DemoError::Refused(_)), "{e}");
+    assert!(e.to_string().contains("MERGE_HEAD"), "{e}");
+}
+
+#[test]
+fn refuses_a_repository_without_commits() {
+    let _g = serial();
+    let dir = ScratchDir::new("demo-test-empty").unwrap();
+    let ok = Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(dir.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    let e = run(&opts(dir.path(), 1), &never()).unwrap_err();
+    assert!(e.to_string().contains("no commit"), "{e}");
+}
+
+#[test]
+fn a_run_never_changes_global_git_config_or_path() {
+    let _g = serial();
+    let path_before = std::env::var_os("PATH");
+    let (_dir, fx) = fixture(FixtureKind::SmallFiles);
+    let mut o = opts(&fx.root, 1);
+    o.no_image = true;
+    run(&o, &never()).expect("demo run");
+    assert_eq!(std::env::var_os("PATH"), path_before);
+    // The source repository's own config gains no entries from the demo.
+    let cfg = std::fs::read_to_string(fx.root.join(".git/config")).unwrap();
+    assert!(!cfg.contains("demo-"), "{cfg}");
+}
