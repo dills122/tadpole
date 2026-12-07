@@ -90,7 +90,9 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     # macOS: the isolated APFS volume the tests require is a macOS facility.
     # Private-repo macOS minutes bill at a multiplier, so keep this one lean.
-    runs-on: macos-latest
+    # Pinned to macos-15 (arm64), not macos-latest (= macos-26):
+    # macos-latest jobs sat queued 30+ minutes on 2026-12-07 (CI-2).
+    runs-on: macos-15
     timeout-minutes: 20
     env:
       TREEPOOL_REQUIRE_ISOLATED_VOLUME: "1"
@@ -120,8 +122,8 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     # macOS only: the SwiftUI app. No SwiftPM cache: app/Package.swift has no
     # external dependencies (nothing to fetch), and a cached .build adds
-    # stale-artifact risk for little gain.
-    runs-on: macos-latest
+    # stale-artifact risk for little gain. Pinned to macos-15 like the rust job.
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
