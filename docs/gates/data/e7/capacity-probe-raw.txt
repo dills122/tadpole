@@ -1,0 +1,7 @@
+## capacity readings: image mount, then the host Data volume (bytes)
+<image-mount>/mnt avail 132771840 important 0 opportunistic 0 total 134176768
+/System/Volumes/Data avail 260611055616 important 263706528355 opportunistic 253245396271 total 994662584320
+## statvfs-based df -k (1 KiB blocks), image then Data
+Filesystem   1024-blocks      Used Available Capacity  iused      ifree %iused  Mounted on
+/dev/disk5s1      131032        20    129660     1%        0    1296600    0%   /private<image-mount>/mnt
+/dev/disk3s5   971350180 680850636 254502984    73% 14140377 2545029840    1%   /System/Volumes/Data
