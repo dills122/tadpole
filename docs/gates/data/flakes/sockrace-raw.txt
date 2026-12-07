@@ -6,3 +6,6 @@ mode 0  server shutdown(SHUT_RDWR) only                      :  stalls=36   (soc
 mode 1  server close() only                                  :  stalls=0    (sockrace2 and sockrace3)
 mode 2  server shutdown(SHUT_RDWR) then close()              :  stalls=0    (sockrace3)
 # Earlier variant with poll() instead of a reader thread (sockrace.c): mode 0, 20000 iterations: stalls=0.
+# Self-shutdown, the Swift client's own teardown (sockrace4.c): UnixSocketConnection.close() = shutdown(SHUT_RDWR) on the client socket
+# while its own reader thread is blocked in read(); the server end stays open and silent. 30,000 iterations per mode, load1 8.3.
+# [measured] mode 0 (reader certainly blocked first): stalls=0;  mode 1 (shutdown straight after starting the reader): stalls=0

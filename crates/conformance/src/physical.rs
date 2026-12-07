@@ -495,25 +495,51 @@ impl IsolatedVolume {
     }
 }
 
+/// How long `Drop` keeps trying to detach a volume that reports busy, in total.
+/// [PROPOSED], not measured: the detach that failed on CI (PR #71 attempt 1)
+/// gave up after six attempts 250 ms apart, about 1.5 s of waiting; locally a
+/// single detach takes 0.5 to 2.7 s under 6 to 16 concurrent volumes and never
+/// failed in 200 (docs/gates/evidence/flakes.md). What held the volume on CI is
+/// not known; the failure message now says.
+const DETACH_BUDGET: Duration = Duration::from_secs(20);
+const DETACH_PAUSE: Duration = Duration::from_millis(250);
+
+/// `hdiutil detach` of `mount` until it succeeds or `budget` is spent: plain
+/// for the first half of the budget, then `-force`. Returns the last error.
+fn detach_within(
+    tool: &str,
+    mount: &Path,
+    budget: Duration,
+    pause: Duration,
+) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    loop {
+        let force = started.elapsed() * 2 >= budget;
+        let mut args: Vec<&std::ffi::OsStr> = vec!["detach".as_ref()];
+        if force {
+            args.push("-force".as_ref());
+        }
+        args.push(mount.as_os_str());
+        let err = match hdiutil(tool, &args) {
+            Ok(()) => return Ok(()),
+            Err(e) => e.0,
+        };
+        if started.elapsed() >= budget {
+            return Err(err);
+        }
+        std::thread::sleep(pause);
+    }
+}
+
 impl Drop for IsolatedVolume {
     fn drop(&mut self) {
         // An empty mount means attach never succeeded.
         let mut detached = self.mount.as_os_str().is_empty();
+        let mut why = String::new();
         if !detached {
-            for attempt in 0..6 {
-                let force: &[&std::ffi::OsStr] = if attempt < 3 {
-                    &[]
-                } else {
-                    &["-force".as_ref()]
-                };
-                let mut args: Vec<&std::ffi::OsStr> = vec!["detach".as_ref()];
-                args.extend_from_slice(force);
-                args.push(self.mount.as_os_str());
-                if hdiutil("hdiutil", &args).is_ok() {
-                    detached = true;
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(250));
+            match detach_within("hdiutil", &self.mount, DETACH_BUDGET, DETACH_PAUSE) {
+                Ok(()) => detached = true,
+                Err(e) => why = e,
             }
         }
         if detached {
@@ -521,11 +547,43 @@ impl Drop for IsolatedVolume {
         } else {
             // Never delete a directory that may still hold a live mount.
             eprintln!(
-                "treepool physical: could not detach {}; leaving {} for manual cleanup",
+                "treepool physical: could not detach {} ({why}); leaving {} for manual cleanup. Holding it: {}",
                 self.mount.display(),
-                self.dir.display()
+                self.dir.display(),
+                holders_of(&self.mount)
             );
         }
+    }
+}
+
+/// Who has files open under `mount`, for the failure message: `lsof` output as
+/// `command pid` pairs, or why it could not be read.
+fn holders_of(mount: &Path) -> String {
+    match Command::new("/usr/sbin/lsof")
+        .arg("-F")
+        .arg("pc")
+        .arg("+D")
+        .arg(mount)
+        .output()
+    {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut pairs = Vec::new();
+            let mut pid = String::new();
+            for line in text.lines() {
+                match line.split_at_checked(1) {
+                    Some(("p", v)) => pid = v.to_string(),
+                    Some(("c", v)) => pairs.push(format!("{v} {pid}")),
+                    _ => {}
+                }
+            }
+            if pairs.is_empty() {
+                "nothing found by lsof".to_string()
+            } else {
+                pairs.join(", ")
+            }
+        }
+        Err(e) => format!("lsof unavailable: {e}"),
     }
 }
 
@@ -888,6 +946,76 @@ mod tests {
         assert!(result.is_err());
         assert!(!is_mount_point(&mount));
         assert!(!mount.exists());
+    }
+
+    /// A stand-in for `hdiutil`: logs its arguments, answers "Resource busy"
+    /// for the first `busy` calls and succeeds afterwards.
+    fn fake_hdiutil(dir: &Path, busy: usize) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let log = dir.join("calls.log");
+        let script = dir.join("fake-hdiutil");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{log}'\nn=$(wc -l < '{log}')\nif [ \"$n\" -le {busy} ]; then echo 'hdiutil: unmount failed - Resource busy' >&2; exit 16; fi\nexit 0\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        (script, log)
+    }
+
+    /// The detach that failed on CI gave up after six attempts. A volume that
+    /// is busy for a while (here: 8 calls) must still be detached.
+    #[test]
+    fn detach_keeps_trying_while_the_volume_is_busy_within_its_budget() {
+        let dir = ScratchDir::new("phys-detach-busy").unwrap();
+        let (tool, log) = fake_hdiutil(dir.path(), 8);
+        let r = detach_within(
+            tool.to_str().unwrap(),
+            Path::new("/mnt/x"),
+            Duration::from_secs(20),
+            Duration::from_millis(5),
+        );
+        assert_eq!(r, Ok(()));
+        assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 9);
+    }
+
+    /// And it does give up: never hangs, reports the last error, and goes from
+    /// a plain detach to `-force` rather than only ever asking nicely.
+    #[test]
+    fn detach_gives_up_after_its_budget_and_says_why() {
+        let dir = ScratchDir::new("phys-detach-never").unwrap();
+        let (tool, log) = fake_hdiutil(dir.path(), usize::MAX / 2);
+        let t = std::time::Instant::now();
+        let r = detach_within(
+            tool.to_str().unwrap(),
+            Path::new("/mnt/x"),
+            Duration::from_millis(400),
+            Duration::from_millis(20),
+        );
+        let took = t.elapsed();
+        let err = r.unwrap_err();
+        assert!(err.contains("Resource busy"), "{err}");
+        assert!(took >= Duration::from_millis(400), "{took:?}");
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        let calls = fs::read_to_string(&log).unwrap();
+        let mut lines = calls.lines();
+        assert!(!lines.next().unwrap().contains("-force"), "{calls}");
+        assert!(calls.lines().any(|l| l.contains("-force")), "{calls}");
+    }
+
+    /// The failure message names who holds the mount: this process, here.
+    #[test]
+    fn holders_of_names_a_process_with_a_file_open_under_the_mount() {
+        let dir = ScratchDir::new("phys-holders").unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let _open = File::create(root.join("held")).unwrap();
+        let who = holders_of(&root);
+        assert!(who.contains(&std::process::id().to_string()), "{who}");
+        drop(_open);
+        assert_eq!(holders_of(&root), "nothing found by lsof");
     }
 
     fn is_mount_point(path: &Path) -> bool {
