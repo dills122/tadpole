@@ -3,7 +3,7 @@
 mod support;
 
 use serde_json::{json, Value};
-use support::{golden, treepool, Daemon};
+use support::{golden, treepool, treepool_with, Daemon};
 
 fn params_of_golden(name: &str) -> Value {
     golden(name)["params"].clone()
@@ -341,7 +341,10 @@ fn doctor_reports_attention_and_exits_5() {
 }
 
 #[test]
-fn doctor_all_clear_exits_0() {
+fn doctor_service_checks_all_clear_without_a_shim_needs_a_look() {
+    // The service side is healthy; the shim side is judged on a PATH with no shim in it
+    // (an empty directory), so the result does not depend on the machine running the test.
+    // The all-clear exit 0 with a shim installed is in tests/ux1.rs.
     let d = Daemon::start();
     let mut status = golden("diagnostics.status.response")["result"].clone();
     status["attention"] = json!([]);
@@ -350,13 +353,33 @@ fn doctor_all_clear_exits_0() {
     let mut list = golden("repos.list.response")["result"].clone();
     list["repos"] = json!([list["repos"][0].clone()]);
     d.override_result("repos.list", list);
-    let run = treepool(&d.socket, &["doctor"], None);
-    assert_eq!(run.code, 0, "{}", run.stdout);
-    assert!(run.stdout.contains("Everything checks out."));
-    assert_eq!(
-        treepool(&d.socket, &["--json", "doctor"], None).json()["ok"],
-        true
+    let empty = tempfile::tempdir().unwrap();
+    let path = empty.path().as_os_str();
+    let run = treepool_with(&d.socket, &["doctor"], None, &[("PATH", path)], None);
+    for ok in [
+        "[ok  ] service",
+        "[ok  ] protocol",
+        "[ok  ] registry",
+        "[ok  ] volumes",
+        "[ok  ] repositories",
+        "[ok  ] attention",
+    ] {
+        assert!(run.stdout.contains(ok), "missing {ok:?}:\n{}", run.stdout);
+    }
+    assert!(
+        run.stdout.contains("[look] shim installed"),
+        "{}",
+        run.stdout
     );
+    assert_eq!(run.code, 5);
+    let doc = treepool_with(
+        &d.socket,
+        &["--json", "doctor"],
+        None,
+        &[("PATH", path)],
+        None,
+    );
+    assert_eq!(doc.json()["ok"], false);
 }
 
 #[test]
