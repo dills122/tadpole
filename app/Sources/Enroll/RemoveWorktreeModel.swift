@@ -87,6 +87,8 @@ public final class RemoveWorktreeModel {
     public var otherChoices: [RemovalChoice] { RemovalGuide.alternatives(to: .removeWorktree) }
 
     @ObservationIgnored private let performer: WorktreeRemovalPerformer
+    /// Bumped on every open and close; an answer from an earlier session is dropped.
+    @ObservationIgnored private var session = 0
 
     public init(performer: WorktreeRemovalPerformer) { self.performer = performer }
 
@@ -95,12 +97,16 @@ public final class RemoveWorktreeModel {
     /// Asks the daemon for a dry-run preview. Deletes nothing.
     public func open(worktreeId: String) async {
         guard !isOpen else { return }
+        session += 1
+        let mine = session
         self.worktreeId = worktreeId
         phase = .previewing
         do {
             let r = try await performer.remove(worktreeId: worktreeId, dryRun: true)
+            guard mine == session else { return }
             phase = .reviewing(RemovalReview.make(r.preview))
         } catch {
+            guard mine == session else { return }
             phase = .finished(.failed(RepoActionWording.failure(error)))
         }
     }
@@ -112,10 +118,13 @@ public final class RemoveWorktreeModel {
     public func confirm() async {
         guard case .reviewing(let review) = phase, review.canConfirm, let id = worktreeId else { return }
         phase = .removing
+        let mine = session
         do {
             let r = try await performer.remove(worktreeId: id, dryRun: false)
+            guard mine == session else { return }
             phase = .finished(Self.outcome(r, path: review.path))
         } catch {
+            guard mine == session else { return }
             phase = .finished(.failed(RepoActionWording.failure(error)))
         }
     }
@@ -146,6 +155,7 @@ public final class RemoveWorktreeModel {
     }
 
     private func reset() {
+        session += 1
         phase = .closed
         worktreeId = nil
     }

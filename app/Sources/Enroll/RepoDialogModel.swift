@@ -46,6 +46,9 @@ public final class RepoDialogModel {
 
     @ObservationIgnored private let actions: RepoActionsPerformer
     @ObservationIgnored private let source: CoverageSource
+    /// Bumped every time the dialog opens or closes. An answer that was asked for in an
+    /// earlier session is dropped, so a cancelled dialog's coverage never shows in the next.
+    @ObservationIgnored private var session = 0
 
     public init(actions: RepoActionsPerformer, coverage: CoverageSource) {
         self.actions = actions
@@ -106,12 +109,15 @@ public final class RepoDialogModel {
     }
 
     private func loadCoverage(repoId: String?, fallback: Repo?) async {
+        let mine = session
         do {
             let loaded = try await source.load()
+            guard mine == session else { return }
             let repo = repoId.flatMap { id in loaded.repos.first { $0.id == id } } ?? fallback
             coverage = CoverageExplanation.make(status: loaded.status, repo: repo)
             coverageError = nil
         } catch {
+            guard mine == session else { return }
             coverage = nil
             coverageError = "Coverage could not be read right now. " + RepoActionWording.failure(error)
         }
@@ -128,31 +134,34 @@ public final class RepoDialogModel {
     public func confirm() async {
         guard phase == .reviewing, let action else { return }
         phase = .performing
+        let mine = session
         do {
             switch action {
             case .enroll(let path):
                 let r = try await actions.enroll(path: path)
-                finish(.done(RepoActionWording.success(r)), coverage: CoverageExplanation.repoLines(r.repo.counts))
+                finish(session: mine, .done(RepoActionWording.success(r)), coverage: CoverageExplanation.repoLines(r.repo.counts))
             case .pause(let repo):
                 let r = try await actions.pause(repoId: repo.id)
-                finish(.done(RepoActionWording.success(r, paused: true)), coverage: [])
+                finish(session: mine, .done(RepoActionWording.success(r, paused: true)), coverage: [])
             case .resume(let repo):
                 let r = try await actions.resume(repoId: repo.id)
-                finish(.done(RepoActionWording.success(r)), coverage: CoverageExplanation.repoLines(r.repo.counts))
+                finish(session: mine, .done(RepoActionWording.success(r)), coverage: CoverageExplanation.repoLines(r.repo.counts))
             case .remove(let repo):
                 let r = try await actions.remove(repoId: repo.id)
-                finish(.done(RepoActionWording.success(r, name: repo.name)), coverage: [])
+                finish(session: mine, .done(RepoActionWording.success(r, name: repo.name)), coverage: [])
             }
         } catch {
-            finish(.failed(RepoActionWording.failure(error)), coverage: [])
+            finish(session: mine, .failed(RepoActionWording.failure(error)), coverage: [])
         }
     }
 
-    private func finish(_ outcome: RepoActionOutcome, coverage: [String]) {
+    private func finish(session mine: Int, _ outcome: RepoActionOutcome, coverage: [String]) {
+        guard mine == session else { return }
         phase = .finished(outcome, coverage: coverage)
     }
 
     private func reset() {
+        session += 1
         phase = .closed
         action = nil
         confirmation = nil

@@ -145,3 +145,72 @@ final class RepoDialogModelTests: XCTestCase {
         XCTAssertEqual(actions.calls, ["pause repo_a1b2c3"])
     }
 }
+
+@MainActor
+final class RepoDialogStaleCoverageTests: XCTestCase {
+    /// Cancel A while its coverage is still loading, open B; A's late answer must not show.
+    func testALateAnswerFromACancelledDialogDoesNotReplaceTheNextDialogsCoverage() async {
+        let gate = GatedCoverage()
+        let m = RepoDialogModel(actions: FakeActions(), coverage: gate)
+
+        let a = Task { await m.open(.pause(repoRef("repo_a"))) }
+        await waitUntil { gate.parked == 1 }
+        m.cancel()
+        let b = Task { await m.open(.pause(repoRef("repo_b"))) }
+        await waitUntil { gate.parked == 2 }
+
+        gate.release(1)  // B answers first
+        await b.value
+        XCTAssertEqual(m.coverage?.headline, "0 of 101 worktrees are covered. The rest are not, or are not known to be.",
+                       "B's answer (call index 1)")
+        let shown = m.coverage
+
+        gate.release(0)  // A answers late
+        await a.value
+        XCTAssertEqual(m.coverage, shown, "A's late answer is dropped")
+        XCTAssertEqual(m.action, .pause(repoRef("repo_b")))
+        XCTAssertNil(m.coverageError)
+    }
+
+    func testALateErrorFromACancelledDialogDoesNotReplaceASuccessfulLoad() async {
+        let gate = FailingThenOkCoverage()
+        let m = RepoDialogModel(actions: FakeActions(), coverage: gate)
+        let a = Task { await m.open(.pause(repoRef("repo_a"))) }
+        await waitUntil { gate.parked == 1 }
+        m.cancel()
+        let b = Task { await m.open(.pause(repoRef("repo_b"))) }
+        await waitUntil { gate.parked == 2 }
+        gate.release(1)
+        await b.value
+        XCTAssertNotNil(m.coverage)
+        gate.release(0)
+        await a.value
+        XCTAssertNotNil(m.coverage, "the old failure is dropped")
+        XCTAssertNil(m.coverageError)
+    }
+
+    func testACancelledDialogsLateAnswerDoesNotReopenOrChangeAClosedDialog() async {
+        let gate = GatedCoverage()
+        let m = RepoDialogModel(actions: FakeActions(), coverage: gate)
+        let a = Task { await m.open(.pause(repoRef())) }
+        await waitUntil { gate.parked == 1 }
+        m.cancel()
+        gate.release(0)
+        await a.value
+        XCTAssertEqual(m.phase, .closed)
+        XCTAssertNil(m.coverage)
+    }
+}
+
+/// First call fails when released, second succeeds.
+final class FailingThenOkCoverage: CoverageSource, @unchecked Sendable {
+    private let gate = GatedCoverage()
+    var parked: Int { gate.parked }
+    func release(_ n: Int) { gate.release(n) }
+    func load() async throws -> (status: StatusResult, repos: [Repo]) {
+        let index = gate.started
+        let r = try await gate.load()
+        if index == 0 { throw ClientError.notConnected }
+        return r
+    }
+}

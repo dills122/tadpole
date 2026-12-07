@@ -82,3 +82,36 @@ final class FakeRemoval: WorktreeRemovalPerformer, @unchecked Sendable {
 func repoRef(_ id: String = "repo_a1b2c3", name: String = "acme-web", worktrees: Int = 5) -> RepoRef {
     RepoRef(id: id, name: name, path: "/Users/dev/code/acme-web", worktreeCount: worktrees)
 }
+
+/// A coverage source whose answers are released by the test, in any order.
+final class GatedCoverage: CoverageSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var gates: [(Int, Bool)] = []  // (call index, fail)
+    private var calls = 0
+
+    private func enter() -> Int { lock.lock(); defer { lock.unlock() }; calls += 1; return calls - 1 }
+    private func park(_ c: CheckedContinuation<Void, Never>) { lock.lock(); waiting.append(c); lock.unlock() }
+    private func take(_ n: Int) -> CheckedContinuation<Void, Never> { lock.lock(); defer { lock.unlock() }; return waiting.remove(at: n) }
+
+    var started: Int { lock.lock(); defer { lock.unlock() }; return calls }
+    var parked: Int { lock.lock(); defer { lock.unlock() }; return waiting.count }
+
+    /// `status` is edited per call so the test can tell whose answer it is looking at.
+    func load() async throws -> (status: StatusResult, repos: [Repo]) {
+        let n = enter()
+        await withCheckedContinuation { park($0) }
+        let status: StatusResult = try golden("diagnostics.status") { r in
+            r["counts"] = ["repos": 1, "worktrees": 100 + n, "managed": 0, "pending": 0, "missed": 0, "unmanaged": 0, "unknown": 0]
+        }
+        return (status, [])
+    }
+
+    /// Lets the oldest parked call (index into the parked list) answer.
+    func release(_ n: Int = 0) { take(n).resume() }
+}
+
+@MainActor func waitUntil(_ cond: () -> Bool) async {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !cond(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(2)) }
+}

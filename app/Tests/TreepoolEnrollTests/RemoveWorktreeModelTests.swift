@@ -117,3 +117,54 @@ final class RemoveWorktreeModelTests: XCTestCase {
         XCTAssertTrue(RemoveWorktreeModel.outcome(silent, path: "/p").isFailure)
     }
 }
+
+@MainActor
+final class RemoveWorktreeStalePreviewTests: XCTestCase {
+    final class Gated: WorktreeRemovalPerformer, @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        private func park(_ c: CheckedContinuation<Void, Never>) { lock.lock(); waiting.append(c); lock.unlock() }
+        private func take(_ n: Int) -> CheckedContinuation<Void, Never> { lock.lock(); defer { lock.unlock() }; return waiting.remove(at: n) }
+        var parked: Int { lock.lock(); defer { lock.unlock() }; return waiting.count }
+        func release(_ n: Int) { take(n).resume() }
+
+        func remove(worktreeId: String, dryRun: Bool) async throws -> WorktreeRemoveResult {
+            await withCheckedContinuation { park($0) }
+            return try golden("worktrees.remove") { r in
+                var p = r["preview"] as! [String: Any]
+                p["worktree_id"] = worktreeId
+                p["path"] = "/path/of/\(worktreeId)"
+                r["preview"] = p
+            }
+        }
+    }
+
+    func testALatePreviewFromACancelledDialogDoesNotReplaceTheNextOne() async {
+        let g = Gated()
+        let m = RemoveWorktreeModel(performer: g)
+        let a = Task { await m.open(worktreeId: "wt_a") }
+        await waitUntil { g.parked == 1 }
+        m.cancel()
+        let b = Task { await m.open(worktreeId: "wt_b") }
+        await waitUntil { g.parked == 2 }
+        g.release(1)
+        await b.value
+        g.release(0)
+        await a.value
+        guard case .reviewing(let r) = m.phase else { return XCTFail("\(m.phase)") }
+        XCTAssertEqual(r.worktreeId, "wt_b")
+        XCTAssertEqual(r.path, "/path/of/wt_b")
+        XCTAssertEqual(m.worktreeId, "wt_b")
+    }
+
+    func testALatePreviewDoesNotReopenAClosedDialog() async {
+        let g = Gated()
+        let m = RemoveWorktreeModel(performer: g)
+        let a = Task { await m.open(worktreeId: "wt_a") }
+        await waitUntil { g.parked == 1 }
+        m.cancel()
+        g.release(0)
+        await a.value
+        XCTAssertEqual(m.phase, .closed)
+    }
+}
