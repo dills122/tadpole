@@ -2,7 +2,7 @@
 
 One workflow, `.github/workflows/ci.yml`, runs on every pull request to `main` and every push to `main`. `scripts/check.sh` is the single source of truth for what is checked; CI calls its subcommands.
 
-The owner approved the split into the jobs below on 2026-12-06 (the only workflow change covered by that approval). On 2026-12-07 the orchestrator narrowed it to two macOS jobs after a finer split measured worse under runner contention (see the measurements below).
+The owner approved the split into the jobs below on 2026-12-06 (the only workflow change covered by that approval). On 2026-12-07 the orchestrator narrowed it to two macOS jobs after a finer split measured worse under runner contention (see the measurements below). Also on 2026-12-07 the owner approved path gating for the two macOS jobs (CI-3): the `swift` job runs only when Swift-relevant paths change and the `rust` job only when Rust-relevant paths change, see "Which gates a change needs" below. Moving the heavy disk-image suites off pull requests is a separate owner decision and is not part of this.
 
 ## Local entry point
 
@@ -17,19 +17,46 @@ The owner approved the split into the jobs below on 2026-12-06 (the only workflo
 
 | Job | Runner | Does | Runs when |
 | --- | --- | --- | --- |
-| `changes` | ubuntu | Runs `scripts/test-ci-changes.sh`, then classifies the diff with `scripts/ci-changes.sh`: `docs-only` or `code`. | always |
-| `fmt` | ubuntu | `scripts/check.sh fmt` with the toolchain pinned in `rust-toolchain.toml`. | code change |
-| `rust` | macOS | `scripts/check.sh rust` (clippy, then tests, one shared target directory) with `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` and `Swatinem/rust-cache` (restore on PRs, save on `main`). | code change |
-| `swift` | macOS | `scripts/check.sh swift`. No SwiftPM cache: `app/Package.swift` has no external dependencies. | code change |
+| `changes` | ubuntu | Runs `scripts/test-ci-changes.sh`, then classifies the diff with `scripts/ci-changes.sh` into three flags: `code`, `rust`, `swift`. | always |
+| `fmt` | ubuntu | `scripts/check.sh fmt` with the toolchain pinned in `rust-toolchain.toml`. | `code` flag (anything but a docs-only change) |
+| `rust` | macOS | `scripts/check.sh rust` (clippy, then tests, one shared target directory) with `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` and `Swatinem/rust-cache` (restore on PRs, save on `main`). | `rust` flag |
+| `swift` | macOS | `scripts/check.sh swift`. No SwiftPM cache: `app/Package.swift` has no external dependencies. | `swift` flag |
 | `check` | ubuntu | Aggregate. Needs all of the above, runs even if they fail or are skipped. | always |
 
-The jobs run in parallel, so wall-clock is the slowest job (`rust`) instead of the sum. Only two macOS jobs are used on purpose: macOS runners are scarce and shared by every open PR, and each extra macOS job repeats checkout, toolchain install and a dependency build, so a finer split used more macOS minutes and waited longer (measured below). What this layout buys: docs-only changes use no macOS minutes at all, `cargo fmt` runs on cheap Linux, and a Swift failure shows up on its own without waiting for the Rust tests. It does not make a code PR faster than the old single job by itself; its wall time is about the `cargo test` time, which was about 13.5 min of the old 14 min `rust` job.
+The jobs run in parallel, so wall-clock is the slowest job (`rust`) instead of the sum. Only two macOS jobs are used on purpose: macOS runners are scarce and shared by every open PR, and each extra macOS job repeats checkout, toolchain install and a dependency build, so a finer split used more macOS minutes and waited longer (measured below). What this layout buys: docs-only changes use no macOS minutes at all, a change that touches only one side uses only that side's macOS job, `cargo fmt` runs on cheap Linux, and a Swift failure shows up on its own without waiting for the Rust tests. It does not make a code PR faster than the old single job by itself; its wall time is about the `cargo test` time, which was about 13.5 min of the old 14 min `rust` job.
 
 The `rust` job uses `shared-key: check` for `Swatinem/rust-cache`, the key the old single job used, so main's existing cache is reused.
 
 ## The `check` status
 
-`check` is the stable status name for merge tooling. It always reports a result: green only if `changes` succeeded and either every gate succeeded (code change) or every gate was skipped (docs-only change). A failed, cancelled or unexpectedly skipped gate makes it red. Trigger-level `paths-ignore` is deliberately not used, because it would leave docs-only PRs with no `check` status at all.
+`check` is the stable status name for merge tooling. It always reports a result, and it is strict in both directions: `changes` must have succeeded, and each gate must be `success` when its flag is true and `skipped` when its flag is false (`fmt` follows `code`, `rust` follows `rust`, `swift` follows `swift`). A failed, cancelled or missing gate, a gate that ran although its flag was false, a gate that was skipped although its flag was true, or a flag that is not exactly `true` or `false` makes it red. Trigger-level `paths-ignore` is deliberately not used, because it would leave docs-only PRs with no `check` status at all. `scripts/test-ci-changes.sh` extracts the real `Aggregate results` step from `ci.yml` and runs it against a matrix of results (22 cases), so editing the step cannot silently loosen it; keep the step name and its `run: |` form.
+
+## Which gates a change needs
+
+`scripts/ci-changes.sh <base> <head> <event>` prints `code=`, `rust=` and `swift=` lines (true or false). The `changes` job appends them to `$GITHUB_OUTPUT`; if the script fails or prints anything else, the job writes all three as true.
+
+**Fail closed.** All three are true when: the event is not `pull_request` (**a push to `main` always runs everything**, the post-merge safety net; a missing or unknown event is also a doubt), an argument is missing, the diff or the search fails, no path changed, or any changed path is not in the table below (an unknown top-level directory, `.gitignore`, a new crate, `vfs/`, a docs data file nobody is seen to read). A docs-only change is all false.
+
+Owner rule (2026-12-07): `swift` runs only when `app/`, `api/` or the daemon (`crates/daemon/`) changes; `rust` runs only when `crates/`, `scripts/` or workflow paths change. The table is that rule after checking, in the source, what each job really reads. Rows marked **beyond the owner's list** add a gate the list alone would miss.
+
+| Changed path | `rust` | `swift` | Why |
+| --- | --- | --- | --- |
+| `app/**` | | yes | The Swift package and its tests. Nothing in Rust reads `app/`. |
+| `crates/daemon/**` | yes | yes | Owner's rule. The Rust workspace tests it; the Swift real-daemon tests build and run it. |
+| `crates/core/**` | yes | yes | **Beyond the owner's list**: `crates/daemon/Cargo.toml` has `treepool-core` as a path dependency, so `cargo build -p treepool-daemon` (what the Swift real-daemon test runs) compiles core. |
+| `crates/{cli,conformance,demo,git-shim}/**` | yes | | Rust only. None of them is a build dependency of the daemon (`conformance` is only a dev-dependency of `core`, `git-shim` and `demo`, and `cargo build` does not build dev-dependencies). |
+| `api/**` | yes | yes | Owner's rule for swift. **Beyond the owner's list** for rust: the Rust tests read `api/golden` (`crates/cli/tests/support/mod.rs`, `crates/daemon/src/stub.rs`, `crates/daemon/src/server/tests.rs`) and `api/schema.json` (`crates/daemon/src/coverage/tests.rs` through `include_str!`, `stub.rs`, `server/repos_tests.rs`). The Swift tests read the same files (`GoldenDecodingTests`, `TestDaemon`, `RepoActionsTests` and others). |
+| `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` | yes | yes | **Beyond the owner's list** for swift: they pin the workspace, the dependency versions and the compiler that the Swift real-daemon test builds the daemon with. |
+| `scripts/check.sh` | yes | yes | **Beyond the owner's list** for swift: it is the entry point of both jobs (`check.sh swift` runs `swift build` and `swift test`). |
+| `.github/**` (the workflow) | yes | yes | **Beyond the owner's list** for swift: a workflow edit can change either job, so it is judged by the whole pipeline. |
+| other `scripts/**` | yes | | Owner's rule. Nothing the jobs run reads them (`alpha-smoke.sh`, `census/` and the classifier are not called by `check.sh`), so this is conservative. |
+| Markdown, `docs/brand/**`, `docs/images/**` | | | No gate, unless code reads the file (next section). |
+| a docs file that code reads | by reader | by reader | **Beyond the owner's list.** See below. |
+| anything else (every other `docs/` file, `vfs/`, new top-level paths) | yes | yes | Unrecognised, so fail closed. |
+
+The real-daemon Swift test (`RealDaemon`, PR #97) is not on `main` yet. Until it merges, `crates/core`, `Cargo.*` and `rust-toolchain.toml` do not strictly need the `swift` job; the rule is written for the test as proposed there. If it does not merge in that form, narrow the rows.
+
+`scripts/test-ci-changes.sh` also keeps the table honest on the real tree: it reads `crates/daemon/Cargo.toml`, follows its `[dependencies]` and `[build-dependencies]` path crates transitively, and requires that a change in each of those crates produces `swift=true`. If the daemon gains a dependency on another crate, the `changes` job fails until `ci-changes.sh` puts that crate in the Swift rule.
 
 ## What counts as docs-only
 
@@ -40,19 +67,37 @@ Docs-only is strict. A change is docs-only only if every changed path is
 
 and none of those files is read by code. **Everything else is code**, including every other file under `docs/` (spike scripts, evidence data, probes) and everything under `.github/` and `scripts/`. Renames and deletions count both the old and the new path. On any doubt (no diff, a failed git command, no known base commit) the change is treated as code and the full checks run.
 
-The base is the first parent of the PR merge commit for pull requests, and the previous tip (`github.event.before`) for pushes to `main`.
+The base is the first parent of the PR merge commit for pull requests, and the previous tip (`github.event.before`) for pushes to `main` (a push still runs every gate, whatever the diff).
 
 ### Files that code reads
 
-A file that a build or test reads must not be able to skip the gates, even if it is Markdown or sits in an asset directory. `scripts/ci-changes.sh` derives this list from the source at the head commit, so it needs no maintenance: it searches the non-`docs/`, non-Markdown files for a string literal that is
+A file that a build or test reads must not be able to skip the gates, even if it is Markdown or sits in an asset directory. The gates it needs are those of whoever reads it: a reader in `crates/core` or `crates/daemon` gives `rust` and `swift`, a reader in another `crates/` directory gives `rust`, a reader in `app/` gives `swift`, a reader anywhere else (a script, the workflow) gives both. `scripts/ci-changes.sh` derives this list from the source at the head commit, so it needs no maintenance: it searches the non-`docs/`, non-Markdown files for a string literal that is
 
 - a bare path to a `docs/` file, such as `"../../../docs/spikes/parity.py"` (also when `include_str!(` and the literal are on different lines),
 - a relative path to a Markdown file, such as `"../../README.md"`, or
 - the `docs/` directory itself, such as `join("docs")`; then every file under `docs/` counts as read.
 
-Today that finds exactly one file: `docs/spikes/parity.py`, which `crates/conformance/tests/parity.rs` compiles in with `include_str!` and checks against its case list (`bundled_cases_are_the_fifteen_of_the_spike_in_order`). Editing, deleting or renaming it is a code change. The audit that produced this (2026-12-07) covered `include_str!`, `include_bytes!` and `include!`, `env!("CARGO_MANIFEST_DIR")` joins, `#filePath`-relative paths in the Swift tests, the app's `Resources` (in-tree copies of the brand PNGs, not links into `docs/`), tracked symlinks (none), and shell scripts and workflows (none parse `docs/`). The other files the tests read (`api/golden`, `api/schema.json`, `crates/conformance/traces/`) are outside `docs/`, so they are code anyway.
+Today that finds exactly one file: `docs/spikes/parity.py`, which `crates/conformance/tests/parity.rs` compiles in with `include_str!` and checks against its case list (`bundled_cases_are_the_fifteen_of_the_spike_in_order`). Its reader is in `crates/conformance`, so editing or deleting it needs `rust` only (a rename also adds the new, unread docs path, which is unrecognised and so needs both). The audit that produced this (2026-12-07) covered `include_str!`, `include_bytes!` and `include!`, `env!("CARGO_MANIFEST_DIR")` joins, `#filePath`-relative paths in the Swift tests, the app's `Resources` (in-tree copies of the brand PNGs, not links into `docs/`), tracked symlinks (none), and shell scripts and workflows (none parse `docs/`). The other files the tests read (`api/golden`, `api/schema.json`, `crates/conformance/traces/`) are outside `docs/`, so they are code anyway and have their own rows above.
 
-To keep this current: write a compiled-in docs path as a plain string literal so the search can see it, or move the file out of `docs/`. A path assembled at run time from pieces (for example `format!("{}/parity.py", dir)`) is invisible to the search; avoid it for `docs/` files. The search skips `docs/`, Markdown files, and the classifier and its test (they describe these literals and would match themselves); do not put a quoted path to a `docs/` file in any other script or comment unless code really reads it, because that makes the file count as read. `scripts/test-ci-changes.sh` checks the classifier (parity.py edited, deleted and renamed; a docs file read through a multi-line include; `README.md` read through a relative include; a docs data file; Markdown only; a brand or image asset only; mixed changes; the `join("docs")` case; no diff; bad arguments) on throwaway repositories, using the real `parity.rs`, and on a copy of the real working tree, where a docs-only change (for example only `docs/ci.md`, or only `README.md`) must classify as docs-only; that last check is what catches the classifier matching files of its own. The `changes` job runs it before classifying, and you can run it locally.
+To keep this current: write a compiled-in docs path as a plain string literal so the search can see it, or move the file out of `docs/`. A path assembled at run time from pieces (for example `format!("{}/parity.py", dir)`) is invisible to the search; avoid it for `docs/` files. The search skips `docs/`, Markdown files, and the classifier and its test (they describe these literals and would match themselves); do not put a quoted path to a `docs/` file in any other script or comment unless code really reads it, because that makes the file count as read. `scripts/test-ci-changes.sh` checks the classifier on throwaway repositories, using the real `parity.rs`, and on a copy of the real working tree. Cases: an app-only change (swift only); `crates/daemon` and `crates/core` (both); a rust-only crate; `api/` (both); `scripts/check.sh` (both); another script (rust); a workflow edit (both); `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml` (both); an unknown top-level directory, file or crate, `.gitignore`, `vfs/` (all both); docs read by a rust-only crate, by core, by the app and by a script; parity.py edited, deleted and renamed; a docs data file; Markdown only; a brand or image asset only; mixed changes; the `join("docs")` case; a push to `main` with a docs-only diff (both); a missing or unknown event, no diff, bad arguments, an unknown revision, git unavailable, not a repository (all both); and the `check` aggregate matrix. On the real tree a docs-only change (for example only `docs/ci.md`, or only `README.md`) must classify as none; that last check is what catches the classifier matching files of its own. The `changes` job runs it before classifying, and you can run it locally.
+
+## Modeled saving of the gating (CI-3, 2026-12-07)
+
+[modeled from history] The last 40 merged PRs (#56 to #96) were classified by `git diff` of each merge commit against its first parent, with the old rule (docs-only skips everything, any code runs both macOS jobs) and the new one. Per-job times are the measured means of all 44 successful post-#77 runs: `rust` 12.7 min (n=22, 8.2 to 15.8), `swift` 1.4 min (n=23, 0.75 to 2.1), from the `started_at` and `completed_at` of each job. One run per PR on its final diff (reruns and cancelled runs not counted).
+
+| | `rust` runs | `swift` runs | macOS jobs | macOS job-minutes |
+| --- | --- | --- | --- | --- |
+| No gating (before #77), 40 PRs | 40 | 40 | 80 | 564 |
+| Current rule (docs-only skips), 40 PRs | 36 | 36 | 72 | 508 |
+| New rule, PR runs | 33 | 31 | 64 | 462 |
+
+The 40 PRs sort into: 4 docs-only (no macOS job), 5 rust only, 3 swift only, 28 both. Against the current rule the PR runs save 8 of 72 macOS jobs (11%) and 45 of 508 job-minutes (9%): three swift-only PRs skip `rust` (38 min) and five PRs skip the 1.4 min `swift` job. Against no gating the saving is 20% of jobs and 18% of minutes. The saving is small because `swift` is cheap and 28 of 40 PRs touch `crates/core`, `crates/daemon`, `api/`, a Cargo file or the workflow, so they need both jobs.
+
+**The push rule costs more than the PR rule saves.** The owner's rule runs every gate on every push to `main`. The current rule skips docs-only pushes, so the 4 docs-only merges in the sample would each add one full run (+56 min). Adding one push run per merged PR, current rule against new rule is 1,015 against 1,026 job-minutes: about 1% more, not less. Against no gating at all it is 9% less (1,128 against 1,026). If the push rule were changed to gate on the same classification, the combined saving would be about 9%.
+
+Sensitivity, not implemented: most "both" results outside the code paths come from `docs/` data files (evidence data, spike scripts) and `vfs/`, which the strict rule treats as unrecognised. If unread `docs/` files and `vfs/` carried no gate, 6 more PRs would skip macOS entirely, and the PR-run saving against the current rule would be 40% of jobs and 28% of minutes (142 of 508). That needs the owner's call, because a docs file can be read through a path built at run time, which the search cannot see.
+
+Not modeled: once PR #97 lands, the `swift` job also builds the daemon with cargo, so it will be longer than 1.4 min and the `swift` gate will be worth more.
 
 ## Concurrency and limits
 

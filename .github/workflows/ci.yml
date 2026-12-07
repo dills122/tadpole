@@ -27,6 +27,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.classify.outputs.code }}
+      rust: ${{ steps.classify.outputs.rust }}
+      swift: ${{ steps.classify.outputs.swift }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,7 +40,7 @@ jobs:
       - name: Check the classifier (scripts/test-ci-changes.sh)
         run: scripts/test-ci-changes.sh
 
-      - name: Classify the change (docs-only or code)
+      - name: Classify the change (which gates it needs)
         id: classify
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -56,15 +58,28 @@ jobs:
               git fetch --no-tags --depth=1 origin "$base" || base=""
             fi
           fi
-          # No usable base (new branch, failed fetch, other event): ci-changes.sh
-          # prints `code`, so the full checks run.
-          result="$(scripts/ci-changes.sh "$base" HEAD)"
-          echo "classified as: $result"
-          if [ "$result" = "docs-only" ]; then
-            echo "code=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "code=true" >> "$GITHUB_OUTPUT"
+          # ci-changes.sh prints code=, rust= and swift= lines. A push to main
+          # always gets all three true (post-merge safety net); so does any
+          # doubt. Fail closed here too: if the script fails or prints anything
+          # but the three flags, run everything.
+          result="$(scripts/ci-changes.sh "$base" HEAD "$EVENT_NAME")" || result=""
+          echo "classifier output:"
+          echo "$result"
+          out=""
+          for key in code rust swift; do
+            val="$(printf '%s\n' "$result" | grep -E "^${key}=(true|false)$" | cut -d= -f2)"
+            if [ "$val" = true ] || [ "$val" = false ]; then
+              out="${out}${key}=${val}"$'\n'
+            else
+              out=""
+              break
+            fi
+          done
+          if [ -z "$out" ]; then
+            echo "::warning::unusable classifier output; running every gate"
+            out=$'code=true\nrust=true\nswift=true\n'
           fi
+          printf '%s' "$out" >> "$GITHUB_OUTPUT"
 
   fmt:
     name: fmt
@@ -87,7 +102,7 @@ jobs:
   rust:
     name: rust
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.rust == 'true'
     # macOS: the isolated APFS volume the tests require is a macOS facility.
     # Private-repo macOS minutes bill at a multiplier, so keep this one lean.
     runs-on: macos-latest
@@ -117,7 +132,7 @@ jobs:
   swift:
     name: swift
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.swift == 'true'
     # macOS only: the SwiftUI app. No SwiftPM cache: app/Package.swift has no
     # external dependencies (nothing to fetch), and a cached .build adds
     # stale-artifact risk for little gain.
@@ -132,8 +147,10 @@ jobs:
         run: scripts/check.sh swift
 
   # Stable job name: the required status check. Always runs, so every PR gets a
-  # result. Succeeds only if every gate passed (code change) or was skipped
-  # because the change is docs-only.
+  # result. Strict in both directions: each gate must be `success` when its flag
+  # is true and `skipped` when it is false; a missing, failed or cancelled gate
+  # fails the check. scripts/test-ci-changes.sh runs this step's script against a
+  # matrix of results, so keep the step name and the `run: |` form.
   check:
     name: check
     needs: [changes, fmt, rust, swift]
@@ -145,27 +162,38 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
+          RUST_FLAG: ${{ needs.changes.outputs.rust }}
+          SWIFT_FLAG: ${{ needs.changes.outputs.swift }}
           FMT: ${{ needs.fmt.result }}
           RUST: ${{ needs.rust.result }}
           SWIFT: ${{ needs.swift.result }}
         run: |
-          echo "changes=$CHANGES (code=$CODE) fmt=$FMT rust=$RUST swift=$SWIFT"
+          echo "changes=$CHANGES (code=$CODE rust=$RUST_FLAG swift=$SWIFT_FLAG) fmt=$FMT rust=$RUST swift=$SWIFT"
           if [ "$CHANGES" != "success" ]; then
             echo "::error::changes job did not succeed ($CHANGES)"
             exit 1
           fi
-          if [ "$CODE" = "true" ]; then
-            want=success
-          elif [ "$CODE" = "false" ]; then
-            want=skipped
-          else
-            echo "::error::unexpected classification output: '$CODE'"
-            exit 1
-          fi
-          for pair in "fmt=$FMT" "rust=$RUST" "swift=$SWIFT"; do
-            if [ "${pair#*=}" != "$want" ]; then
-              echo "::error::${pair%%=*} was ${pair#*=}, expected $want"
-              exit 1
+          fail=0
+          for row in "fmt:$CODE:$FMT" "rust:$RUST_FLAG:$RUST" "swift:$SWIFT_FLAG:$SWIFT"; do
+            name="${row%%:*}"
+            rest="${row#*:}"
+            flag="${rest%%:*}"
+            result="${rest#*:}"
+            if [ "$flag" = true ]; then
+              want=success
+            elif [ "$flag" = false ]; then
+              want=skipped
+            else
+              echo "::error::unexpected classification output for $name: '$flag'"
+              fail=1
+              continue
+            fi
+            if [ "$result" != "$want" ]; then
+              echo "::error::$name was '$result', expected $want (flag $flag)"
+              fail=1
             fi
           done
-          echo "check OK (code=$CODE)"
+          if [ "$fail" != 0 ]; then
+            exit 1
+          fi
+          echo "check OK (code=$CODE rust=$RUST_FLAG swift=$SWIFT_FLAG)"
