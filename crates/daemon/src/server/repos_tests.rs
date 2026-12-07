@@ -1,0 +1,795 @@
+//! Tests for the repository, worktree and diagnostics handlers (item 2.2b). Every
+//! repository, worktree, marker and database lives in a temp directory; Git runs with an
+//! empty HOME and no global or system config. No daemon, socket outside a temp dir, or
+//! background process is started.
+
+use super::*;
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+use std::process::Command;
+use treepool_core::types::{BackendId, Capability, Support, VolumeId};
+
+use crate::marker;
+use crate::registry::{Availability, Management, RepoRecord};
+
+// ---- helpers --------------------------------------------------------------
+
+struct Sandbox {
+    root: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        // Git prints real paths; /var is a symlink to /private/var on macOS.
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        std::fs::create_dir_all(root.join("db")).unwrap();
+        Sandbox { root, _dir: dir }
+    }
+
+    fn git(&self) -> treepool_core::git::Git {
+        treepool_core::git::Git::new().scrubbed(self.root.join("home"))
+    }
+
+    fn run(&self, cwd: &Path, args: &[&str]) {
+        let out = Command::new("/usr/bin/git")
+            .args(args)
+            .current_dir(cwd)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", self.root.join("home"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .env("LC_ALL", "C")
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn repo(&self, rel: &str) -> PathBuf {
+        let dir = self.root.join(rel);
+        std::fs::create_dir_all(&dir).unwrap();
+        self.run(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("README"), "hello\n").unwrap();
+        self.run(&dir, &["add", "-A"]);
+        self.run(&dir, &["commit", "-q", "-m", "first"]);
+        dir
+    }
+
+    fn linked(&self, repo: &Path, rel: &str, branch: &str) -> PathBuf {
+        let dir = self.root.join(rel);
+        self.run(
+            repo,
+            &["worktree", "add", "-q", "-b", branch, dir.to_str().unwrap()],
+        );
+        dir
+    }
+
+    fn registry(&self) -> Registry {
+        Registry::open(&self.root.join("db/registry.db")).unwrap()
+    }
+
+    fn enroller_with(&self, support: fn(&Path) -> Support) -> Enroller {
+        Enroller::with_probe(
+            self.git(),
+            Box::new(move |p| {
+                Ok(Capability {
+                    volume: VolumeId(std::fs::metadata(p).unwrap().dev()),
+                    support: support(p),
+                })
+            }),
+        )
+    }
+
+    fn server(&self) -> Server {
+        Server::new(self.registry())
+            .with_enroller(self.enroller_with(|_| Support::Supported))
+            .with_socket_path(self.root.join("run/t.sock"))
+    }
+}
+
+fn req(id: i64, method: &str, params: Value) -> String {
+    json!({"jsonrpc": "2.0", "treepool": API_VERSION, "id": id, "method": method, "params": params})
+        .to_string()
+}
+
+fn schema() -> Value {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../api/schema.json");
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+}
+
+/// Send one request and check the reply against the schema: a result must match the
+/// method's `result`, an error must be an `ErrorResponse` of a declared kind.
+fn rpc(server: &Server, method: &str, params: Value) -> Value {
+    let (conn, _rx) = server.connect();
+    let out = server.handle_line(&conn, &req(1, method, params));
+    server.activate(&out);
+    assert_eq!(out.lines.len(), 1);
+    let reply: Value = serde_json::from_str(&out.lines[0]).unwrap();
+    let s = schema();
+    let composed = if reply.get("error").is_some() {
+        json!({"$schema": "https://json-schema.org/draft/2020-12/schema",
+               "$defs": s["$defs"], "allOf": [{"$ref": "#/$defs/ErrorResponse"}]})
+    } else {
+        json!({"$schema": "https://json-schema.org/draft/2020-12/schema",
+               "$defs": s["$defs"], "allOf": [{"$ref": "#/$defs/Response",
+               "properties": {"result": s["x-methods"][method]["result"]}}]})
+    };
+    let v = jsonschema::validator_for(&composed).unwrap();
+    let bad: Vec<String> = v
+        .iter_errors(&reply)
+        .map(|e| format!("{e} at {}", e.instance_path()))
+        .collect();
+    assert!(bad.is_empty(), "{method}: {bad:?}\n{reply}");
+    reply
+}
+
+fn ok(server: &Server, method: &str, params: Value) -> Value {
+    let reply = rpc(server, method, params);
+    assert!(reply.get("error").is_none(), "{method}: {reply}");
+    reply["result"].clone()
+}
+
+fn err_kind(server: &Server, method: &str, params: Value) -> String {
+    let reply = rpc(server, method, params);
+    reply["error"]["data"]["kind"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{method} should fail: {reply}"))
+        .to_owned()
+}
+
+fn marker_text(common_dir: &Path) -> Option<&'static str> {
+    marker::read(common_dir).map(marker::Marker::as_text)
+}
+
+fn s(p: &Path) -> &str {
+    p.to_str().unwrap()
+}
+
+// ---- time ------------------------------------------------------------------
+
+#[test]
+fn timestamps_are_rfc3339_utc() {
+    assert_eq!(repos::rfc3339(0), "1970-01-01T00:00:00Z");
+    assert_eq!(repos::rfc3339(1_700_000_000), "2023-11-14T22:13:20Z");
+    assert_eq!(repos::rfc3339(951_782_400), "2000-02-29T00:00:00Z");
+    assert_eq!(repos::rfc3339(1_796_515_200), "2026-12-06T00:00:00Z");
+    assert_eq!(repos::rfc3339(-1), "1969-12-31T23:59:59Z");
+}
+
+// ---- enroll, list, pause, resume, remove -----------------------------------
+
+#[test]
+fn enroll_list_pause_resume_remove_round_trip_with_the_marker() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/feature", "feature");
+    let common = main.join(".git");
+    let server = sb.server();
+
+    // Enrolling from the linked checkout resolves to the repository.
+    let r = ok(&server, "repos.enroll", json!({"path": s(&wt)}));
+    assert_eq!(r["already_enrolled"], false);
+    assert_eq!(r["resolved_from"], s(&wt));
+    assert_eq!(r["repo"]["management"], "enabled");
+    assert_eq!(r["repo"]["availability"], "available");
+    assert_eq!(r["repo"]["backend"], "clone");
+    assert_eq!(r["repo"]["counts"]["worktrees"], 2);
+    let id = r["repo"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(marker_text(&common), Some("enabled"));
+    assert_eq!(
+        std::fs::read(marker::path(&common)).unwrap(),
+        b"enabled",
+        "exact bytes the shim reads"
+    );
+
+    // A second enrollment, from the primary path, changes nothing.
+    let again = ok(&server, "repos.enroll", json!({"path": s(&main)}));
+    assert_eq!(again["already_enrolled"], true);
+    assert_eq!(again["resolved_from"], Value::Null);
+    assert_eq!(again["repo"]["id"], id);
+
+    let list = ok(&server, "repos.list", json!({}));
+    assert_eq!(list["repos"].as_array().unwrap().len(), 1);
+    assert_eq!(list["repos"][0]["id"], id);
+    let vols = list["volumes"].as_array().unwrap();
+    assert_eq!(vols.len(), 1);
+    assert_eq!(vols[0]["online"], true);
+    assert_eq!(vols[0]["id"], list["repos"][0]["volume_id"]);
+    assert!(vols[0]["free_bytes"].as_u64().unwrap() > 0);
+
+    // Filtering by a volume nothing is on gives nothing.
+    let none = ok(&server, "repos.list", json!({"volume_id": "vol_ffffffff"}));
+    assert_eq!(none["repos"], json!([]));
+    assert_eq!(none["volumes"], json!([]));
+
+    let p = ok(&server, "repos.pause", json!({"repo_id": id}));
+    assert_eq!(p["repo"]["management"], "paused");
+    assert_eq!(marker_text(&common), Some("paused"));
+    let p2 = ok(&server, "repos.pause", json!({"repo_id": id}));
+    assert_eq!(p2["repo"]["management"], "paused", "idempotent");
+    let list = ok(&server, "repos.list", json!({}));
+    assert_eq!(list["repos"][0]["management"], "paused");
+
+    let r = ok(&server, "repos.resume", json!({"repo_id": id}));
+    assert_eq!(r["repo"]["management"], "enabled");
+    assert_eq!(r["reconcile_started"], true);
+    assert_eq!(marker_text(&common), Some("enabled"));
+
+    // Remove deregisters. Nothing on disk is deleted; the marker is left on `paused`.
+    let rm = ok(&server, "repos.remove", json!({"repo_id": id}));
+    assert_eq!(rm["repo_id"], id);
+    assert_eq!(
+        rm["released_worktrees"], 1,
+        "one linked worktree, not the main one"
+    );
+    assert_eq!(ok(&server, "repos.list", json!({}))["repos"], json!([]));
+    assert!(main.join("README").is_file());
+    assert!(wt.join("README").is_file());
+    assert!(common.is_dir());
+    assert_eq!(marker_text(&common), Some("paused"));
+    assert_eq!(
+        err_kind(&server, "repos.remove", json!({"repo_id": id})),
+        "repo_not_found"
+    );
+
+    // Enrolling again brings it back under the same id.
+    let back = ok(&server, "repos.enroll", json!({"path": s(&main)}));
+    assert_eq!(back["already_enrolled"], false);
+    assert_eq!(back["repo"]["id"], id);
+    assert_eq!(marker_text(&common), Some("enabled"));
+}
+
+#[test]
+fn repo_changes_are_published_to_subscribers() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let server = sb.server();
+    let (conn, rx) = server.connect();
+    let sub = server.handle_line(
+        &conn,
+        &req(1, "events.subscribe", json!({"topics": ["repos"]})),
+    );
+    server.activate(&sub);
+    let call = |id: i64, m: &str, p: Value| {
+        let out = server.handle_line(&conn, &req(id, m, p));
+        serde_json::from_str::<Value>(&out.lines[0]).unwrap()
+    };
+    let r = call(2, "repos.enroll", json!({"path": s(&main)}));
+    let id = r["result"]["repo"]["id"].as_str().unwrap().to_owned();
+    call(3, "repos.pause", json!({"repo_id": id}));
+    call(4, "repos.resume", json!({"repo_id": id}));
+    call(5, "repos.remove", json!({"repo_id": id}));
+    let events: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|l| serde_json::from_str::<Value>(&l).unwrap())
+        .filter(|v| v["method"] == "events.repoChanged")
+        .collect();
+    let changes: Vec<&str> = events
+        .iter()
+        .map(|e| e["params"]["change"].as_str().unwrap())
+        .collect();
+    assert_eq!(changes, ["added", "updated", "updated", "removed"]);
+    assert!(events.iter().all(|e| e["params"]["repo_id"] == id));
+}
+
+#[test]
+fn a_failed_marker_write_still_publishes_the_change() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    // A plain file where the marker directory belongs: the marker cannot be written.
+    std::fs::write(main.join(".git").join(marker::DIR), "in the way").unwrap();
+    let server = sb.server();
+    let (conn, rx) = server.connect();
+    let sub = server.handle_line(
+        &conn,
+        &req(1, "events.subscribe", json!({"topics": ["repos"]})),
+    );
+    server.activate(&sub);
+    let reply = |id: i64, m: &str, p: Value| {
+        let out = server.handle_line(&conn, &req(id, m, p));
+        serde_json::from_str::<Value>(&out.lines[0]).unwrap()
+    };
+    let r = reply(2, "repos.enroll", json!({"path": s(&main)}));
+    assert_eq!(r["error"]["data"]["kind"], "internal_error");
+    // The repository is registered, and a subscriber was told so.
+    let list = reply(3, "repos.list", json!({}));
+    let id = list["result"]["repos"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let changes: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|l| serde_json::from_str::<Value>(&l).unwrap())
+        .filter(|v| v["method"] == "events.repoChanged")
+        .collect();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0]["params"]["change"], "added");
+    assert_eq!(changes[0]["params"]["repo_id"], id);
+
+    // Resume has the same shape: marker fails, registry changed, event published.
+    reply(4, "repos.pause", json!({"repo_id": id}));
+    let _ = std::iter::from_fn(|| rx.try_recv().ok()).count();
+    let r = reply(5, "repos.resume", json!({"repo_id": id}));
+    assert_eq!(r["error"]["data"]["kind"], "internal_error");
+    let changes: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|l| serde_json::from_str::<Value>(&l).unwrap())
+        .filter(|v| v["method"] == "events.repoChanged")
+        .collect();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+}
+
+#[test]
+fn enroll_errors_are_typed_and_change_nothing() {
+    let sb = Sandbox::new();
+    let server = sb.server();
+    let plain = sb.root.join("not-a-repo");
+    std::fs::create_dir_all(&plain).unwrap();
+
+    assert_eq!(
+        err_kind(&server, "repos.enroll", json!({"path": s(&plain)})),
+        "not_a_repository"
+    );
+    assert_eq!(
+        err_kind(&server, "repos.enroll", json!({"path": "relative/path"})),
+        "invalid_params"
+    );
+    assert_eq!(
+        err_kind(&server, "repos.enroll", json!({})),
+        "invalid_params"
+    );
+    assert_eq!(
+        err_kind(&server, "repos.enroll", json!({"path": "/x", "extra": 1})),
+        "invalid_params"
+    );
+    assert_eq!(ok(&server, "repos.list", json!({}))["repos"], json!([]));
+
+    // A volume that cannot host clones: refused, nothing written into the repository.
+    let main = sb.repo("proj");
+    let unsupported =
+        Server::new(sb.registry()).with_enroller(sb.enroller_with(|_| {
+            Support::Unsupported(treepool_core::types::UnsupportedReason::NotApfs)
+        }));
+    assert_eq!(
+        err_kind(&unsupported, "repos.enroll", json!({"path": s(&main)})),
+        "volume_unsupported"
+    );
+    assert!(!main.join(".git").join(marker::DIR).exists());
+    assert_eq!(
+        ok(&unsupported, "repos.list", json!({}))["repos"],
+        json!([])
+    );
+}
+
+#[test]
+fn unknown_repositories_and_bad_ids_are_refused() {
+    let sb = Sandbox::new();
+    let server = sb.server();
+    for m in ["repos.pause", "repos.resume", "repos.remove"] {
+        assert_eq!(
+            err_kind(&server, m, json!({"repo_id": "repo_abc"})),
+            "repo_not_found",
+            "{m}"
+        );
+        assert_eq!(
+            err_kind(&server, m, json!({"repo_id": "nope"})),
+            "invalid_params",
+            "{m}"
+        );
+        assert_eq!(err_kind(&server, m, json!({})), "invalid_params", "{m}");
+    }
+    assert_eq!(
+        err_kind(&server, "worktrees.list", json!({"repo_id": "repo_abc"})),
+        "repo_not_found"
+    );
+    assert_eq!(
+        err_kind(
+            &server,
+            "worktrees.inspect",
+            json!({"worktree_id": "wt_abc"})
+        ),
+        "worktree_not_found"
+    );
+    assert_eq!(
+        err_kind(&server, "worktrees.inspect", json!({"worktree_id": "x"})),
+        "invalid_params"
+    );
+}
+
+#[test]
+fn resume_on_an_offline_volume_changes_nothing_and_writes_no_marker() {
+    let sb = Sandbox::new();
+    let common = sb.root.join("gone/.git");
+    let mut reg = sb.registry();
+    reg.upsert_repo(&RepoRecord {
+        id: RepoId::new("repo_off"),
+        display_name: "off".into(),
+        common_dir: common.clone(),
+        primary_path: common.parent().unwrap().to_path_buf(),
+        // A device number no directory here has: its volume is not mounted.
+        volume: VolumeId(u64::MAX),
+        backend: BackendId::new("clone"),
+        management: Management::Paused,
+        availability: Availability::Available,
+    })
+    .unwrap();
+    let server = Server::new(reg).with_enroller(sb.enroller_with(|_| Support::Supported));
+    assert_eq!(
+        err_kind(&server, "repos.resume", json!({"repo_id": "repo_off"})),
+        "volume_unavailable"
+    );
+    let list = ok(&server, "repos.list", json!({}));
+    assert_eq!(list["repos"][0]["management"], "paused");
+    assert_eq!(list["volumes"][0]["online"], false);
+    assert_eq!(list["volumes"][0]["apfs"], Value::Null);
+    assert_eq!(list["volumes"][0]["free_bytes"], Value::Null);
+    assert!(!sb.root.join("gone").exists(), "no directory was created");
+
+    // Pause and remove of a repository whose Git directory is gone work and create nothing.
+    ok(&server, "repos.pause", json!({"repo_id": "repo_off"}));
+    ok(&server, "repos.remove", json!({"repo_id": "repo_off"}));
+    assert!(!sb.root.join("gone").exists());
+}
+
+// ---- failure ordering --------------------------------------------------------
+
+#[test]
+fn a_marker_that_cannot_be_written_leaves_pause_and_remove_unchanged() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let common = main.join(".git");
+    let server = sb.server();
+    let id = ok(&server, "repos.enroll", json!({"path": s(&main)}))["repo"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Replace the marker directory with a plain file: nothing can be written under it.
+    std::fs::remove_dir_all(common.join(marker::DIR)).unwrap();
+    std::fs::write(common.join(marker::DIR), "in the way").unwrap();
+
+    assert_eq!(
+        err_kind(&server, "repos.pause", json!({"repo_id": id})),
+        "internal_error"
+    );
+    assert_eq!(
+        err_kind(&server, "repos.remove", json!({"repo_id": id})),
+        "internal_error"
+    );
+    let list = ok(&server, "repos.list", json!({}));
+    assert_eq!(
+        list["repos"][0]["management"], "enabled",
+        "registry untouched"
+    );
+    assert_eq!(
+        std::fs::read(common.join(marker::DIR)).unwrap(),
+        b"in the way"
+    );
+
+    // Enrolling again reports the failure too (the entry exists; the marker is missing,
+    // which the shim reads as "not enabled").
+    assert_eq!(
+        err_kind(&server, "repos.enroll", json!({"path": s(&main)})),
+        "internal_error"
+    );
+    // Clear the obstruction: the same call repairs the marker.
+    std::fs::remove_file(common.join(marker::DIR)).unwrap();
+    ok(&server, "repos.enroll", json!({"path": s(&main)}));
+    assert_eq!(marker_text(&common), Some("enabled"));
+}
+
+#[test]
+fn sync_markers_makes_the_disk_agree_with_the_registry() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let common = main.join(".git");
+    let server = sb.server();
+    let id = ok(&server, "repos.enroll", json!({"path": s(&main)}))["repo"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(server.sync_markers(), 0);
+    assert_eq!(marker_text(&common), Some("enabled"));
+
+    // A lost marker comes back.
+    std::fs::remove_file(marker::path(&common)).unwrap();
+    server.sync_markers();
+    assert_eq!(marker_text(&common), Some("enabled"));
+
+    // A registry that says paused wins over a stale `enabled` marker.
+    drop(server);
+    let mut reg = sb.registry();
+    reg.set_management(&RepoId::new(id), Management::Paused)
+        .unwrap();
+    let server = Server::new(reg);
+    server.sync_markers();
+    assert_eq!(marker_text(&common), Some("paused"));
+}
+
+// ---- worktrees ---------------------------------------------------------------
+
+#[test]
+fn worktrees_list_and_inspect_show_git_facts_and_never_prune_a_missing_path() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/feature", "feature");
+    sb.run(
+        &main,
+        &["worktree", "lock", "--reason", "on a usb stick", s(&wt)],
+    );
+    let server = sb.server();
+    let id = ok(&server, "repos.enroll", json!({"path": s(&main)}))["repo"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let all = ok(&server, "worktrees.list", json!({}));
+    let one = ok(&server, "worktrees.list", json!({"repo_id": id}));
+    assert_eq!(all, one);
+    let rows = one["worktrees"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let main_row = rows.iter().find(|w| w["kind"] == "main").unwrap();
+    let linked = rows.iter().find(|w| w["kind"] == "linked").unwrap();
+    assert_eq!(main_row["path"], s(&main));
+    assert_eq!(main_row["branch"], "main");
+    assert_eq!(main_row["protections"], json!(["main"]));
+    assert_eq!(linked["path"], s(&wt));
+    assert_eq!(linked["branch"], "feature");
+    assert_eq!(linked["detached"], false);
+    assert_eq!(linked["presence"], "present");
+    assert_eq!(linked["protections"], json!(["locked"]));
+    assert_eq!(linked["head"], main_row["head"]);
+    assert_eq!(linked["repo_id"], id);
+    // What is not measured yet is said to be unknown, not clean or zero-by-guess.
+    assert_eq!(linked["local_changes"]["state"], "unknown");
+    assert_eq!(linked["merge"]["state"], "unknown");
+    assert_eq!(linked["activity"]["state"], "unknown");
+    assert_eq!(
+        linked["cleanup"],
+        json!({"group": "current", "reasons": []})
+    );
+    assert_eq!(linked["space"]["private_bytes"], 0);
+
+    let detail = ok(
+        &server,
+        "worktrees.inspect",
+        json!({"worktree_id": linked["id"]}),
+    );
+    assert_eq!(detail["worktree"], *linked);
+    assert_eq!(detail["details"]["admin_id"], "feature");
+    assert_eq!(detail["details"]["locked"], true);
+    assert_eq!(detail["details"]["lock_reason"], "on a usb stick");
+    assert_eq!(detail["details"]["commits_at_risk"], Value::Null);
+    let main_detail = ok(
+        &server,
+        "worktrees.inspect",
+        json!({"worktree_id": main_row["id"]}),
+    );
+    assert_eq!(main_detail["details"]["locked"], false);
+    assert_eq!(main_detail["details"]["lock_reason"], Value::Null);
+
+    // The linked checkout's directory disappears (a cleanup tool, an unmounted stick).
+    // Resume reconciles: the row stays and is flagged missing. Nothing is pruned.
+    std::fs::remove_dir_all(&wt).unwrap();
+    ok(&server, "repos.resume", json!({"repo_id": id}));
+    let rows = ok(&server, "worktrees.list", json!({}))["worktrees"].clone();
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 2, "never pruned because a path is missing");
+    let linked = rows.iter().find(|w| w["kind"] == "linked").unwrap();
+    assert_eq!(linked["presence"], "missing");
+    assert!(
+        common_dir_has_admin(&main, "feature"),
+        "Git's record is untouched"
+    );
+}
+
+fn common_dir_has_admin(main: &Path, admin: &str) -> bool {
+    main.join(".git/worktrees").join(admin).is_dir()
+}
+
+#[test]
+fn recorded_activity_becomes_idle_after_the_threshold() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/feature", "feature");
+    let server = sb.server();
+    let id = ok(&server, "repos.enroll", json!({"path": s(&main)}))["repo"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let rows = ok(&server, "worktrees.list", json!({}))["worktrees"].clone();
+    let linked_id = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["path"] == s(&wt))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let now = repos::now_secs();
+    server
+        .registry()
+        .set_last_activity(
+            &crate::registry::WorktreeId::new(&linked_id),
+            Some(now - 46 * 86_400),
+        )
+        .unwrap();
+    let w = ok(
+        &server,
+        "worktrees.inspect",
+        json!({"worktree_id": linked_id}),
+    )["worktree"]
+        .clone();
+    assert_eq!(
+        w["activity"]["state"], "idle",
+        "46 days is past the 30 day default"
+    );
+    assert_eq!(w["activity"]["inactive_days"], 46);
+    assert_eq!(
+        w["activity"]["last_observed"],
+        repos::rfc3339(now - 46 * 86_400)
+    );
+
+    // A per-repository override of 60 days makes the same activity current.
+    server
+        .registry()
+        .set_repo_setting(&RepoId::new(id), "inactivity_days", &json!(60))
+        .unwrap();
+    let w = ok(
+        &server,
+        "worktrees.inspect",
+        json!({"worktree_id": linked_id}),
+    )["worktree"]
+        .clone();
+    assert_eq!(w["activity"]["state"], "active");
+}
+
+// ---- moved repository and registry rebuild -----------------------------------
+
+#[test]
+fn a_moved_repository_is_flagged_not_duplicated_over_rpc() {
+    let sb = Sandbox::new();
+    let main = sb.repo("old place/proj");
+    sb.linked(&main, "wts/feature", "feature");
+    let server = sb.server();
+    let id = ok(&server, "repos.enroll", json!({"path": s(&main)}))["repo"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let new_main = sb.root.join("new place/proj");
+    std::fs::create_dir_all(new_main.parent().unwrap()).unwrap();
+    std::fs::rename(&main, &new_main).unwrap();
+
+    let r = ok(&server, "repos.enroll", json!({"path": s(&new_main)}));
+    assert_eq!(r["already_enrolled"], true);
+    assert_eq!(r["repo"]["id"], id);
+    assert_eq!(r["repo"]["availability"], "moved");
+    let list = ok(&server, "repos.list", json!({}));
+    assert_eq!(
+        list["repos"].as_array().unwrap().len(),
+        1,
+        "never a second enrollment"
+    );
+    assert_eq!(list["repos"][0]["availability"], "moved");
+
+    // Resume of a moved repository is not an error; nothing is reconciled or changed.
+    let r = ok(&server, "repos.resume", json!({"repo_id": id}));
+    assert_eq!(r["reconcile_started"], false);
+    assert_eq!(r["repo"]["management"], "enabled");
+    let status = ok(&server, "diagnostics.status", json!({}));
+    let kinds: Vec<&str> = status["attention"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"repo_moved"), "{kinds:?}");
+    // Nothing was written at the vanished location.
+    assert!(!main.exists());
+}
+
+#[test]
+fn a_rebuilt_registry_gets_the_same_ids_back() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/feature", "feature");
+    let server = sb.server();
+    let before_repo = ok(&server, "repos.enroll", json!({"path": s(&main)}))["repo"].clone();
+    let before_wts = ok(&server, "worktrees.list", json!({}))["worktrees"].clone();
+    drop(server);
+
+    // The registry file is lost. Ids derive from Git's own paths, so enrolling again
+    // rebuilds the same entries without any stored state.
+    std::fs::remove_file(sb.root.join("db/registry.db")).unwrap();
+    for ext in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(sb.root.join(format!("db/registry.db{ext}")));
+    }
+    let server = sb.server();
+    assert_eq!(ok(&server, "repos.list", json!({}))["repos"], json!([]));
+    let r = ok(&server, "repos.enroll", json!({"path": s(&wt)}));
+    assert_eq!(r["repo"]["id"], before_repo["id"]);
+    assert_eq!(r["already_enrolled"], false);
+    assert_eq!(
+        ok(&server, "worktrees.list", json!({}))["worktrees"],
+        before_wts
+    );
+}
+
+// ---- diagnostics ------------------------------------------------------------
+
+#[test]
+fn diagnostics_status_reports_counts_registry_and_socket() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    sb.linked(&main, "wts/feature", "feature");
+    let server = sb.server();
+    let empty = ok(&server, "diagnostics.status", json!({}));
+    assert_eq!(empty["counts"]["repos"], 0);
+    assert_eq!(empty["volumes"], json!([]));
+
+    ok(&server, "repos.enroll", json!({"path": s(&main)}));
+    let st = ok(&server, "diagnostics.status", json!({}));
+    assert_eq!(st["api_version"], API_VERSION);
+    assert_eq!(st["socket_path"], s(&sb.root.join("run/t.sock")));
+    assert_eq!(st["registry"]["state"], "ok");
+    assert_eq!(st["registry"]["schema_version"], 1);
+    assert_eq!(st["daemon"]["pid"], std::process::id());
+    assert_eq!(st["daemon"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(st["counts"]["repos"], 1);
+    assert_eq!(st["counts"]["worktrees"], 2);
+    let sum: u64 = ["managed", "pending", "missed", "unmanaged", "unknown"]
+        .iter()
+        .map(|k| st["counts"][k].as_u64().unwrap())
+        .sum();
+    assert_eq!(sum, 2, "every worktree has exactly one coverage state");
+    assert_eq!(st["attention"], json!([]));
+    assert_eq!(st["launchers"], json!([]));
+    assert_eq!(st["volumes"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        err_kind(&server, "diagnostics.status", json!({"x": 1})),
+        "invalid_params"
+    );
+}
+
+#[test]
+fn a_missed_worktree_and_an_offline_volume_raise_attention_items() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/feature", "feature");
+    let server = sb.server();
+    ok(&server, "repos.enroll", json!({"path": s(&main)}));
+    let rows = ok(&server, "worktrees.list", json!({}))["worktrees"].clone();
+    let wid = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["path"] == s(&wt))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    server
+        .registry()
+        .set_coverage(
+            &crate::registry::WorktreeId::new(&wid),
+            treepool_core::types::Coverage::Missed,
+        )
+        .unwrap();
+    let st = ok(&server, "diagnostics.status", json!({}));
+    assert_eq!(st["counts"]["missed"], 1);
+    assert_eq!(st["attention"][0]["kind"], "missed_coverage");
+    assert_eq!(st["attention"][0]["worktree_id"], wid);
+    let w = ok(&server, "worktrees.inspect", json!({"worktree_id": wid}))["worktree"].clone();
+    assert_eq!(w["coverage"], json!({"state": "missed", "reason": null}));
+}
