@@ -99,9 +99,12 @@ jobs:
         run: rustup toolchain install
 
       # Cache key includes Cargo.lock and the toolchain version. PRs restore
-      # from main's cache; only main saves.
+      # from main's cache; only main saves. shared-key keeps the key the old
+      # single `check` job used (rust-cache otherwise keys on the job id), so
+      # main's existing cache is reused instead of starting cold.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: check
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: scripts/check.sh rust
