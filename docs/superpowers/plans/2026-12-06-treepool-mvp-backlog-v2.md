@@ -26,7 +26,7 @@ Recorded in the [brief](../../brief.md) [S87] and the tech design's [Decided 202
 6. D3: typed Delegate outcome and an "unmeasurable" slot, a frozen-trait change at Gate 1, before any space number is published.
 7. D5: Network Volumes privacy approval granted; the owner performs it in System Settings; V.1 resumes after the owner confirms.
 8. D6: editor-scan multiple 1.5× with an absolute floor of 250 ms (decided 2026-12-06 [S88]). Q4 and Q5 stay open and block only Phase 6 signing and notarization.
-9. D7: Tier A in the MVP app; a Tier B spike after Gate 1, conditional on writer safety; no Tier C.
+9. D7: Tier A in the MVP app; a Tier B spike after Gate 1, conditional on writer safety; no Tier C. **Superseded 2026-12-07 (Tier B part only):** Tier B for npm and yarn classic is an MVP item, built (not spiked), opt-in and off for the alpha; see [Tier B items](#tier-b-dependency-sharing-items-added-2026-12-07). The text above stays as the record.
 10. D10: lock the worktree's `index.lock` only for the index-refresh step; decide whole-batch locking after E19 and E4.
 11. Gate 1 numbers: see [Gate 1](#3-gate-1-fixed-pass-lines).
 12. The owner confirms the final census list. The owner also confirmed (decided 2026-12-06 [S88]) that the listed repositories may be cloned into disposable temp directories: copies only, nothing from the list enters Git.
@@ -279,6 +279,7 @@ Item format as in v1, plus **Done check** (what a reviewer or the orchestrator v
 - **Done check:** `gate-1.md` lists each line with pass or miss and raw data; the orchestrator reports to the owner and **pauses** (charter).
 
 #### R1 Rename to Tadpole after Gate 1 and the availability check
+- **Superseded 2026-12-07 (slot and dependencies only).** The owner decided on 2026-12-07 ([brief](../../brief.md#2026-12-07-gate-1-owner-answers-and-tier-b-scoped-as-an-mvp-item), item 8): **R1 no longer blocks W6; W6 starts now.** R1 runs **alone, just before packaging (6.1a)**, after the owner has seen the R1b result, and R1b runs now as a research item. The "Runs" and "Depends on" bullets below ("right after G1 ... before W6", "All W1 to W5 code items merged or stopped") describe the earlier slot and are kept as written. Everything else about R1 (the change request, the migration tests, what it owns) is unchanged. New slot: [R1 reorder](#r1-reorder-2026-12-07).
 - **Status (2026-12-06): queued, not started.** The owner adopted the product name **Tadpole** on 2026-12-06 ([brief entry](../../brief.md#2026-12-06-product-name-tadpole-adopted-and-vocabulary-scope), [naming.md](../../naming.md)). Internal identifiers stay `treepool` until this one PR. Nothing mechanical is renamed before it, so no other item changes a name.
 - **Id note:** "R1" is this rename item's id (fixed by the owner's brief). Two older uses of the token are unrelated: the "(R1)" label inside E25, and "R1, R2, …" as census repository numbers in E0.
 - **Runs:** right after G1 is recorded and the owner approves Gate 1, **before W6**. It runs **alone** among code items (like D3c), because it touches every crate. It cannot start before the owner has answered R1b or accepted the risk in writing.
@@ -292,6 +293,7 @@ Item format as in v1, plus **Done check** (what a reviewer or the orchestrator v
 - **Done check:** the change request is linked in the PR; the migration tests pass; the allowlist of remaining old names is in the PR description.
 
 #### R1b Name availability check (owner task, not a worker item)
+- **Superseded 2026-12-07 (who runs it):** the owner decided that R1b **runs now as a research item, by a separate worker** ([R1 reorder](#r1-reorder-2026-12-07)); the earlier "owner task, no worker starts it" below is kept as written. The prohibition on publishing or registering anything to test availability stands.
 - **Owner:** the owner. No worker starts it, and no worker publishes or registers anything to test availability.
 - **Check:** crates.io (crate names for any published crate), Homebrew (formula or tap name), GitHub (organisation and repository), domain names and package registries the owner cares about, and a trademark search in the owner's jurisdictions and classes. Record the result in `docs/brief.md` with the date and the source of each check. Availability is **unchecked** today.
 - **Outcomes:** (a) clear: R1 proceeds; (b) conflict: the owner picks another name or accepts the risk in writing, and R1 uses that name; the vocabulary decision is unaffected.
@@ -414,7 +416,7 @@ Items keep their v1 ids, owned paths, dependencies and tests except where stated
 - **E23b** (see E23).
 - **E4 Zero-loss trials.** Owns `crates/core/src/clone/reshare/trials.rs` (new). At least 10,000 trials with randomized grace and CPU load plus the deterministic mapping test; publish the count with the verdict (200 trials bound the loss rate only to about 1.5%; 150 to about 2%). Depends on E18, E19, E25.
 - **E5 Other idle blind spots.** A running binary inside the worktree, fd passing, another user's process, a process opening a file after the scan. Lenient policy only for other users' processes. Depends on E18.
-- **E8, E16b, E12** after E4. E12 (Tier B spike) only if writer safety holds and a private-duplicate-volume measurement says it pays (decision 9). No Tier C.
+- **E8, E16b, E12** after E4. E12 (Tier B spike) only if writer safety holds and a private-duplicate-volume measurement says it pays (decision 9). No Tier C. **Superseded 2026-12-07 for npm and yarn classic:** the seed-clone Tier B in [the Tier B items](#tier-b-dependency-sharing-items-added-2026-12-07) is an MVP item that does not wait for E4 (its writer safety is its own, section 5 of the design). E12 itself, the after-the-fact dedupe, is unchanged and still waits for E4.
 - Enabling re-share or adoption by default is an owner decision, not a swarm decision.
 
 ### Other evidence items
@@ -504,7 +506,7 @@ Re-share lane (optional for done): `E18 → E19 → E25 → E23b → E4 → {E8,
 | **W3** | **1.11** (`clone/recovery.rs`, `clone/backend.rs`) · **1.12** (`traces/build/`, `tests/build.rs`) · **E17** (`tests/latency_cold.rs`, `evidence/e17.md`) · **1.7b** (`tests/s2_idle_disk.rs`, `evidence/s2-idle-disk.md`) · **2.4** (`daemon/src/reconcile.rs`) | next V item, else 3.5 (`app/Sources/Settings/`) | 1.11, 1.12, E17, E15, E6-lite, 1.7b, 2.4, E24 and any other code item still in flight (flex-slot items included) |
 | **W4** (contract wave) | **D3c** alone among code items (frozen files and consumers: see its Owns). **W4 starts only when (a) no code item is in flight (every W1 to W3 item and every flex or overflow code item is merged or stopped) and (b) the owner has approved D3c's exact types in writing.** Docs-and-script-only items (E14) may run beside it | a V item that does not depend on the trait (not V.5), else E14 (`docs/gates/evidence/e14.md`, `scripts/e14/`). Not E16a or E7: D3c edits `crates/conformance/` consumers | D3c |
 | **W5** (Gate 1 window; code freeze on measured paths) | **G1** (`docs/gates/gate-1.md`, `data/g1/`) · **2.6** (`daemon/src/coverage.rs`) · **4.3** (`core/src/classify/merge.rs`) · **4.4** (`core/src/classify/activity.rs`) · **3.4** (`app/Sources/Enroll/`) | a V item (`vfs/` only), else 3.5 (`app/Sources/Settings/`) | G1 recorded. **PAUSE: report Gate 1 to the owner and wait.** |
-| **W6** (after the owner approves Gate 1) | **4.1** (`core/src/space/`, excluding `inventory.rs`) · **4.5** (`core/src/classify/groups.rs`) · **2.7r** (`daemon/src/adopt.rs`) · **E7** (`tests/snapshots.rs`, `evidence/e7.md`) · **E18** (`clone/reshare.rs`, `reshare/tests.rs`, `tests/mmap.rs`) | a V item, else E14 | 4.1, 4.5, 2.7r |
+| **W6** (after the owner approves Gate 1; **2026-12-07: the owner accepted proceeding with Gate 1's line 2 and line 4 recorded as misses, so W6 starts now and no longer waits for R1**) | **4.1** (`core/src/space/`, excluding `inventory.rs`) · **4.5** (`core/src/classify/groups.rs`) · **2.7r** (`daemon/src/adopt.rs`) · **E7** (`tests/snapshots.rs`, `evidence/e7.md`) · **E18** (`clone/reshare.rs`, `reshare/tests.rs`, `tests/mmap.rs`) | a V item, else E14 | 4.1, 4.5, 2.7r |
 | **W7** | **4.2** (`daemon/src/space_policy.rs`) · **4.6** (`app/Sources/Space/`, `app/Sources/Cleanup/`) · **5.1** (`daemon/src/remove.rs`) · **2.8** (`daemon/src/recovery.rs`) · **E19** (`clone/reshare.rs`, `reshare/tests.rs`) | a V item | 5.1, 2.8, 4.6 |
 | **W8** | **5.2** (`daemon/src/cleanup.rs`) · **5.3** (`daemon/src/force.rs`) · **5.4** (`daemon/src/collect.rs`) · **2.9** (`daemon/src/leave.rs`) · **E25** (`clone/reshare.rs`, `clone/backend.rs`) | a V item | 5.2, 5.3, 5.4, 2.9. If V.6 is merged: **Gate 2 comparison and PAUSE** |
 | **W9** | **5.5** (`app/Sources/Remove/`) · **E23b** (`clone/reshare.rs`) · **E4** (`clone/reshare/trials.rs`; optional, after E23b if the path is shared) | a V item | 5.5 |
@@ -514,7 +516,7 @@ Re-share lane (optional for done): `E18 → E19 → E25 → E23b → E4 → {E8,
 
 **Status note 2026-12-06 (later).** The table above is the plan as written and is unchanged. Progress against it: see [Status update](#status-later). Queued additions that are not in the table: FLAKES (conformance test files; not in W4 or W5) and V1c (`vfs/`, the flex slot's V item).
 
-**R1 (rename) slot, added 2026-12-06.** R1 runs between W5 and W6: after the Gate 1 pause ends with the owner's approval, and alone among code items. W6 starts when R1 is merged. R1 is not in the table above; the table is otherwise unchanged. See [R1](#r1-rename-to-tadpole-after-gate-1-and-the-availability-check).
+**R1 (rename) slot, added 2026-12-06. Superseded 2026-12-07: R1 now runs alone just before 6.1a and does not block W6, see [R1 reorder](#r1-reorder-2026-12-07).** The earlier text, kept: R1 runs between W5 and W6: after the Gate 1 pause ends with the owner's approval, and alone among code items. W6 starts when R1 is merged. R1 is not in the table above; the table is otherwise unchanged. See [R1](#r1-rename-to-tadpole-after-gate-1-and-the-availability-check).
 
 Notes. W1 holds `clone/backend.rs` in E21 only; E20 waits for it (W2); 1.11 waits for E20 (W3); E25 and E23b follow E18 and E19 on `reshare.rs` (W6 to W9). **V items:** V.1 and later share only `vfs/` sub-paths named per item, run one at a time except V.3 with V.4, and V.6 needs Gate 1 and 2.9. W4 allows only items that do not touch the trait or its consumers. Overflow items not yet started when their slot closes move to the next wave's flex slot. **Frozen-path rule for flex slots:** in W4 and W5 (D3c and the G1 window) a flex item may not touch `crates/core/src/clone/`, `crates/core/src/git/`, `crates/git-shim/`, `crates/conformance/` or any frozen file. Tests under `crates/conformance/tests/` (E16a, E7, E15, E17 and similar) therefore wait until after G1; if no eligible item exists the flex slot stays idle.
 
@@ -578,7 +580,7 @@ The rules live in the [swarm charter](../../swarm-charter.md). v2 differences fr
 | 6 D3 | D3c (wave 4), used by 2.6 and 4.1 |
 | 7 D5 | V.1 (blocked until confirmed) |
 | 8 D6 | V.1 floor (250 ms, decided 2026-12-06 [S88]); Q4 and Q5 block 6.1b only |
-| 9 D7 | 4.6 (Tier A), E12 (Tier B spike after Gate 1), no Tier C |
+| 9 D7 | 4.6 (Tier A), E12 (Tier B spike after Gate 1), no Tier C. **Superseded 2026-12-07 (Tier B):** T0, T1a, T1b, T1c, T2a, T2b, T2c, T3 ([below](#tier-b-dependency-sharing-items-added-2026-12-07)) |
 | 10 D10 | E25, whole-batch locking decided after E19 and E4 |
 | 11 Gate 1 numbers | Section 3, G1 |
 | 12 Census list | E0 (final set confirmed by the owner) |
@@ -589,3 +591,56 @@ The rules live in the [swarm charter](../../swarm-charter.md). v2 differences fr
 - Review Focus 6 to 10 are pinned by E20, E21, E22, E23 and the Gate 1 method.
 - Added 2026-12-06 (later): E26 (found by E0), FLAKES and V1c are tracked items with status in [Status update](#status-later); they are not in the E-item table above.
 - Superseded 2026-12-06 [S88] (earlier text: D2, the V.1 floor and the noise floor flagged as undecided): decided 2026-12-06: D2 shim in-process with D9 as prerequisite; V.1 floor 250 ms; noise floor 64 MiB. Still open: the final census list.
+
+---
+
+## 11. Addendum 2026-12-07: owner answers, R1 reorder, speed levers, Tier B
+
+Added by the PLAN-1 worker. Nothing above this heading is rewritten; superseded text is marked where it stands. Authority: the owner's answers of 2026-12-07, recorded in the [brief](../../brief.md#2026-12-07-gate-1-owner-answers-and-tier-b-scoped-as-an-mvp-item) and [gate-1.md](../../gates/gate-1.md#owner-answers-2026-12-07). **Gate 1 as written does not pass** (line 2 and line 4 are misses); the owner accepted proceeding with both recorded. No pass line, measured number or frozen contract changes.
+
+### R1 reorder (2026-12-07)
+
+<a id="r1-reorder-2026-12-07"></a>
+
+- **Before (superseded, kept above):** R1 runs right after G1 and the owner's approval, **before W6**, alone among code items.
+- **Now:** **W6 starts now.** R1 (rename to Tadpole) is **re-slotted to run alone just before packaging (6.1a)**, after the owner has seen the **R1b** result. R1 still needs its owner-approved change request for the frozen files and still runs alone, because it touches every crate; only its place in the order changes.
+- **R1b (name availability)** runs **now** as a research item, by a separate worker. It is no longer an owner-only task. The constraint above stands: no worker publishes or registers anything to test availability, and results are recorded in `docs/brief.md` with the date and the source of each check. R1b's result is needed **before R1 and before 6.1a puts a name on an artifact**.
+- **Consequence for other items:** every item that was told to keep the name `treepool` until R1 keeps doing so. Items that land between W6 and R1 will be renamed by R1 (the grep test in R1 lists any remaining old identifier). The orchestrator confirms that no W6 item's owned path is one R1 must not collide with at the time R1 is spawned.
+
+### E1c and E1d: creation-speed levers (added 2026-12-07)
+
+<a id="e1c-and-e1d-creation-speed-levers-added-2026-12-07"></a>
+
+Owner decision 3 of 2026-12-07: speed work after the line 2 miss is **scoped, post-pilot and not blocking**. Both items are **recorded, not started, and have no owned paths until claimed**; the orchestrator fills them in from the code at that time and checks them against every running worker (charter section 3). Evidence base: [E1b](../../gates/evidence/e1b.md) (the 2,000-file gap is fixed cost, about 16 Git processes and about 20 journal syncs; the 20,000-file gap is per file: a verified read of every cloned file, then Git's refresh reads it again) and the [Gate 1 record](../../gates/gate-1.md).
+
+| Id | Item | State | Why it is hard | Pass line |
+|---|---|---|---|---|
+| **E1c** | A **long-lived Git helper process** for creation (for example a persistent `git cat-file --batch` and a reused `update-index` or `read-tree` session), so a creation starts far fewer Git processes | **Queued, not started, post-pilot, not blocking** | Must not change Git-visible results (S1 to S6), must survive a killed helper and a killed shim (E22), and must not hold the repository lock longer | None new. **Line 2 stays as fixed** (at most max(1.5 x plain Git median, plain Git median + 250 ms) at 2,000 and at 20,000 files, small files, width 1); a re-run is a new Gate 1 line 2 record, with the old one kept |
+| **E1d** | A **sound form of stat trust**: skip the verified read and Git's refresh of cloned files when their stat data can be trusted, **only if** proven against the CRLF and normalization failure that removed the earlier form | **Queued, not started, post-pilot, not blocking** | The earlier form failed on files whose bytes Git rewrites on checkout (line endings, normalization); any trust must be proven on a fixture that makes those cases visible, and Unknown must never read as trusted | As E1c |
+
+Neither item blocks W6, the pilot, or any gate. They are not part of the "done" definition of the charter.
+
+### Tier B: dependency sharing items (added 2026-12-07)
+
+<a id="tier-b-dependency-sharing-items-added-2026-12-07"></a>
+
+- **Authority and design.** The owner's decision of 2026-12-07: Tier B (dependency sharing) is an MVP item, **for npm and yarn classic only**. It supersedes the Tier B part of D7 ("a spike after Gate 1"). The full design, with the invisibility contract as acceptance criteria, the mechanism, writer safety, the schema question, the supported matrix and the risks, is [docs/design/tier-b-dependency-sharing.md](../../design/tier-b-dependency-sharing.md). The evidence is the [node dependency sharing spike](../../gates/evidence/node-deps-spike.md). **This section is the item list; the design is the specification. Where they differ, the design wins and this section is corrected.**
+- **Default state:** off for the alpha, opt-in per repository by a marker file `<git common dir>/treepool/deps-share` (content `auto`), read by the shim like `enabled`. The pilot default is the owner's decision (O1 in the design).
+- **Frozen files:** T0, T1a, T1b, T1c, T2a, T2b touch none. **T2c** touches `api/schema.json` and `api/golden/*` and is **not started until the owner approves CR-DEPS-1 and CR-DEPS-2** (drafted in the design, section 6.2, not applied) at a gate window. A PR that touches a frozen file without that approval is not mergeable (charter section 4, rule 4).
+- **Order:** T0 first and alone (measurement, no production code); its pre-registered go rule decides whether T1a to T3 proceed. Gate placement is the orchestrator's call; none of these items needs the swarm to pause, and none touches `crates/core/src/clone/` or `crates/conformance/src/`.
+- **Review focus pinned by every code item (T1a to T2b):** the invisibility contract C1 to C5 (design section 3), plus review focus 6 (an early writer is never overwritten), 8 (a killed shim leaves no orphan and no finished-looking path) and 10 (every number used at a gate comes from raw data).
+
+| Item | Owns | Depends on | Tests | Done check | Must not touch | Size |
+|---|---|---|---|---|---|---|
+| **T0** Same-volume and seed-clone measurement (Gate 1c, part 1; no production code) | `crates/conformance/tests/g1c_space.rs` (new), `docs/gates/gate-1c.md` (new, T0 section), `docs/gates/data/g1c/t0/` (new) | PR #107 merged; owner answer O5 | harness unit tests (reduction maths, path scrubbing, map parsing, noise floor); data-safety grep | `gate-1c.md` T0 section with the three results, setup, labels and raw data, and the go or no-go against the pre-registered rule | `g1_space.rs`, `g1b_space.rs`, `build.rs`, production crates, frozen files | M |
+| **T1a** Dependency key, PM detection, adapters | `crates/core/src/deps/{mod,key}.rs`, `deps/pm/{mod,npm,yarn_classic}.rs`, `deps/tests/key.rs` (new); `pub mod deps;` in `crates/core/src/lib.rs` (exempt) | T0 go | key table test (C3a); detection fixtures; stub runner | `cargo test -p treepool-core deps::` and `scripts/check.sh rust` green | `crates/core/src/clone/`, `backend.rs`, `types.rs`, `api/`, `crates/git-shim/` | M |
+| **T1b** Seed store, capture, materialize, verify, rollback, events | `crates/core/src/deps/{seed,clone,verify,stage,events,hash}.rs`, `deps/tests/{seed,faults,writer}.rs` (new) | T1a | the fault table as tests (C5a, C5b), flipped bit with and without the content hash, concurrent writer, kill at every step, C2a and C2b with a stub PM | every row of C5a and C5b has a named passing test; `scripts/check.sh rust` green | T1a's files, `clone/` (idle.rs is used, not edited), frozen files | L |
+| **T1c** Conformance: invisibility and real-PM checks on disposable APFS images | `crates/conformance/tests/deps_seed.rs` (new), `docs/gates/evidence/t1c.md` (new), `docs/gates/data/t1c/` (new) | T1b | C1, C2, C4 rows; real-PM rows `#[ignore]`d and run once, recorded | default tests green in CI; ignored run recorded with raw output | `crates/conformance/src/`, other conformance tests | M |
+| **T2a** Shim hook and opt-in marker | `crates/git-shim/src/deps_hook.rs`, `crates/git-shim/tests/deps_hook.rs` (new); **only the one call site** in `crates/git-shim/src/handler.rs`; `mod deps_hook;` in `lib.rs` (exempt) | T1b | C5c (stdout, stderr, exit status byte-equal with the hook on and off), marker reader table, the hook never runs for non-Created outcomes, signal during the hook, C4b | `scripts/check.sh rust` green; existing shim tests unchanged | rest of `handler.rs`, `dispatch.rs`, `parse.rs`, `spool.rs`, `clone/`, frozen files | M |
+| **T2b** Daemon accounting and a local status view | `crates/daemon/src/space_report.rs` (additions only), `crates/daemon/src/deps_report.rs` (new), `crates/core/src/deps/status.rs` (new), one new file under `crates/cli/src/` (path confirmed against the merged CLI at spawn; one worker in `crates/cli/` at a time) | T1b | seed counted as an owner (shared and private bytes classified correctly), a 150,000-file budget test, status snapshot | `scripts/check.sh rust` green; `worktrees.list` wire shape unchanged | `api/`, `crates/core/src/space/`, the shim | M |
+| **T2c** Schema: settings and reporting (**gated**) | frozen `api/schema.json`, `api/golden/*`; `crates/daemon/src/{server.rs,server/repos.rs,registry/,stub.rs}`; `app/Sources/Client/Models.swift` and Swift tests; CLI settings code | the owner's written approval of CR-DEPS-1 and CR-DEPS-2; T2a, T2b | goldens regenerated from the schema; Swift decoding tests; settings round trip writes and removes the marker | change request linked in the PR; `scripts/check.sh` green on Rust and Swift | everything else | L |
+| **T3** Acceptance: line 4 re-run as Gate 1c | `docs/gates/gate-1c.md` (T3 section appended), `docs/gates/data/g1c/t3/` (new), `crates/conformance/tests/g1c_space.rs` (T0's file, extended after T0 merges) | T0, T1b, T1c, T2a | harness unit tests; the T1c and T2a suites on the frozen commit | `gate-1c.md` lists each repository against the criteria below with raw data paths; the orchestrator reports to the owner | everything outside its owned paths; no production code | M |
+
+**T3 success criteria, fixed now.** Line 4 is unchanged: at least 50% less incremental physical space than plain Git on each of at least 3 census repositories above the 64 MiB floor, after the S6 workload. T3 reports (a) the G1b pnpm repositories with a same-volume store, (b) the npm and yarn classic repositories with Tier B on and off, and (c) the union, which is what the line is judged on. **Success** = (c) at least 50% on at least 3 repositories above the floor **and** the invisibility tests green. Anything else is an honest MISS. If fewer than 3 repositories above the floor can be run, line 4 is "not evaluable on this census" and the owner is told the census must grow.
+
+**Paths to check against running workers before each spawn:** `crates/core/src/deps/` (T1a, T1b, T2b's `status.rs` share it, so one worker at a time there); `crates/conformance/tests/g1c_space.rs` (T0 then T3); `crates/git-shim/src/handler.rs` (T2a's call site; any other item in the shim waits); `crates/daemon/src/space_report.rs` and `crates/cli/src/` (shared with other daemon and CLI items).
