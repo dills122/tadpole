@@ -6,9 +6,11 @@
 #
 #   scripts/test-ci-changes.sh
 #
-# The fixture reuses the repository's real crates/conformance/tests/parity.rs,
+# The first fixture reuses the repository's real crates/conformance/tests/parity.rs,
 # so the check fails if that file stops being recognised as reading
-# docs/spikes/parity.py.
+# docs/spikes/parity.py. The last fixture is a copy of the real working tree:
+# a docs-only change there must classify as docs-only, so the classifier cannot
+# match its own files or any other file in the repository by accident.
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -116,6 +118,21 @@ check "$M" "no changed paths" code ':'
 D="$(new_repo)"
 build_dir_fixture "$D"
 check "$D" "docs Markdown when code names the docs directory" code 'echo x >>docs/a.md'
+
+# Fixture 3: the real working tree (tracked and new files). Docs-only changes
+# here must be docs-only; a change to the file parity.rs reads must be code.
+R="$(new_repo)"
+git -C "$ROOT" ls-files -z --cached --others --exclude-standard 2>/dev/null |
+    tar --null -T - -cf - -C "$ROOT" 2>/dev/null | tar -xf - -C "$R" 2>/dev/null
+git -C "$R" add -A
+git -C "$R" commit -qm "real tree" --allow-empty
+check "$R" "real tree: docs/ci.md only" docs-only 'echo x >>docs/ci.md'
+check "$R" "real tree: README.md only" docs-only 'echo x >>README.md'
+check "$R" "real tree: several Markdown files" docs-only 'echo x >>docs/ci.md; echo x >>docs/brief.md; echo x >>AGENTS.md'
+check "$R" "real tree: parity.py (read by parity.rs)" code 'echo x >>docs/spikes/parity.py'
+check "$R" "real tree: a docs data file" code 'echo x >>docs/gates/data/e0/dup.jsonl'
+check "$R" "real tree: workflow file" code 'echo x >>.github/workflows/ci.yml'
+check "$R" "real tree: scripts/check.sh" code 'echo x >>scripts/check.sh'
 
 # Arguments and failures default to code.
 expect_code() {

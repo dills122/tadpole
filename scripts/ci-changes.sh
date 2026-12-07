@@ -14,10 +14,11 @@
 #
 # "Read by code" is derived from the source at <head-rev>, so it needs no
 # maintenance: a string literal in a non-docs, non-Markdown file that is a bare
-# path to a docs/ file, a relative path to a Markdown file (for example
-# include_str!("../../../docs/spikes/parity.py"), also when split over several
-# lines), or the docs/ directory itself (join("docs")). A deleted or renamed
-# file is judged by its old path too (git diff --no-renames lists both).
+# path to a docs/ file, a relative path to a Markdown file, or the docs/
+# directory itself. See "Files that code reads" in docs/ci.md for examples.
+# This script and its test are left out of the search: they describe those
+# literals and would otherwise match themselves. A deleted or renamed file is
+# judged by its old path too (git diff --no-renames lists both).
 #
 # A diff or search that fails, or no changed paths at all, prints `code`.
 # Always exits 0 so the caller can use the answer as a job output.
@@ -48,7 +49,8 @@ fi
 refs=""
 rc=0
 refs="$(git grep -hoE '"((\.\./)*docs(/[^" ]*)?|(\.\./)+[^" ]+\.md)"' "$head" \
-    -- ':!docs' ':!*.md' 2>/dev/null)" || rc=$?
+    -- ':!docs' ':!*.md' ':!scripts/ci-changes.sh' ':!scripts/test-ci-changes.sh' \
+    2>/dev/null)" || rc=$?
 if [ "$rc" -gt 1 ]; then
     echo "code"
     exit 0
