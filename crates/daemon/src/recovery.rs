@@ -380,7 +380,9 @@ mod tests {
                     "#!/bin/sh\n\
                      n=$(( $(cat \"$TP_COUNT\" 2>/dev/null || echo 0) + 1 ))\n\
                      echo $n > \"$TP_COUNT\"\n\
-                     if [ \"$n\" = \"$TP_KILL_AT\" ]; then kill -9 $PPID; sleep 5; exit 137; fi\n\
+                     if [ \"$n\" = \"$TP_KILL_AT\" ]; then kill -9 $PPID; i=0; \
+                     while kill -0 $PPID 2>/dev/null && [ $i -lt 20000 ]; do i=$((i+1)); done; \
+                     exit 137; fi\n\
                      exec /usr/bin/git \"$@\"\n",
                 )
                 .unwrap();
