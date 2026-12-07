@@ -122,4 +122,4 @@ Owner decision 2026-12-06 (docs/brief.md). The targets in [vfs-v1-targets.md](..
 
 **Decision rule** (owner, fixed now): all three targets met in both modes with zero correctness failures and complete telemetry means Track V continues with a bounded V.2 durability prototype (a handle scheme and an in-process kill and restart test, not promotion). Anything else parks Track V behind FSKit, and the docs say the NFS route was tried twice. The orchestrator applies the rule.
 
-**Rehearsal.** `TPV1_REHEARSAL=1 scripts/run-v1.sh --yes` runs the whole flow with a real server but replaces each mount by a plain copy of the tree. It exists to test the harness without mounting. Its numbers say nothing about NFS.
+**Rehearsal.** `scripts/run-v1.sh --rehearse --yes` runs the whole flow with a real server but replaces each mount by a plain copy of the tree. It exists to test the harness without mounting. Its output carries a REHEARSAL banner, records `rehearsal: true` in the provenance, and prints no verdicts or decision-rule inputs, and `run-v1.sh` refuses a `TPV1_REHEARSAL` variable that arrives without the flag.

@@ -77,6 +77,34 @@ class VerdictTests(unittest.TestCase):
         r = res({"S": mode(GOOD[:1], SLOW[:1])}, slow="mode S: one NFS pass took 130 s (limit 100 s)")
         self.assertIn("NOT MET (stopped:", verdict(r))
 
+    def test_a_failure_in_an_informational_pass_does_not_touch_the_gated_verdict(self):
+        r = res({"S": mode(GOOD, FAST), "C": mode(GOOD, FAST)})
+        for what in ("status/S/nfs/info-cold", "status/S/nfs/info-idle", "info/status/S/nfs/info-cold"):
+            r["failures"] = [{"what": what, "kind": "info", "detail": "x"}]
+            self.assertIn("**MET**", verdict(r), what)
+        # a failure in a gated pass of the same workload still counts
+        r["failures"] = [{"what": "status/S/nfs/trial1", "kind": "correctness", "detail": "x"}]
+        self.assertIn("NOT MET (correctness failure)", verdict(r))
+
+    def test_decision_inputs_ignore_informational_failures(self):
+        r = res({"S": mode(GOOD, FAST), "C": mode(GOOD, FAST)})
+        r["workloads"]["scan"] = r["workloads"]["status"]
+        r["workloads"]["build"] = r["workloads"]["status"]
+        r["failures"] = [{"what": "info/status/S/nfs/info-cold", "kind": "info", "detail": "x"}]
+        text = v1.summarize(r)
+        self.assertIn("all three met in both modes: yes", text)
+        self.assertIn("gated failures: 0", text)
+        self.assertIn("informational failures: 1", text)
+
+    def test_a_rehearsal_has_a_banner_and_no_verdicts(self):
+        r = res({"S": mode(GOOD, FAST), "C": mode(GOOD, FAST)})
+        r["rehearsal"] = True
+        text = v1.summarize(r)
+        self.assertTrue(text.startswith("# REHEARSAL: no NFS mount was used"), text[:120])
+        self.assertNotIn("## Result per target", text)
+        self.assertNotIn("**MET**", text)
+        self.assertNotIn("Decision-rule inputs", text)
+
     def test_scan_uses_the_250_ms_floor(self):
         # plain 0.1 s: limit is max(0.15, 0.35) = 0.35 s. 0.34 s is met although it is 3.4x.
         plain = [0.1, 0.1, 0.1]

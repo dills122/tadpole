@@ -50,6 +50,7 @@
 #   run-v1.sh                 the corrected full run (15 minute cap)
 #   run-v1.sh --dry-run       no mounts: build, fixture, server check, plain-Git arm only
 #   options: --yes (skip the y/N question), --help
+#            --rehearse (TEST ONLY: no mount, plain copies; output is marked REHEARSAL, no verdicts)
 # EXIT CODES
 #   0 done, 1 error, 2 refused (preflight), 3 macOS blocked reading the mount,
 #   4 no answer from macOS in 120 s, 5 stopped by a run control (preflight, error, timeout,
@@ -59,16 +60,29 @@ set -u -o pipefail
 
 MODE=full
 YES=0
+REHEARSE=0
 for a in "$@"; do
   case "$a" in
+    --rehearse) REHEARSE=1 ;;
     --dry-run) MODE=dry ;;
     --probe-only) MODE=probe ;;
     --diagnose) MODE=diag ;;
     --yes|-y) YES=1 ;;
-    -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR > 1 && /^#/ { print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     *) echo "run-v1: unknown option $a (try --help)" >&2; exit 2 ;;
   esac
 done
+
+# TEST ONLY. TPV1_REHEARSAL=1 makes the harness copy trees instead of mounting, so its "NFS" arm is
+# plain APFS. It is only honoured with the explicit --rehearse flag, so a variable left in your
+# shell cannot turn a real run into a rehearsal (or the other way round).
+if [ "$REHEARSE" = 1 ]; then
+  export TPV1_REHEARSAL=1
+elif [ -n "${TPV1_REHEARSAL:-}" ]; then
+  echo "run-v1: TPV1_REHEARSAL is set in your environment (value '${TPV1_REHEARSAL}'). That would make this a rehearsal with no NFS mount." >&2
+  echo "run-v1: unset it (unset TPV1_REHEARSAL) and run again, or pass --rehearse if a rehearsal is what you want. Refusing." >&2
+  exit 2
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 VFS_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
@@ -137,6 +151,7 @@ case "$MODE" in
   full)  WHAT="CORRECTED FULL RUN: ten NFS views vs ten plain Git worktrees. Hard cap 15 minutes of measurement, plus about 1.5 minutes of setup and up to 90 s of cleanup. It stops earlier if the preflight fails or the sample cannot fit." ;;
 esac
 say "Treepool V.1 NFS loopback measurement"
+[ "$REHEARSE" = 1 ] && say "  *** REHEARSAL: no NFS mount will be used; the numbers mean nothing about NFS ***"
 say "  $WHAT"
 say "  macOS $OSV ($ARCH). Temp folder under $TMPD. Peak disk about $PEAK_DISK_MB MB, ${FREE_MB} MB free."
 say "  Server: 127.0.0.1 only, current user only. Soft mounts with short timeouts (differs from the hard-mount production decision)."
@@ -159,6 +174,7 @@ ROOT="$(mktemp -d "$TMPD/tpv1-run.XXXXXX")" || die "mktemp failed" 1
 touch "$ROOT/.tpv1-root"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 SUFFIX=""; [ "$MODE" = full ] || SUFFIX="-$MODE"
+[ "$REHEARSE" = 1 ] && SUFFIX="$SUFFIX-REHEARSAL"
 OUT="$VFS_DIR/out/v1-$STAMP$SUFFIX"
 mkdir -p "$OUT"
 say "Setting up the test repository and worktrees in $ROOT ..."
@@ -195,7 +211,9 @@ say "Output folder: $OUT"
 say "  summary.md   human summary"
 say "  results.jsonl, results.json   raw results"
 if [ "$CLEANUP_FAILED" = 1 ]; then HRC=6; fi
-if [ "$MODE" = diag ] || [ "$MODE" = full ]; then
+if [ "$REHEARSE" = 1 ]; then
+  say "*** REHEARSAL: no NFS mount was used. Nothing here is a result. ***"
+elif [ "$MODE" = diag ] || [ "$MODE" = full ]; then
   say "Please tell the orchestrator: results are in ($OUT)"
 fi
 if [ "$MODE" != diag ] && [ -f "$OUT/summary.md" ]; then

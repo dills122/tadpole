@@ -58,7 +58,7 @@ IDLE_S = 65  # attribute-cache expiry revisit
 # mount point and an "unmount" empties it again, so the whole flow (preflight, both arms, the
 # informational arms, probes, cleanup) can be rehearsed with a real server but no NFS. Sample
 # sizes and the idle wait shrink. Results from a rehearsal mean nothing about NFS.
-REHEARSAL = os.environ.get("TPV1_REHEARSAL") == "1"
+REHEARSAL = os.environ.get("TPV1_REHEARSAL") == "1"  # run-v1.sh refuses it unless --rehearse was given
 if REHEARSAL:
     IDLE_S = 3
 
@@ -474,7 +474,7 @@ class Run:
         self.server = None
         self.pid = self.port = self.token = None
         self.mounted = []
-        self.res = {"mode": mode, "meta": self.meta, "failures": [], "deviations": [], "mount": {},
+        self.res = {"mode": mode, "rehearsal": REHEARSAL, "meta": self.meta, "failures": [], "deviations": [], "mount": {},
                     "workloads": {}, "info": {}, "probes": {}, "telemetry_missing": 0}
         self.cleaned = False
         self.scan_ref = None
@@ -736,8 +736,10 @@ class Run:
         self.emit("pass", work=work, mode=mode, arm=arm, label=label, seconds=round(pr.seconds, 3),
                   client_cpu_s=round(pr.client_cpu_s, 2), nfsstat=pr.nfsstat, server=pr.server,
                   timed_out=pr.timed_out)
+        info = label.startswith("info-")  # ungated passes: kept apart from the gated workload's record
         for e in pr.errs:
-            self.fail(f"{work}/{mode}/{arm}/{label}", e, "timeout" if "timeout" in e or "not run" in e else "correctness")
+            self.fail(f"{'info/' if info else ''}{work}/{mode}/{arm}/{label}", e,
+                      "info" if info else ("timeout" if "timeout" in e or "not run" in e else "correctness"))
         if pr.timed_out:
             self.checkpoint()
             raise Stop("deadline" if getattr(pr, "capped", False) else "timeout",
@@ -775,6 +777,7 @@ class Run:
         n = trials if trials is not None else self.trials[work]
         w = self.warmups[work]
         name = label or work
+        pre = "" if gated else "info-"  # ungated passes are recorded apart from the gated record
         out = {"trials": n, "warmups": w, "modes": {}, "gated": gated}
         self.res["workloads"][name] = out
         projected = False
@@ -785,7 +788,7 @@ class Run:
             plain_seen = []
             for arm in arms:
                 for k in range(w):
-                    pr = self.do_pass(work, arm, mode, f"warmup{k}")
+                    pr = self.do_pass(work, arm, mode, f"{pre}warmup{k}")
                     if k == 0:
                         rec["first_pass"][arm] = round(pr.seconds, 3)
                     if arm == "plain":
@@ -795,7 +798,7 @@ class Run:
                 self.assert_index_stat(arms)
             for t in range(n):
                 for arm in [a for a in (("plain", "nfs") if t % 2 == 0 else ("nfs", "plain")) if a in arms]:
-                    pr = self.do_pass(work, arm, mode, f"trial{t}")
+                    pr = self.do_pass(work, arm, mode, f"{pre}trial{t}")
                     rec[arm].append(round(pr.seconds, 3))
                     rec["client_cpu"][arm].append(round(pr.client_cpu_s, 2))
                     rec["nfsstat"][arm].append(pr.nfsstat)
@@ -1167,7 +1170,7 @@ class Run:
             "revision": run(["git", "-C", str(VFS), "rev-parse", "HEAD"], check=False).stdout.decode().strip(),
             "vfs_dirty": bool(dirty),
             "tpvfs_sha256": sha256_file(BIN / "tpvfs"), "tp_scan_sha256": sha256_file(BIN / "tp-scan"),
-            "mount_options": MOUNT_OPTS, "home": str(ISO_HOME), "rustup_home": str(RUSTUP_HOME),
+            "rehearsal": REHEARSAL, "mount_options": MOUNT_OPTS, "home": str(ISO_HOME), "rustup_home": str(RUSTUP_HOME),
             "cargo_home": str(CARGO_HOME), "toolchain": TOOLCHAIN,
             "limits": {"pass_s": PASS_LIMIT_S, "total_budget_s": TOTAL_BUDGET_S, "cleanup_budget_s": CLEANUP_BUDGET_S,
                        "futility_factor": FUTILITY_FACTOR, "slow": [SLOW_FACTOR, SLOW_PLUS_S],
@@ -1302,7 +1305,7 @@ def verdict(res, work):
     has_nfs = any(w["modes"].get(m, {}).get("nfs") for m in ("S", "C"))
     if not has_nfs and not w.get("stopped"):
         return None
-    fails = [f for f in res["failures"] if f["what"].startswith(work + "/")]
+    fails = [f for f in res["failures"] if f["what"].startswith(work + "/") and "/info-" not in f["what"]]
     if w.get("stopped"):
         return f"NOT MET (stopped: {w['stopped']})"
     if fails:
@@ -1360,6 +1363,10 @@ def summarize(res) -> str:
     L = []
     mode = res["mode"]
     v = res.get("versions", {})
+    rehearsal = bool(res.get("rehearsal"))
+    if rehearsal:
+        L.append("# REHEARSAL: no NFS mount was used, numbers mean nothing about NFS\n")
+        L.append("The \"NFS\" arm in this file is a plain copy of the tree on APFS. Verdicts, ratios and the decision-rule inputs are suppressed.\n")
     L.append(f"# V.1 run summary ({mode}, status: {res.get('status')})\n")
     L.append("Targets are fixed in docs/gates/vfs-v1-targets.md and were not changed (scan: the owner's 250 ms floor, docs/brief.md). "
              "Soft mounts were used; the production decision is a hard mount (measured in V.3). Every number below is measured on this "
@@ -1398,6 +1405,8 @@ def summarize(res) -> str:
         vd = verdict(res, work)
         if vd:
             verdicts[work] = vd
+    if rehearsal:
+        verdicts, rows = {}, []  # no ratios, no limits, no verdicts: they would look like results
     if rows:
         L.append("| Workload | Mode | Trials plain/NFS | Plain median (min-max) s | NFS median (min-max) s | Ratio | Ratio range | Limit | Within limit |")
         L.append("|---|---|---|---|---|---|---|---|---|")
@@ -1409,11 +1418,13 @@ def summarize(res) -> str:
                      "concurrent (C) medians are within the limit over the full set of trials and no trial failed. INCOMPLETE means the run "
                      "stopped before every trial ran.")
         all_met = len(verdicts) == 3 and all(x == "MET" for x in verdicts.values())
+        gated_fails = [f for f in res["failures"] if f.get("kind") != "info" and "/info-" not in f["what"]
+                       and not f["what"].startswith("info/")]
         tel = res.get("telemetry_missing", 0) == 0
         L.append("\nPlain-language result: " + "; ".join(f"{k} {vd.lower()}" for k, vd in verdicts.items())
                  + ". Targets were not tuned. A miss is a result.")
         L.append(f"Decision-rule inputs (the orchestrator applies the rule): all three met in both modes: {'yes' if all_met else 'no'}; "
-                 f"failures recorded: {len(res['failures'])}; telemetry complete: {'yes' if tel else f'NO, {res.get('telemetry_missing')} NFS passes lack a counter snapshot'}.")
+                 f"gated failures: {len(gated_fails)}; informational failures: {len(res['failures']) - len(gated_fails)}; telemetry complete: {'yes' if tel else f'NO, {res.get('telemetry_missing')} NFS passes lack a counter snapshot'}.")
     if res.get("estimate_minutes_plain_arm_only") is not None:
         L.append(f"\nDry run: the plain arm alone would take about {res['estimate_minutes_plain_arm_only']} minutes of the 15 minute budget; "
                  f"disk in use {res['disk_mb']} MB. The NFS arm is not included.")

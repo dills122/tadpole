@@ -14,4 +14,5 @@ step "cargo test -p nfsserve (vendored fork)"; cargo test --offline -p nfsserve 
 step "python harness tests"; python3 -B -m unittest discover -s harness -p "test_*.py"
 step "shellcheck"; shellcheck -x -P SCRIPTDIR scripts/*.sh
 step "cleanup script tests"; scripts/test-cleanup-v1.sh
+step "run script guard tests"; scripts/test-run-v1-guards.sh
 echo "vfs checks OK"
