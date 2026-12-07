@@ -5,6 +5,7 @@ mod adopt;
 mod coverage;
 #[allow(dead_code)] // confirm_move and allows_new_work are not exposed over RPC yet.
 mod enroll;
+mod force;
 #[allow(dead_code)] // read is for tests and the shim; the daemon only writes.
 mod marker;
 mod reconcile;
