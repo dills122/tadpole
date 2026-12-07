@@ -2182,6 +2182,10 @@ fn record_e18_libproc_coverage() {
     let mine = MapChild::start(&probe_file, MAP_MARKER, MAP_OFFSET, true);
     mine.map();
     let own_fd_retained = pid_has_fd_on(mine.pid(), id);
+    assert!(
+        !own_fd_retained,
+        "setup: the writer still holds a descriptor on the probe file"
+    );
     let own_writer = scan_holders(&ids, true).held.contains(&id);
     mine.exit();
 
@@ -2209,6 +2213,10 @@ fn record_e18_libproc_coverage() {
                 let result = if ready {
                     let (class, name) = path_class(pid);
                     let retained = pid_has_fd_on(pid, id);
+                    assert!(
+                        !retained,
+                        "setup: the python3 probe still holds a descriptor on the probe file"
+                    );
                     let held = scan_holders(&ids, true).held.contains(&id);
                     let row = probe_pid(pid, me);
                     (
