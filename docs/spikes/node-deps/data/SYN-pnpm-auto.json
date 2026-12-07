@@ -1,0 +1,25 @@
+{
+ "records": [
+  {
+   "bytes_private": 12288,
+   "bytes_shared": 294912,
+   "files": 45,
+   "multilinked_files": 0,
+   "tag": "pnpm_auto"
+  },
+  {
+   "bytes_private": 12288,
+   "bytes_shared": 294912,
+   "files": 45,
+   "multilinked_files": 0,
+   "tag": "pnpm_clone"
+  },
+  {
+   "bytes_private": 12288,
+   "bytes_shared": 294912,
+   "files": 45,
+   "multilinked_files": 42,
+   "tag": "pnpm_hardlink"
+  }
+ ]
+}
