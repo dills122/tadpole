@@ -1,0 +1,720 @@
+//! Bulk cleanup (backlog item 5.2; scenario S12).
+//!
+//! Offers worktrees that are `Ready to remove` right now, lets the caller select some of
+//! them, shows a combined estimate, and removes the selection one worktree at a time
+//! through the single-item engine ([`Remover`], item 5.1). It adds no way to delete: every
+//! removal is a normal `git worktree remove` that the engine allows only after a fresh
+//! classification.
+//!
+//! # Flow
+//!
+//! 1. [`Cleaner::offer`] previews each candidate. Only a worktree whose classification is
+//!    selectable (`Ready to remove`, no protection) is [`Offer::ready`]. Everything else is
+//!    [`Offer::not_offered`] with the evidence that decided it. Age alone, unknown or
+//!    missing state, local files, unconfirmed integration, main and locked worktrees never
+//!    reach `ready` (S12).
+//! 2. [`Offer::select`] picks entries of the offer by path. A path that is not in the offer
+//!    cannot be selected.
+//! 3. [`Cleaner::estimate`] sums what removing the selection frees.
+//! 4. [`Cleaner::run`] removes each selected worktree. The engine re-reads every input for
+//!    each one, and the caller supplies a **fresh** last-activity lookup (the registry's
+//!    value now, not the one captured at offer time), so activity that resumed after the
+//!    offer, whether a live process or a recorded one that already exited, refuses that
+//!    entry ([`Skipped`]), and an entry that differs from what was offered is withdrawn
+//!    ([`SkipReason::Withdrawn`]). Both leave the worktree untouched. A Git failure is
+//!    [`Failed`] and is never retried with force. One entry never stops the others.
+//!
+//! # Evidence labels
+//!
+//! The estimate is [modeled]: it comes from physical extents of the scanned trees (the
+//! repository's primary checkout and the offered worktrees only). A worktree outside that
+//! set that shares blocks is not counted as an owner, so the figure is a lower bound. A
+//! tree that could not be measured is counted in [`Estimate::not_measured`], never as zero.
+//!
+//! # Not covered
+//!
+//! No force, no bulk force, no branch deletion and no registry writes: those belong to
+//! items 5.3, 5.4 and the reconcile pass. Nothing here is served over RPC yet.
+
+#![allow(dead_code)] // Not served over RPC yet; the removal screens (5.5) call it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use treepool_core::space::measure::{measure, MeasureOptions, SpaceState, Tree};
+
+use crate::remove::{Changed, Confirmation, Outcome, Preview, Refused, Removed, Remover, Request};
+
+/// One worktree to look at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    /// The repository's primary checkout. Git runs here.
+    pub repo_dir: PathBuf,
+    pub worktree: PathBuf,
+    /// Last observed activity as the registry holds it (seconds since the epoch).
+    pub last_activity: Option<i64>,
+}
+
+impl Item {
+    fn request(&self) -> Request<'_> {
+        Request {
+            repo_dir: &self.repo_dir,
+            worktree: &self.worktree,
+            last_activity: self.last_activity,
+        }
+    }
+}
+
+/// A worktree that was ready when previewed.
+#[derive(Debug, Clone)]
+pub struct Offered {
+    pub item: Item,
+    pub preview: Preview,
+    confirmation: Confirmation,
+}
+
+/// A worktree that is not offered, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotOffered {
+    pub item: Item,
+    /// `NotReady` carries the classification (group, protection, reasons).
+    pub why: Refused,
+}
+
+/// What cleanup may remove now, and what it may not.
+#[derive(Debug, Clone, Default)]
+pub struct Offer {
+    pub ready: Vec<Offered>,
+    pub not_offered: Vec<NotOffered>,
+}
+
+/// Paths asked for that the offer does not contain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotInOffer(pub Vec<PathBuf>);
+
+impl Offer {
+    /// The offered entries at `paths`. All or nothing: a path the offer does not hold (a
+    /// worktree that is not ready, or never looked at) fails the whole selection.
+    pub fn select(&self, paths: &[PathBuf]) -> Result<Selection, NotInOffer> {
+        let wanted: BTreeSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        let entries: Vec<Offered> = self
+            .ready
+            .iter()
+            .filter(|o| wanted.contains(o.item.worktree.as_path()))
+            .cloned()
+            .collect();
+        let missing: Vec<PathBuf> = paths
+            .iter()
+            .filter(|p| !entries.iter().any(|o| o.item.worktree == **p))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            Ok(Selection { entries })
+        } else {
+            Err(NotInOffer(missing))
+        }
+    }
+
+    /// Every offered entry.
+    pub fn select_all(&self) -> Selection {
+        Selection {
+            entries: self.ready.clone(),
+        }
+    }
+}
+
+/// Entries chosen from an [`Offer`]. It is the only input [`Cleaner::run`] accepts.
+#[derive(Debug, Clone, Default)]
+pub struct Selection {
+    entries: Vec<Offered>,
+}
+
+impl Selection {
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn paths(&self) -> Vec<&Path> {
+        self.entries
+            .iter()
+            .map(|o| o.item.worktree.as_path())
+            .collect()
+    }
+}
+
+/// The combined estimate for a selection. [modeled]; see the module docs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Estimate {
+    pub worktrees: usize,
+    /// Bytes removal frees, summed over the measured worktrees. A lower bound.
+    pub reclaimable_bytes: u64,
+    /// Worktrees with no measurement (missing, too large, scan failed). Not zero bytes.
+    pub not_measured: usize,
+    /// Files in the measured worktrees that are in no byte count.
+    pub unmeasurable_files: u64,
+}
+
+/// Why a selected worktree was not removed. Nothing was changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkipReason {
+    /// The fresh check no longer says ready (activity resumed, a file appeared, ...).
+    Refused(Refused),
+    /// Still ready, but different from what was offered.
+    Withdrawn(Vec<Changed>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skipped {
+    pub path: PathBuf,
+    pub why: SkipReason,
+}
+
+/// Git did not remove the worktree. Never retried with force.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    pub path: PathBuf,
+    pub detail: String,
+    pub still_registered: Option<bool>,
+}
+
+/// The per-item result of a run, in selection order within each list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Report {
+    pub removed: Vec<Removed>,
+    pub skipped: Vec<Skipped>,
+    pub failed: Vec<Failed>,
+}
+
+/// Bulk cleanup over the single-item engine.
+pub struct Cleaner<'a> {
+    remover: Remover<'a>,
+    measure: MeasureOptions,
+}
+
+impl<'a> Cleaner<'a> {
+    pub fn new(remover: Remover<'a>) -> Self {
+        Self {
+            remover,
+            measure: MeasureOptions::default(),
+        }
+    }
+
+    /// Previews every item and keeps only the ones that are ready now.
+    pub fn offer(&self, items: &[Item]) -> Offer {
+        let mut offer = Offer::default();
+        let mut seen = BTreeSet::new();
+        for item in items {
+            if !seen.insert(item.worktree.clone()) {
+                continue;
+            }
+            match self.remover.preview(&item.request()) {
+                Err(why) => offer.not_offered.push(NotOffered {
+                    item: item.clone(),
+                    why,
+                }),
+                Ok(preview) => match Confirmation::from_preview(&preview) {
+                    Some(confirmation) => offer.ready.push(Offered {
+                        item: item.clone(),
+                        preview,
+                        confirmation,
+                    }),
+                    None => offer.not_offered.push(NotOffered {
+                        item: item.clone(),
+                        why: Refused::NotReady(preview.classification),
+                    }),
+                },
+            }
+        }
+        offer
+    }
+
+    /// What removing `selection` would free, summed over the selected worktrees.
+    pub fn estimate(&self, selection: &Selection) -> Estimate {
+        let mut est = Estimate {
+            worktrees: selection.len(),
+            ..Estimate::default()
+        };
+        // One measurement per repository: its primary checkout is scanned as an owner so
+        // the clones do not look externally held.
+        let mut by_repo: BTreeMap<&Path, Vec<&Offered>> = BTreeMap::new();
+        for o in &selection.entries {
+            by_repo
+                .entry(o.item.repo_dir.as_path())
+                .or_default()
+                .push(o);
+        }
+        for (repo, entries) in by_repo {
+            let mut trees = vec![Tree {
+                id: "primary".to_owned(),
+                root: repo.to_path_buf(),
+            }];
+            trees.extend(entries.iter().enumerate().map(|(i, o)| Tree {
+                id: format!("wt{i}"),
+                root: o.item.worktree.clone(),
+            }));
+            let measured = measure(&trees, &self.measure);
+            for i in 0..entries.len() {
+                match measured.get(&format!("wt{i}")) {
+                    Some(SpaceState::Measured(m)) => {
+                        est.reclaimable_bytes += m.reclaimable_bytes;
+                        est.unmeasurable_files += m.unmeasurable_files;
+                    }
+                    _ => est.not_measured += 1,
+                }
+            }
+        }
+        est
+    }
+
+    /// Removes the selection, one worktree at a time. Each removal re-reads the worktree;
+    /// see the module docs. `last_activity` gives the registry's current value for a
+    /// worktree path, read at removal time. The value captured in [`Item`] at offer time is
+    /// never used here: activity recorded since the offer must reach the recheck.
+    pub fn run(
+        &self,
+        selection: &Selection,
+        last_activity: impl Fn(&Path) -> Option<i64>,
+    ) -> Report {
+        let mut report = Report::default();
+        for o in &selection.entries {
+            let path = o.item.worktree.clone();
+            let req = Request {
+                last_activity: last_activity(&path),
+                ..o.item.request()
+            };
+            match self.remover.remove(&req, &o.confirmation) {
+                Outcome::Removed(r) => report.removed.push(r),
+                Outcome::Refused(why) => report.skipped.push(Skipped {
+                    path,
+                    why: SkipReason::Refused(why),
+                }),
+                Outcome::Withdrawn(changed) => report.skipped.push(Skipped {
+                    path,
+                    why: SkipReason::Withdrawn(changed),
+                }),
+                Outcome::Failed {
+                    detail,
+                    still_registered,
+                } => report.failed.push(Failed {
+                    path,
+                    detail,
+                    still_registered,
+                }),
+            }
+        }
+        report
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Repositories live in temp directories; Git runs with an empty HOME and no global
+    //! or system config. Refusals come first: each asserts the directories are still there.
+
+    use super::*;
+    use std::fs;
+    use std::process::Command;
+    use std::sync::{Arc, Mutex};
+    use treepool_core::classify::activity::ManualClock;
+    use treepool_core::classify::groups::{Group, Protection, Reason};
+    use treepool_core::clone::idle::{Busy, Idle};
+
+    const T0: i64 = 1_800_000_000;
+    const DAY: i64 = 86_400;
+    /// Long enough ago to pass the 30-day default.
+    const QUIET: Option<i64> = Some(T0 - 40 * DAY);
+
+    struct Fx {
+        root: PathBuf,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Fx {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            fs::create_dir_all(root.join("home")).unwrap();
+            Fx { root, _dir: dir }
+        }
+
+        fn home(&self) -> PathBuf {
+            self.root.join("home")
+        }
+
+        fn git(&self, cwd: &Path, args: &[&str]) -> String {
+            let out = Command::new("/usr/bin/git")
+                .args(args)
+                .current_dir(cwd)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", self.home())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+                .env("LC_ALL", "C")
+                .output()
+                .expect("run git");
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim_end().to_owned()
+        }
+
+        fn repo(&self) -> PathBuf {
+            let dir = self.root.join("main-repo");
+            fs::create_dir_all(&dir).unwrap();
+            self.git(&dir, &["init", "-q", "-b", "main"]);
+            fs::write(dir.join("README"), "hello\n").unwrap();
+            self.git(&dir, &["add", "-A"]);
+            self.git(&dir, &["commit", "-q", "-m", "first"]);
+            dir
+        }
+
+        fn commit_file(&self, wt: &Path, file: &str, text: &str) {
+            fs::write(wt.join(file), text).unwrap();
+            self.git(wt, &["add", "-A"]);
+            self.git(wt, &["commit", "-q", "-m", file]);
+        }
+
+        /// A linked worktree on a new branch that gained a commit and was merged into
+        /// `main`: the one shape that can be ready to remove.
+        fn merged(&self, main: &Path, name: &str) -> PathBuf {
+            let at = self.root.join(name);
+            self.git(
+                main,
+                &["worktree", "add", "-q", "-b", name, at.to_str().unwrap()],
+            );
+            self.commit_file(&at, &format!("{name}.txt"), "work\n");
+            self.git(main, &["merge", "-q", "--no-ff", "-m", name, name]);
+            at
+        }
+
+        /// A linked worktree with a commit that is not in `main`.
+        fn unmerged(&self, main: &Path, name: &str) -> PathBuf {
+            let at = self.root.join(name);
+            self.git(
+                main,
+                &["worktree", "add", "-q", "-b", name, at.to_str().unwrap()],
+            );
+            self.commit_file(&at, &format!("{name}.txt"), "work\n");
+            at
+        }
+
+        fn registered(&self, repo: &Path, wt: &Path) -> bool {
+            self.git(repo, &["worktree", "list", "--porcelain"])
+                .lines()
+                .any(|l| l.strip_prefix("worktree ").map(Path::new) == Some(wt))
+        }
+    }
+
+    fn item(repo: &Path, wt: &Path) -> Item {
+        Item {
+            repo_dir: repo.to_path_buf(),
+            worktree: wt.to_path_buf(),
+            last_activity: QUIET,
+        }
+    }
+
+    fn cleaner<'a>(fx: &Fx, clock: &'a ManualClock) -> Cleaner<'a> {
+        Cleaner::new(Remover::scrubbed(fx.home(), clock).with_idle_probe(|_, _, _| Idle::Yes))
+    }
+
+    fn group_of(n: &NotOffered) -> Group {
+        match &n.why {
+            Refused::NotReady(c) => c.group,
+            other => panic!("expected a classification, got {other:?}"),
+        }
+    }
+
+    // ---- what is offered -------------------------------------------------------
+
+    #[test]
+    fn only_ready_worktrees_are_offered_and_the_rest_say_why() {
+        let fx = Fx::new();
+        let main = fx.repo();
+        let ready = fx.merged(&main, "done");
+        let unmerged = fx.unmerged(&main, "wip"); // old and quiet, but not merged
+        let locked = fx.merged(&main, "held");
+        fx.git(&main, &["worktree", "lock", locked.to_str().unwrap()]);
+        let dirty = fx.merged(&main, "dirty");
+        fs::write(dirty.join("scratch.txt"), "mine\n").unwrap(); // untracked local file
+
+        let clk = ManualClock::at(T0);
+        let c = cleaner(&fx, &clk);
+        let offer = c.offer(&[
+            item(&main, &ready),
+            item(&main, &unmerged),
+            item(&main, &locked),
+            item(&main, &dirty),
+            item(&main, &main),
+        ]);
+
+        let offered: Vec<&Path> = offer
+            .ready
+            .iter()
+            .map(|o| o.item.worktree.as_path())
+            .collect();
+        assert_eq!(offered, vec![ready.as_path()], "{:?}", offer.not_offered);
+        assert_eq!(offer.not_offered.len(), 4);
+        for n in &offer.not_offered {
+            assert_ne!(group_of(n), Group::ReadyToRemove, "{n:?}");
+        }
+        let why = |p: &Path| {
+            offer
+                .not_offered
+                .iter()
+                .find(|n| n.item.worktree == p)
+                .map(|n| match &n.why {
+                    Refused::NotReady(c) => c.clone(),
+                    other => panic!("{other:?}"),
+                })
+                .unwrap()
+        };
+        assert_eq!(why(&locked).protection, Some(Protection::Locked));
+        assert_eq!(why(&main).protection, Some(Protection::MainCheckout));
+        assert!(why(&dirty)
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::LocalData(_))));
+        assert_eq!(why(&unmerged).group, Group::NeedsReview);
+    }
+
+    #[test]
+    fn age_alone_and_unknown_activity_are_never_offered() {
+        let fx = Fx::new();
+        let main = fx.repo();
+        let merged = fx.merged(&main, "done");
+        let unmerged = fx.unmerged(&main, "wip");
+        let clk = ManualClock::at(T0);
+        let c = cleaner(&fx, &clk);
+
+        // No recorded activity: merged, but nothing says it was quiet.
+        let unknown = Item {
+            last_activity: None,
+            ..item(&main, &merged)
+        };
+        // Years old, but unmerged.
+        let ancient = Item {
+            last_activity: Some(T0 - 3000 * DAY),
+            ..item(&main, &unmerged)
+        };
+        let offer = c.offer(&[unknown, ancient]);
+        assert!(offer.ready.is_empty(), "{:?}", offer.ready);
+        assert_eq!(offer.not_offered.len(), 2);
+        assert!(offer.select_all().is_empty());
+        assert!(merged.exists() && unmerged.exists());
+    }
+
+    #[test]
+    fn a_path_git_does_not_list_is_not_offered() {
+        let fx = Fx::new();
+        let main = fx.repo();
+        let stranger = fx.root.join("elsewhere");
+        fs::create_dir_all(&stranger).unwrap();
+        let clk = ManualClock::at(T0);
+        let offer = cleaner(&fx, &clk).offer(&[item(&main, &stranger)]);
+        assert!(offer.ready.is_empty());
+        assert_eq!(offer.not_offered[0].why, Refused::NotRegistered);
+        assert!(stranger.exists());
+    }
+
+    #[test]
+    fn selecting_a_path_that_is_not_offered_fails_the_whole_selection() {
+        let fx = Fx::new();
+        let main = fx.repo();
+        let ready = fx.merged(&main, "done");
+        let unmerged = fx.unmerged(&main, "wip");
+        let clk = ManualClock::at(T0);
+        let offer = cleaner(&fx, &clk).offer(&[item(&main, &ready), item(&main, &unmerged)]);
+        assert_eq!(
+            offer
+                .select(&[ready.clone(), unmerged.clone()])
+                .unwrap_err(),
+            NotInOffer(vec![unmerged])
+        );
+        assert_eq!(offer.select(&[ready]).unwrap().len(), 1);
+    }
+
+    // ---- running ---------------------------------------------------------------
+
+    #[test]
+    fn selected_worktrees_are_removed_and_the_rest_stay() {
+        let fx = Fx::new();
+        let main = fx.repo();
+        let a = fx.merged(&main, "a");
+        let b = fx.merged(&main, "b");
+        let keep = fx.merged(&main, "keep");
+        let clk = ManualClock::at(T0);
+        let c = cleaner(&fx, &clk);
+        let offer = c.offer(&[item(&main, &a), item(&main, &b), item(&main, &keep)]);
+        assert_eq!(offer.ready.len(), 3);
+
+        let selection = offer.select(&[a.clone(), b.clone()]).unwrap();
+        let est = c.estimate(&selection);
+        assert_eq!(est.worktrees, 2);
+        assert_eq!(est.not_measured, 0);
+
+        let report = c.run(&selection, |_| QUIET);
+        assert_eq!(report.removed.len(), 2, "{report:?}");
+        assert!(report.skipped.is_empty() && report.failed.is_empty());
+        assert!(report.removed.iter().all(|r| r.branch_intact == Some(true)));
+        assert!(!a.exists() && !b.exists());
+        assert!(!fx.registered(&main, &a) && !fx.registered(&main, &b));
+        assert!(keep.join("keep.txt").exists() && fx.registered(&main, &keep));
+        // Branches are left alone.
+        assert!(!fx
+            .git(&main, &["branch", "--list", "a", "b", "keep"])
+            .is_empty());
+    }
+
+    #[test]
+    fn activity_that_resumes_before_confirm_skips_only_that_entry() {
+        let fx = Fx::new();
+        let main = fx.repo();
+        let a = fx.merged(&main, "a");
+        let b = fx.merged(&main, "b");
+        let clk = ManualClock::at(T0);
+        let busy: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let probe_busy = Arc::clone(&busy);
+        let c = Cleaner::new(
+            Remover::scrubbed(fx.home(), &clk).with_idle_probe(move |p, _, _| {
+                if probe_busy.lock().unwrap().iter().any(|b| b == p) {
+                    Idle::No(Busy::Cwd { pid: 1 })
+                } else {
+                    Idle::Yes
+                }
+            }),
+        );
+        let offer = c.offer(&[item(&main, &a), item(&main, &b)]);
+        let selection = offer.select_all();
+        assert_eq!(selection.len(), 2);
+
+        // A process starts working in `a` after it was offered.
+        busy.lock().unwrap().push(a.clone());
+        let report = c.run(&selection, |_| QUIET);
+
+        assert_eq!(report.removed.len(), 1, "{report:?}");
+        assert_eq!(report.removed[0].path, b);
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.skipped[0].path, a);
+        match &report.skipped[0].why {
+            SkipReason::Refused(Refused::NotReady(c)) => {
+                assert_eq!(c.group, Group::Current);
+                assert!(c.reasons.iter().any(|r| matches!(r, Reason::InUse(_))));
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert!(report.failed.is_empty());
+        assert!(a.join("a.txt").exists() && fx.registered(&main, &a));
+        assert!(!b.exists());
+    }
+
+    #[test]
+    fn activity_recorded_after_the_offer_skips_the_entry_even_when_the_probe_says_idle() {
+        let fx = Fx::new();
+        let main = fx.repo();
+        let wt = fx.merged(&main, "feat");
+        let clk = ManualClock::at(T0);
+        let c = cleaner(&fx, &clk); // the idle probe always says Idle::Yes
+        let selection = c.offer(&[item(&main, &wt)]).select_all();
+        assert_eq!(selection.len(), 1);
+
+        // An agent ran and exited after the offer: the registry now holds a recent value.
+        let report = c.run(&selection, |_| Some(T0 - 60));
+
+        assert!(
+            report.removed.is_empty() && report.failed.is_empty(),
+            "{report:?}"
+        );
+        assert_eq!(report.skipped.len(), 1);
+        match &report.skipped[0].why {
+            SkipReason::Refused(Refused::NotReady(c)) => assert_eq!(c.group, Group::Current),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert!(wt.join("feat.txt").exists() && fx.registered(&main, &wt));
+    }
+
+    #[test]
+    fn an_entry_that_changed_since_the_offer_is_withdrawn() {
+        let fx = Fx::new();
+        let main = fx.repo();
+        let wt = fx.merged(&main, "feat");
+        fx.commit_file(&wt, ".gitignore", "target/\ndist/\n");
+        fx.git(&main, &["merge", "-q", "--no-ff", "-m", "merge2", "feat"]);
+        fs::create_dir_all(wt.join("target")).unwrap();
+        fs::write(wt.join("target/out"), "x").unwrap();
+        let clk = ManualClock::at(T0);
+        let c = cleaner(&fx, &clk);
+        let offer = c.offer(&[item(&main, &wt)]);
+        assert_eq!(offer.ready.len(), 1, "{:?}", offer.not_offered);
+        let selection = offer.select_all();
+
+        fs::create_dir_all(wt.join("dist")).unwrap();
+        fs::write(wt.join("dist/bundle"), "new").unwrap();
+        let report = c.run(&selection, |_| QUIET);
+
+        assert!(report.removed.is_empty() && report.failed.is_empty());
+        assert_eq!(
+            report.skipped,
+            vec![Skipped {
+                path: wt.clone(),
+                why: SkipReason::Withdrawn(vec![Changed::IgnoredEntries]),
+            }]
+        );
+        assert!(wt.join("dist/bundle").exists() && fx.registered(&main, &wt));
+    }
+
+    #[test]
+    fn a_file_added_after_the_offer_is_refused_not_removed() {
+        let fx = Fx::new();
+        let main = fx.repo();
+        let wt = fx.merged(&main, "feat");
+        let clk = ManualClock::at(T0);
+        let c = cleaner(&fx, &clk);
+        let selection = c.offer(&[item(&main, &wt)]).select_all();
+        fs::write(wt.join("notes.txt"), "new work\n").unwrap();
+        let report = c.run(&selection, |_| QUIET);
+        assert!(report.removed.is_empty());
+        assert_eq!(report.skipped.len(), 1);
+        assert!(matches!(
+            report.skipped[0].why,
+            SkipReason::Refused(Refused::NotReady(_))
+        ));
+        assert!(wt.join("notes.txt").exists());
+    }
+
+    #[test]
+    fn an_estimate_counts_what_removal_frees() {
+        let fx = Fx::new();
+        let main = fx.repo();
+        let wt = fx.merged(&main, "feat");
+        fx.commit_file(&wt, ".gitignore", "big/\n");
+        fx.git(&main, &["merge", "-q", "--no-ff", "-m", "merge2", "feat"]);
+        fs::create_dir_all(wt.join("big")).unwrap();
+        fs::write(wt.join("big/blob"), vec![7u8; 4 << 20]).unwrap();
+        let clk = ManualClock::at(T0);
+        let c = cleaner(&fx, &clk);
+        let selection = c.offer(&[item(&main, &wt)]).select_all();
+        let est = c.estimate(&selection);
+        assert_eq!(est.worktrees, 1);
+        // Measured, and either the 4 MiB file is counted or the volume gave no extents (in
+        // which case it is reported as unmeasurable, not as zero).
+        assert_eq!(est.not_measured, 0, "{est:?}");
+        assert!(
+            est.reclaimable_bytes >= 4 << 20 || est.unmeasurable_files > 0,
+            "{est:?}"
+        );
+        assert_eq!(c.estimate(&Selection::default()), Estimate::default());
+    }
+}
