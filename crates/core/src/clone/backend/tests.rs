@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::backend::backend_contract::{self, ContractFixture, ContractOptions};
-use crate::clone::eligibility::{ConfigTransform, DelegateReason};
 use crate::types::{CommitId, Coverage, JournalState, PendingReason, SkipReason, Support, Target};
 use std::collections::BTreeMap;
 use std::fs;
@@ -417,7 +416,7 @@ fn index_stat_data_is_fresh_when_creation_returns() {
 fn trait_create_view_matches_create() {
     let fx = Fx::new("trait");
     let b = fx.backend();
-    let v = b.create_view(&fx.detached("t")).unwrap();
+    let v = created(b.create_view(&fx.detached("t")).unwrap());
     assert_eq!(fx.g(&v.path, &["status", "--porcelain=v1"]), "");
 }
 
@@ -458,9 +457,7 @@ fn transforming_attributes_delegate_without_mutation() {
         .create(&req, &CreateOptions::default())
         .unwrap()
     {
-        CreateOutcome::Delegate(DelegateCause::Eligibility(
-            DelegateReason::TransformingAttributes { .. },
-        )) => {}
+        CreateOutcome::Delegate(DelegateReason::TransformingAttributes) => {}
         other => panic!("unexpected {other:?}"),
     }
     assert_untouched_after_delegate(&fx, &req, &before);
@@ -480,7 +477,7 @@ fn unsupported_flags_delegate_without_mutation() {
     };
     assert_eq!(
         fx.backend().create(&req, &opts).unwrap(),
-        CreateOutcome::Delegate(DelegateCause::Eligibility(DelegateReason::ForceFlag))
+        CreateOutcome::Delegate(DelegateReason::ForceFlag)
     );
     assert_untouched_after_delegate(&fx, &req, &before);
 }
@@ -498,7 +495,7 @@ fn enabled_post_checkout_hook_delegates() {
         fx.backend()
             .create(&req, &CreateOptions::default())
             .unwrap(),
-        CreateOutcome::Delegate(DelegateCause::Eligibility(DelegateReason::PostCheckoutHook))
+        CreateOutcome::Delegate(DelegateReason::PostCheckoutHook)
     );
     assert_untouched_after_delegate(&fx, &req, &before);
 }
@@ -514,9 +511,7 @@ fn forwarded_dash_c_values_reach_the_eligibility_check() {
     };
     assert_eq!(
         fx.backend().create(&req, &opts).unwrap(),
-        CreateOutcome::Delegate(DelegateCause::Eligibility(
-            DelegateReason::TransformingConfig(ConfigTransform::AutoCrlf)
-        ))
+        CreateOutcome::Delegate(DelegateReason::TransformingConfig)
     );
     assert_untouched_after_delegate(&fx, &req, &before);
 
@@ -538,7 +533,7 @@ fn forwarded_dash_c_values_reach_the_eligibility_check() {
     };
     assert_eq!(
         fx.backend().create(&req, &opts).unwrap(),
-        CreateOutcome::Delegate(DelegateCause::Eligibility(DelegateReason::PostCheckoutHook))
+        CreateOutcome::Delegate(DelegateReason::PostCheckoutHook)
     );
     assert_untouched_after_delegate(&fx, &req, &before);
 }
@@ -565,21 +560,29 @@ fn repository_without_a_checkout_to_share_with_delegates() {
         fx.backend()
             .create(&req, &CreateOptions::default())
             .unwrap(),
-        CreateOutcome::Delegate(DelegateCause::NoSource)
+        CreateOutcome::Delegate(DelegateReason::NoSource)
     );
     assert!(!req.worktree_path.exists());
 }
 
 #[test]
-fn trait_create_view_turns_a_delegation_into_a_typed_error() {
+fn trait_create_view_returns_a_typed_delegation() {
     let fx = Fx::new("trait-delegate");
     let hook = fx.common_dir().join("hooks/post-checkout");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
     fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    let err = fx.backend().create_view(&fx.detached("d")).unwrap_err();
-    assert!(matches!(err, BackendError::InvalidRequest(m) if m.contains("delegate")));
+    assert_eq!(
+        fx.backend().create_view(&fx.detached("d")).unwrap(),
+        CreateOutcome::Delegate(DelegateReason::PostCheckoutHook)
+    );
     assert!(!fx.wt("d").exists());
+    backend_contract::delegation_leaves_nothing_behind(
+        &fx.backend(),
+        &fx.detached("d"),
+        DelegateReason::PostCheckoutHook,
+    );
+    assert_no_leftovers(&fx);
 }
 
 #[test]
@@ -696,7 +699,7 @@ fn a_start_point_that_moved_since_the_shim_resolved_it_delegates() {
     };
     assert_eq!(
         fx.backend().create(&req, &opts).unwrap(),
-        CreateOutcome::Delegate(DelegateCause::StartPointMoved)
+        CreateOutcome::Delegate(DelegateReason::StartPointMoved)
     );
     assert!(!req.worktree_path.exists());
 }
@@ -715,7 +718,7 @@ fn concurrent_requests_for_one_branch_name_have_one_winner_and_clear_errors() {
 fn concurrent_requests_for_one_branch_name_have_one_winner_and_clear_errors_in(mode: Publication) {
     let fx = Fx::new("race");
     let b = Arc::new(fx.backend_with(mode));
-    let results: Vec<Result<ViewHandle, BackendError>> = std::thread::scope(|s| {
+    let results: Vec<Result<CreateOutcome, BackendError>> = std::thread::scope(|s| {
         let hs: Vec<_> = (0..8)
             .map(|i| {
                 let b = Arc::clone(&b);
@@ -735,7 +738,10 @@ fn concurrent_requests_for_one_branch_name_have_one_winner_and_clear_errors_in(m
             }
         );
     }
-    let winner = results.iter().find_map(|r| r.as_ref().ok()).unwrap();
+    let winner = match results.iter().find_map(|r| r.as_ref().ok()).unwrap() {
+        CreateOutcome::Created(v) => v,
+        other => panic!("the winner must be Created: {other:?}"),
+    };
     assert_eq!(b.inspect(winner).unwrap().coverage, Coverage::Managed);
     // One registered worktree beyond main; the losers left nothing behind.
     assert_eq!(fx.listed().len(), 2);
@@ -754,7 +760,7 @@ fn concurrent_requests_for_one_path_have_one_winner() {
 fn concurrent_requests_for_one_path_have_one_winner_in(mode: Publication) {
     let fx = Fx::new("race-path");
     let b = Arc::new(fx.backend_with(mode));
-    let results: Vec<Result<ViewHandle, BackendError>> = std::thread::scope(|s| {
+    let results: Vec<Result<CreateOutcome, BackendError>> = std::thread::scope(|s| {
         let hs: Vec<_> = (0..6)
             .map(|i| {
                 let b = Arc::clone(&b);
@@ -792,7 +798,7 @@ fn a_burst_of_distinct_requests_all_succeed_and_equal_plain_git_in(mode: Publica
             .map(|i| {
                 let b = Arc::clone(&b);
                 let req = fx.branch(&format!("burst-{i}"), &format!("burst/{i}"));
-                s.spawn(move || b.create_view(&req).unwrap())
+                s.spawn(move || created(b.create_view(&req).unwrap()))
             })
             .collect();
         hs.into_iter().map(|h| h.join().unwrap()).collect()
@@ -1214,6 +1220,109 @@ fn a_rise_of_free_space_inside_a_window_is_a_negative_cost_not_a_panic() {
         fs::write(&big, noise(8, 16 * 1024 * 1024)).unwrap()
     });
     assert!(cost >= 15 * 1024 * 1024, "wrote 16 MiB, cost {cost}");
+}
+
+/// Rewrites `path` as a sparse file: a hole, then data in the middle.
+fn make_sparse(path: &Path) {
+    use std::io::{Seek, SeekFrom, Write};
+    // A fresh inode (the view's file is a clone), and a size big enough that
+    // the volume keeps a real hole, as in the E24 inventory test.
+    let size = 256 * 1024 * 1024;
+    let _ = fs::remove_file(path);
+    let f = fs::File::create(path).unwrap();
+    f.set_len(size).unwrap();
+    let mut f = fs::OpenOptions::new().write(true).open(path).unwrap();
+    f.seek(SeekFrom::Start(size / 2)).unwrap();
+    f.write_all(&noise(7, 4096)).unwrap();
+    f.sync_all().unwrap();
+}
+
+#[test]
+fn a_sparse_tracked_file_is_unmeasurable_and_in_no_other_number() {
+    let fx = Fx::new("unmeasurable");
+    let b = fx.backend();
+    let v = created(
+        b.create(&fx.detached("u"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let before = b.inspect(&v).unwrap();
+    let a_txt = v.path.join("src/a.txt");
+    assert!(
+        crate::clone::backend::extents(&a_txt).is_some(),
+        "the fixture file starts out measurable"
+    );
+    make_sparse(&a_txt);
+    assert!(
+        crate::clone::backend::extents(&a_txt).is_none(),
+        "a sparse file has no trustworthy extents"
+    );
+
+    let after = b.inspect(&v).unwrap();
+    assert_eq!(after.coverage, Coverage::Managed);
+    assert_eq!(
+        after.unmeasurable.files,
+        before.unmeasurable.files + 1,
+        "{before:?} -> {after:?}"
+    );
+    assert!(
+        after.unmeasurable.allocated_upper_bound_bytes
+            >= before.unmeasurable.allocated_upper_bound_bytes + 4096,
+        "the upper bound counts the allocated blocks: {after:?}"
+    );
+    // The sparse file's bytes are in no other number. It was fully shared
+    // before, so shared drops by its old size and private does not move.
+    assert_eq!(after.private_bytes, before.private_bytes, "{after:?}");
+    assert!(
+        after.shared_bytes + 70_000 <= before.shared_bytes + 4096,
+        "{before:?} -> {after:?}"
+    );
+    // Reclaim never counts it either.
+    let est = b.estimate_reclaim(&v).unwrap();
+    assert_eq!(est.reclaimable_bytes, after.private_bytes);
+    assert_eq!(est.unmeasurable, after.unmeasurable);
+}
+
+#[test]
+fn a_hard_linked_unmeasurable_file_counts_once() {
+    let fx = Fx::new("unmeasurable-links");
+    let b = fx.backend();
+    let v = created(
+        b.create(&fx.detached("h"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let before = b.inspect(&v).unwrap();
+    let (a_txt, b_txt) = (v.path.join("src/a.txt"), v.path.join("src/b.txt"));
+    let was_unmeasurable = |p: &Path| u64::from(crate::clone::backend::extents(p).is_none());
+    let replaced = was_unmeasurable(&a_txt) + was_unmeasurable(&b_txt);
+    make_sparse(&a_txt);
+    fs::remove_file(&b_txt).unwrap();
+    fs::hard_link(&a_txt, &b_txt).unwrap();
+    let after = b.inspect(&v).unwrap();
+    assert_eq!(
+        after.unmeasurable.files,
+        before.unmeasurable.files - replaced + 1,
+        "two names of one inode are one file: {before:?} -> {after:?}"
+    );
+}
+
+#[test]
+fn zero_length_files_are_not_in_the_unmeasurable_slot() {
+    let fx = Fx::new("unmeasurable-empty");
+    let b = fx.backend();
+    let v = created(
+        b.create(&fx.detached("z"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let before = b.inspect(&v).unwrap();
+    // `empty.txt` is tracked and zero-length. Emptying a second file moves it
+    // out of every number, and out of the slot too.
+    assert_eq!(fs::metadata(v.path.join("empty.txt")).unwrap().len(), 0);
+    fs::write(v.path.join("src/b.txt"), b"").unwrap();
+    let after = b.inspect(&v).unwrap();
+    assert!(
+        after.unmeasurable.files <= before.unmeasurable.files,
+        "{before:?} -> {after:?}"
+    );
 }
 
 #[test]

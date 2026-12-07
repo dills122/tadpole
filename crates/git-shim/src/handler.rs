@@ -63,8 +63,10 @@
 //! # Adapter for the typed outcome
 //!
 //! [`create`] is the only function that touches `CreateOutcome` and
-//! `BackendError`. The change request D3c replaces those types; this is the
-//! one place that follows.
+//! `BackendError`. D3c made the outcome the core type
+//! (`treepool_core::types::CreateOutcome`, `Delegate(DelegateReason)`); this is
+//! the one place that reads it. Any `Delegate`, whatever its reason, means
+//! nothing was changed and plain Git runs with the original arguments.
 
 use std::ffi::OsStr;
 use std::io::{Read, Write};
@@ -73,9 +75,9 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use treepool_core::clone::backend::{CloneBackend, CreateOptions, CreateOutcome, RepoResolver};
+use treepool_core::clone::backend::{CloneBackend, CreateOptions, RepoResolver};
 use treepool_core::git::Git;
-use treepool_core::types::{BackendError, CommitId, CreateRequest, RepoId, Target};
+use treepool_core::types::{BackendError, CommitId, CreateOutcome, CreateRequest, RepoId, Target};
 
 use crate::dispatch::{AddHandler, Context, Dispatch};
 use crate::guard::MARKER_ENV;

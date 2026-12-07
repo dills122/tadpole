@@ -518,6 +518,12 @@
               "$ref": "#/$defs/LauncherCoverage"
             }
           },
+          "delegations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/DelegationCount"
+            }
+          },
           "attention": {
             "type": "array",
             "items": {
@@ -533,6 +539,7 @@
           "volumes",
           "counts",
           "launchers",
+          "delegations",
           "attention"
         ],
         "additionalProperties": false
@@ -1501,6 +1508,24 @@
         "locked"
       ]
     },
+    "Unmeasurable": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "allocated_upper_bound_bytes": {
+          "$ref": "#/$defs/Bytes"
+        }
+      },
+      "required": [
+        "files",
+        "allocated_upper_bound_bytes"
+      ],
+      "additionalProperties": false,
+      "description": "Files with no trustworthy physical extents (compressed, sparse, unreadable, changed while measured). They are in none of the other byte fields. allocated_upper_bound_bytes is an upper bound for display, part of no total."
+    },
     "WorktreeSpace": {
       "type": "object",
       "properties": {
@@ -1512,14 +1537,19 @@
         },
         "estimated_reclaimable_bytes": {
           "$ref": "#/$defs/Bytes"
+        },
+        "unmeasurable": {
+          "$ref": "#/$defs/Unmeasurable"
         }
       },
       "required": [
         "shared_bytes",
         "private_bytes",
-        "estimated_reclaimable_bytes"
+        "estimated_reclaimable_bytes",
+        "unmeasurable"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "private_bytes and estimated_reclaimable_bytes exclude unmeasurable files; with unmeasurable.files > 0 the reclaimable figure is a lower bound."
     },
     "Worktree": {
       "type": "object",
@@ -2352,6 +2382,50 @@
       ],
       "additionalProperties": false,
       "description": "Missed until observed."
+    },
+    "DelegateReason": {
+      "type": "string",
+      "enum": [
+        "force_flag",
+        "reset_branch_flag",
+        "orphan_flag",
+        "no_checkout_flag",
+        "sparse_checkout",
+        "partial_clone",
+        "submodules",
+        "transforming_attributes",
+        "transforming_config",
+        "post_checkout_hook",
+        "hooks_unresolved",
+        "stale_facts",
+        "facts_unavailable",
+        "start_point_moved",
+        "no_source",
+        "volume_unsupported",
+        "volume_unknown"
+      ]
+    },
+    "DelegationCount": {
+      "type": "object",
+      "properties": {
+        "repo_id": {
+          "$ref": "#/$defs/RepoId"
+        },
+        "reason": {
+          "$ref": "#/$defs/DelegateReason"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "repo_id",
+        "reason",
+        "count"
+      ],
+      "additionalProperties": false,
+      "description": "Requests for this repo that were handed to plain Git for this reason. The counting window is defined by item 2.6."
     },
     "Topic": {
       "type": "string",
