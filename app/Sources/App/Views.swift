@@ -66,7 +66,7 @@ public struct MenuBarContentView: View {
                 if let mark = BrandImages.mark(for: colorScheme) {
                     Image(nsImage: mark).accessibilityHidden(true)
                 }
-                Text("Treepool").font(.title3.bold())
+                Text("Tadpole").font(.title3.bold())
             }
             if let banner = model.banner {
                 ConnectionBannerView(banner: banner) { action in
@@ -108,7 +108,7 @@ public struct MenuBarContentView: View {
                 .frame(maxHeight: 360)
             }
             Divider()
-            Button("Quit Treepool") { NSApplication.shared.terminate(nil) }
+            Button("Quit Tadpole") { NSApplication.shared.terminate(nil) }
                 .keyboardShortcut("q")
         }
         .padding(12)
