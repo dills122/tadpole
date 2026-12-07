@@ -3134,7 +3134,7 @@ fn the_map_file_is_read_with_kind_and_subdirectory() {
     fs::write(
         &f,
         "# note\nR1\tpnpm, small\t/x/y\tpnpm\t10\tpnpm run build\tsrc/\t50\t/opt/a:/opt/b\tpnpm-store\t-\n\
-         P1\tnpm lib\t/p\tnpm\t3\t-\t-\t60\t-\tseed\tdocs\n\
+         P1\tnpm lib\t/p\tnpm\t3\t-\t-\t60\t-\tseed\tsite\n\
          C1\tscan\t/c\tyarn\t1\t-\t-\t10\t-\tscan\n\
          X\tbad kind\t/z\tnpm\t3\t-\t-\t0\t-\tnope\n\
          R3\tshort\n",
@@ -3147,7 +3147,7 @@ fn the_map_file_is_read_with_kind_and_subdirectory() {
     assert_eq!(specs[0].build, vec!["pnpm", "run", "build"]);
     assert_eq!(specs[0].subdir, "");
     assert_eq!(specs[1].kind, Kind::Seed);
-    assert_eq!(specs[1].subdir, "docs");
+    assert_eq!(specs[1].subdir, "site");
     assert!(specs[1].build.is_empty());
     assert_eq!(specs[1].edit_prefix, "");
     assert_eq!(specs[2].kind, Kind::Scan);
