@@ -10,6 +10,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 use treepool_conformance::physical::{cohort, IsolatedVolume, REQUIRE_VOLUME_ENV};
 
 static N: AtomicU64 = AtomicU64::new(0);
@@ -2826,4 +2827,153 @@ fn colliding_names_of_different_sizes_or_kinds_equal_plain_git() {
         assert_same_as_plain_git(&fx, &view.path);
         assert_no_leftovers(&fx);
     }
+}
+
+// ---------------------------------------------------------------------------
+// E1b: trusting a matching source stat (Git's own rule)
+// ---------------------------------------------------------------------------
+
+/// A fixture with `n` extra small files in a few directories, committed.
+fn fx_many(label: &str, n: usize) -> Fx {
+    let tmp = tempfile::Builder::new()
+        .prefix(&format!("treepool-clone-{label}-"))
+        .tempdir()
+        .expect("tempdir");
+    let root = tmp.path().canonicalize().expect("canonicalize");
+    let extra: Vec<(String, Vec<u8>)> = (0..n)
+        .map(|i| {
+            (
+                format!("data/d{:02}/f{i:05}.txt", i % 7),
+                noise(100 + i as u64, 600 + (i % 5) * 100),
+            )
+        })
+        .collect();
+    let extra: Vec<(&str, Vec<u8>)> = extra.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
+    Fx::build(Some(tmp), root, &extra)
+}
+
+/// Makes every entry of the source's index older than the index file itself,
+/// as it is once Git has refreshed a checkout that has sat for a while.
+fn age_the_source_index(fx: &Fx) {
+    std::thread::sleep(Duration::from_millis(1100));
+    fx.g(&fx.main, &["update-index", "-q", "--really-refresh"]);
+    // Rewrite the index now, after every entry's mtime.
+    fx.g(&fx.main, &["update-index", "--chmod=-x", "bin/run.sh"]);
+    fx.g(&fx.main, &["update-index", "--chmod=+x", "bin/run.sh"]);
+}
+
+fn trusted_clones_of(b: &CloneBackend, fx: &Fx, name: &str) -> (usize, PathBuf) {
+    TRUSTED.with(|n| n.set(0));
+    let view = created(
+        b.create(&fx.detached(name), &CreateOptions::default())
+            .unwrap(),
+    );
+    (TRUSTED.with(std::cell::Cell::get), view.path)
+}
+
+#[test]
+fn a_clean_aged_source_is_trusted_and_the_tree_equals_plain_git() {
+    for mode in MODES {
+        let fx = fx_many("trust-clean", 200);
+        age_the_source_index(&fx);
+        let b = fx.backend_with(mode);
+        let (trusted, path) = trusted_clones_of(&b, &fx, "t");
+        // Every regular file of the clone set qualifies (the index is clean and
+        // old); the empty file is cloned too, so allow a little slack either way.
+        assert!(
+            trusted >= 200,
+            "{mode:?}: only {trusted} files were trusted"
+        );
+        assert_same_as_plain_git(&fx, &path);
+        assert_no_leftovers(&fx);
+    }
+}
+
+#[test]
+fn a_racily_clean_source_is_hashed_not_trusted() {
+    for mode in MODES {
+        // The index file is older than the entries it holds: Git cannot tell a
+        // later write from the recorded one, so it re-reads. So must we.
+        let fx = fx_many("trust-racy", 200);
+        let index = fx.main.join(".git/index");
+        fs::File::options()
+            .write(true)
+            .open(&index)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        let b = fx.backend_with(mode);
+        let (trusted, path) = trusted_clones_of(&b, &fx, "t");
+        assert_eq!(trusted, 0, "{mode:?}: a racy entry was trusted");
+        assert_same_as_plain_git(&fx, &path);
+    }
+}
+
+#[test]
+fn a_dirty_source_never_leaks_its_bytes_into_the_new_worktree() {
+    for mode in MODES {
+        let fx = fx_many("trust-dirty", 200);
+        age_the_source_index(&fx);
+        let dirty = |rel: &str| fx.main.join(rel);
+        // 1. New content, new size.
+        fs::write(
+            dirty("data/d01/f00001.txt"),
+            b"edited and longer than before\n",
+        )
+        .unwrap();
+        // 2. Same size, same mtime restored: the ctime still moves.
+        let same = dirty("data/d02/f00002.txt");
+        let before = fs::metadata(&same).unwrap();
+        let mut bytes = fs::read(&same).unwrap();
+        bytes[0] ^= 0xFF;
+        fs::write(&same, &bytes).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&same)
+            .unwrap()
+            .set_modified(before.modified().unwrap())
+            .unwrap();
+        // 3. Deleted, 4. mode changed.
+        fs::remove_file(dirty("data/d03/f00003.txt")).unwrap();
+        fs::set_permissions(
+            dirty("data/d04/f00004.txt"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let b = fx.backend_with(mode);
+        let (trusted, path) = trusted_clones_of(&b, &fx, "t");
+        let total = fx.g(&fx.main, &["ls-files"]).lines().count();
+        // Everything but the four files that were touched is trusted.
+        assert_eq!(trusted, total - 4, "{mode:?}");
+        // The new worktree holds the committed bytes everywhere.
+        assert_same_as_plain_git(&fx, &path);
+        for rel in [
+            "data/d01/f00001.txt",
+            "data/d02/f00002.txt",
+            "data/d03/f00003.txt",
+            "data/d04/f00004.txt",
+        ] {
+            assert_eq!(
+                fs::read(path.join(rel)).unwrap(),
+                committed(&fx, rel),
+                "{mode:?}: {rel} is not the committed content"
+            );
+        }
+    }
+}
+
+/// The committed bytes of `rel`, read with Git, not from any worktree.
+fn committed(fx: &Fx, rel: &str) -> Vec<u8> {
+    let out = Command::new("/usr/bin/git")
+        .current_dir(&fx.main)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &fx.home)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .args(["cat-file", "blob", &format!("HEAD:{rel}")])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    out.stdout
 }

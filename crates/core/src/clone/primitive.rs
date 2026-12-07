@@ -58,7 +58,7 @@
 
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, OsStr};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
@@ -107,6 +107,33 @@ impl Dir {
 
     fn raw(&self) -> RawFd {
         self.fd.as_raw_fd()
+    }
+
+    /// The descriptor, for callers that move names between two directories.
+    pub(crate) fn raw_fd(&self) -> RawFd {
+        self.raw()
+    }
+
+    /// Opens directory `name` under this one, never following a final symlink.
+    pub(crate) fn open_child(&self, name: &CStr) -> io::Result<Dir> {
+        openat(self.raw(), name, libc::O_RDONLY | libc::O_DIRECTORY)
+            .map(|fd| Dir { fd })
+            .map_err(io::Error::from_raw_os_error)
+    }
+
+    /// Creates directory `name` under this one with `mode` (before the umask).
+    /// An existing name is `AlreadyExists`, which the caller may accept.
+    pub(crate) fn make_dir(&self, name: &OsStr, mode: u32) -> io::Result<()> {
+        let c = CString::new(name.as_bytes())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        // SAFETY: valid descriptor and NUL-terminated name.
+        match unsafe { libc::mkdirat(self.raw(), c.as_ptr(), mode as libc::mode_t) } {
+            0 => Ok(()),
+            _ => match io::Error::last_os_error() {
+                e if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+                e => Err(e),
+            },
+        }
     }
 }
 
@@ -160,6 +187,9 @@ pub struct Cloned {
     /// Path of the staged file relative to `dst`, as requested.
     pub rel: PathBuf,
     pub bytes: u64,
+    /// The bytes were not read: the caller's [`StatTrust`] matched the source
+    /// before and after the clone.
+    pub by_stat: bool,
 }
 
 /// Why a destination name was refused.
@@ -387,10 +417,13 @@ fn open_src_dir(parent: RawFd, name: &CStr) -> Result<OwnedFd, CloneError> {
     }
 }
 
-/// Opens (creating at `0700` if absent) destination directory `name` under `parent`.
-fn open_dst_dir(parent: RawFd, name: &CStr) -> Result<OwnedFd, CloneError> {
+/// Opens (creating with `mode` if absent) destination directory `name` under
+/// `parent`. The flag says whether this call created it.
+fn open_dst_dir(parent: RawFd, name: &CStr, mode: u32) -> Result<(OwnedFd, bool), CloneError> {
+    let mut created = true;
     // SAFETY: valid descriptor and NUL-terminated name.
-    if unsafe { libc::mkdirat(parent, name.as_ptr(), 0o700) } != 0 {
+    if unsafe { libc::mkdirat(parent, name.as_ptr(), mode as libc::mode_t) } != 0 {
+        created = false;
         match errno() {
             // The entry exists. A different spelling of it is a collision.
             libc::EEXIST => {
@@ -402,13 +435,127 @@ fn open_dst_dir(parent: RawFd, name: &CStr) -> Result<OwnedFd, CloneError> {
         }
     }
     match openat(parent, name, libc::O_RDONLY | libc::O_DIRECTORY) {
-        Ok(fd) => Ok(fd),
+        Ok(fd) => Ok((fd, created)),
         Err(libc::ELOOP) => Err(CloneError::SymlinkRefused),
         Err(libc::ENOTDIR) => match stat_at(parent, name) {
             Ok(st) if is_kind(&st, libc::S_IFLNK) => Err(CloneError::SymlinkRefused),
             _ => Err(CloneError::Collision(CollisionKind::SameName)),
         },
         Err(e) => Err(io_err(e, "open staging directory")),
+    }
+}
+
+/// Opens (and maybe creates) one directory under a parent; the flag says it was created.
+type OpenDir<'a> = dyn FnMut(RawFd, &CStr) -> Result<(OwnedFd, bool), CloneError> + 'a;
+
+/// Directory descriptors kept open along the path of the file handled last, so
+/// the files of one directory share one walk instead of each re-opening the
+/// chain from the root (backlog item E1b).
+///
+/// Safety is unchanged: every descriptor is opened relative to its parent with
+/// `O_NOFOLLOW | O_DIRECTORY`, and a held descriptor is never re-resolved by
+/// name, so a component swapped for a symlink afterwards cannot redirect later
+/// files (they keep reading, or writing, the directory that was checked). A walk
+/// belongs to one root: a different root starts a new chain.
+#[derive(Debug, Default)]
+pub struct DirWalk {
+    root: Option<RawFd>,
+    chain: Vec<(CString, OwnedFd)>,
+    created: Vec<PathBuf>,
+}
+
+impl DirWalk {
+    pub fn new() -> DirWalk {
+        DirWalk::default()
+    }
+
+    /// Directories this walk created (not found), relative to the root, in
+    /// creation order. Only meaningful for a destination walk.
+    pub fn created(&self) -> &[PathBuf] {
+        &self.created
+    }
+
+    /// Descriptor of `dirs` under `root`, reusing the longest common prefix of
+    /// the previous call. On error the chain keeps the prefix that did open.
+    fn descend(
+        &mut self,
+        root: RawFd,
+        dirs: &[CString],
+        open: &mut OpenDir<'_>,
+    ) -> Result<RawFd, CloneError> {
+        if self.root != Some(root) {
+            self.chain.clear();
+            self.root = Some(root);
+        }
+        let keep = self
+            .chain
+            .iter()
+            .zip(dirs)
+            .take_while(|((n, _), d)| n == *d)
+            .count();
+        self.chain.truncate(keep);
+        for comp in &dirs[keep..] {
+            let parent = self.chain.last().map_or(root, |(_, fd)| fd.as_raw_fd());
+            let (fd, made) = open(parent, comp)?;
+            if made {
+                let mut rel = PathBuf::new();
+                for (n, _) in &self.chain {
+                    rel.push(std::ffi::OsStr::from_bytes(n.to_bytes()));
+                }
+                rel.push(std::ffi::OsStr::from_bytes(comp.to_bytes()));
+                self.created.push(rel);
+            }
+            self.chain.push((comp.clone(), fd));
+        }
+        Ok(self.chain.last().map_or(root, |(_, fd)| fd.as_raw_fd()))
+    }
+}
+
+/// What a caller knows about a source file from the source's Git index entry
+/// (backlog item E1b). It is offered only for an entry that names the wanted
+/// blob with a matching mode and that is **not racily clean**; the primitive
+/// still compares it with the opened file's own stat (Git's rule: nothing
+/// trusted unless every field is equal) and checks again after the clone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatTrust {
+    pub mtime: (i64, i64),
+    pub ctime: (i64, i64),
+    pub dev: u64,
+    pub ino: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub size: u64,
+}
+
+impl StatTrust {
+    /// Git keeps inode, device and size in 32 bits and compares those; so does
+    /// this. It also compares the device, which Git's default does not.
+    fn matches(&self, st: &libc::stat) -> bool {
+        self.mtime == (st.st_mtime, st.st_mtime_nsec)
+            && self.ctime == (st.st_ctime, st.st_ctime_nsec)
+            && self.ino == (st.st_ino & 0xFFFF_FFFF)
+            && self.dev == (st.st_dev as u64 & 0xFFFF_FFFF)
+            && self.uid == st.st_uid
+            && self.gid == st.st_gid
+            && self.size == (st.st_size as u64 & 0xFFFF_FFFF)
+    }
+}
+
+/// How one call behaves beyond its arguments.
+#[derive(Debug, Clone, Copy)]
+pub struct CloneOpts<'a> {
+    /// Mode for destination directories this call creates (before the umask).
+    pub dir_mode: u32,
+    /// Skip reading and hashing the clone when the source's stat equals this.
+    pub trust: Option<&'a StatTrust>,
+}
+
+impl Default for CloneOpts<'_> {
+    fn default() -> Self {
+        CloneOpts {
+            dir_mode: 0o700,
+            trust: None,
+        }
     }
 }
 
@@ -650,18 +797,83 @@ pub(crate) fn clone_file_inner(
     expect: &BlobExpect,
     hook: &mut dyn FnMut(Stage),
 ) -> Result<Cloned, CloneError> {
+    clone_file_with(
+        &mut DirWalk::new(),
+        src,
+        rel,
+        &mut DirWalk::new(),
+        dst,
+        expect,
+        &CloneOpts::default(),
+        hook,
+    )
+}
+
+/// [`clone_file`] with kept directory walks and options. `src_walk` must only
+/// ever be used with `src`, and `dst_walk` with `dst` (a different root starts
+/// a new chain).
+#[allow(clippy::too_many_arguments)]
+pub fn clone_file_walked(
+    src_walk: &mut DirWalk,
+    src: &Dir,
+    rel: &Path,
+    dst_walk: &mut DirWalk,
+    dst: &Dir,
+    expect: &BlobExpect,
+    opts: &CloneOpts<'_>,
+) -> Result<Cloned, CloneError> {
+    clone_file_with(src_walk, src, rel, dst_walk, dst, expect, opts, &mut |_| {})
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clone_file_with(
+    src_walk: &mut DirWalk,
+    src: &Dir,
+    rel: &Path,
+    dst_walk: &mut DirWalk,
+    dst: &Dir,
+    expect: &BlobExpect,
+    opts: &CloneOpts<'_>,
+    hook: &mut dyn FnMut(Stage),
+) -> Result<Cloned, CloneError> {
+    let mut moved = false;
+    let first = clone_attempt(
+        src_walk, src, rel, dst_walk, dst, expect, opts, hook, &mut moved,
+    );
+    if !moved {
+        return first;
+    }
+    // The source changed while a trusted clone was made: the clone was removed.
+    // Do it again the slow way, reading the bytes.
+    let slow = CloneOpts {
+        trust: None,
+        ..*opts
+    };
+    clone_attempt(
+        src_walk, src, rel, dst_walk, dst, expect, &slow, hook, &mut false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clone_attempt(
+    src_walk: &mut DirWalk,
+    src: &Dir,
+    rel: &Path,
+    dst_walk: &mut DirWalk,
+    dst: &Dir,
+    expect: &BlobExpect,
+    opts: &CloneOpts<'_>,
+    hook: &mut dyn FnMut(Stage),
+    moved: &mut bool,
+) -> Result<Cloned, CloneError> {
     let parts = split_rel(rel)?;
     let (name, dirs) = parts.split_last().ok_or(CloneError::InvalidPath)?;
 
     // Source: walk by descriptor, refusing symlinks.
     hook(Stage::BeforeSrcOpen);
-    let mut src_dirs: Vec<OwnedFd> = Vec::new();
-    for comp in dirs {
-        let parent = src_dirs.last().map_or(src.raw(), |d| d.as_raw_fd());
-        let fd = open_src_dir(parent, comp)?;
-        src_dirs.push(fd);
-    }
-    let src_parent = src_dirs.last().map_or(src.raw(), |d| d.as_raw_fd());
+    let src_parent = src_walk.descend(src.raw(), dirs, &mut |parent, comp| {
+        open_src_dir(parent, comp).map(|fd| (fd, false))
+    })?;
     hook(Stage::AfterSrcDirOpen);
 
     // Refuse anything but a regular file before opening it (a device or FIFO
@@ -690,16 +902,16 @@ pub(crate) fn clone_file_inner(
     if !mode_matches(st.st_mode, expect) {
         return Err(CloneError::ModeMismatch);
     }
+    // Git's own rule: a file whose stat equals its index entry is the entry's
+    // blob. The caller vouches the entry names the wanted blob and is not racy.
+    let trust = opts.trust.filter(|t| t.matches(&st));
     hook(Stage::AfterSrcFileOpen);
 
     // Destination: create and walk staging directories by descriptor.
-    let mut dst_dirs: Vec<OwnedFd> = Vec::new();
-    for comp in dirs {
-        let parent = dst_dirs.last().map_or(dst.raw(), |d| d.as_raw_fd());
-        let fd = open_dst_dir(parent, comp)?;
-        dst_dirs.push(fd);
-    }
-    let dst_parent = dst_dirs.last().map_or(dst.raw(), |d| d.as_raw_fd());
+    let dir_mode = opts.dir_mode;
+    let dst_parent = dst_walk.descend(dst.raw(), dirs, &mut |parent, comp| {
+        open_dst_dir(parent, comp, dir_mode)
+    })?;
     hook(Stage::AfterDstDirOpen);
 
     // Clone the descriptor we checked. Never overwrites: EEXIST is a collision.
@@ -749,15 +961,35 @@ pub(crate) fn clone_file_inner(
         unlink(dst_parent, name);
         return Err(CloneError::ModeMismatch);
     }
-    if staged_st.st_size as u64 != expect.size
-        || !content_matches(File::from(staged), expect).inspect_err(|_| unlink(dst_parent, name))?
-    {
+    if staged_st.st_size as u64 != expect.size {
         unlink(dst_parent, name);
         return Err(CloneError::ContentMismatch);
+    }
+    match trust {
+        Some(t) => {
+            // The clone is a snapshot of the source as it was when cloned. If
+            // the source still has the stat the index vouched for, nothing
+            // wrote it in the window.
+            let after = stat_fd(src_file.as_raw_fd()).map_err(|e| io_err(e, "restat source"))?;
+            if !t.matches(&after) {
+                unlink(dst_parent, name);
+                *moved = true;
+                return Err(CloneError::ContentMismatch);
+            }
+        }
+        None => {
+            if !content_matches(File::from(staged), expect)
+                .inspect_err(|_| unlink(dst_parent, name))?
+            {
+                unlink(dst_parent, name);
+                return Err(CloneError::ContentMismatch);
+            }
+        }
     }
     Ok(Cloned {
         rel: rel.to_path_buf(),
         bytes: expect.size,
+        by_stat: trust.is_some(),
     })
 }
 
@@ -1652,5 +1884,173 @@ mod tests {
             v.sort_by(f64::total_cmp);
             println!("{label}, us per file, sorted over {ROUNDS} rounds of {FILES}: {v:.1?}");
         }
+    }
+
+    // ---- E1b: kept directory walks and stat trust ------------------------
+
+    fn trust_of(path: &Path) -> StatTrust {
+        let st = fs::symlink_metadata(path).unwrap();
+        StatTrust {
+            mtime: (st.mtime(), st.mtime_nsec()),
+            ctime: (st.ctime(), st.ctime_nsec()),
+            dev: st.dev() & 0xFFFF_FFFF,
+            ino: st.ino() & 0xFFFF_FFFF,
+            uid: st.uid(),
+            gid: st.gid(),
+            size: st.size() & 0xFFFF_FFFF,
+        }
+    }
+
+    #[test]
+    fn files_of_one_directory_share_a_walk_and_directories_are_made_like_git() {
+        let fx = Fx::new();
+        let names = ["a/b/one", "a/b/two", "a/c/three", "a/four", "five"];
+        let s = Dir::open(&fx.src).unwrap();
+        let d = Dir::open(&fx.dst).unwrap();
+        let (mut sw, mut dw) = (DirWalk::new(), DirWalk::new());
+        let opts = CloneOpts {
+            dir_mode: 0o777,
+            trust: None,
+        };
+        for n in names {
+            let bytes = format!("content of {n}\n").into_bytes();
+            write(&fx.src, n, &bytes, 0o644);
+            let e = expect_for(&bytes, false);
+            let done =
+                clone_file_walked(&mut sw, &s, Path::new(n), &mut dw, &d, &e, &opts).unwrap();
+            assert!(!done.by_stat);
+            assert_eq!(fs::read(fx.dst.join(n)).unwrap(), bytes);
+        }
+        assert_eq!(
+            dw.created(),
+            [
+                PathBuf::from("a"),
+                PathBuf::from("a/b"),
+                PathBuf::from("a/c")
+            ]
+        );
+        // As `mkdir(2)` with 0777 under the umask, not the primitive's 0700.
+        let mut probe = fx.dst.join("probe-dir");
+        fs::create_dir(&mut probe).unwrap();
+        assert_eq!(
+            fs::metadata(fx.dst.join("a/b")).unwrap().mode() & 0o7777,
+            fs::metadata(&probe).unwrap().mode() & 0o7777
+        );
+    }
+
+    #[test]
+    fn a_walk_never_follows_a_directory_swapped_for_a_symlink_before_it_is_first_opened() {
+        let fx = Fx::new();
+        write(&fx.src, "d/one", b"one\n", 0o644);
+        let s = Dir::open(&fx.src).unwrap();
+        let d = Dir::open(&fx.dst).unwrap();
+        let (mut sw, mut dw) = (DirWalk::new(), DirWalk::new());
+        let opts = CloneOpts::default();
+        let e = expect_for(b"one\n", false);
+        clone_file_walked(&mut sw, &s, Path::new("d/one"), &mut dw, &d, &e, &opts).unwrap();
+        // Swapped after the walk holds it: later files still use the directory
+        // that was checked.
+        write(&fx.src, "d/two", b"two\n", 0o644);
+        let moved = fx.src.join("d-real");
+        fs::rename(fx.src.join("d"), &moved).unwrap();
+        symlink(&fx.outside, fx.src.join("d")).unwrap();
+        let e2 = expect_for(b"two\n", false);
+        clone_file_walked(&mut sw, &s, Path::new("d/two"), &mut dw, &d, &e2, &opts).unwrap();
+        // A fresh walk refuses the symlink.
+        let mut fresh = DirWalk::new();
+        assert_eq!(
+            clone_file_walked(&mut fresh, &s, Path::new("d/two"), &mut dw, &d, &e2, &opts)
+                .unwrap_err(),
+            CloneError::SymlinkRefused
+        );
+        assert!(tree(&fx.outside).is_empty());
+    }
+
+    #[test]
+    fn a_matching_stat_skips_the_read_and_any_other_stat_does_not() {
+        let fx = Fx::new();
+        write(&fx.src, "f", b"real bytes\n", 0o644);
+        let s = Dir::open(&fx.src).unwrap();
+        let d = Dir::open(&fx.dst).unwrap();
+        // A WRONG blob id: only a clone that skipped hashing can succeed.
+        let wrong = expect_for(b"other bytes\n", false);
+        let wrong = BlobExpect {
+            size: b"real bytes\n".len() as u64,
+            ..wrong
+        };
+        let trust = trust_of(&fx.src.join("f"));
+        let by = |t: Option<&StatTrust>, name: &str| {
+            let _ = name;
+            let opts = CloneOpts {
+                dir_mode: 0o700,
+                trust: t,
+            };
+            clone_file_walked(
+                &mut DirWalk::new(),
+                &s,
+                Path::new("f"),
+                &mut DirWalk::new(),
+                &d,
+                &wrong,
+                &opts,
+            )
+        };
+        assert!(by(Some(&trust), "match").unwrap().by_stat);
+        fs::remove_file(fx.dst.join("f")).unwrap();
+        // One field off in any way and the file is hashed, and refused.
+        for field in 0..7 {
+            let mut t = trust;
+            match field {
+                0 => t.mtime.1 += 1,
+                1 => t.ctime.1 += 1,
+                2 => t.ino += 1,
+                3 => t.dev += 1,
+                4 => t.uid += 1,
+                5 => t.gid += 1,
+                _ => t.size += 1,
+            }
+            assert_eq!(
+                by(Some(&t), "off").unwrap_err(),
+                CloneError::ContentMismatch,
+                "field {field}"
+            );
+            assert!(!fx.dst.join("f").exists());
+        }
+        assert_eq!(by(None, "none").unwrap_err(), CloneError::ContentMismatch);
+    }
+
+    #[test]
+    fn a_source_written_during_a_trusted_clone_is_hashed_and_its_bytes_are_never_passed_off() {
+        let fx = Fx::new();
+        write(&fx.src, "f", b"committed\n", 0o644);
+        let want = expect_for(b"committed\n", false);
+        let trust = trust_of(&fx.src.join("f"));
+        let s = Dir::open(&fx.src).unwrap();
+        let d = Dir::open(&fx.dst).unwrap();
+        let opts = CloneOpts {
+            dir_mode: 0o700,
+            trust: Some(&trust),
+        };
+        // The file is rewritten (same size) right after the clone is made.
+        let src_path = fx.src.join("f");
+        let mut hook = |stage: Stage| {
+            if stage == Stage::AfterClone {
+                fs::write(&src_path, b"DIRTYDATA\n").unwrap();
+            }
+        };
+        let err = clone_file_with(
+            &mut DirWalk::new(),
+            &s,
+            Path::new("f"),
+            &mut DirWalk::new(),
+            &d,
+            &want,
+            &opts,
+            &mut hook,
+        )
+        .unwrap_err();
+        // The retry hashed the new bytes, which are not the committed blob.
+        assert_eq!(err, CloneError::ContentMismatch);
+        assert!(!fx.dst.join("f").exists(), "nothing is left in staging");
     }
 }

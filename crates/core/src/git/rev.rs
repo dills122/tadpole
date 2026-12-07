@@ -62,6 +62,41 @@ impl Git {
 
     /// Absolute Git directory, common directory and worktree root for `cwd`.
     pub fn repo_paths(&self, cwd: &Path) -> Result<RepoPaths, GitError> {
+        // One process answers all five questions when the directory is inside a
+        // working tree, which is the usual case. Anything else (a bare
+        // repository, the Git directory itself, a path with a newline in it,
+        // output that is not exactly five lines) takes the one-question-per-
+        // process route below, whose answers are the reference.
+        if let Ok(out) = self.run(
+            cwd,
+            &[
+                OsStr::new("rev-parse"),
+                OsStr::new("--path-format=absolute"),
+                OsStr::new("--is-bare-repository"),
+                OsStr::new("--git-dir"),
+                OsStr::new("--git-common-dir"),
+                OsStr::new("--is-inside-work-tree"),
+                OsStr::new("--show-toplevel"),
+            ],
+            RunOpts::default(),
+        ) {
+            if out.code == Some(0) {
+                let lines: Vec<&[u8]> = out.stdout.split(|b| *b == b'\n').collect();
+                // Five answers, each ended by a newline, so a sixth empty piece.
+                if lines.len() == 6
+                    && lines[5].is_empty()
+                    && lines[0] == b"false"
+                    && lines[3] == b"true"
+                {
+                    return Ok(RepoPaths {
+                        git_dir: path(lines[1]),
+                        common_dir: path(lines[2]),
+                        toplevel: Some(path(lines[4])),
+                        is_bare: false,
+                    });
+                }
+            }
+        }
         let one = |flag: &str| -> Result<PathBuf, GitError> {
             let out = self.run_ok(
                 cwd,
