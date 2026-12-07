@@ -193,6 +193,27 @@ Orchestrator report: `swarm::tests::a_flagged_half_built_worktree_is_pending_unt
 - **Checked:** the shell matrix test green in all four shells (20 of 20 demo tests); by hand in **fish** on a volume really held busy for about 4 s: two `couldn't unmount "disk7" - Resource busy` retries, then `"disk6" ejected.`, exit 0, directory gone, image no longer listed, [measured] once.
 - **Not covered:** a shell that is not installed here (`dash`, `tcsh`, `nu`); `fish -c` stands in for pasting at an interactive prompt (the parser is the same, the paste path is not exercised).
 
+## 22. Follow-up: scripts that could write or delete outside their scratch directory
+
+PR #114 review (P1 on `burst-w.sh`) found a class of hazard: an unchecked `mktemp`, `cd` or `git init`, then `git add .`, `commit` or `rm -rf` in whatever directory the caller was in. The sweep listed the other scripts with it; the orchestrator authorized fixing them (not `scripts/test-ci-changes.sh`, which CI-5 owns). Behaviour-preserving: each fix only refuses earlier, with exit 2 and a reason, and does it **before any write or deletion**.
+
+| Script | Hazard | Change |
+|---|---|---|
+| `docs/gates/data/e20/plain-git-early-writer.sh` | `rm -rf "$1"` of whatever the caller named; unchecked `init`/`cd`, then `add -A` and `commit` in the current directory | refuses `.`, `..`, `/`, a symlink, a path inside a git work tree and any non-empty directory not marked `.e20-scratch` by a previous run; strict mode during setup |
+| `docs/gates/data/e26/probe-resolution.sh`, `probe-symlinks.sh` | `T=$(cd "$1" ...)` unchecked, then `mkdir`, `cd`, `init`, `add -A`, `commit` | the scratch directory must exist, be empty, absolute after `pwd -P`, and outside any git work tree; strict mode during setup |
+| `docs/gates/data/g1/scripts/census.sh`, `census-r10.sh` | output files truncated before the inputs were checked; fixed `/tmp` scratch; `rm -rf "$MNT/$lab"` with a label from the map (a `../..` label deleted a directory outside the clone area, [measured] below) | inputs checked first, scratch under `${TMPDIR:-/tmp}` and absolute, labels with `/`, `.` or `..` skipped for the clone step |
+| `scripts/census/run.sh` | map not checked before the output files were truncated and the crate built; same `rm -rf "$CLONES/$id"` with an id from the map | map checked first, scratch absolute, ids with `/`, `.` or `..` skipped |
+| `scripts/alpha-up.sh`, `scripts/alpha-smoke.sh` | `ROOT="$(cd "$ROOT" && pwd -P)"` unchecked (an empty `ROOT` writes to `/bindir` or `/repo`) | `|| exit 2` |
+| `docs/gates/data/g1/scripts/drive-line2.sh`, `drive-rest.sh` | none: both `cd ... || exit 1` before any write | unchanged |
+
+The probes keep `set -e` **only for setup** and switch it off with `set +e` before the experiments, because those record the exit codes of commands that are meant to fail.
+
+**Evidence, [measured] on this host, synthetic repositories only (the owner's census list was never read or run):**
+- e20, e26 x2: old (from `origin/main`) and new produce **identical** normalized output and exit 0 (36, 26 and 8 lines). A rerun of e20 over its own marked directory works.
+- Hostile arguments from inside a disposable checkout (no argument, empty, `.`, `..`, `/`, the checkout itself, a path inside it, a symlink, a non-empty directory): all refused with exit 2, and the checkout's HEAD, status, files and a neighbouring directory were unchanged (27 refusals).
+- `census.sh` through a patched copy with a fake census binary: with a label `../../tp89-victim` and a pre-existing directory of that name, **the old script deleted the directory and the new one kept it**; the normal label gives identical output. `scripts/census/run.sh` with the real census binary: same result for an id with four `../`.
+- Not run: `census-r10.sh` (differs from `census.sh` in two path lines and has the same edits), `alpha-up.sh` and `alpha-smoke.sh` (one `|| exit 2` each; syntax checked only). The scripts were never run against their real hard-coded inputs.
+
 ## What was and was not run
 
 - Run: the loaded rate runs above; the targeted tests listed in the PR under `nice -n 15`, `CARGO_BUILD_JOBS=2`, `--test-threads=2` after the owner's compute rule (load1 160 to 190 at the time).

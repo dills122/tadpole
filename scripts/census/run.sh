@@ -27,12 +27,15 @@ DUP_MIN="${3:-5}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TARGET="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/e0-target}"
 
+# Before anything is written: the map must be readable (the output files are truncated below).
+[ -r "$MAP" ] || { echo "census: cannot read $MAP" >&2; exit 2; }
 mkdir -p "$OUT"
 cargo build --release --offline --quiet --manifest-path "$ROOT/scripts/census/Cargo.toml" \
     --target-dir "$TARGET"
 CENSUS="$TARGET/release/census"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/e0-run-XXXXXX")"
+case "$WORK" in /?*) ;; *) echo "census: unusable scratch dir '$WORK' (TMPDIR must be absolute)" >&2; exit 2 ;; esac
 IMG="$WORK/e0.sparseimage"
 MNT="$WORK/mnt"
 mkdir -p "$MNT"
@@ -61,6 +64,8 @@ fi
 while IFS=$'\t' read -r id class path; do
     [ -z "${id:-}" ] && continue
     case "$id" in \#*) continue ;; esac
+    # The id names a directory that is deleted below: never one outside the clone area.
+    case "$id" in */* | . | ..) echo "$id: unusable id, skipped" >&2; continue ;; esac
     echo "$id: as-is census" >&2
     if line="$("$CENSUS" repo --id "$id" --class "$class" --samples 10 "$path" 2>"$WORK/err")"; then
         echo "$line" >>"$OUT/census-asis.jsonl"
