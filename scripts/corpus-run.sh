@@ -19,8 +19,11 @@ if [ "${1:-}" = "--step" ]; then
   # Inside the image: lockfile facts, then the engine census.
   shift
   BIN=$1
-  python3 -I "$ROOT/docs/spikes/corpus/lockfacts.py" "$CORPUS_SRC" "$CORPUS_ID" >>"$CORPUS_OUT/lockfacts.jsonl" 2>/dev/null \
-    || echo "lockfacts failed for $CORPUS_ID" >&2
+  # A blobless row has no checkout, so there are no lockfiles to read.
+  if [ "${TREEPOOL_CORPUS_ROW:-full}" = full ]; then
+    python3 -I "$ROOT/docs/spikes/corpus/lockfacts.py" "$CORPUS_SRC" "$CORPUS_ID" >>"$CORPUS_OUT/lockfacts.jsonl" 2>/dev/null \
+      || echo "lockfacts failed for $CORPUS_ID" >&2
+  fi
   exec nice -n 10 "$BIN" --ignored --exact census_one --nocapture --test-threads=1
 fi
 
