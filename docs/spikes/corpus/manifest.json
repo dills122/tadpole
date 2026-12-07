@@ -1,0 +1,1941 @@
+{
+ "generated": "2026-12-07",
+ "max_clone_kib": 512000,
+ "note": "Public repositories only. Pins are default-branch tips seen by probe.py on 2026-12-07. Classification is from the probe of the pinned commit.",
+ "partial_rows": [
+  "dills122/nedb",
+  "expressjs/express"
+ ],
+ "repos": [
+  {
+   "api_size_kib": 1314,
+   "archived": true,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [
+     "build"
+    ],
+    "engines": {
+     "node": ">= 4.0.0",
+     "npm": ">= 3.0.0"
+    },
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "npm:v1"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 42,
+    "workspaces": false
+   },
+   "created": "2017-12-19",
+   "default_branch": "master",
+   "facts_verified": true,
+   "fork": false,
+   "id": "dills122/Employee-Manager",
+   "language": "JavaScript",
+   "pushed": "2022-11-21",
+   "set": "A",
+   "sha": "feb2b081c61454f173bd5f7e85663b9f4828df58",
+   "status": "selected",
+   "url": "https://github.com/dills122/Employee-Manager.git",
+   "why": "2017 npm lockfile v1; tracked build output; archived"
+  },
+  {
+   "api_size_kib": 51725,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">=8.0.0"
+    },
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "npm:v1"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 322,
+    "workspaces": false
+   },
+   "created": "2021-12-09",
+   "default_branch": "master",
+   "facts_verified": true,
+   "fork": true,
+   "id": "dills122/hsd",
+   "language": "JavaScript",
+   "pushed": "2022-02-17",
+   "set": "A",
+   "sha": "df997a4c305eb8e730fefbaf12bf5bc041293aa3",
+   "status": "selected",
+   "url": "https://github.com/dills122/hsd.git",
+   "why": "fork, npm lockfile v1, long history in few files"
+  },
+  {
+   "api_size_kib": 206,
+   "archived": true,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": null,
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "npm:v1"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 14,
+    "workspaces": false
+   },
+   "created": "2019-02-03",
+   "default_branch": "master",
+   "facts_verified": true,
+   "fork": false,
+   "id": "dills122/chitter-chatter",
+   "language": "JavaScript",
+   "pushed": "2022-11-21",
+   "set": "A",
+   "sha": "edf0f3277a52d411edc9a271a0a2acfbea1ac3cf",
+   "status": "selected",
+   "url": "https://github.com/dills122/chitter-chatter.git",
+   "why": "2019 npm lockfile v1; archived"
+  },
+  {
+   "api_size_kib": 160,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": "12.x"
+    },
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 1,
+    "has_package_json": true,
+    "install_scripts": [
+     "postinstall"
+    ],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "npm:v1"
+    ],
+    "submodules": true,
+    "symlinks": 0,
+    "tracked_files_at_pin": 29,
+    "workspaces": false
+   },
+   "created": "2021-09-12",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": true,
+   "id": "dills122/solana-example-helloworld",
+   "language": "Rust",
+   "pushed": "2021-09-12",
+   "set": "A",
+   "sha": "205ca697852e15a625dc8fd0a1aec580f0f153b3",
+   "status": "selected",
+   "url": "https://github.com/dills122/solana-example-helloworld.git",
+   "why": "fork, lockfile v1, postinstall script, gitlink in the tree"
+  },
+  {
+   "api_size_kib": 481,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": null,
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "npm:v1"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 49,
+    "workspaces": false
+   },
+   "created": "2021-07-28",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "dills122/currency-exchange-rates-app",
+   "language": "TypeScript",
+   "pushed": "2021-07-29",
+   "set": "A",
+   "sha": "728e6ad5cdda9d7deb7f0b98936d070789eb40ec",
+   "status": "selected",
+   "url": "https://github.com/dills122/currency-exchange-rates-app.git",
+   "why": "2021 TypeScript, lockfile v1"
+  },
+  {
+   "api_size_kib": 101,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": null,
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "npm:v2"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 15,
+    "workspaces": false
+   },
+   "created": "2018-12-28",
+   "default_branch": "master",
+   "facts_verified": true,
+   "fork": false,
+   "id": "dills122/Stock-Talk",
+   "language": "JavaScript",
+   "pushed": "2023-01-16",
+   "set": "A",
+   "sha": "59ec76304230f729d76c8250eb2a4f142af45fe7",
+   "status": "selected",
+   "url": "https://github.com/dills122/Stock-Talk.git",
+   "why": "2018 npm lockfile v2"
+  },
+  {
+   "api_size_kib": 26331,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": null,
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "npm:v2"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 349,
+    "workspaces": false
+   },
+   "created": "2022-01-29",
+   "default_branch": "master",
+   "facts_verified": true,
+   "fork": true,
+   "id": "dills122/angular-seo",
+   "language": "JavaScript",
+   "pushed": "2022-01-23",
+   "set": "A",
+   "sha": "c1f0244d2c9e5fd3b7184a14fb1425948641203f",
+   "status": "selected",
+   "url": "https://github.com/dills122/angular-seo.git",
+   "why": "fork, npm lockfile v2, 349 files in 26 MiB"
+  },
+  {
+   "api_size_kib": 25480,
+   "archived": true,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": null,
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [
+     "packages/core-sdk/npm-shrinkwrap.json",
+     "packages/infrastructure-sdk/npm-shrinkwrap.json"
+    ],
+    "nested_package_json": 2,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "npm-shrinkwrap"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 108,
+    "workspaces": true
+   },
+   "created": "2020-07-03",
+   "default_branch": "master",
+   "facts_verified": true,
+   "fork": false,
+   "id": "dills122/mtg-processor",
+   "language": "JavaScript",
+   "pushed": "2025-09-06",
+   "set": "A",
+   "sha": "2a9c1a10178fb9554326f7186afea306bb4b10a5",
+   "status": "selected",
+   "url": "https://github.com/dills122/mtg-processor.git",
+   "why": "archived, npm-shrinkwrap.json instead of package-lock"
+  },
+  {
+   "api_size_kib": 1357,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [
+     "build",
+     "dist"
+    ],
+    "engines": null,
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [
+     "postinstall"
+    ],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "none"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 50,
+    "workspaces": false
+   },
+   "created": "2018-01-28",
+   "default_branch": "master",
+   "facts_verified": true,
+   "fork": false,
+   "id": "dills122/Portfolio-Manager",
+   "language": "JavaScript",
+   "pushed": "2018-08-11",
+   "set": "A",
+   "sha": "035b6034536bcf0712c43cd8092451bc412b4e5e",
+   "status": "selected",
+   "url": "https://github.com/dills122/Portfolio-Manager.git",
+   "why": "2018, no lockfile, tracked build/dist, postinstall"
+  },
+  {
+   "api_size_kib": 247,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": null,
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "none"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 35,
+    "workspaces": false
+   },
+   "created": "2019-01-10",
+   "default_branch": "master",
+   "facts_verified": true,
+   "fork": false,
+   "id": "dills122/Pokemon-FS",
+   "language": "TypeScript",
+   "pushed": "2023-03-07",
+   "set": "A",
+   "sha": "f940920c0553d30033ddd6262f4f4fbff10425c3",
+   "status": "selected",
+   "url": "https://github.com/dills122/Pokemon-FS.git",
+   "why": "TypeScript, no lockfile"
+  },
+  {
+   "api_size_kib": 13,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": null,
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "none"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 20,
+    "workspaces": false
+   },
+   "created": "2021-08-03",
+   "default_branch": "master",
+   "facts_verified": true,
+   "fork": false,
+   "id": "dills122/dockerize-nodejs-addressbook",
+   "language": "TypeScript",
+   "pushed": "2021-09-08",
+   "set": "A",
+   "sha": "98c5f87c1126a138dad07f9f15ffaf21211d45b8",
+   "status": "selected",
+   "url": "https://github.com/dills122/dockerize-nodejs-addressbook.git",
+   "why": "TypeScript, no lockfile, eol attributes"
+  },
+  {
+   "api_size_kib": 1986,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">=22.12.0"
+    },
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 1,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "npm:v3"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 73,
+    "workspaces": false
+   },
+   "created": "2021-09-23",
+   "default_branch": "master",
+   "facts_verified": true,
+   "fork": true,
+   "id": "dills122/nedb",
+   "language": "JavaScript",
+   "pushed": "2026-11-10",
+   "set": "A",
+   "sha": "4d6a92d2ec959f06c66cd80c8b426106d56d6b33",
+   "status": "selected",
+   "url": "https://github.com/dills122/nedb.git",
+   "why": "fork, npm lockfile v3, 2026, tiny"
+  },
+  {
+   "api_size_kib": 1877,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">=24.0.0 <25"
+    },
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": "npm@11.17.0",
+    "package_manager_lockfiles": [
+     "npm:v3"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 414,
+    "workspaces": false
+   },
+   "created": "2026-09-07",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "dills122/independent-reviewer",
+   "language": "TypeScript",
+   "pushed": "2026-11-30",
+   "set": "A",
+   "sha": "f534bbf803e700d1cb4ccb43c60f6e7f20a65208",
+   "status": "selected",
+   "url": "https://github.com/dills122/independent-reviewer.git",
+   "why": "2026 npm lockfile v3"
+  },
+  {
+   "api_size_kib": 40891,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [
+     "dist"
+    ],
+    "engines": null,
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [
+     "postinstall"
+    ],
+    "lfs": false,
+    "nested_lockfiles": [
+     ".github/workflows/pledge-signer-sync/yarn.lock",
+     ".github/yarn.lock",
+     "ci/yarn.lock",
+     "dev-utils/local-chain/yarn.lock",
+     "scripts/key-generation/yarn.lock"
+    ],
+    "nested_package_json": 10,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": "yarn@1.22.22+sha512.a6b2f7906b721bba3d67d4aff083df04dad64c399707841b7acf00f6b133b7ac24255f2652fa22ae3534329dc6180534e98d17432037ff6fd140556e2bb3137e",
+    "package_manager_lockfiles": [
+     "yarn:classic"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 1060,
+    "workspaces": true
+   },
+   "created": "2022-02-18",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": true,
+   "id": "dills122/extension",
+   "language": "TypeScript",
+   "pushed": "2026-08-07",
+   "set": "A",
+   "sha": "c52e0bfa5f9473861133affeb10a3f1ae29a962b",
+   "status": "selected",
+   "url": "https://github.com/dills122/extension.git",
+   "why": "fork, yarn classic workspaces, tracked dist, postinstall"
+  },
+  {
+   "api_size_kib": 22444,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">=12.22.0"
+    },
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [
+     "postinstall"
+    ],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 33,
+    "node_modules_tracked_paths": 77,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "yarn:classic"
+    ],
+    "submodules": false,
+    "symlinks": 2,
+    "tracked_files_at_pin": 38806,
+    "workspaces": true
+   },
+   "created": "2022-02-09",
+   "default_branch": "master",
+   "facts_verified": true,
+   "fork": true,
+   "id": "dills122/endo",
+   "language": "JavaScript",
+   "pushed": "2022-02-09",
+   "set": "A",
+   "sha": "7b2b7206d8ed5f6cb0a0abe0026c5426f9cc8651",
+   "status": "selected",
+   "url": "https://github.com/dills122/endo.git",
+   "why": "fork, yarn classic workspaces, many tracked files, tracked node_modules paths"
+  },
+  {
+   "api_size_kib": 824,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">=10"
+    },
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [
+     "prepare"
+    ],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "yarn:classic"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 24,
+    "workspaces": false
+   },
+   "created": "2022-02-21",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": true,
+   "id": "dills122/hd-keyring",
+   "language": "TypeScript",
+   "pushed": "2026-08-07",
+   "set": "A",
+   "sha": "a460bb59a926c66c734a9de14c6a53a2d17f0fd2",
+   "status": "selected",
+   "url": "https://github.com/dills122/hd-keyring.git",
+   "why": "fork, yarn classic, prepare script"
+  },
+  {
+   "api_size_kib": 57095,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">=22.14.0",
+     "pnpm": ">=8.0.0"
+    },
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": "pnpm@10.13.1",
+    "package_manager_lockfiles": [
+     "pnpm:9.0"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 526,
+    "workspaces": false
+   },
+   "created": "2019-04-20",
+   "default_branch": "master",
+   "facts_verified": true,
+   "fork": false,
+   "id": "dills122/MTG-Card-Analyzer",
+   "language": "JavaScript",
+   "pushed": "2026-12-07",
+   "set": "A",
+   "sha": "2f4d8363c5a9cba5642ba6acfe32430b3b9eee33",
+   "status": "selected",
+   "url": "https://github.com/dills122/MTG-Card-Analyzer.git",
+   "why": "pnpm lock 9, 2019 repo with recent activity"
+  },
+  {
+   "api_size_kib": 19322,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">=20.0.0",
+     "pnpm": ">=8.0.0"
+    },
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": "pnpm@10.13.1",
+    "package_manager_lockfiles": [
+     "pnpm:9.0"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 177,
+    "workspaces": false
+   },
+   "created": "2025-08-24",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "dills122/footy-stats",
+   "language": "TypeScript",
+   "pushed": "2026-11-20",
+   "set": "A",
+   "sha": "418781196228edc9dab1e1952c9f25c67215d081",
+   "status": "selected",
+   "url": "https://github.com/dills122/footy-stats.git",
+   "why": "pnpm lock 9, 2025"
+  },
+  {
+   "api_size_kib": 350,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">=20"
+    },
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [
+     "prepare"
+    ],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 7,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": "pnpm@10.23.0",
+    "package_manager_lockfiles": [
+     "pnpm:9.0"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 176,
+    "workspaces": true
+   },
+   "created": "2026-06-05",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "dills122/forage",
+   "language": "TypeScript",
+   "pushed": "2026-06-11",
+   "set": "A",
+   "sha": "9ccd92118a3622d3c79be7e589bb64c784c695ed",
+   "status": "selected",
+   "url": "https://github.com/dills122/forage.git",
+   "why": "pnpm workspace, 2026"
+  },
+  {
+   "api_size_kib": 4234,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">=20.14.0 <23.0.0"
+    },
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [
+     "apps/bookmark-cleaner/pnpm-lock.yaml",
+     "common/config/rush/pnpm-lock.yaml"
+    ],
+    "nested_package_json": 2,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": "pnpm@8.15.8",
+    "package_manager_lockfiles": [
+     "none"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 176,
+    "workspaces": false
+   },
+   "created": "2026-05-20",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "dills122/trove",
+   "language": "HTML",
+   "pushed": "2026-08-03",
+   "set": "A",
+   "sha": "68688bcfd79049ceb889684d32f89285503deacd",
+   "status": "selected",
+   "url": "https://github.com/dills122/trove.git",
+   "why": "no root lockfile; pnpm locks of two versions nested; eol attributes"
+  },
+  {
+   "api_size_kib": 54951,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": null,
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [
+     "engine-wasm/host-sample/pnpm-lock.yaml",
+     "marketing-site/pnpm-lock.yaml",
+     "scripts/ruflo/package-lock.json"
+    ],
+    "nested_package_json": 6,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": "pnpm@12.21.0",
+    "package_manager_lockfiles": [
+     "pnpm:9.0"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 3842,
+    "workspaces": true
+   },
+   "created": "2026-02-27",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "dills122/wap-labs",
+   "language": "Rust",
+   "pushed": "2026-12-07",
+   "set": "A",
+   "sha": "4370e06bf88d6ca37c1702d9f6eb5596463339e8",
+   "status": "selected",
+   "url": "https://github.com/dills122/wap-labs.git",
+   "why": "workspace with root and nested locks of several kinds, Rust and JS"
+  },
+  {
+   "api_size_kib": 131467,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">=24.0.0"
+    },
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [
+     "docs/pnpm-lock.yaml",
+     "tests/fixtures/commander-calc/package-lock.json"
+    ],
+    "nested_package_json": 188,
+    "node_modules_tracked_paths": 2239,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "pnpm:9.0"
+    ],
+    "submodules": false,
+    "symlinks": 11,
+    "tracked_files_at_pin": 16588,
+    "workspaces": true
+   },
+   "created": "2026-10-24",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": true,
+   "id": "dills122/scriptc",
+   "language": "TypeScript",
+   "pushed": "2026-10-24",
+   "set": "A",
+   "sha": "9c670e8d93c91cd8db6d1cc246486680a48e191e",
+   "status": "selected",
+   "url": "https://github.com/dills122/scriptc.git",
+   "why": "fork, pnpm workspace, 16k files, 2k tracked node_modules paths"
+  },
+  {
+   "api_size_kib": 8423,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": null,
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 2,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [
+     "example/functions/yarn.lock",
+     "example/infrastructure/yarn.lock",
+     "example/llrt-sam/hello-world/package-lock.json",
+     "types/yarn.lock"
+    ],
+    "nested_package_json": 6,
+    "node_modules_tracked_paths": 22,
+    "package_manager_field": "yarn@1.22.22",
+    "package_manager_lockfiles": [
+     "yarn:classic"
+    ],
+    "submodules": true,
+    "symlinks": 0,
+    "tracked_files_at_pin": 670,
+    "workspaces": true
+   },
+   "created": "2026-08-09",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": true,
+   "id": "dills122/llrt",
+   "language": "Rust",
+   "pushed": "2026-10-27",
+   "set": "A",
+   "sha": "c95dd5eedd4378b85eb7060411cb7e3a9e9b836d",
+   "status": "selected",
+   "url": "https://github.com/dills122/llrt.git",
+   "why": "fork, yarn classic workspace, gitlinks in the tree"
+  },
+  {
+   "api_size_kib": 734,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">=22.22.1 <23",
+     "pnpm": ">=10.23.0 <11"
+    },
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [
+     "fixtures/workspaces/npm-basic/package-lock.json",
+     "fixtures/workspaces/pnpm-basic/pnpm-lock.yaml"
+    ],
+    "nested_package_json": 16,
+    "node_modules_tracked_paths": 11,
+    "package_manager_field": "pnpm@10.23.0",
+    "package_manager_lockfiles": [
+     "pnpm:9.0"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 183,
+    "workspaces": true
+   },
+   "created": "2026-08-14",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "dills122/package-spelunker",
+   "language": "TypeScript",
+   "pushed": "2026-12-01",
+   "set": "A",
+   "sha": "73dd203ae007b1c306d8ec585558e30a57b70ecc",
+   "status": "selected",
+   "url": "https://github.com/dills122/package-spelunker.git",
+   "why": "pnpm workspace, tracked node_modules paths"
+  },
+  {
+   "api_size_kib": 48108,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": null,
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [
+     "apps/arena-admin/bun.lock",
+     "apps/docs-site/package-lock.json"
+    ],
+    "nested_package_json": 3,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": "bun@1.3.14",
+    "package_manager_lockfiles": [
+     "bun"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 1561,
+    "workspaces": false
+   },
+   "created": "2022-03-12",
+   "default_branch": "master",
+   "facts_verified": true,
+   "fork": false,
+   "id": "dills122/reef",
+   "language": "Kotlin",
+   "pushed": "2026-11-20",
+   "set": "A",
+   "sha": "a09359992d08d7ba7f5cc06b574276c01a6c471b",
+   "status": "selected",
+   "url": "https://github.com/dills122/reef.git",
+   "why": "bun lockfile at the root, Kotlin app with a JS part"
+  },
+  {
+   "api_size_kib": 214922,
+   "archived": false,
+   "class": {
+    "binding_gyp": true,
+    "build_dirs_tracked": [],
+    "engines": null,
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [
+     "prepare"
+    ],
+    "lfs": false,
+    "nested_lockfiles": [
+     "pnpm/crates/cli/tests/fixtures/workspace-sbom-populated/pnpm-lock.yaml",
+     "pnpm/crates/testing-utils/src/fixtures/big/pnpm-lock.yaml",
+     "pnpm/tasks/integrated-benchmark/src/fixtures/pnpm-lock.yaml",
+     "pnpm11/__fixtures__/circular/pnpm-lock.yaml",
+     "pnpm11/__fixtures__/custom-modules-dir/pnpm-lock.yaml",
+     "pnpm11/__fixtures__/empty/pnpm-lock.yaml",
+     "pnpm11/__fixtures__/exec-error-exit/pnpm-lock.yaml",
+     "pnpm11/__fixtures__/fixture-with-external-shrinkwrap/pnpm-lock.yaml",
+     "pnpm11/__fixtures__/fixture-with-no-pkg-name-and-no-version/pnpm-lock.yaml",
+     "pnpm11/__fixtures__/fixture-with-no-pkg-version/pnpm-lock.yaml"
+    ],
+    "nested_package_json": 788,
+    "node_modules_tracked_paths": 76,
+    "package_manager_field": "pnpm@12.0.0-rc.3",
+    "package_manager_lockfiles": [
+     "pnpm:9.0"
+    ],
+    "submodules": false,
+    "symlinks": 9,
+    "tracked_files_at_pin": 5698,
+    "workspaces": true
+   },
+   "created": "2026-07-23",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": true,
+   "id": "dills122/pnpm",
+   "language": "Rust",
+   "pushed": "2026-08-12",
+   "set": "A",
+   "sha": "676324f4f8e1151c3b6b13834d9ac3d5415ab488",
+   "status": "selected",
+   "url": "https://github.com/dills122/pnpm.git",
+   "why": "fork of the pnpm monorepo: workspace, nested lockfiles of every npm version, gyp, the largest own repo that fits the guard"
+  },
+  {
+   "api_size_kib": 1047015,
+   "archived": false,
+   "created": "2026-12-07",
+   "default_branch": "main",
+   "facts_verified": false,
+   "fork": true,
+   "id": "dills122/agent-orchestrator",
+   "language": "TypeScript",
+   "pushed": "2026-12-07",
+   "set": "A",
+   "sha": null,
+   "skip_reason": "over 500 MiB (about 1.0 GiB): the owner's largest public repo",
+   "status": "skipped",
+   "url": "https://github.com/dills122/agent-orchestrator.git",
+   "why": "over 500 MiB (about 1.0 GiB): the owner's largest public repo"
+  },
+  {
+   "api_size_kib": 839030,
+   "archived": false,
+   "created": "2026-08-22",
+   "default_branch": "master",
+   "facts_verified": false,
+   "fork": true,
+   "id": "dills122/winget-pkgs",
+   "language": null,
+   "pushed": "2026-09-05",
+   "set": "A",
+   "sha": null,
+   "skip_reason": "over 500 MiB (about 820 MiB), 650k tracked files, not a Node repo",
+   "status": "skipped",
+   "url": "https://github.com/dills122/winget-pkgs.git",
+   "why": "over 500 MiB (about 820 MiB), 650k tracked files, not a Node repo"
+  },
+  {
+   "api_size_kib": 10064,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">= 18"
+    },
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "none"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 216,
+    "workspaces": false
+   },
+   "created": "2009-06-26",
+   "default_branch": "master",
+   "facts_verified": true,
+   "fork": false,
+   "id": "expressjs/express",
+   "language": "JavaScript",
+   "pushed": "2026-12-01",
+   "set": "B",
+   "sha": "43fca52d28a422c8be48fd489cbd4f2d6152bab6",
+   "status": "selected",
+   "url": "https://github.com/expressjs/express.git",
+   "why": "old-style npm package: small, no lockfile, long history"
+  },
+  {
+   "api_size_kib": 49744,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [
+     "dist"
+    ],
+    "engines": {
+     "node": ">=4.0.0"
+    },
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "npm:v1"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 160,
+    "workspaces": false
+   },
+   "created": "2012-04-07",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "lodash/lodash",
+   "language": "JavaScript",
+   "pushed": "2026-10-01",
+   "set": "B",
+   "sha": "2b5e6f7399a7b48005140b5d5c6bc6c0e62919a8",
+   "status": "selected",
+   "url": "https://github.com/lodash/lodash.git",
+   "why": "npm lockfile v1, tracked dist/ output, eol attributes"
+  },
+  {
+   "api_size_kib": 155442,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "typescript": ">=5.0",
+     "yarn": ">=1.4.0"
+    },
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [
+     "postinstall"
+    ],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 208,
+    "node_modules_tracked_paths": 64,
+    "package_manager_field": "yarn@4.17.0+sha512.c2957de2f9025ab14d63b24d0d8be1f1655810e22c341042c27f7ecd017b180ec12db73d69ac366d71b304ef9f069349ce462de96f04f8f1da317f4f762c95ae",
+    "package_manager_lockfiles": [
+     "yarn:berry-v10"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 30301,
+    "workspaces": true
+   },
+   "created": "2014-09-28",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "babel/babel",
+   "language": "TypeScript",
+   "pushed": "2026-12-06",
+   "set": "B",
+   "sha": "ab263aa580b7d5dfd995018a2bf7cf614c50e2da",
+   "status": "selected",
+   "url": "https://github.com/babel/babel.git",
+   "why": "yarn berry monorepo, 30k tracked files, postinstall"
+  },
+  {
+   "api_size_kib": 324240,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": "^18.14.0 || ^20.0.0 || ^22.0.0 || >=24.0.0"
+    },
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [
+     "benchmarks/test-file-overhead/yarn.lock",
+     "e2e/async-regenerator/yarn.lock",
+     "e2e/babel-plugin-jest-hoist/yarn.lock",
+     "e2e/browser-resolver/yarn.lock",
+     "e2e/chai-assertion-library-errors/yarn.lock",
+     "e2e/console-winston/yarn.lock",
+     "e2e/coverage-handlebars/yarn.lock",
+     "e2e/coverage-remapping/yarn.lock",
+     "e2e/coverage-report/yarn.lock",
+     "e2e/coverage-transform-instrumented/yarn.lock"
+    ],
+    "nested_package_json": 381,
+    "node_modules_tracked_paths": 89,
+    "package_manager_field": "yarn@4.18.0",
+    "package_manager_lockfiles": [
+     "yarn:berry-v10"
+    ],
+    "submodules": false,
+    "symlinks": 2,
+    "tracked_files_at_pin": 3628,
+    "workspaces": true
+   },
+   "created": "2013-12-10",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "jestjs/jest",
+   "language": "TypeScript",
+   "pushed": "2026-12-05",
+   "set": "B",
+   "sha": "aa88f7cf0bfc7a3a2efbfcab97914886b22d4454",
+   "status": "selected",
+   "url": "https://github.com/jestjs/jest.git",
+   "why": "yarn berry monorepo, longest history of the picks"
+  },
+  {
+   "api_size_kib": 185155,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">=22"
+    },
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [
+     "scripts/release/yarn.lock",
+     "scripts/tools/bundle-test/yarn.lock",
+     "scripts/tools/eslint-plugin-prettier-internal-rules/yarn.lock",
+     "tests/integration/cli/patterns-dirs/yarn.lock",
+     "website/yarn.lock"
+    ],
+    "nested_package_json": 42,
+    "node_modules_tracked_paths": 24,
+    "package_manager_field": "yarn@4.19.0",
+    "package_manager_lockfiles": [
+     "yarn:berry-v10"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 9861,
+    "workspaces": false
+   },
+   "created": "2016-11-29",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "prettier/prettier",
+   "language": "JavaScript",
+   "pushed": "2026-12-07",
+   "set": "B",
+   "sha": "32ea339b5c445f3d279fb8d32bd379db1c50844f",
+   "status": "selected",
+   "url": "https://github.com/prettier/prettier.git",
+   "why": "yarn berry (root lock) and a nested yarn classic lock, eol attributes"
+  },
+  {
+   "api_size_kib": 50393,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">=20.0.0"
+    },
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [
+     "postinstall",
+     "preinstall"
+    ],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 21,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": "pnpm@12.25.1",
+    "package_manager_lockfiles": [
+     "pnpm:9.0"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 705,
+    "workspaces": true
+   },
+   "created": "2018-06-12",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "vuejs/core",
+   "language": "TypeScript",
+   "pushed": "2026-12-07",
+   "set": "B",
+   "sha": "5cef53d1a8de26cde91e4d2ee0ac26104875679e",
+   "status": "selected",
+   "url": "https://github.com/vuejs/core.git",
+   "why": "pnpm lock 9 monorepo, pre/postinstall scripts"
+  },
+  {
+   "api_size_kib": 78725,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": "^20.19.0 || >=22.12.0"
+    },
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [
+     "postinstall",
+     "preinstall"
+    ],
+    "lfs": false,
+    "nested_lockfiles": [
+     "packages/vite/src/node/__tests__/optimizer/fixtures/lockfile-hash/yarn-lock/yarn.lock",
+     "packages/vite/src/node/__tests__/optimizer/fixtures/lockfile-hash/yarn-state/yarn.lock"
+    ],
+    "nested_package_json": 317,
+    "node_modules_tracked_paths": 15,
+    "package_manager_field": "pnpm@12.26.0",
+    "package_manager_lockfiles": [
+     "pnpm:9.0"
+    ],
+    "submodules": false,
+    "symlinks": 6,
+    "tracked_files_at_pin": 3028,
+    "workspaces": true
+   },
+   "created": "2020-04-21",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "vitejs/vite",
+   "language": "TypeScript",
+   "pushed": "2026-12-07",
+   "set": "B",
+   "sha": "1bec96efa7279f8730e8c210076f2b0db8a1d076",
+   "status": "selected",
+   "url": "https://github.com/vitejs/vite.git",
+   "why": "pnpm monorepo with a nested yarn classic lock, 3k files"
+  },
+  {
+   "api_size_kib": 126922,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "pnpm": ">=9.0.0"
+    },
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 3,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": "pnpm@10.33.4+sha512.1c67b3b359b2d408119ba1ed289f34b8fc3c6873412bec6fd264fbdc82489e510fcbecb9ce9d22dae7f3b76269d8441046014bdca53b9979cd7a561ad631b800",
+    "package_manager_lockfiles": [
+     "pnpm:9.0"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 10419,
+    "workspaces": true
+   },
+   "created": "2016-11-20",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "sveltejs/svelte",
+   "language": "JavaScript",
+   "pushed": "2026-12-07",
+   "set": "B",
+   "sha": "09b3f11425b0f422169e2fa0b6fd77d62fe6a7fa",
+   "status": "selected",
+   "url": "https://github.com/sveltejs/svelte.git",
+   "why": "pnpm lock 9 monorepo, 10k files"
+  },
+  {
+   "api_size_kib": 56432,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": "^20.19.0 || ^22.13.0 || >=24"
+    },
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 31,
+    "node_modules_tracked_paths": 60,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "none"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 2365,
+    "workspaces": true
+   },
+   "created": "2013-06-29",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "eslint/eslint",
+   "language": "JavaScript",
+   "pushed": "2026-12-07",
+   "set": "B",
+   "sha": "2b68d082ac8285475109cc616783ce643096967e",
+   "status": "selected",
+   "url": "https://github.com/eslint/eslint.git",
+   "why": "plugin ecosystem host, workspaces, no root lockfile, tracked node_modules paths"
+  },
+  {
+   "api_size_kib": 86500,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": "^18.18.0 || ^20.9.0 || >=21.1.0"
+    },
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [
+     "postinstall"
+    ],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 32,
+    "node_modules_tracked_paths": 2,
+    "package_manager_field": "pnpm@12.25.1+sha512.a6c677d7034d3d79af136f33db33cd6d4133d73fa565a06bd64a8f096d2537dd87a08d68e18ff377771ff51c18e2ec31be03b44670eb19e241890eae3aed016a",
+    "package_manager_lockfiles": [
+     "pnpm:9.0"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 7483,
+    "workspaces": true
+   },
+   "created": "2019-01-13",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "typescript-eslint/typescript-eslint",
+   "language": "TypeScript",
+   "pushed": "2026-12-07",
+   "set": "B",
+   "sha": "d2c19540ee28df6eaf90d2367ef9fd18a83a9f3c",
+   "status": "selected",
+   "url": "https://github.com/typescript-eslint/typescript-eslint.git",
+   "why": "plugin ecosystem monorepo, pnpm, eol attributes, 7k files"
+  },
+  {
+   "api_size_kib": 25523,
+   "archived": true,
+   "class": {
+    "binding_gyp": true,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">=16"
+    },
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [
+     "install",
+     "postinstall"
+    ],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "none"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 362,
+    "workspaces": false
+   },
+   "created": "2012-04-24",
+   "default_branch": "master",
+   "facts_verified": true,
+   "fork": false,
+   "id": "sass/node-sass",
+   "language": "C++",
+   "pushed": "2024-07-24",
+   "set": "B",
+   "sha": "107ded9434cfca43dbd9dfbaeb5c349228bf5cee",
+   "status": "selected",
+   "url": "https://github.com/sass/node-sass.git",
+   "why": "native addon (binding.gyp) with install/postinstall scripts; archived"
+  },
+  {
+   "api_size_kib": 54510,
+   "archived": true,
+   "class": {
+    "binding_gyp": true,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">= 20"
+    },
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 2,
+    "has_package_json": true,
+    "install_scripts": [
+     "install",
+     "postinstall"
+    ],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "npm:v2"
+    ],
+    "submodules": true,
+    "symlinks": 0,
+    "tracked_files_at_pin": 758,
+    "workspaces": false
+   },
+   "created": "2011-02-18",
+   "default_branch": "master",
+   "facts_verified": true,
+   "fork": false,
+   "id": "nodegit/nodegit",
+   "language": "JavaScript",
+   "pushed": "2026-11-12",
+   "set": "B",
+   "sha": "4ba82fb96f819fbbdc25a344cc623609c3251fda",
+   "status": "selected",
+   "url": "https://github.com/nodegit/nodegit.git",
+   "why": "native addon, git submodule(s) in the tree, npm lock v2; archived"
+  },
+  {
+   "api_size_kib": 230126,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">=22.22.3 || >=24.15.0 || >=26.0"
+    },
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 2,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "npm:v3"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 2774,
+    "workspaces": false
+   },
+   "created": "2011-04-26",
+   "default_branch": "master",
+   "facts_verified": true,
+   "fork": false,
+   "id": "mozilla/pdf.js",
+   "language": "JavaScript",
+   "pushed": "2026-12-07",
+   "set": "B",
+   "sha": "0b0f0e38f1de612be26633301f0d3a2be72e715a",
+   "status": "selected",
+   "url": "https://github.com/mozilla/pdf.js.git",
+   "why": "npm lockfile v3, eol attributes, a large history for a JS app"
+  },
+  {
+   "api_size_kib": 463384,
+   "archived": false,
+   "class": {
+    "binding_gyp": true,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": ">=10.13.0"
+    },
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 8,
+    "has_package_json": true,
+    "install_scripts": [
+     "prepare"
+    ],
+    "lfs": false,
+    "nested_lockfiles": [
+     "tooling/comparison/css-tool-comparison/package-lock.json",
+     "tooling/comparison/html-tool-comparison/package-lock.json",
+     "tooling/comparison/js-tool-comparison/package-lock.json",
+     "tooling/comparison/xml-tool-comparison/package-lock.json"
+    ],
+    "nested_package_json": 184,
+    "node_modules_tracked_paths": 1149,
+    "package_manager_field": "yarn@1.22.22+sha512.a6b2f7906b721bba3d67d4aff083df04dad64c399707841b7acf00f6b133b7ac24255f2652fa22ae3534329dc6180534e98d17432037ff6fd140556e2bb3137e",
+    "package_manager_lockfiles": [
+     "yarn:classic"
+    ],
+    "submodules": true,
+    "symlinks": 0,
+    "tracked_files_at_pin": 105866,
+    "workspaces": false
+   },
+   "created": "2012-03-10",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "webpack/webpack",
+   "language": "JavaScript",
+   "pushed": "2026-12-07",
+   "set": "B",
+   "sha": "622af9f1d89f34720382d84152f2784a35fe3c6a",
+   "status": "selected",
+   "url": "https://github.com/webpack/webpack.git",
+   "why": "105k tracked files, gitlinks, tracked node_modules paths, 452 MiB: the stress case just under the guard"
+  },
+  {
+   "api_size_kib": 36942,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [
+     "build",
+     "dist"
+    ],
+    "engines": null,
+    "eol_attributes": true,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [
+     "prepare"
+    ],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 2,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "npm:v3"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 351,
+    "workspaces": false
+   },
+   "created": "2009-04-03",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "jquery/jquery",
+   "language": "JavaScript",
+   "pushed": "2026-12-02",
+   "set": "B",
+   "sha": "3a0ae6f4539985d5140a408d2d188b0ea7b2b22d",
+   "status": "selected",
+   "url": "https://github.com/jquery/jquery.git",
+   "why": "eol attributes, tracked build output, prepare script"
+  },
+  {
+   "api_size_kib": 5614,
+   "archived": false,
+   "class": {
+    "binding_gyp": true,
+    "build_dirs_tracked": [],
+    "engines": {
+     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+    },
+    "eol_attributes": false,
+    "filter_or_ident_attributes": false,
+    "gitlinks": 0,
+    "has_package_json": true,
+    "install_scripts": [],
+    "lfs": false,
+    "nested_lockfiles": [],
+    "nested_package_json": 0,
+    "node_modules_tracked_paths": 9,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "none"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 201,
+    "workspaces": false
+   },
+   "created": "2012-02-03",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "nodejs/node-gyp",
+   "language": "Python",
+   "pushed": "2026-12-07",
+   "set": "B",
+   "sha": "b70e2ba9de4f3667ea8f060fd6f7d6f8bf76c23f",
+   "status": "selected",
+   "url": "https://github.com/nodejs/node-gyp.git",
+   "why": "native-addon tooling, binding.gyp, tracked node_modules paths"
+  },
+  {
+   "api_size_kib": 18214,
+   "archived": false,
+   "class": {
+    "binding_gyp": false,
+    "build_dirs_tracked": [],
+    "engines": null,
+    "eol_attributes": true,
+    "filter_or_ident_attributes": true,
+    "gitlinks": 0,
+    "has_package_json": false,
+    "install_scripts": [],
+    "lfs": true,
+    "nested_lockfiles": [
+     "backend/package-lock.json",
+     "frontend/package-lock.json"
+    ],
+    "nested_package_json": 2,
+    "node_modules_tracked_paths": 0,
+    "package_manager_field": null,
+    "package_manager_lockfiles": [
+     "none"
+    ],
+    "submodules": false,
+    "symlinks": 0,
+    "tracked_files_at_pin": 180,
+    "workspaces": false
+   },
+   "created": "2025-09-09",
+   "default_branch": "main",
+   "facts_verified": true,
+   "fork": false,
+   "id": "Pi3AI/ScholarWiki",
+   "language": "Python",
+   "pushed": "2025-09-10",
+   "set": "B",
+   "sha": "6e03481ecdccbdab92951a9fcb3187e2ad36e503",
+   "status": "selected",
+   "url": "https://github.com/Pi3AI/ScholarWiki.git",
+   "why": "Git LFS repository (filter=lfs in .gitattributes); not a Node repo, the only LFS case"
+  },
+  {
+   "api_size_kib": 1164535,
+   "archived": false,
+   "created": "2013-05-24",
+   "default_branch": "main",
+   "facts_verified": false,
+   "fork": false,
+   "id": "facebook/react",
+   "language": "JavaScript",
+   "pushed": "2026-12-07",
+   "set": "B",
+   "sha": null,
+   "skip_reason": "over 500 MiB (1.1 GiB): yarn classic monorepo; not fetched, facts not verified",
+   "status": "skipped",
+   "url": "https://github.com/react/react.git",
+   "why": "over 500 MiB (1.1 GiB): yarn classic monorepo; not fetched, facts not verified"
+  },
+  {
+   "api_size_kib": 2937659,
+   "archived": false,
+   "created": "2014-06-17",
+   "default_branch": "main",
+   "facts_verified": false,
+   "fork": false,
+   "id": "microsoft/TypeScript",
+   "language": "Go",
+   "pushed": "2026-12-07",
+   "set": "B",
+   "sha": null,
+   "skip_reason": "over 500 MiB (2.8 GiB): large TypeScript repo; not fetched, facts not verified",
+   "status": "skipped",
+   "url": "https://github.com/microsoft/TypeScript.git",
+   "why": "over 500 MiB (2.8 GiB): large TypeScript repo; not fetched, facts not verified"
+  },
+  {
+   "api_size_kib": 2657281,
+   "archived": false,
+   "created": "2016-10-05",
+   "default_branch": "canary",
+   "facts_verified": false,
+   "fork": false,
+   "id": "vercel/next.js",
+   "language": "JavaScript",
+   "pushed": "2026-12-07",
+   "set": "B",
+   "sha": null,
+   "skip_reason": "over 500 MiB (2.5 GiB); not fetched, facts not verified",
+   "status": "skipped",
+   "url": "https://github.com/vercel/next.js.git",
+   "why": "over 500 MiB (2.5 GiB); not fetched, facts not verified"
+  },
+  {
+   "api_size_kib": 2933258,
+   "archived": false,
+   "created": "2018-09-10",
+   "default_branch": "master",
+   "facts_verified": false,
+   "fork": false,
+   "id": "yarnpkg/berry",
+   "language": "TypeScript",
+   "pushed": "2026-12-03",
+   "set": "B",
+   "sha": null,
+   "skip_reason": "over 500 MiB (2.8 GiB); not fetched, facts not verified",
+   "status": "skipped",
+   "url": "https://github.com/yarnpkg/berry.git",
+   "why": "over 500 MiB (2.8 GiB); not fetched, facts not verified"
+  },
+  {
+   "api_size_kib": 658892,
+   "archived": false,
+   "created": "2013-05-04",
+   "default_branch": "main",
+   "facts_verified": false,
+   "fork": false,
+   "id": "TryGhost/Ghost",
+   "language": "TypeScript",
+   "pushed": "2026-12-07",
+   "set": "B",
+   "sha": null,
+   "skip_reason": "over 500 MiB (643 MiB); not fetched, facts not verified",
+   "status": "skipped",
+   "url": "https://github.com/TryGhost/Ghost.git",
+   "why": "over 500 MiB (643 MiB); not fetched, facts not verified"
+  }
+ ],
+ "schema": 1
+}
