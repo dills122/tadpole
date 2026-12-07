@@ -503,3 +503,37 @@ fn an_unchanged_repository_publishes_no_worktree_events() {
         "several passes over an unchanged repository say nothing: {seen:?}"
     );
 }
+
+#[test]
+fn a_moved_worktree_is_announced_so_a_worktrees_subscriber_refetches_its_path() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/before", "mover");
+    let server = live_server(&sb, fast());
+    let id = enroll(&server, &main);
+    let wid = eventually("listed and settled", || {
+        row_for(&server, &id, &wt)
+            .filter(|r| r["coverage"]["state"] != "unknown")
+            .map(|r| r["id"].as_str().unwrap().to_owned())
+    });
+    let (conn, rx) = server.connect();
+    let out = server.handle_line(
+        &conn,
+        &req(1, "events.subscribe", json!({"topics": ["worktrees"]})),
+    );
+    server.activate(&out);
+
+    // Same admin directory, so the same id; only the path differs. HEAD, presence and
+    // coverage stay as they were.
+    let after = sb.root.join("wts/after");
+    sb.run(&main, &["worktree", "move", s(&wt), s(&after)]);
+    let ev = await_event(&rx, "an update for the moved path", |n| {
+        n["method"] == "events.worktreeChanged" && n["params"]["worktree_id"] == wid
+    });
+    assert_eq!(ev["params"]["change"], "updated");
+    assert!(
+        !ev["params"]["fields"].as_array().unwrap().is_empty(),
+        "{ev}"
+    );
+    assert_eq!(row_for(&server, &id, &after).unwrap()["id"], wid);
+}

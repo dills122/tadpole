@@ -36,7 +36,7 @@ use super::repos::now_secs;
 use super::{lock, Hub, Server, Topic};
 use crate::coverage::{apply_pass, LauncherBook, Ledger};
 use crate::reconcile::{Hint, LoopHandle, PassReport, Reconciler};
-use crate::registry::{Head, Management, Presence, Registry, WorktreeId};
+use crate::registry::{Head, Management, Presence, Registry, WorktreeId, WorktreeRecord};
 use crate::spool::{name_launcher, Kind, SpoolReader};
 
 /// What the spool has shown: delegation counts and launcher sightings, for
@@ -91,9 +91,24 @@ impl Live {
 /// What the worktrees topic needs to tell a change from no change, per worktree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Snap {
+    path: PathBuf,
     head: Head,
     presence: Presence,
     coverage: Coverage,
+}
+
+impl Snap {
+    fn of(w: WorktreeRecord) -> (WorktreeId, Snap) {
+        (
+            w.id,
+            Snap {
+                path: w.path,
+                head: w.head,
+                presence: w.presence,
+                coverage: w.coverage,
+            },
+        )
+    }
 }
 
 /// The rows each repository had after the last pass. Memory only; a repository seen for
@@ -126,7 +141,10 @@ const ALL_FIELDS: [&str; 7] = [
 /// cleanup grouping.
 fn changed_fields(old: &Snap, new: &Snap) -> Vec<&'static str> {
     let mut f = Vec::new();
-    if old.presence != new.presence {
+    // A moved worktree keeps its id and changes only its path. The wire has no path
+    // field, so it is announced as `presence` (whether the path is there), which is what a
+    // client refetches the row for.
+    if old.presence != new.presence || old.path != new.path {
         f.push("presence");
     }
     if old.coverage != new.coverage {
@@ -150,19 +168,7 @@ fn diff_pass(reg: &Registry, report: &PassReport, snaps: &mut Snapshots) -> Vec<
         let Ok(rows) = reg.worktrees(&outcome.repo) else {
             continue;
         };
-        let now: HashMap<WorktreeId, Snap> = rows
-            .into_iter()
-            .map(|w| {
-                (
-                    w.id,
-                    Snap {
-                        head: w.head,
-                        presence: w.presence,
-                        coverage: w.coverage,
-                    },
-                )
-            })
-            .collect();
+        let now: HashMap<WorktreeId, Snap> = rows.into_iter().map(Snap::of).collect();
         if let Some(before) = snaps.0.get(&outcome.repo) {
             let mut added: Vec<&WorktreeId> =
                 now.keys().filter(|id| !before.contains_key(*id)).collect();
@@ -211,21 +217,9 @@ fn seed_snapshots(reg: &Registry) -> Snapshots {
     let mut snaps = Snapshots::default();
     for repo in reg.repos().unwrap_or_default() {
         let rows = reg.worktrees(&repo.id).unwrap_or_default();
-        snaps.0.insert(
-            repo.id,
-            rows.into_iter()
-                .map(|w| {
-                    (
-                        w.id,
-                        Snap {
-                            head: w.head,
-                            presence: w.presence,
-                            coverage: w.coverage,
-                        },
-                    )
-                })
-                .collect(),
-        );
+        snaps
+            .0
+            .insert(repo.id, rows.into_iter().map(Snap::of).collect());
     }
     snaps
 }
