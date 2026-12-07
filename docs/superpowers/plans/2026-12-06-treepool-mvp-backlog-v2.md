@@ -278,6 +278,24 @@ Item format as in v1, plus **Done check** (what a reviewer or the orchestrator v
 - **Depends on:** E0, E1, E15, E17, E20, E21, E22, E23, E6-lite, 1.7b, 1.8r, 1.11, 1.12, D3c.
 - **Done check:** `gate-1.md` lists each line with pass or miss and raw data; the orchestrator reports to the owner and **pauses** (charter).
 
+#### R1 Rename to Tadpole after Gate 1 and the availability check
+- **Status (2026-12-06): queued, not started.** The owner adopted the product name **Tadpole** on 2026-12-06 ([brief entry](../../brief.md#2026-12-06-product-name-tadpole-adopted-and-vocabulary-scope), [naming.md](../../naming.md)). Internal identifiers stay `treepool` until this one PR. Nothing mechanical is renamed before it, so no other item changes a name.
+- **Id note:** "R1" is this rename item's id (fixed by the owner's brief). Two older uses of the token are unrelated: the "(R1)" label inside E25, and "R1, R2, …" as census repository numbers in E0.
+- **Runs:** right after G1 is recorded and the owner approves Gate 1, **before W6**. It runs **alone** among code items (like D3c), because it touches every crate. It cannot start before the owner has answered R1b or accepted the risk in writing.
+- **Needs:** an **owner-approved change request** for the frozen files, drafted by the orchestrator in the D3c style (exact old and new strings, the file list, the migration, the approval checklist), approved in writing before the worker starts. Frozen files touched: `crates/core/src/backend.rs` and `types.rs` (names only, if any), `api/schema.json`, `api/golden/*` and the protocol string.
+- **Owns (in one PR):** crate names and the workspace manifest; the binary names (`treepool` to the new name, `treepool-demo` likewise, with the old name **not** left on any PATH by the worker); the protocol string `treepool/0`; the on-disk paths `<git common dir>/treepool/` (journal, `enabled` marker, registry files) and the shim's environment names (recursion guard and similar); the app bundle and Swift module names; user-facing strings, `README.md` and the docs that name the product. Historical documents, evidence files and recorded data keep the old name and say so in a one-line note; **measurements are not rewritten**.
+- **Migration, tested:** an installation written under the old paths must keep working after the rename. The new code reads the old `treepool/` directory (journal, marker, registry) and either moves it atomically or reads it in place and writes new records under the new name, as the change request decides. Test first: a fixture repository with an old-format journal containing an unfinished creation, an `enabled` marker and a `paused` marker, run through recovery and the shim handler after the rename; old name state is neither lost nor treated as foreign. A daemon and shim that disagree on the name must fail safe (passthrough), never create. The protocol string change needs the owner's statement on compatibility (the owner said on 2026-12-06 that no external client of `treepool/0` exists [S92]; the repository does not check this).
+- **Does not:** change behaviour, rename modules to the Pond, Silt, Hatchery, Ripple or Skimmer vocabulary (doc names only), publish anything, register the name anywhere, or touch git config or PATH.
+- **Test:** `scripts/check.sh` green on Rust and Swift; golden and decoding tests regenerated from the schema rather than edited by hand; a grep test that no old identifier remains outside an allowlist of historical files; the migration fixtures above.
+- **Depends on:** G1 recorded and the owner's Gate 1 approval, the R1b answer, and the approved change request. All W1 to W5 code items merged or stopped.
+- **Done check:** the change request is linked in the PR; the migration tests pass; the allowlist of remaining old names is in the PR description.
+
+#### R1b Name availability check (owner task, not a worker item)
+- **Owner:** the owner. No worker starts it, and no worker publishes or registers anything to test availability.
+- **Check:** crates.io (crate names for any published crate), Homebrew (formula or tap name), GitHub (organisation and repository), domain names and package registries the owner cares about, and a trademark search in the owner's jurisdictions and classes. Record the result in `docs/brief.md` with the date and the source of each check. Availability is **unchecked** today.
+- **Outcomes:** (a) clear: R1 proceeds; (b) conflict: the owner picks another name or accepts the risk in writing, and R1 uses that name; the vocabulary decision is unaffected.
+- **Needed by:** before R1 starts, and before any release or packaging item (6.1a) puts a name on an artifact.
+
 ### Tracked items added 2026-12-06 (later)
 
 <a id="flakes"></a>
@@ -480,6 +498,8 @@ Re-share lane (optional for done): `E18 → E19 → E25 → E23b → E4 → {E8,
 | **W12** | **6.2** (`daemon/src/upgrade.rs`, `packaging/uninstall/`) | | 6.2. **Done:** Gate 5 passed and a pilot-ready build exists. Report. |
 
 **Status note 2026-12-06 (later).** The table above is the plan as written and is unchanged. Progress against it: see [Status update](#status-later). Queued additions that are not in the table: FLAKES (conformance test files; not in W4 or W5) and V1c (`vfs/`, the flex slot's V item).
+
+**R1 (rename) slot, added 2026-12-06.** R1 runs between W5 and W6: after the Gate 1 pause ends with the owner's approval, and alone among code items. W6 starts when R1 is merged. R1 is not in the table above; the table is otherwise unchanged. See [R1](#r1-rename-to-tadpole-after-gate-1-and-the-availability-check).
 
 Notes. W1 holds `clone/backend.rs` in E21 only; E20 waits for it (W2); 1.11 waits for E20 (W3); E25 and E23b follow E18 and E19 on `reshare.rs` (W6 to W9). **V items:** V.1 and later share only `vfs/` sub-paths named per item, run one at a time except V.3 with V.4, and V.6 needs Gate 1 and 2.9. W4 allows only items that do not touch the trait or its consumers. Overflow items not yet started when their slot closes move to the next wave's flex slot. **Frozen-path rule for flex slots:** in W4 and W5 (D3c and the G1 window) a flex item may not touch `crates/core/src/clone/`, `crates/core/src/git/`, `crates/git-shim/`, `crates/conformance/` or any frozen file. Tests under `crates/conformance/tests/` (E16a, E7, E15, E17 and similar) therefore wait until after G1; if no eligible item exists the flex slot stays idle.
 
