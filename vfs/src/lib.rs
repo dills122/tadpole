@@ -17,7 +17,7 @@ use std::fs::{File, Metadata};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use async_trait::async_trait;
@@ -25,6 +25,8 @@ use nfsserve::nfs::{
     fattr3, fileid3, filename3, ftype3, nfs_fh3, nfspath3, nfsstat3, nfstime3, sattr3, specdata3,
 };
 use nfsserve::vfs::{DirEntry, NFSFileSystem, ReadDirResult, VFSCapabilities};
+
+pub mod rpcclient;
 
 /// Id of the synthetic directory that lists the views.
 pub const ROOT_ID: fileid3 = 1;
@@ -56,6 +58,8 @@ enum Kind {
 }
 
 struct Node {
+    /// (st_dev, st_ino) of the source file: the key of the descriptor cache, shared by all views.
+    src_key: (u64, u64),
     view: usize,
     path: PathBuf,
     parent: fileid3,
@@ -69,7 +73,9 @@ pub struct PassthroughFs {
     git_files: Vec<Option<Vec<u8>>>,
     nodes: RwLock<HashMap<fileid3, Arc<Node>>>,
     fds: Mutex<FdCache>,
-    fd_cap: usize,
+    /// Open files alive right now: cached ones plus any a reader still holds.
+    live_fds: Arc<AtomicUsize>,
+    fd_override: Option<(usize, usize)>,
     secret: [u8; 16],
     uid: u32,
     gid: u32,
@@ -106,6 +112,7 @@ pub struct Stats {
     pub fd_open_failures: AtomicU64,
     pub fd_last_errno: AtomicI64,
     pub fd_cache_clears: AtomicU64,
+    pub fd_budget_refusals: AtomicU64,
 }
 
 impl Stats {
@@ -173,22 +180,37 @@ impl Stats {
             .map(|(k, v)| format!("\"{k}\":{v}"))
             .collect();
         format!(
-            "{{\"ops\":{{{}}},\"errors\":{{{}}},\"read_bytes\":{},\"fd_open_failures\":{},\"fd_last_errno\":{},\"fd_cache_clears\":{}}}",
+            "{{\"ops\":{{{}}},\"errors\":{{{}}},\"read_bytes\":{},\"fd_open_failures\":{},\"fd_last_errno\":{},\"fd_cache_clears\":{},\"fd_budget_refusals\":{}}}",
             ops.join(","),
             errs.join(","),
             self.read_bytes.load(Ordering::Relaxed),
             self.fd_open_failures.load(Ordering::Relaxed),
             self.fd_last_errno.load(Ordering::Relaxed),
             self.fd_cache_clears.load(Ordering::Relaxed),
+            self.fd_budget_refusals.load(Ordering::Relaxed),
         )
     }
 }
 
-/// Bounded cache of open files: first in, first out.
+/// An open file that counts itself against the descriptor budget while it is alive, whether
+/// it sits in the cache or a reader still holds it.
+struct OpenFile {
+    file: File,
+    live: Arc<AtomicUsize>,
+}
+
+impl Drop for OpenFile {
+    fn drop(&mut self) {
+        self.live.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Bounded cache of open files keyed by source (st_dev, st_ino): first in, first out.
+/// All views of the same source file share one entry.
 #[derive(Default)]
 struct FdCache {
-    map: HashMap<fileid3, Arc<File>>,
-    order: VecDeque<fileid3>,
+    map: HashMap<(u64, u64), Arc<OpenFile>>,
+    order: VecDeque<(u64, u64)>,
 }
 
 /// Current soft and hard RLIMIT_NOFILE.
@@ -219,10 +241,24 @@ pub fn raise_nofile_limit() -> (u64, u64, u64) {
     (soft, after, hard)
 }
 
-/// A quarter of the soft limit, between 8 and 1024: the rest is left for sockets
-/// and for directory walks.
-fn fd_cache_cap() -> usize {
-    ((nofile_limits().0 / 4) as usize).clamp(8, 1024)
+/// Cache size and budget for the current soft limit, read at each use so a changed limit is
+/// honoured: the cache holds at most a quarter of it (8 to 1,024 files) and at most half of it
+/// (16 to 4,096) may be open at once, cached or held by readers. The rest is left for sockets
+/// and directory walks.
+fn fd_limits_now() -> (usize, usize) {
+    let soft = nofile_limits().0 as usize;
+    ((soft / 4).clamp(8, 1024), (soft / 2).clamp(16, 4096))
+}
+
+/// This process's CPU time (user, system, in seconds) and peak resident memory in bytes.
+pub fn self_rusage() -> (f64, f64, u64) {
+    // SAFETY: zeroed rusage is a valid out-parameter; the call fills it.
+    let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: valid pointer.
+    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
+    let tv = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+    // ru_maxrss is in bytes on macOS.
+    (tv(ru.ru_utime), tv(ru.ru_stime), ru.ru_maxrss as u64)
 }
 
 /// Fills `buf` with cryptographically random bytes.
@@ -246,6 +282,8 @@ fn io_err(e: &std::io::Error) -> nfsstat3 {
         _ => match e.raw_os_error() {
             Some(libc::ENOTDIR) => nfsstat3::NFS3ERR_NOTDIR,
             Some(libc::ENAMETOOLONG) => nfsstat3::NFS3ERR_NAMETOOLONG,
+            // Out of descriptors is temporary. JUKEBOX asks the client to try again.
+            Some(libc::EMFILE | libc::ENFILE) => nfsstat3::NFS3ERR_JUKEBOX,
             Some(libc::ELOOP) => nfsstat3::NFS3ERR_IO,
             _ => nfsstat3::NFS3ERR_IO,
         },
@@ -275,7 +313,8 @@ impl PassthroughFs {
             git_files,
             nodes: RwLock::new(HashMap::new()),
             fds: Mutex::new(FdCache::default()),
-            fd_cap: fd_cache_cap(),
+            live_fds: Arc::new(AtomicUsize::new(0)),
+            fd_override: None,
             secret,
             uid,
             gid,
@@ -300,6 +339,7 @@ impl PassthroughFs {
         fs.nodes.write().unwrap().insert(
             ROOT_ID,
             Arc::new(Node {
+                src_key: (0, 0),
                 view: 0,
                 path: PathBuf::new(),
                 parent: ROOT_ID,
@@ -369,6 +409,7 @@ impl PassthroughFs {
         }
         let kind = if md.is_dir() { Kind::Dir } else { Kind::Other };
         let node = Arc::new(Node {
+            src_key: (md.dev(), ino),
             view,
             path: rel,
             parent,
@@ -387,6 +428,7 @@ impl PassthroughFs {
             return Some(n.clone());
         }
         let node = Arc::new(Node {
+            src_key: (0, 0),
             view,
             path: PathBuf::from(".git"),
             parent,
@@ -452,26 +494,48 @@ impl PassthroughFs {
         Ok(arc)
     }
 
-    fn open(&self, id: fileid3, node: &Node) -> Result<Arc<File>, nfsstat3> {
-        if let Some(f) = self.fds.lock().unwrap().map.get(&id) {
+    fn fd_limits(&self) -> (usize, usize) {
+        self.fd_override.unwrap_or_else(fd_limits_now)
+    }
+
+    /// Takes every cached file out of the cache. The caller drops the result after the lock is
+    /// released, so closing descriptors never happens under the cache lock.
+    fn take_cached(&self) -> Vec<Arc<OpenFile>> {
+        let mut c = self.fds.lock().unwrap();
+        c.order.clear();
+        c.map.drain().map(|(_, f)| f).collect()
+    }
+
+    fn open(&self, node: &Node) -> Result<Arc<OpenFile>, nfsstat3> {
+        let key = node.src_key;
+        if let Some(f) = self.fds.lock().unwrap().map.get(&key) {
             return Ok(f.clone());
         }
+        let (cap, budget) = self.fd_limits();
+        // Budget the outstanding opens, not only the cached ones: readers hold files too.
+        if self.live_fds.load(Ordering::Relaxed) >= budget {
+            drop(self.take_cached());
+            if self.live_fds.load(Ordering::Relaxed) >= budget {
+                self.stats
+                    .fd_budget_refusals
+                    .fetch_add(1, Ordering::Relaxed);
+                return Err(nfsstat3::NFS3ERR_JUKEBOX);
+            }
+        }
         let path = self.views[node.view].src.join(&node.path);
-        let f = match File::open(&path) {
+        let opened = match File::open(&path) {
             Err(e) if matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) => {
-                // Out of descriptors: drop every cached one and try once more.
-                // Readers that already hold an Arc keep theirs until they finish.
+                // Out of descriptors: drop every cached one and try once more. Files that
+                // readers still hold stay open until they finish, so this can still fail;
+                // the error then reaches the client as JUKEBOX and it retries.
                 self.stats.fd_cache_clears.fetch_add(1, Ordering::Relaxed);
-                let mut c = self.fds.lock().unwrap();
-                c.map.clear();
-                c.order.clear();
-                drop(c);
+                drop(self.take_cached());
                 File::open(&path)
             }
             other => other,
         };
-        let f = match f {
-            Ok(f) => Arc::new(f),
+        let file = match opened {
+            Ok(f) => f,
             Err(e) => {
                 self.stats.fd_open_failures.fetch_add(1, Ordering::Relaxed);
                 self.stats
@@ -480,19 +544,54 @@ impl PassthroughFs {
                 return Err(io_err(&e));
             }
         };
+        self.live_fds.fetch_add(1, Ordering::Relaxed);
+        let of = Arc::new(OpenFile {
+            file,
+            live: self.live_fds.clone(),
+        });
+        let mut evicted = Vec::new();
         let mut c = self.fds.lock().unwrap();
-        while c.map.len() >= self.fd_cap {
+        if let Some(existing) = c.map.get(&key) {
+            // Another reader opened the same file meanwhile: share theirs, close ours.
+            let existing = existing.clone();
+            drop(c);
+            drop(of);
+            return Ok(existing);
+        }
+        while c.map.len() >= cap {
             match c.order.pop_front() {
                 Some(old) => {
-                    c.map.remove(&old);
+                    if let Some(f) = c.map.remove(&old) {
+                        evicted.push(f);
+                    }
                 }
                 None => break,
             }
         }
-        if c.map.insert(id, f.clone()).is_none() {
-            c.order.push_back(id);
-        }
-        Ok(f)
+        c.map.insert(key, of.clone());
+        c.order.push_back(key);
+        drop(c);
+        drop(evicted); // closed outside the lock
+        Ok(of)
+    }
+
+    /// Test hook: overrides the cache size and the open-file budget.
+    #[doc(hidden)]
+    pub fn with_fd_limits(mut self, cap: usize, budget: usize) -> Self {
+        self.fd_override = Some((cap, budget));
+        self
+    }
+
+    /// Test hook: opens a file and returns a guard that keeps it open.
+    #[doc(hidden)]
+    pub fn hold_open(&self, id: fileid3) -> Result<Box<dyn std::any::Any + Send + Sync>, nfsstat3> {
+        let node = self.node(id)?;
+        Ok(Box::new(self.open(&node)?))
+    }
+
+    /// Open files alive now (cached plus held).
+    pub fn live_fds(&self) -> usize {
+        self.live_fds.load(Ordering::Relaxed)
     }
 }
 
@@ -563,7 +662,7 @@ impl PassthroughFs {
         if !matches!(node.attr.ftype, ftype3::NF3REG) {
             return Err(nfsstat3::NFS3ERR_INVAL);
         }
-        let f = self.open(id, &node)?;
+        let f = self.open(&node)?;
         let size = node.attr.size;
         if offset >= size {
             return Ok((Vec::new(), true));
@@ -572,7 +671,7 @@ impl PassthroughFs {
         let mut buf = vec![0u8; want];
         let mut got = 0;
         while got < want {
-            match f.read_at(&mut buf[got..], offset + got as u64) {
+            match f.file.read_at(&mut buf[got..], offset + got as u64) {
                 Ok(0) => break,
                 Ok(n) => got += n,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}

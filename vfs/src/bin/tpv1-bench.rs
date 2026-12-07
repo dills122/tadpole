@@ -8,8 +8,6 @@
 //! macOS client or kernel). Workloads mimic what `git status` does per tracked
 //! file: LOOKUP + GETATTR, and, for a dirty file, a READ.
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -48,66 +46,7 @@ fn cpu_s() -> f64 {
     tv(ru.ru_utime) + tv(ru.ru_stime)
 }
 
-// ---- minimal ONC RPC / NFSv3 client ------------------------------------------
-struct Rpc {
-    s: TcpStream,
-    xid: u32,
-}
-fn put_u32(b: &mut Vec<u8>, v: u32) {
-    b.extend_from_slice(&v.to_be_bytes());
-}
-fn put_u64(b: &mut Vec<u8>, v: u64) {
-    b.extend_from_slice(&v.to_be_bytes());
-}
-fn put_opaque(b: &mut Vec<u8>, d: &[u8]) {
-    put_u32(b, d.len() as u32);
-    b.extend_from_slice(d);
-    b.resize(b.len() + (4 - d.len() % 4) % 4, 0);
-}
-impl Rpc {
-    fn connect(port: u16) -> Rpc {
-        let s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        s.set_nodelay(true).unwrap();
-        Rpc { s, xid: 1 }
-    }
-    /// Sends one NFS v3 call (program 100003) and returns the result bytes after the
-    /// accepted-reply header. Panics if the call was not accepted.
-    fn call(&mut self, procn: u32, args: &[u8]) -> Vec<u8> {
-        self.xid += 1;
-        let mut m = Vec::with_capacity(64 + args.len());
-        for v in [self.xid, 0, 2, 100003, 3, procn, 0, 0, 0, 0] {
-            put_u32(&mut m, v);
-        }
-        m.extend_from_slice(args);
-        let hdr = (m.len() as u32) | 0x8000_0000;
-        let mut out = hdr.to_be_bytes().to_vec();
-        out.extend_from_slice(&m);
-        self.s.write_all(&out).unwrap();
-        let mut reply = Vec::new();
-        loop {
-            let mut h = [0u8; 4];
-            self.s.read_exact(&mut h).unwrap();
-            let h = u32::from_be_bytes(h);
-            let n = (h & 0x7fff_ffff) as usize;
-            let at = reply.len();
-            reply.resize(at + n, 0);
-            self.s.read_exact(&mut reply[at..]).unwrap();
-            if h & 0x8000_0000 != 0 {
-                break;
-            }
-        }
-        let u = |o: usize| u32::from_be_bytes(reply[o..o + 4].try_into().unwrap());
-        assert_eq!(u(0), self.xid, "xid");
-        assert_eq!((u(4), u(8)), (1, 0), "reply accepted");
-        let vlen = u(16) as usize;
-        let acc = 20 + vlen + (4 - vlen % 4) % 4;
-        assert_eq!(u(acc), 0, "accept status");
-        reply.split_off(acc + 4)
-    }
-    fn status(res: &[u8]) -> u32 {
-        u32::from_be_bytes(res[0..4].try_into().unwrap())
-    }
-}
+use treepool_vfs_v1::rpcclient::{put_opaque, put_u32, put_u64, Rpc};
 
 fn fh_args(fh: &nfs_fh3) -> Vec<u8> {
     let mut a = Vec::new();

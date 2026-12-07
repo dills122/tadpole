@@ -15,12 +15,12 @@ def mode(plain, nfs):
     return {"plain": plain, "nfs": nfs, "first_pass": {}, "server": []}
 
 
-def res(modes, trials=3, failures=(), slow=None):
+def res(modes, trials=3, failures=(), slow=None, work="status"):
     w = {"trials": trials, "warmups": 1, "modes": modes}
     if slow:
-        w["slow_abort"] = slow
+        w["stopped"] = slow
     return {"mode": "full", "status": "partial", "versions": {}, "meta": {"commit": "x" * 12, "tracked_files": 1, "pinned_bytes": 1},
-            "failures": list(failures), "mount": {}, "workloads": {"status": w}, "probes": {}}
+            "failures": list(failures), "mount": {}, "workloads": {work: w}, "probes": {}, "info": {}}
 
 
 GOOD = [1.0, 1.0, 1.0]
@@ -28,10 +28,19 @@ FAST = [1.2, 1.2, 1.2]   # ratio 1.2, within 1.5
 SLOW = [9.0, 9.0, 9.0]   # ratio 9, over 1.5
 
 
-def verdict(r):
+def verdict(r, work="status"):
     text = v1.summarize(r)
-    line = [l for l in text.splitlines() if l.startswith("- status:")]
+    line = [l for l in text.splitlines() if l.startswith(f"- {work}:")]
     return line[0] if line else ""
+
+
+class DumpsTests(unittest.TestCase):
+    def test_bytes_and_odd_values_do_not_break_result_writing(self):
+        import json
+        text = v1.dumps({"probe": b"END-OF-SPARSE!!\n", "t": (1, 2), "x": {1, 2}, "p": Path("/tmp")})
+        back = json.loads(text)
+        self.assertTrue(back["probe"].startswith("bytes:END-OF-SPARSE"))
+        self.assertEqual(back["t"], [1, 2])
 
 
 class VerdictTests(unittest.TestCase):
@@ -66,7 +75,26 @@ class VerdictTests(unittest.TestCase):
 
     def test_slow_abort_stays_not_met(self):
         r = res({"S": mode(GOOD[:1], SLOW[:1])}, slow="mode S: one NFS pass took 130 s (limit 100 s)")
-        self.assertIn("NOT MET (stopped as too slow", verdict(r))
+        self.assertIn("NOT MET (stopped:", verdict(r))
+
+    def test_scan_uses_the_250_ms_floor(self):
+        # plain 0.1 s: limit is max(0.15, 0.35) = 0.35 s. 0.34 s is met although it is 3.4x.
+        plain = [0.1, 0.1, 0.1]
+        r = res({"S": mode(plain, [0.34] * 3), "C": mode(plain, [0.34] * 3)}, work="scan")
+        self.assertIn("**MET**", verdict(r, "scan"))
+        r = res({"S": mode(plain, [0.36] * 3), "C": mode(plain, [0.34] * 3)}, work="scan")
+        self.assertIn("**NOT MET**", verdict(r, "scan"))
+        # the same times for status have no floor
+        r = res({"S": mode(plain, [0.34] * 3), "C": mode(plain, [0.34] * 3)})
+        self.assertIn("**NOT MET**", verdict(r))
+
+    def test_scan_floor_does_not_apply_when_the_ratio_is_larger(self):
+        # plain 10 s: 1.5x = 15 s beats plain + 0.25 s
+        plain = [10.0] * 3
+        r = res({"S": mode(plain, [14.9] * 3), "C": mode(plain, [14.9] * 3)}, work="scan")
+        self.assertIn("**MET**", verdict(r, "scan"))
+        r = res({"S": mode(plain, [15.1] * 3), "C": mode(plain, [14.9] * 3)}, work="scan")
+        self.assertIn("**NOT MET**", verdict(r, "scan"))
 
     def test_dry_run_has_no_verdict(self):
         r = res({"S": mode(GOOD, []), "C": mode(GOOD, [])})

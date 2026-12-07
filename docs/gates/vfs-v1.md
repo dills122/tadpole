@@ -63,8 +63,19 @@ Full analysis, hypothesis by hypothesis, with the in-process measurements: [vfs/
 
 - [measured, in-process] **Descriptor-limit bug in our server.** It cached open files and hit the macOS default limit of 256 descriptors, so reads failed with an NFS I/O error. A test with a low limit failed 335 of 400 reads before the fix and 0 after. The first run's failure point (the 237th file in view 0, every pass) matches this. That the I/O error shows up as ` M` in Git is [inferred] and not yet confirmed on a real mount.
 - [measured, in-process] **Quadratic cost in `nfsserve` 0.11.0.** Its transaction tracker swept the last 60 s of transactions on every request under one lock. With ten connections, unpatched: 241 to 253 us CPU per operation and 19 to 36 s wall for 86,000 stat operations. Patched (vendored, one change): 43 to 60 us and 1.1 to 2.6 s. Our own code costs 0.14 to 18 us per operation.
-- [inferred] Even fixed, a clean `git status` over NFS loopback is likely several times plain Git: plain Git needs 25 ms per view, while one READDIRPLUS pass over the tree alone took 49 to 123 ms in-process. The 1.5x target for `git status` may therefore be out of reach for this stack. That is a prediction, not a result. A corrected run decides it, and the target is unchanged.
-- [unverified] Index stat data, soft-mount errors and client attribute caching need a real mount. `run-v1.sh --diagnose` (about 4 minutes) records what is needed.
+- [measured, one view] After the fixes, a diagnose run on a real mount gave a clean `git status` in 0.89 s (first, with a full rehash because the index came from `read-tree`) and 0.04 s (second), with no open failures. Plain Git took about 0.025 s per view in the first run, so the second status is about 1.6x, but from different runs and with one observation it is neither a pass nor a miss. An earlier version of this section predicted NFS would land well above 1.5x because one READDIRPLUS pass took 49 to 123 ms in-process; that prediction is **withdrawn** (Git's trace2 shows `read_directory` at 27 ms cold, and the in-process figure was inflated by client and load). The corrected run decides, and the target is unchanged.
+- [measured, one view] The index with stat data is reused by the second status (client RPC delta of +4 GETATTR). Soft-mount timeouts are **not excluded**: `nfsstat -c` showed `TimedOut 1120` before and after the diagnose run, a machine-wide counter since boot that is not attributed to this work. The server's `20,777 operations` figure in the diagnose summary was a stale snapshot of internal calls, not RPCs; the real count over both statuses was 13,172 requests.
+
+## The corrected run: how its harness differs from the protocol text
+
+[vfs-v1-targets.md](vfs-v1-targets.md) is unchanged. The corrected run follows it (workloads, modes, trial counts, alternating arm order, warm only) with these recorded differences, all of them measurement hygiene or run controls and none of them a change to a target:
+
+- **Server cost** comes from `getrusage` of the server at pass boundaries, plus RPC counts taken at dispatch, instead of `ps` sampling during NFS passes only. Both arms get the same child-CPU and `nfsstat -c` observation. Kernel NFS client time is still not attributed.
+- **Timed window**: first process launch to last exit. Build target directories are created before and removed after, and outputs are validated after, identically in both arms.
+- **Isolated `HOME`**, with `RUSTUP_HOME` and `CARGO_HOME` set explicitly to the existing directories.
+- **Run controls** from the owner's decision of 2026-12-06: a preflight that must pass, hard limits per pass and in total, stop-on-first-error, futility and slow-pass stops, 90 s for cleanup. Details and the decision rule: [vfs/DIAGNOSIS.md](../../vfs/DIAGNOSIS.md). A stopped workload is NOT MET and incomplete, never passed.
+- **Editor scan**: at most max(1.5x plain, plain + 250 ms), the floor decided by the owner on 2026-12-06 ([brief](../brief.md)).
+- **Extra, ungated arms**: `cargo check`, a cold-client remount and a revisit after 65 s idle.
 
 ## What V.2 needs next
 

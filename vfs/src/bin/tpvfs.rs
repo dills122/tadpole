@@ -5,7 +5,8 @@
 //! Binds an ephemeral port on 127.0.0.1, then writes `port=`, `token=` and
 //! `pid=`, `nofile=` (soft limit before, after, hard) and `threads=` lines to the
 //! ready file. With `--stats-file`, per-operation counts, latency and errors are
-//! written there as JSON every second and at exit. Mount with
+//! written there as JSON once at start, at exit, and immediately on SIGUSR1 (cause "signal"; the
+//! caller waits for a new `seq`). There is no periodic writer. Every snapshot has a `seq`. Mount with
 //! `mount_nfs ... localhost:/<token>/<view-name>`. The token is a per-run
 //! random export name; it limits who can mount, but it is not authentication.
 //! It never mounts or unmounts anything itself.
@@ -19,6 +20,26 @@ use treepool_vfs_v1::{raise_nofile_limit, random_bytes, PassthroughFs, ViewSpec}
 fn usage() -> ! {
     eprintln!("usage: tpvfs --ready-file FILE --view NAME=SRC[|GITDIR] [--view ...]");
     std::process::exit(2)
+}
+
+static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// One self-describing snapshot: a sequence number, why it was taken, CPU and memory of this
+/// process, per-RPC counters from the dispatcher (`dispatch`) and per-method handler counters
+/// from the file system (`handler`). Handler time and per-RPC time are different things and
+/// must not be added or compared as if they were the same.
+fn snapshot(stats: &treepool_vfs_v1::Stats, cause: &str) -> String {
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let (u, s, rss) = treepool_vfs_v1::self_rusage();
+    let unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    format!(
+        "{{\"seq\":{seq},\"cause\":\"{cause}\",\"unix\":{unix:.3},\"rusage\":{{\"user_s\":{u:.3},\"system_s\":{s:.3},\"maxrss_bytes\":{rss}}},\"dispatch\":{},\"handler\":{}}}",
+        nfsserve::dispatch_stats::snapshot_json(),
+        stats.to_json()
+    )
 }
 
 fn write_stats(path: &std::path::Path, json: &str) {
@@ -93,19 +114,11 @@ async fn main() {
     .expect("ready file");
     std::fs::rename(&tmp, &ready).expect("ready file rename");
 
-    let dump = {
-        let stats = stats.clone();
-        let stats_file = stats_file.clone();
-        async move {
-            let Some(path) = stats_file else {
-                return std::future::pending::<()>().await;
-            };
-            loop {
-                write_stats(&path, &stats.to_json());
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        }
-    };
+    // One snapshot at start so the file exists. There is deliberately no periodic writer: a
+    // snapshot that can be a second stale is how the first diagnosis misread the server.
+    if let Some(path) = &stats_file {
+        write_stats(path, &snapshot(&stats, "start"));
+    }
     let parent = std::os::unix::process::parent_id();
     let watch = async move {
         // Exit when the launching harness dies, so the server is never orphaned.
@@ -121,16 +134,31 @@ async fn main() {
     let mut int =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).unwrap();
     let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).unwrap();
+    // SIGUSR1: write a snapshot now, synchronously. The harness waits for the new sequence number.
+    let mut usr1 =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1()).unwrap();
+    let on_usr1 = {
+        let stats = stats.clone();
+        let stats_file = stats_file.clone();
+        async move {
+            loop {
+                usr1.recv().await;
+                if let Some(path) = &stats_file {
+                    write_stats(path, &snapshot(&stats, "signal"));
+                }
+            }
+        }
+    };
     tokio::select! {
         r = listener.handle_forever() => { eprintln!("server stopped: {r:?}"); }
         _ = term.recv() => {}
         _ = int.recv() => {}
         _ = hup.recv() => {}
         _ = watch => {}
-        _ = dump => {}
+        _ = on_usr1 => {}
     }
     if let Some(path) = &stats_file {
-        write_stats(path, &stats.to_json());
+        write_stats(path, &snapshot(&stats, "exit"));
     }
     let _ = std::fs::remove_file(&ready);
 }

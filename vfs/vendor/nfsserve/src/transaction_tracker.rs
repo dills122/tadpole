@@ -1,114 +1,134 @@
-use std::collections::{hash_map, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+//! Treepool V.1 fork of upstream's `TransactionTracker`.
+//!
+//! Upstream remembered every transaction of the last 60 s, swept all of them on every
+//! request under one global lock, never expired in-progress entries, and silently dropped
+//! both in-progress and completed duplicates (a lost reply was never answered).
+//!
+//! This version only remembers requests that are being processed *right now*, keyed by
+//! (xid, client address). The client address includes the ephemeral port, so the key is
+//! effectively per connection: a new connection may reuse any xid. A duplicate of a request
+//! that is still in progress is dropped (the original reply is on its way). A duplicate of a
+//! completed request is processed again: this server is read-only and idempotent. A write
+//! path needs a real duplicate-reply cache first (see PATCHES.md).
+//!
+//! Bounds: at most `MAX_IN_FLIGHT` entries; an entry older than the retention period no
+//! longer counts (a handler that was cancelled or panicked cannot block an xid forever); no
+//! per-request sweep, only a sweep when the table is full.
+
+use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-/// Treepool V.1 patch: expired transactions are swept at most this often.
-const SWEEP_INTERVAL_MS: u64 = 1000;
+/// Upper bound on remembered in-flight requests.
+pub const MAX_IN_FLIGHT: usize = 4096;
 
-/// `TransactionTracker` tracks the state of transactions to detect retransmissions.
 pub struct TransactionTracker {
     retention_period: Duration,
-    transactions: Mutex<HashMap<(u32, String), TransactionState>>,
-    housekeeping_runs: AtomicU64,
-    epoch: Instant,
-    last_sweep_ms: AtomicU64,
+    in_flight: Mutex<HashMap<(u32, String), Instant>>,
 }
 
 impl TransactionTracker {
     pub fn new(retention_period: Duration) -> Self {
         Self {
             retention_period,
-            transactions: Mutex::new(HashMap::new()),
-            housekeeping_runs: AtomicU64::new(0),
-            epoch: Instant::now(),
-            last_sweep_ms: AtomicU64::new(0),
+            in_flight: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Checks if the transaction is a retransmission.
-    /// If it's a new transaction, it is marked as `InProgress`.
-    ///
-    /// Returns `true` if the transaction is a retransmission, `false` otherwise.
+    /// Returns `true` if the same (xid, client) is still being processed.
+    /// Otherwise records it as in progress and returns `false`.
     pub fn is_retransmission(&self, xid: u32, client_addr: &str) -> bool {
         let key = (xid, client_addr.to_string());
-        let mut transactions = self.transactions.lock().expect("unable to unlock transactions mutex");
-        // Upstream swept on every request: O(transactions in the retention period) per
-        // request under this one lock. Sweeping once per second bounds the extra
-        // retention to SWEEP_INTERVAL_MS.
-        let now_ms = self.epoch.elapsed().as_millis() as u64;
-        if now_ms.saturating_sub(self.last_sweep_ms.load(Ordering::Relaxed)) >= SWEEP_INTERVAL_MS {
-            self.last_sweep_ms.store(now_ms, Ordering::Relaxed);
-            self.housekeeping_runs.fetch_add(1, Ordering::Relaxed);
-            housekeeping(&mut transactions, self.retention_period);
+        let now = Instant::now();
+        let mut m = self.in_flight.lock().expect("unable to unlock transactions mutex");
+        if let Some(t) = m.get(&key) {
+            if now.duration_since(*t) < self.retention_period {
+                return true;
+            }
+            // Stale: the handler never finished. Treat as new.
         }
-        if let hash_map::Entry::Vacant(e) = transactions.entry(key) {
-            e.insert(TransactionState::InProgress);
-            false
-        } else {
-            true
+        if m.len() >= MAX_IN_FLIGHT {
+            let retention = self.retention_period;
+            m.retain(|_, t| now.duration_since(*t) < retention);
+            if m.len() >= MAX_IN_FLIGHT {
+                // Still full of live entries: process without remembering rather than grow.
+                return false;
+            }
         }
+        m.insert(key, now);
+        false
     }
 
-    /// Marks the transaction as processed.
+    /// Forgets a finished request.
     pub fn mark_processed(&self, xid: u32, client_addr: &str) {
-        let key = (xid, client_addr.to_string());
-        let completion_time = SystemTime::now();
-        let mut transactions = self.transactions.lock().expect("unable to unlock transactions mutex");
-        if let Some(tx) = transactions.get_mut(&key) {
-            *tx = TransactionState::Completed(completion_time);
-        }
+        self.in_flight
+            .lock()
+            .expect("unable to unlock transactions mutex")
+            .remove(&(xid, client_addr.to_string()));
     }
-}
 
-fn housekeeping(transactions: &mut HashMap<(u32, String), TransactionState>, max_age: Duration) {
-    let mut cutoff = SystemTime::now() - max_age;
-    transactions.retain(|_, v| match v {
-        TransactionState::InProgress => true,
-        TransactionState::Completed(completion_time) => completion_time >= &mut cutoff,
-    });
-}
-
-pub enum TransactionState {
-    InProgress,
-    Completed(SystemTime),
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.in_flight.lock().unwrap().len()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Treepool V.1 patch: the expiry sweep walks every transaction of the last
-    /// retention period. Doing that on every request makes each request cost
-    /// O(requests per retention period) under one global lock.
     #[test]
-    fn expiry_sweep_is_not_run_on_every_request() {
-        let t = TransactionTracker::new(Duration::from_secs(60));
-        for xid in 0..20_000u32 {
-            assert!(!t.is_retransmission(xid, "127.0.0.1:1"));
-            t.mark_processed(xid, "127.0.0.1:1");
-        }
-        let runs = t.housekeeping_runs.load(Ordering::Relaxed);
-        assert!(runs < 5, "expiry sweep ran {runs} times for 20000 requests");
-    }
-
-    #[test]
-    fn retransmissions_are_still_detected() {
+    fn a_request_in_progress_is_detected_as_a_duplicate() {
         let t = TransactionTracker::new(Duration::from_secs(60));
         assert!(!t.is_retransmission(7, "a"));
         assert!(t.is_retransmission(7, "a"));
-        t.mark_processed(7, "a");
-        assert!(t.is_retransmission(7, "a"));
-        assert!(!t.is_retransmission(7, "b"));
     }
 
     #[test]
-    fn old_completed_transactions_are_eventually_dropped() {
-        let t = TransactionTracker::new(Duration::from_millis(50));
-        assert!(!t.is_retransmission(1, "a"));
-        t.mark_processed(1, "a");
-        std::thread::sleep(Duration::from_millis(1300));
-        // after the retention period and one sweep interval the key is new again
-        assert!(!t.is_retransmission(1, "a"));
+    fn a_completed_request_may_be_sent_again_xid_reuse() {
+        let t = TransactionTracker::new(Duration::from_secs(60));
+        assert!(!t.is_retransmission(7, "a"));
+        t.mark_processed(7, "a");
+        assert!(!t.is_retransmission(7, "a"), "completed duplicates are re-executed, not dropped");
+        t.mark_processed(7, "a");
+        assert_eq!(t.len(), 0);
+    }
+
+    #[test]
+    fn another_connection_is_independent_reconnect() {
+        let t = TransactionTracker::new(Duration::from_secs(60));
+        assert!(!t.is_retransmission(7, "127.0.0.1:50001"));
+        assert!(!t.is_retransmission(7, "127.0.0.1:50002"));
+    }
+
+    #[test]
+    fn a_dropped_response_cannot_block_an_xid_forever() {
+        // The handler never finished (cancelled or panicked): mark_processed is never called.
+        let t = TransactionTracker::new(Duration::from_millis(30));
+        assert!(!t.is_retransmission(9, "a"));
+        assert!(t.is_retransmission(9, "a"));
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(!t.is_retransmission(9, "a"), "in-progress entries expire");
+    }
+
+    #[test]
+    fn memory_is_bounded_when_nothing_completes() {
+        let t = TransactionTracker::new(Duration::from_secs(60));
+        for xid in 0..(MAX_IN_FLIGHT as u32 * 2) {
+            t.is_retransmission(xid, "a");
+        }
+        assert!(t.len() <= MAX_IN_FLIGHT);
+    }
+
+    #[test]
+    fn finished_requests_leave_nothing_behind_and_cost_no_sweep() {
+        let t = TransactionTracker::new(Duration::from_secs(60));
+        let start = Instant::now();
+        for xid in 0..50_000u32 {
+            assert!(!t.is_retransmission(xid, "a"));
+            t.mark_processed(xid, "a");
+        }
+        assert_eq!(t.len(), 0);
+        assert!(start.elapsed() < Duration::from_secs(5), "50k requests took {:?}", start.elapsed());
     }
 }
