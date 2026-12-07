@@ -257,3 +257,13 @@ The owner worked with another agent on a logo and brand identity and handed the 
 - **Not yet seen on a real Dock or menu bar** by anyone, per the kit and this repository.
 
 This entry changes no frozen contract and no measured number. It adds brand items to [backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#brand-and-identity-items-added-2026-12-06).
+
+## 2026-12-07 Gate 1 decision 5, option (a): run the S6 build workload on disposable copies
+
+Decided 2026-12-07 by the owner, in writing, answering Gate 1 decision 5 ([gate-1.md](gates/gate-1.md)); relayed by the coordinating orchestrator (session treepool-1) in a brief kept outside Git ([S93](sources.md)).
+
+- **Approved:** run the S6 build workload (install, build, rebuild in every worktree) on **disposable copies** of census repositories, with install scripts off and each lockfile checked first. The copies live on a fresh isolated image and are deleted; originals are only read; nothing is copied from an original but what `git clone` produces; a repository whose scripts reach outside the copy, whose lockfile is absent or looks wrong, or whose toolchain is missing is skipped, not worked around; Rust is allowed only offline and locked after reading the direct crates' build scripts.
+- **Not changed:** the pass line. Line 4 stays "at least 50% less incremental physical space than plain Git on each of at least 3 census repos, after the S6 workload", with the 64 MiB floor. A miss is a result.
+- **Run:** item G1b, result in [gate-1b.md](gates/gate-1b.md): **line 4 MISS**, 0 of 4 repositories at 50% (best 24.7%); installed dependencies are 89 to 97% of the clone arm's bytes. The questions it leaves to the owner are listed there.
+
+This entry changes no frozen contract.
