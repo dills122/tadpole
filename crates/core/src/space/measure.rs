@@ -54,7 +54,7 @@ pub struct Measured {
     /// Bytes this tree uses that deleting it would not free (shared with another tree or
     /// held outside the scan).
     pub shared_bytes: u64,
-    /// Bytes only this tree references.
+    /// Bytes only this tree references (including blocks shared only between its own files).
     pub private_bytes: u64,
     /// Bytes freed by removing this tree alone. A lower bound when
     /// `unmeasurable_files > 0`.
@@ -124,7 +124,9 @@ pub fn measure(trees: &[Tree], opts: &MeasureOptions) -> BTreeMap<String, SpaceS
                         id.clone(),
                         SpaceState::Measured(Measured {
                             shared_bytes: rep.shared_bytes(),
-                            private_bytes: rep.private_bytes,
+                            // Blocks several files of this tree share and nothing else
+                            // references are this tree's own bytes too.
+                            private_bytes: rep.private_bytes + rep.shared_within_bytes,
                             reclaimable_bytes: rep.reclaim_bytes(),
                             unmeasurable_files: rep.unmeasurable_files as u64,
                             unmeasurable_upper_bound_bytes: rep.unmeasurable_allocated_bytes,
@@ -282,6 +284,25 @@ mod tests {
         }
         let all = cohort(&[root.join("main"), root.join("a"), root.join("b")]).unwrap();
         assert_eq!(all.distinct_bytes, (22 + 3 + 6) * bs);
+    }
+
+    #[test]
+    fn blocks_shared_only_inside_one_worktree_count_as_its_private_bytes() {
+        let Some(vol) = volume_or_skip("blocks_shared_only_inside_one_worktree") else {
+            return;
+        };
+        let root = vol.mount_path().join("t");
+        let bs = volume_block_size(vol.mount_path()).unwrap();
+        write_synced(&root.join("wt/orig.bin"), &noise((4 * bs) as usize, 11));
+        clone_path(&root.join("wt/orig.bin"), &root.join("wt/copy.bin"));
+        write_synced(&root.join("wt/other.bin"), &noise((2 * bs) as usize, 12));
+        let got = measure(&[tree("wt", &root.join("wt"))], &MeasureOptions::default());
+        let m = measured(&got, "wt");
+        // The clone pair holds 4 blocks once; nothing outside this tree references them.
+        assert_eq!((m.private_bytes, m.shared_bytes), (6 * bs, 0));
+        assert_eq!(m.reclaimable_bytes, 6 * bs);
+        let only = cohort(&[root.join("wt")]).unwrap();
+        assert_eq!(m.private_bytes + m.shared_bytes, only.distinct_bytes);
     }
 
     #[test]
