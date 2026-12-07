@@ -1,6 +1,7 @@
 //! Treepool core: domain types and storage backends.
 
 pub mod backend;
+pub mod classify;
 pub mod clone;
 pub mod git;
 pub mod space;

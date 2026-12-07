@@ -1,0 +1,187 @@
+import Foundation
+import TreepoolClient
+
+/// A repository named in a confirmation, as the list shows it.
+public struct RepoRef: Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let path: String
+    /// Worktrees the daemon counts for it, for the wording of "remove".
+    public let worktreeCount: Int
+
+    public init(id: String, name: String, path: String, worktreeCount: Int) {
+        self.id = id
+        self.name = name
+        self.path = path
+        self.worktreeCount = worktreeCount
+    }
+}
+
+/// Something the user can ask for on a repository. Each one is confirmed first.
+public enum RepoAction: Equatable, Sendable {
+    case enroll(path: String)
+    case pause(RepoRef)
+    case resume(RepoRef)
+    /// Removes the registration only. Never deletes files.
+    case remove(RepoRef)
+}
+
+/// The words of a confirmation dialog. A pure function of the action, so the promise
+/// "this never deletes files" is a tested string, not something a view might forget.
+public struct ActionConfirmation: Equatable, Sendable {
+    public let title: String
+    /// What the action does, one sentence each.
+    public let does: [String]
+    /// What it does not do. Always says plainly whether any file is deleted.
+    public let doesNot: [String]
+    public let confirmLabel: String
+
+    public static func make(for action: RepoAction) -> ActionConfirmation {
+        switch action {
+        case .enroll(let path):
+            return ActionConfirmation(
+                title: "Start managing this repository?",
+                does: [
+                    "Adds \(path) to Tadpole.",
+                    "New worktrees created in it can use copy-on-write clones when that is safe, and plain Git otherwise.",
+                    "Writes one small marker file inside its .git folder (treepool/enabled) so Git knows it is managed.",
+                ],
+                doesNot: [
+                    "Does not change, move or delete any file in your working tree.",
+                    "Does not touch the worktrees that already exist.",
+                ],
+                confirmLabel: "Start managing")
+        case .pause(let repo):
+            return ActionConfirmation(
+                title: "Pause \(repo.name)?",
+                does: [
+                    "From now on new worktrees in \(repo.name) are created by plain Git.",
+                    "Tadpole keeps the repository listed so you can resume later.",
+                ],
+                doesNot: [
+                    "Does not delete, move or change any file, branch or worktree.",
+                    "Does not touch the worktrees that already exist.",
+                ],
+                confirmLabel: "Pause")
+        case .resume(let repo):
+            return ActionConfirmation(
+                title: "Resume \(repo.name)?",
+                does: [
+                    "Checks the repository again, then creates new worktrees with clones when that is safe.",
+                    "Existing worktrees are looked at again so coverage is up to date.",
+                ],
+                doesNot: [
+                    "Does not delete, move or change any file, branch or worktree.",
+                ],
+                confirmLabel: "Resume")
+        case .remove(let repo):
+            var does = ["Removes \(repo.name) from Tadpole's list and stops managing it."]
+            if repo.worktreeCount > 0 {
+                let n = repo.worktreeCount
+                does.append(n == 1 ? "1 worktree stops being tracked." : "\(n) worktrees stop being tracked.")
+            }
+            does.append("New worktrees are created by plain Git, exactly as before you enrolled it.")
+            return ActionConfirmation(
+                title: "Remove \(repo.name) from Tadpole?",
+                does: does,
+                doesNot: [
+                    "Does not delete the repository, any worktree, branch, commit or file on disk.",
+                    "You can enroll it again at any time.",
+                ],
+                confirmLabel: "Remove from Tadpole")
+        }
+    }
+}
+
+/// What the user is told after an action. Plain sentences; the daemon's own words for errors.
+public enum RepoActionOutcome: Equatable, Sendable {
+    case done(String)
+    case failed(String)
+
+    public var message: String {
+        switch self {
+        case .done(let m), .failed(let m): return m
+        }
+    }
+
+    public var isFailure: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+}
+
+/// Sends the four actions to the daemon. The live one wraps `DaemonClient`; tests use a fake.
+public protocol RepoActionsPerformer: Sendable {
+    func enroll(path: String) async throws -> EnrollResult
+    func pause(repoId: String) async throws -> RepoResult
+    func resume(repoId: String) async throws -> ResumeResult
+    func remove(repoId: String) async throws -> RepoRemoveResult
+}
+
+public struct DaemonRepoActions: RepoActionsPerformer {
+    let client: DaemonClient
+    public init(client: DaemonClient) { self.client = client }
+
+    public func enroll(path: String) async throws -> EnrollResult { try await client.reposEnroll(path: path) }
+    public func pause(repoId: String) async throws -> RepoResult { try await client.reposPause(repoId: repoId) }
+    public func resume(repoId: String) async throws -> ResumeResult { try await client.reposResume(repoId: repoId) }
+    public func remove(repoId: String) async throws -> RepoRemoveResult { try await client.reposRemove(repoId: repoId) }
+}
+
+/// Words results and errors. Pure, so each sentence is tested.
+public enum RepoActionWording {
+    public static func success(_ r: EnrollResult) -> String {
+        if r.repo.availability == .moved {
+            return "\(r.repo.displayName) is already enrolled but has moved. Nothing new was added; "
+                + "its entry now points at \(r.repo.primaryPath)."
+        }
+        if r.alreadyEnrolled {
+            if let from = r.resolvedFrom, from != r.repo.primaryPath {
+                return "That folder belongs to \(r.repo.displayName), which is already enrolled. Nothing new was added."
+            }
+            return "\(r.repo.displayName) was already enrolled. Nothing new was added."
+        }
+        return "\(r.repo.displayName) is now managed."
+    }
+
+    public static func success(_ r: RepoResult, paused: Bool) -> String {
+        paused
+            ? "\(r.repo.displayName) is paused. New worktrees use plain Git."
+            : "\(r.repo.displayName) is managed again."
+    }
+
+    public static func success(_ r: ResumeResult) -> String {
+        if r.repo.availability == .moved {
+            return "\(r.repo.displayName) cannot be found at its recorded path, so it was not resumed. "
+                + "Move it back or enroll its new location."
+        }
+        return r.reconcileStarted
+            ? "\(r.repo.displayName) is managed again. Its worktrees are being checked."
+            : "\(r.repo.displayName) is managed again."
+    }
+
+    public static func success(_ r: RepoRemoveResult, name: String) -> String {
+        let n = r.releasedWorktrees
+        let tracked = n == 0 ? "" : " \(n) worktree\(n == 1 ? " is" : "s are") no longer tracked."
+        return "\(name) was removed from Tadpole.\(tracked) No file was deleted."
+    }
+
+    /// A failed call, in words a person can act on. The daemon's message is used as is
+    /// because the daemon owns what it did and did not change.
+    public static func failure(_ error: Error) -> String {
+        guard let error = error as? ClientError else { return "Something went wrong: \(error.localizedDescription)" }
+        switch error {
+        case .rpc(let e):
+            if e.data.kind == "not_implemented" {
+                return "This version of the Tadpole service does not support that yet."
+            }
+            return e.message
+        case .notConnected, .connectionLost:
+            return "The Tadpole service is not running, so nothing was changed. Start it and try again."
+        case .timeout:
+            return "The Tadpole service did not answer in time. Check the list before trying again."
+        case .decoding, .socketPathTooLong:
+            return "The Tadpole service sent an answer this app does not understand. \(error.description)"
+        }
+    }
+}

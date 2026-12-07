@@ -32,7 +32,7 @@ use treepool_core::backend::backend_contract::{self, ContractFixture, ContractOp
 use treepool_core::backend::StorageBackend;
 use treepool_core::clone::backend::{CloneBackend, PathRepoResolver};
 use treepool_core::git::Git;
-use treepool_core::types::{BackendError, CommitId, CreateRequest, RepoId, Target};
+use treepool_core::types::{BackendError, CommitId, CreateOutcome, CreateRequest, RepoId, Target};
 
 // ---------------------------------------------------------------------------
 // backend_contract on the real backend
@@ -98,7 +98,8 @@ fn race(backend: &dyn StorageBackend, requests: Vec<CreateRequest>) -> Rivals {
     };
     for (i, r) in results.into_iter().enumerate() {
         match r {
-            Ok(_) => out.wins.push(i),
+            Ok(CreateOutcome::Created(_)) => out.wins.push(i),
+            Ok(CreateOutcome::Delegate(reason)) => panic!("request {i} delegated: {reason}"),
             Err(e) => out.errors.push(e),
         }
     }
@@ -271,7 +272,10 @@ fn s3_burst_at_ten_worktrees_is_correct_and_reports_winners_and_rejected_apart()
     assert!(report.observer_on, "this is a correctness run");
     assert_eq!(report.run_kind(), "correctness");
     let s = &report.subject;
-    assert_eq!((s.requests, s.wins, s.rejected, s.bypassed), (14, 10, 4, 0));
+    assert_eq!(
+        (s.requests, s.wins, s.rejected, s.bypassed_total()),
+        (14, 10, 4, 0)
+    );
     assert_eq!(
         s.winner_ready_ms().len(),
         10,

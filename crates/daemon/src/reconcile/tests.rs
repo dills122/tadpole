@@ -13,7 +13,7 @@ use treepool_core::backend::StorageBackend;
 use treepool_core::clone::backend::{CloneBackend, PathRepoResolver};
 use treepool_core::git::Git;
 use treepool_core::types::{
-    Capability, CommitId, Coverage, CreateRequest, RepoId, Support, Target, VolumeId,
+    Capability, CommitId, Coverage, CreateOutcome, CreateRequest, RepoId, Support, Target, VolumeId,
 };
 
 use crate::enroll::{EnrollOutcome, Enroller};
@@ -248,6 +248,9 @@ fn a_worktree_created_through_the_backend_is_recorded_as_shim_created() {
             },
         })
         .expect("create through the backend");
+    let CreateOutcome::Created(made) = made else {
+        panic!("the backend delegated: {made:?}");
+    };
 
     let report = reconcile(&sb, &mut reg);
     let o = outcome(&report, &repo);

@@ -1,0 +1,46 @@
+reshare-before run=1 rc=0 load1=19.12 secs=146
+reshare-before run=2 rc=0 load1=41.88 secs=157
+reshare-before run=3 rc=0 load1=62.49 secs=146
+reshare-before run=4 rc=0 load1=54.66 secs=173
+reshare-before run=5 rc=0 load1=70.83 secs=193
+reshare-before run=6 rc=0 load1=75.85 secs=203
+reshare-before run=7 rc=0 load1=183.56 secs=183
+reshare-before run=8 rc=0 load1=192.04 secs=219
+reshare-before run=9 rc=143 load1=193.39 secs=108
+--- failure output run 9 ---
+running 35 tests
+test clone::reshare::tests::a_store_through_a_writable_mapping_with_a_closed_descriptor_is_not_lost ... ok
+test clone::reshare::tests::a_symlink_is_not_a_regular_file ... ok
+test clone::reshare::tests::a_busy_or_unreadable_worktree_is_never_touched ... ok
+test clone::reshare::tests::a_handle_on_the_new_copy_is_never_orphaned ... ok
+test clone::reshare::tests::a_rewritten_copy_is_shared_again_and_nothing_is_left_behind ... ok
+test clone::reshare::tests::a_holder_found_before_the_swap_means_nothing_is_swapped ... ok
+test clone::reshare::tests::a_branch_switch_replacing_the_file_mid_swap_is_not_overwritten ... ok
+test clone::reshare::tests::a_held_file_handle_is_seen_by_the_real_detector ... ok
+test clone::reshare::tests::a_change_that_hides_its_timestamps_is_caught_by_rehashing_the_original ... ok
+test clone::reshare::tests::a_batch_shares_every_file_in_one_swap_and_one_verify_step ... ok
+test clone::reshare::tests::a_write_to_the_new_copy_is_kept ... ok
+test clone::reshare::tests::an_inconclusive_scan_before_the_swap_touches_nothing ... ok
+test clone::reshare::tests::a_write_just_before_the_original_is_deleted_is_caught ... ok
+test clone::reshare::tests::both_copies_changed_is_a_conflict_that_keeps_both_and_names_the_newer ... ok
+test clone::reshare::tests::an_unflushed_store_through_a_closed_descriptor_mapping_is_not_lost ... ok
+test clone::reshare::tests::deleting_the_new_copy_after_the_original_was_edited_restores_the_edit ... ok
+test clone::reshare::tests::conflict_copies_are_kept_outside_the_worktree ... ok
+test clone::reshare::tests::lenient_policy_alone_is_unknown_on_this_machine ... ok
+test clone::reshare::tests::executable_files_keep_their_mode ... ok
+test clone::reshare::tests::deleting_the_new_copy_outside_the_service_loses_nothing ... ok
+test clone::reshare::tests::removing_the_original_by_name_outside_the_service_keeps_the_shared_copy_correct ... ok
+test clone::reshare::tests::a_write_through_a_handle_opened_before_the_swap_undoes_the_swap has been running for over 60 seconds
+test clone::reshare::tests::a_write_through_a_handle_opened_before_the_swap_undoes_the_swap ... ok
+test clone::reshare::tests::adversarial_writers_never_lose_a_write has been running for over 60 seconds
+test clone::reshare::tests::files_without_an_identical_base_are_skipped_with_the_right_reason ... ok
+test clone::reshare::tests::removing_the_worktree_mid_swap_does_not_touch_anything_else ... ok
+test clone::reshare::tests::stale_expectations_and_non_candidates_are_refused ... ok
+test clone::reshare::tests::resharing_refreshes_the_index_so_reset_hard_keeps_the_sharing ... ok
+test clone::reshare::tests::disk_full_while_staging_the_copy_leaves_the_original ... ok
+test clone::reshare::tests::the_operation_record_lists_the_files_of_the_batch ... ok
+--- end ---
+reshare-before run=10 rc=143 load1=190.63 secs=18
+--- failure output run 10 ---
+running 35 tests
+--- end ---

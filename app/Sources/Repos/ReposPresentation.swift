@@ -30,12 +30,16 @@ public struct ReposPresentation: Equatable, Sendable {
         public let availabilityNote: String?
         /// "5 worktrees, 2 managed".
         public let worktreesText: String
+        public let worktreeCount: Int
         /// Non-zero pending, missed, unmanaged and unknown counts, for example "1 missed".
         public let coverageChips: [String]
         /// Non-zero cleanup counts, for example "1 ready to remove".
         public let cleanupChips: [String]
         public let hasMissed: Bool
         public let hasAttention: Bool
+
+        /// What a confirmation names.
+        public var ref: RepoRef { RepoRef(id: id, name: name, path: path, worktreeCount: worktreeCount) }
     }
 
     public let groups: [VolumeGroup]
@@ -94,7 +98,7 @@ public struct ReposPresentation: Equatable, Sendable {
         return RepoRow(
             id: r.id, name: r.displayName, path: r.primaryPath, management: r.management,
             managementLabel: r.management == .enabled ? "enabled" : "paused",
-            availabilityNote: note, worktreesText: worktrees,
+            availabilityNote: note, worktreesText: worktrees, worktreeCount: c.worktrees,
             coverageChips: coverage, cleanupChips: cleanup,
             hasMissed: c.missed > 0, hasAttention: hasAttention)
     }

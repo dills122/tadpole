@@ -27,7 +27,7 @@ public struct ConnectionBanner: Equatable, Sendable {
     public static func make(state: ConnectionState, launchAgent: LaunchAgentStatus) -> ConnectionBanner? {
         switch state {
         case .idle, .connecting:
-            return ConnectionBanner(severity: .info, title: "Connecting", message: "Looking for the Treepool service.")
+            return ConnectionBanner(severity: .info, title: "Connecting", message: "Looking for the Tadpole service.")
         case .connected(let status):
             switch status.registry.state {
             case .ok: return nil
@@ -48,11 +48,23 @@ public struct ConnectionBanner: Equatable, Sendable {
             let have = supported.isEmpty ? "" : " It supports \(supported.joined(separator: ", "))."
             return ConnectionBanner(
                 severity: .error, title: "Service version mismatch",
-                message: "This app speaks \(treepoolAPIVersion).\(have) Update Treepool.")
+                message: "This app speaks \(treepoolAPIVersion).\(have) Update Tadpole.")
         case .daemonDown(let reason, _):
             return ConnectionBanner(
-                severity: .error, title: "Treepool service is not running",
-                message: downMessage(reason), action: action(for: launchAgent))
+                severity: .error, title: "Tadpole service is not running",
+                message: downMessage(reason) + " " + howToStart(launchAgent), action: action(for: launchAgent))
+        }
+    }
+
+    /// Plain Git keeps working with the service down, and the app never starts it by itself.
+    /// With a registered agent the button is the way; otherwise the daemon is started by hand.
+    static func howToStart(_ agent: LaunchAgentStatus) -> String {
+        let git = "Git keeps working normally in the meantime."
+        switch agent {
+        case .notRegistered: return "\(git) Choose Start service to run it at login, or start it yourself."
+        case .requiresApproval: return "\(git) Approve it in System Settings, or start it yourself."
+        case .enabled: return "\(git) It should start on its own; if it does not, start it yourself."
+        case .notFound: return "\(git) To start it, run `treepoold` in a terminal."
         }
     }
 

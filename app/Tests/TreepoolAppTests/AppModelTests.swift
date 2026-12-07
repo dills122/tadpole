@@ -67,7 +67,7 @@ final class AppModelTests: XCTestCase {
         }
         let banner = try? XCTUnwrap(model.banner)
         XCTAssertEqual(banner?.severity, .error)
-        XCTAssertEqual(banner?.title, "Treepool service is not running")
+        XCTAssertEqual(banner?.title, "Tadpole service is not running")
         XCTAssertEqual(banner?.action, .startService)
         XCTAssertNil(model.status)
         await model.stop()
@@ -150,5 +150,19 @@ final class ConnectionBannerTests: XCTestCase {
     func testConnectingShowsAnInfoBanner() {
         XCTAssertEqual(ConnectionBanner.make(state: .connecting(attempt: 0), launchAgent: .enabled)?.severity, .info)
         XCTAssertEqual(ConnectionBanner.make(state: .idle, launchAgent: .enabled)?.title, "Connecting")
+    }
+
+    func testTheDownBannerSaysHowToStartTheServiceInEveryLaunchAgentState() {
+        let down = ConnectionState.daemonDown(.socketMissing, attempt: 1)
+        let manual = ConnectionBanner.make(state: down, launchAgent: .notFound)
+        XCTAssertNil(manual?.action, "no button when there is nothing to register")
+        XCTAssertTrue(manual?.message.contains("`treepoold`") == true)
+        XCTAssertTrue(manual?.message.contains("Git keeps working") == true)
+        let registrable = ConnectionBanner.make(state: down, launchAgent: .notRegistered)
+        XCTAssertEqual(registrable?.action, .startService)
+        XCTAssertTrue(registrable?.message.contains("Start service") == true)
+        let approval = ConnectionBanner.make(state: down, launchAgent: .requiresApproval)
+        XCTAssertEqual(approval?.action, .approveInSystemSettings)
+        XCTAssertTrue(ConnectionBanner.make(state: down, launchAgent: .enabled)?.message.contains("start it yourself") == true)
     }
 }

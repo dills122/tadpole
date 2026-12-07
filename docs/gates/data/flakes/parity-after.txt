@@ -1,0 +1,16 @@
+parity-after run=1 rc=0 load1=29.58 secs=52
+parity-after run=2 rc=0 load1=45.46 secs=49
+parity-after run=3 rc=0 load1=40.58 secs=47
+parity-after run=4 rc=0 load1=39.77 secs=54
+parity-after run=5 rc=0 load1=33.24 secs=42
+parity-after run=6 rc=0 load1=27.20 secs=51
+parity-after run=7 rc=0 load1=27.94 secs=50
+parity-after run=8 rc=0 load1=28.87 secs=56
+parity-after run=9 rc=0 load1=27.63 secs=52
+parity-after run=10 rc=0 load1=29.64 secs=55
+parity-after run=11 rc=0 load1=28.48 secs=41
+parity-after run=12 rc=0 load1=29.94 secs=49
+parity-after run=13 rc=0 load1=26.70 secs=52
+parity-after run=14 rc=0 load1=22.31 secs=49
+parity-after run=15 rc=0 load1=21.31 secs=38
+parity-after SUMMARY runs=15 failures=0 cpu=12 disk=2

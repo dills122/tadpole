@@ -1,0 +1,465 @@
+//! Every CLI command against a golden-replay daemon (the stub's answers) on a temp socket.
+
+mod support;
+
+use serde_json::{json, Value};
+use support::{golden, treepool, Daemon};
+
+fn params_of_golden(name: &str) -> Value {
+    golden(name)["params"].clone()
+}
+
+#[test]
+fn every_command_sends_the_golden_request() {
+    let d = Daemon::start();
+    let s = &d.socket;
+    assert_eq!(
+        treepool(
+            s,
+            &["enroll", "/Users/dev/code/acme-web-worktrees/fix-login"],
+            None
+        )
+        .code,
+        0
+    );
+    assert_eq!(treepool(s, &["pause", "repo_a1b2c3"], None).code, 0);
+    assert_eq!(treepool(s, &["resume", "repo_a1b2c3"], None).code, 0);
+    assert_eq!(treepool(s, &["release", "repo_a1b2c3"], None).code, 0);
+    assert_eq!(treepool(s, &["status"], None).code, 0);
+    assert_eq!(treepool(s, &["inventory", "repo_a1b2c3"], None).code, 0);
+
+    assert_eq!(
+        d.params_of("repos.enroll"),
+        params_of_golden("repos.enroll.request")
+    );
+    assert_eq!(
+        d.params_of("repos.pause"),
+        params_of_golden("repos.pause.request")
+    );
+    assert_eq!(
+        d.params_of("repos.resume"),
+        params_of_golden("repos.resume.request")
+    );
+    assert_eq!(
+        d.params_of("repos.remove"),
+        params_of_golden("repos.remove.request")
+    );
+    assert_eq!(
+        d.params_of("diagnostics.status"),
+        params_of_golden("diagnostics.status.request")
+    );
+    assert_eq!(
+        d.params_of("worktrees.list"),
+        params_of_golden("worktrees.list.request")
+    );
+    for r in d.seen() {
+        assert_eq!(r["jsonrpc"], "2.0");
+        assert_eq!(r["treepool"], "treepool/0");
+        assert!(r["id"].is_number());
+    }
+}
+
+#[test]
+fn status_text_and_json() {
+    let d = Daemon::start();
+    let text = treepool(&d.socket, &["status"], None);
+    assert_eq!(text.code, 0, "{}", text.stderr);
+    for want in [
+        "Tadpole service 0.0.0 (process 4242), running for 6h 30m",
+        "Registry: ok (schema 1)",
+        "Repositories: 2. Worktrees: 5 (managed 2, pending 1, missed 1, unmanaged 1, unknown 0)",
+        "/  online, APFS, 182.4 GB free",
+        "/Volumes/Work  offline",
+        "codex-desktop  missed",
+        "Needs attention:",
+        "missed coverage, repository repo_a1b2c3, worktree wt_feat04",
+    ] {
+        assert!(
+            text.stdout.contains(want),
+            "missing {want:?} in:\n{}",
+            text.stdout
+        );
+    }
+    let json = treepool(&d.socket, &["--json", "status"], None);
+    assert_eq!(json.code, 0);
+    assert_eq!(json.json(), golden("diagnostics.status.response")["result"]);
+}
+
+#[test]
+fn enroll_new_and_already_enrolled() {
+    let d = Daemon::start();
+    let already = treepool(&d.socket, &["enroll", "/Users/dev/code/acme-web"], None);
+    assert_eq!(already.code, 0);
+    assert!(already.stdout.contains("acme-web is already enrolled"));
+
+    let mut fresh = golden("repos.enroll.response")["result"].clone();
+    fresh["already_enrolled"] = json!(false);
+    d.override_result("repos.enroll", fresh);
+    let out = treepool(&d.socket, &["enroll", "/Users/dev/code/acme-web"], None);
+    assert!(out.stdout.contains("Enrolled acme-web."), "{}", out.stdout);
+}
+
+#[test]
+fn enroll_defaults_to_the_current_directory_and_sends_it_absolute() {
+    let d = Daemon::start();
+    let tmp = tempfile::tempdir().unwrap();
+    let run = treepool(&d.socket, &["enroll"], Some(tmp.path()));
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let sent = d.params_of("repos.enroll")["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(sent, tmp.path().canonicalize().unwrap().to_str().unwrap());
+    // A relative path is made absolute against the working directory.
+    std::fs::create_dir(tmp.path().join("sub")).unwrap();
+    treepool(&d.socket, &["enroll", "sub"], Some(tmp.path()));
+    let sent = d
+        .seen()
+        .iter()
+        .rfind(|r| r["method"] == "repos.enroll")
+        .unwrap()["params"]["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        sent,
+        tmp.path()
+            .join("sub")
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
+}
+
+#[test]
+fn enroll_not_a_repository_is_explained_and_exits_4() {
+    let d = Daemon::start();
+    d.force_error("repos.enroll", "repos.enroll.error.not_a_repository");
+    let run = treepool(&d.socket, &["enroll", "/Users/dev/Documents"], None);
+    assert_eq!(run.code, 4);
+    assert!(run
+        .stderr
+        .contains("The path is not inside a Git repository."));
+    assert!(run.stderr.contains("Give a path inside a Git repository."));
+    assert!(run.stdout.is_empty());
+}
+
+#[test]
+fn pause_resume_release_find_the_repository_by_id_name_or_path() {
+    let d = Daemon::start();
+    for reference in [
+        "repo_a1b2c3",
+        "acme-web",
+        "/Users/dev/code/acme-web/src/deep",
+    ] {
+        let run = treepool(&d.socket, &["pause", reference], None);
+        assert_eq!(run.code, 0, "{reference}: {}", run.stderr);
+        assert!(run.stdout.contains("Paused acme-web."), "{}", run.stdout);
+    }
+    let sent: Vec<Value> = d
+        .seen()
+        .into_iter()
+        .filter(|r| r["method"] == "repos.pause")
+        .map(|r| r["params"]["repo_id"].clone())
+        .collect();
+    assert_eq!(sent, vec![json!("repo_a1b2c3"); 3]);
+
+    let resume = treepool(&d.socket, &["resume", "acme-web"], None);
+    assert_eq!(resume.code, 0);
+    assert!(resume.stdout.contains("Resumed acme-web."));
+    let release = treepool(&d.socket, &["release", "acme-web"], None);
+    assert_eq!(release.code, 0);
+    assert!(
+        release.stdout.contains("Released acme-web"),
+        "{}",
+        release.stdout
+    );
+    assert!(release.stdout.contains("3 worktrees released"));
+    assert!(release.stdout.contains("Nothing was deleted."));
+}
+
+#[test]
+fn resume_says_when_a_recheck_started() {
+    let d = Daemon::start();
+    let mut result = golden("repos.resume.response")["result"].clone();
+    result["reconcile_started"] = json!(true);
+    d.override_result("repos.resume", result);
+    let run = treepool(&d.socket, &["resume", "acme-web"], None);
+    assert!(run.stdout.contains("re-checking"), "{}", run.stdout);
+}
+
+#[test]
+fn unknown_repository_is_refused_before_any_change() {
+    let d = Daemon::start();
+    let run = treepool(&d.socket, &["release", "nope"], None);
+    assert_eq!(run.code, 4);
+    assert!(run
+        .stderr
+        .contains("does not know a repository called `nope`"));
+    assert!(!d.seen_methods().contains(&"repos.remove".to_string()));
+    // No argument means "the repository I am standing in".
+    let tmp = tempfile::tempdir().unwrap();
+    let here = treepool(&d.socket, &["pause"], Some(tmp.path()));
+    assert_eq!(here.code, 4);
+    assert!(here.stderr.contains("containing"));
+    assert!(!d.seen_methods().contains(&"repos.pause".to_string()));
+}
+
+#[test]
+fn ambiguous_name_asks_for_an_id() {
+    let d = Daemon::start();
+    let mut list = golden("repos.list.response")["result"].clone();
+    list["repos"][1]["display_name"] = json!("acme-web");
+    d.override_result("repos.list", list);
+    let run = treepool(&d.socket, &["pause", "acme-web"], None);
+    assert_eq!(run.code, 2);
+    assert!(
+        run.stderr.contains("repo_a1b2c3, repo_d4e5f6"),
+        "{}",
+        run.stderr
+    );
+    assert!(!d.seen_methods().contains(&"repos.pause".to_string()));
+}
+
+#[test]
+fn release_busy_keeps_the_repository_and_names_the_worktrees() {
+    let d = Daemon::start();
+    d.force_error("repos.remove", "repos.remove.error.busy");
+    let run = treepool(&d.socket, &["release", "acme-web"], None);
+    assert_eq!(run.code, 4);
+    assert!(run.stderr.contains("The repository stays registered."));
+    assert!(run.stderr.contains("wt_feat02"));
+    assert!(run.stderr.contains("Close it, then try again."));
+}
+
+#[test]
+fn release_low_space_and_resume_volume_unavailable_are_explained() {
+    let d = Daemon::start();
+    d.force_error("repos.remove", "repos.remove.error.low_space");
+    let run = treepool(&d.socket, &["release", "acme-web"], None);
+    assert_eq!(run.code, 4);
+    assert!(run.stderr.contains("Free some disk space"));
+    d.force_error("repos.resume", "repos.resume.error.volume_unavailable");
+    let run = treepool(&d.socket, &["resume", "acme-web"], None);
+    assert_eq!(run.code, 4);
+    assert!(run.stderr.contains("Reconnect the volume"));
+}
+
+#[test]
+fn inventory_lists_every_repository_and_worktree() {
+    let d = Daemon::start();
+    let run = treepool(&d.socket, &["inventory"], None);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    for want in [
+        "acme-web (repo_a1b2c3): enabled, available, 5 worktrees",
+        "renderer (repo_d4e5f6): paused, volume offline",
+        "fix-login",
+        "wt_feat02",
+        "pending (busy process)",
+        "(detached)",
+        "ready to remove",
+        "48.0 MB",
+    ] {
+        assert!(
+            run.stdout.contains(want),
+            "missing {want:?} in:\n{}",
+            run.stdout
+        );
+    }
+    // The second repository has no worktrees in the golden answer.
+    assert!(run.stdout.contains("(no worktrees listed)"));
+    assert_eq!(d.params_of("worktrees.list"), json!({}));
+}
+
+#[test]
+fn inventory_json_has_repos_and_worktrees() {
+    let d = Daemon::start();
+    let run = treepool(&d.socket, &["--json", "inventory", "acme-web"], None);
+    assert_eq!(run.code, 0);
+    let doc = run.json();
+    assert_eq!(doc["repos"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["repos"][0]["id"], "repo_a1b2c3");
+    assert_eq!(
+        doc["worktrees"],
+        golden("worktrees.list.response")["result"]["worktrees"]
+    );
+    assert_eq!(
+        d.params_of("worktrees.list"),
+        json!({"repo_id": "repo_a1b2c3"})
+    );
+}
+
+#[test]
+fn inventory_never_shows_missing_space_as_zero() {
+    let d = Daemon::start();
+    let mut list = golden("worktrees.list.response")["result"].clone();
+    list["worktrees"][1]["space"] = json!({
+        "shared_bytes": null, "private_bytes": null, "estimated_reclaimable_bytes": null});
+    d.override_result("worktrees.list", list);
+    let run = treepool(&d.socket, &["inventory", "acme-web"], None);
+    let line = run
+        .stdout
+        .lines()
+        .find(|l| l.contains("wt_feat01"))
+        .unwrap();
+    assert!(line.contains("unknown"), "{line}");
+    assert!(!line.contains(" 0 B"), "{line}");
+}
+
+#[test]
+fn inventory_with_no_repositories_says_how_to_start() {
+    let d = Daemon::start();
+    d.override_result("repos.list", json!({"repos": [], "volumes": []}));
+    d.override_result("worktrees.list", json!({"worktrees": []}));
+    let run = treepool(&d.socket, &["inventory"], None);
+    assert_eq!(run.code, 0);
+    assert!(run
+        .stdout
+        .contains("No repositories are enrolled yet. Run `treepool enroll`"));
+}
+
+#[test]
+fn doctor_reports_attention_and_exits_5() {
+    let d = Daemon::start();
+    let run = treepool(&d.socket, &["doctor"], None);
+    assert_eq!(run.code, 5, "{}", run.stdout);
+    assert!(run.stdout.contains("[ok  ] service: running"));
+    assert!(run.stdout.contains("[ok  ] protocol: treepool/0"));
+    assert!(run.stdout.contains("[ok  ] registry"));
+    assert!(run
+        .stdout
+        .contains("[look] volumes: /Volumes/Work is offline"));
+    assert!(run
+        .stdout
+        .contains("[look] repositories: renderer is volume offline"));
+    assert!(run.stdout.contains("[look] attention: missed coverage"));
+    assert!(run.stdout.contains("Something needs a look"));
+    let doc = treepool(&d.socket, &["--json", "doctor"], None);
+    assert_eq!(doc.code, 5);
+    assert_eq!(doc.json()["ok"], false);
+}
+
+#[test]
+fn doctor_all_clear_exits_0() {
+    let d = Daemon::start();
+    let mut status = golden("diagnostics.status.response")["result"].clone();
+    status["attention"] = json!([]);
+    status["volumes"] = json!([status["volumes"][0].clone()]);
+    d.override_result("diagnostics.status", status);
+    let mut list = golden("repos.list.response")["result"].clone();
+    list["repos"] = json!([list["repos"][0].clone()]);
+    d.override_result("repos.list", list);
+    let run = treepool(&d.socket, &["doctor"], None);
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    assert!(run.stdout.contains("Everything checks out."));
+    assert_eq!(
+        treepool(&d.socket, &["--json", "doctor"], None).json()["ok"],
+        true
+    );
+}
+
+#[test]
+fn doctor_fails_on_a_protocol_mismatch_and_a_bad_registry() {
+    let d = Daemon::start();
+    let mut status = golden("diagnostics.status.response")["result"].clone();
+    status["api_version"] = json!("treepool/9");
+    status["registry"]["state"] = json!("corrupt");
+    d.override_result("diagnostics.status", status);
+    let run = treepool(&d.socket, &["doctor"], None);
+    assert_eq!(run.code, 5);
+    assert!(run.stdout.contains("[FAIL] protocol"));
+    assert!(run.stdout.contains("[FAIL] registry"));
+}
+
+#[test]
+fn not_implemented_from_an_older_daemon_is_explained() {
+    let d = Daemon::start();
+    d.force_error("repos.list", "rpc.error.not_implemented");
+    let run = treepool(&d.socket, &["pause", "acme-web"], None);
+    assert_eq!(run.code, 4);
+    assert!(
+        run.stderr.contains("does not support that yet"),
+        "{}",
+        run.stderr
+    );
+    let doctor = treepool(&d.socket, &["doctor"], None);
+    assert_eq!(doctor.code, 5);
+    assert!(doctor
+        .stdout
+        .contains("[look] repositories: could not list them"));
+}
+
+#[test]
+fn json_errors_go_to_stdout_with_the_same_exit_code() {
+    let d = Daemon::start();
+    d.force_error("repos.remove", "repos.remove.error.busy");
+    let run = treepool(&d.socket, &["--json", "release", "acme-web"], None);
+    assert_eq!(run.code, 4);
+    assert!(run.stderr.is_empty());
+    let doc = run.json();
+    assert_eq!(doc["error"]["kind"], "busy");
+    assert_eq!(doc["error"]["exit_code"], 4);
+    assert_eq!(doc["error"]["details"]["worktree_ids"][0], "wt_feat02");
+}
+
+#[test]
+fn unreadable_replies_exit_1() {
+    let d = Daemon::start();
+    d.reply_raw("diagnostics.status", "this is not json");
+    let run = treepool(&d.socket, &["status"], None);
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("did not answer as expected"));
+    d.reply_raw("diagnostics.status", r#"{"jsonrpc":"2.0","id":null}"#);
+    assert_eq!(treepool(&d.socket, &["status"], None).code, 1);
+}
+
+#[test]
+fn doctor_on_a_service_that_cannot_report_status_exits_5_not_4() {
+    let d = Daemon::start();
+    d.force_error("diagnostics.status", "rpc.error.not_implemented");
+    let run = treepool(&d.socket, &["doctor"], None);
+    assert_eq!(run.code, 5, "{}", run.stdout);
+    assert!(run.stdout.contains("[FAIL] service"));
+    assert!(run.stdout.contains("does not support that yet"));
+}
+
+#[test]
+fn a_path_inside_a_linked_worktree_finds_its_repository() {
+    let d = Daemon::start();
+    // The golden worktrees live outside the primary checkout.
+    for reference in [
+        "/Users/dev/code/acme-web-worktrees/agent-7",
+        "/Users/dev/code/acme-web-worktrees/agent-7/src/deep",
+    ] {
+        let run = treepool(&d.socket, &["pause", reference], None);
+        assert_eq!(run.code, 0, "{reference}: {}", run.stderr);
+        assert!(run.stdout.contains("Paused acme-web."), "{}", run.stdout);
+    }
+    let sent = d.params_of("repos.pause");
+    assert_eq!(sent, json!({"repo_id": "repo_a1b2c3"}));
+    // A sibling that is not a worktree still does not match.
+    let run = treepool(
+        &d.socket,
+        &["pause", "/Users/dev/code/acme-web-worktrees"],
+        None,
+    );
+    assert_eq!(run.code, 4);
+}
+
+#[test]
+fn a_daemon_that_cannot_list_worktrees_leaves_a_clean_not_found() {
+    let d = Daemon::start();
+    d.force_error("worktrees.list", "rpc.error.not_implemented");
+    let run = treepool(
+        &d.socket,
+        &["pause", "/Users/dev/code/acme-web-worktrees/agent-7"],
+        None,
+    );
+    assert_eq!(run.code, 4);
+    assert!(
+        run.stderr.contains("does not know a repository containing"),
+        "{}",
+        run.stderr
+    );
+}

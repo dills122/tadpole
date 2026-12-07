@@ -8,6 +8,7 @@ let package = Package(
         .library(name: "TreepoolClient", targets: ["TreepoolClient"]),
         .library(name: "TreepoolRepos", targets: ["TreepoolRepos"]),
         .library(name: "TreepoolWorktrees", targets: ["TreepoolWorktrees"]),
+        .library(name: "TreepoolEnroll", targets: ["TreepoolEnroll"]),
         .library(name: "TreepoolApp", targets: ["TreepoolApp"]),
         .executable(name: "TreepoolMenuBar", targets: ["TreepoolMenuBar"]),
     ],
@@ -18,12 +19,18 @@ let package = Package(
         .target(name: "TreepoolRepos", dependencies: ["TreepoolClient"], path: "Sources/Repos"),
         // Item 3.3: repository and worktree view and its presentation model.
         .target(name: "TreepoolWorktrees", dependencies: ["TreepoolClient", "TreepoolRepos"], path: "Sources/Worktrees"),
+        // Item 3.4: enroll, pause, resume, remove dialogs and honest launcher coverage wording.
+        .target(name: "TreepoolEnroll", dependencies: ["TreepoolClient", "TreepoolRepos"], path: "Sources/Enroll"),
         // Item 3.1: SwiftUI views and the app model. Main/ is the executable below.
         .target(
             name: "TreepoolApp",
             dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolWorktrees"],
             path: "Sources/App",
-            exclude: ["Main"]
+            exclude: ["Main"],
+            // Plain PNGs for the menu bar template and the in-app mark (docs/brand.md).
+            // Not an asset catalog: `swift build` copies .xcassets without compiling it.
+            // The full catalog and the AppIcon live in docs/brand/macos/ for item 6.1a.
+            resources: [.process("Resources")]
         ),
         .executableTarget(
             name: "TreepoolMenuBar",
@@ -41,7 +48,7 @@ let package = Package(
             name: "TreepoolClientTests",
             // TreepoolApp and TreepoolRepos: AppWiringTests drives AppModel end to end
             // against the golden-serving TestDaemon that lives in this target.
-            dependencies: ["TreepoolClient", "TreepoolApp", "TreepoolRepos", "TreepoolWorktrees"],
+            dependencies: ["TreepoolClient", "TreepoolApp", "TreepoolRepos", "TreepoolWorktrees", "TreepoolEnroll"],
             path: "Tests/TreepoolClientTests"
         ),
         .testTarget(
@@ -55,6 +62,11 @@ let package = Package(
             dependencies: ["TreepoolWorktrees", "TreepoolClient"],
             path: "Tests/TreepoolWorktreesTests",
             exclude: ["Snapshots"]
+        ),
+        .testTarget(
+            name: "TreepoolEnrollTests",
+            dependencies: ["TreepoolEnroll", "TreepoolRepos", "TreepoolClient"],
+            path: "Tests/TreepoolEnrollTests"
         ),
         .testTarget(
             name: "TreepoolAppTests",

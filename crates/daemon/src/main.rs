@@ -1,7 +1,12 @@
 //! The `treepoold` background service.
 
-#[allow(dead_code)] // Wired into repos.enroll, pause and resume once their results exist.
+#[allow(dead_code)]
+// Wired into the daemon's startup with the reconcile loop; nothing calls it yet.
+mod coverage;
+#[allow(dead_code)] // confirm_move and allows_new_work are not exposed over RPC yet.
 mod enroll;
+#[allow(dead_code)] // read is for tests and the shim; the daemon only writes.
+mod marker;
 #[allow(dead_code)] // Wired into the daemon's startup once the service owns a shared registry.
 mod reconcile;
 #[allow(dead_code)] // Wired into the server by item 2.2; handlers use more of it over time.
@@ -81,7 +86,15 @@ fn run(config: Config) -> Result<(), String> {
         server::API_VERSION,
         config.socket.display()
     );
-    Arc::new(server::Server::new(registry)).serve(listener);
+    // The socket path is reported by diagnostics.status; the schema wants it absolute.
+    let socket = std::path::absolute(&config.socket).unwrap_or_else(|_| config.socket.clone());
+    let server = server::Server::new(registry).with_socket_path(socket);
+    // Make every repository's shim marker agree with the registry before serving.
+    let failed = server.sync_markers();
+    if failed > 0 {
+        eprintln!("treepoold: {failed} repository marker(s) could not be written");
+    }
+    Arc::new(server).serve(listener);
     Ok(())
 }
 

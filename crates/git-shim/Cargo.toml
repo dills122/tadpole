@@ -16,8 +16,8 @@ workspace = true
 
 [dependencies]
 libc = "0.2.191"
+treepool-core = { path = "../core" }
 
 [dev-dependencies]
 tempfile = "3"
-treepool-core = { path = "../core" }
 treepool-conformance = { path = "../conformance" }

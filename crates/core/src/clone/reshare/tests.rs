@@ -54,6 +54,56 @@ struct Setup {
     fx: Fx,
     b: CloneBackend,
     view: ViewHandle,
+    _gate: Gate,
+}
+
+/// Keeps two kinds of test apart. A child parked before its `exec` (see
+/// `Lingering`) holds a copy of every descriptor open in the process at its
+/// fork, for as long as it is parked; every other test here must not have a
+/// file open then, or its file looks held for the whole time. Ordinary tests
+/// hold the gate shared for their life, the parking tests hold it exclusively.
+/// (Other modules' tests fork too, but only for milliseconds and never hold
+/// these files; that is the transient the retries below absorb.)
+static FORK_GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+thread_local! {
+    static HOLDS_GATE_EXCLUSIVELY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+enum Gate {
+    Shared(#[allow(dead_code)] std::sync::RwLockReadGuard<'static, ()>),
+    /// This thread already holds the gate exclusively.
+    Covered,
+}
+
+impl Gate {
+    fn shared() -> Self {
+        if HOLDS_GATE_EXCLUSIVELY.get() {
+            Gate::Covered
+        } else {
+            Gate::Shared(
+                FORK_GATE
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+        }
+    }
+}
+
+struct ExclusiveGate(#[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>);
+
+fn exclusive_gate() -> ExclusiveGate {
+    let guard = FORK_GATE
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    HOLDS_GATE_EXCLUSIVELY.set(true);
+    ExclusiveGate(guard)
+}
+
+impl Drop for ExclusiveGate {
+    fn drop(&mut self) {
+        HOLDS_GATE_EXCLUSIVELY.set(false);
+    }
 }
 
 fn setup(label: &str, idle: IdleCheck) -> Setup {
@@ -66,7 +116,12 @@ fn setup(label: &str, idle: IdleCheck) -> Setup {
         b.create(&fx.detached("v"), &CreateOptions::default())
             .unwrap(),
     );
-    Setup { fx, b, view }
+    Setup {
+        fx,
+        b,
+        view,
+        _gate: Gate::shared(),
+    }
 }
 
 impl Setup {
@@ -187,6 +242,50 @@ fn set_hook(s: &Setup, f: impl Fn(Phase, &Path) + Send + Sync + 'static) {
     s.b.set_reshare_hook(Box::new(f));
 }
 
+/// How many fresh fixtures a scenario may use while the file looks held.
+///
+/// Why a file can look held for a moment: `reshare` scans every process's open
+/// files, and a test thread in this same binary may `fork` a child (`git`, a
+/// helper) while the file is open. Until that child `exec`s it holds a copy of
+/// every descriptor, and the scan rightly reports the file as held. The window
+/// is the time `Command::spawn` takes to return (fork to exec): measured at
+/// median 1.0 ms, p99 2.3 ms, max 6.1 ms over 1,600 spawns at load average 28
+/// to 31 (docs/gates/evidence/flakes.md [measured]). A fresh fixture takes far
+/// longer than that to build, so a second attempt is already outside the
+/// window; five is the bound. A holder that is really there (the next test)
+/// holds on every attempt, so the answer is never softened.
+const TRANSIENT_HOLD_ATTEMPTS: usize = 5;
+
+/// Runs `step` on a fresh fixture until its outcome is not `NotIdle`, at most
+/// `TRANSIENT_HOLD_ATTEMPTS` times, and returns the last fixture, outcome and
+/// what the step reported. A fresh fixture each time, not a second `reshare`
+/// on the same one: a refusal after the swap has already journaled it and
+/// changed ctime, and the callers assert the journal of exactly one operation.
+fn until_not_transiently_held<T>(
+    label: &str,
+    mut step: impl FnMut(&Setup, usize) -> (ReshareOutcome, T),
+) -> (Setup, ReshareOutcome, T) {
+    let mut attempt = 0;
+    loop {
+        let s = setup(label, yes());
+        let (out, extra) = step(&s, attempt);
+        attempt += 1;
+        let held = matches!(
+            out,
+            ReshareOutcome::Skipped {
+                reason: SkipReason::NotIdle
+            }
+        );
+        if !held || attempt == TRANSIENT_HOLD_ATTEMPTS {
+            if held {
+                eprintln!("{label}: still NotIdle after {attempt} fresh fixtures");
+            }
+            return (s, out, extra);
+        }
+        eprintln!("{label}: NotIdle on attempt {attempt}, trying a fresh fixture");
+    }
+}
+
 fn append(path: &Path, text: &[u8]) {
     let mut f = OpenOptions::new().append(true).open(path).unwrap();
     f.write_all(text).unwrap();
@@ -206,16 +305,17 @@ fn b_bytes() -> Vec<u8> {
 
 #[test]
 fn a_rewritten_copy_is_shared_again_and_nothing_is_left_behind() {
-    let s = setup("happy", yes());
-    let c = s.duplicate(A);
-    assert!(
-        !s.shares_with_main(A),
-        "the rewrite must have broken sharing"
-    );
-    let before = fs::metadata(s.path(A)).unwrap();
-    let main_before = fs::read(s.fx.main.join(A)).unwrap();
-
-    assert_eq!(s.reshare(&c), ReshareOutcome::Shared { bytes: 70_000 });
+    let (s, out, (before, main_before)) = until_not_transiently_held("happy", |s, _| {
+        let c = s.duplicate(A);
+        assert!(
+            !s.shares_with_main(A),
+            "the rewrite must have broken sharing"
+        );
+        let before = fs::metadata(s.path(A)).unwrap();
+        let main_before = fs::read(s.fx.main.join(A)).unwrap();
+        (s.reshare(&c), (before, main_before))
+    });
+    assert_eq!(out, ReshareOutcome::Shared { bytes: 70_000 });
 
     assert!(s.shares_with_main(A), "must share extents with the base");
     assert_eq!(fs::read(s.path(A)).unwrap(), a_bytes());
@@ -541,50 +641,126 @@ fn two_operations_on_one_view_never_overlap() {
 // Races inside the window (review focus 2 and 4): no lost write, no lost data
 // ---------------------------------------------------------------------------
 
+/// What one run of the held-writer scenario saw.
+struct HeldWriter {
+    out: ReshareOutcome,
+    /// Whether the swap began: the `BeforeSwap` hook ran, so the writer opened
+    /// the file. A refusal before that (the idle gate or the scan found the
+    /// file held) tested nothing about a write through a handle.
+    started: bool,
+    content: Vec<u8>,
+    leftovers: Vec<String>,
+}
+
 /// A writer that opened the file before the swap writes into the original
-/// after it: the swap is undone and the write is where the user expects it.
+/// after it. `before_reshare` runs just before the request (for a disturbance).
+fn held_writer_once(idle: IdleCheck, before_reshare: impl FnOnce(&Setup)) -> HeldWriter {
+    let s = setup("held-writer", idle);
+    let c = s.duplicate(A);
+    let target = s.path(A);
+    let fd: Arc<Mutex<Option<fs::File>>> = Arc::new(Mutex::new(None));
+    let started = Arc::new(AtomicBool::new(false));
+    let (f2, flag) = (Arc::clone(&fd), Arc::clone(&started));
+    set_hook(&s, move |phase, _| match phase {
+        Phase::BeforeSwap => {
+            flag.store(true, Ordering::SeqCst);
+            *f2.lock().unwrap() = Some(OpenOptions::new().append(true).open(&target).unwrap());
+        }
+        Phase::AfterSwap => {
+            f2.lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .write_all(b"<w1>")
+                .unwrap();
+        }
+        _ => {}
+    });
+    before_reshare(&s);
+    let out = s.reshare(&c);
+    let content = fs::read(s.path(A)).unwrap();
+    drop(fd.lock().unwrap().take());
+    HeldWriter {
+        out,
+        started: started.load(Ordering::SeqCst),
+        content,
+        leftovers: s.leftovers(),
+    }
+}
+
+/// `held_writer_once`, again on a fresh fixture while the request was refused
+/// as `NotIdle` before the swap began (see `TRANSIENT_HOLD_ATTEMPTS`). A
+/// refusal after the swap began is a result and is returned at once.
+fn held_writer(
+    make_idle: fn() -> IdleCheck,
+    mut before_reshare: impl FnMut(&Setup, usize),
+) -> HeldWriter {
+    let mut attempt = 0;
+    loop {
+        let run = held_writer_once(make_idle(), |s| before_reshare(s, attempt));
+        attempt += 1;
+        let refused_early = !run.started
+            && matches!(
+                run.out,
+                ReshareOutcome::Skipped {
+                    reason: SkipReason::NotIdle
+                }
+            );
+        if !refused_early || attempt == TRANSIENT_HOLD_ATTEMPTS {
+            return run;
+        }
+        eprintln!(
+            "held-writer: refused before the swap on attempt {attempt}, trying a fresh fixture"
+        );
+    }
+}
+
+fn assert_held_writer_undone(r: &HeldWriter) {
+    assert!(
+        r.started,
+        "refused before the swap on every attempt, nothing was tested: {:?}",
+        r.out
+    );
+    // The stat check and the open-file scan each catch it; either may report.
+    assert!(
+        matches!(
+            r.out,
+            ReshareOutcome::Skipped {
+                reason: SkipReason::ChangedDuringSwap | SkipReason::NotIdle
+            }
+        ),
+        "{:?}",
+        r.out
+    );
+    let mut want = a_bytes();
+    want.extend_from_slice(b"<w1>");
+    assert_eq!(r.content, want, "the write is in the file");
+    assert_eq!(r.leftovers, Vec::<String>::new());
+}
+
 #[test]
 fn a_write_through_a_handle_opened_before_the_swap_undoes_the_swap() {
-    for idle in [yes(), lenient()] {
-        let s = setup("held-writer", idle);
-        let c = s.duplicate(A);
-        let target = s.path(A);
-        let fd: Arc<Mutex<Option<fs::File>>> = Arc::new(Mutex::new(None));
-        let f2 = Arc::clone(&fd);
-        set_hook(&s, move |phase, _| match phase {
-            Phase::BeforeSwap => {
-                *f2.lock().unwrap() = Some(OpenOptions::new().append(true).open(&target).unwrap());
-            }
-            Phase::AfterSwap => {
-                f2.lock()
-                    .unwrap()
-                    .as_mut()
-                    .unwrap()
-                    .write_all(b"<w1>")
-                    .unwrap();
-            }
-            _ => {}
-        });
-        // The stat check and the open-file scan each catch it; either may report.
-        let out = s.reshare(&c);
-        assert!(
-            matches!(
-                out,
-                ReshareOutcome::Skipped {
-                    reason: SkipReason::ChangedDuringSwap | SkipReason::NotIdle
-                }
-            ),
-            "{out:?}"
-        );
-        let mut want = a_bytes();
-        want.extend_from_slice(b"<w1>");
-        assert_eq!(
-            fs::read(s.path(A)).unwrap(),
-            want,
-            "the write is in the file"
-        );
-        drop(fd.lock().unwrap().take());
-        assert_eq!(s.leftovers(), Vec::<String>::new());
+    for make_idle in [yes as fn() -> IdleCheck, lenient] {
+        assert_held_writer_undone(&held_writer(make_idle, |_, _| {}));
+    }
+}
+
+/// CI run 47744920787 failed this test with the outcome accepted but the write
+/// missing: the file was held for a moment (a forked child that had not
+/// `exec`'d), the request was refused before the swap, the hooks never ran,
+/// and nothing was written. Such a run is no evidence either way.
+#[test]
+fn a_refusal_before_the_swap_is_retried_not_judged_in_the_held_writer_scenario() {
+    let _alone = exclusive_gate();
+    let mut parked = Vec::new();
+    let r = held_writer(lenient, |s, attempt| {
+        if attempt == 0 {
+            parked.push(Lingering::start(&s.path(A)));
+        }
+    });
+    assert_held_writer_undone(&r);
+    for child in parked {
+        child.finish();
     }
 }
 
@@ -1010,9 +1186,11 @@ fn conflict_copies_are_kept_outside_the_worktree() {
 /// later `reset --hard` rewrites the file and the sharing is gone again.
 #[test]
 fn resharing_refreshes_the_index_so_reset_hard_keeps_the_sharing() {
-    let s = setup("refresh", yes());
-    let c = s.duplicate(A);
-    assert_eq!(s.reshare(&c), ReshareOutcome::Shared { bytes: 70_000 });
+    let (s, out, ()) = until_not_transiently_held("refresh", |s, _| {
+        let c = s.duplicate(A);
+        (s.reshare(&c), ())
+    });
+    assert_eq!(out, ReshareOutcome::Shared { bytes: 70_000 });
     s.fx.g(&s.view.path, &["reset", "--hard", "-q"]);
     assert!(
         s.shares_with_main(A),
@@ -1468,7 +1646,12 @@ fn disk_full_while_staging_the_copy_leaves_the_original() {
         b.create(&fx.detached("v"), &CreateOptions::default())
             .unwrap(),
     );
-    let s = Setup { fx, b, view };
+    let s = Setup {
+        fx,
+        b,
+        view,
+        _gate: Gate::shared(),
+    };
     let c = s.duplicate(A);
     let ino = fs::metadata(s.path(A)).unwrap().ino();
     // Fill the volume, then give back just enough for bookkeeping.
@@ -1537,7 +1720,12 @@ fn resharing_returns_the_duplicated_bytes_to_the_volume() {
         b.create(&fx.detached("v"), &CreateOptions::default())
             .unwrap(),
     );
-    let s = Setup { fx, b, view };
+    let s = Setup {
+        fx,
+        b,
+        view,
+        _gate: Gate::shared(),
+    };
     let baseline = vol.free_bytes().unwrap();
     let cands: Vec<Candidate> = files.iter().map(|(n, _)| s.duplicate(n)).collect();
     let duplicated = vol.free_bytes().unwrap();
@@ -1603,7 +1791,12 @@ fn the_default_policy_either_shares_or_refuses_cleanly() {
         b.create(&fx.detached("v"), &CreateOptions::default())
             .unwrap(),
     );
-    let s = Setup { fx, b, view };
+    let s = Setup {
+        fx,
+        b,
+        view,
+        _gate: Gate::shared(),
+    };
     let c = s.duplicate(A);
     // Let the settle period pass so only the process scan can refuse.
     std::thread::sleep(Duration::from_millis(5200));
@@ -1621,4 +1814,236 @@ fn the_default_policy_either_shares_or_refuses_cleanly() {
     );
     assert_eq!(s.leftovers(), Vec::<String>::new());
     assert_eq!(fs::read(s.path(A)).unwrap(), a_bytes());
+}
+
+// ---------------------------------------------------------------------------
+// A child that has forked but not yet exec'd holds the file
+// ---------------------------------------------------------------------------
+
+/// Re-asks until the file stops looking held, for at most one second (the
+/// measured fork-to-exec window is at most 6.1 ms, see
+/// `TRANSIENT_HOLD_ATTEMPTS`). For a scenario whose only claim is that the
+/// file ends up shared once a holder has gone: a fresh candidate each time,
+/// because a refusal after the swap changes ctime, so the old expectation no
+/// longer matches. Nothing here makes a persistent holder pass.
+fn reshare_once_not_held(s: &Setup, rel: &str) -> ReshareOutcome {
+    let started = Instant::now();
+    loop {
+        let out = s.reshare(&s.candidate(rel));
+        let held = matches!(
+            out,
+            ReshareOutcome::Skipped {
+                reason: SkipReason::NotIdle
+            }
+        );
+        if !held || started.elapsed() > Duration::from_secs(1) {
+            return out;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A forked child that has not exec'd yet, and holds `file` open.
+struct Lingering {
+    release: libc::c_int,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Lingering {
+    /// Forks a child that holds the descriptor `File::open` made (close on
+    /// exec, so only a pre-exec child keeps it) and stays before its exec until
+    /// `finish`. Returns once the child exists: it says so on a pipe from
+    /// `pre_exec`, and waits for the release on another, so no delay is
+    /// guessed in either direction.
+    fn start(file: &Path) -> Self {
+        use std::os::unix::process::CommandExt;
+        let f = fs::File::open(file).unwrap();
+        let pipe = || {
+            let mut fds = [0 as libc::c_int; 2];
+            // SAFETY: `fds` has room for the two descriptors `pipe` writes.
+            assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+            for fd in fds {
+                // SAFETY: valid descriptors just made.
+                unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+            }
+            (fds[0], fds[1])
+        };
+        let (ready_r, ready_w) = pipe();
+        let (release_r, release_w) = pipe();
+        let thread = std::thread::spawn(move || {
+            let mut cmd = std::process::Command::new("/usr/bin/true");
+            // SAFETY: only write(2) and read(2) between fork and exec.
+            unsafe {
+                cmd.pre_exec(move || {
+                    let mut byte = 0u8;
+                    libc::write(ready_w, b"x".as_ptr().cast(), 1);
+                    libc::read(release_r, (&raw mut byte).cast(), 1);
+                    Ok(())
+                });
+            }
+            let mut child = cmd.spawn().unwrap();
+            child.wait().unwrap();
+            drop(f);
+        });
+        let mut byte = 0u8;
+        // SAFETY: one byte into a one-byte buffer, from the pipe made above.
+        let got = unsafe { libc::read(ready_r, (&raw mut byte).cast(), 1) };
+        assert_eq!(got, 1, "the child never started");
+        // SAFETY: ours, and no longer needed by this thread.
+        unsafe {
+            libc::close(ready_r);
+            libc::close(ready_w);
+            libc::close(release_r);
+        }
+        Self {
+            release: release_w,
+            thread: Some(thread),
+        }
+    }
+
+    /// Lets the child exec and waits for it to be gone.
+    fn finish(self) {
+        drop(self);
+    }
+}
+
+/// A test that fails before `finish` must still release the child: a parked
+/// child holds the test binary's output pipe open, so cargo would wait for it
+/// for ever.
+impl Drop for Lingering {
+    fn drop(&mut self) {
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        // SAFETY: the write end of the release pipe, closed once here.
+        unsafe {
+            libc::write(self.release, b"x".as_ptr().cast(), 1);
+            libc::close(self.release);
+        }
+        let _ = thread.join();
+    }
+}
+
+/// The mechanism behind the intermittent `Skipped { NotIdle }` (CI run
+/// 47731580237): the gate is right, the file is held, for a moment.
+#[test]
+fn a_forked_child_that_has_not_exec_d_yet_makes_the_file_look_held_then_not() {
+    let _alone = exclusive_gate();
+    let s = setup("forked", yes());
+    let c = s.duplicate(A);
+    let child = Lingering::start(&s.path(A));
+    assert_eq!(
+        s.reshare(&c),
+        ReshareOutcome::Skipped {
+            reason: SkipReason::NotIdle
+        },
+        "a pre-exec child holds a copy of the descriptor"
+    );
+    untouched(&s, A, &c);
+    child.finish();
+    assert_eq!(
+        reshare_once_not_held(&s, A),
+        ReshareOutcome::Shared { bytes: 70_000 }
+    );
+}
+
+#[test]
+fn a_hold_that_goes_away_costs_one_fresh_fixture_not_a_failure() {
+    let _alone = exclusive_gate();
+    let mut children = Vec::new();
+    let (s, out, c) = until_not_transiently_held("transient", |s, attempt| {
+        let c = s.duplicate(A);
+        if attempt == 0 {
+            children.push(Lingering::start(&s.path(A)));
+        }
+        (s.reshare(&c), c)
+    });
+    assert_eq!(out, ReshareOutcome::Shared { bytes: 70_000 }, "{c:?}");
+    assert!(s.shares_with_main(A));
+    for child in children {
+        child.finish();
+    }
+}
+
+#[test]
+fn a_hold_that_stays_is_still_reported_after_every_attempt() {
+    struct Reaper(Vec<std::process::Child>);
+    impl Drop for Reaper {
+        fn drop(&mut self) {
+            for c in &mut self.0 {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+    let mut reaper = Reaper(Vec::new());
+    let mut attempts = 0;
+    let (_s, out, ()) = until_not_transiently_held("persistent", |s, _| {
+        attempts += 1;
+        let c = s.duplicate(A);
+        reaper.0.push(
+            std::process::Command::new("/bin/sleep")
+                .arg("300")
+                .stdin(fs::File::open(s.path(A)).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        (s.reshare(&c), ())
+    });
+    assert_eq!(attempts, TRANSIENT_HOLD_ATTEMPTS);
+    assert_eq!(
+        out,
+        ReshareOutcome::Skipped {
+            reason: SkipReason::NotIdle
+        },
+        "a real holder must never be softened"
+    );
+}
+
+/// Measurement, not a check: how long a child stays between `fork` and `exec`,
+/// which is how long it holds a copy of every descriptor the process has open.
+/// `Command::spawn` returns only after the exec, so its latency is that
+/// window. Four threads spawn `git --version` 400 times each (the way
+/// `Fx::g` does: own directory, cleared environment). Run on purpose, under
+/// load, and keep the output:
+/// `cargo test -p treepool-core --lib measure_fork_to_exec_window -- --ignored --nocapture`
+#[test]
+#[ignore = "measurement; run on purpose and record the load average"]
+fn measure_fork_to_exec_window() {
+    let dir = std::env::temp_dir();
+    let all: Vec<Vec<f64>> = std::thread::scope(|sc| {
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                sc.spawn(|| {
+                    let mut ms = Vec::new();
+                    for _ in 0..400 {
+                        let t = Instant::now();
+                        let mut c = std::process::Command::new("/usr/bin/git")
+                            .current_dir(&dir)
+                            .env_clear()
+                            .env("PATH", "/usr/bin:/bin")
+                            .arg("--version")
+                            .stdout(std::process::Stdio::null())
+                            .spawn()
+                            .unwrap();
+                        ms.push(t.elapsed().as_secs_f64() * 1000.0);
+                        c.wait().unwrap();
+                    }
+                    ms
+                })
+            })
+            .collect();
+        workers.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut v: Vec<f64> = all.into_iter().flatten().collect();
+    v.sort_by(f64::total_cmp);
+    let q = |p: f64| v[((v.len() - 1) as f64 * p) as usize];
+    eprintln!(
+        "fork-to-exec ms: n={} median={:.1} p99={:.1} p999={:.1} max={:.1}",
+        v.len(),
+        q(0.5),
+        q(0.99),
+        q(0.999),
+        v[v.len() - 1]
+    );
 }

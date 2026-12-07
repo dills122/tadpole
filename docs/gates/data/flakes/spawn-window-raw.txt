@@ -1,0 +1,4 @@
+# Temporary test (since committed as the ignored `measure_fork_to_exec_window`), printed at load average 28.36 to 31.30,
+# host shared with other workers, no burners of mine running. 4 threads x 400 `git --version` spawns.
+# [measured]
+DIAG spawn-to-exec ms n=1600 median=1.0 p99=2.3 p999=3.8 max=6.1

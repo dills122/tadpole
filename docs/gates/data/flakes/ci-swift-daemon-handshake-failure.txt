@@ -1,0 +1,6 @@
+# CI run 47743274031 (PR #66) attempt 1, DaemonClientTests flake, lines verbatim (with their log line numbers)
+955:check	scripts/check.sh	2026-12-07T03:40:13.5515610Z Test Case '-[TreepoolClientTests.DaemonClientTests testDaemonClosingDuringTheHandshakeFailsFastNotAfterTheRequestTimeout]' started.
+956:check	scripts/check.sh	2026-12-07T03:40:13.5516720Z /Users/runner/work/treepool/treepool/app/Tests/TreepoolClientTests/DaemonClientTests.swift:332: error: -[TreepoolClientTests.DaemonClientTests testDaemonClosingDuringTheHandshakeFailsFastNotAfterTheRequestTimeout] : failed - timed out waiting for stream value
+957:check	scripts/check.sh	2026-12-07T03:40:13.5518620Z /Users/runner/work/treepool/treepool/app/Tests/TreepoolClientTests/DaemonClientTests.swift:13: error: -[TreepoolClientTests.DaemonClientTests testDaemonClosingDuringTheHandshakeFailsFastNotAfterTheRequestTimeout] : failed: caught error: "the daemon did not answer in time"
+958:check	scripts/check.sh	2026-12-07T03:40:13.5520120Z Test Case '-[TreepoolClientTests.DaemonClientTests testDaemonClosingDuringTheHandshakeFailsFastNotAfterTheRequestTimeout]' failed (2.302 seconds).
+992:check	scripts/check.sh	2026-12-07T03:40:13.5541080Z 	 Executed 23 tests, with 2 failures (1 unexpected) in 3.791 (3.798) seconds

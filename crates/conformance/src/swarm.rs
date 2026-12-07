@@ -15,7 +15,9 @@
 //! ([`StorageBackend::create_view`]). **The git-shim (item 1.6) is not wired to
 //! the backend yet, so no shim is involved and the bypass rate is measured in
 //! process**: a request the backend delegates to plain Git comes back from
-//! `create_view` as an error that says so, and is counted as a bypass.
+//! `create_view` as `CreateOutcome::Delegate(reason)`. It is counted as a bypass
+//! under its typed reason (the per-reason tally is where the Gate 1 delegate
+//! rate comes from) and, as before, is not a win.
 //!
 //! Each scenario builds two arms from the same fixture: `oracle`, whose
 //! worktrees are made by [`PlainGit`], and `subject`, made by the backend under
@@ -58,7 +60,8 @@ use treepool_core::backend::StorageBackend;
 use treepool_core::clone::backend::{CloneBackend, PathRepoResolver};
 use treepool_core::git::Git;
 use treepool_core::types::{
-    BackendError, CommitId, Coverage, CreateRequest, RepoId, Target, ViewHandle,
+    BackendError, CommitId, Coverage, CreateOutcome, CreateRequest, DelegateReason, RepoId, Target,
+    ViewHandle,
 };
 
 use crate::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale};
@@ -274,8 +277,8 @@ pub struct RequestRecord {
     pub branch: String,
     pub rival: bool,
     pub won: bool,
-    /// The backend handed the request back to plain Git.
-    pub bypassed: bool,
+    /// The backend handed the request back to plain Git, for this reason.
+    pub bypassed: Option<DelegateReason>,
     pub start_ms: f64,
     /// The backend call, from call to return. **Not** what an agent sees:
     /// use `ready_ms` for that.
@@ -306,8 +309,9 @@ pub struct ArmMetrics {
     pub requests: usize,
     pub wins: usize,
     pub rejected: usize,
-    /// Requests the backend handed back to plain Git (`create_view` said so).
-    pub bypassed: usize,
+    /// Requests the backend handed back to plain Git, tallied by the typed
+    /// reason `create_view` gave. The sum is the number of bypassed requests.
+    pub bypassed: BTreeMap<DelegateReason, u32>,
     /// One record per request, in request order.
     pub records: Vec<RequestRecord>,
     /// Milliseconds from the first request starting to the last returning.
@@ -386,6 +390,11 @@ impl ArmMetrics {
     }
 
     /// Distinct error texts of the rejected requests with their counts.
+    /// Requests handed back to plain Git, over every reason.
+    pub fn bypassed_total(&self) -> u32 {
+        self.bypassed.values().sum()
+    }
+
     pub fn rejection_reasons(&self) -> BTreeMap<String, usize> {
         let mut out = BTreeMap::new();
         for r in self.records.iter().filter(|r| !r.won) {
@@ -405,7 +414,12 @@ impl ArmMetrics {
             "requests": self.requests,
             "wins": self.wins,
             "rejected": self.rejected,
-            "bypassed": self.bypassed,
+            "bypassed": self.bypassed_total(),
+            "bypassed_by_reason": self
+                .bypassed
+                .iter()
+                .map(|(r, n)| (format!("{r:?}"), *n))
+                .collect::<BTreeMap<_, _>>(),
             "width_requested": self.width_requested,
             "max_in_flight": self.max_in_flight,
             "winners": {
@@ -440,7 +454,8 @@ impl ArmMetrics {
                 "branch": r.branch,
                 "rival": r.rival,
                 "won": r.won,
-                "bypassed": r.bypassed,
+                "bypassed": r.bypassed.is_some(),
+                "delegate_reason": r.bypassed.map(|d| format!("{d:?}")),
                 "start_ms": r.start_ms,
                 "call_ms": r.call_ms,
                 "ready_ms": r.ready_ms,
@@ -880,7 +895,7 @@ pub struct Attempt {
     pub branch: String,
     pub path: PathBuf,
     pub rival: bool,
-    pub result: Result<ViewHandle, BackendError>,
+    pub result: Result<CreateOutcome, BackendError>,
     /// The backend call alone.
     pub latency: Duration,
     /// Request to first clean `git status` in the new worktree (winners).
@@ -890,16 +905,26 @@ pub struct Attempt {
     ended: Instant,
 }
 
-/// Prefix of the error [`CloneBackend::create_view`] returns for a request it
-/// hands back to plain Git.
-const BYPASS_PREFIX: &str = "delegate to plain git";
-
 impl Attempt {
-    fn bypassed(&self) -> bool {
+    /// The request created a worktree. A delegation is not a win.
+    fn won(&self) -> bool {
+        matches!(self.result, Ok(CreateOutcome::Created(_)))
+    }
+
+    /// The reason the backend handed the request to plain Git, if it did.
+    fn bypassed(&self) -> Option<DelegateReason> {
         match &self.result {
-            Err(BackendError::InvalidRequest(m)) => m.contains(BYPASS_PREFIX),
-            Err(BackendError::Unsupported(_)) => true,
-            _ => false,
+            Ok(CreateOutcome::Delegate(r)) => Some(*r),
+            _ => None,
+        }
+    }
+
+    /// Why the request did not create a worktree, as text. `None` for a win.
+    fn failure_text(&self) -> Option<String> {
+        match &self.result {
+            Ok(CreateOutcome::Created(_)) => None,
+            Ok(CreateOutcome::Delegate(r)) => Some(format!("delegated to plain git: {r}")),
+            Err(e) => Some(e.to_string()),
         }
     }
 }
@@ -929,7 +954,7 @@ impl BurstRun {
     fn winners(&self) -> BTreeMap<String, &Attempt> {
         self.attempts
             .iter()
-            .filter(|a| a.result.is_ok())
+            .filter(|a| a.won())
             .map(|a| (a.branch.clone(), a))
             .collect()
     }
@@ -1133,11 +1158,11 @@ fn run_burst(
                     let ended = Instant::now();
                     in_flight.fetch_sub(1, Ordering::SeqCst);
                     let (ready, status_runs) = match &result {
-                        Ok(_) => {
+                        Ok(CreateOutcome::Created(_)) => {
                             let (clean, runs) = first_clean_status(git, &r.path);
                             (clean.then(|| started.elapsed()), runs)
                         }
-                        Err(_) => (None, 0),
+                        Ok(CreateOutcome::Delegate(_)) | Err(_) => (None, 0),
                     };
                     Attempt {
                         branch: r.branch.clone(),
@@ -1320,6 +1345,15 @@ fn cohort_stats(arm: &Arm, extra: &[PathBuf]) -> Option<CohortStats> {
     })
 }
 
+/// Delegated requests by their typed reason. The sum is the bypass count.
+fn tally_bypassed(records: &[RequestRecord]) -> BTreeMap<DelegateReason, u32> {
+    let mut tally = BTreeMap::new();
+    for reason in records.iter().filter_map(|r| r.bypassed) {
+        *tally.entry(reason).or_insert(0) += 1;
+    }
+    tally
+}
+
 fn metrics(
     backend: &dyn StorageBackend,
     arm: &Arm,
@@ -1334,19 +1368,19 @@ fn metrics(
         .map(|a| RequestRecord {
             branch: a.branch.clone(),
             rival: a.rival,
-            won: a.result.is_ok(),
+            won: a.won(),
             bypassed: a.bypassed(),
             start_ms: since(a.started),
             call_ms: ms(a.latency),
             ready_ms: a.ready.map(ms),
             status_runs: a.status_runs,
-            error: a.result.as_ref().err().map(|e| e.to_string()),
+            error: a.failure_text(),
         })
         .collect();
     let won: Vec<PathBuf> = run
         .attempts
         .iter()
-        .filter(|a| a.result.is_ok())
+        .filter(|a| a.won())
         .map(|a| a.path.clone())
         .collect();
     let last_ready = records
@@ -1360,7 +1394,7 @@ fn metrics(
         requests: records.len(),
         wins: won.len(),
         rejected: records.len() - won.len(),
-        bypassed: records.iter().filter(|r| r.bypassed).count(),
+        bypassed: tally_bypassed(&records),
         records,
         burst_wall_ms: ms(run.wall()),
         last_agent_ready_ms: last_ready,
@@ -1704,7 +1738,7 @@ fn subject_failures(arm: &Arm, run: &BurstRun, plan: &[Request], spec: &BurstSpe
     // Exactly one winner per branch name, all names won.
     let mut wins: BTreeMap<&str, usize> = BTreeMap::new();
     for a in &run.attempts {
-        if a.result.is_ok() {
+        if a.won() {
             *wins.entry(a.branch.as_str()).or_default() += 1;
         }
     }
@@ -1714,18 +1748,18 @@ fn subject_failures(arm: &Arm, run: &BurstRun, plan: &[Request], spec: &BurstSpe
             n => fail.push(format!("{label}: branch {} has {n} winners", r.branch)),
         }
     }
-    if run.attempts.iter().filter(|a| a.result.is_ok()).count() != spec.worktrees {
+    if run.attempts.iter().filter(|a| a.won()).count() != spec.worktrees {
         fail.push(format!(
             "{label}: {} requests won, {} expected",
-            run.attempts.iter().filter(|a| a.result.is_ok()).count(),
+            run.attempts.iter().filter(|a| a.won()).count(),
             spec.worktrees
         ));
     }
-    for a in run.attempts.iter().filter(|a| a.result.is_err()) {
-        if let Err(e) = &a.result {
-            if strict && !matches!(e, BackendError::BranchInUse { .. }) {
+    for a in run.attempts.iter().filter(|a| !a.won()) {
+        if let Some(text) = a.failure_text() {
+            if strict && !matches!(&a.result, Err(BackendError::BranchInUse { .. })) {
                 fail.push(format!(
-                    "{label}: a losing request for {} got {e}, not a branch-in-use error",
+                    "{label}: a losing request for {} got {text}, not a branch-in-use error",
                     a.branch
                 ));
             }
@@ -1775,7 +1809,7 @@ fn subject_failures(arm: &Arm, run: &BurstRun, plan: &[Request], spec: &BurstSpe
         }
     }
     // Each winner is clean for Git and shares no file by name with another.
-    for a in run.attempts.iter().filter(|a| a.result.is_ok()) {
+    for a in run.attempts.iter().filter(|a| a.won()) {
         if a.ready.is_none() {
             fail.push(format!(
                 "{label}: {} never showed a clean git status ({} runs)",
@@ -1848,8 +1882,8 @@ fn create_worktrees(
     let mut retried = 0;
     for (a, r) in burst.attempts.iter().zip(&plan) {
         match &a.result {
-            Ok(_) => wts.push((a.branch.clone(), a.path.clone())),
-            Err(_) if retry_lost => {
+            Ok(CreateOutcome::Created(_)) => wts.push((a.branch.clone(), a.path.clone())),
+            Ok(CreateOutcome::Delegate(_)) | Err(_) if retry_lost => {
                 retried += 1;
                 // A lost attempt may have left a branch, a half-made directory
                 // or a registration behind: clear them, then ask again under
@@ -1866,10 +1900,19 @@ fn create_worktrees(
                         at: CommitId::new(r.rev.clone()),
                     },
                 };
-                backend
+                match backend
                     .create_view(&again)
-                    .map_err(|e| format!("retry of {}: {e}", a.branch))?;
+                    .map_err(|e| format!("retry of {}: {e}", a.branch))?
+                {
+                    CreateOutcome::Created(_) => {}
+                    CreateOutcome::Delegate(r) => {
+                        return Err(format!("retry of {} delegated: {r}", a.branch))
+                    }
+                }
                 wts.push((r.branch.clone(), r.path.clone()));
+            }
+            Ok(CreateOutcome::Delegate(r)) => {
+                return Err(format!("create {} delegated: {r}", a.branch))
             }
             Err(e) => return Err(format!("create {}: {e}", a.branch)),
         }
@@ -2895,6 +2938,67 @@ mod tests {
         ReshareOutcome, ViewReport,
     };
 
+    fn attempt(result: Result<CreateOutcome, BackendError>) -> Attempt {
+        let now = Instant::now();
+        Attempt {
+            branch: "b".into(),
+            path: PathBuf::from("/x/b"),
+            rival: false,
+            result,
+            latency: Duration::ZERO,
+            ready: None,
+            status_runs: 0,
+            started: now,
+            ended: now,
+        }
+    }
+
+    #[test]
+    fn a_delegation_is_a_bypass_under_its_reason_and_never_a_win() {
+        let handle = ViewHandle {
+            backend: treepool_core::types::BackendId::new("t"),
+            repo: RepoId::new("r"),
+            path: PathBuf::from("/x/b"),
+        };
+        let attempts = [
+            attempt(Ok(CreateOutcome::Created(handle))),
+            attempt(Ok(CreateOutcome::Delegate(DelegateReason::NoSource))),
+            attempt(Ok(CreateOutcome::Delegate(DelegateReason::NoSource))),
+            attempt(Ok(CreateOutcome::Delegate(
+                DelegateReason::PostCheckoutHook,
+            ))),
+            attempt(Err(BackendError::BranchInUse { name: "b".into() })),
+        ];
+        assert_eq!(
+            attempts.iter().map(Attempt::won).collect::<Vec<_>>(),
+            [true, false, false, false, false]
+        );
+        let records: Vec<RequestRecord> = attempts
+            .iter()
+            .map(|a| RequestRecord {
+                bypassed: a.bypassed(),
+                won: a.won(),
+                error: a.failure_text(),
+                ..RequestRecord::default()
+            })
+            .collect();
+        let tally = tally_bypassed(&records);
+        assert_eq!(tally[&DelegateReason::NoSource], 2);
+        assert_eq!(tally[&DelegateReason::PostCheckoutHook], 1);
+        assert_eq!(tally.len(), 2);
+        let m = ArmMetrics {
+            bypassed: tally,
+            ..ArmMetrics::default()
+        };
+        // The sum of the typed tally is the old bypass count: every delegation, no error.
+        assert_eq!(m.bypassed_total(), 3);
+        assert!(records[1]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("delegated to plain git"));
+    }
+
     #[test]
     fn median_and_p95_use_nearest_rank_on_sorted_values() {
         assert_eq!(median(&[]), None);
@@ -3124,6 +3228,38 @@ mod tests {
         assert_eq!(missing_count(&wt, &exp), Some(0));
     }
 
+    /// Runs the closures it is given one at a time and remembers how many ran
+    /// at once. The test doubles below wrap plain Git and are not the thing
+    /// under test where `git worktree add` is concerned: Git itself, run 10
+    /// wide, sometimes dies with `failed to read .git/worktrees/<id>/commondir`
+    /// (a sibling add is half made), which a double without a retry reports as
+    /// a lost request (docs/gates/evidence/flakes.md). Taking them one at a
+    /// time removes that without touching what each double is there to show.
+    #[derive(Default)]
+    struct OneGitAtATime {
+        gate: std::sync::Mutex<()>,
+        in_flight: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+    }
+
+    impl OneGitAtATime {
+        fn run<T>(&self, git: impl FnOnce() -> T) -> T {
+            let _one_at_a_time = self
+                .gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(now, Ordering::SeqCst);
+            let out = git();
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            out
+        }
+
+        fn peak(&self) -> usize {
+            self.peak.load(Ordering::SeqCst)
+        }
+    }
+
     /// Plain Git that registers a worktree, waits, then fills it: the
     /// half-built state S3 must catch. Proves the observer and the check fail
     /// when they should.
@@ -3131,6 +3267,7 @@ mod tests {
         /// Says `Pending` from `inspect` while the worktree is incomplete, the
         /// way a backend that flags its in-flight creations would.
         flags_pending: bool,
+        git: OneGitAtATime,
     }
 
     impl StorageBackend for SlowFill {
@@ -3140,7 +3277,7 @@ mod tests {
         fn probe(&self, v: &Path) -> Result<Capability, BackendError> {
             PlainGit.probe(v)
         }
-        fn create_view(&self, req: &CreateRequest) -> Result<ViewHandle, BackendError> {
+        fn create_view(&self, req: &CreateRequest) -> Result<CreateOutcome, BackendError> {
             let repo = Path::new(req.repo.as_str());
             let Target::NewBranch { name, at } = &req.target else {
                 return Err(BackendError::InvalidRequest("branch only".into()));
@@ -3149,28 +3286,30 @@ mod tests {
             let path = req.worktree_path.to_string_lossy().into_owned();
             let run =
                 |cwd: &Path, args: &[&str]| env.run(cwd, 0, args).map_err(BackendError::Internal);
-            let out = run(
-                repo,
-                &[
-                    "worktree",
-                    "add",
-                    "--no-checkout",
-                    "-b",
-                    name,
-                    &path,
-                    at.as_str(),
-                ],
-            )?;
+            let out = self.git.run(|| {
+                run(
+                    repo,
+                    &[
+                        "worktree",
+                        "add",
+                        "--no-checkout",
+                        "-b",
+                        name,
+                        &path,
+                        at.as_str(),
+                    ],
+                )
+            })?;
             if out.code != Some(0) {
                 return Err(BackendError::BranchInUse { name: name.clone() });
             }
             std::thread::sleep(Duration::from_millis(60));
             run(&req.worktree_path, &["checkout", "-f", "HEAD"])?;
-            Ok(ViewHandle {
+            Ok(CreateOutcome::Created(ViewHandle {
                 backend: self.id(),
                 repo: req.repo.clone(),
                 path: req.worktree_path.clone(),
-            })
+            }))
         }
         fn inspect(&self, v: &ViewHandle) -> Result<ViewReport, BackendError> {
             let mut report = PlainGit.inspect(v)?;
@@ -3213,7 +3352,10 @@ mod tests {
         let mut subject = Arm::build(dir.path(), "subject", kind, Scale::Tiny).unwrap();
         run_s3_with(
             &spec,
-            &SlowFill { flags_pending },
+            &SlowFill {
+                flags_pending,
+                git: OneGitAtATime::default(),
+            },
             &mut oracle_arm,
             &mut subject,
             ArmVolumes::default(),
@@ -3266,7 +3408,10 @@ mod tests {
 
     /// Plain Git, then every tracked file replaced by a hard link to the main
     /// worktree's file: the leak S5 exists to catch.
-    struct HardLinker;
+    #[derive(Default)]
+    struct HardLinker {
+        git: OneGitAtATime,
+    }
 
     impl StorageBackend for HardLinker {
         fn id(&self) -> treepool_core::types::BackendId {
@@ -3275,8 +3420,11 @@ mod tests {
         fn probe(&self, v: &Path) -> Result<Capability, BackendError> {
             PlainGit.probe(v)
         }
-        fn create_view(&self, req: &CreateRequest) -> Result<ViewHandle, BackendError> {
-            let view = PlainGit.create_view(req)?;
+        fn create_view(&self, req: &CreateRequest) -> Result<CreateOutcome, BackendError> {
+            let created = self.git.run(|| PlainGit.create_view(req));
+            let CreateOutcome::Created(view) = created? else {
+                return Err(BackendError::Internal("plain git delegated".into()));
+            };
             let main = Path::new(req.repo.as_str());
             let env = GitEnv::new(&std::env::temp_dir());
             let files = env
@@ -3293,7 +3441,7 @@ mod tests {
                         })?;
                 }
             }
-            Ok(view)
+            Ok(CreateOutcome::Created(view))
         }
         fn inspect(&self, v: &ViewHandle) -> Result<ViewReport, BackendError> {
             PlainGit.inspect(v)
@@ -3318,6 +3466,53 @@ mod tests {
         }
     }
 
+    /// Root cause of the intermittent `git worktree add exited with Some(128)`
+    /// in the 10-wide S5 burst: Git itself. `git worktree add` lists the
+    /// sibling entries in `.git/worktrees`; one that another add has created
+    /// but not yet filled in makes it die with `failed to read
+    /// .git/worktrees/<id>/commondir`. Plain Git, with no Treepool code, fails
+    /// this way in about 1 burst in 8 under heavy host load (see
+    /// docs/gates/evidence/flakes.md). The leaky double wraps plain Git and is
+    /// not the backend under test in that respect, so it must never let two
+    /// `git worktree add` run against one repository at once.
+    #[test]
+    fn the_leaky_double_never_overlaps_two_git_worktree_adds() {
+        let dir = ScratchDir::new("swarm-s5-serial").unwrap();
+        let spec = WritersSpec::s05();
+        let kind = fixture_kind(spec.fixture);
+        let mut arm = Arm::build(dir.path(), "subject", kind, Scale::Tiny).unwrap();
+        let double = HardLinker::default();
+        let created = create_worktrees(&double, &mut arm, "main", 10, None, false).unwrap();
+        assert_eq!(created.wts.len(), 10);
+        assert_eq!(
+            double.git.peak(),
+            1,
+            "the double ran Git worktree adds concurrently"
+        );
+    }
+
+    /// The S3 doubles had the same exposure as the S5 one: `SlowFill` reports
+    /// any failed `git worktree add` as `BranchInUse`, so Git's race exit 128
+    /// showed up as "branch burst/0 has 0 winners" (CI run 47743533105).
+    #[test]
+    fn the_slow_fill_double_never_overlaps_two_git_worktree_adds() {
+        let dir = ScratchDir::new("swarm-s3-serial").unwrap();
+        let spec = BurstSpec::s03();
+        let kind = fixture_kind(spec.fixture);
+        let mut arm = Arm::build(dir.path(), "subject", kind, Scale::Tiny).unwrap();
+        let double = SlowFill {
+            flags_pending: true,
+            git: OneGitAtATime::default(),
+        };
+        let created = create_worktrees(&double, &mut arm, "main", 10, None, false).unwrap();
+        assert_eq!(created.wts.len(), 10);
+        assert_eq!(
+            double.git.peak(),
+            1,
+            "the double ran Git worktree adds concurrently"
+        );
+    }
+
     #[test]
     fn s5_catches_a_backend_whose_worktrees_share_files_by_name() {
         let dir = ScratchDir::new("swarm-s5-leaky").unwrap();
@@ -3325,7 +3520,14 @@ mod tests {
         let kind = fixture_kind(spec.fixture);
         let mut oracle_arm = Arm::build(dir.path(), "oracle", kind, Scale::Tiny).unwrap();
         let mut subject = Arm::build(dir.path(), "subject", kind, Scale::Tiny).unwrap();
-        let report = run_s5_with(&spec, &HardLinker, &mut oracle_arm, &mut subject, None).unwrap();
+        let report = run_s5_with(
+            &spec,
+            &HardLinker::default(),
+            &mut oracle_arm,
+            &mut subject,
+            None,
+        )
+        .unwrap();
         assert!(!report.passed(), "a leaking backend must fail S5");
         assert!(
             report.failures.iter().all(|f| f.starts_with("subject")),
