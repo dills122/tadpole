@@ -7,11 +7,9 @@
 //! **Values the daemon does not know yet are reported as unknown, never guessed.** Local
 //! changes, merge status and the file counts of `worktrees.inspect` are `unknown` or
 //! `null`. Cleanup grouping belongs to a later item, so every worktree is `current` with
-//! no reasons and the `needs_review` and `ready_to_remove` counts are 0. Space fields are
-//! 0 (`shared_bytes`, `private_bytes`, `estimated_reclaimable_bytes`, and the
-//! `unmeasurable` slot with 0 files): the schema has no null for them, and the
-//! Unmeasurable-aware space report (D3c adds the type, item 4.1 uses it) is not
-//! wired into the daemon yet, so a 0 here means "not measured", not "no bytes".
+//! no reasons and the `needs_review` and `ready_to_remove` counts are 0. Space fields come
+//! from `crate::space_report` (item 4.1): measured from the volume, cached, bounded; a
+//! worktree that cannot be measured is encoded as documented there, never as a plain 0.
 //! `diagnostics.status` reports `launchers` and `delegations` from the shim spool once
 //! the daemon reads it (`live.rs`); before that both are empty lists.
 //!
@@ -470,12 +468,7 @@ fn worktree_value(
         "activity": activity,
         "protections": protections,
         "cleanup": { "group": "current", "reasons": [] },
-        "space": {
-            "shared_bytes": 0,
-            "private_bytes": 0,
-            "estimated_reclaimable_bytes": 0,
-            "unmeasurable": { "files": 0, "allocated_upper_bound_bytes": 0 },
-        },
+        "space": crate::space_report::space_value(repo, &reg.worktrees(&repo.id)?, w),
     }))
 }
 
