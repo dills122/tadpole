@@ -128,6 +128,34 @@ impl Node {
         }
     }
 
+    /// Does the directory at `dir` hold exactly the names this node lists and
+    /// nothing else (no leftover of a rejected clone, no other kind of entry)?
+    /// Anything unreadable or unexpected is "no".
+    fn is_exactly(&self, dir: &Path) -> bool {
+        let Ok(rd) = fs::read_dir(dir) else {
+            return false;
+        };
+        let (mut files, mut dirs) = (0, 0);
+        for e in rd {
+            let Ok(e) = e else { return false };
+            let Ok(kind) = e.file_type() else {
+                return false;
+            };
+            let name = e.file_name();
+            if kind.is_dir() {
+                match self.dirs.get(&name) {
+                    Some(n) if n.is_exactly(&dir.join(&name)) => dirs += 1,
+                    _ => return false,
+                }
+            } else if kind.is_file() && self.files.contains(&name) {
+                files += 1;
+            } else {
+                return false;
+            }
+        }
+        files == self.files.len() && dirs == self.dirs.len()
+    }
+
     fn collect(&self, prefix: &Path, out: &mut HashSet<PathBuf>) {
         for f in &self.files {
             out.insert(prefix.join(f));
@@ -173,9 +201,15 @@ fn open_dir_at(parent: &Dir, name: &OsStr) -> io::Result<Dir> {
 /// Files and directories that were moved are added to `published` as paths under
 /// `prefix`. A name that is taken is skipped, and so is everything under a
 /// directory name taken by something that is not a directory (or is a symlink).
-/// `tick` runs once per entry and may stop the walk.
+/// A directory moves whole only if reading it shows exactly the entries `node`
+/// lists: a rejected clone whose removal failed (an immutable flag, say) is
+/// still in staging and must not travel with its directory. `from_path` is the
+/// path of `from`, for that reading only. `tick` runs once per entry and may
+/// stop the walk.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn move_tree<E: From<MoveError>>(
     from: &Dir,
+    from_path: &Path,
     to: &Dir,
     node: &Node,
     prefix: &Path,
@@ -197,7 +231,7 @@ pub(crate) fn move_tree<E: From<MoveError>>(
     for (name, child) in &node.dirs {
         tick()?;
         let path = prefix.join(name);
-        if whole {
+        if whole && child.is_exactly(&from_path.join(name)) {
             match rename_excl(from, to, name) {
                 Ok(()) => {
                     child.collect(&path, published);
@@ -220,7 +254,16 @@ pub(crate) fn move_tree<E: From<MoveError>>(
             Err(e) => return Err(MoveError::new("publish dir", &e).into()),
         };
         let out = open_dir_at(from, name).map_err(|e| MoveError::new("publish", &e))?;
-        move_tree(&out, &into, child, &path, whole, published, tick)?;
+        move_tree(
+            &out,
+            &from_path.join(name),
+            &into,
+            child,
+            &path,
+            whole,
+            published,
+            tick,
+        )?;
     }
     Ok(())
 }
@@ -452,6 +495,7 @@ mod tests {
         let mut published = HashSet::new();
         move_tree(
             &f,
+            from,
             &t,
             node,
             Path::new(""),
@@ -557,5 +601,32 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(to.join("n")).unwrap(), b"theirs");
         assert_eq!(fs::read(from.join("n")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn a_directory_holding_a_leftover_never_moves_whole() {
+        // A rejected clone that could not be removed is still in staging.
+        let d = tempfile::tempdir().unwrap();
+        let (from, to) = (d.path().join("from"), d.path().join("to"));
+        fs::create_dir(&from).unwrap();
+        fs::create_dir(&to).unwrap();
+        let node = staged_tree(&from, &["d/good", "d/sub/also", "e/fine"]);
+        fs::write(from.join("d/bad"), b"rejected, not hashed").unwrap();
+        fs::create_dir(from.join("d/sub/empty")).unwrap();
+        let got = run(&from, &to, &node, true).unwrap();
+        assert!(!to.join("d/bad").exists(), "the leftover was published");
+        assert!(!to.join("d/sub/empty").exists());
+        assert_eq!(fs::read(to.join("d/good")).unwrap(), b"staged d/good");
+        assert_eq!(
+            fs::read(to.join("d/sub/also")).unwrap(),
+            b"staged d/sub/also"
+        );
+        // The clean sibling still moves in one call.
+        assert!(!from.join("e").exists());
+        assert_eq!(
+            got,
+            HashSet::from(["d/good", "d/sub/also", "e/fine"].map(PathBuf::from))
+        );
+        assert!(from.join("d/bad").exists(), "left in staging for cleanup");
     }
 }

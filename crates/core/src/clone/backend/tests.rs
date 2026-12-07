@@ -3019,3 +3019,60 @@ fn a_source_side_clean_filter_is_seen_by_eligibility_and_delegated() {
         );
     }
 }
+
+/// Clears the immutable flag everywhere under `root` so the tempdir can go.
+fn clear_immutable(root: &Path) {
+    let _ = Command::new("/usr/bin/chflags")
+        .args(["-R", "-h", "nouchg"])
+        .arg(root)
+        .status();
+}
+
+#[test]
+fn a_rejected_clone_that_cannot_be_removed_never_travels_with_its_directory() {
+    // Review of PR 88: a same-size dirty source file marked `uchg` is cloned
+    // with its flag, the metadata check rejects it, and its removal fails. It
+    // is still in staging, in a directory that also holds a good file. Moving
+    // that directory whole would publish bytes nobody verified.
+    for mode in MODES {
+        let fx = Fx::build(
+            None,
+            {
+                let tmp = tempfile::Builder::new()
+                    .prefix("treepool-clone-uchg-")
+                    .tempdir()
+                    .unwrap();
+                let root = tmp.path().canonicalize().unwrap();
+                std::mem::forget(tmp);
+                root
+            },
+            &[
+                ("d/good", b"good\n".to_vec()),
+                ("d/bad", b"bad1\n".to_vec()),
+            ],
+        );
+        let root = fx.root.clone();
+        fs::write(fx.main.join("d/bad"), b"bad2\n").unwrap();
+        let st = Command::new("/usr/bin/chflags")
+            .arg("uchg")
+            .arg(fx.main.join("d/bad"))
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let b = fx.backend_with(mode);
+        let _ = b.create(&fx.detached("t"), &CreateOptions::default());
+        let leaked = fs::read(fx.wt("t").join("d/bad"))
+            .ok()
+            .filter(|bytes| bytes.as_slice() == b"bad2\n");
+        clear_immutable(&root);
+        let all = snapshot(&fx.root);
+        let any_copy = all.iter().any(|(k, (bytes, _))| {
+            k.starts_with(b"wts/")
+                && bytes.as_slice() == b"bad2\n"
+                && !String::from_utf8_lossy(k).contains(".treepool-stage-")
+        });
+        let _ = fs::remove_dir_all(&root);
+        assert!(leaked.is_none(), "{mode:?}: dirty bytes were published");
+        assert!(!any_copy, "{mode:?}: dirty bytes are in the worktree tree");
+    }
+}

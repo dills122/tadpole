@@ -1419,6 +1419,7 @@ impl Cx<'_> {
         let mut moved = 0usize;
         publish::move_tree(
             &from,
+            staging,
             &to,
             &tree,
             Path::new(""),
