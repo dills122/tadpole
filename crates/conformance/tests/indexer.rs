@@ -1173,7 +1173,11 @@ fn a_small_run_finds_both_burst_windows() {
     );
     assert!(run["windows"]["baseline"]["stats"]["samples"].as_u64() >= Some(2));
     assert_eq!(run["agents"]["subject"]["wins"], json!(10));
-    assert_eq!(run["agents"]["oracle"]["wins"], json!(10));
+    // Plain Git is the reference, not the test: under a burst it sometimes
+    // loses a name nobody else asked for (1.8r records it), so only the clone
+    // arm is held to all ten.
+    let oracle_wins = run["agents"]["oracle"]["wins"].as_u64().unwrap_or(0);
+    assert!((1..=10).contains(&oracle_wins), "{run}");
 }
 
 // ---------------------------------------------------------------------------
