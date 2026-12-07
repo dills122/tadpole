@@ -6,6 +6,7 @@ Decided by the owner on 2026-12-06 (relayed to the worker by the coordinating or
 
 - The product name is **Tadpole**, adopted 2026-12-06. Use "Tadpole" in new user-facing strings and in documentation.
 - **Availability is UNCHECKED.** Nobody has searched crates.io, Homebrew, GitHub, domain names or trademark registers. The name may collide. Until the owner's availability check is done ([backlog item R1b](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#r1-rename-to-tadpole-after-gate-1-and-the-availability-check)), nothing public may use it (no published crate, no tap, no domain, no release asset).
+- **Worker evidence for R1b (2026-12-07):** [naming-availability.md](naming-availability.md) records a read-only availability check. Its verdict is "conflicts" (a same-name Mac app for Claude Code users exists). It is evidence for the owner's decision, not the decision, and availability stays unresolved until the owner answers R1b.
 - **Internal identifiers stay `treepool` for now:** crate names, the binary, the `treepool/0` protocol string, the `<git common dir>/treepool/` paths (journal, marker, registry), the app bundle and source paths. They change together in **one rename PR after Gate 1** (item R1), not piecemeal. Do not rename anything mechanical before then. The repository and its documents keep the working title in file names and headings; new prose says Tadpole where it addresses a user.
 
 ## 2. Vocabulary: what it means here
