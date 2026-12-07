@@ -1,0 +1,45 @@
+s5 run=1 rc=0 load1=9.92 secs=21
+s5 run=2 rc=0 load1=12.17 secs=22
+s5 run=3 rc=0 load1=14.53 secs=21
+s5 run=4 rc=0 load1=15.95 secs=22
+s5 run=5 rc=0 load1=17.11 secs=24
+s5 run=6 rc=0 load1=19.45 secs=21
+s5 run=7 rc=101 load1=21.27 secs=14
+--- failure output run 7 ---
+running 1 test
+test swarm::tests::s5_catches_a_backend_whose_worktrees_share_files_by_name ... FAILED
+failures:
+---- swarm::tests::s5_catches_a_backend_whose_worktrees_share_files_by_name stdout ----
+thread 'swarm::tests::s5_catches_a_backend_whose_worktrees_share_files_by_name' (15906477) panicked at crates/conformance/src/swarm.rs:3328:91:
+called `Result::unwrap()` on an `Err` value: "create burst/4: internal error: git worktree add exited with Some(128)"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+failures:
+    swarm::tests::s5_catches_a_backend_whose_worktrees_share_files_by_name
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 71 filtered out; finished in 13.14s
+--- end ---
+s5 run=8 rc=0 load1=21.56 secs=22
+s5 run=9 rc=0 load1=21.10 secs=22
+s5 run=10 rc=0 load1=21.17 secs=20
+s5 run=11 rc=0 load1=20.46 secs=22
+s5 run=12 rc=0 load1=20.41 secs=22
+s5 run=13 rc=0 load1=20.75 secs=20
+s5 run=14 rc=0 load1=19.05 secs=22
+s5 run=15 rc=0 load1=18.46 secs=23
+s5 run=16 rc=0 load1=18.34 secs=21
+s5 run=17 rc=0 load1=20.19 secs=20
+s5 run=18 rc=101 load1=20.86 secs=13
+--- failure output run 18 ---
+running 1 test
+test swarm::tests::s5_catches_a_backend_whose_worktrees_share_files_by_name ... FAILED
+failures:
+---- swarm::tests::s5_catches_a_backend_whose_worktrees_share_files_by_name stdout ----
+thread 'swarm::tests::s5_catches_a_backend_whose_worktrees_share_files_by_name' (16021525) panicked at crates/conformance/src/swarm.rs:3328:91:
+called `Result::unwrap()` on an `Err` value: "create burst/7: internal error: git worktree add exited with Some(128)"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+failures:
+    swarm::tests::s5_catches_a_backend_whose_worktrees_share_files_by_name
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 71 filtered out; finished in 13.12s
+--- end ---
+s5 run=19 rc=0 load1=21.87 secs=24
+s5 run=20 rc=0 load1=22.67 secs=22
+s5 SUMMARY runs=20 failures=2 cpu=12 disk=2

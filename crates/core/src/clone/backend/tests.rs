@@ -1167,6 +1167,55 @@ fn inspect_shared_bytes_agree_with_the_independent_extent_measure() {
     assert!(after.shared_bytes < r1.shared_bytes);
 }
 
+/// Bytes of free space the volume gave up while `work` ran, and what `work`
+/// returned. Negative when free space ROSE in the window: free space is a
+/// volume-wide counter, so any block freed on the image inside the window
+/// raises it, and `before - after` on unsigned values panicked with `attempt
+/// to subtract with overflow` (docs/gates/evidence/flakes.md).
+fn free_cost<T>(vol: &IsolatedVolume, work: impl FnOnce() -> T) -> (T, i64) {
+    let before = settled_free_bytes(vol);
+    let out = work();
+    let after = settled_free_bytes(vol);
+    (out, before as i64 - after as i64)
+}
+
+/// Free bytes once two readings in a row agree (at most 20 reads, 100 ms
+/// apart), so a reclaim still running from an earlier step is not counted
+/// into the next window. The signed cost in `free_cost` is what makes a rise
+/// harmless; this only makes one less likely.
+fn settled_free_bytes(vol: &IsolatedVolume) -> u64 {
+    let mut last = vol.free_bytes().unwrap();
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let now = vol.free_bytes().unwrap();
+        if now == last {
+            break;
+        }
+        last = now;
+    }
+    last
+}
+
+#[test]
+fn a_rise_of_free_space_inside_a_window_is_a_negative_cost_not_a_panic() {
+    let Some(vol) = volume_or_skip(
+        "a_rise_of_free_space_inside_a_window_is_a_negative_cost_not_a_panic",
+        96,
+    ) else {
+        return;
+    };
+    let big = vol.mount_path().join("big.bin");
+    fs::write(&big, noise(7, 16 * 1024 * 1024)).unwrap();
+    // The window frees 16 MiB: the unfavourable reading, forced.
+    let ((), cost) = free_cost(&vol, || fs::remove_file(&big).unwrap());
+    assert!(cost <= -(15 * 1024 * 1024), "freed 16 MiB, cost {cost}");
+    // And a window that really writes 16 MiB reads as a positive cost.
+    let ((), cost) = free_cost(&vol, || {
+        fs::write(&big, noise(8, 16 * 1024 * 1024)).unwrap()
+    });
+    assert!(cost >= 15 * 1024 * 1024, "wrote 16 MiB, cost {cost}");
+}
+
 #[test]
 fn creation_costs_far_less_disk_than_a_copy_on_an_isolated_volume() {
     let Some(vol) = volume_or_skip(
@@ -1181,12 +1230,12 @@ fn creation_costs_far_less_disk_than_a_copy_on_an_isolated_volume() {
     let extra: Vec<(&str, Vec<u8>)> = files.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
     let fx = Fx::on(vol.mount_path(), &extra);
     let b = fx.backend();
-    let before = vol.free_bytes().unwrap();
-    let v = created(
-        b.create(&fx.detached("sparse"), &CreateOptions::default())
-            .unwrap(),
-    );
-    let used = before - vol.free_bytes().unwrap();
+    let (v, used) = free_cost(&vol, || {
+        created(
+            b.create(&fx.detached("sparse"), &CreateOptions::default())
+                .unwrap(),
+        )
+    });
     let r = b.inspect(&v).unwrap();
     eprintln!(
         "isolated volume: payload {} bytes, free-space delta {} bytes, inspect shared={} private={}",
