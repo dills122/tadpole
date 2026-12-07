@@ -143,6 +143,31 @@ final class GoldenDecodingTests: XCTestCase {
         }
     }
 
+    // D3c: the typed Delegate reason and the unmeasurable slot.
+
+    func testDelegateReasonRawValuesEqualTheSchemaEnum() throws {
+        let schema = try json(root.appendingPathComponent("api/schema.json")) as! [String: Any]
+        let defs = schema["$defs"] as! [String: Any]
+        let wire = (defs["DelegateReason"] as! [String: Any])["enum"] as! [String]
+        XCTAssertEqual(Set(DelegateReason.allCases.map(\.rawValue)), Set(wire))
+        XCTAssertEqual(DelegateReason.allCases.count, wire.count)
+    }
+
+    func testInspectGoldenCarriesTheUnmeasurableSlot() throws {
+        let data = try Data(contentsOf: goldenDir.appendingPathComponent("worktrees.inspect.response.json"))
+        let r = try Self.decoder.decode(RPCResponse<InspectResult>.self, from: data).result
+        XCTAssertEqual(r.worktree.space.unmeasurable.files, 3)
+        XCTAssertEqual(r.worktree.space.unmeasurable.allocatedUpperBoundBytes, 12288)
+    }
+
+    func testStatusGoldenCarriesTypedDelegations() throws {
+        let data = try Data(contentsOf: goldenDir.appendingPathComponent("diagnostics.status.response.json"))
+        let r = try Self.decoder.decode(RPCResponse<StatusResult>.self, from: data).result
+        XCTAssertEqual(r.delegations.count, 3)
+        XCTAssertEqual(r.delegations.first?.reason, .postCheckoutHook)
+        XCTAssertEqual(r.delegations.first?.count, 3)
+    }
+
     func settingsGet(_ name: String) throws -> RPCResponse<SettingsGetResult> {
         let data = try Data(contentsOf: goldenDir.appendingPathComponent(name))
         return try Self.decoder.decode(RPCResponse<SettingsGetResult>.self, from: data)

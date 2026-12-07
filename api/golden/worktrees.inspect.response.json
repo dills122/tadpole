@@ -44,7 +44,11 @@
       "space": {
         "shared_bytes": 2100000000,
         "private_bytes": 48000000,
-        "estimated_reclaimable_bytes": 48000000
+        "estimated_reclaimable_bytes": 48000000,
+        "unmeasurable": {
+          "files": 3,
+          "allocated_upper_bound_bytes": 12288
+        }
       }
     },
     "details": {

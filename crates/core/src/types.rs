@@ -132,6 +132,76 @@ pub struct ViewHandle {
     pub path: PathBuf,
 }
 
+/// Why a request was handed to plain Git. Nothing was created when a backend
+/// returns one of these. Payload-free so it can key a counter and cross the
+/// wire as a plain string. A backend may use only the reasons that describe it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum DelegateReason {
+    // Flags the backend cannot reproduce.
+    ForceFlag,
+    ResetBranchFlag,
+    OrphanFlag,
+    NoCheckoutFlag,
+    // Repository shape.
+    SparseCheckout,
+    PartialClone,
+    Submodules,
+    TransformingAttributes,
+    TransformingConfig,
+    PostCheckoutHook,
+    /// Hooks could not be listed, so an enabled `post-checkout` cannot be ruled out.
+    HooksUnresolved,
+    // The request against the facts.
+    /// The facts describe a different commit than the request names.
+    StaleFacts,
+    /// Facts about the repository could not be read.
+    FactsUnavailable,
+    /// The typed start point no longer names the request's commit.
+    StartPointMoved,
+    // Source and volume.
+    /// No other checkout of this repository on the destination volume.
+    NoSource,
+    /// The destination volume is not APFS or cannot clone.
+    VolumeUnsupported,
+    /// The destination volume could not be classified.
+    VolumeUnknown,
+}
+
+impl fmt::Display for DelegateReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::ForceFlag => "--force requested",
+            Self::ResetBranchFlag => "-B requested",
+            Self::OrphanFlag => "--orphan requested",
+            Self::NoCheckoutFlag => "--no-checkout requested",
+            Self::SparseCheckout => "sparse checkout enabled",
+            Self::PartialClone => "partial clone",
+            Self::Submodules => "submodule(s) in the tree",
+            Self::TransformingAttributes => "path(s) transformed by attributes on checkout",
+            Self::TransformingConfig => "config transforms checkout",
+            Self::PostCheckoutHook => "post-checkout hook is enabled",
+            Self::HooksUnresolved => "hooks directory could not be resolved",
+            Self::StaleFacts => "facts describe another commit",
+            Self::FactsUnavailable => "repository facts unavailable",
+            Self::StartPointMoved => "start point moved since it was resolved",
+            Self::NoSource => "no checkout of the repository to share with",
+            Self::VolumeUnsupported => "volume cannot clone",
+            Self::VolumeUnknown => "volume could not be classified",
+        })
+    }
+}
+
+/// Result of `StorageBackend::create_view`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "a Delegate outcome means plain Git must run the request"]
+pub enum CreateOutcome {
+    /// The worktree exists, is registered with Git and is ready.
+    Created(ViewHandle),
+    /// Nothing was changed: no worktree, no branch, no journal entry, no
+    /// staging. The caller runs plain Git with the original arguments.
+    Delegate(DelegateReason),
+}
+
 /// Why a view is not yet fully managed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingReason {
@@ -159,12 +229,27 @@ pub enum Coverage {
     Unknown,
 }
 
+/// Files a measurement could not place on the volume (compressed, sparse,
+/// unreadable, mapping failed, changed while measured). They are in no other
+/// number of the report that carries this slot: not zero, not private, not
+/// reclaimable. A hard-linked file counts once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Unmeasurable {
+    pub files: u64,
+    /// Sum of `st_blocks * 512` over those files. An upper bound for display
+    /// only. It is part of no total.
+    pub allocated_upper_bound_bytes: u64,
+}
+
 /// Result of `StorageBackend::inspect`. Shared data is counted once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ViewReport {
     pub coverage: Coverage,
     pub shared_bytes: u64,
+    /// Excludes unmeasurable files.
     pub private_bytes: u64,
+    /// Meaningful only when `coverage` is `Managed`; otherwise default.
+    pub unmeasurable: Unmeasurable,
 }
 
 /// Result of `StorageBackend::estimate_reclaim`.
@@ -172,7 +257,10 @@ pub struct ViewReport {
 pub struct ReclaimEstimate {
     /// Bytes the volume would regain if this view's worktree were removed now.
     /// Excludes data other views still share. An estimate, never a promise.
+    /// Excludes unmeasurable files, so it is a lower bound when
+    /// `unmeasurable.files > 0`.
     pub reclaimable_bytes: u64,
+    pub unmeasurable: Unmeasurable,
 }
 
 /// Result of `StorageBackend::release`.

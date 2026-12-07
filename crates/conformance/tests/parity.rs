@@ -529,14 +529,14 @@ fn creation_cost_on_an_isolated_volume_clone_arm_against_plain_git() {
     let (created, plain_cost) = free_cost(&vol, || {
         PlainGit.create_view(&new_branch(&fx, vol.mount_path().join("plain"), "plain"))
     });
-    created.expect("plain Git worktree");
+    backend_contract::expect_created(created.expect("plain Git worktree"), "plain Git worktree");
 
     let clone_path = vol.mount_path().join("clone");
     let (created, clone_cost) = free_cost(&vol, || {
         arm.backend()
             .create_view(&new_branch(&fx, clone_path.clone(), "clone"))
     });
-    let view = created.expect("clone worktree");
+    let view = backend_contract::expect_created(created.expect("clone worktree"), "clone worktree");
 
     // The tracked data of the clone against the main checkout, by extents.
     let assets = |root: &Path| root.join("assets");
@@ -581,10 +581,12 @@ fn s2_disk_returns_toward_baseline_after_idle_reshare() {
     let fx = large_assets_on(&vol);
     let arm = CloneArm::new();
     let wt = vol.mount_path().join("s2");
-    let view = arm
-        .backend()
-        .create_view(&new_branch(&fx, wt.clone(), "s2"))
-        .expect("clone worktree");
+    let view = backend_contract::expect_created(
+        arm.backend()
+            .create_view(&new_branch(&fx, wt.clone(), "s2"))
+            .expect("clone worktree"),
+        "clone worktree",
+    );
     let baseline = vol.free_bytes().unwrap();
 
     // S2: edit, save again by atomic rename (new bytes), restore from the index.

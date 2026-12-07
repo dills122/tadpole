@@ -171,6 +171,28 @@ impl std::fmt::Display for DelegateReason {
     }
 }
 
+impl DelegateReason {
+    /// The payload-free reason the storage contract reports for this one. Counts
+    /// and the config kind stay here (the census reads them from [`decide`]).
+    pub fn kind(&self) -> crate::types::DelegateReason {
+        use crate::types::DelegateReason as Kind;
+        match self {
+            Self::StaleFacts => Kind::StaleFacts,
+            Self::ForceFlag => Kind::ForceFlag,
+            Self::ResetBranchFlag => Kind::ResetBranchFlag,
+            Self::OrphanFlag => Kind::OrphanFlag,
+            Self::NoCheckoutFlag => Kind::NoCheckoutFlag,
+            Self::SparseCheckout => Kind::SparseCheckout,
+            Self::PartialClone => Kind::PartialClone,
+            Self::Submodules { .. } => Kind::Submodules,
+            Self::TransformingAttributes { .. } => Kind::TransformingAttributes,
+            Self::TransformingConfig(_) => Kind::TransformingConfig,
+            Self::PostCheckoutHook => Kind::PostCheckoutHook,
+            Self::HooksUnresolved => Kind::HooksUnresolved,
+        }
+    }
+}
+
 /// Result of [`decide`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
