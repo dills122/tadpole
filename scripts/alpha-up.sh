@@ -62,7 +62,7 @@ done
 
 # A short directory name: Unix sockets cannot have paths much over 100 bytes.
 ROOT="$(mktemp -d /tmp/tadpole-up.XXXXXX)" || exit 2
-ROOT="$(cd "$ROOT" && pwd -P)"
+ROOT="$(cd "$ROOT" && pwd -P)" || exit 2
 echo "$BIN_DIR" >"$ROOT/bindir"
 fail() {
     echo "alpha-up: $1" >&2

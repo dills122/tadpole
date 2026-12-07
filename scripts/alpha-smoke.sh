@@ -57,7 +57,7 @@ done
 REAL_GIT="${REAL_GIT:-$(command -v git || true)}"
 [ -x "$REAL_GIT" ] || { echo "alpha-smoke: no git found; set REAL_GIT=/path/to/git" >&2; exit 2; }
 ROOT="$(mktemp -d /tmp/tadpole-alpha.XXXXXX)" || exit 2
-ROOT="$(cd "$ROOT" && pwd -P)"
+ROOT="$(cd "$ROOT" && pwd -P)" || exit 2
 STARTED=0
 
 cleanup() {
