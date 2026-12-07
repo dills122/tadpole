@@ -46,9 +46,12 @@
 //! The wire's `DelegationCount` says "the counting window is defined by item 2.6". It is:
 //!
 //! - **Trailing 7 days**, [`WINDOW_SECS`] = 604,800 s, ending at the instant of the query.
-//! - **Half-open: `(now - WINDOW_SECS, now]`.** An event exactly one window old is out; an
-//!   event stamped after `now` (clock skew, a future timestamp) is not counted yet and is
-//!   not an error.
+//! - **Half-open: `(now - WINDOW_SECS, now]`.** An event exactly one window old is out.
+//! - **A future timestamp is clamped, not trusted.** Recording takes `now`; an event
+//!   stamped after it is taken as happening at `now`. Pruning runs against `now`, never
+//!   against an event's own stamp, so one bad timestamp cannot age out real events or pin
+//!   a launcher's last hit. (A query with a `now` earlier than an event, after the clock
+//!   moved back, simply does not count it yet.)
 //! - **One window for numerator and denominator.** A repository's delegate rate is
 //!   `delegated / (created + delegated)` over the same window ([`Ledger::rate`]); both
 //!   outcomes are recorded so the rate has a base. Requests that were refused before any
@@ -228,8 +231,11 @@ impl LauncherBook {
         Self::default()
     }
 
-    /// A shim hit from `launcher` at `at` (seconds since the Unix epoch).
-    pub fn observe(&mut self, launcher: Launcher, at: i64) {
+    /// A shim hit from `launcher` at `at`, recorded at `now` (both seconds since the Unix
+    /// epoch). A hit stamped after `now` (clock skew) is taken as happening at `now`, so
+    /// one bad timestamp cannot pin the launcher's last-seen in the future.
+    pub fn observe(&mut self, launcher: Launcher, at: i64, now: i64) {
+        let at = at.min(now);
         let slot = self.last_seen.entry(launcher).or_insert(at);
         *slot = (*slot).max(at);
     }
@@ -339,7 +345,6 @@ impl Rate {
 #[derive(Debug, Default, Clone)]
 pub struct Ledger {
     events: VecDeque<Event>,
-    newest: Option<i64>,
 }
 
 impl Ledger {
@@ -347,27 +352,29 @@ impl Ledger {
         Self::default()
     }
 
-    /// A request the shim created through the clone backend.
-    pub fn record_created(&mut self, repo: &RepoId, at: i64) {
-        self.push(repo, at, Kind::Created);
+    /// A request the shim created through the clone backend, stamped `at` and recorded
+    /// at `now`. See [`Ledger::record_delegated`] for how `at` and `now` are used.
+    pub fn record_created(&mut self, repo: &RepoId, at: i64, now: i64) {
+        self.push(repo, at, now, Kind::Created);
     }
 
-    /// A request the shim handed to plain Git, with the typed reason (D3c).
-    pub fn record_delegated(&mut self, repo: &RepoId, reason: DelegateReason, at: i64) {
-        self.push(repo, at, Kind::Delegated(reason));
+    /// A request the shim handed to plain Git, with the typed reason (D3c), stamped `at`
+    /// and recorded at `now`. An `at` after `now` (clock skew, a bad timestamp) is taken
+    /// as `now`: the request happened, so it is counted, and it cannot move the window.
+    pub fn record_delegated(&mut self, repo: &RepoId, reason: DelegateReason, at: i64, now: i64) {
+        self.push(repo, at, now, Kind::Delegated(reason));
     }
 
-    fn push(&mut self, repo: &RepoId, at: i64, kind: Kind) {
-        self.newest = Some(self.newest.map_or(at, |n| n.max(at)));
+    fn push(&mut self, repo: &RepoId, at: i64, now: i64, kind: Kind) {
         self.events.push_back(Event {
-            at,
+            at: at.min(now),
             repo: repo.clone(),
             kind,
         });
-        // Drop from the front what the newest event has pushed out of the window, then
-        // the oldest if still over the cap. Events are expected in time order; a late
-        // one that stays behind a newer one is harmless because queries filter by time.
-        let cutoff = self.newest.unwrap_or(at).saturating_sub(WINDOW_SECS);
+        // Prune against `now`, never against an event's own timestamp, so no timestamp
+        // can age out other events. Events are expected in time order; a late one that
+        // stays behind a newer one is harmless because queries filter by time.
+        let cutoff = now.saturating_sub(WINDOW_SECS);
         while self.events.front().is_some_and(|e| e.at <= cutoff) {
             self.events.pop_front();
         }

@@ -356,13 +356,13 @@ fn delegations_are_counted_per_repository_and_reason_inside_the_window() {
     let (a, b) = (repo_id("repo_a"), repo_id("repo_b"));
     let now = 2_000_000;
     let mut l = Ledger::new();
-    l.record_delegated(&a, DelegateReason::PostCheckoutHook, now - 10);
-    l.record_delegated(&a, DelegateReason::PostCheckoutHook, now - 5);
-    l.record_delegated(&a, DelegateReason::ForceFlag, now - 5);
-    l.record_delegated(&b, DelegateReason::NoSource, now);
-    l.record_created(&a, now - 1);
-    l.record_created(&a, now - 2);
-    l.record_created(&a, now - 3);
+    l.record_delegated(&a, DelegateReason::PostCheckoutHook, now - 10, now);
+    l.record_delegated(&a, DelegateReason::PostCheckoutHook, now - 5, now);
+    l.record_delegated(&a, DelegateReason::ForceFlag, now - 5, now);
+    l.record_delegated(&b, DelegateReason::NoSource, now, now);
+    l.record_created(&a, now - 1, now);
+    l.record_created(&a, now - 2, now);
+    l.record_created(&a, now - 3, now);
 
     assert_eq!(
         l.counts(now),
@@ -402,16 +402,17 @@ fn events_age_out_at_the_window_edge_and_the_future_waits() {
     let a = repo_id("repo_a");
     let t0 = 1_000_000;
     let mut l = Ledger::new();
-    l.record_delegated(&a, DelegateReason::Submodules, t0);
+    l.record_delegated(&a, DelegateReason::Submodules, t0, t0);
     // Inside until exactly one window later.
     assert_eq!(l.counts(t0 + WINDOW_SECS - 1).len(), 1);
     assert!(l.counts(t0 + WINDOW_SECS).is_empty());
     // Before it happened: not counted.
     assert!(l.counts(t0 - 1).is_empty());
     // A newer event drops the aged one from memory too.
-    l.record_delegated(&a, DelegateReason::Submodules, t0 + WINDOW_SECS + 5);
+    let later = t0 + WINDOW_SECS + 5;
+    l.record_delegated(&a, DelegateReason::Submodules, later, later);
     assert_eq!(l.events.len(), 1);
-    assert_eq!(l.counts(t0 + WINDOW_SECS + 5)[0].count, 1);
+    assert_eq!(l.counts(later)[0].count, 1);
 }
 
 #[test]
@@ -419,7 +420,7 @@ fn the_ledger_is_bounded() {
     let a = repo_id("repo_a");
     let mut l = Ledger::new();
     for _ in 0..MAX_EVENTS + 10 {
-        l.record_created(&a, 5);
+        l.record_created(&a, 5, 5);
     }
     assert_eq!(l.events.len(), MAX_EVENTS);
 }
@@ -434,7 +435,7 @@ fn every_launcher_is_missed_until_observed_and_again_when_stale() {
     assert_eq!(all_missed.len(), 4);
     assert!(all_missed.iter().all(|(_, c)| *c == Coverage::Missed));
 
-    book.observe(Launcher::ClaudeCli, now - 100);
+    book.observe(Launcher::ClaudeCli, now - 100, now);
     let r = book.report(now);
     assert_eq!(
         r.iter()
@@ -444,7 +445,7 @@ fn every_launcher_is_missed_until_observed_and_again_when_stale() {
         vec![Launcher::ClaudeCli]
     );
     // Older observation does not move a newer one back.
-    book.observe(Launcher::ClaudeCli, now - 200);
+    book.observe(Launcher::ClaudeCli, now - 200, now);
     assert_eq!(
         book.report(now)[1],
         (Launcher::ClaudeCli, Coverage::Managed)
@@ -518,7 +519,7 @@ fn wire_values_validate_against_the_schema() {
     let now = 3_000_000;
     let mut l = Ledger::new();
     for r in ALL_REASONS {
-        l.record_delegated(&a, r, now - 1);
+        l.record_delegated(&a, r, now - 1, now);
     }
     let Value::Array(items) = l.to_value(now) else {
         panic!("array")
@@ -529,7 +530,7 @@ fn wire_values_validate_against_the_schema() {
     }
 
     let mut book = LauncherBook::new();
-    book.observe(Launcher::Orchestrator, now);
+    book.observe(Launcher::Orchestrator, now, now);
     let Value::Array(items) = book.to_value(now) else {
         panic!("array")
     };
@@ -539,4 +540,54 @@ fn wire_values_validate_against_the_schema() {
     }
     assert_eq!(items[0]["coverage"]["state"], "managed");
     assert_eq!(items[1]["coverage"]["state"], "missed");
+}
+
+// ---- a bad timestamp cannot rewrite the window (review of #83) ---------------------
+
+#[test]
+fn a_far_future_event_does_not_erase_earlier_ones() {
+    let a = repo_id("repo_a");
+    let now = 4_000_000;
+    let mut l = Ledger::new();
+    l.record_delegated(&a, DelegateReason::ForceFlag, now - 100, now);
+    l.record_created(&a, now - 50, now);
+    // Clock skew: stamped a year ahead.
+    l.record_delegated(&a, DelegateReason::NoSource, now + 365 * 24 * 3600, now);
+    l.record_created(&a, i64::MAX, now);
+
+    // Real events still count, and the bad ones count as happening now.
+    assert_eq!(
+        l.rate(&a, now),
+        Rate {
+            created: 2,
+            delegated: 2
+        }
+    );
+    let by_reason: Vec<_> = l.counts(now).iter().map(|c| (c.reason, c.count)).collect();
+    assert_eq!(
+        by_reason,
+        vec![
+            (DelegateReason::ForceFlag, 1),
+            (DelegateReason::NoSource, 1)
+        ]
+    );
+    // And later, when the clock has caught up, nothing was lost early.
+    assert_eq!(l.rate(&a, now + 3600).created, 2);
+}
+
+#[test]
+fn a_future_launcher_hit_does_not_pin_last_seen() {
+    let now = 6_000_000;
+    let mut book = LauncherBook::new();
+    book.observe(Launcher::CodexDesktop, now - 10, now);
+    book.observe(Launcher::CodexDesktop, now + 100 * WINDOW_SECS, now);
+    // Clamped to now: a week later it is stale like any other hit, not a century later.
+    assert_eq!(
+        book.report(now)[2],
+        (Launcher::CodexDesktop, Coverage::Managed)
+    );
+    assert_eq!(
+        book.report(now + WINDOW_SECS)[2],
+        (Launcher::CodexDesktop, Coverage::Missed)
+    );
 }
