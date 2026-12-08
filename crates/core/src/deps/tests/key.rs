@@ -1200,6 +1200,36 @@ fn verify_tree_fails_a_missing_or_wrong_workspace_link() {
         fs::remove_file(p.join("node_modules/m")).unwrap();
         symlink("../../elsewhere", p.join("node_modules/m")).unwrap();
     });
+    // Review of PR #143: spellings that collapse lexically to the right member but do not
+    // resolve to it on disk, or that are not the canonical spelling npm writes.
+    bad(
+        "collapses to the member but the middle directory is missing",
+        &|p| {
+            fs::remove_file(p.join("node_modules/m")).unwrap();
+            symlink("../missing/../packages/m", p.join("node_modules/m")).unwrap();
+        },
+    );
+    bad("absolute target that only collapses to the member", &|p| {
+        fs::remove_file(p.join("node_modules/m")).unwrap();
+        symlink("/../packages/m", p.join("node_modules/m")).unwrap();
+    });
+    bad("noncanonical: ./ components", &|p| {
+        fs::remove_file(p.join("node_modules/m")).unwrap();
+        symlink("../packages/./m", p.join("node_modules/m")).unwrap();
+    });
+    bad("noncanonical: a dot-dot after a name", &|p| {
+        fs::create_dir_all(p.join("packages/x")).unwrap();
+        fs::remove_file(p.join("node_modules/m")).unwrap();
+        symlink("../packages/x/../m", p.join("node_modules/m")).unwrap();
+    });
+    bad("noncanonical: doubled or trailing slash", &|p| {
+        fs::remove_file(p.join("node_modules/m")).unwrap();
+        symlink("../packages//m/", p.join("node_modules/m")).unwrap();
+    });
+    bad("the member directory is itself a symlink", &|p| {
+        fs::rename(p.join("packages/m"), p.join("packages/real-m")).unwrap();
+        symlink("real-m", p.join("packages/m")).unwrap();
+    });
     bad("dangling: the member directory is gone", &|p| {
         fs::remove_dir_all(p.join("packages/m/node_modules")).unwrap();
         fs::remove_file(p.join("packages/m/package.json")).unwrap();

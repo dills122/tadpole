@@ -159,9 +159,12 @@ fn normalize(path: &str) -> Option<Vec<String>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// A workspace link is in place when `project/key` is a symlink whose relative target, read
-/// from the link's own directory, is exactly the member directory `want`, and that member
-/// has a `package.json`. Nothing is followed or written.
+/// A workspace link is in place when `project/key` is a symlink with a **canonically spelled
+/// relative target** (only leading `..` components, then plain names: what npm writes) that
+/// resolves, on disk, to exactly the member directory `want`, and the member has a
+/// `package.json`. Resolution is the real one (`canonicalize`), so a spelling that only
+/// collapses lexically (`../missing/../packages/m`, `/../packages/m`) is not accepted. Reads
+/// only.
 fn link_ok(project: &Path, key: &str, want: &[String]) -> bool {
     let link = project.join(key);
     if !fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -173,13 +176,36 @@ fn link_ok(project: &Path, key: &str, want: &[String]) -> bool {
     let Some(target) = target.to_str() else {
         return false;
     };
-    let parent = key.rsplit_once('/').map_or("", |(p, _)| p);
-    let joined = format!("{parent}/{target}");
-    if normalize(&joined).as_deref() != Some(want) {
+    if !canonical_relative(target) {
         return false;
     }
-    let manifest = project.join(want.join("/")).join("package.json");
-    fs::symlink_metadata(manifest).is_ok_and(|m| m.is_file())
+    let (Ok(root), Ok(resolved)) = (fs::canonicalize(project), fs::canonicalize(&link)) else {
+        return false;
+    };
+    let mut expected = root;
+    expected.extend(want);
+    if resolved != expected {
+        return false;
+    }
+    fs::symlink_metadata(expected.join("package.json")).is_ok_and(|m| m.is_file())
+}
+
+/// `true` for `..`/`../..`/`../a/b`/`a/b`: relative, no `.` or empty components, and no `..`
+/// after the first plain name.
+fn canonical_relative(target: &str) -> bool {
+    if target.is_empty() || target.starts_with('/') {
+        return false;
+    }
+    let mut seen_name = false;
+    for c in target.split('/') {
+        match c {
+            "" | "." => return false,
+            ".." if seen_name => return false,
+            ".." => {}
+            _ => seen_name = true,
+        }
+    }
+    true
 }
 
 /// Keys (`node_modules/a`, `node_modules/@s/b`, `node_modules/a/node_modules/c`) of every
