@@ -148,7 +148,13 @@ The results section reports the lines in a table, per repository, per variant, p
 
 ### 0.14 Addenda (dated, each written before the run it concerns and changing no line)
 
-*(none yet)*
+**Addendum 1 (2026-12-08), written after a dry run of the harness on a throwaway three-crate fixture with no dependencies (not data; not one of the three repositories) and before any build of a repository.** It changes no threshold, test or line; it fixes how three things are measured:
+
+* **L2, "0 build scripts executed".** Cargo's `build-script-executed` message is also printed for a build script whose output is reused (the dry run showed 1 message in a fully fresh tree), so the message count cannot be judged. L2 is measured as: **no custom-build unit is rebuilt** and **every regular file under `target/<profile>/build/` is unchanged in path, size and modification time** across S1 and S2 of tree u. The message count is still recorded, for information. (Directory times there change on a fresh run and are ignored.)
+* **L9, the source manifest.** As written: path, size and time of every entry of the seed's `target/` is compared before the first clone and again after all clone arms **and** after the hazard probes. A no-op verification build of the seed changes directory times by itself (dry run), so the manifest after that verification is recorded and not judged; what the verification must show is 0 rebuilt units.
+* **Package names.** For a workspace package whose directory has the same name as the package, Cargo's `package_id` carries only the version; the harness takes the name from the directory then. No line depends on it beyond the "edited package" lookups.
+
+Disclosure of an unintended download while building the harness: a scratch shell with `HOME` pointed at a scratch directory ran the `rustup` proxy (`rustc --print sysroot`) inside this repository, whose `rust-toolchain.toml` pins `1.97.1`; with no toolchain under that scratch `HOME`, rustup **downloaded** the toolchain (about 590 MiB) **into the scratch directory** and the experiment of that shell used it. The owner's `~/.rustup` and `~/.cargo` were not the target (its three toolchains are unchanged) and the scratch directory was deleted at once; nothing from it entered any measurement. The rule "nothing is installed" was broken by that one command and is recorded here, not hidden. The harness's own `find_toolchain` runs the proxy once with the real `HOME`, as in SPIKE-RUST.
 
 ## Results
 
