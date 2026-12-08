@@ -127,6 +127,7 @@ pub(super) struct RemovalState {
 const GLANCE_TTL: Duration = Duration::from_secs(30);
 
 /// One look at a worktree, kept for [`GLANCE_TTL`].
+#[derive(Clone)]
 struct Glance {
     at: Instant,
     /// Wall-clock seconds of the look, shown as `merge.checked_at`.
@@ -658,19 +659,32 @@ impl Server {
         now: i64,
         reuse: bool,
     ) {
+        match self.look(repo, w, settings, now, reuse) {
+            Some(g) => apply_classification(value, &g.classification, g.merge.as_ref(), g.taken),
+            None => apply_unchecked(value),
+        }
+    }
+
+    /// The one look at a worktree that `classify_into` and [`Server::review_counts`] both
+    /// take, so the list, the repository counts and the cleanup screen cannot disagree.
+    /// `None`: nobody could look (paused or absent repository, or the engine could not).
+    /// Runs Git and the idle check: the registry must not be locked by the caller.
+    fn look(
+        &self,
+        repo: &RepoRecord,
+        w: &WorktreeRecord,
+        settings: &Settings,
+        now: i64,
+        reuse: bool,
+    ) -> Option<Glance> {
         if Self::untouchable(repo).is_some() {
-            return apply_unchecked(value);
+            return None;
         }
         if reuse {
             let glances = lock(&self.removal.glances);
             if let Some(g) = glances.get(&w.path) {
                 if g.at.elapsed() < GLANCE_TTL && g.last_activity == w.last_activity {
-                    return apply_classification(
-                        value,
-                        &g.classification,
-                        g.merge.as_ref(),
-                        g.taken,
-                    );
+                    return Some(g.clone());
                 }
             }
         }
@@ -681,24 +695,51 @@ impl Server {
             worktree: &w.path,
             last_activity: w.last_activity,
         };
-        match remover.preview(&request) {
-            Ok(p) => {
-                apply_classification(value, &p.classification, p.merge.as_ref(), now);
-                let mut glances = lock(&self.removal.glances);
-                glances.retain(|_, g| g.at.elapsed() < GLANCE_TTL);
-                glances.insert(
-                    w.path.clone(),
-                    Glance {
-                        at: Instant::now(),
-                        taken: now,
-                        last_activity: w.last_activity,
-                        classification: p.classification,
-                        merge: p.merge,
-                    },
-                );
+        let p = remover.preview(&request).ok()?;
+        let glance = Glance {
+            at: Instant::now(),
+            taken: now,
+            last_activity: w.last_activity,
+            classification: p.classification,
+            merge: p.merge,
+        };
+        let mut glances = lock(&self.removal.glances);
+        glances.retain(|_, g| g.at.elapsed() < GLANCE_TTL);
+        glances.insert(w.path.clone(), glance.clone());
+        Some(glance)
+    }
+
+    /// How many of a repository's worktrees `worktrees.list` shows as `needs_review` and as
+    /// `ready_to_remove` (the `repos.list` counts, issue #202). Each worktree gets the
+    /// list's own look, through the same short-lived cache, so a repository row and the
+    /// list agree, and the ready count is the cleanup screen's. A worktree nobody could look
+    /// at counts as the list shows it (`needs_review`, except the protected main checkout):
+    /// never a measured zero. The registry is locked only to read, not during any look.
+    pub(super) fn review_counts(&self, id: &RepoId) -> Result<(u64, u64), RpcError> {
+        let (repo, settings, rows) = {
+            let reg = self.registry();
+            let Some(repo) = reg.repo(id)? else {
+                return Ok((0, 0));
+            };
+            let settings = Self::removal_settings(&reg, &repo)?;
+            let rows = reg.worktrees(id)?;
+            (repo, settings, rows)
+        };
+        let now = now_secs();
+        let (mut review, mut ready) = (0, 0);
+        for w in &rows {
+            let group = match self.look(&repo, w, &settings, now, true) {
+                Some(g) => cleanup_group(g.classification.group),
+                None if w.admin_id.is_empty() => "current",
+                None => "needs_review",
+            };
+            match group {
+                "needs_review" => review += 1,
+                "ready_to_remove" => ready += 1,
+                _ => {}
             }
-            Err(_) => apply_unchecked(value),
         }
+        Ok((review, ready))
     }
 
     /// The repository's settings as the engines take them.
