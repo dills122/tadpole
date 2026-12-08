@@ -133,8 +133,8 @@ fn run(config: Config) -> Result<(), String> {
     // cannot prove safe to remove. One line of counts is logged if anything happened.
     recovery::at_startup(&registry, &treepool_core::git::Git::new());
     let server = server::Server::new(registry)
-        .with_socket_path(socket)
-        .with_epochs_file(install_epoch::export_path(&config.database));
+        .with_socket_path(socket.clone())
+        .with_epochs_file(install_epoch::export_path(&socket));
     server.export_epochs();
     // Make every repository's shim marker agree with the registry before serving.
     let failed = server.sync_markers();

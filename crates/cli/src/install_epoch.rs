@@ -2,7 +2,7 @@
 //!
 //! The wire cannot carry them (`Repo` and `diagnostics.status` are closed objects) and the
 //! CLI does not open the registry, so the service writes a read-only copy, `epochs.json`,
-//! next to it (`crates/daemon/src/install_epoch.rs`). The service decides what is
+//! beside the socket (`crates/daemon/src/install_epoch.rs`). The service decides what is
 //! unmanaged; this repeats one rule so the words can say why: a worktree is legacy when its
 //! admin directory (`gitdir` file mtime as fallback) is older than the install date, or
 //! than the repository's own date. If anything is unknown the text stays the plain
@@ -19,7 +19,7 @@ use serde_json::Value;
 pub const LEGACY_TEXT: &str = "created before Tadpole was installed";
 pub const LEGACY_REPO_TEXT: &str = "created before this repository was added to Tadpole";
 
-/// The two dates, as the service last wrote them to `epochs.json` next to its registry.
+/// The two dates, as the service last wrote them to `epochs.json` beside its socket.
 /// Read-only: the registry is the truth. `None` fields are unknown, never guessed.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Epochs {
@@ -64,7 +64,9 @@ pub fn read(dir: &Path) -> Option<Epochs> {
 fn admin_dir(path: &Path) -> Option<std::path::PathBuf> {
     let text = fs::read_to_string(path.join(".git")).ok()?;
     let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
-    Some(Path::new(target).to_path_buf())
+    // A relative pointer is relative to the worktree, not to where the CLI runs; an
+    // absolute one replaces the base.
+    Some(path.join(target))
 }
 
 /// When the worktree at `path` was created (birth of its admin directory, else the mtime
@@ -215,6 +217,29 @@ mod tests {
             &[wt_value(&wt, "unmanaged")],
         );
         assert_eq!(got["wt_1"], LEGACY_TEXT);
+    }
+
+    #[test]
+    fn a_relative_gitdir_pointer_is_read_from_the_worktree_not_the_working_directory() {
+        let d = tempfile::tempdir().unwrap();
+        let wt = fake(d.path());
+        // Rewrite the pointer relative to the worktree: `<root>/wt/.git` -> `../common/...`.
+        fs::write(wt.join(".git"), "gitdir: ../common/worktrees/wt1\n").unwrap();
+        // The test process's working directory is unrelated to the worktree; the answer
+        // must not depend on it (this reads no `../common` from there).
+        assert_ne!(std::env::current_dir().unwrap(), d.path());
+        let got = legacy_reasons(
+            &epochs(Some(now() + 3600), None),
+            &[wt_value(&wt, "unmanaged")],
+        );
+        assert_eq!(got["wt_1"], LEGACY_TEXT);
+        // A relative pointer that leads nowhere says nothing rather than reading another path.
+        fs::write(wt.join(".git"), "gitdir: ../nowhere\n").unwrap();
+        assert!(legacy_reasons(
+            &epochs(Some(now() + 3600), None),
+            &[wt_value(&wt, "unmanaged")]
+        )
+        .is_empty());
     }
 
     #[test]

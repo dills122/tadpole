@@ -205,14 +205,21 @@ pub fn is_legacy_row(common_dir: &Path, w: &WorktreeRecord, cutoff: Option<i64>)
         && is_legacy(created_at(common_dir, &w.admin_id), cutoff)
 }
 
-/// The read-only copy of both dates the CLI reads, next to the registry: the wire has no
+/// The read-only copy of both dates the CLI reads, next to the socket: the wire has no
 /// field for them (`Repo` and `diagnostics.status` are closed objects) and the CLI does not
 /// open the database. The registry is the truth; this file is rewritten from it whenever a
 /// repository is enrolled or released and at start, and only when its content changed.
 pub const EXPORT_FILE: &str = "epochs.json";
 
-pub fn export_path(db: &Path) -> PathBuf {
-    sidecar_path(db).with_file_name(EXPORT_FILE)
+/// Where the export goes: **beside the socket**, because that is the one place the CLI
+/// knows (`--socket` and `--db` are independent). The durable `installed_at` sidecar stays
+/// beside the registry.
+pub fn export_path(socket: &Path) -> PathBuf {
+    socket
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join(EXPORT_FILE)
 }
 
 /// Write [`EXPORT_FILE`] from the registry (atomic, 0600; skipped if unchanged).

@@ -275,8 +275,18 @@ fn the_export_lists_the_install_date_and_each_repository() {
     reg.upsert_repo(&b).unwrap();
     reg.set_enrolled_at_once(&a.id, 1_500).unwrap();
 
-    let path = export_path(&d.db());
-    assert_eq!(path.parent(), d.db().parent());
+    // `--socket` and `--db` are independent: the export goes beside the socket, which is
+    // where the CLI looks, and never beside the registry unless they share a directory.
+    let other = tempfile::tempdir().unwrap();
+    let socket = other.path().join("treepool.sock");
+    let path = export_path(&socket);
+    assert_eq!(path.parent(), Some(other.path()));
+    assert_ne!(path.parent(), d.db().parent());
+    assert_eq!(
+        sidecar_path(&d.db()).parent(),
+        d.db().parent(),
+        "installed_at stays beside the registry"
+    );
     export(&reg, &path).unwrap();
     let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(v["installed_at"], 1_000);
