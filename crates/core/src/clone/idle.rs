@@ -112,8 +112,8 @@ pub enum IdlePolicy {
 /// Executable locations treated as "system" by
 /// [`IdlePolicy::IgnoreUnreadableOtherUidOrSystem`]. Deliberately short and fixed. Only
 /// OS-owned, not user-writable trees: never `/Applications`, `/Users`, `/opt`,
-/// `/private/tmp`, `/Library` outside `/Library/Apple`, or `/usr/local` (a package
-/// manager's user-writable prefix, carved out of `/usr`).
+/// `/private/tmp`, `/Library` outside `/Library/Apple`, `/usr/local` (a package manager's
+/// user-writable prefix, carved out of `/usr`), or `/System/Volumes` (the user data volume).
 pub const SYSTEM_EXE_PREFIXES: &[&str] = &[
     "/System",
     "/usr",
@@ -124,7 +124,7 @@ pub const SYSTEM_EXE_PREFIXES: &[&str] = &[
 ];
 
 /// Prefixes under [`SYSTEM_EXE_PREFIXES`] that are still user-writable.
-const SYSTEM_EXE_EXCLUDED: &[&str] = &["/usr/local"];
+const SYSTEM_EXE_EXCLUDED: &[&str] = &["/usr/local", "/System/Volumes"];
 
 /// True when `exe` is an absolute, `..`-free path under [`SYSTEM_EXE_PREFIXES`] and not
 /// under [`SYSTEM_EXE_EXCLUDED`]. Matching is by whole path components.
@@ -1504,6 +1504,7 @@ mod tests {
             "/Users/me/bin/agent",
             "/opt/homebrew/bin/agent",
             "/usr/local/bin/agent",
+            "/System/Volumes/Data/Users/me/agent",
             "/private/tmp/agent",
             "/tmp/agent",
             "/Library/Foo/agent",
