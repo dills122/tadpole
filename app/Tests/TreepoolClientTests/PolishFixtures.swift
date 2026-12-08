@@ -100,6 +100,13 @@ enum PolishFixtures {
         template["repo_id"] = repoId
         template["path"] = "/Users/dev/.ao/data/worktrees/treepool/treepool-\(100 + i)"
         template["branch"] = i <= branches.count ? base : "\(base)-\(i)"
+        if i % 9 == 0 {  // a detached HEAD: no branch, its own head
+            template["branch"] = NSNull()
+            template["detached"] = true
+            template["head"] = String(format: "%07x", 0x4f2a91c + i) + "0123456789abcdef0123456789abcdef0"
+        }
+        if i == 4 { template["presence"] = "missing" }
+        if i == 6 { template["presence"] = "volume_offline" }
         template["coverage"] = ["state": k.0, "reason": NSNull()]
         template["local_changes"] = [
             "state": k.1, "staged": false, "unstaged": k.1 == "changes", "untracked": k.1 == "changes", "ignored": false,

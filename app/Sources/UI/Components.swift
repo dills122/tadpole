@@ -34,6 +34,12 @@ public extension View {
     func uiPathLine() -> some View {
         lineLimit(1).truncationMode(.middle)
     }
+
+    /// A path in a narrow column: one line, cut at the front, so the folder that tells worktrees apart
+    /// at the end stays.
+    func uiPathTail() -> some View {
+        lineLimit(1).truncationMode(.head)
+    }
 }
 
 /// A section heading: stronger than body text, announced as a heading.

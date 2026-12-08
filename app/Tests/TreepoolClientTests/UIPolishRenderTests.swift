@@ -7,6 +7,7 @@ import TreepoolClient
 @testable import TreepoolRepos
 @testable import TreepoolRemove
 @testable import TreepoolCleanup
+@testable import TreepoolWorktrees
 
 /// UI-POLISH-1 harness: every popover screen and every window section, drawn offscreen at the
 /// real sizes in light and dark, with realistic data from `PolishFixtures`.
@@ -279,6 +280,36 @@ final class UIPolishRenderTests: XCTestCase {
                 shoot(view.padding(20).frame(width: wide), "state-\(name)", dark: dark, width: wide, scale: 1)
             }
         }
+    }
+
+    /// UI-4: the worktrees table, its inspector, a search and a filter chip, at the two window sizes.
+    func testWorktreesTableStates() async throws {
+        let (model, daemon) = try await started()
+        let id = try XCTUnwrap(model.repos.presentation.groups.flatMap(\.rows).first?.id)
+        _ = await model.openRepository(id, section: .worktrees)
+        try await waitFor("worktrees loaded") { model.workspace.worktrees?.hasLoaded == true }
+        let table = try XCTUnwrap(model.workspace.worktrees?.table)
+        window(model, "table-default")
+        table.selection = table.rows[2].id
+        table.showsInspector = true
+        window(model, "table-inspector")
+        table.showsInspector = false
+        // The inspector's own content (the offscreen window cannot draw the inspector column).
+        for (name, index) in [("inspector-branch", 2), ("inspector-detached", 6), ("inspector-missing", 5)] {
+            for dark in [false, true] {
+                shoot(WorktreeInspector(row: table.rows[index], onRemove: { _ in }, onForceRemove: { _ in })
+                        .frame(width: 320, height: 640), "window-\(name)", dark: dark, size: CGSize(width: 320, height: 640), scale: 1)
+            }
+        }
+        table.search = "restage"
+        table.toggle(.notCovered)
+        window(model, "table-filtered")
+        table.clearFilters()
+        table.sortBy(.space)
+        table.sortBy(.space)
+        window(model, "table-space-sorted")
+        await model.stop()
+        daemon.stop()
     }
 
     func testWindowSections() async throws {

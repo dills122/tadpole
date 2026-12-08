@@ -1,0 +1,182 @@
+import Foundation
+import TreepoolClient
+
+/// A column of the worktrees table (docs/design/app-ui.md 4.6.3). Every one sorts.
+public enum WorktreeColumn: String, CaseIterable, Sendable, Codable {
+    case branch, coverage, changes, cleanup, space, lastActive, merge, reclaimable, path
+
+    public var title: String {
+        switch self {
+        case .branch: return "Branch"
+        case .coverage: return "Coverage"
+        case .changes: return "Changes"
+        case .cleanup: return "Cleanup"
+        case .space: return "Space"
+        case .lastActive: return "Last active"
+        case .merge: return "Merge"
+        case .reclaimable: return "Reclaimable"
+        case .path: return "Path"
+        }
+    }
+}
+
+/// One sort: a column and a direction. Ascending reads as "the most urgent first" for the state
+/// columns (Not covered, Has changes, Ready to remove lead) and "smallest first" for numbers; the
+/// "Last active" column ascending is oldest first (the worktrees most likely to be removable).
+public struct WorktreeSort: Equatable, Sendable, Codable {
+    public var column: WorktreeColumn
+    public var ascending: Bool
+    public init(_ column: WorktreeColumn, ascending: Bool = true) {
+        self.column = column
+        self.ascending = ascending
+    }
+
+    /// The default (design 4.6.3): Cleanup group (Ready to remove, then Needs review, then Current),
+    /// then Last active, oldest first, so the likeliest removals are on top.
+    public static let defaultOrder: [WorktreeSort] = [WorktreeSort(.cleanup), WorktreeSort(.lastActive)]
+}
+
+/// The pure query behind the table: sort, filter chips, search and the footer line. Nothing here
+/// knows about SwiftUI, so it is tested with plain rows.
+public enum WorktreeTableQuery {
+    // MARK: Sorting
+
+    /// A key to compare: a rank or a number or text. `nil` sorts last in either direction, so a
+    /// worktree that is not measured (or has no activity yet) is never mistaken for the smallest or
+    /// the oldest.
+    private enum Key: Comparable {
+        case rank(Int)
+        case number(Double)
+        case text(String)
+
+        static func < (a: Key, b: Key) -> Bool {
+            switch (a, b) {
+            case (.rank(let x), .rank(let y)): return x < y
+            case (.number(let x), .number(let y)): return x < y
+            case (.text(let x), .text(let y)): return x.localizedStandardCompare(y) == .orderedAscending
+            default: return false
+            }
+        }
+    }
+
+    private static func key(_ row: WorktreeTableRow, _ column: WorktreeColumn) -> Key? {
+        switch column {
+        case .branch: return .text(row.title)
+        case .path: return .text(row.path)
+        case .coverage:
+            switch row.coverage.state {
+            case .missed: return .rank(0)
+            case .pending: return .rank(1)
+            case .unknown: return .rank(2)
+            case .unmanaged: return .rank(3)
+            case .managed: return .rank(4)
+            }
+        case .changes:
+            switch row.changes {
+            case .changes: return .rank(0)
+            case .unknown: return .rank(1)
+            case .clean: return .rank(2)
+            }
+        case .cleanup:
+            switch row.cleanup {
+            case .readyToRemove: return .rank(0)
+            case .needsReview: return .rank(1)
+            case .current: return .rank(2)
+            }
+        case .merge:
+            switch row.merge.state {
+            case .notConfirmed: return .rank(0)
+            case .unknown: return .rank(1)
+            case .included: return .rank(2)
+            }
+        case .space: return row.space.privateBytes.map { .number(Double($0)) }
+        case .reclaimable: return row.space.reclaimableBytes.map { .number(Double($0)) }
+        case .lastActive: return row.lastActive.map { .number($0.timeIntervalSince1970) }
+        }
+    }
+
+    /// Orders `rows` by `sorts` in turn. Stable: rows that tie on every sort keep the order the daemon
+    /// sent them in. A missing key (not measured, no activity) goes last whichever way the column runs.
+    public static func sorted(_ rows: [WorktreeTableRow], by sorts: [WorktreeSort]) -> [WorktreeTableRow] {
+        let order = sorts.isEmpty ? WorktreeSort.defaultOrder : sorts
+        return rows.enumerated().sorted { a, b in
+            for sort in order {
+                let ka = key(a.element, sort.column), kb = key(b.element, sort.column)
+                switch (ka, kb) {
+                case (nil, nil): continue
+                case (nil, _): return false
+                case (_, nil): return true
+                case (let x?, let y?):
+                    if !(x < y) && !(y < x) { continue }
+                    return sort.ascending ? x < y : y < x
+                }
+            }
+            return a.offset < b.offset
+        }.map(\.element)
+    }
+
+    // MARK: Filters and search
+
+    /// The three questions people ask, as shortcuts (4.6.3). Chips narrow the list: with several on, a
+    /// row must match every one.
+    public enum Chip: String, CaseIterable, Sendable {
+        case notCovered, hasChanges, readyToRemove
+
+        public var title: String {
+            switch self {
+            case .notCovered: return "Not covered"
+            case .hasChanges: return "Has changes"
+            case .readyToRemove: return "Ready to remove"
+            }
+        }
+
+        public func matches(_ row: WorktreeTableRow) -> Bool {
+            switch self {
+            case .notCovered: return row.coverage.state == .missed
+            case .hasChanges: return row.changes == .changes
+            case .readyToRemove: return row.cleanup == .readyToRemove
+            }
+        }
+    }
+
+    /// Case-insensitive; every word must appear in the branch, folder name, path or short sha.
+    public static func matches(_ row: WorktreeTableRow, search: String) -> Bool {
+        let words = search.lowercased().split(whereSeparator: \.isWhitespace)
+        guard !words.isEmpty else { return true }
+        let haystack = row.searchText
+        return words.allSatisfy { haystack.contains($0) }
+    }
+
+    public static func filtered(_ rows: [WorktreeTableRow], search: String, chips: Set<Chip>) -> [WorktreeTableRow] {
+        rows.filter { row in matches(row, search: search) && chips.allSatisfy { $0.matches(row) } }
+    }
+
+    /// How many rows each chip would show on top of the current search and the other chips.
+    public static func count(_ chip: Chip, in rows: [WorktreeTableRow], search: String, otherChips: Set<Chip>) -> Int {
+        let others = otherChips.subtracting([chip])
+        return rows.filter { row in matches(row, search: search) && others.allSatisfy { $0.matches(row) } && chip.matches(row) }.count
+    }
+
+    // MARK: Footer
+
+    /// "14 worktrees · 7 not covered · 2 ready to remove", or "Showing 3 of 14 worktrees" when the
+    /// search or a chip hides some. A count line, not an action bar (design F3).
+    public static func footer(all: [WorktreeTableRow], shown: [WorktreeTableRow]) -> String {
+        let noun = all.count == 1 ? "worktree" : "worktrees"
+        if shown.count != all.count { return "Showing \(shown.count) of \(all.count) \(noun)" }
+        var parts = ["\(all.count) \(noun)"]
+        let missed = all.filter { Chip.notCovered.matches($0) }.count
+        let ready = all.filter { Chip.readyToRemove.matches($0) }.count
+        if missed > 0 { parts.append("\(missed) not covered") }
+        if ready > 0 { parts.append("\(ready) ready to remove") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Only the main checkout: the empty state of 4.7.
+    public static func hasOnlyTheMainCheckout(_ rows: [WorktreeTableRow]) -> Bool {
+        rows.count == 1 && rows[0].isMainCheckout
+    }
+
+    public static let onlyMainCheckoutNote =
+        "No other worktrees yet. Tadpole shares disk between worktrees you create with `git worktree add`."
+}
