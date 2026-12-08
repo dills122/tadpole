@@ -6,9 +6,19 @@
 //!
 //! - **On demand, per repository.** A measurement covers all worktrees of one repository
 //!   in one scan (the main checkout must be scanned or every clone looks externally
-//!   held), and its result is cached for [`CACHE_TTL`] [design choice, not measured]. A
+//!   held), and its result is fresh for [`CACHE_TTL`] [design choice, not measured]. A
 //!   list call for N worktrees scans once; calls inside the window read the cache.
-//!   The cache is dropped when the set of worktrees (ids and paths) changes.
+//!   A changed set of worktrees (ids and paths) makes the cached numbers not fresh.
+//! - **Never waited for by a screen (2026-12-08, owner bug: the first `worktrees.list` after
+//!   the cache expired took 11 s on a 19-worktree repository with large `target/`
+//!   directories, and the app's request times out at 10 s).** `worktrees.list` and
+//!   `worktrees.inspect` use [`SpaceReporter::peek`]: the last known numbers come back at
+//!   once, however old; an expired or missing result starts one scan per repository on a
+//!   background thread, and nothing known yet is the "not measured" value below. A scan
+//!   that changes numbers is announced as `events.worktreeChanged` with `fields: ["space"]`.
+//!   At most one scan runs at a time in the whole daemon. No lock of the registry is held by
+//!   a scan. Callers that need the number itself (removal estimates) use
+//!   [`SpaceReporter::state_of`], which waits for a fresh scan.
 //! - **Bounded.** One scan visits at most [`MAX_FILES`] files across the repository
 //!   [design choice]; beyond that every worktree of the repository is not measured. A
 //!   scan runs at background I/O priority.
@@ -22,8 +32,8 @@
 //! **Wire encoding of "not measured"** (owner decision in the D3c approval, item 5; no
 //! schema change). The schema's `WorktreeSpace` has four required numbers and no state, so:
 //!
-//! - NOT MEASURED (missing path, over the file budget, I/O failure): every byte field `0`
-//!   and `unmeasurable.files` `0`, all zero.
+//! - NOT MEASURED (missing path, over the file budget, I/O failure, or no scan has finished
+//!   yet): every byte field `0` and `unmeasurable.files` `0`, all zero.
 //! - PARTLY measured: the real numbers plus `unmeasurable.files >= 1` and
 //!   `allocated_upper_bound_bytes` where known.
 //! - Measured: real numbers. A worktree with tracked files has `shared + private > 0` or
@@ -32,9 +42,9 @@
 //!
 //! This is the one place that encoding lives ([`wire`]); see docs/gates/evidence/4.1.md.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -62,55 +72,80 @@ struct Entry {
 type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
 type Scanner = Box<dyn Fn(&[Tree], &MeasureOptions) -> BTreeMap<String, SpaceState> + Send + Sync>;
 
-pub struct SpaceReporter {
+/// Called once, from the scan's own thread, when a background scan that changed some
+/// worktree's numbers is done. It gets the ids of those worktrees. It must not block.
+pub type Notify = Box<dyn FnOnce(Vec<String>) + Send + 'static>;
+
+#[derive(Default)]
+struct State {
+    cache: HashMap<PathBuf, Entry>,
+    /// Repositories (by common dir) with a background scan running: at most one each.
+    inflight: HashSet<PathBuf>,
+}
+
+struct Inner {
     ttl: Duration,
     opts: MeasureOptions,
     clock: Clock,
     scanner: Scanner,
-    cache: Mutex<HashMap<PathBuf, Entry>>,
+    state: Mutex<State>,
+    /// Held for the length of one scan, so at most one scan runs at a time in the whole
+    /// daemon, however many repositories or callers ask. Never held with `state` locked,
+    /// and never held by a caller that holds the registry.
+    gate: Mutex<()>,
     scans: std::sync::atomic::AtomicU64,
+}
+
+/// What one scan will cover.
+struct Plan {
+    common_dir: PathBuf,
+    trees: Vec<Tree>,
+    opts: MeasureOptions,
+    set: SetKey,
+}
+
+pub struct SpaceReporter {
+    inner: Arc<Inner>,
 }
 
 impl SpaceReporter {
     pub fn new(ttl: Duration, opts: MeasureOptions) -> Self {
+        Self::build(ttl, opts, Box::new(Instant::now), Box::new(measure))
+    }
+
+    fn build(ttl: Duration, opts: MeasureOptions, clock: Clock, scanner: Scanner) -> Self {
         Self {
-            ttl,
-            opts,
-            clock: Box::new(Instant::now),
-            scanner: Box::new(measure),
-            cache: Mutex::new(HashMap::new()),
-            scans: std::sync::atomic::AtomicU64::new(0),
+            inner: Arc::new(Inner {
+                ttl,
+                opts,
+                clock,
+                scanner,
+                state: Mutex::new(State::default()),
+                gate: Mutex::new(()),
+                scans: std::sync::atomic::AtomicU64::new(0),
+            }),
         }
     }
 
     /// A reporter with an injected clock and scanner, so tests can make a scan outlast
     /// the TTL without waiting.
     #[cfg(test)]
-    fn with_hooks(ttl: Duration, opts: MeasureOptions, clock: Clock, scanner: Scanner) -> Self {
-        Self {
-            clock,
-            scanner,
-            ..Self::new(ttl, opts)
-        }
+    pub(crate) fn with_hooks(
+        ttl: Duration,
+        opts: MeasureOptions,
+        clock: Clock,
+        scanner: Scanner,
+    ) -> Self {
+        Self::build(ttl, opts, clock, scanner)
     }
 
     /// Scans done so far (tests assert on this instead of clocks).
     #[cfg(test)]
-    fn scans(&self) -> u64 {
-        self.scans.load(std::sync::atomic::Ordering::Relaxed)
+    pub(crate) fn scans(&self) -> u64 {
+        self.inner.scans.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// The state of `wanted` among `siblings` (all worktrees of `repo`, `wanted` included).
-    ///
-    /// The cache is stamped when the scan **completes**, not when it starts: a scan that
-    /// outlasts the TTL is still reusable by the next sibling of the same list call, so one
-    /// list is one scan per repository, never one per worktree.
-    pub fn state_of(
-        &self,
-        repo: &RepoRecord,
-        siblings: &[WorktreeRecord],
-        wanted: &WorktreeRecord,
-    ) -> SpaceState {
+    fn plan(repo: &RepoRecord, siblings: &[WorktreeRecord], base: &MeasureOptions) -> Plan {
         let mut trees: Vec<Tree> = siblings
             .iter()
             .map(|w| Tree {
@@ -121,7 +156,7 @@ impl SpaceReporter {
         // Tier B (design 6.3): the seeds are one more owner of the same scan, or every cloned
         // dependency directory would look held outside it, and the dependency files get their
         // own extra budget. No seed: nothing is added and the scan is what it always was.
-        let mut opts = self.opts.clone();
+        let mut opts = base.clone();
         if let Some(plan) = deps_report::plan(&repo.common_dir, siblings.len()) {
             opts.max_files = opts.max_files.saturating_add(plan.extra_files);
             trees.push(plan.tree);
@@ -131,39 +166,154 @@ impl SpaceReporter {
             .map(|t| (t.id.clone(), t.root.clone()))
             .collect();
         set.sort();
-        let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
-        let now = (self.clock)();
-        let fresh = cache.get(&repo.common_dir).is_some_and(|e| {
-            e.set == set
-                && now
-                    .checked_duration_since(e.at)
-                    .is_some_and(|d| d < self.ttl)
-        });
-        if !fresh {
-            if cache.len() >= MAX_CACHED_REPOS {
-                cache.clear();
-            }
-            self.scans
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let mut result = (self.scanner)(&trees, &opts);
-            result.remove(deps_report::SEEDS_TREE_ID);
-            cache.insert(
-                repo.common_dir.clone(),
-                Entry {
-                    at: (self.clock)(),
-                    set,
-                    result,
-                },
-            );
+        Plan {
+            common_dir: repo.common_dir.clone(),
+            trees,
+            opts,
+            set,
         }
-        cache
-            .get(&repo.common_dir)
+    }
+
+    /// The state of `wanted` among `siblings` (all worktrees of `repo`, `wanted` included),
+    /// **waiting for a scan if the numbers are not fresh.** For callers that must have the
+    /// measurement (removal estimates). `worktrees.list` and friends use [`Self::peek`].
+    ///
+    /// The cache is stamped when the scan **completes**, not when it starts: a scan that
+    /// outlasts the TTL is still reusable by the next sibling of the same list call, so one
+    /// list is one scan per repository, never one per worktree.
+    pub fn state_of(
+        &self,
+        repo: &RepoRecord,
+        siblings: &[WorktreeRecord],
+        wanted: &WorktreeRecord,
+    ) -> SpaceState {
+        let plan = Self::plan(repo, siblings, &self.inner.opts);
+        self.inner.scan(&plan);
+        let st = lock(&self.inner.state);
+        st.cache
+            .get(&plan.common_dir)
             .and_then(|e| e.result.get(wanted.id.as_str()).cloned())
             .unwrap_or(SpaceState::NotMeasured(NotMeasured::Missing))
     }
+
+    /// The state of `wanted` **without waiting for any scan** (stale-while-revalidate).
+    ///
+    /// - Fresh numbers for this worktree set: returned.
+    /// - Older numbers, expired or from a smaller set: returned as they are, and one scan
+    ///   per repository is started on a background thread (none if one already runs).
+    /// - Nothing known yet: `None` ("not measured yet"), and the same background scan.
+    ///
+    /// `notify` is called from the scan thread once it has finished, with the ids whose
+    /// numbers differ from before (only if there are some). It is dropped unused when this
+    /// call starts no scan. The caller holds no lock the scan needs; the scan itself holds
+    /// none of the caller's.
+    pub fn peek(
+        &self,
+        repo: &RepoRecord,
+        siblings: &[WorktreeRecord],
+        wanted: &WorktreeRecord,
+        notify: Notify,
+    ) -> Option<SpaceState> {
+        let plan = Self::plan(repo, siblings, &self.inner.opts);
+        let mut st = lock(&self.inner.state);
+        let known = st.cache.get(&plan.common_dir).map(|e| {
+            (
+                self.inner.is_fresh(e, &plan.set),
+                e.result.get(wanted.id.as_str()).cloned(),
+            )
+        });
+        let fresh = known.as_ref().is_some_and(|(fresh, _)| *fresh);
+        if !fresh && st.inflight.insert(plan.common_dir.clone()) {
+            let inner = Arc::clone(&self.inner);
+            let key = plan.common_dir.clone();
+            // The spawn closure owns `plan` and `notify`; on a failed spawn they are dropped.
+            let spawned = std::thread::Builder::new()
+                .name("treepool-space-scan".into())
+                .spawn(move || {
+                    // Cleared even if the scan panics, so the repository can be scanned again.
+                    let clear = Inflight {
+                        inner: &inner,
+                        key: &plan.common_dir,
+                    };
+                    let changed = inner.scan(&plan);
+                    drop(clear);
+                    if !changed.is_empty() {
+                        notify(changed);
+                    }
+                });
+            if spawned.is_err() {
+                st.inflight.remove(&key);
+            }
+        }
+        known.and_then(|(_, state)| state)
+    }
 }
 
-fn reporter() -> &'static SpaceReporter {
+impl Inner {
+    fn is_fresh(&self, e: &Entry, set: &SetKey) -> bool {
+        e.set == *set
+            && (self.clock)()
+                .checked_duration_since(e.at)
+                .is_some_and(|d| d < self.ttl)
+    }
+
+    /// Make the cache for `plan`'s repository fresh, scanning if it is not, and return the
+    /// ids whose state changed (all ids on a first scan). One scan runs at a time; a caller
+    /// that waited for the gate re-checks first, so work a sibling just did is reused.
+    fn scan(&self, plan: &Plan) -> Vec<String> {
+        let _gate = lock(&self.gate);
+        if lock(&self.state)
+            .cache
+            .get(&plan.common_dir)
+            .is_some_and(|e| self.is_fresh(e, &plan.set))
+        {
+            return Vec::new();
+        }
+        self.scans
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // No lock but the gate is held while the volume is walked.
+        let mut result = (self.scanner)(&plan.trees, &plan.opts);
+        result.remove(deps_report::SEEDS_TREE_ID);
+        let mut st = lock(&self.state);
+        if st.cache.len() >= MAX_CACHED_REPOS && !st.cache.contains_key(&plan.common_dir) {
+            st.cache.clear();
+        }
+        let before = st.cache.get(&plan.common_dir).map(|e| &e.result);
+        let changed: Vec<String> = result
+            .iter()
+            .filter(|(id, now)| before.and_then(|b| b.get(*id)) != Some(*now))
+            .map(|(id, _)| id.clone())
+            .collect();
+        st.cache.insert(
+            plan.common_dir.clone(),
+            Entry {
+                at: (self.clock)(),
+                set: plan.set.clone(),
+                result,
+            },
+        );
+        changed
+    }
+}
+
+/// Removes a repository from the in-flight set when dropped.
+struct Inflight<'a> {
+    inner: &'a Inner,
+    key: &'a PathBuf,
+}
+
+impl Drop for Inflight<'_> {
+    fn drop(&mut self) {
+        lock(&self.inner.state).inflight.remove(self.key);
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The one reporter the daemon uses.
+pub fn shared() -> &'static SpaceReporter {
     static R: OnceLock<SpaceReporter> = OnceLock::new();
     R.get_or_init(|| {
         SpaceReporter::new(
@@ -176,13 +326,29 @@ fn reporter() -> &'static SpaceReporter {
     })
 }
 
-/// The `space` object of one worktree. `siblings` is every worktree of the repository.
+/// The `space` object of one worktree, waiting for a scan if the numbers are not fresh.
+/// `siblings` is every worktree of the repository.
 pub fn space_value(
     repo: &RepoRecord,
     siblings: &[WorktreeRecord],
     wanted: &WorktreeRecord,
 ) -> Value {
-    wire(&reporter().state_of(repo, siblings, wanted))
+    wire(&shared().state_of(repo, siblings, wanted))
+}
+
+/// The `space` object of one worktree **without waiting** (see [`SpaceReporter::peek`]).
+/// Numbers not known yet are encoded as "not measured", the documented all-zero value.
+pub fn space_value_nowait(
+    reporter: &SpaceReporter,
+    repo: &RepoRecord,
+    siblings: &[WorktreeRecord],
+    wanted: &WorktreeRecord,
+    notify: Notify,
+) -> Value {
+    let state = reporter
+        .peek(repo, siblings, wanted, notify)
+        .unwrap_or(SpaceState::NotMeasured(NotMeasured::Missing));
+    wire(&state)
 }
 
 /// The one place "not measured" is encoded for the wire (see the module docs).
@@ -204,6 +370,105 @@ pub fn wire(state: &SpaceState) -> Value {
             "estimated_reclaimable_bytes": 0,
             "unmeasurable": { "files": 0, "allocated_upper_bound_bytes": 0 },
         }),
+    }
+}
+
+/// A scanner tests drive by hand (no real timings): it says when it has started and
+/// waits to be released, and its answer is whatever number the test last set.
+#[cfg(test)]
+pub(crate) mod controlled {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc::{channel, Receiver, Sender};
+    use treepool_core::space::measure::Measured;
+
+    pub(crate) struct Control {
+        /// One `()` per scan that has started.
+        pub entered: Mutex<Receiver<()>>,
+        /// One `()` lets one blocked scan finish.
+        release: Mutex<Sender<()>>,
+        /// The `private_bytes` the next scan reports for every tree.
+        pub answer: Arc<AtomicU64>,
+        /// Scans running right now, and the most that ever ran together.
+        pub running: Arc<AtomicU64>,
+        pub peak: Arc<AtomicU64>,
+        base: Instant,
+        offset: Mutex<Duration>,
+    }
+
+    impl Control {
+        pub(crate) fn release(&self) {
+            self.release.lock().unwrap().send(()).unwrap();
+        }
+        /// Wait (bounded) until a scan has started.
+        pub(crate) fn wait_started(&self) {
+            self.entered
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .expect("a scan should have started");
+        }
+        pub(crate) fn advance(&self, d: Duration) {
+            *self.offset.lock().unwrap() += d;
+        }
+        fn now(&self) -> Instant {
+            self.base + *self.offset.lock().unwrap()
+        }
+    }
+
+    /// A reporter whose scans block until `release()`.
+    pub(crate) fn blocking(ttl: Duration) -> (Arc<Control>, SpaceReporter) {
+        let (entered_tx, entered_rx) = channel();
+        let (release_tx, release_rx) = channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let entered_tx = Mutex::new(entered_tx);
+        let control = Arc::new(Control {
+            entered: Mutex::new(entered_rx),
+            release: Mutex::new(release_tx),
+            answer: Arc::new(AtomicU64::new(1)),
+            running: Arc::new(AtomicU64::new(0)),
+            peak: Arc::new(AtomicU64::new(0)),
+            base: Instant::now(),
+            offset: Mutex::new(Duration::ZERO),
+        });
+        let (c_clock, c_scan) = (control.clone(), control.clone());
+        let reporter = SpaceReporter::with_hooks(
+            ttl,
+            MeasureOptions::default(),
+            Box::new(move || c_clock.now()),
+            Box::new(move |trees, _| {
+                let now = c_scan.running.fetch_add(1, Ordering::SeqCst) + 1;
+                c_scan.peak.fetch_max(now, Ordering::SeqCst);
+                entered_tx.lock().unwrap().send(()).unwrap();
+                release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("the test should release the scan");
+                c_scan.running.fetch_sub(1, Ordering::SeqCst);
+                let private = c_scan.answer.load(Ordering::SeqCst);
+                trees
+                    .iter()
+                    .map(|t| {
+                        (
+                            t.id.clone(),
+                            SpaceState::Measured(Measured {
+                                private_bytes: private,
+                                ..Measured::default()
+                            }),
+                        )
+                    })
+                    .collect()
+            }),
+        );
+        (control, reporter)
+    }
+
+    pub(crate) fn private_of(state: &Option<SpaceState>) -> Option<u64> {
+        match state {
+            Some(SpaceState::Measured(m)) => Some(m.private_bytes),
+            _ => None,
+        }
     }
 }
 
@@ -416,6 +681,159 @@ mod tests {
         let r = SpaceReporter::new(CACHE_TTL, MeasureOptions::default());
         let st = r.state_of(&repo, std::slice::from_ref(&gone), &gone);
         assert_eq!(st, SpaceState::NotMeasured(NotMeasured::Missing));
+    }
+
+    // ---- stale-while-revalidate (`peek`) ----
+
+    use super::controlled::{blocking, private_of};
+    use std::sync::mpsc::{channel, Sender};
+
+    /// A notify that reports the ids it was called with.
+    fn notifier() -> (Notify, std::sync::mpsc::Receiver<Vec<String>>) {
+        let (tx, rx): (Sender<Vec<String>>, _) = channel();
+        (Box::new(move |ids| tx.send(ids).unwrap()), rx)
+    }
+
+    fn done(rx: &std::sync::mpsc::Receiver<Vec<String>>) -> Vec<String> {
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("the scan should finish and notify")
+    }
+
+    #[test]
+    fn the_first_peek_returns_at_once_with_nothing_and_the_scan_fills_it_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let both = [a.clone(), b.clone()];
+        let (ctl, r) = blocking(CACHE_TTL);
+        let (notify, rx) = notifier();
+        // The scanner is blocked: if `peek` waited for it, this would time out.
+        assert_eq!(r.peek(&repo, &both, &a, notify), None, "not measured yet");
+        ctl.wait_started();
+        ctl.release();
+        let mut ids = done(&rx);
+        ids.sort();
+        assert_eq!(ids, ["wt_a", "wt_b"]);
+        assert_eq!(private_of(&r.peek(&repo, &both, &a, notifier().0)), Some(1));
+        assert_eq!(r.scans(), 1, "fresh numbers start no scan");
+    }
+
+    #[test]
+    fn a_peek_during_a_scan_returns_the_stale_numbers_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let both = [a.clone(), b];
+        let (ctl, r) = blocking(Duration::from_secs(30));
+        let (notify, rx) = notifier();
+        r.peek(&repo, &both, &a, notify);
+        ctl.wait_started();
+        ctl.release();
+        done(&rx);
+        // Expired, and the next scan will say 7. While it is blocked the old 1 is returned.
+        ctl.advance(Duration::from_secs(31));
+        ctl.answer.store(7, std::sync::atomic::Ordering::SeqCst);
+        let (notify, rx) = notifier();
+        assert_eq!(private_of(&r.peek(&repo, &both, &a, notify)), Some(1));
+        ctl.wait_started();
+        assert_eq!(
+            private_of(&r.peek(&repo, &both, &a, notifier().0)),
+            Some(1),
+            "still the stale numbers while the scan runs"
+        );
+        ctl.release();
+        assert_eq!(done(&rx).len(), 2, "both rows changed");
+        assert_eq!(private_of(&r.peek(&repo, &both, &a, notifier().0)), Some(7));
+    }
+
+    #[test]
+    fn concurrent_peeks_start_one_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let both = [a.clone(), b];
+        let (ctl, r) = blocking(CACHE_TTL);
+        let (notify, rx) = notifier();
+        r.peek(&repo, &both, &a, notify);
+        ctl.wait_started();
+        for _ in 0..5 {
+            assert_eq!(r.peek(&repo, &both, &a, notifier().0), None);
+        }
+        ctl.release();
+        done(&rx);
+        assert_eq!(r.scans(), 1);
+        assert_eq!(
+            ctl.peak.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "never two scans of one repository"
+        );
+    }
+
+    #[test]
+    fn only_one_scan_runs_at_a_time_across_repositories() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut repo1, a, _) = two_worktrees(dir.path());
+        let mut repo2 = repo1.clone();
+        repo1.common_dir = dir.path().join("common1");
+        repo2.common_dir = dir.path().join("common2");
+        let (ctl, r) = blocking(CACHE_TTL);
+        let (n1, rx1) = notifier();
+        let (n2, rx2) = notifier();
+        r.peek(&repo1, std::slice::from_ref(&a), &a, n1);
+        r.peek(&repo2, std::slice::from_ref(&a), &a, n2);
+        ctl.wait_started();
+        // The second repository's scan is waiting for the gate, not running beside the first.
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(ctl.running.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // Whichever repository got the gate first finishes; only then does the other start.
+        ctl.release();
+        ctl.wait_started();
+        ctl.release();
+        done(&rx1);
+        done(&rx2);
+        assert_eq!(ctl.peak.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(r.scans(), 2);
+    }
+
+    #[test]
+    fn a_scan_that_changed_nothing_notifies_nobody() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let both = [a.clone(), b];
+        let (ctl, r) = blocking(Duration::from_secs(30));
+        let (notify, rx) = notifier();
+        r.peek(&repo, &both, &a, notify);
+        ctl.wait_started();
+        ctl.release();
+        done(&rx);
+        ctl.advance(Duration::from_secs(31));
+        let (notify, rx) = notifier();
+        r.peek(&repo, &both, &a, notify);
+        ctl.wait_started();
+        ctl.release();
+        // Same numbers: the notify is dropped unused, so the receiver sees a closed channel.
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(10)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ));
+        assert_eq!(r.scans(), 2);
+    }
+
+    #[test]
+    fn a_blocking_state_of_waits_for_the_running_scan_and_reuses_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let both = [a.clone(), b];
+        let (ctl, r) = blocking(CACHE_TTL);
+        let (notify, rx) = notifier();
+        r.peek(&repo, &both, &a, notify);
+        ctl.wait_started();
+        let st = std::thread::scope(|s| {
+            let waiter = s.spawn(|| r.state_of(&repo, &both, &a));
+            std::thread::sleep(Duration::from_millis(100));
+            ctl.release();
+            waiter.join().unwrap()
+        });
+        done(&rx);
+        assert!(matches!(st, SpaceState::Measured(_)));
+        assert_eq!(r.scans(), 1, "the waiter reused the background scan");
     }
 
     // ---- Tier B (T2b): seeds in the scan and the dependency file budget ----
