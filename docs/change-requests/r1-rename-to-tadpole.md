@@ -326,8 +326,13 @@ Checks: `grep -c 'tadpoled' ~/Library/LaunchAgents/io.github.dills122.tadpole.se
 ```sh
 ~/.tadpole/bin/tadpole service uninstall; ~/.tadpole/bin/tadpole app uninstall-login   # if step 7 ran (the new CLI knows the new mark)
 ~/.tadpole/bin/tadpole service stop; pkill -x TadpoleMenuBar
-mv "$HOME/Library/Application Support/Tadpole" "$HOME/Library/Application Support/Treepool"
-mv "$R/.git/tadpole" "$R/.git/treepool"                                   # once per migrated repository
+# Move a directory back only when the old name is free. If the old one still exists, the daemon
+# refused to migrate ("both exist"), so the old state never moved and the new directory holds only
+# files the new build made (log, pid, lock). Inspect it, remove it by hand, and do NOT mv: with
+# the destination present, mv would nest the source inside it.
+back() { if [ -e "$2" ] || [ -L "$2" ]; then echo "STOP: $2 still exists; inspect $1 (ls -la), remove it by hand if it holds only new-build files, then re-run"; return 1; else mv "$1" "$2"; fi; }
+back "$HOME/Library/Application Support/Tadpole" "$HOME/Library/Application Support/Treepool"
+back "$R/.git/tadpole" "$R/.git/treepool"                                 # once per repository, and only where .git/tadpole exists
 for f in "$R"/.git/worktrees/*/tadpole-managed; do [ -e "$f" ] && mv "$f" "${f%tadpole-managed}treepool-managed"; done   # 7.1, new worktrees only
 mkdir -p "$RB/new" && mv ~/.tadpole/bin/tadpole ~/.tadpole/bin/tadpoled "$RB/new/"     # keep the new binaries, off any PATH
 cp -p "$RB/bin/treepool" "$RB/bin/treepoold" ~/.tadpole/bin/
@@ -335,6 +340,8 @@ cp -p "$RB/shimbin/git" "$RB/shimbin/git-shim.conf" ~/.tadpole/shimbin/
 rm -rf ~/.tadpole/Tadpole.app && cp -cR "$RB/Tadpole.app" ~/.tadpole/Tadpole.app
 ~/.tadpole/bin/treepool service start && ~/.tadpole/bin/treepool doctor
 ```
+**Both-exist case:** if step 5 stopped at the refusal ("both exist", 3 rule 2, 7.5), the old directories were never moved, so there is nothing to move back. `back` prints STOP for each one; check that the old directory matches `$B` (service dir listing, `state-tree.txt`, marker hash), delete the new directory it names only after confirming it holds nothing but new-build files, then continue with the binaries below. Also check that no `Treepool/Tadpole` or `.git/treepool/tadpole` was created by an earlier unguarded `mv` (`ls`); if so remove that nested directory.
+
 Checks: the same BEFORE comparisons as step 5 with the old CLI (`status.json`, `installed_at`, marker hash, `git status`); `shasum -a 256 ~/.tadpole/bin/treepool` appears in `$RB/SHA256`. If the new daemon wrote anything the old build cannot read, the snapshots in `$RB/Treepool.state` and `$RB/repo-treepool.state` are the fall-back (`mv` them into place after removing the renamed ones). After rollback the old build does not know `tadpole-managed` (rolled back above), `.tadpole-stage-*` leftovers or the new journal entries of any creation made while the new build ran; none were expected in the window because creates pass through to plain Git until step 5 finishes.
 
 ## 9. Sequencing: R1 runs alone
