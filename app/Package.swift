@@ -87,7 +87,7 @@ let package = Package(
         ),
         .testTarget(
             name: "TreepoolEnrollTests",
-            dependencies: ["TreepoolEnroll", "TreepoolRepos", "TreepoolClient"],
+            dependencies: ["TreepoolEnroll", "TreepoolRepos", "TreepoolClient", "TreepoolUI"],
             path: "Tests/TreepoolEnrollTests"
         ),
         .testTarget(
@@ -97,12 +97,12 @@ let package = Package(
         ),
         .testTarget(
             name: "TreepoolCleanupTests",
-            dependencies: ["TreepoolCleanup", "TreepoolClient"],
+            dependencies: ["TreepoolCleanup", "TreepoolClient", "TreepoolUI"],
             path: "Tests/TreepoolCleanupTests"
         ),
         .testTarget(
             name: "TreepoolRemoveTests",
-            dependencies: ["TreepoolRemove", "TreepoolEnroll", "TreepoolClient"],
+            dependencies: ["TreepoolRemove", "TreepoolEnroll", "TreepoolClient", "TreepoolUI"],
             path: "Tests/TreepoolRemoveTests"
         ),
         .testTarget(
@@ -118,7 +118,7 @@ let package = Package(
         .testTarget(
             name: "TreepoolAppTests",
             // Repos and Cleanup: the window navigation tests feed AppModel fake sources.
-            dependencies: ["TreepoolApp", "TreepoolClient", "TreepoolRepos", "TreepoolCleanup"],
+            dependencies: ["TreepoolApp", "TreepoolClient", "TreepoolRepos", "TreepoolCleanup", "TreepoolUI"],
             path: "Tests/TreepoolAppTests"
         ),
     ]

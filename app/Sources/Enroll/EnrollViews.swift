@@ -6,7 +6,39 @@ import TreepoolUI
 import AppKit
 #endif
 
-/// The dialog for enroll, pause, resume and remove-from-Tadpole. No logic: every sentence
+/// What the sheet of the repository dialog is called and which buttons it has, for each state
+/// (docs/design/app-ui.md 4.6.6, 4.6.10). Pure: tested without a view.
+public enum RepoDialogSheet {
+    public static func spec(
+        phase: RepoDialogModel.Phase, confirmation: ActionConfirmation?, action: RepoAction?, pathIsValid: Bool
+    ) -> SheetSpec {
+        switch phase {
+        case .closed:
+            return SheetSpec(title: "", buttons: [])
+        case .choosingPath:
+            return SheetSpec(title: "Enroll a repository", buttons: [
+                SheetButtonSpec("cancel", "Cancel", .cancel),
+                SheetButtonSpec("continue", "Continue", .primary, enabled: pathIsValid, returnKey: true),
+            ])
+        case .reviewing, .performing:
+            let working = phase == .performing
+            // Remove from Tadpole forgets a repository (no file is deleted) but is a removal, so Return
+            // does not confirm it; Pause, Resume and Enroll are undoable and Return does.
+            var isRemoval = false
+            if case .remove? = action { isRemoval = true }
+            return SheetSpec(title: confirmation?.title ?? "Review", buttons: [
+                SheetButtonSpec("cancel", "Cancel", .cancel, enabled: !working,
+                                help: working ? "It has started and cannot be cancelled." : nil),
+                SheetButtonSpec("confirm", confirmation?.confirmLabel ?? "Confirm", isRemoval ? .destructive : .primary,
+                                enabled: !working, returnKey: !isRemoval),
+            ])
+        case .finished:
+            return SheetSpec(title: "Result", buttons: [SheetButtonSpec("done", "Done", .primary, returnKey: true)])
+        }
+    }
+}
+
+/// The dialog for enroll, pause, resume and remove-from-Tadpole, as a sheet. No logic: every sentence
 /// comes from `RepoDialogModel`, `ActionConfirmation` and `CoverageExplanation`.
 public struct RepoDialogView: View {
     let model: RepoDialogModel
@@ -14,47 +46,54 @@ public struct RepoDialogView: View {
 
     public init(model: RepoDialogModel) { self.model = model }
 
+    private var spec: SheetSpec {
+        RepoDialogSheet.spec(
+            phase: model.phase, confirmation: model.confirmation, action: model.action,
+            pathIsValid: EnrollPath.normalized(path) != nil)
+    }
+
+    private func perform(_ id: String) {
+        switch id {
+        case "cancel": model.cancel()
+        case "continue": Task { await model.submitPath(path) }
+        case "confirm": Task { await model.confirm() }
+        case "done": model.close()
+        default: break
+        }
+    }
+
     public var body: some View {
+        if model.phase == .closed {
+            Color.clear.frame(width: 1, height: 1)
+        } else {
+            UISheet(spec, perform: perform) { content }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             switch model.phase {
             case .closed:
                 EmptyView()
             case .choosingPath(let error):
+                // The folder picker is the main way in; the path field is for a path you already have.
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                    UISectionHeading("Enroll a repository")
+                    Button("Choose folder…", action: chooseFolder).buttonStyle(.borderedProminent)
                     Text("Path of a Git repository").uiExplanation()
                     TextField("/Users/you/code/project", text: $path)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { Task { await model.submitPath(path) } }
                     if let error { Text(error).font(UIType.font(.callout)).foregroundStyle(.red).uiWrapping() }
                 }
-                HStack(spacing: UISpacing.betweenRows) {
-                    Button("Choose folder…", action: chooseFolder)
-                    Spacer()
-                    Button("Cancel") { model.cancel() }
-                    Button("Continue") { Task { await model.submitPath(path) } }
-                        .disabled(EnrollPath.normalized(path) == nil)
-                }
             case .reviewing, .performing:
                 if let c = model.confirmation { ConfirmationBlock(confirmation: c) }
                 CoverageBlock(explanation: model.coverage, error: model.coverageError)
                 if !model.otherChoices.isEmpty { OtherChoicesBlock(choices: model.otherChoices) }
-                HStack(spacing: UISpacing.betweenRows) {
-                    Spacer()
-                    Button("Cancel") { model.cancel() }.disabled(model.phase == .performing)
-                    Button(model.confirmation?.confirmLabel ?? "OK") { Task { await model.confirm() } }
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(model.phase == .performing)
-                }
             case .finished(let outcome, let coverage):
                 OutcomeBlock(outcome: outcome)
                 ForEach(coverage, id: \.self) { Text($0).uiExplanation() }
-                HStack { Spacer(); Button("Done") { model.close() } }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // Vertical only: the host sets the sides, so the dialog lines up with the screens around it.
-        .padding(.vertical, UISpacing.scale[0])
     }
 
     private func chooseFolder() {
@@ -70,13 +109,68 @@ public struct RepoDialogView: View {
     }
 }
 
-/// The dialog for removing one worktree: preview, then confirm.
+/// Title and buttons of the one-worktree removal sheet for each state (docs/design/app-ui.md 4.6.6).
+/// Pure. Remove Worktree is red and never answers Return, whatever is at risk; Cancel answers Escape; a
+/// failed removal offers Force Remove… as its own, separate button (`canEscalate`).
+public enum RemoveWorktreeSheet {
+    public static let title = "Remove this worktree?"
+
+    public static func spec(phase: RemoveWorktreeModel.Phase, canEscalate: Bool = false) -> SheetSpec {
+        switch phase {
+        case .closed:
+            return SheetSpec(title: "", buttons: [])
+        case .previewing:
+            // The check changes nothing, so it can be cancelled.
+            return SheetSpec(title: title, buttons: [SheetButtonSpec("cancel", "Cancel", .cancel)])
+        case .reviewing(let review):
+            return SheetSpec(title: title, buttons: [
+                SheetButtonSpec("cancel", "Cancel", .cancel),
+                SheetButtonSpec("confirm", "Remove Worktree", .destructive, enabled: review.canConfirm),
+            ])
+        case .removing:
+            return SheetSpec(title: title, buttons: [
+                SheetButtonSpec("cancel", "Cancel", .cancel, enabled: false, help: "Removal has started and cannot be cancelled."),
+            ])
+        case .finished:
+            var buttons = [SheetButtonSpec("done", "Done", .primary, returnKey: true)]
+            if canEscalate { buttons.insert(SheetButtonSpec("force", "Force Remove…", .destructive, leading: true), at: 0) }
+            return SheetSpec(title: "Result", buttons: buttons)
+        }
+    }
+}
+
+/// The dialog for removing one worktree, as a sheet: preview, then confirm.
 public struct RemoveWorktreeView: View {
     let model: RemoveWorktreeModel
+    /// Set by the flow: a failed removal offers Force Remove… (a separate step).
+    let canEscalate: Bool
+    let onEscalate: () -> Void
 
-    public init(model: RemoveWorktreeModel) { self.model = model }
+    public init(model: RemoveWorktreeModel, canEscalate: Bool = false, onEscalate: @escaping () -> Void = {}) {
+        self.model = model
+        self.canEscalate = canEscalate
+        self.onEscalate = onEscalate
+    }
+
+    private func perform(_ id: String) {
+        switch id {
+        case "cancel": model.cancel()
+        case "confirm": Task { await model.confirm() }
+        case "done": model.close()
+        case "force": onEscalate()
+        default: break
+        }
+    }
 
     public var body: some View {
+        if model.phase == .closed {
+            Color.clear.frame(width: 1, height: 1)
+        } else {
+            UISheet(RemoveWorktreeSheet.spec(phase: model.phase, canEscalate: canEscalate), perform: perform) { content }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             switch model.phase {
             case .closed:
@@ -88,7 +182,6 @@ public struct RemoveWorktreeView: View {
                 }
             case .reviewing(let review):
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                    UISectionHeading("Remove this worktree?")
                     Text(review.path).font(UIType.font(.path)).uiPathLine()
                     Label(model.choice.files, systemImage: "trash").font(UIType.font(.callout)).foregroundStyle(.red).uiWrapping()
                 }
@@ -107,12 +200,6 @@ public struct RemoveWorktreeView: View {
                     }
                 }
                 OtherChoicesBlock(choices: model.otherChoices)
-                HStack(spacing: UISpacing.betweenRows) {
-                    Spacer()
-                    Button("Cancel") { model.cancel() }
-                    Button("Remove worktree", role: .destructive) { Task { await model.confirm() } }
-                        .disabled(!review.canConfirm)
-                }
             case .removing:
                 HStack(spacing: UISpacing.betweenRows) {
                     ProgressView().controlSize(.small)
@@ -120,12 +207,12 @@ public struct RemoveWorktreeView: View {
                 }
             case .finished(let outcome):
                 OutcomeBlock(outcome: outcome)
-                HStack { Spacer(); Button("Done") { model.close() } }
+                if canEscalate {
+                    Text("Git refused or the removal failed. Force removal is a separate step that skips Git's safety check.")
+                        .uiExplanation()
+                }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // Vertical only: the host sets the sides, so the dialog lines up with the screens around it.
-        .padding(.vertical, UISpacing.scale[0])
     }
 }
 
@@ -134,7 +221,6 @@ struct ConfirmationBlock: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-            UISectionHeading(confirmation.title)
             ForEach(confirmation.does, id: \.self) { Label($0, systemImage: "checkmark").font(UIType.font(.callout)).uiWrapping() }
             ForEach(confirmation.doesNot, id: \.self) {
                 Label($0, systemImage: "xmark").font(UIType.font(.callout)).foregroundStyle(.secondary).uiWrapping()

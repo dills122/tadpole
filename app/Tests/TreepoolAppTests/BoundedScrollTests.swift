@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import TreepoolApp
+import TreepoolUI
 
 /// A scroll area inside the self-sizing menu bar window must never collapse to nothing
 /// and never grow past its cap (owner screenshot 2026-12-08: an empty strip where the

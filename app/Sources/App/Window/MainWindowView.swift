@@ -1,4 +1,5 @@
 import SwiftUI
+import TreepoolCleanup
 import TreepoolEnroll
 import TreepoolRemove
 import TreepoolUI
@@ -45,15 +46,19 @@ public struct MainWindowView: View {
                     Label("Enroll Repository…", systemImage: "plus")
                 }
                 .help("Enroll Repository…")
-                .disabled(model.repoDialog.isOpen)
+                .disabled(model.repoDialog.isOpen || model.cleanupSheetOpen)
             }
         }
-        // The dialogs are the existing views, shown as sheets. Only their own buttons close them.
+        // The dialogs are sheets (item UI-7, docs/design/app-ui.md 4.6.6): each view is its own sheet, with a
+        // fixed button row. Only their own buttons close them (Escape reaches Cancel).
         .sheet(isPresented: Binding(get: { model.windowRepoDialogOpen }, set: { _ in })) {
-            DialogSheet { RepoDialogView(model: model.repoDialog) }
+            RepoDialogView(model: model.repoDialog)
         }
         .sheet(isPresented: Binding(get: { model.windowRemoveFlowOpen }, set: { _ in })) {
-            DialogSheet { RemoveFlowView(flow: model.removeFlow) }
+            RemoveFlowView(flow: model.removeFlow)
+        }
+        .sheet(isPresented: Binding(get: { model.cleanupSheetOpen }, set: { _ in })) {
+            if let cleanup = model.workspace.cleanup { CleanupSheetView(model: cleanup) }
         }
         // A closed dialog may have changed something; read the lists again.
         .onChange(of: model.repoDialog.isOpen) { _, open in if !open { Task { await model.dialogClosed() } } }
@@ -66,20 +71,5 @@ public struct MainWindowView: View {
         guard section == .attention, model.attentionGroupCount > 0 else { return section.title }
         let n = model.attentionGroupCount
         return "\(section.title), \(n) \(n == 1 ? "group needs" : "groups need") a look"
-    }
-}
-
-/// A sheet around an existing dialog view: 520 wide, scrolling above the dialog's own buttons
-/// at most 600 tall (docs/design/app-ui.md 4.2). Escape does not dismiss it.
-struct DialogSheet<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        BoundedScroll(maxHeight: 600) {
-            content().frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(UISpacing.windowInset)
-        .frame(width: 520)
-        .interactiveDismissDisabled()
     }
 }

@@ -1,0 +1,160 @@
+import SwiftUI
+
+// Item UI-7: the frame of every sheet (docs/design/app-ui.md 4.6.6): a title, content that scrolls
+// above a fixed button row, buttons named for what they do, Escape cancels, and Return never
+// confirms a destructive step. The rules are values (`SheetButtonSpec`), so they are tested without a
+// view.
+
+/// One button of a sheet's footer, as a value: what it is called, how it looks, and which keys reach it.
+public struct SheetButtonSpec: Equatable, Sendable, Identifiable {
+    public enum Kind: Equatable, Sendable {
+        /// Cancel: closes without doing anything. Answers Escape.
+        case cancel
+        /// The ordinary next step (Continue, Done, Pause). May answer Return.
+        case primary
+        /// An undoable action that is not a destructive one, shown plain (Choose folder…).
+        case secondary
+        /// Deletes or cannot be undone. Never answers Return.
+        case destructive
+    }
+
+    public let id: String
+    public let title: String
+    public let kind: Kind
+    public let isEnabled: Bool
+    /// Shown on the leading edge of the footer, away from the Cancel and confirm pair.
+    public let leading: Bool
+    /// Answers Return. A destructive button never does, whatever is asked for here.
+    public let answersReturn: Bool
+    public let help: String?
+
+    public init(
+        _ id: String, _ title: String, _ kind: Kind, enabled: Bool = true, leading: Bool = false,
+        returnKey: Bool = false, help: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.kind = kind
+        self.isEnabled = enabled
+        self.leading = leading
+        self.answersReturn = kind == .destructive ? false : returnKey
+        self.help = help
+    }
+
+    public var answersEscape: Bool { kind == .cancel }
+}
+
+/// A sheet's title and buttons for one state of its dialog.
+public struct SheetSpec: Equatable, Sendable {
+    public let title: String
+    /// Red header: the sheet is a force step, or something that cannot be undone.
+    public let isWarning: Bool
+    public let buttons: [SheetButtonSpec]
+
+    public init(title: String, isWarning: Bool = false, buttons: [SheetButtonSpec]) {
+        self.title = title
+        self.isWarning = isWarning
+        self.buttons = buttons
+    }
+
+    /// The rules of 4.6.6 and F10 for any sheet: at most one button answers Return and it is not a
+    /// destructive one, at most one answers Escape and it is a cancel, and a destructive button is
+    /// never the only way out.
+    public var followsTheRules: Bool {
+        let returns = buttons.filter(\.answersReturn)
+        let escapes = buttons.filter(\.answersEscape)
+        return returns.count <= 1 && returns.allSatisfy { $0.kind != .destructive }
+            && escapes.count <= 1
+            && (buttons.allSatisfy { $0.kind != .destructive } || buttons.contains { $0.kind == .cancel || $0.kind == .primary })
+    }
+}
+
+/// A sheet: title, content in a scroll area that never makes the sheet taller than `maxHeight`, a
+/// divider and the button row that stays put however long the content is.
+public struct UISheet<Content: View>: View {
+    private let spec: SheetSpec
+    private let width: CGFloat
+    private let perform: (String) -> Void
+    private let content: Content
+
+    /// The most a sheet is tall (4.2). The content gets what is left under the title and the buttons.
+    public static var maxHeight: CGFloat { 600 }
+    /// Title row and footer row with their padding, measured by `UISheetLayoutTests`.
+    public static var chromeHeight: CGFloat { 117 }
+
+    public init(
+        _ spec: SheetSpec, width: CGFloat = 520, perform: @escaping (String) -> Void,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.spec = spec
+        self.width = width
+        self.perform = perform
+        self.content = content()
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+                if spec.isWarning {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red).accessibilityHidden(true)
+                }
+                Text(spec.title)
+                    .font(UIType.font(.headline))
+                    .foregroundStyle(spec.isWarning ? Color.red : Color.primary)
+                    .uiWrapping()
+                    .accessibilityAddTraits(.isHeader)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding([.horizontal, .top], UISpacing.windowInset)
+            .padding(.bottom, UISpacing.scale[2])
+            BoundedScroll(maxHeight: Self.maxHeight - Self.chromeHeight) {
+                content
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, UISpacing.windowInset)
+                    .padding(.vertical, UISpacing.scale[0])
+            }
+            Divider().padding(.top, UISpacing.scale[2])
+            SheetFooter(buttons: spec.buttons, perform: perform)
+                .padding(.horizontal, UISpacing.windowInset)
+                .padding(.vertical, UISpacing.scale[2])
+        }
+        .frame(width: width)
+        // Only the sheet's own buttons close it; Escape reaches Cancel through its shortcut.
+        .interactiveDismissDisabled()
+    }
+}
+
+/// The button row: leading buttons on the left, then a spacer, then Cancel and the confirm button.
+struct SheetFooter: View {
+    let buttons: [SheetButtonSpec]
+    let perform: (String) -> Void
+
+    var body: some View {
+        HStack(spacing: UISpacing.betweenRows) {
+            ForEach(buttons.filter(\.leading)) { button($0) }
+            Spacer(minLength: UISpacing.betweenRows)
+            ForEach(buttons.filter { !$0.leading }) { button($0) }
+        }
+    }
+
+    @ViewBuilder private func button(_ spec: SheetButtonSpec) -> some View {
+        let base = Button(spec.title) { perform(spec.id) }
+            .disabled(!spec.isEnabled)
+            .help(spec.help ?? "")
+        switch spec.kind {
+        case .cancel:
+            base.keyboardShortcut(.cancelAction)
+        case .primary:
+            if spec.answersReturn {
+                base.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            } else {
+                base.buttonStyle(.bordered)
+            }
+        case .secondary:
+            base.buttonStyle(.bordered)
+        case .destructive:
+            // Red, and never the Return key: a deleting button is pressed on purpose.
+            base.buttonStyle(.bordered).tint(.red).foregroundStyle(spec.isEnabled ? Color.red : Color.secondary)
+        }
+    }
+}

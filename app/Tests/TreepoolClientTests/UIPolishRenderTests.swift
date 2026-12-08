@@ -4,6 +4,9 @@ import XCTest
 import TreepoolClient
 @testable import TreepoolApp
 @testable import TreepoolEnroll
+@testable import TreepoolRepos
+@testable import TreepoolRemove
+@testable import TreepoolCleanup
 
 /// UI-POLISH-1 harness: every popover screen and every window section, drawn offscreen at the
 /// real sizes in light and dark, with realistic data from `PolishFixtures`.
@@ -38,8 +41,13 @@ final class UIPolishRenderTests: XCTestCase {
     /// and anything else in the temp directory are untouched).
     private var savedPath: String?
     private var tempRoot: URL?
+    /// Windows made for drawing stay alive until the test ends: an AppKit table view released in an
+    /// autorelease pool after its window is gone crashed the test (EXC_BAD_ACCESS in objc_release).
+    private var windows: [NSWindow] = []
 
     override func setUp() async throws {
+        // The table remembers its sort in UserDefaults; start every drawing from the default.
+        UserDefaults.standard.removeObject(forKey: "tadpole.worktrees.sort")
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("tadpole-polish-\(UUID().uuidString)", isDirectory: true)
         let shim = root.appendingPathComponent("shimbin", isDirectory: true)
@@ -55,6 +63,9 @@ final class UIPolishRenderTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        UserDefaults.standard.removeObject(forKey: "tadpole.worktrees.sort")
+        for w in windows { w.contentView = nil; w.orderOut(nil) }
+        windows = []
         if let savedPath { setenv("PATH", savedPath, 1) }
         // Only the directory this invocation made: under the temp directory and with its own unique name.
         if let tempRoot,
@@ -113,6 +124,8 @@ final class UIPolishRenderTests: XCTestCase {
             view.environment(\.colorScheme, dark ? .dark : .light).background(backdrop)))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width ?? size?.width ?? 400, height: size?.height ?? 800),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        windows.append(window)
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = host
         let finalSize: CGSize
@@ -197,6 +210,47 @@ final class UIPolishRenderTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(300))
         popover(dead, "7-service-down")
         await dead.stop()
+    }
+
+    /// UI-7: every sheet in its main states, at the sheet's own width.
+    func testSheetStates() async throws {
+        let (model, daemon) = try await started()
+        func sheet<V: View>(_ name: String, width: CGFloat = 520, _ view: V) {
+            for dark in [false, true] { shoot(view, "sheet-\(name)", dark: dark, width: width, scale: 2) }
+        }
+        let id = try XCTUnwrap(model.repos.presentation.groups.flatMap(\.rows).first?.id)
+        model.startEnroll()
+        sheet("enroll-path", RepoDialogView(model: model.repoDialog))
+        model.repoDialog.cancel()
+        await model.requestRepoAction(.pause, repoId: id)
+        sheet("pause-review", RepoDialogView(model: model.repoDialog))
+        model.repoDialog.cancel()
+        await model.requestRepoAction(.remove, repoId: id)
+        sheet("remove-from-tadpole", RepoDialogView(model: model.repoDialog))
+        model.repoDialog.cancel()
+        await model.requestRemoveWorktree(worktreeId: "wt_polish1")
+        try await waitFor("remove review") { model.removeFlow.isOpen }
+        sheet("remove-worktree", RemoveFlowView(flow: model.removeFlow))
+        model.removeFlow.normal.cancel()
+        await model.requestForceRemove(worktreeId: "wt_polish1")
+        try await waitFor("force review") { model.removeFlow.force.isOpen }
+        sheet("force-untyped", width: 560, RemoveFlowView(flow: model.removeFlow))
+        if case .reviewing(let review) = model.removeFlow.force.phase {
+            model.removeFlow.force.typed = review.path
+            sheet("force-typed", width: 560, RemoveFlowView(flow: model.removeFlow))
+        }
+        model.removeFlow.force.cancel()
+        _ = await model.openRepository(id, section: .cleanup)
+        try await waitFor("cleanup loaded") { model.workspace.cleanup?.hasLoaded == true }
+        let cleanup = try XCTUnwrap(model.workspace.cleanup)
+        if let ready = cleanup.presentation.groups.first(where: { $0.group == .readyToRemove })?.rows.first(where: \.selectable) {
+            cleanup.toggle(ready.id)
+            await cleanup.review()
+            sheet("cleanup-review", CleanupSheetView(model: cleanup))
+            cleanup.cancel()
+        }
+        await model.stop()
+        daemon.stop()
     }
 
     func testWindowSections() async throws {

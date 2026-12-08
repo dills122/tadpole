@@ -8,11 +8,16 @@ import SwiftUI
 /// #224). Here an invisible copy of the content, capped at `maxHeight`, sets the height (the
 /// window always has room for it, and no measuring pass is needed), and the real scroll
 /// area is an overlay that gets exactly that size and is clipped to it.
-struct BoundedScroll<Content: View>: View {
+public struct BoundedScroll<Content: View>: View {
     let maxHeight: CGFloat
     @ViewBuilder let content: () -> Content
 
-    var body: some View {
+    public init(maxHeight: CGFloat, @ViewBuilder content: @escaping () -> Content) {
+        self.maxHeight = maxHeight
+        self.content = content
+    }
+
+    public var body: some View {
         content()
             .hidden()
             .accessibilityHidden(true)
