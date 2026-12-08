@@ -1,6 +1,6 @@
 # Git hooks: letting repositories that have them share storage
 
-2026-12-08 · worker W7-hooks, session treepool-187 · **a design proposal, not a build and not an owner decision** · request: the owner's "we need to look into how we can support repos with git hooks, they are way too common to not support" (relayed by the coordinating orchestrator, 2026-12-08) · issue [#183](https://github.com/dills122/tadpole/issues/183)
+2026-12-08 · worker W7-hooks, session treepool-187 · **Status: approved by the owner 2026-12-08 (D-H1 = yes); build queued after the R1 rename; nothing here is built** (see [Owner decision](#7-owner-decision)). The text below was written as a proposal and is kept as written · request: the owner's "we need to look into how we can support repos with git hooks, they are way too common to not support" (relayed by the coordinating orchestrator, 2026-12-08) · issue [#183](https://github.com/dills122/tadpole/issues/183)
 
 Labels follow the [charter](../swarm-charter.md) section 7: **[measured]** (a run in a disposable directory, described in section 8), **[inferred]** (read from code or docs, or a layout built by hand), **[unverified]**, **[PROPOSED]**. No product code was written or built. No source ids are added.
 
@@ -121,6 +121,8 @@ Plain Git is the oracle; each test compares the clone path with a plain-Git twin
 Real husky, lefthook and git-lfs binaries are **not installed** and no network installs are allowed here, so the tool layouts above are hand-built [inferred] and one real-tool smoke run each stays a manual step before release [unverified].
 
 ## 7. Owner decision
+
+**Decided 2026-12-08 by the owner (D-H1 = yes), relayed by the coordinating orchestrator (session treepool-1); recorded in [brief.md](../brief.md).** Quote: "Yes, the shim may run a repo's post-checkout hook itself, queue it behind R1." The rule in section 5 is approved as recommended, including D-H2 (a failed hook keeps the worktree). The build is queued **behind the R1 rename** ([change request](../change-requests/r1-rename-to-tadpole.md)); no code has been written. The question and the alternative below are kept for the record.
 
 - **D-H1 (needed):** may Tadpole start a repository's `post-checkout` hook itself, in the shim process, after creating the worktree (rule steps 1 to 6)? Recommended: **yes**. It is the same file, arguments and environment Git uses, run in the caller's own process; the alternative is that hook repositories get no sharing.
 - **D-H2 (part of D-H1):** a failing hook keeps the worktree and returns the hook's status, as Git does (recommended), instead of removing what was built.
