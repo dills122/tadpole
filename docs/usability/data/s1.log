@@ -1,0 +1,162 @@
+$ tp doctor
+[FAIL] service: Tadpole is not running (no service socket).
+Nothing is wrong with your repositories: plain Git keeps working.
+Start the Tadpole background service (`treepoold`) with `treepool service start`, then run this again.
+Looked for the service at /tmp/up1/svc/treepool.sock.
+[look] shim installed: no Tadpole shim is on this terminal's PATH, so `git worktree add` runs plain Git. Fix: run `treepool shim install --dir <a directory you choose>`, then the export line it prints.
+Something needs a look; see the lines above.
+[exit 3]
+$ tp status
+Tadpole is not running (no service socket).
+Nothing is wrong with your repositories: plain Git keeps working.
+Start the Tadpole background service (`treepoold`) with `treepool service start`, then run this again.
+Looked for the service at /tmp/up1/svc/treepool.sock.
+[exit 3]
+$ tp --help
+Tadpole command line (binary: treepool)
+
+usage: treepool [--json] [--socket <path>] <command> [args]
+
+commands:
+  enroll [<path>]      Put the repository containing <path> (default: here) under Tadpole.
+  pause [<repo>]       Stop Tadpole creating worktrees in that repository. Git is unchanged.
+  resume [<repo>]      Start again after a pause.
+  status               Show the service, volumes, coverage and anything needing attention.
+  inventory [<repo>]   List repositories and their worktrees.
+  release [<repo>]     Take a repository out of Tadpole. Deletes nothing.
+    --purge            Also remove the repository's `treepool/` state directory
+                       (journal, marker). Refuses while kept copies of files
+                       (`conflicts/`, `swap/`) or unfinished operations are in it. Asks first; add --yes to skip the question.
+                       Never deletes worktrees or the repository itself.
+  coverage             Show which launchers and worktrees Tadpole saw, and what it handed to Git.
+  doctor               Check the shim, the service and the repository markers; say what to fix.
+    --shim-dir <dir>   Also check the shim installed in <dir> (default: look along PATH).
+  shim install --dir <dir>
+                       Copy the Tadpole git shim into <dir> as `git`, pin the real Git, and
+                       print the one `export PATH=...` line for this terminal. Never touches PATH.
+    --shim <path>      The shim binary to copy (default: the `git` next to this program).
+  service start        Start the Tadpole service (`treepoold`) as a background child process.
+  service stop         Stop it again. Never installs a login item or launchd job.
+    --dir <dir>        Where the service keeps its socket, registry, log and pid file
+                       (default: a `tadpole` directory under your temp directory).
+    --daemon <path>    The `treepoold` to run (default: the one next to this program).
+
+<repo> is a repository id, its name, or a path inside it (default: here).
+
+options:
+  --json               Print one JSON document instead of text. Errors too.
+  --socket <path>      Service socket (default: $TREEPOOL_SOCKET, else
+                       ~/Library/Application Support/Treepool/treepool.sock).
+  -h, --help           Show this text.
+  -V, --version        Show the version.
+
+exit codes:
+  0  done
+  1  unexpected failure (timeout, unreadable reply, local error)
+  2  wrong command line
+  3  the Tadpole service is not running (a normal state)
+  4  the service refused the request and said why
+  5  doctor found something that needs a look
+[exit 0]
+$ ~/.ao/data/worktrees/treepool/treepool-118/target/release/treepool service start
+Started the Tadpole service (process 15707) as a background process.
+  directory: /tmp/up1/faketmp/tadpole
+  socket:    /tmp/up1/faketmp/tadpole/treepool.sock
+  registry:  /tmp/up1/faketmp/tadpole/registry.db
+  log:       /tmp/up1/faketmp/tadpole/treepoold.log
+  pid file:  /tmp/up1/faketmp/tadpole/treepoold.pid
+It is not a login item and not a launchd job: it ends when you stop it or restart the Mac.
+In a terminal where you want to use it, run:
+  export TREEPOOL_SOCKET='/tmp/up1/faketmp/tadpole/treepool.sock'
+(or pass --socket to each command). Stop it with `treepool service stop --dir '/tmp/up1/faketmp/tadpole'`.
+[exit 0]
+$ ~/.ao/data/worktrees/treepool/treepool-118/target/release/treepool status
+Tadpole is not running (no service socket).
+Nothing is wrong with your repositories: plain Git keeps working.
+Start the Tadpole background service (`treepoold`) with `treepool service start`, then run this again.
+Looked for the service at /tmp/up1/fakehome/Library/Application Support/Treepool/treepool.sock.
+[exit 3]
+$ ~/.ao/data/worktrees/treepool/treepool-118/target/release/treepool doctor
+[FAIL] service: Tadpole is not running (no service socket).
+Nothing is wrong with your repositories: plain Git keeps working.
+Start the Tadpole background service (`treepoold`) with `treepool service start`, then run this again.
+Looked for the service at /tmp/up1/fakehome/Library/Application Support/Treepool/treepool.sock.
+[look] shim installed: no Tadpole shim is on this terminal's PATH, so `git worktree add` runs plain Git. Fix: run `treepool shim install --dir <a directory you choose>`, then the export line it prints.
+Something needs a look; see the lines above.
+[exit 3]
+$ ~/.ao/data/worktrees/treepool/treepool-118/target/release/treepool service stop
+Stopped the Tadpole service (process 15707).
+Its files stay in /tmp/up1/faketmp/tadpole (registry, log); delete the directory to remove them.
+Repositories are untouched; plain Git keeps working.
+[exit 0]
+$ tp service start --dir /tmp/up1/svc
+Started the Tadpole service (process 23836) as a background process.
+  directory: /tmp/up1/svc
+  socket:    /tmp/up1/svc/treepool.sock
+  registry:  /tmp/up1/svc/registry.db
+  log:       /tmp/up1/svc/treepoold.log
+  pid file:  /tmp/up1/svc/treepoold.pid
+It is not a login item and not a launchd job: it ends when you stop it or restart the Mac.
+In a terminal where you want to use it, run:
+  export TREEPOOL_SOCKET='/tmp/up1/svc/treepool.sock'
+(or pass --socket to each command). Stop it with `treepool service stop --dir '/tmp/up1/svc'`.
+[exit 0]
+$ tp shim install --dir /tmp/up1/shimbin
+Installed the Tadpole git shim in /private/tmp/up1/shimbin.
+  shim:      /private/tmp/up1/shimbin/git
+  config:    /private/tmp/up1/shimbin/git-shim.conf  (real_git = /usr/bin/git)
+This directory is not on PATH yet.
+
+To use it in THIS terminal only, run:
+  export PATH='/private/tmp/up1/shimbin':"$PATH"
+
+Tadpole changed nothing else: not your PATH, your shell profile or your Git configuration.
+A new terminal has no shim. To remove it: rm -r '/private/tmp/up1/shimbin'
+Check the setup any time with `treepool doctor`.
+[exit 0]
+$ tp doctor
+[ok  ] service: running, version 0.0.0, process 23836
+[ok  ] protocol: treepool/0, same as this command
+[ok  ] registry: readable
+[ok  ] volumes: 0 online and usable
+[ok  ] repositories: 0 enrolled, all available
+[ok  ] markers: 0 repository marker(s) match the service
+[ok  ] attention: nothing waiting
+[ok  ] shim installed: /tmp/up1/shimbin/git (found on PATH)
+[ok  ] shim first on PATH: this terminal runs the shim for `git`
+[ok  ] real git: /usr/bin/git, not the shim
+Everything checks out.
+[exit 0]
+$ tp status
+Tadpole service 0.0.0 (process 23836), running for 0s
+Socket: /tmp/up1/svc/treepool.sock
+Registry: ok (schema 1)
+Repositories: 0. Worktrees: 0 (managed 0, pending 0, missed 0, unmanaged 0, unknown 0)
+Volumes:
+Launchers:
+  orchestrator  missed
+  claude_cli  missed
+  codex_desktop  missed
+  plain_terminal  missed
+Nothing needs attention.
+[exit 0]
+$ tp coverage
+Worktrees by coverage:
+  managed 0   pending 0   missed 0   unmanaged 0   unknown 0
+  managed: Tadpole made it. missed: made by plain Git in an enrolled repository (the shim was not in the way).
+  unmanaged: not Tadpole's to manage (the main checkout, a paused repository). unknown: not checked yet.
+
+Launchers (who ran `git worktree add`):
+  orchestrator  missed
+  claude_cli  missed
+  codex_desktop  missed
+  plain_terminal  missed
+  A launcher stays `missed` until Tadpole sees it use the shim.
+
+Handed to plain Git: nothing recorded.
+
+No missed worktree needs attention.
+[exit 0]
+$ tp inventory
+No repositories are enrolled yet. Run `treepool enroll` inside one.
+[exit 0]

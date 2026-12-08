@@ -1,0 +1,6 @@
+Error: ERR_PNPM_BAD_CONFIG_DEP
+
+  × resolve package manager dependencies
+  ╰─▶ Failed to resolve config dependency @pnpm/exe@10.13.1: Failed to resolve @pnpm/exe@10.13.1 in package mirror "~/Library/Caches/pnpm/v12/metadata/https%3A+registry.npmjs.org/@pnpm/exe.jsonl"
+
+exit 1

@@ -1,0 +1,86 @@
+# dry run
+{
+ "id": 1,
+ "jsonrpc": "2.0",
+ "result": {
+  "dry_run": true,
+  "preview": {
+   "blockers": [
+    "unavailable"
+   ],
+   "commits_at_risk": null,
+   "estimated_reclaimable_bytes": 0,
+   "local_data": {
+    "ignored_files": 0,
+    "staged_files": 0,
+    "unstaged_files": 0,
+    "untracked_files": 0
+   },
+   "nested_repositories": [],
+   "path": "/private/tmp/up1/repos/d",
+   "worktree_id": "wt_6eb5e8f8ee1b9d5c3b48bcbcafe838bb"
+  },
+  "result": null
+ }
+}
+# real
+{
+ "id": 1,
+ "jsonrpc": "2.0",
+ "result": {
+  "dry_run": false,
+  "preview": {
+   "blockers": [
+    "unavailable"
+   ],
+   "commits_at_risk": null,
+   "estimated_reclaimable_bytes": 0,
+   "local_data": {
+    "ignored_files": 0,
+    "staged_files": 0,
+    "unstaged_files": 0,
+    "untracked_files": 0
+   },
+   "nested_repositories": [],
+   "path": "/private/tmp/up1/repos/d",
+   "worktree_id": "wt_6eb5e8f8ee1b9d5c3b48bcbcafe838bb"
+  },
+  "result": {
+   "estimated_bytes": 0,
+   "measured_reclaimed_bytes": null,
+   "path": "/private/tmp/up1/repos/d",
+   "pending_free_bytes": 0,
+   "reason": "unavailable",
+   "status": "skipped",
+   "worktree_id": "wt_6eb5e8f8ee1b9d5c3b48bcbcafe838bb"
+  }
+ }
+}
+t3 t3 False needs_review ['activity_unknown', 'integration_unknown']
+t2 t2 False needs_review ['activity_unknown', 'integration_unknown']
+t1 t1 False needs_review ['activity_unknown', 'integration_unknown']
+d None False needs_review ['activity_unknown', 'new_branch_at_old_commit', 'commits_at_risk', 'integration_confirmed']
+c c False needs_review ['activity_unknown', 'new_branch_at_old_commit', 'local_data', 'integration_confirmed']
+b b False needs_review ['activity_unknown', 'integration_unconfirmed']
+a a False needs_review ['activity_unknown', 'integration_unconfirmed']
+o12 o12 False needs_review ['activity_unknown', 'integration_unconfirmed']
+o11 o11 False needs_review ['activity_unknown', 'integration_unconfirmed']
+o10 o10 False needs_review ['activity_unknown', 'integration_unconfirmed']
+o8 o8 False needs_review ['activity_unknown', 'integration_unconfirmed']
+o9 o4 False needs_review ['activity_unknown', 'integration_unconfirmed']
+o1 o1 False needs_review ['activity_unknown', 'new_branch_at_old_commit', 'integration_confirmed']
+o2 o2 False needs_review ['activity_unknown', 'new_branch_at_old_commit', 'integration_confirmed']
+o3 o3 False needs_review ['activity_unknown', 'integration_unconfirmed']
+o4 o4 False needs_review ['activity_unknown', 'integration_unconfirmed']
+o5 o5 False needs_review ['activity_unknown', 'new_branch_at_old_commit', 'integration_confirmed']
+o6 o6 False needs_review ['activity_unknown', 'new_branch_at_old_commit', 'integration_confirmed']
+f2 f2 False needs_review ['activity_unknown', 'new_branch_at_old_commit', 'integration_confirmed']
+f3 f3 False needs_review ['activity_unknown', 'new_branch_at_old_commit', 'integration_confirmed']
+f1 f1 False needs_review ['activity_unknown', 'new_branch_at_old_commit', 'integration_confirmed']
+21 0
+# c preview
+{"blockers": ["unavailable"], "commits_at_risk": 0, "estimated_reclaimable_bytes": 8192, "local_data": {"ignored_files": 0, "staged_files": 0, "unstaged_files": 1, "untracked_files": 1}, "nested_repositories": [], "path": "/private/tmp/up1/repos/c", "worktree_id": "wt_6eb5e8fb641b9d5c3b48bcbcafe9bc54"}
+# force, wrong path
+{"error": {"code": -32012, "data": {"details": {"worktree_ids": ["wt_6eb5e8fb641b9d5c3b48bcbcafe9bc54"]}, "kind": "confirmation_mismatch"}, "message": "The typed path does not match the worktree path. Nothing was deleted."}, "id": 1, "jsonrpc": "2.0"}
+# force, right path
+{"id": 1, "jsonrpc": "2.0", "result": {"result": {"estimated_bytes": 0, "measured_reclaimed_bytes": null, "path": "/private/tmp/up1/repos/c", "pending_free_bytes": 0, "reason": "unavailable", "status": "skipped", "worktree_id": "wt_6eb5e8fb641b9d5c3b48bcbcafe9bc54"}}}

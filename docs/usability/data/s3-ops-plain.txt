@@ -1,0 +1,9 @@
+ M README.md
+?? untracked.txt
+ 1 file changed, 1 insertion(+)
+wt change
+Refresh docs current state and navigation (#25)
+a +b +c +main side 
+Current branch a is up to date.
+       0
+e3449316c0a39235fd0f767e69feadac73f6ea88
