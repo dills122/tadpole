@@ -407,6 +407,9 @@ pub fn repo_line(r: &Value) -> String {
     )
 }
 
+/// What a worktree row says when its directory is gone.
+const GONE_TEXT: &str = "no longer on disk";
+
 fn worktree_row(w: &Value, legacy: &HashMap<String, &'static str>) -> Vec<String> {
     let branch = match w.get("branch").and_then(Value::as_str) {
         Some(b) => b.to_string(),
@@ -420,6 +423,8 @@ fn worktree_row(w: &Value, legacy: &HashMap<String, &'static str>) -> Vec<String
             let c = coverage(w.get("coverage").unwrap_or(&Value::Null));
             match legacy.get(s(w, "id")) {
                 Some(why) => format!("{c} ({why})"),
+                // The service reports a deleted directory as not missed; say why.
+                None if s(w, "presence") == "missing" => format!("{c} ({GONE_TEXT})"),
                 None => c,
             }
         },
@@ -477,6 +482,11 @@ pub fn inventory(
                     "  \"{LEGACY_REPO_TEXT}\": it was there before Tadpole began managing this repository. Tadpole does not\n  manage it, does not count it as missed or as needing attention, and still lists it. Removing it follows the usual checks."
                 ));
             }
+            if mine.iter().any(|w| s(w, "presence") == "missing") {
+                block.push(format!(
+                    "  \"{GONE_TEXT}\": the directory was deleted outside Git. Tadpole does not count it as missed or as needing\n  attention. `git worktree prune` clears Git's record of it."
+                ));
+            }
             if mine
                 .iter()
                 .any(|w| space_view(w.get("space")) == SpaceView::NotMeasured)
@@ -529,6 +539,36 @@ mod tests {
         // Nothing legacy: no explanation block, and the plain word stays.
         let plain = inventory(&repos, &worktrees, &HashMap::new());
         assert!(!plain.contains("created before"), "{plain}");
+    }
+
+    #[test]
+    fn inventory_says_a_deleted_directory_is_no_longer_on_disk() {
+        let repos = [
+            json!({"id": "repo_1", "display_name": "acme", "management": "enabled",
+            "availability": "available", "primary_path": "/r", "counts": {}}),
+        ];
+        let wt = |id: &str, presence: &str| {
+            json!({"id": id, "repo_id": "repo_1", "branch": id, "path": format!("/w/{id}"),
+                "presence": presence, "coverage": {"state": "unmanaged", "reason": null}})
+        };
+        let text = inventory(
+            &repos,
+            &[wt("gone", "missing"), wt("here", "present")],
+            &HashMap::new(),
+        );
+        let line = |id: &str| {
+            text.lines()
+                .find(|l| l.contains(&format!("/w/{id}")))
+                .unwrap()
+                .to_owned()
+        };
+        assert!(
+            line("gone").contains("unmanaged (no longer on disk)"),
+            "{text}"
+        );
+        assert!(!line("here").contains("no longer on disk"), "{text}");
+        let plain = inventory(&repos, &[wt("here", "present")], &HashMap::new());
+        assert!(!plain.contains("no longer on disk"), "{plain}");
     }
 
     #[test]

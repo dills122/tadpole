@@ -442,6 +442,21 @@ impl Enroller {
         })
     }
 
+    /// Read a repository's worktrees from Git and the disk now and write what that shows
+    /// (presence, then coverage) into the registry: the first pass, taken by the caller of
+    /// [`Enroller::enroll`] so the repository is never `unknown` until the next timer. Same
+    /// code as a reconcile pass; it changes nothing on disk.
+    pub fn settle(&self, reg: &mut Registry, id: &RepoId) -> Result<(), RegistryError> {
+        let reconciler = crate::reconcile::Reconciler::new(self.git.clone());
+        if let Some(outcome) = reconciler.reconcile_repo(reg, id)? {
+            let report = crate::reconcile::PassReport {
+                repos: vec![outcome],
+            };
+            crate::coverage::apply_pass(reg, &report)?;
+        }
+        Ok(())
+    }
+
     /// Enroll the repository `path` belongs to, once.
     pub fn enroll(&self, reg: &mut Registry, path: &Path) -> Result<EnrollOutcome, EnrollError> {
         let found = self.resolve(path)?;
