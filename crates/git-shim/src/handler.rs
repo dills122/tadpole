@@ -357,6 +357,8 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
                 _ => None,
             };
             announce(ctx, &dir, &commit, branch.as_deref(), tracked);
+            // Tier B (opt-in, off by default): after Git's own lines, never changes them.
+            crate::deps_hook::after_create(ctx, &common, &worktree_path);
             Some(0)
         }
         Created::Delegate(reason) => {

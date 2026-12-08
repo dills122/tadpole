@@ -13,6 +13,7 @@
 //! which calls the clone backend of `treepool-core` in-process.
 
 pub mod config;
+pub mod deps_hook;
 pub mod dispatch;
 pub mod entry;
 pub mod guard;
