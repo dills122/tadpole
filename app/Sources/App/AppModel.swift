@@ -92,7 +92,7 @@ public final class AppModel {
         repoDialog.cancel()
         removeFlow.normal.cancel()
         removeFlow.force.cancel()
-        closeRepo()
+        closeRepoForced()
         await client.stop()
     }
 
@@ -102,8 +102,20 @@ public final class AppModel {
         return repos.presentation.groups.flatMap(\.rows).first { $0.id == id }?.name
     }
 
+    /// True while a cleanup removal is running, or its result has not been dismissed. The
+    /// cleanup model must stay on screen until then, or the outcome (including any
+    /// partial failure) would be written where nothing can show it. Navigation away is
+    /// refused (nothing changes) until the person has seen the result.
+    public var navigationLocked: Bool {
+        switch cleanup?.phase {
+        case .removing?, .finished?: return true
+        default: return false
+        }
+    }
+
     /// Opens a repository's worktrees.
     public func selectRepo(_ repoId: String) {
+        guard !navigationLocked else { return }
         worktrees?.stop()
         closeRepoScreens()
         let detail = WorktreesModel(repoId: repoId, source: DaemonWorktreesSource(client: client))
@@ -114,6 +126,11 @@ public final class AppModel {
 
     /// Back to All repositories.
     public func closeRepo() {
+        guard !navigationLocked else { return }
+        closeRepoForced()
+    }
+
+    private func closeRepoForced() {
         worktrees?.stop()
         worktrees = nil
         closeRepoScreens()
@@ -121,12 +138,13 @@ public final class AppModel {
 
     /// Back to the open repository's worktree list.
     public func showWorktrees() {
+        guard !navigationLocked else { return }
         closeRepoScreens()
     }
 
     /// The open repository's space screen. Does nothing on All repositories.
     public func openSpace() {
-        guard let repoId = worktrees?.repoId else { return }
+        guard let repoId = worktrees?.repoId, !navigationLocked else { return }
         closeRepoScreens()
         let model = SpaceModel(repoId: repoId, source: DaemonSpaceSource(client: client))
         // Subscribe before the first fetch so no event between the two is missed.
@@ -138,7 +156,7 @@ public final class AppModel {
     /// The open repository's cleanup screen. Reads `cleanup.candidates` and sends nothing
     /// else. Does nothing on All repositories.
     public func openCleanup() async {
-        guard let repoId = worktrees?.repoId else { return }
+        guard let repoId = worktrees?.repoId, !navigationLocked else { return }
         closeRepoScreens()
         let model = CleanupModel(repoId: repoId, performer: DaemonCleanupPerformer(client: client))
         cleanup = model

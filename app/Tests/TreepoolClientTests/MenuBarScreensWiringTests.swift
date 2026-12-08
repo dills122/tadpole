@@ -193,6 +193,42 @@ final class MenuBarScreensWiringTests: XCTestCase {
         daemon.stop()
     }
 
+    /// A removal that is running, or a result nobody has dismissed, keeps its model on screen:
+    /// navigation is refused and changes nothing until the person dismisses the result.
+    func testNavigationIsRefusedWhileACleanupRemovalOrItsResultIsOpen() async throws {
+        let daemon = try TestDaemon()
+        let model = try await started(daemon)
+        try await openRepo(model)
+        await model.openCleanup()
+        let cleanup = try XCTUnwrap(model.cleanup)
+        let ready = try XCTUnwrap(cleanup.presentation.readyOnly.groups.first?.rows.first { $0.selectable })
+        cleanup.toggle(ready.id)
+        await cleanup.review()
+        await cleanup.confirm()
+        guard case .finished = cleanup.phase else { return XCTFail("\(cleanup.phase)") }
+        XCTAssertTrue(model.navigationLocked)
+
+        model.showWorktrees()
+        model.openSpace()
+        await model.openCleanup()
+        model.closeRepo()
+        model.selectRepo("repo_other")
+        XCTAssertTrue(model.cleanup === cleanup, "same model, result still reachable")
+        XCTAssertEqual(model.repoScreen, .cleanup)
+        XCTAssertNil(model.space)
+        XCTAssertNotNil(model.worktrees)
+        XCTAssertNotEqual(model.worktrees?.repoId, "repo_other")
+
+        await cleanup.dismissOutcome()
+        XCTAssertFalse(model.navigationLocked)
+        model.showWorktrees()
+        XCTAssertEqual(model.repoScreen, .worktrees)
+        model.closeRepo()
+        XCTAssertNil(model.worktrees)
+        await model.stop()
+        daemon.stop()
+    }
+
     func testCleanupRemoveRefusesThroughTheDaemonBeforeItIsWired() async throws {
         let daemon = try TestDaemon { method in
             method == "cleanup.remove" ? .golden("rpc.error.not_implemented.json") : TestDaemon.defaultHandler(method)

@@ -90,6 +90,7 @@ public struct MenuBarContentView: View {
                 Label("All repositories", systemImage: "chevron.left")
             }
             .buttonStyle(.link)
+            .disabled(model.navigationLocked)
             Text(model.selectedRepoName ?? "Repository").font(.headline)
             Picker("Screen", selection: Binding(get: { model.repoScreen }, set: { screen in
                 switch screen {
@@ -103,6 +104,7 @@ public struct MenuBarContentView: View {
                 Text("Cleanup").tag(AppModel.RepoScreen.cleanup)
             }
             .pickerStyle(.segmented).labelsHidden()
+            .disabled(model.navigationLocked)
             ScrollView {
                 Group {
                     if let space = model.space {
