@@ -1,0 +1,62 @@
+# recorded 2026-12-08T03:48:27Z
+Darwin 25.6.0 arm64
+ProductName:		macOS ProductVersion:		26.6.2 BuildVersion:		25G83 
+# git: d872ea9 + test-file change (origin/main with FIX-3 #152)
+# load: 22:48  up 1 day, 13:19, 3 users, load averages: 5.39 3.91 8.37
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.44s
+     Running tests/deps_seed.rs (target/debug/deps/deps_seed-ec3db93ec63f746d)
+
+running 14 tests
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+test c1_status_is_byte_equal_with_and_without_the_seed ... ok
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+test c1_every_new_path_is_under_the_deps_dir_or_a_target ... ok
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+test c1_worktree_outside_node_modules_is_byte_equal ... ok
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+test c2_clone_equals_seed_entry_for_entry ... ok
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+test c2_pm_check_leaves_the_tree_unchanged_and_its_verdict_is_the_recorded_one ... ok
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+test c5_a_lockfile_that_differs_from_the_source_is_never_seeded ... ok
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+test c4_every_pm_process_gets_a_cleaned_environment_and_never_an_install ... ok
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+test c5_a_target_git_does_not_ignore_is_never_seeded ... ok
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+test c5_a_writer_that_got_there_first_is_never_replaced ... ok
+test real_npm_fixture ... ignored, real npm on a public fixture: one preflight fetch, then sandboxed; run once, recorded in docs/gates/evidence/t1c.md
+test real_yarn_classic_fixture ... ignored, real yarn classic on a public fixture: one preflight fetch, then sandboxed; run once, recorded in docs/gates/evidence/t1c.md
+test the_audit_flags_a_path_outside_the_allowed_set ... ok
+test the_caches_denied_profile_really_denies ... ok
+IDLE answer Yes (settle 0ns)
+IDLE answer Yes (settle 0ns)
+test c5_a_worktree_on_another_volume_is_never_seeded ... ok
+
+test result: ok. 12 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 21.87s
+
