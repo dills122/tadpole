@@ -117,7 +117,8 @@ let package = Package(
         ),
         .testTarget(
             name: "TreepoolAppTests",
-            dependencies: ["TreepoolApp", "TreepoolClient"],
+            // Repos and Cleanup: the window navigation tests feed AppModel fake sources.
+            dependencies: ["TreepoolApp", "TreepoolClient", "TreepoolRepos", "TreepoolCleanup"],
             path: "Tests/TreepoolAppTests"
         ),
     ]

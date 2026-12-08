@@ -154,6 +154,8 @@ public struct MenuBarContentView: View {
                 }
                 Text("Tadpole").font(.title3.bold())
             }
+            // Item UI-1: the way into the main window. UI-2 rebuilds the rest of this popover.
+            OpenTadpoleButton(model: model)
             if let banner = model.banner {
                 ConnectionBannerView(banner: banner) { action in
                     switch action {
@@ -212,26 +214,36 @@ public struct MenuBarContentView: View {
 /// and registrar; tests build `AppModel` with fakes and never create a scene.
 public struct TreepoolMenuBarScene: Scene {
     let model: AppModel
+    let lifecycle: WindowLifecycle?
 
-    public init(model: AppModel) { self.model = model }
+    /// `lifecycle` is nil in tests that build the scene without a window; the popover then has
+    /// no "Open Tadpole" button and the first-launch rule does nothing.
+    public init(model: AppModel, lifecycle: WindowLifecycle? = nil) {
+        self.model = model
+        self.lifecycle = lifecycle
+    }
 
     public var body: some Scene {
         MenuBarExtra {
-            MenuBarContentView(model: model)
+            MenuBarContentView(model: model).environment(\.windowLifecycle, lifecycle)
         } label: {
-            switch model.connection {
-            case .connected, .connecting, .idle:
-                // Template image: the system tints it for light, dark and selected states.
-                // Falls back to the old symbol if the resource cannot be loaded.
-                if let mark = BrandImages.menuBarTemplate() {
-                    Image(nsImage: mark)
-                } else {
-                    Image(systemName: "tree")
-                }
-            case .registryUnavailable, .incompatible, .daemonDown:
-                Image(systemName: "exclamationmark.triangle")
-            }
+            FirstLaunchWindowHook(model: model, lifecycle: lifecycle) { iconLabel }
         }
         .menuBarExtraStyle(.window)
+    }
+
+    @ViewBuilder private var iconLabel: some View {
+        switch model.connection {
+        case .connected, .connecting, .idle:
+            // Template image: the system tints it for light, dark and selected states.
+            // Falls back to the old symbol if the resource cannot be loaded.
+            if let mark = BrandImages.menuBarTemplate() {
+                Image(nsImage: mark)
+            } else {
+                Image(systemName: "tree")
+            }
+        case .registryUnavailable, .incompatible, .daemonDown:
+            Image(systemName: "exclamationmark.triangle")
+        }
     }
 }

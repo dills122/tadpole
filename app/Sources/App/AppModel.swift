@@ -48,6 +48,12 @@ public final class AppModel {
     /// The launcher coverage screen is open.
     public private(set) var showingCoverage = false
 
+    /// The main window's selected sidebar item (item UI-1, docs/design/app-ui.md 4.5). One value,
+    /// set by the sidebar, the menu commands and the deep links below.
+    public private(set) var section: MainSection = .overview
+    /// True once the first-launch decision has been taken (this run or an earlier one).
+    public private(set) var firstLaunchDecided: Bool
+
     /// Launcher coverage, worded from the last `diagnostics.status`. Nil until the daemon
     /// has answered, so nothing is claimed without data.
     public var coverage: CoverageExplanation? { status.map { CoverageExplanation.make(status: $0) } }
@@ -57,12 +63,29 @@ public final class AppModel {
 
     @ObservationIgnored private let client: DaemonClient
     @ObservationIgnored private let registrar: LaunchAgentRegistrar
+    @ObservationIgnored private let firstLaunch: FirstLaunchStore
+    /// Overrides the real cleanup performer. Tests only.
+    @ObservationIgnored private let cleanupPerformer: CleanupPerformer?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    /// The load started by the last `navigate(to:)`, so `open(section:)` can wait for it.
+    @ObservationIgnored private var pendingLoad: Task<Void, Never>?
 
-    public init(client: DaemonClient, registrar: LaunchAgentRegistrar) {
+    public convenience init(client: DaemonClient, registrar: LaunchAgentRegistrar) {
+        self.init(client: client, registrar: registrar, firstLaunch: UserDefaultsFirstLaunchStore())
+    }
+
+    /// `repos` and `cleanupPerformer` replace the daemon-backed ones in tests.
+    init(
+        client: DaemonClient, registrar: LaunchAgentRegistrar, firstLaunch: FirstLaunchStore,
+        repos: ReposModel? = nil, cleanupPerformer: CleanupPerformer? = nil
+    ) {
         self.client = client
         self.registrar = registrar
-        self.repos = ReposModel(source: DaemonReposSource(client: client), actions: DaemonRepoActions(client: client))
+        self.firstLaunch = firstLaunch
+        self.firstLaunchDecided = firstLaunch.hasDecided
+        self.cleanupPerformer = cleanupPerformer
+        self.repos = repos ?? ReposModel(
+            source: DaemonReposSource(client: client), actions: DaemonRepoActions(client: client))
         self.repoDialog = RepoDialogModel(
             actions: DaemonRepoActions(client: client), coverage: DaemonCoverageSource(client: client))
         self.removeFlow = RemoveFlowModel(
@@ -162,10 +185,14 @@ public final class AppModel {
     public func openCleanup() async {
         guard let repoId = worktrees?.repoId, !navigationLocked else { return }
         closeRepoScreens()
-        let model = CleanupModel(repoId: repoId, performer: DaemonCleanupPerformer(client: client))
+        let model = makeCleanup(repoId)
         cleanup = model
         repoScreen = .cleanup
         await model.refresh()
+    }
+
+    private func makeCleanup(_ repoId: String) -> CleanupModel {
+        CleanupModel(repoId: repoId, performer: cleanupPerformer ?? DaemonCleanupPerformer(client: client))
     }
 
     private func closeRepoScreens() {
@@ -174,6 +201,98 @@ public final class AppModel {
         cleanup?.cancel()
         cleanup = nil
         repoScreen = .worktrees
+    }
+
+    // MARK: Main window navigation (item UI-1)
+
+    /// Selects a sidebar section and builds what it shows. Refused (returns false, nothing
+    /// changes) while `navigationLocked`. The section is set before this returns; the daemon
+    /// reads it starts run on in the background (`open(section:)` waits for them).
+    @discardableResult
+    public func navigate(to target: MainSection) -> Bool {
+        guard !navigationLocked else { return false }
+        section = target
+        pendingLoad = nil
+        switch target {
+        case .overview, .launcherCoverage:
+            break
+        case .worktrees:
+            if worktrees != nil { closeRepoScreens() }
+        case .space:
+            if let repoId = worktrees?.repoId, space == nil {
+                closeRepoScreens()
+                let model = SpaceModel(repoId: repoId, source: DaemonSpaceSource(client: client))
+                model.observe(client.eventUpdates())
+                space = model
+                repoScreen = .space
+            }
+        case .cleanup:
+            if let repoId = worktrees?.repoId, cleanup == nil {
+                closeRepoScreens()
+                let model = makeCleanup(repoId)
+                cleanup = model
+                repoScreen = .cleanup
+                pendingLoad = Task { await model.refresh() }
+            }
+        case .attention, .settings:
+            if settings == nil {
+                let model = SettingsModel(performer: DaemonSettingsPerformer(client: client))
+                settings = model
+                pendingLoad = Task { await model.refresh() }
+            }
+        }
+        return true
+    }
+
+    /// `navigate(to:)`, then waits for the section's first load.
+    @discardableResult
+    public func open(section target: MainSection) async -> Bool {
+        guard navigate(to: target) else { return false }
+        await pendingLoad?.value
+        return true
+    }
+
+    /// A repository row's deep link: opens that repository, on its worktrees unless
+    /// `section` is another repository section. Refused while `navigationLocked`.
+    @discardableResult
+    public func navigateToRepository(_ repoId: String, section target: MainSection = .worktrees) -> Bool {
+        guard !navigationLocked else { return false }
+        selectRepo(repoId)
+        return navigate(to: target.needsRepository ? target : .worktrees)
+    }
+
+    @discardableResult
+    public func openRepository(_ repoId: String, section target: MainSection = .worktrees) async -> Bool {
+        guard navigateToRepository(repoId, section: target) else { return false }
+        await pendingLoad?.value
+        return true
+    }
+
+    /// An attention item's deep link: the section that explains it.
+    public func openAttention(_ kind: AttentionKind) async {
+        await open(section: MainSection.forAttention(kind))
+    }
+
+    /// The sidebar badge: groups of attention items needing a look, not items (owner decision
+    /// 2026-12-08). Zero until the daemon has answered.
+    public var attentionGroupCount: Int { AttentionGroups.count(status?.attention ?? []) }
+
+    /// The toolbar's Refresh and the menu's Cmd-R: read every open list again.
+    public func refreshAll() async { await dialogClosed() }
+
+    // MARK: First launch (owner decision 2026-12-08: open the window only when no repository is enrolled)
+
+    /// True once the repository list has loaded and the decision has not been taken yet.
+    /// Before the list loads nothing is known, so nothing is claimed.
+    public var firstLaunchWindowDue: Bool { !firstLaunchDecided && repos.hasLoaded }
+
+    /// Takes the one-time decision: true means open the window now (no repository is
+    /// enrolled). Remembered either way, so a later launch never opens it automatically.
+    public func takeFirstLaunchWindowDecision() -> Bool {
+        guard firstLaunchWindowDue else { return false }
+        firstLaunchDecided = true
+        firstLaunch.markDecided()
+        return repos.presentation.groups.flatMap(\.rows).isEmpty
     }
 
     // MARK: Dialogs and coverage
