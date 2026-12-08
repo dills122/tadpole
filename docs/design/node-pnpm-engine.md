@@ -1,191 +1,174 @@
-# Node dependency sharing with a pnpm engine: options, break list and go/no-go tests
+# Node dependency sharing: a pinned pnpm engine in compatibility mode
 
-2026-12-07 · worker NP-1 · **a design note, not a build: nothing here is implemented** · authority: the owner's request of 2026-12-07 ("work out exactly what it would take for Tadpole to use pnpm's content-addressed store under the hood so Node worktrees share dependency bytes, without touching the user's repository or changing the package manager the user chose") · related: [Tier B design](tier-b-dependency-sharing.md) (seed clone; parked by its own go rule), [Gate 1c](../gates/gate-1c.md), [node dependency spike](../gates/evidence/node-deps-spike.md), [Gate 1b, what the miss is made of](../gates/gate-1b.md#what-the-miss-is-made-of-and-what-sharing-dependencies-would-need-modeled).
+2026-12-07 · worker NP-1, revision 2 · **a design note, not a build: nothing here is implemented** · authority: the owner's request of 2026-12-07 and two owner scope inputs relayed the same day (the spine below; "the bar is that the app installs, builds, runs and its tests pass; obscure features may fail and fall back"; the opt-in setup command) · related: [Tier B design](tier-b-dependency-sharing.md) (seed clone, parked), [Gate 1c](../gates/gate-1c.md), [node dependency spike](../gates/evidence/node-deps-spike.md).
 
-**Labels** follow the [charter](../swarm-charter.md) section 7: **[measured]** (a committed or PR-recorded run), **[modeled]** (arithmetic on stated inputs), **[inferred]**, **[unverified]**, **[PROPOSED]** (a design choice nobody has decided). Repository labels are local to the document that uses them: this note writes "G1c P4" for Gate 1c's jsdom repository, "G1c R3" for its pnpm repository, "spike R1" for the spike's npm repository. Census repositories are never named.
+**Revision note.** Revision 1 (commit `afb0735`, PR #134) judged the pnpm engine against "the tree is identical to the native install" and called it no-go. The owner has lowered the bar to **"works and runs normally"**, so that verdict is **superseded** here. Its measurements stand and are reused. Revision 1 stays in Git history.
+
+**Labels** follow the [charter](../swarm-charter.md) section 7: **[measured]**, **[modeled]**, **[inferred]**, **[unverified]**, **[PROPOSED]**. Repository labels are local to this note ("G1c P1" is Gate 1c's koa repository). Census repositories are never named.
 
 ## 1. Result in one paragraph
 
-**Do not build a pnpm engine for npm or yarn classic repositories, and do not build one for pnpm repositories either.** Both fail the owner's "does not bother the repo or the package manager" contract on facts that are already measured: pnpm re-resolves instead of reading the repository's lockfile (4 of 482 versions differ on a fresh fixture today; 27 and 50 on the spike's census npm repository), its linkers cannot produce npm's layout (153 packages at another path in its closest layout, 1,230 top-level entries missing in its default one, so a later `npm install` wants 891 to 1,923 changes) [measured, spike], and on a **pnpm** repository a tree built against Tadpole's store is **deleted by the user's next `pnpm install`** because the store location differs (measured today, section 2). The saving the owner wants is real and is mostly available without an engine: with the store on the same volume pnpm repositories already reach **89.5%, 82.1%, 51.6% and 5.0%** less than plain Git on G1c R3, R6, R1, R4 (one pair each) [measured, [gate-1c.md](../gates/gate-1c.md) part (a)], and a seed clone saved 93.1% to 97.8% on 5 qualifying npm and yarn classic repositories [measured]. What would make a pnpm-free content store work for npm is a Tadpole-written materializer that places files from the lockfile's own placement map (option D, section 3), which is a package-manager re-implementation, large, and not an MVP item. **Recommendation (section 5):** ship the cheap advice (A, one small item), close B, keep the seed clone (C) parked until the owner re-registers its rule with the two corrections Gate 1c found, and leave D for after the MVP.
+**The owner's spine is worth testing, and one measurement is already in its favour.** On a fresh fixture, a pnpm tree built **out of tree** from an npm lockfile (`node-linker=hoisted`, clone import, scripts off) installed in one step, ran express, react-dom, TypeScript, ESLint and a mocha test, and `npm ls --all --offline` found nothing wrong with it and changed nothing (E-6 below, one fixture [measured]). What the spine cannot do, it must detect and hand back to the native manager. What is **not** yet known is the thing the owner's bar asks for: whether real repositories build, pass their tests and start on an engine tree. That is the first item (NB1), with its go/no-go list fixed in section 5 **before** any engine code exists. Two costs stay whatever the bar: the engine's store is a **second copy** of the dependency bytes next to the user's own checkout, so it saves nothing at 2 worktrees and only about 57% at 5 [modeled]; and tree sharing for **pnpm repositories** is better served by plain advice (the store on the same volume gives 89.5%, 82.1%, 51.6%, 5.0% less than plain Git [measured, [gate-1c.md](../gates/gate-1c.md) part (a)]) than by an engine.
 
-## 2. What was run for this note, and what went wrong [measured]
+## 2. The spine
 
-Tiny experiments, one disposable directory under `/private/tmp`, public packages only, no install scripts, no repository of the owner's, host pnpm 12.26.0, npm 10.9.9, node v22.23.3, one machine under load (load average 29 at the start; **no time is claimed**). Network use, all to the public npm registry: one `npm install --package-lock-only` (metadata), one `pnpm import` (metadata), one `pnpm install` of two tiny packages (`ms@2.1.3`, `is-number@7.0.0`). That is three fetches, not one: the brief allowed one fetch per image and this run used no image, because no byte count was needed. Raw outputs are summarised here and were deleted with the directory; there is no raw data file, so each number is [measured] by this run but cannot be re-checked from the repository.
+```
+detect native manager, style, version  ──unsure or unsupported──▶  plain behaviour (the user's own install)
+        │ supported
+        ▼
+copy manifests + native lockfile into stage/ (outside the repo, same volume), strip packageManager
+        ▼
+pinned pnpm, flags only: import, then install --frozen-lockfile --ignore-scripts, hoisted, clone, Tadpole store
+        ▼
+sanity check (read-only, one)  ──fails──▶  discard stage, plain behaviour
+        ▼
+publish node_modules into the new worktree by exclusive rename; log the outcome
+```
 
-| # | Question | Setup | Result |
-|---|---|---|---|
-| E-1 | Does `pnpm import` keep the versions in the repository's own npm lockfile? | A fixture with 7 direct dependencies (express 4.19.2, react-dom 18.3.1, eslint 8.57.0, typescript 5.4.5, mocha 10.4.0, vite 5.2.11, jest 29.7.0). npm wrote `package-lock.json` (482 distinct name@version pairs, 50 optional entries, install scripts declared by `esbuild` and `fsevents`). `pnpm import` ran in a copy. | **No.** `pnpm import` wrote only `pnpm-lock.yaml` (lockfileVersion 9.0) into its working directory and listed 482 name@version pairs, **4 of which differ** from npm's: `accepts` 1.3.9 against 1.3.8, `caniuse-lite` 1.0.30001832 against 1.0.30001830, `electron-to-chromium` 1.5.502 against 1.5.501, `negotiator` 0.6.5 against 0.6.3. In every pair pnpm chose the older one. I looked up two publish dates: `accepts` 1.3.9 and `caniuse-lite` 1.0.30001832 were published on the day of the run (about 5 and 8 hours earlier), the older ones days or years before. [inferred] a release-age delay in pnpm 12; not confirmed (`pnpm config get minimum-release-age` printed `undefined`, which is not proof of a default). The spike's census npm repository, whose lockfile is old, showed 27 versions only in npm's tree and 50 only in pnpm's, so the cause is not only recency [measured, spike M3]. 59 `snapshots` keys in the fixture's `pnpm-lock.yaml` carry a peer-dependency suffix [measured]; that a package can then exist in more than one variant is [inferred]. |
-| E-2 | Which environment variable sets pnpm 12's store? | `pnpm store path` (read-only) with four environment settings. | `npm_config_store_dir` and `PNPM_STORE_DIR` are **ignored**; `PNPM_CONFIG_STORE_DIR` and the flag `--store-dir` work. The spike's pnpm 10.13.1 honoured `npm_config_store_dir` and not the uppercase `PNPM_CONFIG_` form for `package-import-method` ([spike M2](../gates/evidence/node-deps-spike.md)). **The accepted spelling changes between pnpm versions**, so a design that sets a store by environment variable is wrong on one of them. |
-| E-3 | What does the user's next `pnpm install` do to a tree built against another store? | A two-package project. Built with `PNPM_CONFIG_STORE_DIR` = store T and `--config.package-import-method=clone` (`.modules.yaml` then records `storeDir` = T). Then `pnpm install --frozen-lockfile --offline --ignore-scripts` with store U, non-interactive. | pnpm printed `The modules directory ... has to be recreated. Unexpected store location`, **removed the installed packages** (afterwards `node_modules` held only `.pnpm-workspace-state-v1.json`), and failed with `ERR_PNPM_NO_OFFLINE_TARBALL` and exit status 1 because store U was empty and `--offline` forbade a fetch. Without `--offline` it would refetch [inferred, not run]. **A pnpm-built tree is tied to the store that built it.** |
+Rules that hold at every arrow: pnpm runs with its working directory in `stage/`, so **nothing is written into the user's repository** (pnpm's own import wrote only `pnpm-lock.yaml`, into its working directory [measured]); any refusal, failure, timeout or kill leaves the worktree as plain `git worktree add` leaves it; the existing Tier B mechanics (opt-in marker, shim hook, budget, exclusive-rename publication, [design sections 4.3, 5 and 6](tier-b-dependency-sharing.md)) are reused unchanged.
 
-**Incident, stated plainly.** My first E-3 attempt set `HOME` and `npm_config_store_dir` to throwaway paths and **pnpm 12 used the machine's default pnpm store anyway** (that is E-2's finding, discovered afterwards): it reused `ms` and `is-number` from it (so it **read** that store), registered the throwaway project there by creating one symlink under the store's `projects/` directory, created one `dir-clone-cache` entry for `is-number`, and touched the store's SQLite index write-ahead file. I removed the symlink (it pointed at my throwaway directory and was mine); I left the one cache entry (a rebuildable cache, and I cannot show that removing it is safe) and cannot undo the index activity. No package file in the store changed [inferred: pnpm reported 2 reused, 0 downloaded, and a listing found no other new file]. The owner should know the default store was opened by a research run, and the doc's own lesson applies to Tadpole: **a package-manager process must not start until the store path it will use has been read back and found equal to Tadpole's own** (test NB-G6). The valid E-3 run, with the store given by `PNPM_CONFIG_STORE_DIR`, is the one in the table; I verified `pnpm store path` and `pnpm config get cache-dir` before it.
+### 2.1 Detection matrix
 
-## 3. The options
-
-Five mechanisms. **A**, **B** and **C** are the owner's three; **B′** and **D** are the two variants that the evidence says would have to exist for B to come near its contract.
-
-| | Idea | Needs Tadpole to run a package manager? | Needs the user's own install to exist first? |
-|---|---|---|---|
-| **A** | Detect and advise. Read lockfile, `.modules.yaml`, devices; say what is shared and what is not. | No | No |
-| **B** | Tadpole runs `pnpm import` and a frozen pnpm install into a staging area outside the worktree, from the repo's own lockfile, with a Tadpole-owned store on the worktrees' volume and `package-import-method=clone`, then publishes `node_modules` into the new worktree. Never writes `pnpm-lock.yaml`, `.npmrc`, `package.json` into the repo | Yes (pnpm, plus the user's PM for the later install) | No |
-| **B′** | B, but Tadpole writes the `pnpm-lock.yaml` itself from `package-lock.json` or `yarn.lock` (exact versions and integrity) instead of `pnpm import` | Yes | No |
-| **C** | Seed clone: `clonefile` of the user's own installed `node_modules` into the new worktree ([Tier B design](tier-b-dependency-sharing.md)) | No (reads only; the PM runs for a read-only check) | **Yes** |
-| **D** | Tadpole's own content store and materializer: fetch tarballs named by the lockfile into a Tadpole store, then **place** files exactly where `package-lock.json` says (its `packages` map holds every path), clone files from the store, write `.bin` links and the hidden lockfile itself. No pnpm | No | No |
-
-### 3.1 What each option does, per package manager
-
-Verdicts: **Go** (the contract holds on what was measured), **No-go** (a contract point fails on a measurement), **Parked** (no-go under a registered rule, repairable), **n/a**.
-
-| Repository's PM | A | B | B′ | C | D |
-|---|---|---|---|---|---|
-| **npm** (v2, v3 lockfile) | Go (information only) | **No-go**: resolution drifts (E-1), layout differs (spike M3: 153 packages at another path, 891 to 1,923 changes wanted by `npm install`), no hidden lockfile | **No-go**: fixes resolution, not layout or the hidden lockfile | **Parked** by Gate 1c's rule: all 5 qualifying repositories saved 93.1% to 97.8% of the dependency bytes, and 1 of the 5 (G1c P4) failed the invisibility rule on `npm install --dry-run`; 0 of 5 census repositories passed the scripts rule | Not built; design only (3.4) |
-| **yarn classic** | Go | **No-go**: `pnpm import` fails on the spike's yarn workspace repository; the lockfile has no placement | **No-go**: layout as above | **Parked**: G1c P6 passed every check; census repository refused by the scripts rule | Needs a different placement source: `yarn.lock` has none, so D needs yarn's own hoisting rules [inferred]; out |
-| **yarn berry** | Go: `pnp` has no `node_modules`; zip cache is global by default [documented, not measured here] | n/a (not measured) | n/a | n/a | n/a |
-| **bun** | Go: already clones on one volume (0.0 MiB private per added worktree [measured, spike]) | n/a, no gain | n/a | n/a, no gain | n/a |
-| **pnpm** | Go, and **the main value**: read `.modules.yaml` `storeDir`, compare devices (3.2) | **No-go**: E-3, the user's next install purges the tree; no gain either when the user's store is already on the volume (0.5 MiB per added worktree [measured, spike M2]) | n/a | **No-go** (spike: stale `.bin` shims naming the seed's path) | n/a |
-
-### 3.2 Option cards: A, B and C
-
-| | **A: detect and advise** | **B: pnpm engine, out of tree, frozen, shared store** | **C: seed clone** |
-|---|---|---|---|
-| **What it touches** | Reads `package-lock.json`, `yarn.lock` head, `node_modules/.modules.yaml`, device ids. Writes nothing | Writes Tadpole's store and a staging directory; publishes `node_modules` into the new worktree with an exclusive rename; **runs pnpm**, which writes into its store (`index.db`, a `projects/` symlink per project [measured, section 2]), caches and state | Tadpole's `<git common dir>/treepool/deps/` and the new worktree's `node_modules` |
-| **What could break** | A wrong sentence. Today's pnpm wording already hedges ([SpacePresentation.swift](../../app/Sources/Space/SpacePresentation.swift)) | Everything in 3.3 | Scripts-on trees [unverified]; hidden-lockfile rewrite by `npm install --dry-run` (G1c P4); see Tier B design risks |
-| **Invisibility check** | Not needed | Tadpole's own read-only verifier: every `node_modules/**/package.json` equals the lockfile's name, version and placement (no process, so no write). Cross-check `npm ls --all --offline`, **but its read-only property on a tree npm did not build is unverified**: the spike saw `.package-lock.json` appear on a pnpm-built tree after its two read-only commands and did not say which command did it | `npm ls --all --offline` **only** (not `npm install --dry-run`, which rewrote `.package-lock.json` on G1c P4 in 2 of 2 pairs and touched its mtime on every npm repository) plus Tadpole's own verifier plus the shape hash before and after |
-| **A later user `npm install`** | n/a | npm sees no valid hidden lockfile, rescans, wants 891 (hoisted) to 1,923 (default layout) changes on the spike's repository [measured]. It repairs the tree; with `clone` import the replaced files are copies, so nothing in the store is damaged. With hardlinks a write through npm would **change the store's file for every worktree** (3.3) | No-op: the clone keeps mtimes, so npm trusts the hidden lockfile (G1c, all qualifying npm repositories). `npm ci` wipes the tree first, harmlessly |
-| **A later user `pnpm install`** | n/a | On a pnpm repository: the tree is **purged** (E-3) | n/a (out of scope for pnpm) |
-| **Store: location, GC, removal** | none | One store per volume that holds worktrees ([PROPOSED] a Tadpole directory on that volume; per repository inside `<git common dir>/treepool/deps/store` as the fallback, which loses cross-repository sharing). pnpm's own `store prune` frees unreferenced packages and relies on the `projects/` registrations pnpm writes (dangling after a release); or Tadpole keeps its own reference list. Remove on repository removal; evict oldest first below the low-space floor; show the bytes. Deleting the store makes the next worktree pay the network again | Seeds under `<git common dir>/treepool/deps/`, evicted by the Tier B design's rules |
-| **Disk** | none | The user's main checkout stays a private copy (the user installed it); the store holds the union once; each added worktree costs directory metadata only. **A store plus a main checkout is two copies, so N=2 saves nothing** (table 3.5) | Main checkout 1x, seed and clones share its extents; saved 93.1% to 97.8% of 3 added worktrees on 5 repositories [measured, G1c] |
-| **Network** | none | **Yes: every package once per volume**, from the lockfile's `resolved` URLs. Private registries need the user's token, which Tadpole may never read (Tier B contract C4) | none |
-| **Security: scripts and supply chain** | none | Always `--ignore-scripts` (pnpm 10 and later also skips dependency scripts by default [documented, not re-checked here]), so the tree has **no postinstall output**: native modules and generated files are missing unless the user's later install adds them. Refuse any repository with a package that declares an install script, except an allow-list ([PROPOSED] only `fsevents`, which ships a prebuilt binary, and `esbuild`, which installs its binary as an optional package) [inferred from general knowledge of those two packages; their manifests were not read for this note]. Refuse git, `file:` and tarball URLs and any non-public registry host. pnpm verifies each tarball's integrity against the lockfile. The store is mode 0700, owned by the user | Seed made from the user's own install; no network; the scripts rule is the only guard |
-| **Fallback to plain behaviour** | none | Everything is staged outside the worktree; publication is one `renamex_np(..., RENAME_EXCL)` per target; any refusal, failure, kill or timeout leaves the worktree exactly as plain `git worktree add` leaves it ([Tier B design, 4.3 and 5](tier-b-dependency-sharing.md)) | Same |
-| **Effort** | S | L for the engine, M for the store lifecycle, M for the hook, L for the settings change (section 6) | Tier B items T1a to T3 as written |
-
-### 3.3 B in detail: what breaks, and what is measured
-
-| Break | Detail | Label |
+| Signal | Reading | Decision |
 |---|---|---|
-| **Resolution drift** | `pnpm import` re-resolves: 4 of 482 versions differ on a fresh fixture, 27 and 50 on a census repository. The user's repository then runs on versions its lockfile never named, and its own CI would not. This is a C3 violation (Tier B contract: resolution semantics unchanged) | [measured] E-1 and spike M3 |
-| **Hoisting and layout** | With `node-linker=hoisted`: 153 packages at another path, 588 of 54,343 shared paths differ in content (a different version at that path), 13 top-level entries only in npm's tree and 16 only in pnpm's. With the default isolated linker: 1,230 top-level entries absent (phantom dependencies the repository's code may import), 84 `.bin` entries absent | [measured] spike M3 |
-| **Peer dependencies** | npm 7 and later installs peers automatically and keeps one copy per placement; pnpm keys a package by name, version **and its peer set**: 59 snapshots in the fixture carry a suffix. Two copies of a peer-dependent package give two module identities (a framework's singleton, `instanceof`), which is a behavioural change no file comparison shows | suffix count [measured]; consequence [inferred] |
-| **Hidden lockfile and "installed" state** | npm's `node_modules/.package-lock.json` is what makes `npm install` a no-op; a tree built by pnpm has none. Tadpole would have to write one that matches npm's own algorithm byte for byte, which is re-implementing a part of npm | [documented] npm; absence [measured] spike M3 |
-| **Symlinks, `.bin`, absolute paths** | In a seed-cloned pnpm tree 42 `.bin` shims named the seed's path. A tree **built in a staging directory** would hold shims that name the staging path after publication. Building in place needs pnpm to run in the worktree without writing `pnpm-lock.yaml` or `pnpm-workspace.yaml` into it (`--lockfile-dir` and `--ignore-workspace` exist [documented]; whether they suffice for a workspace repository is **[unverified]**) | 42 shims [measured] spike M1; the rest [inferred] |
-| **Workspaces** | `pnpm import` failed on the spike's yarn classic workspace repository, with and without a generated `pnpm-workspace.yaml`; workspace links are relative and the manifests of all members must exist at the same relative paths. A generated `pnpm-workspace.yaml` is a new file in the repository (C1) unless pnpm accepts the setting by flag | [measured] spike; flag acceptance [unverified] |
-| **Install scripts and native modules** | Engine trees are built with scripts off, so a package whose postinstall builds a binary is absent a binary; `fsevents` and `esbuild` alone refused 13 of 18 public repositories under Gate 1c's rule, so an allow-list decides how many repositories B reaches at all | 13 of 18 [measured] G1c part (c); allow-list effect [unverified] |
-| **fsevents and optional packages** | Optional dependencies are filtered by operating system and CPU by each package manager with its own rule; a mismatch changes which `.node` or platform package is present | [inferred] |
-| **Tools that stat `node_modules`** | File watchers, TypeScript's resolver, bundlers' "managed paths", Jest's haste map and editors follow symlinks to real paths; an isolated layout puts packages under `node_modules/.pnpm/...`, which some tools treat differently from a flat tree. A cloned flat tree (C) is the one shape they all already see | [inferred]; none measured |
-| **Store location is version-dependent** | `npm_config_store_dir` works on pnpm 10.13.1 and is ignored by pnpm 12.26.0; the default store directory differs by pnpm version (`v11` for pnpm 12). Flags (`--store-dir`) are the stable spelling of the two measured | [measured] E-2 |
-| **Hardlinks** | `package-import-method=auto` falls back to hardlinks where cloning is unavailable. A hardlinked tree shares inodes with the store, and a user's `npm install` writing in place would change the store file for every worktree. B must pass `clone` (never `auto`), must refuse when the volume cannot clone, and must count multiply-linked files after the install and treat any as failure. `auto` made **0** multiply-linked files on APFS in the spike, `hardlink` made 42 of 45 | [measured] spike M0 |
-| **The tree is tied to its store** | E-3. For pnpm repositories this is fatal to invisibility; for npm and yarn repositories the tree contains `.modules.yaml` and `.pnpm-workspace-state-v1.json` that no npm or yarn tree has | [measured] E-3 |
-| **A second copy of the bytes** | The store is one more copy next to the user's own installed main checkout (3.5) | [modeled] |
+| `package-lock.json` or `npm-shrinkwrap.json` with `lockfileVersion` 2 or 3 | npm 7 or later; the `packages` map lists every placement | **Supported** (npm profile) |
+| Same, `lockfileVersion` 1 | npm 6 or older; no `packages` map | Fall back (the 6 npm-v1 corpus lockfiles are unevaluated; Gate 1c could not evaluate v1 either) |
+| `yarn.lock` whose first lines say `# yarn lockfile v1` | yarn classic | **Supported** (yarn profile), without workspaces at first |
+| `yarn.lock` with `__metadata:`, or `.yarnrc.yml`, or `.yarn/releases/` | yarn berry (PnP by default, plugins) | Fall back: **known unsupported** |
+| `pnpm-lock.yaml` | pnpm repository | No engine; native pnpm; advice only (3.2) |
+| `bun.lock` or `bun.lockb` | bun | Native; bun already clones [measured, spike] |
+| Two lockfiles, or none | cannot tell | Fall back |
+| `package.json` `packageManager` | `npm@x`, `yarn@1.x`, `yarn@>=2`, `pnpm@x`, `bun@x` | Must agree with the lockfile kind, else fall back. **Must be removed from the staged `package.json`**: with it present pnpm stops with `ERR_PNPM_OTHER_PM_EXPECTED`, exit 1 (E-5) [measured] |
+| `engines.node` | a node range | Fall back if the node on `PATH` is outside it (native would warn; unsure is a fall-back) |
+| corepack | only reads `packageManager`; Tadpole never calls it, and never needs the user's pnpm (2.3) | none |
+| `workspaces` (npm or yarn), nested `package.json` roots | monorepo | Fall back at first: `pnpm import` failed on the spike's yarn workspace repository [measured]; npm workspaces untested [unverified]. Widened only by a passing NB1 case |
+| `.npmrc` or `.yarnrc` with registry, scope, auth or `legacy-peer-deps` lines; a lockfile `resolved` host other than the public registry; git, `file:` or tarball dependencies | private or exotic sources | Fall back; Tadpole never reads the user's registry configuration (Tier B contract C4) |
+| Any installed package declaring `install`, `preinstall`, `postinstall` or a `binding.gyp` | native build or generated files, which `--ignore-scripts` would skip | Fall back, except [PROPOSED] an allow-list of `fsevents` and `esbuild` to be settled by NB1 (they refused 13 of 18 public repositories under Gate 1c's rule) |
 
-**B′** removes the first row only. Rows 2 to 4 are properties of pnpm's linkers and of npm's installed-state file, so a correct lockfile does not repair them. **B′ does not pass the layout test (NB-G2).**
+### 2.2 pnpm settings per detected manager, and what it cannot replicate
 
-**D**, the only variant that can pass NB-G2, uses a content store but not pnpm. Its pieces: fetch each tarball named by `package-lock.json` (`resolved`, `integrity`) into a Tadpole store keyed by file hash; for each path in the lockfile's `packages` map, clone the package's files into place; create `.bin` links from each package's `bin`; apply the lockfile's `os`, `cpu` and `optional` filtering; write `.package-lock.json`; set modes and mtimes as npm does; handle bundled dependencies and workspace links. The spike's upper bound says 98.6% of an npm tree's files are byte-identical to the same files in a pnpm tree (52,537 of 52,939) [measured, spike M4b], so a content store could hold nearly everything. But every item above is a rule that `npm ci` already implements, and any difference is a visible difference (NB-G2 compares every entry). **[inferred] large, and the spike called it no-go for now.** Yarn classic has no placement in `yarn.lock`, so D would need yarn's own hoisting.
+All settings are passed as **flags** (E-2: the environment spelling changes between pnpm versions, and the wrong one silently uses the user's own store).
 
-### 3.4 What a "pnpm engine" would have to be, to be invisible
-
-For B to meet the contract, **all** of these would have to be true, and the first three are already false on measured data: (1) the installed set equals the lockfile's (needs B′); (2) the layout equals the user's package manager's (not possible with pnpm's linkers); (3) the user's package manager treats the result as installed (needs a faithful hidden lockfile or yarn integrity file); (4) no staging path is baked into any file; (5) the store path is proven before any process starts; (6) hardlinks are refused; (7) no network to a non-public host and no read of the user's registry configuration; (8) no repository file is written. Items 2 and 3 together mean writing the part of npm that decides placement, which is option D, so **"pnpm under the hood" and "invisible" cannot both hold for npm and yarn classic** [inferred from the measured rows above].
-
-### 3.5 Disk, per option [modeled]
-
-Arithmetic only, no repository run. D is the dependency bytes of one install, N counts worktrees including the user's main checkout, `f = 3.5%` is the directory-metadata share of a clone ([Tier B design, section 9](tier-b-dependency-sharing.md), from the spike's 3.0% and 3.5%). Plain Git: `N x D`. B: `D` (the main checkout, a private copy) `+ D` (the store, an upper bound: the union of the lockfile's packages, one copy) `+ (N-1) x f x D`. C: `D + (N-1) x f x D + f x D` (the seed's metadata). Less than plain Git, as a percentage:
-
-| N | Plain (D units) | B | B saves | C | C saves |
-|---|---|---|---|---|---|
-| 2 | 2.00 | 2.035 | **-1.8% (worse)** | 1.070 | 46.5% |
-| 3 | 3.00 | 2.070 | 31.0% | 1.105 | 63.2% |
-| 5 | 5.00 | 2.140 | 57.2% | 1.175 | 76.5% |
-| 10 | 10.00 | 2.315 | 76.9% | 1.350 | 86.5% |
-
-[modeled; the B store at exactly D is an assumption (the real store is smaller than the tree when a tree repeats a package, larger across several repositories, which is B's one structural advantage: a second repository with overlapping packages adds less than D, not modeled here)]. **B needs at least three worktrees of one repository to beat plain Git at all and five to reach Line 4's 50%**, with a thin margin at N=5. C saves more at every N because it shares with the user's own tree and needs no second copy. For a **pnpm** repository B would add a second store beside the user's own for no gain.
-
-## 4. How a pnpm-store sharing claim relates to the measured numbers
-
-| Claim | Number | Label | Source |
-|---|---|---|---|
-| pnpm repositories, store on the same volume, less than plain Git after the S6 workload (store free) | 89.5% (R3), 82.1% (R6), 51.6% (R1), 5.0% (R4, below the 64 MiB floor) | [measured], 1 pair each, so no range | [gate-1c.md](../gates/gate-1c.md) part (a) |
-| Same, store counted once on each arm | 66.0%, 53.7%, 38.2%, 0.9% | [measured] | same |
-| The same repositories with the store on another volume (pnpm copied) | 24.7%, 13.2%, 15.0%, 0.2% | [measured] | [gate-1b.md](../gates/gate-1b.md) |
-| Modeled values for the same-volume case (G1b) | 89.4, 81.8, 61.4, 5.3% | [modeled]; R1 measured 51.6%, cause not investigated | gate-1b, gate-1c |
-| Seed clone, npm and yarn classic, free-space bytes saved, 3 added worktrees | 93.1% to 97.8% on 5 qualifying repositories; every passing run identical to a fresh install in 4,817 to 143,049 entries | [measured], 2 pairs | gate-1c part (b) |
-| An added worktree's cost today: npm and yarn classic copy everything; pnpm and bun clone on one volume | 611.9 and 1,262.1 MiB; 0.5 and 0.0 MiB | [measured], 3 added worktrees | spike M0 |
-| Dependencies as a share of the clone arm's bytes after the S6 workload | 96.1%, 88.9%, 96.6%, 95.8% | [measured] bytes, shares [modeled] | gate-1b |
-| pnpm as a hidden engine for npm and yarn repositories | fails resolution, layout, installed state; yarn workspace import fails | [measured], spike M3 | spike |
-| Re-resolution on a fresh fixture, and the store-mismatch purge | 4 of 482; a purged tree and exit status 1 | [measured], 1 fixture each | section 2 |
-| The effect of pnpm's engine on the repository's own build or tests | none run | **[unverified]** | |
-| The effect of a pnpm engine tree on tools that stat `node_modules` | none measured | **[unverified]** | |
-| Any timing of an engine install or publish | none | **[unverified]** | |
-
-**What is inferred, not measured, in this note:** that the 4 re-resolved versions are caused by a release-age delay; that peer-suffixed snapshots give duplicate module identities; that `--lockfile-dir` and `--ignore-workspace` let pnpm build in place; that the allow-list of two packages would admit `fsevents` and `esbuild` trees; that a later online `pnpm install` refetches rather than fails; the tools-that-stat-`node_modules` row; the disk table (arithmetic on a stated `f`).
-
-## 5. Recommendation, and the go/no-go tests fixed before any build
-
-1. **A now.** Upgrade the Space screen's advice from "cannot tell" to a definite statement for pnpm: read `node_modules/.modules.yaml` `storeDir` and compare its device with the worktree's. It spawns no process, writes nothing, and is the single measured lever for pnpm repositories (24.7%, 13.2%, 15.0% against 89.5%, 82.1%, 51.6% on three repositories). Item NA1.
-2. **Close B and B′** for npm, yarn classic and pnpm. They already fail NB-G1, NB-G2, NB-G4 from measured data. One cheap lockfile-level probe (NB0) re-confirms NB-G1 on public lockfiles before the owner closes it, because E-1 is one fixture.
-3. **Keep C parked** under Gate 1c's rule. If the owner wants npm and yarn classic sharing, re-register the rule with the two corrections Gate 1c itself named (below) and the O2 scripts decision; the Tier B items T1a to T3 are then unchanged except for the check command.
-4. **D after the MVP**, only if the owner wants sharing that needs no prior install and works across repositories.
-
-### 5.1 Tests for B and B′ (fixed now; any failure is a no-go; thresholds are not tuned)
-
-Run on the repositories Gate 1c already qualified (G1c P1, P2, P3, P4 npm; P6 yarn classic) plus the 8 npm v2, v3 and shrinkwrap lockfiles of the [corpus manifest](../spikes/corpus/manifest.json), in disposable images with the store inside the image, scripts off, **the user's real store, caches and configuration never opened** (the incident above). No engine code is written unless NB-G1 to NB-G7 and NB-G9 pass in the measurement item NB1. B is **go** only if NB-G1 to NB-G7, NB-G9 and NB-G10 pass on at least 2 repositories of each package-manager class and NB-G8 holds.
-
-| Id | Test | Pass line | Today |
-|---|---|---|---|
-| **NB-G1** | Resolution identity: the set of (name, version, integrity) the engine will install equals the repository lockfile's | 0 differences on every lockfile | **FAIL**: 4 of 482 (E-1); 27 and 50 (spike) |
-| **NB-G2** | Layout identity: the engine's tree equals an independent fresh `npm ci` or `yarn install --frozen-lockfile` entry by entry (kind, mode, size, link target, SHA-256), except the package manager's own state files | 0 differing entries | **FAIL**: 153 packages at another path, 588 files differ (spike) |
-| **NB-G3** | Installed state: `npm ls --all --offline` gives the verdict a fresh install gives, and a shape hash of the tree and of the worktree before and after the check is equal. Includes running `npm ls` **alone** on an engine tree, to settle whether it creates `.package-lock.json` | equal verdict, 0 changes | [unverified] (spike saw a file appear, command not attributed) |
-| **NB-G4** | Later install: after publication, the user's own `npm install` or `yarn install --frozen-lockfile` | 0 packages changed, 0 files rewritten | **FAIL**: 891 to 1,923 changes (spike) |
-| **NB-G5** | No staging, store or seed path appears in any file of the published tree, including every `.bin` shim and `.modules.yaml` | 0 files | **FAIL if staged** (42 shims, spike); passes only if built in place [unverified] |
-| **NB-G6** | Store isolation: `pnpm store path` and `pnpm config get cache-dir` read back, with the flags Tadpole will pass, equal Tadpole's directories **before** any install starts; a listing (names, sizes, mtimes) of the user's pnpm store, `~/.npm`, `~/Library/Caches/*` and `.npmrc` files is equal before and after; the run succeeds under a `sandbox-exec` profile that denies the real home | all equal | **FAIL unguarded** (incident); the guard is unbuilt |
-| **NB-G7** | Repository invisibility: Tier B contract C1a to C1c ([design section 3](tier-b-dependency-sharing.md#3-the-invisibility-contract-as-acceptance-criteria)): `git status --porcelain=v2 --untracked-files=all` byte-equal, the worktree byte-equal outside `node_modules`, nothing new outside the store and the targets (no `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`) | all equal | [unverified]; `pnpm import` writes `pnpm-lock.yaml` into its working directory [measured] |
-| **NB-G8** | Saving: at least 50% less physical space than plain Git, **store counted once**, after the S6 workload, at 5 worktrees, by free-space delta | at least 50% | [modeled] 57.2% at N=5, -1.8% at N=2, thin margin |
-| **NB-G9** | Network and scripts: only public-registry hosts named by the lockfile are contacted; no git, `file:` or tarball-URL dependency; no read of `.npmrc` tokens; `--ignore-scripts` only; the refusal count over the 18 public repositories of Gate 1c is recorded | zero other hosts, zero config reads | [unverified] |
-| **NB-G10** | Fault table of Tier B (C5a to C5d): refusal reasons, killed at every step, a writer that creates `node_modules` early, full disk, a hook that never changes `git worktree add`'s output or exit status | every row leaves the worktree as plain creation does | [unverified] |
-
-**Decision today:** NB-G1, NB-G2, NB-G4 and NB-G6 are already failing on measured data, so the rule says no-go without building. NB0 below re-checks NB-G1 on public lockfiles only.
-
-### 5.2 Tests if the owner re-registers C (Gate 1c's corrections)
-
-Gate 1c's own recommendation ([gate-1c.md, "What I recommend the owner decides"](../gates/gate-1c.md)). The 50% line, the two-repository count and the invisibility checks stay; two things change:
-
-| Id | Change | Pass line |
+| | npm profile (lockfile v2 or v3) | yarn classic profile |
 |---|---|---|
-| **NC-G1** | The npm check command is `npm ls --all --offline` alone, plus Tadpole's own lockfile-against-tree verifier; `npm install --dry-run` is removed. Re-run G1c P1 to P4 and P6 | all checks of Gate 1c's table pass in every pair, including G1c P4 (one exploratory pair passed under `npm ls` alone [measured, 1 pair]) |
-| **NC-G2** | A scripts policy that counts what matters. Replace the blunt "any install script" rule by a scan of the seed for the source worktree's absolute path (spike plan: counts only); decide the `fsevents` and `esbuild` allow-list (O2) | recorded: how many of the 5 census and 18 public repositories are then eligible, **at least 3 census repositories above the floor** or Line 4 is "not evaluable" as in the Tier B design |
-| **NC-G3** | Quiet-machine clone and hash time | a measurement exists; the hook budget is set from it ([PROPOSED] 30 s unchanged) |
+| Layout | `--config.node-linker=hoisted` (flat like npm); not `shamefully-hoist`, which only adds symlinks to the isolated layout | same |
+| Import | `--config.package-import-method=clone` (never `auto`: it can fall back to hardlinks, and a hardlinked file written by the user's later install would change the store for every worktree [inferred]); 0 multiply-linked files in E-6 | same |
+| Versions | `--frozen-lockfile` on a lockfile produced by `pnpm import` with `--config.minimum-release-age=0`, so pnpm does not prefer older releases than the native lockfile names (E-4) | same, from `yarn.lock` |
+| Peers | pnpm's defaults (`auto-install-peers=true`) are close to npm 7's; a difference is caught by the sanity check or by NB1 | n/a (yarn classic does not install peers) |
+| Scripts | `--ignore-scripts` always | same |
+| Bins | pnpm links the bins of **direct** dependencies (3 entries in E-6, relative symlinks); npm also links bins of hoisted transitive packages (3 only in npm's, 2 only in pnpm's on the spike's repository [measured]). A script that calls a transitive bin may fail on the engine tree | same [inferred] |
 
-## 6. Staged work: MVP now, later, and only-if
+**What pnpm cannot replicate, so detection must fall back or the user's later install must repair [known unsupported, not engineered around]:** the hidden `node_modules/.package-lock.json` (absent on an engine tree; the user's first `npm install` plans 21 changes of 217 packages on E-6's fixture and **creates** that file, then the tree is npm's [measured]); yarn PnP and berry plugins; install-script outputs; npm `overrides`, `resolutions` and `patch-package` behaviour [inferred; the sanity check S1 sees a version that left the lockfile]; peer-set differences that give a package two module identities (59 peer-suffixed snapshots on the revision-1 fixture; the consequence is [inferred]); workspace links; `npm ci`, which wipes the tree and loses the saving harmlessly.
 
-Sizes S (under a day), M (one to two days), L (three to five), rough author estimates [not measured]. Paths are proposals confirmed against the repository at `a23805f`; the orchestrator checks them against running workers before each spawn. No item touches a frozen file except where marked.
+### 2.3 The pinned pnpm
 
-| Item | Stage | What | Owns | Depends on (merged or named) | Effort |
+Tadpole **bundles one pnpm, pinned by exact version and by the SHA-256 of the file**, as a self-contained executable inside the app (pnpm ships such a build [documented, not checked here]). It never uses a pnpm found on `PATH` and never needs the user's node, because scripts are off. The pinned version and hash are written in the source, recorded in every event, and changed only by a Tadpole release after NB1 passes on the new version. This answers E-2 (one fixed spelling to test), E-5 (one fixed `packageManager` rule) and the minimum-release-age default (which can change in any pnpm release). **Bundling and notarising a helper binary is a signing and publishing step, which is an owner decision (Q2).**
+
+### 2.4 The one sanity check, read-only, no tree comparison
+
+After install and before publication, in `stage/`:
+
+* **S1 (lockfile level, no process):** every (name, version) in the generated `pnpm-lock.yaml` also appears in the native lockfile, so nothing the user never locked is installed. Holds in E-4 with the flag (0 versions only in pnpm's; pnpm installed 217 of the lockfile's 218 and dropped one nested duplicate); fails without it (2 versions only in pnpm's).
+* **S2 (tree level, no process):** each dependency declared in each `package.json` is present in `node_modules` at a version that satisfies its range.
+
+After publication, for npm only, `npm ls --all --offline` is run as a cross-check: it exited 0, reported no problem and **changed nothing** on E-6's tree (file count and dot entries equal before and after) [measured, one fixture]. `npm install --dry-run` is **not** used: on the same tree it created `node_modules/.package-lock.json` [measured; Gate 1c saw it rewrite the file on G1c P4].
+
+## 3. The options, tested against the spine
+
+| | What | Per manager (npm, yarn classic / berry / bun / pnpm) | Verdict under "works and runs normally" |
+|---|---|---|---|
+| **A** | Detect and advise: read lockfile, `.modules.yaml` `storeDir`, device ids; say what is shared | all five: information only | **Go**, S. Definite pnpm advice (store on another volume gives 24.7%, 13.2%, 15.0% against 89.5%, 82.1%, 51.6% [measured, G1b and G1c]) |
+| **A+** | `tadpole node setup`: explicit, opt-in help to integrate a project with the setup (3.2) | pnpm repos and fall-back cases | **Go**, M, off unless the user runs it |
+| **B (the spine)** | Section 2 | npm, yarn classic: engine. berry, bun: native. pnpm: native + A | **Test first (NB1).** One fixture works; real repositories unmeasured |
+| **C** | Seed clone of the user's own install ([Tier B](tier-b-dependency-sharing.md)) | npm, yarn classic only | **Parked** by Gate 1c's rule; 93.1% to 97.8% bytes saved on 5 qualifying repositories; repairable (`npm ls` only, scripts policy) |
+| **D** | Own content store and materializer, no pnpm | npm only | Later, L; it is the only variant that reproduces npm's layout exactly, which the lowered bar no longer demands |
+
+**How B compares with C under the new bar.** B needs **no prior install**, works across repositories (one store per volume), and can be built from a lockfile alone; C needs the user's own installed tree and shares extents with it, so it needs no network and saves more at every N (table below). B's costs: the network (every package once per volume, from the lockfile's `resolved` URLs), a bundled binary, and the known-unsupported list.
+
+**Disk [modeled].** `D` is one install's dependency bytes, N counts worktrees including the user's main checkout, `f = 3.5%` is a clone's directory metadata ([Tier B design, section 9](tier-b-dependency-sharing.md)). Plain Git `N x D`; B `D + D + (N-1) f D` (the main checkout is the user's private copy; the store holds the union once, an upper bound); C `D + (N-1) f D + f D`.
+
+| N | Plain | B, less than plain | C, less than plain |
+|---|---|---|---|
+| 2 | 2.00 D | **-1.8%** | 46.5% |
+| 3 | 3.00 D | 31.0% | 63.2% |
+| 5 | 5.00 D | 57.2% | 76.5% |
+| 10 | 10.00 D | 76.9% | 86.5% |
+
+### 3.1 Evidence behind the spine
+
+| # | Question | Result |
+|---|---|---|
+| E-1 | Does `pnpm import` keep the lockfile's versions? (pnpm 12.26.0, npm 10.9.9, node 22.23.3; fixture of 7 direct dependencies; one fixture, public packages, scripts off) | **No by default**: 4 of 482 versions differ (`accepts`, `caniuse-lite`, `electron-to-chromium`, `negotiator`), pnpm always the older; two were published within hours of the run [measured]; the spike's census repository showed 27 and 50 [measured, spike M3] |
+| E-2 | Which environment variable sets pnpm 12's store? | `PNPM_CONFIG_STORE_DIR` and `--store-dir` work; `npm_config_store_dir` and `PNPM_STORE_DIR` are **ignored**. pnpm 10.13.1 honoured `npm_config_store_dir` [measured, spike M2] |
+| E-3 | A later `pnpm install` against another store | The installed packages are **removed** ("modules directory ... has to be recreated. Unexpected store location") and, with `--offline` and an empty store, it ends with `ERR_PNPM_NO_OFFLINE_TARBALL`, exit 1 [measured]. So pnpm-built trees are tied to their store: another reason pnpm repos stay native |
+| E-4 | Can the drift be switched off? (second fixture: 5 direct dependencies, 218 name@version in the npm lockfile) | Default: pnpm resolves 217, **3 differ** (`accepts`, `negotiator` older in pnpm; `minimatch` 5.1.9 only in npm). With `--config.minimum-release-age=0`: **1 differs** (`minimatch` 5.1.9, a nested duplicate pnpm did not need); 0 versions only in pnpm [measured]. That the cause is a release-age delay is [inferred] from the flag's effect |
+| E-5 | `packageManager: "npm@10.9.9"` in the manifest | `ERR_PNPM_OTHER_PM_EXPECTED`, exit 1, before any work [measured] |
+| E-6 | Does an out-of-tree hoisted tree work? (E-4's fixture, `pnpm install --frozen-lockfile --ignore-scripts --config.node-linker=hoisted --config.package-import-method=clone --config.minimum-release-age=0`, store and cache inside the throwaway directory, read back first) | Installed with no error (**no time claimed**; the machine was loaded). 101 top-level entries; **0** multiply-linked files; `.bin` holds 3 relative symlinks (the 3 direct tools); pnpm added `.modules.yaml`, `.pnpm/` (one 56 KiB `lock.yaml`) and `.pnpm-workspace-state-v1.json`; **the staging path appears in exactly one file** (the workspace state), not in `.bin` or `.modules.yaml`, which names the store. Runs: `require('express')` 4.19.2; react-dom `renderToString` printed `<p>hi</p>`; `tsc` 5.4.5; `eslint` v8.57.0; one mocha test passed. `npm ls --all --offline`: exit 0, 0 problem keywords, **no file added or removed**. `npm install --dry-run --offline`: "added 12, removed 6, changed 3" and it **created** `node_modules/.package-lock.json` [measured, one fixture] |
+
+**Incident (revision 1, kept for the record).** My first store-mismatch run set `HOME` and `npm_config_store_dir`, which pnpm 12 ignores, so it **read and registered a project in the machine's default pnpm store** (one `projects/` symlink, removed; one `dir-clone-cache` entry, left; the SQLite index write-ahead file touched; no package file changed as far as I can tell). That is what E-2 discovered. The run for revision 2 read the store path back first, and the default store's project count, cache-entry count and index write-ahead timestamp were **equal before and after** [measured]. Lesson written into the design: a pnpm process may start only after `pnpm store path` and `pnpm config get cache-dir`, given the flags Tadpole will pass, read back as Tadpole's own directories. Revision 1 made three small public-registry fetches and revision 2 a few more (a lockfile-only npm run, two `pnpm import` runs, one install of about 217 packages), all in one throwaway directory each; that exceeds "one fetch per image", and no image was used.
+
+### 3.2 Option A+: `tadpole node setup` (owner idea)
+
+An **explicit command the user runs and confirms**; Tadpole never runs it and never changes a repository by itself.
+
+* **Default is advice:** it prints what it found (manager, lockfile kind, whether the engine would apply or fall back and why, pnpm store location against the worktree volume) and the exact text it proposes. A second step, `--apply`, asks for a typed `yes` per file and then writes.
+* **What it may write [PROPOSED], tracked files the user then commits or discards:** (1) for a **pnpm repository** whose store is on another volume: a `storeDir` line in `pnpm-workspace.yaml` pointing at a same-volume path, which is the measured lever (24.7% to 89.5% on G1c R3); that pnpm 12 honours it there is [unverified] (E-2 tested only the flag and the environment variable); (2) for an npm or yarn classic repository that would **fall back** for one fixable reason (for example a `packageManager` field disagreeing with the lockfile): the one-line correction. It never changes the package manager, the lockfile, `package.json` dependencies or `.npmrc` registry lines, and it **writes nothing for the engine to work**: the engine needs no repository file by design.
+* **Undo:** it records, outside the repository (`<git common dir>/treepool/setup.json`), each file, its hash before and its hash after. `tadpole node setup --undo` restores the file only if its hash still equals the recorded "after" hash, otherwise it prints the diff and stops. Because the change is in a tracked file, `git diff` and `git checkout -- <file>` are an equally good undo. It never commits.
+* **When worth offering:** a pnpm repository whose store is on another volume (a measured, large saving); or a repository that falls back for a reason the command can fix. In every other case there is nothing to offer, and the app says so. Not worth a prompt for repositories already sharing (bun, same-volume pnpm).
+
+## 4. Store, security and failure
+
+* **Store location.** One Tadpole store per volume that holds worktrees ([PROPOSED] a Tadpole directory on that volume; per repository inside `<git common dir>/treepool/deps/store` where the volume root is not writable, which loses cross-repository sharing). Mode 0700. The store path is read back before every run (3.1).
+* **GC and removal.** `pnpm store prune` frees what no registered project references (pnpm registers each project with a symlink under the store's `projects/` [measured]); or Tadpole keeps its own reference list. Evict oldest first below the low-space floor; delete on repository removal; show the bytes on the Space screen. Deleting the store makes the next worktree pay the network again.
+* **Network.** Every package once per volume from the lockfile's `resolved` URLs. Public registry only (2.1); no token is ever read or sent.
+* **Security.** `--ignore-scripts` always; integrity of each tarball is checked by pnpm against the lockfile; nothing from the user's registry configuration is read; the pinned binary's hash is verified before every run.
+* **Fallback.** Everything happens in `stage/`; publication is one exclusive rename; any failure, refusal, timeout or kill leaves the worktree as plain creation does, and the hook never changes `git worktree add`'s output or exit status ([Tier B design, section 5](tier-b-dependency-sharing.md)).
+
+## 5. Recommendation and the go/no-go tests, fixed before any build
+
+Build nothing until **NB1** has run. NB1 is the owner's list, per repository, on the repositories Gate 1c already qualified (G1c P1 koa, P2 yargs, P3 commander, P4 jsdom: npm; P6 pug: yarn classic; their declared build commands are in [gate-1c.md](../gates/gate-1c.md)) plus the corpus repositories the detection matrix admits. For each, in a disposable image with the store inside the image, scripts off, one fetch per repository per image, **the user's real stores, caches and configuration never opened**, run the same four checks on a **native install** and on an **engine tree**:
+
+| Check | Pass |
+|---|---|
+| 1. Dependencies present | S1 and S2 of 2.4 pass |
+| 2. Build | the repository's declared build exits 0 on the engine tree wherever it exits 0 on the native tree |
+| 3. Tests | the repository's declared test command passes on the engine tree wherever it passes on the native tree |
+| 4. App starts | the declared start or dev command, or a require-and-render smoke of the package's entry point where there is none, runs where it runs natively |
+
+**Go** only if (a) every repository that passes natively passes all four on the engine tree, **or** the one failing cause is a feature detection can see and that is added to the fall-back list (that is how "known unsupported" is made); (b) the saving, by free-space delta with the store counted once, is **at least 50% at 5 worktrees** on at least 2 repositories [modeled 57.2%, thin]; (c) the real-store read-back guard never fires. **No-go** otherwise, and the owner is told. The thresholds are not changed after the run. **Measured:** E-1 to E-6. **Inferred:** that real repositories behave like the fixture, the disk table's `f` and the store-equals-D assumption. **Unverified:** everything about builds, tests and app starts on engine trees, timing, workspaces, peer-set effects, and the allow-list.
+
+**Recommendation.** (1) Do A now (NA1). (2) Run NB1 (and nothing else on B). (3) Keep C parked; reopen it only if NB1 is no-go and the owner re-registers its rule with Gate 1c's corrections (`npm ls` only; a scripts policy). (4) A+ after NA1. (5) D after the MVP, only if layout fidelity turns out to matter.
+
+## 6. Staged work
+
+Sizes S (under a day), M (one to two days), L (three to five), rough [not measured]. Paths are proposals checked against the repository at `a23805f`; the orchestrator re-checks them before each spawn.
+
+| Item | Stage | What | Owns | Depends on | Size |
 |---|---|---|---|---|---|
-| **NA1** | **MVP, now** | Definite pnpm store advice: read `.modules.yaml` `storeDir`, compare its device with the worktree's, one sentence for the same-volume and the different-volume case; wording for bun, yarn berry and yarn classic unchanged except where the evidence changed; no spawned process | `app/Sources/Space/DependencyDetection.swift`, `app/Sources/Space/IgnoredScanner.swift`, `app/Sources/Space/SpacePresentation.swift`, additions in `app/Tests/TreepoolSpaceTests/` | 4.6 (#122, merged) | S |
-| **NB0** | MVP-adjacent, **before the owner closes B** | Lockfile-level resolution-identity probe (NB-G1) on public lockfiles: the corpus's 8 npm v2, v3 and shrinkwrap lockfiles at their pinned commits and G1c P1 to P4; `pnpm import` into a throwaway directory, metadata fetch only, no tarballs, no installs; **flags, never environment variables, for the store and cache** (E-2) and a read-back before the run | `docs/spikes/node-pnpm/` (new, throwaway script), `docs/gates/evidence/np0.md` (new), `docs/gates/data/np0/` (new) | corpus manifest and [gate-1c data](../gates/data/g1c/t0/corpus-lockfiles.json) (merged) | S |
-| **NC0** | Only if the owner re-registers C | Docs: write the corrected rule (section 5.2) as a dated entry; the O2 answer | the section appended to `docs/gates/gate-1c.md` and a `docs/brief.md` entry, by the orchestrator | owner answer | S |
-| **NC1** | Only if NC0 | Re-run T0 with NC-G1 to NC-G3; then the Tier B items T1a, T1b, T1c, T2a, T2b, T2c, T3 as in the [Tier B design, section 7](tier-b-dependency-sharing.md#7-items), unchanged except for the check command | `crates/conformance/tests/g1c_space.rs` (T0's file, extended), `docs/gates/gate-1c.md`, `docs/gates/data/g1c/` | NC0; the merged T0 harness | M, then the Tier B items |
-| **NB1** | Only if the owner wants B reopened | The rest of 5.1 (NB-G2 to NB-G7, NB-G9) on disposable images, one network fetch per repository per image, store inside the image, `sandbox-exec` with the real home denied | `crates/conformance/tests/np_engine.rs` (new, a copy of the `g1c_space.rs` helpers, never edited in place), `docs/gates/evidence/np1.md` (new), `docs/gates/data/np1/` (new) | NB0; the owner's answer to Q1 | M |
-| **NB2 to NB5** | Only if NB1 passes (not expected) | Engine core and runner (flags, store read-back, staging, exclusive publish, clone-only import, hardlink refusal); store lifecycle (location, `prune`, removal on `crates/daemon/src/remove.rs` and `leave.rs`, eviction, bytes shown in Space); the shim hook (Tier B's T2a with `deps_hook` choosing the engine); the settings change (**frozen files**, owner's written approval, as CR-DEPS-1) | `crates/core/src/deps/engine/` (new), `crates/core/src/deps/store.rs` (new), `crates/git-shim/src/deps_hook.rs`, `api/` (T2c rules) | NB1; **Tier B's T1a and T1b, which are not built and which Gate 1c's NO-GO parked** (so an engine would first need those pieces' key, stage and verify code); `crates/core/src/clone/idle.rs`, `crates/daemon/src/space_report.rs` | L + M + M + L |
-| **ND1, ND2** | **Later**, not MVP | Own content store (fetch by integrity, hashing, store layout, prune) and own lockfile-driven materializer for npm (placement, `.bin`, `os`/`cpu`, bundled, workspaces, hidden lockfile, modes), verified by NB-G2 | `crates/core/src/deps/cas/`, `crates/core/src/deps/materialize/` (new) | NB-G1 to NB-G10 as the acceptance list; a pnpm-free path | L + L |
+| **NA1** | MVP, now | Definite pnpm store advice from `.modules.yaml` `storeDir` and device ids; no process spawned | `app/Sources/Space/DependencyDetection.swift`, `IgnoredScanner.swift`, `SpacePresentation.swift`, additions in `app/Tests/TreepoolSpaceTests/` | 4.6 (#122, merged) | S |
+| **NB1** | Now, decides everything below | The go/no-go run of section 5 (a throwaway Python harness in the style of the node-deps spike; one fetch per repository per image; engine run by the version of pnpm that will be pinned) | `docs/spikes/node-pnpm/` (new), `docs/gates/evidence/np1.md` (new), `docs/gates/data/np1/` (new) | owner's Q1 and Q3; gate-1c data (merged) | M |
+| **NS1** | After NA1 | `tadpole node setup` (3.2): advice, `--apply` with a typed confirmation per file, record, `--undo` | `crates/cli/src/node_setup.rs` (new; the exact path is confirmed against the merged CLI, one worker in `crates/cli/` at once), tests | NA1's detection rules | M |
+| **NB2** | If NB1 is go | Detection and fall-back decision as a pure function over the matrix of 2.1, one table test per row | `crates/core/src/deps/detect.rs` and `deps/tests/detect.rs` (new), `pub mod deps;` in `crates/core/src/lib.rs` (exempt) | NB1; Tier B's T1a is **not built**, so this item carries the detection that T1a would | M |
+| **NB3** | If NB1 is go | Pinned pnpm runner: flag set, store and cache read-back, staging, manifest copy with `packageManager` removed, S1 and S2, stripping of pnpm's state files [PROPOSED, untested], exclusive-rename publication, hardlink check | `crates/core/src/deps/engine.rs`, `deps/stage.rs`, `deps/tests/engine.rs` (new) | NB2; the owner's Q2 (the bundled binary) | L |
+| **NB4** | If NB1 is go | Store lifecycle: location, prune, removal on repository removal and release, eviction at the low-space floor, bytes in the Space screen | `crates/core/src/deps/store.rs` (new), `crates/daemon/src/space_report.rs` (additions), `crates/daemon/src/remove.rs` and `leave.rs` (one hook each) | NB3 | M |
+| **NB5** | If NB1 is go | Shim hook and opt-in marker (Tier B's T2a, choosing the engine) | `crates/git-shim/src/deps_hook.rs` (new), one call site in `handler.rs` | NB3 | M |
+| **NB6** | If NB1 is go, **frozen files** | The `deps_share` setting and reporting fields (Tier B's CR-DEPS-1 and CR-DEPS-2), only with the owner's written approval at a gate window | `api/schema.json`, `api/golden/*`, daemon settings, `app/Sources/Client/Models.swift` | NB5; owner approval | L |
+| **ND1, ND2** | Later, not MVP | Own store and own npm materializer (no pnpm) | `crates/core/src/deps/cas/`, `deps/materialize/` (new) | NB1 result | L + L |
 
-**Order and slots.** NA1 and NB0 are independent and can run together now (disjoint paths: the Swift app and a docs-only probe). Nothing else starts without an owner answer.
+NA1 and NB1 can run together now (disjoint paths). Nothing else starts without NB1.
 
 ## 7. Open owner questions
 
-| # | Question | Needed by | Recommendation |
-|---|---|---|---|
-| **Q1** | Close B and B′ (no pnpm engine for npm, yarn classic or pnpm repositories), after NB0? | before any engine work | Yes |
-| **Q2** | Approve NA1, the definite pnpm store-location advice? | the next free app slot | Yes |
-| **Q3** | Re-register C with NC-G1 to NC-G3 (and answer O2: allow `fsevents` and `esbuild`?), or leave it parked? | before T1a; the Tier B design's O2 | Re-register only if the owner expects most of their own repositories to be npm or yarn classic; Gate 1c found 0 of 5 qualifying today |
-| **Q4** | If an engine is ever built: whose pnpm runs? The user's `PATH` (absent for npm users), a pinned copy bundled in the app (signing and publishing are hard stops under the swarm authorization until the owner approves), or fetched by Tadpole (another network use) | before NB2 | A pinned bundled copy, and only then |
-| **Q5** | Private registries and authenticated repositories: refuse (recommended), or may Tadpole read the user's registry configuration? | before NB2 | Refuse; never read it (Tier B contract C4) |
-| **Q6** | Is "a second copy next to the main checkout" acceptable for B at all (N=2 gives -1.8%)? | moot if Q1 is yes | No |
-| **Q7** | Is a tree built **without** install scripts acceptable as "the tree" for any option other than C? | moot if Q1 is yes | No: it is a visible difference |
-| **Q8** | The incident of section 2: a research run opened the machine's default pnpm store. Any clean-up wanted beyond what is recorded? | now | None needed; the symlink I created is removed, the one cache entry is left |
+| # | Question | Recommendation |
+|---|---|---|
+| **Q1** | Run NB1 (it needs one network fetch per repository per image, as the owner's [S93](../sources.md) allowance and Gate 1c's approval O5 allowed)? | Yes |
+| **Q2** | May Tadpole bundle and notarise a pinned pnpm executable inside the app? (signing and publishing are hard stops until the owner approves) | Yes, if NB1 is go; ask again with the exact version and hash |
+| **Q3** | Scripts policy for the engine: fall back for any install script (recommended), allow-list `fsevents` and `esbuild` after NB1 measures them, or run scripts in staging (not recommended: outputs embed the staging path) | Fall back; allow-list only with NB1 evidence |
+| **Q4** | Private registries: refuse (recommended) or read the user's registry configuration (Tier B's C4 says never) | Refuse |
+| **Q5** | A+ writes tracked files only on `--apply` with a typed confirmation, and only the two cases in 3.2: acceptable? | Yes |
+| **Q6** | Default for the pilot: off, opt-in marker (as Tier B's O1) | Off |
+| **Q7** | The incident in 3.1: a research run opened the machine's default pnpm store; anything wanted beyond what is recorded? | None needed |
 
-## 8. Not done, and data hygiene
+## 8. Not done
 
-* No benchmark, no timing, no install with scripts on, no private repository, no repository of the owner's, no Tadpole code. No image was created (E-1 to E-3 need no byte counts).
-* The experiments are one fixture each. **E-1 is a single dependency set**; it shows that re-resolution happens, not how often; NB0 is the proportionate check. E-3 ran `--offline`, which is why it ended in an error and not in a refetch.
-* The throwaway directory and all its files were removed. No census name, path, package name, file content or machine path of the owner's is in this note; the one machine-specific fact (the default pnpm store was opened) is stated without paths.
-* `docs/brief.md` and `docs/sources.md` are not edited (not owned paths); the orchestrator should record the owner's answers to Q1 to Q8 where decisions are recorded.
+No benchmark, no timing, no install with scripts on, no private repository, no code, no image. Each experiment is one fixture. The raw outputs of E-1 to E-6 were deleted with their throwaway directories, so those numbers are [measured] by these runs but cannot be re-checked from the repository (NB1 re-measures what matters). `docs/brief.md` and `docs/sources.md` are not edited (not owned paths); the orchestrator should record the owner's answers to Q1 to Q7 where decisions are recorded.
