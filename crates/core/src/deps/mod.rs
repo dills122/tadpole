@@ -25,6 +25,7 @@ pub mod pm;
 pub mod scripts;
 pub mod seed;
 pub mod stage;
+pub mod status;
 pub mod verify;
 pub mod workspace;
 

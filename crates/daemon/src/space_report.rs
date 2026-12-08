@@ -12,6 +12,10 @@
 //! - **Bounded.** One scan visits at most [`MAX_FILES`] files across the repository
 //!   [design choice]; beyond that every worktree of the repository is not measured. A
 //!   scan runs at background I/O priority.
+//! - **Dependencies (Tier B, T2b).** When the repository has seed directories under
+//!   `<git common dir>/treepool/deps/seeds`, they are one more owner in the same scan (so
+//!   cloned `node_modules` read as shared) and the file budget grows by an allowance worked
+//!   out from the seed markers, capped at `deps_report::DEP_FILES_CAP`. See [`crate::deps_report`].
 //! - **Contained.** Only below each worktree's own root; symlinks are neither followed
 //!   nor entered; another worktree nested inside one is not counted in it.
 //!
@@ -36,6 +40,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use treepool_core::space::measure::{measure, MeasureOptions, NotMeasured, SpaceState, Tree};
 
+use crate::deps_report;
 use crate::registry::{RepoRecord, WorktreeRecord};
 
 /// How long a repository's measurement is reused.
@@ -106,9 +111,24 @@ impl SpaceReporter {
         siblings: &[WorktreeRecord],
         wanted: &WorktreeRecord,
     ) -> SpaceState {
-        let mut set: SetKey = siblings
+        let mut trees: Vec<Tree> = siblings
             .iter()
-            .map(|w| (w.id.as_str().to_owned(), w.path.clone()))
+            .map(|w| Tree {
+                id: w.id.as_str().to_owned(),
+                root: w.path.clone(),
+            })
+            .collect();
+        // Tier B (design 6.3): the seeds are one more owner of the same scan, or every cloned
+        // dependency directory would look held outside it, and the dependency files get their
+        // own extra budget. No seed: nothing is added and the scan is what it always was.
+        let mut opts = self.opts.clone();
+        if let Some(plan) = deps_report::plan(&repo.common_dir, siblings.len()) {
+            opts.max_files = opts.max_files.saturating_add(plan.extra_files);
+            trees.push(plan.tree);
+        }
+        let mut set: SetKey = trees
+            .iter()
+            .map(|t| (t.id.clone(), t.root.clone()))
             .collect();
         set.sort();
         let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -123,16 +143,10 @@ impl SpaceReporter {
             if cache.len() >= MAX_CACHED_REPOS {
                 cache.clear();
             }
-            let trees: Vec<Tree> = siblings
-                .iter()
-                .map(|w| Tree {
-                    id: w.id.as_str().to_owned(),
-                    root: w.path.clone(),
-                })
-                .collect();
             self.scans
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let result = (self.scanner)(&trees, &self.opts);
+            let mut result = (self.scanner)(&trees, &opts);
+            result.remove(deps_report::SEEDS_TREE_ID);
             cache.insert(
                 repo.common_dir.clone(),
                 Entry {
@@ -402,5 +416,226 @@ mod tests {
         let r = SpaceReporter::new(CACHE_TTL, MeasureOptions::default());
         let st = r.state_of(&repo, std::slice::from_ref(&gone), &gone);
         assert_eq!(st, SpaceState::NotMeasured(NotMeasured::Missing));
+    }
+
+    // ---- Tier B (T2b): seeds in the scan and the dependency file budget ----
+
+    fn write_seed(common: &std::path::Path, key: &str, entries: u64) -> PathBuf {
+        let store = treepool_core::deps::stage::Store::new(common);
+        store.ensure().unwrap();
+        let dir = store.seed_dir(key);
+        std::fs::create_dir_all(dir.join("tree")).unwrap();
+        let marker = json!({
+            "version": 1, "key": {}, "key_hash": key, "targets": ["node_modules"],
+            "shape_hash": "s", "target_shapes": {"node_modules": "s"}, "content_hash": "c",
+            "entries": entries, "bytes": 1, "end_artefact": "e",
+            "check": {"exit": 0, "flags": []}, "source_id": "x", "created_unix": 1,
+            "node_version": "v20", "pm_version": "10", "tool": "t",
+        });
+        std::fs::write(dir.join("marker.json"), marker.to_string()).unwrap();
+        dir
+    }
+
+    fn clone_dir(src: &std::path::Path, dst: &std::path::Path) -> bool {
+        let (cs, cd) = (
+            std::ffi::CString::new(src.to_str().unwrap()).unwrap(),
+            std::ffi::CString::new(dst.to_str().unwrap()).unwrap(),
+        );
+        // SAFETY: valid NUL-terminated paths.
+        unsafe { libc::clonefile(cs.as_ptr(), cd.as_ptr(), 0) == 0 }
+    }
+
+    /// The tree ids and file budget of each scan a recording reporter made.
+    type Seen = std::sync::Arc<Mutex<Vec<(Vec<String>, u64)>>>;
+
+    /// A reporter whose scanner records the tree ids and the file budget of each scan.
+    fn recording_reporter() -> (Seen, SpaceReporter) {
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let s2 = seen.clone();
+        let r = SpaceReporter::with_hooks(
+            CACHE_TTL,
+            MeasureOptions {
+                max_files: MAX_FILES,
+                background_io: false,
+            },
+            Box::new(Instant::now),
+            Box::new(move |trees, opts| {
+                s2.lock()
+                    .unwrap()
+                    .push((trees.iter().map(|t| t.id.clone()).collect(), opts.max_files));
+                BTreeMap::new()
+            }),
+        );
+        (seen, r)
+    }
+
+    #[test]
+    fn without_a_seed_the_scan_is_exactly_what_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let (seen, r) = recording_reporter();
+        r.state_of(&repo, &[a, b], &repo_wt(&repo));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, vec!["wt_a".to_owned(), "wt_b".to_owned()]);
+        assert_eq!(seen[0].1, MAX_FILES, "no extra budget");
+    }
+
+    fn repo_wt(_r: &RepoRecord) -> WorktreeRecord {
+        wt("wt_a", std::path::Path::new("/nonexistent/a"))
+    }
+
+    #[test]
+    fn a_seed_is_one_more_owner_and_a_150k_file_seed_raises_the_budget_to_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        // The marker of a seed of 150,000 entries (the size the design cares about); the
+        // scan itself is recorded, not run.
+        write_seed(&repo.common_dir, &"a".repeat(64), 150_000);
+        let (seen, r) = recording_reporter();
+        r.state_of(&repo, &[a.clone(), b], &a);
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen[0].0,
+            vec![
+                "wt_a".to_owned(),
+                "wt_b".to_owned(),
+                deps_report::SEEDS_TREE_ID.to_owned()
+            ]
+        );
+        // 150,000 x (1 seed + 3 copies) is over the cap: the budget is the base plus the cap.
+        assert_eq!(seen[0].1, MAX_FILES + deps_report::DEP_FILES_CAP);
+    }
+
+    #[test]
+    fn a_seed_appearing_invalidates_the_cached_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, a, b) = two_worktrees(dir.path());
+        let both = [a.clone(), b];
+        let (_seen, r) = recording_reporter();
+        r.state_of(&repo, &both, &a);
+        r.state_of(&repo, &both, &a);
+        assert_eq!(r.scans(), 1);
+        write_seed(&repo.common_dir, &"a".repeat(64), 10);
+        r.state_of(&repo, &both, &a);
+        assert_eq!(r.scans(), 2, "the owner set changed: new measurement");
+    }
+
+    /// Real files: a worktree set that is over the old budget is measured once the seed's
+    /// markers grant the allowance, and a seed plus two clones classify correctly.
+    #[test]
+    fn a_seed_and_two_clones_are_shared_and_a_scan_over_the_old_budget_is_measured() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = repo(dir.path());
+        // The seed: 30 files of 20,000 bytes each.
+        let key = "a".repeat(64);
+        let seed = write_seed(&repo.common_dir, &key, 30);
+        let src = seed.join("tree/node_modules");
+        std::fs::create_dir_all(&src).unwrap();
+        for i in 0..30 {
+            std::fs::write(src.join(format!("f{i}")), vec![i as u8 + 1; 20_000]).unwrap();
+        }
+        let mut wts = Vec::new();
+        for n in ["a", "b"] {
+            let w = dir.path().join(n);
+            std::fs::create_dir_all(&w).unwrap();
+            std::fs::write(w.join("tracked.txt"), vec![9u8; 5_000]).unwrap();
+            if !clone_dir(&src, &w.join("node_modules")) {
+                return; // not APFS: no clones to classify
+            }
+            wts.push(wt(&format!("wt_{n}"), &w));
+        }
+        // A third worktree with its own, independent install: its bytes are private.
+        let c = dir.path().join("c");
+        std::fs::create_dir_all(c.join("node_modules")).unwrap();
+        for i in 0..30 {
+            std::fs::write(
+                c.join("node_modules").join(format!("g{i}")),
+                vec![200 - i as u8; 20_000],
+            )
+            .unwrap();
+        }
+        wts.push(wt("wt_c", &c));
+
+        // Old budget would be 40 files: 3 worktrees alone visit 61 and the seed 30 more.
+        let opts = MeasureOptions {
+            max_files: 40,
+            background_io: false,
+        };
+        let r = SpaceReporter::new(CACHE_TTL, opts.clone());
+        let a = r.state_of(&repo, &wts, &wts[0]);
+        let b = r.state_of(&repo, &wts, &wts[1]);
+        let c = r.state_of(&repo, &wts, &wts[2]);
+        let (SpaceState::Measured(a), SpaceState::Measured(b), SpaceState::Measured(c)) = (a, b, c)
+        else {
+            panic!("expected measured");
+        };
+        // The clones: their dependency bytes are held by the seed and each other.
+        assert!(a.shared_bytes >= 30 * 20_000, "{a:?}");
+        assert!(b.shared_bytes >= 30 * 20_000, "{b:?}");
+        assert!(
+            a.private_bytes < 30 * 20_000 && b.private_bytes < 30 * 20_000,
+            "{a:?} {b:?}"
+        );
+        assert_eq!(a.reclaimable_bytes, a.private_bytes, "{a:?}");
+        // The independent install is private.
+        assert!(c.private_bytes >= 30 * 20_000, "{c:?}");
+        assert_eq!(c.shared_bytes, 0, "{c:?}");
+
+        // And without a seed in the picture the same budget is "too large" (the old
+        // behaviour this item fixes): remove the marker so no plan is made.
+        std::fs::remove_file(seed.join("marker.json")).unwrap();
+        let r2 = SpaceReporter::new(CACHE_TTL, opts);
+        assert_eq!(
+            r2.state_of(&repo, &wts, &wts[0]),
+            SpaceState::NotMeasured(NotMeasured::TooLarge { limit: 40 })
+        );
+    }
+
+    /// How long does a scan of dependency-sized trees take? Run by hand, once, to set
+    /// `deps_report::DEP_FILES_CAP` (the numbers are in that constant's documentation):
+    /// `cargo test --release -p treepool-daemon scan_rate -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measurement, creates 100,000 files"]
+    fn scan_rate_of_dependency_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("src");
+        for d in 0..100 {
+            let p = base.join(format!("pkg{d}"));
+            std::fs::create_dir_all(&p).unwrap();
+            for f in 0..1000 {
+                std::fs::write(p.join(format!("f{f}.js")), vec![(f % 250) as u8 + 1; 3000])
+                    .unwrap();
+            }
+        }
+        let mut trees = vec![Tree {
+            id: "t0".into(),
+            root: base.clone(),
+        }];
+        for i in 1..=5 {
+            let dst = dir.path().join(format!("c{i}"));
+            assert!(clone_dir(&base, &dst), "needs APFS");
+            trees.push(Tree {
+                id: format!("t{i}"),
+                root: dst,
+            });
+        }
+        for n in [1usize, 2, 4, 6] {
+            let started = Instant::now();
+            let out = measure(
+                &trees[..n],
+                &MeasureOptions {
+                    max_files: u64::MAX,
+                    background_io: true,
+                },
+            );
+            let secs = started.elapsed().as_secs_f64();
+            let files = 100_000 * n as u64;
+            println!(
+                "SCAN trees={n} files={files} secs={secs:.2} files_per_sec={:.0} measured={}",
+                files as f64 / secs,
+                out.values().all(|s| matches!(s, SpaceState::Measured(_)))
+            );
+        }
     }
 }
