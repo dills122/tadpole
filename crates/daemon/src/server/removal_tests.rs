@@ -270,6 +270,10 @@ fn preview_then_remove_leaves_the_same_git_state_as_plain_git() {
     assert_eq!(r["dry_run"], false);
     assert_eq!(r["result"]["status"], "removed", "{r}");
     assert_eq!(r["result"]["reason"], Value::Null);
+    assert!(
+        r["result"]["measured_reclaimed_bytes"].is_u64() || cfg!(not(target_os = "macos")),
+        "a single removal reports a free-space reading: {r}"
+    );
     assert!(!done.exists(), "directory gone");
 
     // Plain Git does the same on the twin; the Git state matches.
@@ -770,8 +774,17 @@ fn cleanup_offers_and_removes_only_what_is_ready() {
     assert!(a.is_dir() && b.is_dir() && dirty.is_dir());
 
     // The real run removes the two and leaves the dirty one.
+    assert_eq!(
+        p["measured_reclaimed_bytes"], 0,
+        "a dry run measures nothing"
+    );
     let r = ok(&server, "cleanup.remove", json!({"worktree_ids": all}));
     assert_eq!(r["dry_run"], false);
+    // The total is a free-space reading, not a literal; items are not attributed.
+    assert!(r["measured_reclaimed_bytes"].is_u64(), "{r}");
+    for item in r["removed"].as_array().unwrap() {
+        assert_eq!(item["measured_reclaimed_bytes"], Value::Null);
+    }
     assert_eq!(r["removed"].as_array().unwrap().len(), 2, "{r}");
     assert_eq!(r["skipped"][0]["worktree_id"], ids[&dirty]);
     assert_eq!(r["skipped"][0]["reason"], "protected");

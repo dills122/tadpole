@@ -46,10 +46,14 @@
 //!
 //! # Not covered here
 //!
-//! `measured_reclaimed_bytes` is `null` per item and `0` in the total: no free-space delta
-//! is measured. `pending_free_bytes` is `0`. The idle detector runs with the engine's
-//! default (strict) policy, which on a stock Mac can answer unknown, and unknown is never
-//! ready.
+//! `measured_reclaimed_bytes` is the rise in the volume's free bytes across the removal: a
+//! single removal reports it for its item; a cleanup reports it only as the total (the
+//! rise cannot be attributed to one worktree, so each item stays `null`, and a dry run
+//! measures nothing). It is a reading of free space, so other activity on the volume moves
+//! it. The schema makes the cleanup total an integer, so a volume that cannot be asked
+//! reads `0` there, which then means "not measured" and not "nothing freed".
+//! `pending_free_bytes` is `0`. The idle detector runs with the engine's default (strict)
+//! policy, which on a stock Mac can answer unknown, and unknown is never ready.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -350,6 +354,23 @@ fn cleanup_reasons(c: &Classification) -> Vec<&'static str> {
     out
 }
 
+/// The same result with a measured figure: the drop in disk use seen as a rise in the
+/// volume's free bytes across the removal. `None` stays `null` (not measured).
+fn with_measured(mut result: Value, measured: Option<u64>) -> Value {
+    result["measured_reclaimed_bytes"] = json!(measured);
+    result
+}
+
+/// Free bytes on the volume of `repo` now, for a before-and-after reading.
+fn free_now(repo: &RepoRecord) -> Option<u64> {
+    super::repos::free_bytes_of(&repo.primary_path)
+}
+
+/// The rise in free bytes between two readings (never negative), when both exist.
+fn rise(before: Option<u64>, after: Option<u64>) -> Option<u64> {
+    Some(after?.saturating_sub(before?))
+}
+
 fn result_value(
     id: &str,
     path: &Path,
@@ -627,6 +648,7 @@ impl Server {
         }
 
         let estimate = s.estimate();
+        let mut free_before = None;
         let (status, reason) = if preview.removable() {
             // Only what was shown is confirmed, never what is found now. The kept
             // confirmation is used up by this call.
@@ -634,6 +656,7 @@ impl Server {
             let Some(confirm) = kept else {
                 return Err(changed(id.as_str()));
             };
+            free_before = free_now(&s.repo);
             match remover.remove(&req, &confirm) {
                 remove::Outcome::Removed(_) => ("removed", ""),
                 remove::Outcome::Refused(r) => refusal(id.as_str(), &r)?,
@@ -652,7 +675,10 @@ impl Server {
         Ok(Reply::ok(json!({
             "dry_run": false,
             "preview": self.preview_value(&s, &preview, None),
-            "result": result_value(s.id(), &s.wt.path, status, reason, estimated),
+            "result": with_measured(
+                result_value(s.id(), &s.wt.path, status, reason, estimated),
+                if status == "removed" { rise(free_before, free_now(&s.repo)) } else { None },
+            ),
         })))
     }
 
@@ -727,6 +753,7 @@ impl Server {
         };
         lock(&self.removal.kept).force.remove(id.as_str());
 
+        let free_before = free_now(&s.repo);
         let (status, reason) = match forcer.force_remove(&req, &confirm) {
             force::Outcome::Removed(_) => ("removed", None),
             force::Outcome::Refused(r) => {
@@ -740,7 +767,10 @@ impl Server {
         self.hint_repo(&s.repo.id);
         let estimated = if status == "removed" { estimate } else { 0 };
         Ok(Reply::ok(json!({
-            "result": result_value(s.id(), &s.wt.path, status, reason, estimated),
+            "result": with_measured(
+                result_value(s.id(), &s.wt.path, status, reason, estimated),
+                if status == "removed" { rise(free_before, free_now(&s.repo)) } else { None },
+            ),
         })))
     }
 
@@ -903,6 +933,7 @@ impl Server {
         let mut skipped = Vec::new();
         let mut failed = Vec::new();
         let mut combined = 0u64;
+        let mut measured = 0u64;
         let clock = SystemClock;
         let mut by_repo: BTreeMap<String, Vec<&Subject>> = BTreeMap::new();
         for s in &subjects {
@@ -1002,6 +1033,7 @@ impl Server {
             };
             combined += cleaner.estimate(&selection).reclaimable_bytes;
             // Activity is read again now, not taken from the offer.
+            let free_before = free_now(repo);
             let report = cleaner.run(&selection, |path| {
                 let reg = lock(&self.registry);
                 reg.worktrees(&repo.id)
@@ -1043,6 +1075,11 @@ impl Server {
                     ));
                 }
             }
+            // The total is the rise in the volume's free bytes across the run: measured,
+            // not summed from estimates, and not attributable to one worktree (each item
+            // stays `null`). If the volume cannot be asked, the schema (an integer) leaves
+            // only 0, which the module docs name as "not measured".
+            measured += rise(free_before, free_now(repo)).unwrap_or(0);
             self.hint_repo(&repo.id);
         }
         Ok(Reply::ok(json!({
@@ -1051,7 +1088,7 @@ impl Server {
             "skipped": skipped,
             "failed": failed,
             "combined_estimate_bytes": combined,
-            "measured_reclaimed_bytes": 0,
+            "measured_reclaimed_bytes": measured,
         })))
     }
 }

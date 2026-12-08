@@ -194,6 +194,11 @@ fn statfs_of(_path: &Path) -> Option<(PathBuf, bool, u64)> {
     None
 }
 
+/// Free bytes on the volume holding `path`, if it can be asked. Read-only.
+pub(super) fn free_bytes_of(path: &Path) -> Option<u64> {
+    statfs_of(path).map(|(_, _, free)| free)
+}
+
 fn volume_info(repo: &RepoRecord) -> VolumeInfo {
     let online = reach(repo) != Reach::VolumeOffline;
     if online {
