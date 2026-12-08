@@ -205,10 +205,6 @@ pub fn is_legacy_row(common_dir: &Path, w: &WorktreeRecord, cutoff: Option<i64>)
         && is_legacy(created_at(common_dir, &w.admin_id), cutoff)
 }
 
-/// Words for text that explains a legacy worktree, by reason.
-pub const LEGACY_TEXT: &str = "created before Tadpole was installed";
-pub const LEGACY_REPO_TEXT: &str = "created before this repository was added to Tadpole";
-
 /// The read-only copy of both dates the CLI reads, next to the registry: the wire has no
 /// field for them (`Repo` and `diagnostics.status` are closed objects) and the CLI does not
 /// open the database. The registry is the truth; this file is rewritten from it whenever a
