@@ -54,6 +54,17 @@
 //! reads `0` there, which then means "not measured" and not "nothing freed".
 //! `pending_free_bytes` is `0`. The idle detector runs with the engine's default (strict)
 //! policy, which on a stock Mac can answer unknown, and unknown is never ready.
+//!
+//! # Clean, settled worktrees (owner decision 2026-12-08, usability blocker B1)
+//!
+//! Only `worktrees.remove` builds its engine with the clean-and-settled exception
+//! ([`crate::remove`] module docs): a worktree Git reports clean, with no commit at risk,
+//! that nothing has changed for the settle period and that no describable process uses, is
+//! removable after a dry run and a confirmation even if libproc could not describe other
+//! users' processes, and without the 30-day and merge rules. `cleanup.*` and
+//! `worktrees.forceRemove` are unchanged. The schema has no text field, so the preview says
+//! it only through its existing fields: `blockers` is `[]`, `local_data` is all zero and
+//! `commits_at_risk` is `0`. The app writes the sentence from those (follow-up for the app).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -566,12 +577,19 @@ impl Server {
         } else {
             Value::Null
         };
+        // A clean, settled worktree is offered although the classification says otherwise
+        // (an unreadable process, recent activity): nothing blocks it.
+        let blockers = if p.clean_settled {
+            Vec::new()
+        } else {
+            blockers_of(c)
+        };
         json!({
             "worktree_id": s.id(),
             "path": p.path.to_string_lossy(),
             "local_data": local_data(&self.git_for_removal(), &p.path),
             "commits_at_risk": commits_at_risk,
-            "blockers": blockers_of(c),
+            "blockers": blockers,
             "nested_repositories": nested,
             "estimated_reclaimable_bytes": s.estimate(),
         })
@@ -616,7 +634,9 @@ impl Server {
             None => {}
         }
         let clock = SystemClock;
-        let remover = self.remover(&clock, s.settings.clone());
+        let remover = self
+            .remover(&clock, s.settings.clone())
+            .with_clean_settled_exception();
         let req = s.request();
 
         let preview = remover.preview(&req).map_err(|e| match e {
