@@ -1,0 +1,11 @@
+Commands run in the dogfood trial worktree (treepool-137), shim first on PATH.
+git status
+git diff
+git log -3
+git branch -vv
+git config --local -l | grep -i branch
+git add docs/usability/data/dogfood-trial-1/commands.txt
+git commit -m "docs(usability): dogfood trial 1 commands file"
+git switch -c trial-scratch
+git switch ao/shim-dogfood-trial/root
+git push -u origin HEAD   (see dogfood-trial-1.md)
