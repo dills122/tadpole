@@ -129,6 +129,21 @@ The first version of this document counted install scripts with an unrestricted 
 * The trees no longer exist and re-running is a second run, so the corrected counts for npm repositories come from the lockfile's own `hasInstallScript` marks, which detection had already recorded (`detect.facts.lockfile_install_script_packages`). The original scan stays untouched in each record under `native.install_scripts`, and `summarize.py` shows it in a separate column. The two views differ only on fixture names (P1, P3, N2, N7, N8) and on `fsevents`, which the lockfile lists for N1, N2, N7 and N8 and the installed-tree scan did not report; why the scan missed it was not investigated [unverified].
 * Effect: admission is now P1, P2, P3, P4, N1 (with the allow-list) and N4; **(b) is YES** (P1, N4); the verdict stays NO-GO because (a) (P4, N4) and the yarn half of (a2) still fail.
 
+### Original verdict and admission, superseded
+
+Kept for the record; **superseded by the corrected tests above**. The original generated tables are in [`summary-original-superseded.md`](../data/np1/summary-original-superseded.md); the measurements in `np1.jsonl` are unchanged.
+
+| Registered test | Original reading (superseded) | Corrected reading |
+|---|---|---|
+| Admitted repositories | P2, P4, N1, N4 (P1 and P3 refused by the fixture `ljharb-monorepo-symlink-test`) | P1, P2, P3, P4, N1 (allow-list), N4 |
+| (a) | NO (P4, N4 fail check 1) | **NO** (P4, N4 fail check 1; unchanged) |
+| (a2) | npm ok (P2, N1); yarn classic dropped | **npm ok (P1, P2, P3, N1); yarn classic dropped** (unchanged) |
+| (b) | NO (only N4 at 56.5% of the 4 admitted) | **YES** (P1 52.3% and N4 56.5%) |
+| (c) | met | **met** (unchanged) |
+| Verdict | NO-GO | **NO-GO** (on (a) and the yarn half of (a2)) |
+
+Original install-script table (superseded): P1 and P3 `ljharb-monorepo-symlink-test`; P2, P4, N1, N4 none; N2 `@angular/cli`, `@fortawesome/fontawesome-free`, `core-js`, `esbuild`, `monorepo-symlink-test`, `nice-napi`; N5 five `tree-sitter-*`; N7 `core-js`, `ljharb-monorepo-symlink-test`, `puppeteer`; N8 `@swc/core`, `commitplease`, `core-js-bundle`, `ljharb-monorepo-symlink-test`; Y1 `core-js-pure`, `fsevents`, `monorepo-symlink-test`. Its reading that `fsevents` appeared in 1 tree and `esbuild` in 1 was wrong: the lockfiles mark `fsevents` in 5.
+
 ## Harness correction
 
 My first classification refused any lockfile host that was not a public registry, which stopped Y1 (one package resolved from `codeload.github.com`, GitHub's public tarball host) and N6 before installing. The design note says such repositories **fall back**; it does not say refuse. I changed the rule so that GitHub's public tarball hosts are a fall-back reason (`R_EXOTIC_SOURCE`) and every other non-registry host still refuses, ran the self-test, and **re-ran only Y1 and N6 once**. The first records of both stay in `np1.jsonl` (superseded; the summarizer takes the last record of a label). N6 is still refused (`git@github.com` over ssh). P6's detection record was made with the old rule and was not redone: it falls back on workspaces either way.
