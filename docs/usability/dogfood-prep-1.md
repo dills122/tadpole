@@ -118,7 +118,9 @@ treepool (repo_c9b8…): enabled, available, 10 worktrees (0 managed, 0 pending,
 
 **The one difference was not caused by Tadpole** [measured, from the branch's reflog and file times]: the branch `ao/treepool-issues/root` was created at 10:12:25 (`branch: Created from refs/remotes/origin/main`, the Orchestrator form), **renamed from `ao/treepool-134/root` at 10:12:32** (`Branch: renamed …`), the service started at 10:12:31, and the enrollment marker was written at 10:12:35. Enrollment came after the rename, and the shim is on no `PATH`, so Tadpole did not act on that worktree before it changed. Still, the order says "if anything differs, stop, run `treepool pause` and report", so I did: `treepool pause` → `Paused treepool. New worktrees there use plain Git until you run `treepool resume treepool`. Existing worktrees are untouched.` ([`pause.txt`](data/dogfood-prep/step4/pause.txt)). After the pause, `git status` is still byte-equal.
 
-**State now:** service running (process 77036), repository enrolled and **paused**. To go on: `treepool resume` in the repository (the order did not say to). To go back: the undo section below.
+**Resumed (orchestrator, 2026-12-08):** the owner side agreed the branch rename is noise, so `treepool resume` was run in the repository (`Resumed treepool. New worktrees there use Tadpole again.`, [`resume.txt`](data/dogfood-prep/step4/resume.txt)); marker `enabled`, `treepool status` shows 10 worktrees (9 missed, 1 unmanaged, 0 managed); `git status` byte-equal to BEFORE, `worktree list --porcelain` and `config --local -l` equal modulo the same rename (and this worktree's own `HEAD` after my commits). The shim is on no `PATH`, so resuming changes nothing for any process yet.
+
+**State now:** service running (process 77036), repository enrolled and **enabled**. To go back: the undo section below.
 
 ## Step 5: the fish line, and every undo
 
