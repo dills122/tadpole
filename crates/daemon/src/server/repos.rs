@@ -6,8 +6,9 @@
 //!
 //! **Values the daemon does not know yet are reported as unknown, never guessed.** Local
 //! changes, merge status and the file counts of `worktrees.inspect` are `unknown` or
-//! `null`. Cleanup grouping belongs to a later item, so every worktree is `current` with
-//! no reasons and the `needs_review` and `ready_to_remove` counts are 0. Space fields come
+//! `null`. The `needs_review` and `ready_to_remove` counts of `repos.list` come from the same
+//! look at each worktree that `worktrees.list` and `cleanup.candidates` take
+//! (`removal.rs`, [`Server::review_counts`]). Space fields come
 //! from `crate::space_report` (item 4.1): measured from the volume, cached, bounded; a
 //! worktree that cannot be measured is encoded as documented there, never as a plain 0.
 //! `diagnostics.status` reports `launchers` and `delegations` from the shim spool once
@@ -20,6 +21,7 @@
 //! that says so; calling the same method again repairs it.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -279,6 +281,54 @@ impl CoverageCounts {
     }
 }
 
+/// What the attention list needs from the registry: a repository and the worktrees whose
+/// coverage was missed. Read under the registry lock; [`attention_items`] then needs no lock.
+struct AttentionInput {
+    repo: RepoRecord,
+    missed: Vec<WorktreeId>,
+}
+
+fn attention_inputs(reg: &Registry) -> Result<Vec<AttentionInput>, RpcError> {
+    let mut out = Vec::new();
+    for repo in reg.repos()? {
+        let missed = reg
+            .worktrees(&repo.id)?
+            .into_iter()
+            .filter(|w| w.coverage == Coverage::Missed)
+            .map(|w| w.id)
+            .collect();
+        out.push(AttentionInput { repo, missed });
+    }
+    Ok(out)
+}
+
+/// The `attention` list of `diagnostics.status` and of `events.attentionChanged`: one
+/// definition, so the event always carries what the status call would say.
+fn attention_items(inputs: &[AttentionInput]) -> Vec<Value> {
+    let mut attention = Vec::new();
+    for AttentionInput { repo, missed } in inputs {
+        for id in missed {
+            attention.push(json!({
+                "kind": "missed_coverage", "repo_id": repo.id.as_str(),
+                "worktree_id": id.as_str(), "volume_id": null,
+            }));
+        }
+        if repo.availability == Availability::Moved {
+            attention.push(json!({
+                "kind": "repo_moved", "repo_id": repo.id.as_str(),
+                "worktree_id": null, "volume_id": null,
+            }));
+        }
+        if reach(repo) == Reach::VolumeOffline {
+            attention.push(json!({
+                "kind": "volume_offline", "repo_id": repo.id.as_str(),
+                "worktree_id": null, "volume_id": volume_wire_id(repo.volume),
+            }));
+        }
+    }
+    attention
+}
+
 fn repo_setting(reg: &Registry, id: &RepoId, key: &str) -> Result<Value, RpcError> {
     Ok(reg
         .repo_settings(id)?
@@ -308,7 +358,9 @@ fn repo_value(reg: &Registry, repo: &RepoRecord) -> Result<Value, RpcError> {
             "missed": counts.missed,
             "unmanaged": counts.unmanaged,
             "unknown": counts.unknown,
-            // Cleanup grouping is a later item: nothing is flagged for review or removal.
+            // Placeholders. Looking at a worktree runs Git, which never happens with the
+            // registry locked, so the handlers fill these in afterwards
+            // ([`Server::fill_review_counts`]).
             "needs_review": 0,
             "ready_to_remove": 0,
         },
@@ -579,6 +631,34 @@ impl Server {
             "events.repoChanged",
             &json!({ "change": change, "repo_id": repo.as_str() }),
         );
+        // Removing a repository, or a moved one coming back, changes the attention list.
+        self.refresh_attention();
+    }
+
+    /// Publish `events.attentionChanged` when the attention list is not what was last
+    /// published (or seeded). Called after every reconcile pass and every `repos.*` change,
+    /// never with the registry locked. The registry is read, then dropped, before the stat
+    /// that finds an offline volume. A poll of `diagnostics.status` never calls it.
+    pub(super) fn refresh_attention(&self) {
+        refresh_attention(&self.registry, &self.hub, &self.attention, true);
+    }
+
+    /// Record the attention list as it is, without telling anyone. Run when the live parts
+    /// start, so the first pass is compared with startup, not with an empty list.
+    pub(super) fn seed_attention(&self) {
+        refresh_attention(&self.registry, &self.hub, &self.attention, false);
+    }
+
+    /// Put the `needs_review` and `ready_to_remove` counts into a repository view, from the
+    /// same look `worktrees.list` takes. Takes no registry lock while it looks.
+    fn fill_review_counts(&self, view: &mut Value) -> Result<(), RpcError> {
+        let Some(id) = view["id"].as_str() else {
+            return Ok(());
+        };
+        let (review, ready) = self.review_counts(&RepoId::new(id))?;
+        view["counts"]["needs_review"] = json!(review);
+        view["counts"]["ready_to_remove"] = json!(ready);
+        Ok(())
     }
 
     /// Write the marker of every registered repository from its registry state. Run at
@@ -611,20 +691,27 @@ impl Server {
             Some(Value::String(s)) if id_with_prefix(s, "vol_") => Some(s.clone()),
             Some(_) => return Err(RpcError::invalid_params("volume_id", "Needs a volume id.")),
         };
-        let reg = self.registry();
-        let repos: Vec<RepoRecord> = reg
-            .repos()?
-            .into_iter()
-            .filter(|r| {
-                volume
-                    .as_ref()
-                    .is_none_or(|v| *v == volume_wire_id(r.volume))
-            })
-            .collect();
-        let views = repos
-            .iter()
-            .map(|r| repo_value(&reg, r))
-            .collect::<Result<Vec<_>, _>>()?;
+        let (repos, mut views) = {
+            let reg = self.registry();
+            let repos: Vec<RepoRecord> = reg
+                .repos()?
+                .into_iter()
+                .filter(|r| {
+                    volume
+                        .as_ref()
+                        .is_none_or(|v| *v == volume_wire_id(r.volume))
+                })
+                .collect();
+            let views = repos
+                .iter()
+                .map(|r| repo_value(&reg, r))
+                .collect::<Result<Vec<_>, _>>()?;
+            (repos, views)
+        };
+        // Git and the idle check run with no lock held.
+        for view in &mut views {
+            self.fill_review_counts(view)?;
+        }
         let volumes: Vec<Value> = volumes_of(&repos)
             .iter()
             .map(VolumeInfo::to_value)
@@ -692,7 +779,13 @@ impl Server {
         if let Some((change, id)) = event {
             self.publish_repo(change, &id);
         }
-        result.map(Reply::ok)
+        // The counts need a look at each worktree, so they are added with no lock held.
+        result
+            .and_then(|mut reply| {
+                self.fill_review_counts(&mut reply["repo"])?;
+                Ok(reply)
+            })
+            .map(Reply::ok)
     }
 
     // ---- repos.pause --------------------------------------------------------
@@ -710,6 +803,8 @@ impl Server {
             repo_value(&reg, &repo)?
         };
         self.publish_repo("updated", &id);
+        let mut view = view;
+        self.fill_review_counts(&mut view)?;
         Ok(Reply::ok(json!({ "repo": view })))
     }
 
@@ -736,7 +831,11 @@ impl Server {
             }
         };
         self.publish_repo("updated", &id);
-        view.map(Reply::ok)
+        view.and_then(|mut reply| {
+            self.fill_review_counts(&mut reply["repo"])?;
+            Ok(reply)
+        })
+        .map(Reply::ok)
     }
 
     // ---- repos.remove -------------------------------------------------------
@@ -880,31 +979,12 @@ impl Server {
         let schema_version = reg.schema_version()?;
         let repos = reg.repos()?;
         let mut counts = CoverageCounts::default();
-        let mut attention = Vec::new();
         for repo in &repos {
             for w in reg.worktrees(&repo.id)? {
                 counts.add(w.coverage);
-                if w.coverage == Coverage::Missed {
-                    attention.push(json!({
-                        "kind": "missed_coverage", "repo_id": repo.id.as_str(),
-                        "worktree_id": w.id.as_str(), "volume_id": null,
-                    }));
-                }
-            }
-            let volume = volume_wire_id(repo.volume);
-            if repo.availability == Availability::Moved {
-                attention.push(json!({
-                    "kind": "repo_moved", "repo_id": repo.id.as_str(),
-                    "worktree_id": null, "volume_id": null,
-                }));
-            }
-            if reach(repo) == Reach::VolumeOffline {
-                attention.push(json!({
-                    "kind": "volume_offline", "repo_id": repo.id.as_str(),
-                    "worktree_id": null, "volume_id": volume,
-                }));
             }
         }
+        let attention = attention_items(&attention_inputs(&reg)?);
         let volumes: Vec<Value> = volumes_of(&repos)
             .iter()
             .map(VolumeInfo::to_value)
@@ -935,5 +1015,46 @@ impl Server {
             "delegations": delegations,
             "attention": attention,
         })))
+    }
+}
+
+/// Compare the attention list with the one last recorded, record it, and (unless
+/// `publish` is false, which is how it is seeded) publish `events.attentionChanged` with
+/// the current items when they differ. A list never looked at counts as empty.
+///
+/// `last` is held across the read and the publish, so two refreshes cannot publish out of
+/// order. The registry is locked only to read, and never by a caller that is waiting for
+/// `last`, so the order is always `last` first, then the registry or the hub.
+pub(super) fn refresh_attention(
+    registry: &Mutex<Registry>,
+    hub: &Mutex<super::Hub>,
+    last: &Mutex<Option<Vec<Value>>>,
+    publish: bool,
+) {
+    let mut last = lock(last);
+    let inputs = {
+        let reg = lock(registry);
+        attention_inputs(&reg)
+    };
+    let inputs = match inputs {
+        Ok(i) => i,
+        Err(e) => {
+            // Unknown stays unknown: nothing is published from a registry that cannot be read.
+            eprintln!("treepoold: attention list unavailable: {}", e.message);
+            return;
+        }
+    };
+    // The stat that finds an offline volume runs with the registry unlocked.
+    let items = attention_items(&inputs);
+    let changed = last
+        .as_ref()
+        .map_or(!items.is_empty(), |before| *before != items);
+    *last = Some(items.clone());
+    if publish && changed {
+        lock(hub).publish(
+            Topic::Attention,
+            "events.attentionChanged",
+            &json!({ "attention": items }),
+        );
     }
 }

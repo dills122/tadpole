@@ -382,6 +382,9 @@ impl Server {
         let registry = Arc::clone(&self.registry);
         let hub = Arc::clone(&self.hub);
         let observed = Arc::clone(&self.observed);
+        let attention = Arc::clone(&self.attention);
+        // The first pass is compared with how things were at startup.
+        self.seed_attention();
 
         let reconciler = Arc::new(Reconciler::new(git));
         let collector = Collector::inherit();
@@ -391,6 +394,7 @@ impl Server {
             let registry = Arc::clone(&registry);
             let hub = Arc::clone(&hub);
             let observed = Arc::clone(&observed);
+            let attention = Arc::clone(&attention);
             let snaps = Arc::new(Mutex::new(seed_snapshots(&lock(&registry))));
             move |report: &PassReport| {
                 let events = {
@@ -404,6 +408,9 @@ impl Server {
                     diff_pass(&reg, report, &mut lock(&snaps))
                 };
                 announce(&hub, report, &events);
+                // After every pass, with no registry lock held: a pass is what moves
+                // coverage, and what finds a moved repository or an absent volume.
+                super::repos::refresh_attention(&registry, &hub, &attention, true);
             }
         };
         let handle =

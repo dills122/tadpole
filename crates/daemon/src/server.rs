@@ -39,6 +39,8 @@ use treepool_core::types::RepoId;
 use crate::enroll::Enroller;
 use crate::registry::{Registry, RegistryError, RepoSettingsChange, SettingsChange};
 
+#[cfg(test)]
+mod attention_tests;
 mod live;
 pub use live::LiveConfig;
 mod removal;
@@ -664,6 +666,9 @@ pub struct Server {
     observed: Arc<Mutex<live::Observed>>,
     /// The running reconcile loop and spool watcher, once `start_live` has run.
     live: std::sync::OnceLock<live::Live>,
+    /// The attention list last published, to tell a change from no change (repos.rs).
+    /// `None` until first looked at, which counts as an empty list.
+    attention: Arc<Mutex<Option<Vec<Value>>>>,
     /// How removal and cleanup run, and the force reviews they keep (removal.rs).
     removal: removal::RemovalState,
     next_conn: Mutex<u64>,
@@ -695,6 +700,7 @@ impl Server {
             hub: Arc::new(Mutex::new(Hub::new(queue))),
             observed: Arc::default(),
             live: std::sync::OnceLock::new(),
+            attention: Arc::default(),
             removal: removal::RemovalState::default(),
             next_conn: Mutex::new(1),
             queue,
