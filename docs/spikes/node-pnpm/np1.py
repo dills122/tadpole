@@ -491,7 +491,7 @@ def native_arm(label, spec_kind, src, rn, host):
         rec['tree'] = tree_pkg_stats(nm)
         # install-script scan of the installed tree (design row 'any installed package declaring ...')
         scr = D.scan_installed_scripts(nm)
-        rec['install_scripts'] = {'count': len(scr), 'packages': {k: v for k, v in sorted(scr.items())}}
+        rec['install_scripts'] = {'count': len(scr), 'packages': {k: v for k, v in sorted(scr.items())}, 'scanner': 'package-roots'}
         sets = {'pkgs': D.installed_pkg_set(nm), 'bins': D.bin_names(nm)}
         # plain Git arm: 4 added worktrees, offline installs from the in-image cache
         f0 = im.free()

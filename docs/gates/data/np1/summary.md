@@ -4,22 +4,22 @@ pnpm 12.21.0 (launcher sha256 `719e574a5a066269424793824c37a2123c585bb8d90adc356
 
 ## Detection and admission
 
-| Label | Repo | Own | Lockfile | Static decision | Reasons | Packages needing install scripts (npm lockfile list) | Outside allow-list | Admit (strict) | Admit (allow-list) | Root lifecycle scripts |
+| Label | Repo | Own | Lockfile | Static decision | Reasons | Packages needing install scripts (installed scan minus verified fixtures) | Outside allow-list | Admit (strict) | Admit (allow-list) | Root lifecycle scripts |
 |---|---|---|---|---|---|---|---|---|---|---|
 | P1 | koajs/koa |  | npm 3 | engine |  | 0 |  | yes | yes | prepare |
 | P2 | yargs/yargs |  | npm 3 | engine |  | 0 |  | yes | yes | prepare |
 | P3 | tj/commander.js |  | npm 3 | engine |  | 0 |  | yes | yes |  |
 | P4 | jsdom/jsdom |  | npm 3 | engine |  | 0 |  | yes | yes | prepare |
 | P6 | pugjs/pug |  | yarn-classic 1 | refuse | R_WORKSPACES, R_RESOLVED_HOST |  | R_WORKSPACES, R_RESOLVED_HOST | no | no |  |
-| Y1 | dills122/hd-keyring | yes | yarn-classic 1 | fallback | R_EXOTIC_SOURCE | 3 | R_EXOTIC_SOURCE | no | no | prepare |
-| N1 | dills122/Stock-Talk | yes | npm 2 | engine |  | 1 |  | no | yes |  |
-| N2 | dills122/angular-seo | yes | npm 2 | engine |  | 6 | @angular/cli, @fortawesome/fontawesome-free, core-js, nice-napi | no | no |  |
+| Y1 | dills122/hd-keyring | yes | yarn-classic 1 | fallback | R_EXOTIC_SOURCE | 2 | R_EXOTIC_SOURCE | no | no | prepare |
+| N1 | dills122/Stock-Talk | yes | npm 2 | engine |  | 0 |  | yes | yes |  |
+| N2 | dills122/angular-seo | yes | npm 2 | engine |  | 5 | @angular/cli, @fortawesome/fontawesome-free, core-js, nice-napi | no | no |  |
 | N3 | dills122/mtg-processor | yes | npm 1 | fallback | R_NPM_LOCK_V1, R_WORKSPACES |  | R_NPM_LOCK_V1, R_WORKSPACES | no | no |  |
 | N4 | dills122/nedb | yes | npm 3 | engine |  | 0 |  | yes | yes |  |
 | N5 | dills122/independent-reviewer | yes | npm 3 | fallback | R_ENGINES_NODE | 5 | R_ENGINES_NODE | no | no |  |
 | N6 | nodegit/nodegit |  | npm 2 | refuse | R_EXOTIC_DEPENDENCY, R_RESOLVED_HOST |  | R_EXOTIC_DEPENDENCY, R_RESOLVED_HOST | no | no | install, postinstall |
-| N7 | mozilla/pdf.js |  | npm 3 | engine |  | 3 | core-js, puppeteer | no | no |  |
-| N8 | jquery/jquery |  | npm 3 | fallback | R_RC_SETTINGS | 4 | R_RC_SETTINGS | no | no | prepare |
+| N7 | mozilla/pdf.js |  | npm 3 | engine |  | 2 | core-js, puppeteer | no | no |  |
+| N8 | jquery/jquery |  | npm 3 | fallback | R_RC_SETTINGS | 3 | R_RC_SETTINGS | no | no | prepare |
 
 ## Per-repository result (engine tree against native twin)
 
@@ -74,25 +74,25 @@ Pass = engine passes wherever native passes. `n/a` = fails natively or has no co
 
 ## Install scripts (scripts were OFF in both arms)
 
-Used for admission: the npm lockfile list (npm) or the original scan (yarn). The original installed-tree scan also counted package.json files bundled inside packages; its extra names are shown separately and are not used (see the evidence, review correction).
+Used for admission: the run's installed-tree scan minus verified bundled fixtures (scan-corrections.json). The npm lockfile marks are shown for comparison only: they are not the registered rule.
 
-| Label | Repo | Packages needing scripts (used) | Names (used) | Original scan: names not in the lockfile list (fixtures) | Lockfile names the scan missed |
+| Label | Repo | Packages needing scripts (used) | Names (used) | Removed: verified bundled fixtures | Lockfile marks (not used) |
 |---|---|---|---|---|---|
 | P1 | koajs/koa | 0 |  | ljharb-monorepo-symlink-test |  |
 | P2 | yargs/yargs | 0 |  |  |  |
 | P3 | tj/commander.js | 0 |  | ljharb-monorepo-symlink-test |  |
 | P4 | jsdom/jsdom | 0 |  |  |  |
-| Y1 | dills122/hd-keyring | 3 | core-js-pure, fsevents, monorepo-symlink-test |  |  |
-| N1 | dills122/Stock-Talk | 1 | fsevents |  | fsevents |
-| N2 | dills122/angular-seo | 6 | @angular/cli, @fortawesome/fontawesome-free, core-js, esbuild, fsevents, nice-napi | monorepo-symlink-test | fsevents |
+| Y1 | dills122/hd-keyring | 2 | core-js-pure, fsevents | monorepo-symlink-test |  |
+| N1 | dills122/Stock-Talk | 0 |  |  | fsevents |
+| N2 | dills122/angular-seo | 5 | @angular/cli, @fortawesome/fontawesome-free, core-js, esbuild, nice-napi | monorepo-symlink-test | @angular/cli, @fortawesome/fontawesome-free, core-js, esbuild, fsevents, nice-napi |
 | N4 | dills122/nedb | 0 |  |  |  |
-| N5 | dills122/independent-reviewer | 5 | tree-sitter-go, tree-sitter-java, tree-sitter-javascript, tree-sitter-python, tree-sitter-typescript |  |  |
-| N7 | mozilla/pdf.js | 3 | core-js, fsevents, puppeteer | ljharb-monorepo-symlink-test | fsevents |
-| N8 | jquery/jquery | 4 | @swc/core, commitplease, core-js-bundle, fsevents | ljharb-monorepo-symlink-test | fsevents |
+| N5 | dills122/independent-reviewer | 5 | tree-sitter-go, tree-sitter-java, tree-sitter-javascript, tree-sitter-python, tree-sitter-typescript |  | tree-sitter-go, tree-sitter-java, tree-sitter-javascript, tree-sitter-python, tree-sitter-typescript |
+| N7 | mozilla/pdf.js | 2 | core-js, puppeteer | ljharb-monorepo-symlink-test | core-js, fsevents, puppeteer |
+| N8 | jquery/jquery | 3 | @swc/core, commitplease, core-js-bundle | ljharb-monorepo-symlink-test | @swc/core, commitplease, core-js-bundle, fsevents |
 
 ## Go / no-go (design section 5, thresholds fixed before the run)
 
-* Admitted (allow-list on): P1, P2, P3, P4, N1, N4. Admitted (strict scripts row): P1, P2, P3, P4, N4.
+* Admitted (allow-list on): P1, P2, P3, P4, N1, N4. Admitted (strict scripts row): P1, P2, P3, P4, N1, N4.
 * Admitted repositories failing only check 1 (a failure the spine's own S1, S2 or npm ls sanity would catch and fall back on): P4, N4
 * (a) every admitted repository that passes natively passes all four on the engine tree: **NO** (failing: P4, N4)
 * (a2) profile `npm`: admitted repositories passing all four: P1, P2, P3, N1 -> **ok**

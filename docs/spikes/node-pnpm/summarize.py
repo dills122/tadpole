@@ -30,25 +30,34 @@ def load(d):
     return host, repos, guard
 
 
-def scripts_pkgs(r):
-    """Packages that need install scripts, for admission.
-
-    npm repositories: the npm lockfile's own `hasInstallScript` list (recorded by detection),
-    which is what `npm ci` would run. The run's installed-tree scan (`install_scripts`) walked
-    every package.json under node_modules, including files bundled inside packages, and
-    counted fixtures (`ljharb-monorepo-symlink-test`) as dependencies; it is kept in the
-    records as the original scan and is NOT used for admission (review correction of PR 139;
-    the trees no longer exist, so the fixed scanner in detect.py was not re-run on them).
-    yarn classic has no lockfile marker: Y1 keeps its original scan (not admitted either way).
-    """
-    det = r.get('detect') or {}
-    if det.get('kind') == 'npm':
-        return sorted(det.get('facts', {}).get('lockfile_install_script_packages') or [])
-    return sorted(((r.get('native') or {}).get('install_scripts') or {}).get('packages') or {})
+CORR = json.loads((Path(sys.argv[1]) / 'scan-corrections.json').read_text()) if len(sys.argv) > 1 and (Path(sys.argv[1]) / 'scan-corrections.json').exists() else {'entries': []}
 
 
 def original_scan(r):
+    """The run's installed-tree scan, as recorded."""
     return sorted((((r.get('native') or {}).get('install_scripts') or {}).get('packages')) or {})
+
+
+def removed_fixtures(r):
+    """Names the first (unrestricted) scan reported that are verified bundled fixtures, not installed
+    packages (scan-corrections.json: no lockfile entry at the pinned commit). Applies only to records
+    made by the first scanner; a record carrying scanner `package-roots` needs no correction."""
+    if ((r.get('native') or {}).get('install_scripts') or {}).get('scanner') == 'package-roots':
+        return []
+    return sorted(e['package'] for e in CORR['entries'] if e['label'] == r['label'] and e.get('verified'))
+
+
+def scripts_pkgs(r):
+    """Installed packages needing an install step, for admission: the installed-tree scan (the registered
+    rule is about installed packages) minus verified fixtures. The npm lockfile's `hasInstallScript` marks
+    are NOT used: they are not the registered rule (N1's `fsevents@2.3.2` is marked but its archive has
+    neither a binding.gyp nor a lifecycle script, and the scan found none)."""
+    return sorted(set(original_scan(r)) - set(removed_fixtures(r)))
+
+
+def lockfile_marks(r):
+    det = r.get('detect') or {}
+    return sorted(det.get('facts', {}).get('lockfile_install_script_packages') or []) if det.get('kind') == 'npm' else []
 
 
 def admission(r):
@@ -96,7 +105,7 @@ def main():
     t = host['tools']
     p(f"# NB1 summary (generated)\n\npnpm {t['pnpm_version']} (launcher sha256 `{t['pnpm_launcher_sha256']}`, native sha256 `{t['pnpm_native_sha256']}`), node {t['node']}, npm {t['npm']}, yarn {t['yarn']}. N = {host['n']}. Flags: `{' '.join(host['flags'])}`. Started {host['started']}.\n")
     p('## Detection and admission\n')
-    p('| Label | Repo | Own | Lockfile | Static decision | Reasons | Packages needing install scripts (npm lockfile list) | Outside allow-list | Admit (strict) | Admit (allow-list) | Root lifecycle scripts |')
+    p('| Label | Repo | Own | Lockfile | Static decision | Reasons | Packages needing install scripts (installed scan minus verified fixtures) | Outside allow-list | Admit (strict) | Admit (allow-list) | Root lifecycle scripts |')
     p('|---|---|---|---|---|---|---|---|---|---|---|')
     for r in repos:
         det = r.get('detect') or {}
@@ -156,17 +165,14 @@ def main():
             continue
         p(f"| {r['label']} | {r.get('repo')} | {s1['only_pnpm']} | {s1['only_native']} | {tc['native_pkgs']} / {tc['engine_pkgs']} | {tc['only_native']} | {tc['only_engine']} | {', '.join(tc['bins_only_native']) or '0'} | {', '.join(tc['bins_only_engine']) or '0'} |")
     p('\n## Install scripts (scripts were OFF in both arms)\n')
-    p('Used for admission: the npm lockfile list (npm) or the original scan (yarn). The original installed-tree scan also counted package.json files bundled inside packages; its extra names are shown separately and are not used (see the evidence, review correction).\n')
-    p('| Label | Repo | Packages needing scripts (used) | Names (used) | Original scan: names not in the lockfile list (fixtures) | Lockfile names the scan missed |')
+    p('Used for admission: the run\'s installed-tree scan minus verified bundled fixtures (scan-corrections.json). The npm lockfile marks are shown for comparison only: they are not the registered rule.\n')
+    p('| Label | Repo | Packages needing scripts (used) | Names (used) | Removed: verified bundled fixtures | Lockfile marks (not used) |')
     p('|---|---|---|---|---|---|')
     for r in repos:
         if r.get('native') is None:
             continue
         used = scripts_pkgs(r)
-        orig = original_scan(r)
-        extra = sorted(set(orig) - set(used)) if (r.get('detect') or {}).get('kind') == 'npm' else []
-        miss = sorted(set(used) - set(orig)) if (r.get('detect') or {}).get('kind') == 'npm' else []
-        p(f"| {r['label']} | {r.get('repo')} | {len(used)} | {', '.join(used)} | {', '.join(extra)} | {', '.join(miss)} |")
+        p(f"| {r['label']} | {r.get('repo')} | {len(used)} | {', '.join(used)} | {', '.join(removed_fixtures(r))} | {', '.join(lockfile_marks(r))} |")
     # ---- the go rule, as registered
     p('\n## Go / no-go (design section 5, thresholds fixed before the run)\n')
     admitted = [(r, ok) for r, ok in rows if admission(r)[1] and (r.get('native') or {}).get('native_install_ok')]
