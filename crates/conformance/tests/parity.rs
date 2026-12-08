@@ -198,6 +198,34 @@ parity_case!(
     "disabled-dir",
     Added::Nothing
 );
+// Git's own bookkeeping (issue #164): the worktree's administrative files,
+// `ORIG_HEAD` and the reflogs of `HEAD` and of the branch equal plain Git's for
+// every form the shim takes over. The parity run compares them at every step.
+parity_case!(
+    bookkeeping_new_branch_without_start_point,
+    "bookkeeping-new-branch",
+    Added::Nothing
+);
+parity_case!(
+    bookkeeping_bare_path,
+    "bookkeeping-bare-path",
+    Added::Nothing
+);
+parity_case!(
+    bookkeeping_detached_without_start_point,
+    "bookkeeping-detached",
+    Added::Nothing
+);
+parity_case!(
+    bookkeeping_remote_tracking_start_point,
+    "bookkeeping-remote-ref",
+    Added::Nothing
+);
+parity_case!(
+    bookkeeping_typed_commit_id_and_siblings,
+    "bookkeeping-sibling",
+    Added::Nothing
+);
 // Delegated or refused: plain Git did the work, so there is nothing to share,
 // and the result must still equal the oracle.
 parity_case!(eol, "eol", Added::Unchecked);
@@ -235,6 +263,13 @@ fn bad_cases_are_rejected() {
         HEAD.replace("branch='topic'", "flags=['reset_branch']"),
         HEAD.replace("expect='created'", "expect='created'\nreason='x'"),
         HEAD.replace("fixture='small_files'", "fixture='nope'"),
+        // A bare path names its own branch and takes no flags.
+        HEAD.replace("branch='topic'", "branch='topic', bare_path=true"),
+        HEAD.replace(
+            "branch='topic'",
+            "branch='task with space', path='out/task with space', bare_path=true, implicit_head=true, flags=['force']",
+        ),
+        HEAD.replace("branch='topic'", "branch='topic', implicit_head=true, start_point='HEAD'"),
     ];
     for t in bad {
         assert!(ParityCase::from_toml_str(&t).is_err(), "accepted: {t}");

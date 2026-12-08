@@ -23,6 +23,8 @@
 //!    under the lock: one of several racing requests wins, the rest get
 //!    `BranchInUse` or `PathExists`. An operation record is written first, so a
 //!    registered but unfinished worktree is never chosen as a clone source.
+//!    Registration also leaves what plain Git's own `reset --hard` leaves
+//!    (`ORIG_HEAD`, the first `HEAD` reflog line), by a soft reset.
 //!    The lock is dropped after registration; cloning runs in parallel.
 //! 3. **Stage.** Verified clones ([`clone_file`]) of the clone set from a
 //!    ranked source checkout (same volume, HEAD at the target commit first) go
@@ -184,7 +186,10 @@ pub struct CreateOptions {
     pub git_config: Vec<OsString>,
     /// The start point as typed (`origin/main`). Given to Git so branch
     /// tracking (`branch.autoSetupMerge`) behaves exactly as plain Git. It must
-    /// still name the request's commit, or the request is delegated.
+    /// still name the request's commit, or the request is delegated. `None`
+    /// means the command line had no start point (`-b <new> <path>`, `<path>`):
+    /// Git starts at `HEAD`, and the new branch's reflog says "Created from HEAD".
+    /// A commit id typed on the command line is a start point like any other.
     pub start_point: Option<String>,
     /// Interrupt switch. See [`CancelToken`].
     pub cancel: Option<CancelToken>,
@@ -448,8 +453,13 @@ impl CloneBackend {
             let _ = remove_op_record(&common, &op);
             return Err(e);
         }
-        let start = opts.start_point.as_deref().unwrap_or(commit.as_str());
-        let reg = cx.register(&anchor, &layout.worktree, branch, start, commit);
+        let reg = cx.register(
+            &anchor,
+            &layout.worktree,
+            branch,
+            opts.start_point.as_deref(),
+            commit,
+        );
         if let Err(fail) = reg {
             return Err(cx.fail_registration(&anchor, &layout.worktree, branch, fail));
         }
@@ -1060,7 +1070,7 @@ impl Cx<'_> {
         anchor: &Path,
         wt: &Path,
         branch: Option<&str>,
-        start: &str,
+        start: Option<&str>,
         commit: &CommitId,
     ) -> Result<(), Fail> {
         self.check()?;
@@ -1096,13 +1106,40 @@ impl Cx<'_> {
             None => args.push(OsStr::new("--detach")),
         }
         args.push(wt.as_os_str());
-        args.push(OsStr::new(start));
+        // No typed start point means the command line had none: Git starts at
+        // `HEAD` and the new branch's reflog says "Created from HEAD". Only when
+        // the checkout Git runs in has that very commit at `HEAD`; otherwise
+        // (a request made from another worktree) the commit id is the start.
+        let implicit_head = start.is_none()
+            && branch.is_some()
+            && self.git_head(anchor).is_some_and(|h| h == *commit);
+        args.push(OsStr::new(match start {
+            Some(s) => s,
+            None if implicit_head => "HEAD",
+            None => commit.as_str(),
+        }));
         self.git(anchor, &args, None)?;
         // Re-read the registered HEAD and verify the intended target.
-        match self.git_head(wt) {
-            Some(h) if h == *commit => Ok(()),
-            _ => Err(Fail::Other("registered HEAD is not the target".into())),
+        if !matches!(self.git_head(wt), Some(h) if h == *commit) {
+            return Err(Fail::Other("registered HEAD is not the target".into()));
         }
+        // Plain Git finishes `worktree add` with `git reset --hard` in the new
+        // worktree. That leaves `ORIG_HEAD` and, on a branch, the reflog line
+        // `reset: moving to HEAD`. `--no-checkout` skips it, and the files are
+        // written by the later steps, so make the same two records here. A soft
+        // reset touches neither the index nor any file.
+        self.check()?;
+        self.git(
+            wt,
+            &[
+                OsStr::new("reset"),
+                OsStr::new("--soft"),
+                OsStr::new("--quiet"),
+                OsStr::new("HEAD"),
+            ],
+            None,
+        )?;
+        Ok(())
     }
 
     fn git_head(&self, wt: &Path) -> Option<CommitId> {

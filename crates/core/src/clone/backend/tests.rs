@@ -619,6 +619,66 @@ fn invalid_requests_are_refused_before_any_mutation() {
 // Branch tracking and forwarded -c values (finding from item 1.6)
 // ---------------------------------------------------------------------------
 
+/// `<message>` of the first line of a reflog file under the repository.
+fn reflog_messages(fx: &Fx, rel: &str) -> Vec<String> {
+    fs::read_to_string(fx.common_dir().join(rel))
+        .unwrap()
+        .lines()
+        .map(|l| l.split_once('\t').map_or("", |(_, m)| m).to_owned())
+        .collect()
+}
+
+#[test]
+fn registration_leaves_what_plain_git_leaves_in_its_admin_files() {
+    let fx = Fx::new("bookkeeping");
+    let b = fx.backend();
+    let opts = CreateOptions::default();
+    // No start point typed: the branch is "Created from HEAD".
+    created(b.create(&fx.branch("implicit", "implicit"), &opts).unwrap());
+    assert_eq!(
+        reflog_messages(&fx, "logs/refs/heads/implicit"),
+        ["branch: Created from HEAD"]
+    );
+    let admin = fx.common_dir().join("worktrees/implicit");
+    assert_eq!(
+        fs::read_to_string(admin.join("ORIG_HEAD")).unwrap().trim(),
+        fx.commit.as_str()
+    );
+    assert_eq!(
+        reflog_messages(&fx, "worktrees/implicit/logs/HEAD"),
+        ["", "reset: moving to HEAD"]
+    );
+
+    // A typed start point is kept as typed.
+    let typed = CreateOptions {
+        start_point: Some(fx.commit.as_str().to_owned()),
+        ..CreateOptions::default()
+    };
+    created(b.create(&fx.branch("typed", "typed"), &typed).unwrap());
+    assert_eq!(
+        reflog_messages(&fx, "logs/refs/heads/typed"),
+        [format!("branch: Created from {}", fx.commit.as_str())]
+    );
+
+    // The checkout Git runs in is not at the requested commit: the commit id
+    // is the start, never that checkout's `HEAD`.
+    fx.g(&fx.main, &["commit", "-q", "--allow-empty", "-m", "second"]);
+    created(b.create(&fx.branch("moved", "moved"), &opts).unwrap());
+    assert_eq!(
+        reflog_messages(&fx, "logs/refs/heads/moved"),
+        [format!("branch: Created from {}", fx.commit.as_str())]
+    );
+    assert_eq!(
+        fx.g(&fx.wt("moved"), &["rev-parse", "HEAD"]),
+        fx.commit.as_str()
+    );
+
+    // Detached: `ORIG_HEAD` only, as Git leaves it.
+    created(b.create(&fx.detached("det"), &opts).unwrap());
+    assert!(fx.common_dir().join("worktrees/det/ORIG_HEAD").is_file());
+    assert_eq!(reflog_messages(&fx, "worktrees/det/logs/HEAD"), [""]);
+}
+
 #[test]
 fn new_branch_from_a_remote_ref_gets_tracking_like_plain_git() {
     let fx = Fx::new("track");
