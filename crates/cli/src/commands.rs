@@ -476,7 +476,14 @@ pub fn inventory(client: &Client, reference: Option<&str>) -> Result<Output, Cli
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let text = render::inventory(&repos, &worktrees);
+    // The service decides what is unmanaged; the words for "created before Tadpole was
+    // installed" come from the install date in its directory.
+    let legacy = client
+        .socket()
+        .parent()
+        .map(|dir| crate::install_epoch::legacy_ids(dir, &worktrees))
+        .unwrap_or_default();
+    let text = render::inventory(&repos, &worktrees, &legacy);
     Ok(Output::ok(
         json!({ "repos": repos, "worktrees": worktrees }),
         text,

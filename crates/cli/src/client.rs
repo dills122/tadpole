@@ -36,6 +36,11 @@ impl Client {
         }
     }
 
+    /// The socket this client talks to. The service directory is its parent.
+    pub fn socket(&self) -> &std::path::Path {
+        &self.socket
+    }
+
     /// Call `method` and return its `result`, or the daemon's typed error.
     pub fn call(&self, method: &str, params: Value) -> Result<Value, CliError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);

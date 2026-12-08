@@ -1,0 +1,210 @@
+//! Install-date tests. Everything lives in a temp directory.
+
+use super::*;
+
+use std::fs;
+
+struct Dirs {
+    dir: tempfile::TempDir,
+}
+
+impl Dirs {
+    fn new() -> Self {
+        Dirs {
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+    fn db(&self) -> PathBuf {
+        self.dir.path().join("registry.db")
+    }
+    fn open(&self) -> Registry {
+        Registry::open(&self.db()).unwrap()
+    }
+}
+
+#[test]
+fn first_start_records_now_in_registry_and_sidecar() {
+    let d = Dirs::new();
+    let mut reg = d.open();
+    assert_eq!(reg.installed_at().unwrap(), None);
+    assert_eq!(ensure(&d.db(), &mut reg, 1_000, None).unwrap(), 1_000);
+    assert_eq!(reg.installed_at().unwrap(), Some(1_000));
+    let text = fs::read_to_string(sidecar_path(&d.db())).unwrap();
+    assert_eq!(text.trim(), "1000");
+}
+
+#[test]
+fn sidecar_sits_next_to_the_registry_and_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Dirs::new();
+    let mut reg = d.open();
+    ensure(&d.db(), &mut reg, 5, None).unwrap();
+    let side = sidecar_path(&d.db());
+    assert_eq!(side.parent(), d.db().parent());
+    assert_eq!(
+        fs::metadata(side).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn a_later_start_or_an_update_keeps_the_date() {
+    let d = Dirs::new();
+    {
+        let mut reg = d.open();
+        ensure(&d.db(), &mut reg, 1_000, None).unwrap();
+    }
+    // A new build opens the same registry later (a version bump): same date.
+    let mut reg = d.open();
+    assert_eq!(ensure(&d.db(), &mut reg, 9_999, Some(500)).unwrap(), 1_000);
+    assert_eq!(reg.installed_at().unwrap(), Some(1_000));
+    assert_eq!(
+        fs::read_to_string(sidecar_path(&d.db())).unwrap().trim(),
+        "1000"
+    );
+}
+
+#[test]
+fn the_registry_never_overwrites_a_recorded_date() {
+    let d = Dirs::new();
+    let mut reg = d.open();
+    assert!(reg.set_installed_at_once(10).unwrap());
+    assert!(!reg.set_installed_at_once(20).unwrap());
+    assert_eq!(reg.installed_at().unwrap(), Some(10));
+}
+
+#[test]
+fn a_rebuilt_registry_takes_the_date_from_the_sidecar() {
+    let d = Dirs::new();
+    {
+        let mut reg = d.open();
+        ensure(&d.db(), &mut reg, 1_000, None).unwrap();
+    }
+    // The registry is lost and rebuilt empty; the sidecar stays.
+    for f in ["registry.db", "registry.db-wal", "registry.db-shm"] {
+        let _ = fs::remove_file(d.dir.path().join(f));
+    }
+    let mut reg = d.open();
+    assert_eq!(reg.installed_at().unwrap(), None);
+    assert_eq!(ensure(&d.db(), &mut reg, 7_000, None).unwrap(), 1_000);
+    assert_eq!(reg.installed_at().unwrap(), Some(1_000));
+}
+
+#[test]
+fn a_lost_sidecar_is_rewritten_from_the_registry() {
+    let d = Dirs::new();
+    let mut reg = d.open();
+    ensure(&d.db(), &mut reg, 1_000, None).unwrap();
+    fs::remove_file(sidecar_path(&d.db())).unwrap();
+    assert_eq!(ensure(&d.db(), &mut reg, 8_000, None).unwrap(), 1_000);
+    assert_eq!(
+        fs::read_to_string(sidecar_path(&d.db())).unwrap().trim(),
+        "1000"
+    );
+}
+
+#[test]
+fn an_unreadable_sidecar_is_ignored_not_trusted() {
+    let d = Dirs::new();
+    let mut reg = d.open();
+    fs::write(sidecar_path(&d.db()), "not a number\n").unwrap();
+    assert_eq!(ensure(&d.db(), &mut reg, 2_000, None).unwrap(), 2_000);
+    assert_eq!(
+        fs::read_to_string(sidecar_path(&d.db())).unwrap().trim(),
+        "2000"
+    );
+}
+
+#[test]
+fn an_existing_registry_from_before_this_build_gives_its_own_age() {
+    // An upgrade: the registry file is older than this build, and no date was recorded.
+    // The date is the registry's birth, not the moment of the upgrade.
+    let d = Dirs::new();
+    let mut reg = d.open();
+    assert_eq!(
+        ensure(&d.db(), &mut reg, 9_000, Some(3_000)).unwrap(),
+        3_000
+    );
+}
+
+#[test]
+fn a_birth_time_in_the_future_is_not_trusted() {
+    let d = Dirs::new();
+    let mut reg = d.open();
+    assert_eq!(ensure(&d.db(), &mut reg, 100, Some(5_000)).unwrap(), 100);
+}
+
+#[test]
+fn a_clock_set_back_later_does_not_move_the_date() {
+    let d = Dirs::new();
+    let mut reg = d.open();
+    ensure(&d.db(), &mut reg, 1_000_000, None).unwrap();
+    // Clock now reads earlier than the recorded date.
+    assert_eq!(ensure(&d.db(), &mut reg, 10, None).unwrap(), 1_000_000);
+    assert_eq!(reg.installed_at().unwrap(), Some(1_000_000));
+}
+
+#[test]
+fn db_birth_is_none_for_a_missing_file() {
+    let d = Dirs::new();
+    assert_eq!(db_birth(&d.db()), None);
+    drop(d.open());
+    assert!(db_birth(&d.db()).is_some());
+}
+
+// ---- creation time of a worktree -------------------------------------------------
+
+fn admin(common: &Path, name: &str) -> PathBuf {
+    let a = common.join("worktrees").join(name);
+    fs::create_dir_all(&a).unwrap();
+    a
+}
+
+#[test]
+fn creation_time_is_the_birth_of_the_admin_dir() {
+    let d = tempfile::tempdir().unwrap();
+    let before = now();
+    admin(d.path(), "wt1");
+    let after = now();
+    let got = created_at(d.path(), "wt1").expect("known");
+    assert!(
+        (before - 2..=after + 2).contains(&got),
+        "{before} <= {got} <= {after}"
+    );
+}
+
+#[test]
+fn creation_time_falls_back_to_the_gitdir_file_mtime() {
+    assert_eq!(pick_created(Some(10), Some(99)), Some(10));
+    assert_eq!(pick_created(None, Some(99)), Some(99));
+    assert_eq!(pick_created(None, None), None);
+}
+
+#[test]
+fn unknown_birth_time_means_unknown_creation() {
+    let d = tempfile::tempdir().unwrap();
+    // No admin dir at all (a prunable or odd entry).
+    assert_eq!(created_at(d.path(), "ghost"), None);
+    assert_eq!(created_at(d.path(), ""), None);
+}
+
+#[test]
+fn only_a_worktree_created_before_the_date_is_legacy() {
+    assert!(is_legacy(Some(99), Some(100)));
+    assert!(!is_legacy(Some(100), Some(100)));
+    assert!(!is_legacy(Some(101), Some(100)));
+}
+
+#[test]
+fn unknown_creation_or_unknown_date_is_never_legacy() {
+    assert!(!is_legacy(None, Some(100)));
+    assert!(!is_legacy(Some(1), None));
+    assert!(!is_legacy(None, None));
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}

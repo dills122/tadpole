@@ -407,3 +407,12 @@ Reported by the owner 2026-12-08 through the coordinating orchestrator ([S104](s
 5. **Still open from before, unchanged:** Tier B on or off by default in the pilot (O1), the dependency scripts policy beyond the measured re-run, whether Tadpole may install a seed for the user, the census growing to 3 repositories above the floor so line 4 can be evaluated, and the gates (Gate 1 as written does not pass; Gates 2 and 5 are the owner's).
 
 This entry changes no frozen contract and no measured number.
+
+## 2026-12-08 Install date: worktrees made before Tadpole was installed are not Tadpole's to manage
+
+Decided 2026-12-08 by the owner; relayed by the coordinating orchestrator (session treepool-1) in a brief kept outside Git. No source id assigned. The owner's spec: record an install date (epoch) once, at the first service start, never overwrite it on update, and treat any worktree created before it as outside Tadpole's management and counts, so pre-existing plain-Git worktrees stop showing as `missed` and inflating the tray's attention count.
+
+- **Built as:** the existing `unmanaged` coverage state (no schema change); creation time is the birth of the worktree's admin directory, falling back to the mtime of its `gitdir` file; date kept in the registry and a sidecar file next to it. See [alpha.md](alpha.md) known limit 9 for behavior and caveats.
+- **Not decided here:** how an update flow preserves the sidecar (documented in the module header; updates are handled later), and whether to cross-check the date against a clock set far into the future.
+
+This entry changes no frozen contract and no measured number.

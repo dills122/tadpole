@@ -34,6 +34,7 @@ use treepool_core::types::{Coverage, PendingReason, RepoId, VolumeId};
 
 use super::{id_with_prefix, lock, unknown_keys, Call, ErrorKind, Reply, RpcError, Server, Topic};
 use crate::enroll::{reach, EnrollError, EnrollOutcome, Reach};
+use crate::install_epoch;
 use crate::marker::{self, Marker};
 use crate::registry::{
     Availability, Head, Management, Presence, Registry, RepoRecord, WorktreeId, WorktreeRecord,
@@ -290,11 +291,15 @@ struct AttentionInput {
 
 fn attention_inputs(reg: &Registry) -> Result<Vec<AttentionInput>, RpcError> {
     let mut out = Vec::new();
+    let installed = reg.installed_at()?;
     for repo in reg.repos()? {
+        // A worktree created before Tadpole was installed is not Tadpole's to manage; it is
+        // never an attention item, even while an older build's `missed` row awaits a pass.
         let missed = reg
             .worktrees(&repo.id)?
             .into_iter()
             .filter(|w| w.coverage == Coverage::Missed)
+            .filter(|w| !install_epoch::is_legacy_row(&repo.common_dir, w, installed))
             .map(|w| w.id)
             .collect();
         out.push(AttentionInput { repo, missed });

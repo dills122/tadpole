@@ -507,6 +507,9 @@ pub struct Registry {
     conn: Connection,
 }
 
+/// `app_setting` key of the install date. Not one of the user-facing settings.
+const INSTALLED_AT_KEY: &str = "internal.installed_at";
+
 impl Registry {
     /// Open or create the database at `path` and migrate it to the newest schema.
     /// Refuses a database from a newer build with [`RegistryError::SchemaTooNew`].
@@ -769,6 +772,25 @@ impl Registry {
             })
             .optional()?;
         text.map(|t| parse_value(&t)).transpose()
+    }
+
+    /// The install date (epoch seconds), recorded once at the first service start ever on
+    /// this account. Kept under an internal key that no settings call lists. A rebuilt
+    /// registry starts without it; [`crate::install_epoch::ensure`] restores it from the
+    /// sidecar file.
+    pub fn installed_at(&self) -> Result<Option<i64>> {
+        Ok(self.app_setting(INSTALLED_AT_KEY)?.and_then(|v| v.as_i64()))
+    }
+
+    /// Record the install date unless one is already recorded. Never overwrites: returns
+    /// `true` only when this call wrote it.
+    pub fn set_installed_at_once(&mut self, at: i64) -> Result<bool> {
+        let n = self.conn.execute(
+            "INSERT INTO app_setting (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO NOTHING",
+            params![INSTALLED_AT_KEY, at.to_string()],
+        )?;
+        Ok(n == 1)
     }
 
     /// Set a per-repository override. The repository must exist.

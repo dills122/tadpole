@@ -331,6 +331,141 @@ fn classify_table() {
     );
 }
 
+#[test]
+fn classify_table_for_a_worktree_created_before_the_install() {
+    use Coverage as C;
+    let on = Some(Marker::Enabled);
+    let shim = Origin::Shim { op: "o".into() };
+    let c = |o: &Origin, cur, m| classify_legacy(o, cur, m, true);
+    let legacy = Some((C::Unmanaged, Why::CreatedBeforeInstall));
+
+    assert_eq!(c(&Origin::FoundLater, C::Unknown, on), legacy);
+    assert_eq!(
+        c(&Origin::FoundLater, C::Unknown, None),
+        legacy,
+        "no marker needed"
+    );
+    assert_eq!(
+        c(&Origin::FoundLater, C::Missed, on),
+        legacy,
+        "an earlier miss is withdrawn"
+    );
+    assert_eq!(
+        c(&Origin::FoundLater, C::Unmanaged, on),
+        None,
+        "already unmanaged: nothing to change"
+    );
+    // Evidence still wins: a worktree the shim made is managed whatever its age.
+    assert_eq!(c(&shim, C::Unknown, on).map(|x| x.0), Some(C::Managed));
+    assert_eq!(
+        c(&Origin::Primary, C::Unknown, on).map(|x| x.1),
+        Some(Why::PrimaryCheckout)
+    );
+    assert_eq!(c(&Origin::Unknown, C::Missed, on), None);
+}
+
+// ---- the install date (owner spec 2026-12-08) --------------------------------------
+
+fn now_s() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+#[test]
+fn a_worktree_made_before_the_install_date_is_unmanaged_not_missed() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    let old = sb.bypass(&main, "wts/old", "old");
+    // Tadpole was "installed" an hour after plain Git made it.
+    reg.set_installed_at_once(now_s() + 3600).unwrap();
+
+    let changes = sb.pass(&mut reg);
+
+    assert_eq!(row_at(&reg, &repo, &old).coverage, Coverage::Unmanaged);
+    assert!(changes.iter().all(|c| c.to != Coverage::Missed));
+    assert!(changes
+        .iter()
+        .any(|c| c.why == Why::CreatedBeforeInstall && c.worktree == row_at(&reg, &repo, &old).id));
+    assert!(sb.pass(&mut reg).is_empty(), "idempotent");
+}
+
+#[test]
+fn a_worktree_made_after_the_install_date_is_missed_as_before() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    reg.set_installed_at_once(now_s() - 3600).unwrap();
+    let fresh = sb.bypass(&main, "wts/fresh", "fresh");
+    sb.pass(&mut reg);
+    assert_eq!(row_at(&reg, &repo, &fresh).coverage, Coverage::Missed);
+}
+
+#[test]
+fn with_no_install_date_nothing_changes() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    let wt = sb.bypass(&main, "wts/wt", "wt");
+    assert_eq!(reg.installed_at().unwrap(), None);
+    sb.pass(&mut reg);
+    assert_eq!(row_at(&reg, &repo, &wt).coverage, Coverage::Missed);
+}
+
+#[test]
+fn a_miss_recorded_before_the_date_was_known_is_withdrawn_for_an_old_worktree() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    let old = sb.bypass(&main, "wts/old", "old");
+    sb.pass(&mut reg);
+    assert_eq!(row_at(&reg, &repo, &old).coverage, Coverage::Missed);
+    // The upgrade records the date; the next pass clears the old miss.
+    reg.set_installed_at_once(now_s() + 3600).unwrap();
+    sb.pass(&mut reg);
+    assert_eq!(row_at(&reg, &repo, &old).coverage, Coverage::Unmanaged);
+}
+
+#[test]
+fn a_worktree_the_shim_made_is_managed_whatever_the_date_says() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    let through = sb.through_shim(&main, "wts/through", "through");
+    // A clock set far into the future at install: the date is later than everything.
+    reg.set_installed_at_once(now_s() + 10 * 365 * 86_400)
+        .unwrap();
+    sb.pass(&mut reg);
+    assert_eq!(row_at(&reg, &repo, &through).coverage, Coverage::Managed);
+}
+
+#[test]
+fn a_clock_set_back_after_install_does_not_hide_a_new_miss() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    // The date was recorded long ago; "now" on the disk is much later than it, whatever
+    // the clock reads today.
+    reg.set_installed_at_once(1_000).unwrap();
+    let wt = sb.bypass(&main, "wts/wt", "wt");
+    sb.pass(&mut reg);
+    assert_eq!(row_at(&reg, &repo, &wt).coverage, Coverage::Missed);
+}
+
 // ---- the counting window ---------------------------------------------------------
 
 #[test]
