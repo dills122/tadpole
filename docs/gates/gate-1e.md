@@ -2,6 +2,8 @@
 
 2026-12-08 · worker for BO-7 of [build-output-adapters.md](../design/build-output-adapters.md) (merged, #270), owner-approved 2026-12-08 ("approve as recommended") · parent: [gate-1d.md](gate-1d.md) (the method) · harnesses: `crates/conformance/tests/g1e_python.rs`, `g1e_cpp.rs`, `g1e_go.rs` (copies of [`g1d_space.rs`](../../crates/conformance/tests/g1d_space.rs), which is unchanged) · data: `data/g1e/`.
 
+Source IDs (B7, B10) are those of [build-output-sources.md](../design/build-output-sources.md).
+
 Labels: **[measured]**, **[modeled]**, **[inferred]**, **[unverified]**. Repositories are labels only, the same labels as [gate-1d.md](gate-1d.md): `R14` (Python), `R13` (C++), `R3` (Go). Names are held by the owner outside Git.
 
 ## 0. Pre-registration (written and committed before any run)
