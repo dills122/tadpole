@@ -75,6 +75,18 @@ A mechanism X in {M1, M2, M3} is a **GO** as a candidate for a Tadpole build-out
 
 Thresholds, the test list and the decision table are not edited after the first build. The harness, this section and nothing else are committed before the run.
 
+### 0.8 Addendum, written before the real run, after a dry run of the harness on a two-crate fixture with no dependencies
+
+The dry run (not data; the fixture is not this repository) showed that Cargo hashes workspace crates by their path **relative to the workspace**, so two worktrees at different absolute paths share unit file names, and that freshness of a workspace crate is decided by file times. In the fixture a worktree whose source differed was built as "fresh" and had no marker of its edit. That changes nothing in sections 0.1 to 0.7. It adds measurements, all tagged as observations unless a test says otherwise:
+
+* The edited worktree (M2, M3) carries a marker function (`tprt_marker`) instead of a comment, so that its presence in the core crate's rlib shows which source an artifact was compiled from.
+* **T4(d)** (new, applies to M2 and M3; same both-pairs rule): after the second worktree's first build its artifact contains its own marker, **and** after the first worktree rebuilds, its artifact does **not** contain the other's marker. A shared artifact directory that fails T4(d) is a silent wrong-code hazard and is a no-go as a default by the decision table (M2 row) and as an opt-in unless the adapter normalizes file times.
+* M2 and M3 builds of the edited worktree are done twice: once as created (its edited file is older than the other worktree's outputs) and once after the edit's file time is refreshed (what a real edit does).
+* M1 also gets a **synthetic hazard probe**, not a test: a worktree with the marker edit whose files are set 40 days old, seeded by clone. It shows whether a seed can make a worktree run stale code when the worktree's files are older than the seed's outputs; the order Tadpole would use (seed after the checkout, so the worktree's files are newer) is what T2 to T5 measure.
+* The source-manifest check of T5 is taken after the M1 build step and before the verification rebuild of the source (that rebuild changes file times by itself and is reported separately).
+
+Thresholds in 0.6 are unchanged.
+
 ## Results
 
 *Not run yet.*
