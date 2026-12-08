@@ -2175,17 +2175,15 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         assert!(other.join("vol.sparseimage").exists());
     }
 
-    /// The whole path on a real image: a volume a dead process left attached is ejected and its
-    /// directory deleted. The image is made under another process's name, the way a killed test
-    /// binary leaves it.
+    /// The whole release path on a real image: an attached volume is ejected and its directory
+    /// deleted. The image is named for THIS process, which is alive, so no sweep (this binary's
+    /// or another test binary's) ever treats it as an orphan while it is attached: the release
+    /// is called directly and does not look at the pid's liveness.
     #[test]
-    fn a_real_attached_image_of_a_dead_process_is_ejected_and_deleted() {
+    fn a_real_attached_image_is_ejected_and_its_directory_deleted() {
+        let me = std::process::id();
         let base = fs::canonicalize(std::env::temp_dir()).unwrap();
-        let dir = base.join(format!(
-            "{}real-{}",
-            volume_dir_prefix(4_000_001),
-            std::process::id()
-        ));
+        let dir = base.join(format!("{}real-release", volume_dir_prefix(me)));
         let mount = dir.join("mnt");
         let image = dir.join("vol.sparseimage");
         fs::create_dir_all(&mount).unwrap();
@@ -2222,7 +2220,7 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         let img = OwnedImage {
             image: image.clone(),
             dir: dir.clone(),
-            pid: 4_000_001,
+            pid: me,
         };
         let info =
             String::from_utf8_lossy(&Command::new("hdiutil").arg("info").output().unwrap().stdout)
