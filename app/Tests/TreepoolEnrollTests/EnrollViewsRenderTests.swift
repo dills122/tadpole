@@ -35,4 +35,14 @@ final class EnrollViewsRenderTests: XCTestCase {
         await m.confirm()
         renders(RemoveWorktreeView(model: m), "finished")
     }
+
+    func testTheLenientRemovalNoteDraws() async throws {
+        let fake = FakeRemoval()
+        fake.inspected = try RemoveWorktreeLenientNoteTests().unknownActivity()
+        let m = RemoveWorktreeModel(performer: fake, now: { RemoveWorktreeLenientNoteTests.now })
+        await m.open(worktreeId: "wt_feat01")
+        guard case .reviewing(let r) = m.phase else { return XCTFail("\(m.phase)") }
+        XCTAssertNotNil(r.processNote)
+        renders(RemoveWorktreeView(model: m), "reviewing with the note")
+    }
 }

@@ -91,6 +91,9 @@ public struct RemoveWorktreeView: View {
                 ForEach(review.nested, id: \.self) { Text("Contains another repository: \($0)").font(.caption) }
                 if let reclaim = review.reclaimText { Text(reclaim).font(.caption).foregroundStyle(.secondary) }
                 ForEach(review.blockers, id: \.self) { Text($0).font(.caption).foregroundStyle(.orange) }
+                if let note = review.processNote {
+                    Label(note, systemImage: "info.circle").font(.callout)
+                }
                 OtherChoicesBlock(choices: model.otherChoices)
                 HStack {
                     Spacer()
