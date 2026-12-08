@@ -1,0 +1,1569 @@
+ctx	idx	group	name	enrolled	service_up	rcA	rcB	out_eq	err_eq	hooks_eq	same
+small-nr	0	setup	write tools	False	False	0	0	True	True	True	True
+small-nr	1	setup	clone --local (source repo)	False	False	0	0	True	True	True	True
+small-nr	2	setup	remote remove origin	False	False	0	0	True	True	True	True
+small-nr	3	setup	config user.name (local)	False	False	0	0	True	True	True	True
+small-nr	4	setup	config user.email (local)	False	False	0	0	True	True	True	True
+small-nr	5	setup	rev-parse --abbrev-ref HEAD (capture BR)	False	False	0	0	True	True	True	True
+small-nr	6	setup	clone --bare --local (the remote)	False	False	0	0	True	True	True	True
+small-nr	7	setup	remote add origin <local bare>	False	False	0	0	True	True	True	True
+small-nr	8	setup	fetch origin	False	False	0	0	True	True	True	True
+small-nr	9	setup	branch -u origin/BR	False	False	0	0	True	True	True	True
+small-nr	10	setup	install hooks in repo	False	False	0	0	True	True	True	True
+small-nr	11	setup	config filter.up.smudge	False	False	0	0	True	True	True	True
+small-nr	12	setup	config filter.up.clean	False	False	0	0	True	True	True	True
+small-nr	13	setup	config credential.helper	False	False	0	0	True	True	True	True
+small-nr	14	setup	write pt/a.txt	False	False	0	0	True	True	True	True
+small-nr	15	setup	write pt/b.txt	False	False	0	0	True	True	True	True
+small-nr	16	setup	write pt/uni é 日本 💥.txt	False	False	0	0	True	True	True	True
+small-nr	17	setup	write pt/sp ace.txt	False	False	0	0	True	True	True	True
+small-nr	18	setup	write pt/f.up	False	False	0	0	True	True	True	True
+small-nr	19	setup	write pt/f.crlf	False	False	0	0	True	True	True	True
+small-nr	20	setup	write .gitattributes	False	False	0	0	True	True	True	True
+small-nr	21	setup	write .gitignore	False	False	0	0	True	True	True	True
+small-nr	22	setup	write pt/run.sh (exec bit)	False	False	0	0	True	True	True	True
+small-nr	23	setup	write pt/bin.dat (binary)	False	False	0	0	True	True	True	True
+small-nr	24	setup	symlink pt/link	False	False	0	0	True	True	True	True
+small-nr	25	setup	write pt/big.txt (6 MiB)	False	False	0	0	True	True	True	True
+small-nr	26	setup	add -A (setup)	False	False	0	0	True	True	True	True
+small-nr	27	setup	commit -m (base, hooks fire)	False	False	0	0	True	True	True	True
+small-nr	28	setup	build bisect branch (8 commits via git)	False	False	0	0	True	False	True	False
+small-nr	29	setup	submodule source repo (init + commit)	False	False	0	0	True	True	True	True
+small-nr	30	setup	clone --local (sparse copy)	False	False	0	0	True	True	True	True
+small-nr	31	setup	sparse-checkout set pt	False	False	0	0	True	True	True	True
+small-nr	32	setup	clone --local (clean copy: no attributes, no submodules, for the clone path)	False	False	0	0	True	True	True	True
+small-nr	33	setup	clean copy: remote remove origin	False	False	0	0	True	True	True	True
+small-nr	34	setup	clean copy: config user.name	False	False	0	0	True	True	True	True
+small-nr	35	setup	clean copy: config user.email	False	False	0	0	True	True	True	True
+small-nr	36	setup	clean copy: install hooks	False	False	0	0	True	True	True	True
+small-nr	37	setup	clean copy: first tracked file (capture F1) + exclude *.ign	False	False	0	0	True	True	True	True
+small-nr	38	setup	clone --local (second clean copy, NO hooks)	False	False	0	0	True	True	True	True
+small-nr	39	setup	no-hooks copy: remote remove origin	False	False	0	0	True	True	True	True
+small-nr	40	setup	no-hooks copy: config user.name	False	False	0	0	True	True	True	True
+small-nr	41	setup	no-hooks copy: config user.email	False	False	0	0	True	True	True	True
+small-nr	42	setup	no-hooks copy: first tracked file (capture F2) + exclude *.ign	False	False	0	0	True	True	True	True
+small-nr	43	init/clone (after enrol)	init <dir>	False	False	0	0	True	True	True	True
+small-nr	44	init/clone (after enrol)	init -q <dir>	False	False	0	0	True	True	True	True
+small-nr	45	init/clone (after enrol)	init --bare	False	False	0	0	True	True	True	True
+small-nr	46	init/clone (after enrol)	init -b trunk	False	False	0	0	True	True	True	True
+small-nr	47	init/clone (after enrol)	init again (reinitialize)	False	False	0	0	True	True	True	True
+small-nr	48	init/clone (after enrol)	clone --local <repo> c1	False	False	0	0	True	True	True	True
+small-nr	49	init/clone (after enrol)	clone --bare <repo> c2.git	False	False	0	0	True	True	True	True
+small-nr	50	init/clone (after enrol)	clone --depth 1 file://	False	False	0	0	True	True	True	True
+small-nr	51	init/clone (after enrol)	clone --mirror	False	False	0	0	True	True	True	True
+small-nr	52	init/clone (after enrol)	clone nonexistent (rc 128)	False	False	128	128	True	True	True	True
+small-nr	53	init/clone (after enrol)	clone -b nosuch (rc 128)	False	False	128	128	True	True	True	True
+small-nr	54	init/clone (after enrol)	clone into non-empty dir (rc 128)	False	False	128	128	True	True	True	True
+small-nr	55	init/clone (after enrol)	-C c1 rev-parse --git-dir	False	False	0	0	True	True	True	True
+small-nr	56	status	status (clean)	False	False	0	0	True	True	True	True
+small-nr	57	status	status -s (clean)	False	False	0	0	True	True	True	True
+small-nr	58	status	status --porcelain=v2 -b (clean)	False	False	0	0	True	True	True	True
+small-nr	59	status	status --porcelain=v2 -z (clean)	False	False	0	0	True	True	True	True
+small-nr	60	status	status --long -b (clean)	False	False	0	0	True	True	True	True
+small-nr	61	status	status --ignored -sb (clean)	False	False	0	0	True	True	True	True
+small-nr	62	status	dirty: modify pt/a.txt	False	False	0	0	True	True	True	True
+small-nr	63	status	dirty: new untracked pt/new.txt	False	False	0	0	True	True	True	True
+small-nr	64	status	dirty: ignored file	False	False	0	0	True	True	True	True
+small-nr	65	status	dirty: delete pt/b.txt	False	False	0	0	True	True	True	True
+small-nr	66	status	status (dirty)	False	False	0	0	True	True	True	True
+small-nr	67	status	status -s (dirty)	False	False	0	0	True	True	True	True
+small-nr	68	status	status --porcelain=v2 -b (dirty)	False	False	0	0	True	True	True	True
+small-nr	69	status	status --porcelain=v2 -z (dirty)	False	False	0	0	True	True	True	True
+small-nr	70	status	status --ignored -sb (dirty)	False	False	0	0	True	True	True	True
+small-nr	71	status	status -uno (dirty)	False	False	0	0	True	True	True	True
+small-nr	72	status	status -uall -s (dirty)	False	False	0	0	True	True	True	True
+small-nr	73	status	status -- pt/a.txt (dirty)	False	False	0	0	True	True	True	True
+small-nr	74	status	status --untracked-files=all --porcelain -z (dirty)	False	False	0	0	True	True	True	True
+small-nr	75	diff	diff	False	False	0	0	True	True	True	True
+small-nr	76	diff	diff --stat	False	False	0	0	True	True	True	True
+small-nr	77	diff	diff --numstat	False	False	0	0	True	True	True	True
+small-nr	78	diff	diff --name-status	False	False	0	0	True	True	True	True
+small-nr	79	diff	diff -U0	False	False	0	0	True	True	True	True
+small-nr	80	diff	diff --word-diff	False	False	0	0	True	True	True	True
+small-nr	81	diff	diff --binary	False	False	0	0	True	True	True	True
+small-nr	82	diff	diff -z --name-only	False	False	0	0	True	True	True	True
+small-nr	83	diff	diff -- pt/a.txt	False	False	0	0	True	True	True	True
+small-nr	84	diff	diff --exit-code	False	False	1	1	True	True	True	True
+small-nr	85	diff	diff --quiet	False	False	1	1	True	True	True	True
+small-nr	86	diff	diff --check	False	False	0	0	True	True	True	True
+small-nr	87	diff	diff --color=always	False	False	0	0	True	True	True	True
+small-nr	88	diff	diff HEAD	False	False	0	0	True	True	True	True
+small-nr	89	diff	diff HEAD~1 HEAD --stat	False	False	0	0	True	True	True	True
+small-nr	90	diff	diff HEAD~1..HEAD --name-only	False	False	0	0	True	True	True	True
+small-nr	91	diff	diff HEAD~1...HEAD --shortstat	False	False	0	0	True	True	True	True
+small-nr	92	diff	diff --no-index (differ)	False	False	1	1	True	True	True	True
+small-nr	93	diff	diff --no-index (same)	False	False	0	0	True	True	True	True
+small-nr	94	diff	diff-tree -r HEAD	False	False	0	0	True	True	True	True
+small-nr	95	diff	diff-files	False	False	0	0	True	True	True	True
+small-nr	96	diff	diff-index HEAD	False	False	0	0	True	True	True	True
+small-nr	97	add/commit	add pt/a.txt	False	False	0	0	True	True	True	True
+small-nr	98	add/commit	add -n .	False	False	0	0	True	True	True	True
+small-nr	99	add/commit	add nosuchfile (error)	False	False	128	128	True	True	True	True
+small-nr	100	add/commit	add -A	False	False	0	0	True	True	True	True
+small-nr	101	add/commit	diff --cached	False	False	0	0	True	True	True	True
+small-nr	102	add/commit	diff --cached --stat -M	False	False	0	0	True	True	True	True
+small-nr	103	add/commit	rm --cached pt/new.txt	False	False	0	0	True	True	True	True
+small-nr	104	add/commit	restore --staged pt/new.txt	False	False	1	1	True	True	True	True
+small-nr	105	add/commit	add pt/new.txt	False	False	0	0	True	True	True	True
+small-nr	106	add/commit	mv pt/new.txt pt/moved.txt	False	False	0	0	True	True	True	True
+small-nr	107	add/commit	commit -m (hooks fire)	False	False	0	0	True	True	True	True
+small-nr	108	add/commit	edit for editor commit	False	False	0	0	True	True	True	True
+small-nr	109	add/commit	add pt/e.txt	False	False	0	0	True	True	True	True
+small-nr	110	add/commit	commit (editor via GIT_EDITOR script)	False	False	0	0	True	True	True	True
+small-nr	111	add/commit	commit --amend --no-edit	False	False	0	0	True	True	True	True
+small-nr	112	add/commit	commit --allow-empty -m (spaces, quotes, unicode)	False	False	0	0	True	True	True	True
+small-nr	113	add/commit	commit --allow-empty --allow-empty-message -m ''	False	False	0	0	True	True	True	True
+small-nr	114	add/commit	edit for commit -F -	False	False	0	0	True	True	True	True
+small-nr	115	add/commit	add pt/f.txt	False	False	0	0	True	True	True	True
+small-nr	116	add/commit	commit -F - (stdin)	False	False	0	0	True	True	True	True
+small-nr	117	add/commit	commit (nothing to commit, rc 1)	False	False	1	1	True	True	True	True
+small-nr	118	add/commit	edit for failing pre-commit	False	False	0	0	True	True	True	True
+small-nr	119	add/commit	add pt/g.txt	False	False	0	0	True	True	True	True
+small-nr	120	add/commit	commit with failing pre-commit hook	False	False	1	1	True	True	True	True
+small-nr	121	add/commit	commit with failing commit-msg hook	False	False	1	1	True	True	True	True
+small-nr	122	add/commit	commit --no-verify	False	False	0	0	True	True	True	True
+small-nr	123	add/commit	commit --allow-empty --author --date	False	False	0	0	True	True	True	True
+small-nr	124	log/show	log --oneline -n 20	False	False	0	0	True	True	True	True
+small-nr	125	log/show	log --graph --oneline --all -n 40	False	False	0	0	True	True	True	True
+small-nr	126	log/show	log --format %H%x00%an%x00%s -n 5	False	False	0	0	True	True	True	True
+small-nr	127	log/show	log --stat -n 3	False	False	0	0	True	True	True	True
+small-nr	128	log/show	log -p -n 2 -- pt/a.txt	False	False	0	0	True	True	True	True
+small-nr	129	log/show	log --follow pt/moved.txt	False	False	0	0	True	True	True	True
+small-nr	130	log/show	log -S appended	False	False	0	0	True	True	True	True
+small-nr	131	log/show	log --grep pt:	False	False	0	0	True	True	True	True
+small-nr	132	log/show	log --pretty=raw -n 1	False	False	0	0	True	True	True	True
+small-nr	133	log/show	log --name-status -n 3	False	False	0	0	True	True	True	True
+small-nr	134	log/show	log -g -n 8 (reflog walk)	False	False	0	0	True	True	True	True
+small-nr	135	log/show	log --all --decorate --oneline -n 12	False	False	0	0	True	True	True	True
+small-nr	136	log/show	reflog -n 12	False	False	0	0	True	True	True	True
+small-nr	137	log/show	shortlog -sn -n? HEAD	False	False	0	0	True	True	True	True
+small-nr	138	log/show	show HEAD --stat	False	False	0	0	True	True	True	True
+small-nr	139	log/show	show HEAD~1:pt/a.txt	False	False	0	0	True	True	True	True
+small-nr	140	log/show	show --format=%B -s HEAD	False	False	0	0	True	True	True	True
+small-nr	141	log/show	show nosuchrev (error)	False	False	128	128	True	True	True	True
+small-nr	142	log/show	log nosuchrev (error)	False	False	128	128	True	True	True	True
+small-nr	143	log/show	log -1 --date=iso --format=%ad	False	False	0	0	True	True	True	True
+small-nr	144	branch/switch/checkout/tag	branch	False	False	0	0	True	True	True	True
+small-nr	145	branch/switch/checkout/tag	branch -a -vv	False	False	0	0	True	True	True	True
+small-nr	146	branch/switch/checkout/tag	branch --show-current	False	False	0	0	True	True	True	True
+small-nr	147	branch/switch/checkout/tag	branch feat1	False	False	0	0	True	True	True	True
+small-nr	148	branch/switch/checkout/tag	branch -m feat1 feat2	False	False	0	0	True	True	True	True
+small-nr	149	branch/switch/checkout/tag	branch --list 'f*'	False	False	0	0	True	True	True	True
+small-nr	150	branch/switch/checkout/tag	branch --contains HEAD	False	False	0	0	True	True	True	True
+small-nr	151	branch/switch/checkout/tag	branch -d feat2	False	False	0	0	True	True	True	True
+small-nr	152	branch/switch/checkout/tag	branch -d nosuch (error)	False	False	1	1	True	True	True	True
+small-nr	153	branch/switch/checkout/tag	switch -c s1	False	False	0	0	True	True	True	True
+small-nr	154	branch/switch/checkout/tag	switch -	False	False	0	0	True	True	True	True
+small-nr	155	branch/switch/checkout/tag	checkout -b c1	False	False	0	0	True	True	True	True
+small-nr	156	branch/switch/checkout/tag	checkout --detach	False	False	0	0	True	True	True	True
+small-nr	157	branch/switch/checkout/tag	checkout -	False	False	0	0	True	True	True	True
+small-nr	158	branch/switch/checkout/tag	checkout HEAD~1 -- pt/a.txt	False	False	0	0	True	True	True	True
+small-nr	159	branch/switch/checkout/tag	checkout HEAD -- pt/a.txt	False	False	0	0	True	True	True	True
+small-nr	160	branch/switch/checkout/tag	checkout nosuchbranch (error)	False	False	1	1	True	True	True	True
+small-nr	161	branch/switch/checkout/tag	switch nosuch (error)	False	False	128	128	True	True	True	True
+small-nr	162	branch/switch/checkout/tag	switch BR	False	False	0	0	True	True	True	True
+small-nr	163	branch/switch/checkout/tag	branch -D s1 c1	False	False	0	0	True	True	True	True
+small-nr	164	branch/switch/checkout/tag	tag t1	False	False	0	0	True	True	True	True
+small-nr	165	branch/switch/checkout/tag	tag -a t2 -m msg	False	False	0	0	True	True	True	True
+small-nr	166	branch/switch/checkout/tag	tag -l	False	False	0	0	True	True	True	True
+small-nr	167	branch/switch/checkout/tag	tag -n	False	False	0	0	True	True	True	True
+small-nr	168	branch/switch/checkout/tag	describe --tags	False	False	0	0	True	True	True	True
+small-nr	169	branch/switch/checkout/tag	describe --always	False	False	0	0	True	True	True	True
+small-nr	170	branch/switch/checkout/tag	tag -d t1	False	False	0	0	True	True	True	True
+small-nr	171	branch/switch/checkout/tag	tag t2 (exists, error)	False	False	128	128	True	True	True	True
+small-nr	172	merge/rebase/cherry-pick	make topic branches (m-a, m-b diverging)	False	False	0	0	True	True	True	True
+small-nr	173	merge/rebase/cherry-pick	merge m-c (fast-forward)	False	False	0	0	True	True	True	True
+small-nr	174	merge/rebase/cherry-pick	merge --no-ff m-a -m	False	False	0	0	True	True	True	True
+small-nr	175	merge/rebase/cherry-pick	merge m-b (conflict, rc 1)	False	False	1	1	True	True	True	True
+small-nr	176	merge/rebase/cherry-pick	status during conflicted merge	False	False	0	0	True	True	True	True
+small-nr	177	merge/rebase/cherry-pick	diff during conflicted merge	False	False	0	0	True	True	True	True
+small-nr	178	merge/rebase/cherry-pick	merge --abort	False	False	0	0	True	True	True	True
+small-nr	179	merge/rebase/cherry-pick	merge --squash m-b (conflict)	False	False	1	1	True	True	True	True
+small-nr	180	merge/rebase/cherry-pick	reset --hard (after squash)	False	False	0	0	True	True	True	True
+small-nr	181	merge/rebase/cherry-pick	merge nosuch (error)	False	False	1	1	True	True	True	True
+small-nr	182	merge/rebase/cherry-pick	switch m-b	False	False	0	0	True	True	True	True
+small-nr	183	merge/rebase/cherry-pick	rebase BR (conflict, rc 1)	False	False	1	1	True	True	True	True
+small-nr	184	merge/rebase/cherry-pick	rebase --abort	False	False	0	0	True	True	True	True
+small-nr	185	merge/rebase/cherry-pick	resolve + rebase --continue	False	False	0	0	True	True	True	True
+small-nr	186	merge/rebase/cherry-pick	rebase -i (GIT_SEQUENCE_EDITOR=true) HEAD~2	False	False	0	0	True	True	True	True
+small-nr	187	merge/rebase/cherry-pick	rebase --onto BR HEAD~1	False	False	0	0	True	True	True	True
+small-nr	188	merge/rebase/cherry-pick	cherry-pick cp-src	False	False	0	0	True	True	True	True
+small-nr	189	merge/rebase/cherry-pick	cherry-pick -x cp-conf (conflict)	False	False	1	1	True	True	True	True
+small-nr	190	merge/rebase/cherry-pick	cherry-pick --abort	False	False	0	0	True	True	True	True
+small-nr	191	merge/rebase/cherry-pick	cherry-pick -n cp-src2	False	False	0	0	True	True	True	True
+small-nr	192	merge/rebase/cherry-pick	reset --hard HEAD	False	False	0	0	True	True	True	True
+small-nr	193	merge/rebase/cherry-pick	switch BR	False	False	0	0	True	True	True	True
+small-nr	194	stash/reset/restore/clean	dirty for stash	False	False	0	0	True	True	True	True
+small-nr	195	stash/reset/restore/clean	untracked for stash -u	False	False	0	0	True	True	True	True
+small-nr	196	stash/reset/restore/clean	stash push -m x	False	False	0	0	True	True	True	True
+small-nr	197	stash/reset/restore/clean	stash list	False	False	0	0	True	True	True	True
+small-nr	198	stash/reset/restore/clean	stash show -p	False	False	0	0	True	True	True	True
+small-nr	199	stash/reset/restore/clean	stash pop	False	False	0	0	True	True	True	True
+small-nr	200	stash/reset/restore/clean	stash push -u	False	False	0	0	True	True	True	True
+small-nr	201	stash/reset/restore/clean	stash apply	False	False	0	0	True	True	True	True
+small-nr	202	stash/reset/restore/clean	stash drop	False	False	0	0	True	True	True	True
+small-nr	203	stash/reset/restore/clean	stash pop (empty, error)	False	False	1	1	True	True	True	True
+small-nr	204	stash/reset/restore/clean	reset --soft HEAD~1	False	False	0	0	True	True	True	True
+small-nr	205	stash/reset/restore/clean	reset --mixed	False	False	0	0	True	True	True	True
+small-nr	206	stash/reset/restore/clean	reset -- pt/a.txt	False	False	0	0	True	True	True	True
+small-nr	207	stash/reset/restore/clean	restore pt/a.txt	False	False	0	0	True	True	True	True
+small-nr	208	stash/reset/restore/clean	restore --source=HEAD~1 --worktree pt/a.txt	False	False	0	0	True	True	True	True
+small-nr	209	stash/reset/restore/clean	restore --staged --worktree .	False	False	0	0	True	True	True	True
+small-nr	210	stash/reset/restore/clean	clean -n	False	False	0	0	True	True	True	True
+small-nr	211	stash/reset/restore/clean	clean -nd -x	False	False	0	0	True	True	True	True
+small-nr	212	stash/reset/restore/clean	clean -fd	False	False	0	0	True	True	True	True
+small-nr	213	stash/reset/restore/clean	reset --hard ORIG_HEAD	False	False	0	0	True	True	True	True
+small-nr	214	remote/fetch/pull/push	remote -v	False	False	0	0	True	True	True	True
+small-nr	215	remote/fetch/pull/push	remote show origin	False	False	0	0	True	True	True	True
+small-nr	216	remote/fetch/pull/push	fetch origin	False	False	0	0	True	True	True	True
+small-nr	217	remote/fetch/pull/push	fetch --all --prune --tags	False	False	0	0	True	True	True	True
+small-nr	218	remote/fetch/pull/push	push origin HEAD:refs/heads/pt-a	False	False	0	0	True	True	True	True
+small-nr	219	remote/fetch/pull/push	push -u origin BR	False	False	0	0	True	True	True	True
+small-nr	220	remote/fetch/pull/push	push --tags	False	False	0	0	True	True	True	True
+small-nr	221	remote/fetch/pull/push	push origin :refs/heads/pt-a (delete)	False	False	0	0	True	True	True	True
+small-nr	222	remote/fetch/pull/push	ls-remote origin	False	False	0	0	True	True	True	True
+small-nr	223	remote/fetch/pull/push	ls-remote --heads origin	False	False	0	0	True	True	True	True
+small-nr	224	remote/fetch/pull/push	second clone pushes a commit	False	False	0	0	True	True	True	True
+small-nr	225	remote/fetch/pull/push	push (rejected, non-fast-forward)	False	False	1	1	True	True	True	True
+small-nr	226	remote/fetch/pull/push	local commit so push is rejected	False	False	0	0	True	True	True	True
+small-nr	227	remote/fetch/pull/push	push (rejected)	False	False	1	1	True	True	True	True
+small-nr	228	remote/fetch/pull/push	pull --ff-only (diverged, error)	False	False	128	128	True	True	True	True
+small-nr	229	remote/fetch/pull/push	pull --rebase	False	False	0	0	True	True	True	True
+small-nr	230	remote/fetch/pull/push	push	False	False	0	0	True	True	True	True
+small-nr	231	remote/fetch/pull/push	fetch nosuchremote (error)	False	False	128	128	True	True	True	True
+small-nr	232	remote/fetch/pull/push	remote rename origin up	False	False	0	0	True	True	True	True
+small-nr	233	remote/fetch/pull/push	remote set-url up	False	False	0	0	True	True	True	True
+small-nr	234	remote/fetch/pull/push	remote prune up	False	False	0	0	True	True	True	True
+small-nr	235	remote/fetch/pull/push	remote rename up origin	False	False	0	0	True	True	True	True
+small-nr	236	remote/fetch/pull/push	remote add dup (error)	False	False	3	3	True	True	True	True
+small-nr	237	config	config --list --local	False	False	0	0	True	True	True	True
+small-nr	238	config	config --get user.name	False	False	0	0	True	True	True	True
+small-nr	239	config	config --get nosuch (rc 1)	False	False	1	1	True	True	True	True
+small-nr	240	config	config -z --list --local	False	False	0	0	True	True	True	True
+small-nr	241	config	config --list --show-origin	False	False	0	0	True	True	True	True
+small-nr	242	config	config --type=bool --get core.bare	False	False	0	0	True	True	True	True
+small-nr	243	config	config --get-regexp remote	False	False	0	0	True	True	True	True
+small-nr	244	config	config pt.k v	False	False	0	0	True	True	True	True
+small-nr	245	config	config --unset pt.k	False	False	0	0	True	True	True	True
+small-nr	246	config	config -f file k.v 1	False	False	0	0	True	True	True	True
+small-nr	247	config	config --global user.name (HOME=throwaway)	False	False	0	0	True	True	True	True
+small-nr	248	config	config --global --list	False	False	0	0	True	True	True	True
+small-nr	249	config	config --list (global visible)	False	False	0	0	True	True	True	True
+small-nr	250	config	config --global --unset user.name	False	False	0	0	True	True	True	True
+small-nr	251	config	config (bad key, error)	False	False	2	2	True	True	True	True
+small-nr	252	config	env config: GIT_CONFIG_COUNT	False	False	0	0	True	True	True	True
+small-nr	253	config	-c pt.cli=1 config --get	False	False	0	0	True	True	True	True
+small-nr	254	plumbing	rev-parse HEAD	False	False	0	0	True	True	True	True
+small-nr	255	plumbing	rev-parse --show-toplevel	False	False	0	0	True	True	True	True
+small-nr	256	plumbing	rev-parse --git-dir	False	False	0	0	True	True	True	True
+small-nr	257	plumbing	rev-parse --absolute-git-dir	False	False	0	0	True	True	True	True
+small-nr	258	plumbing	rev-parse --git-common-dir	False	False	0	0	True	True	True	True
+small-nr	259	plumbing	rev-parse --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	260	plumbing	rev-parse --is-inside-work-tree	False	False	0	0	True	True	True	True
+small-nr	261	plumbing	rev-parse --short HEAD~1	False	False	0	0	True	True	True	True
+small-nr	262	plumbing	rev-parse HEAD~1^{tree}	False	False	0	0	True	True	True	True
+small-nr	263	plumbing	rev-parse --verify nosuch (rc 128)	False	False	128	128	True	True	True	True
+small-nr	264	plumbing	rev-parse --symbolic-full-name @{u}	False	False	0	0	True	True	True	True
+small-nr	265	plumbing	rev-list --count HEAD	False	False	0	0	True	True	True	True
+small-nr	266	plumbing	rev-list --max-count=3 --all	False	False	0	0	True	True	True	True
+small-nr	267	plumbing	rev-list --objects HEAD~3..HEAD	False	False	0	0	True	True	True	True
+small-nr	268	plumbing	ls-files	False	False	0	0	True	True	True	True
+small-nr	269	plumbing	ls-files -s	False	False	0	0	True	True	True	True
+small-nr	270	plumbing	ls-files -m	False	False	0	0	True	True	True	True
+small-nr	271	plumbing	ls-files -o --exclude-standard	False	False	0	0	True	True	True	True
+small-nr	272	plumbing	ls-files -z	False	False	0	0	True	True	True	True
+small-nr	273	plumbing	ls-tree HEAD	False	False	0	0	True	True	True	True
+small-nr	274	plumbing	ls-tree -r --name-only HEAD pt	False	False	0	0	True	True	True	True
+small-nr	275	plumbing	ls-tree -l -z HEAD pt/	False	False	0	0	True	True	True	True
+small-nr	276	plumbing	grep -n 'line' pt/a.txt	False	False	0	0	True	True	True	True
+small-nr	277	plumbing	grep -c line	False	False	0	0	True	True	True	True
+small-nr	278	plumbing	grep -l b-	False	False	1	1	True	True	True	True
+small-nr	279	plumbing	grep nomatch (rc 1)	False	False	1	1	True	True	True	True
+small-nr	280	plumbing	grep -z -e line	False	False	0	0	True	True	True	True
+small-nr	281	plumbing	grep --no-index -n appended	False	False	0	0	True	True	True	True
+small-nr	282	plumbing	blame pt/a.txt	False	False	0	0	True	True	True	True
+small-nr	283	plumbing	blame -L 1,3 pt/a.txt	False	False	0	0	True	True	True	True
+small-nr	284	plumbing	blame --porcelain pt/a.txt	False	False	0	0	True	True	True	True
+small-nr	285	plumbing	blame -e pt/b.txt	False	False	128	128	True	True	True	True
+small-nr	286	plumbing	cat-file -p HEAD	False	False	0	0	True	True	True	True
+small-nr	287	plumbing	cat-file -t HEAD	False	False	0	0	True	True	True	True
+small-nr	288	plumbing	cat-file -s HEAD	False	False	0	0	True	True	True	True
+small-nr	289	plumbing	cat-file -e nosuch (rc 128)	False	False	128	128	True	True	True	True
+small-nr	290	plumbing	cat-file -p HEAD^{tree}	False	False	0	0	True	True	True	True
+small-nr	291	plumbing	hash-object pt/a.txt	False	False	0	0	True	True	True	True
+small-nr	292	plumbing	var GIT_AUTHOR_IDENT	False	False	0	0	True	True	True	True
+small-nr	293	plumbing	check-ignore -v	False	False	0	0	True	True	True	True
+small-nr	294	plumbing	name-rev HEAD	False	False	0	0	True	True	True	True
+small-nr	295	plumbing	for-each-ref	False	False	0	0	True	True	True	True
+small-nr	296	plumbing	show-ref	False	False	0	0	True	True	True	True
+small-nr	297	plumbing	symbolic-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	298	plumbing	merge-base HEAD m-a	False	False	0	0	True	True	True	True
+small-nr	299	plumbing	diff-tree --stat HEAD	False	False	0	0	True	True	True	True
+small-nr	300	plumbing	count-objects -v	False	False	0	0	True	True	True	True
+small-nr	301	plumbing	write-tree	False	False	0	0	True	True	True	True
+small-nr	302	plumbing	ls-files --stage pt/uni é 日本 💥.txt	False	False	0	0	True	True	True	True
+small-nr	303	plumbing	ls-files (quotepath default)	False	False	0	0	True	True	True	True
+small-nr	304	plumbing	-c core.quotepath=false ls-files	False	False	0	0	True	True	True	True
+small-nr	305	stdin passthrough	hash-object --stdin (binary 256B..)	False	False	0	0	True	True	True	True
+small-nr	306	stdin passthrough	hash-object -w --stdin (3 MiB)	False	False	0	0	True	True	True	True
+small-nr	307	stdin passthrough	hash-object --stdin (empty)	False	False	0	0	True	True	True	True
+small-nr	308	stdin passthrough	hash-object --stdin-paths	False	False	128	128	True	True	True	True
+small-nr	309	stdin passthrough	cat-file --batch	False	False	0	0	True	True	True	True
+small-nr	310	stdin passthrough	cat-file --batch-check	False	False	0	0	True	True	True	True
+small-nr	311	stdin passthrough	update-index --index-info (stdin)	False	False	0	0	True	True	True	True
+small-nr	312	stdin passthrough	check-ignore --stdin	False	False	0	0	True	True	True	True
+small-nr	313	stdin passthrough	mktree (stdin)	False	False	0	0	True	True	True	True
+small-nr	314	stdin passthrough	fast-import (stdin)	False	False	0	0	True	True	True	True
+small-nr	315	stdin passthrough	stdin closed: hash-object --stdin	False	False	0	0	True	True	True	True
+small-nr	316	stdin passthrough	stdin closed: git status	False	False	0	0	True	True	True	True
+small-nr	317	stdin passthrough	stdout closed: git --version	False	False	0	0	True	True	True	True
+small-nr	318	stdin passthrough	stdout closed: git log -1 --oneline	False	False	0	0	True	True	True	True
+small-nr	319	stdin passthrough	stderr closed: git nosuch	False	False	0	0	True	True	True	True
+small-nr	320	stdin passthrough	stdin+stdout+stderr closed	False	False	0	0	True	True	True	True
+small-nr	321	stdin passthrough	SIGPIPE ignored by caller: log -p --all | head -n 1	False	False	0	0	True	True	True	True
+small-nr	322	stdin passthrough	SIGPIPE ignored by caller: cat-file -p big blob | head -c 5	False	False	0	0	True	True	True	True
+small-nr	323	stdin passthrough	inherited fd 9 reaches an alias shell	False	False	0	0	True	True	True	True
+small-nr	324	stdin passthrough	argv[0] seen by git: GIT_TRACE	False	False	0	0	True	True	True	True
+small-nr	325	stdin passthrough	stdin is a directory	False	False	0	0	True	True	True	True
+small-nr	326	argv	rev-parse --sq-quote spaces/empty/unicode	False	False	0	0	True	True	True	True
+small-nr	327	argv	rev-parse --sq-quote non-UTF-8 bytes	False	False	0	0	True	True	True	True
+small-nr	328	argv	-c 'x.y=a b' config --get x.y	False	False	0	0	True	True	True	True
+small-nr	329	argv	-C 'dir with space' (missing, error)	False	False	128	128	True	True	True	True
+small-nr	330	argv	-C 'dir with space' rev-parse --show-toplevel	False	False	0	0	True	True	True	True
+small-nr	331	argv	git commit -m '' (empty message, error)	False	False	1	1	True	True	True	True
+small-nr	332	argv	alias echoing args	False	False	0	0	True	True	True	True
+small-nr	333	argv	very long argv: 20000 args (~600 KB)	False	False	0	0	True	True	True	True
+small-nr	334	argv	very long argv: one 500000-byte arg	False	False	0	0	True	True	True	True
+small-nr	335	global options / env	--version	False	False	0	0	True	True	True	True
+small-nr	336	global options / env	version --build-options	False	False	0	0	True	True	True	True
+small-nr	337	global options / env	--exec-path	False	False	0	0	True	True	True	True
+small-nr	338	global options / env	--html-path	False	False	0	0	True	True	True	True
+small-nr	339	global options / env	--man-path	False	False	0	0	True	True	True	True
+small-nr	340	global options / env	--info-path	False	False	0	0	True	True	True	True
+small-nr	341	global options / env	(no args: usage, rc 1)	False	False	1	1	True	True	True	True
+small-nr	342	global options / env	-C {R}/repo rev-parse --show-toplevel	False	False	0	0	True	True	True	True
+small-nr	343	global options / env	-C nonexistent status (rc 128)	False	False	128	128	True	True	True	True
+small-nr	344	global options / env	-C repo -C pt rev-parse --show-prefix	False	False	0	0	True	True	True	True
+small-nr	345	global options / env	--git-dir/--work-tree status -s	False	False	0	0	True	True	True	True
+small-nr	346	global options / env	--git-dir log -1 --oneline	False	False	0	0	True	True	True	True
+small-nr	347	global options / env	--git-dir only (no work tree) status (rc 128)	False	False	0	0	True	True	True	True
+small-nr	348	global options / env	--bare --git-dir remote.git log -1	False	False	0	0	True	True	True	True
+small-nr	349	global options / env	--no-pager log -1	False	False	0	0	True	True	True	True
+small-nr	350	global options / env	-P log -1	False	False	0	0	True	True	True	True
+small-nr	351	global options / env	--no-optional-locks status -s	False	False	0	0	True	True	True	True
+small-nr	352	global options / env	--literal-pathspecs ls-files 'pt/*.txt'	False	False	0	0	True	True	True	True
+small-nr	353	global options / env	--namespace=ns rev-parse --git-dir	False	False	0	0	True	True	True	True
+small-nr	354	global options / env	--bogus-option (rc 129)	False	False	129	129	True	True	True	True
+small-nr	355	global options / env	-c (missing value, rc 129)	False	False	129	129	True	True	True	True
+small-nr	356	global options / env	-C (missing value, rc 129)	False	False	129	129	True	True	True	True
+small-nr	357	global options / env	status --nonsense (rc 129)	False	False	129	129	True	True	True	True
+small-nr	358	global options / env	status -h (usage, rc 129)	False	False	129	129	True	True	True	True
+small-nr	359	global options / env	unknown command frobnicate (rc 1)	False	False	1	1	True	True	True	True
+small-nr	360	global options / env	typo: statsu (suggestion, rc 1)	False	False	1	1	True	True	True	True
+small-nr	361	global options / env	help -a	False	False	0	0	True	True	True	True
+small-nr	362	global options / env	help -g	False	False	0	0	True	True	True	True
+small-nr	363	global options / env	help --config (names only)	False	False	0	0	True	True	True	True
+small-nr	364	global options / env	not a repo: status (rc 128)	False	False	128	128	True	True	True	True
+small-nr	365	global options / env	not a repo: rev-parse --is-inside-work-tree	False	False	128	128	True	True	True	True
+small-nr	366	global options / env	GIT_DIR+GIT_WORK_TREE status -s	False	False	0	0	True	True	True	True
+small-nr	367	global options / env	GIT_DIR only rev-parse --git-dir	False	False	0	0	True	True	True	True
+small-nr	368	global options / env	GIT_INDEX_FILE alt ls-files (empty)	False	False	0	0	True	True	True	True
+small-nr	369	global options / env	GIT_INDEX_FILE alt read-tree HEAD	False	False	0	0	True	True	True	True
+small-nr	370	global options / env	GIT_INDEX_FILE alt ls-files | count	False	False	0	0	True	True	True	True
+small-nr	371	global options / env	GIT_CEILING_DIRECTORIES	False	False	128	128	True	True	True	True
+small-nr	372	global options / env	GIT_TRACE=1 rev-parse HEAD (trace lines, times normalised)	False	False	0	0	True	True	True	True
+small-nr	373	global options / env	GIT_TRACE=1 with external git-lfs-less alias	False	False	0	0	True	True	True	True
+small-nr	374	global options / env	GIT_EXEC_PATH set explicitly --exec-path	False	False	0	0	True	True	True	True
+small-nr	375	global options / env	GIT_PAGER=cat log -1	False	False	0	0	True	True	True	True
+small-nr	376	global options / env	GIT_OPTIONAL_LOCKS=0 status -s	False	False	0	0	True	True	True	True
+small-nr	377	global options / env	env -i {GIT} --version (empty environment)	False	False	0	0	True	True	True	True
+small-nr	378	global options / env	env -i HOME GIT -C repo rev-parse HEAD	False	False	0	0	True	True	True	True
+small-nr	379	global options / env	cwd deleted: git status	False	False	0	0	True	True	True	True
+small-nr	380	global options / env	shell alias calls git via PATH	False	False	0	0	True	True	True	True
+small-nr	381	global options / env	alias to builtin (alias.wl = worktree list)	False	False	0	0	True	True	True	True
+small-nr	382	global options / env	alias.x status -sb	False	False	0	0	True	True	True	True
+small-nr	383	global options / env	alias chain with args	False	False	0	0	True	True	True	True
+small-nr	384	patch: format-patch/apply/am	format-patch -n -o patches HEAD~3	False	False	0	0	True	True	True	True
+small-nr	385	patch: format-patch/apply/am	format-patch --stdout -1	False	False	0	0	True	True	True	True
+small-nr	386	patch: format-patch/apply/am	export diff for apply	False	False	0	0	True	True	True	True
+small-nr	387	patch: format-patch/apply/am	apply --check (already applied, rc 1)	False	False	1	1	True	True	True	True
+small-nr	388	patch: format-patch/apply/am	apply -R --check	False	False	0	0	True	True	True	True
+small-nr	389	patch: format-patch/apply/am	apply -R --stat	False	False	0	0	True	True	True	True
+small-nr	390	patch: format-patch/apply/am	apply -R (stdin)	False	False	0	0	True	True	True	True
+small-nr	391	patch: format-patch/apply/am	checkout -- . (undo apply)	False	False	0	0	True	True	True	True
+small-nr	392	patch: format-patch/apply/am	am: re-apply HEAD's patch on a topic branch	False	False	0	0	True	True	True	True
+small-nr	393	patch: format-patch/apply/am	am --abort (nothing, rc 128)	False	False	128	128	True	True	True	True
+small-nr	394	patch: format-patch/apply/am	am (stdin mbox)	False	False	0	0	True	True	True	True
+small-nr	395	bisect	bisect start bis (bad) HEAD~?	False	False	0	0	True	True	True	True
+small-nr	396	bisect	bisect run: ! test -e pt/bad	False	False	0	0	True	True	True	True
+small-nr	397	bisect	bisect log	False	False	0	0	True	True	True	True
+small-nr	398	bisect	bisect reset	False	False	0	0	True	True	True	True
+small-nr	399	submodule	submodule status (none)	False	False	0	0	True	True	True	True
+small-nr	400	submodule	submodule add (file protocol allowed)	False	False	0	0	True	True	True	True
+small-nr	401	submodule	submodule status	False	False	0	0	True	True	True	True
+small-nr	402	submodule	commit .gitmodules	False	False	0	0	True	True	True	True
+small-nr	403	submodule	submodule foreach	False	False	0	0	True	True	True	True
+small-nr	404	submodule	submodule update --init	False	False	0	0	True	True	True	True
+small-nr	405	submodule	submodule deinit -f sub	False	False	0	0	True	True	True	True
+small-nr	406	submodule	status after submodule	False	False	0	0	True	True	True	True
+small-nr	407	credential	credential fill (local helper)	False	False	0	0	True	True	True	True
+small-nr	408	credential	credential approve	False	False	0	0	True	True	True	True
+small-nr	409	credential	credential reject	False	False	0	0	True	True	True	True
+small-nr	410	credential	credential fill (no helper, prompts disabled, rc 128)	False	False	128	128	True	True	True	True
+small-nr	411	pipe/pager/SIGPIPE	git show HEAD:pt/big.txt | head -c 5	False	False	0	0	True	True	True	True
+small-nr	412	pipe/pager/SIGPIPE	git cat-file -p <big blob> | head -n 1	False	False	0	0	True	True	True	True
+small-nr	413	pipe/pager/SIGPIPE	git log -p --all | head -n 1	False	False	0	0	True	True	True	True
+small-nr	414	pipe/pager/SIGPIPE	git grep -n . (big) | head -n 1	False	False	0	0	True	True	True	True
+small-nr	415	pipe/pager/SIGPIPE	git archive HEAD | head -c 10	False	False	0	0	True	True	True	True
+small-nr	416	pipe/pager/SIGPIPE	git rev-list --objects --all | head -n 1	False	False	0	0	True	True	True	True
+small-nr	417	pipe/pager/SIGPIPE	git show big | head -n 1 (stderr kept)	False	False	0	0	True	True	True	True
+small-nr	418	pipe/pager/SIGPIPE	pty: core.pager='head -n 2' git log -p (SIGPIPE to git)	False	False	-13	-13	True	True	True	True
+small-nr	419	pipe/pager/SIGPIPE	pty: pager script git log -3 (pager spawned by git)	False	False	0	0	True	True	True	True
+small-nr	420	pipe/pager/SIGPIPE	pty: git status (colour/tty path)	False	False	0	0	True	True	True	True
+small-nr	421	signals	SIGINT to process group: alias '!sleep 20'	False	False	-2	-2	True	True	True	True
+small-nr	422	signals	SIGINT to git pid only: alias '!sleep 20'	False	False	-9	-9	True	True	True	True
+small-nr	423	signals	SIGTERM to process group: alias '!sleep 20'	False	False	-15	-15	True	True	True	True
+small-nr	424	signals	SIGTERM to git pid only: alias '!sleep 20'	False	False	-15	-15	True	True	True	True
+small-nr	425	signals	SIGINT to process group: hash-object --stdin blocked on stdin	False	False	-2	-2	True	True	True	True
+small-nr	426	signals	SIGINT to pid only: hash-object --stdin blocked on stdin	False	False	-2	-2	True	True	True	True
+small-nr	427	signals	SIGTERM to pid: hash-object --stdin	False	False	-15	-15	True	True	True	True
+small-nr	428	signals	prepare change for signalled commit	False	False	0	0	True	True	True	True
+small-nr	429	signals	SIGINT to process group: commit with sleeping pre-commit hook	False	False	-2	-2	True	True	True	True
+small-nr	430	signals	after signalled commit: index.lock present?	False	False	0	0	True	True	True	True
+small-nr	431	signals	SIGINT to process group: commit with sleeping editor	False	False	-2	-2	True	True	True	True
+small-nr	432	signals	after signalled editor commit: cleanup	False	False	0	0	True	True	True	True
+small-nr	433	signals	SIGTERM to pid, caller had SIGTERM BLOCKED (signal mask inherited?): hash-object --stdin	False	False	-9	-9	True	True	True	True
+small-nr	434	signals	SIGINT to pid, caller had SIGINT IGNORED: hash-object --stdin	False	False	-9	-9	True	True	True	True
+small-nr	435	signals	SIGTERM to pid, caller had SIGTERM IGNORED: hash-object --stdin	False	False	-9	-9	True	True	True	True
+small-nr	436	worktree	worktree list (before adds)	False	False	0	0	True	True	True	True
+small-nr	437	worktree	worktree list --porcelain (before adds)	False	False	0	0	True	True	True	True
+small-nr	438	worktree	worktree list -v (before adds)	False	False	0	0	True	True	True	True
+small-nr	439	worktree	worktree list --porcelain -z (before adds)	False	False	0	0	True	True	True	True
+small-nr	440	worktree	worktree add -b w1 <path>	False	False	0	0	True	True	True	True
+small-nr	441	worktree	worktree add --detach <path>	False	False	0	0	True	True	True	True
+small-nr	442	worktree	worktree add <path> (auto branch)	False	False	0	0	True	True	True	True
+small-nr	443	worktree	worktree add -b w4 <path> HEAD~1	False	False	0	0	True	True	True	True
+small-nr	444	worktree	worktree add --detach <path> <tag>	False	False	0	0	True	True	True	True
+small-nr	445	worktree	worktree add -d <path> <branch>	False	False	0	0	True	True	True	True
+small-nr	446	worktree	worktree add <path> <existing branch>	False	False	0	0	True	True	True	True
+small-nr	447	worktree	worktree add -B w1 (reset branch)	False	False	0	0	True	True	True	True
+small-nr	448	worktree	worktree add --force <path> (checked-out branch)	False	False	0	0	True	True	True	True
+small-nr	449	worktree	worktree add --no-checkout -b w10	False	False	0	0	True	True	True	True
+small-nr	450	worktree	worktree add --lock -b w11	False	False	0	0	True	True	True	True
+small-nr	451	worktree	worktree add -q -b w12	False	False	0	0	True	True	True	True
+small-nr	452	worktree	worktree add --track -b w13 origin/BR	False	False	0	0	True	True	True	True
+small-nr	453	worktree	worktree add -b w14 <path> origin/BR (remote-tracking start)	False	False	0	0	True	True	True	True
+small-nr	454	worktree	worktree add --orphan -b w15	False	False	0	0	True	True	True	True
+small-nr	455	worktree	worktree add relative path ../x (cwd=repo)	False	False	0	0	True	True	True	True
+small-nr	456	worktree	worktree add path with spaces + unicode	False	False	0	0	True	True	True	True
+small-nr	457	worktree	worktree add -b w18 --end-of-options style: -- path	False	False	0	0	True	True	True	True
+small-nr	458	worktree	worktree -C repo worktree add -b w19 <abs path>	False	False	0	0	True	True	True	True
+small-nr	459	worktree	worktree -c core.hooksPath=/dev/null worktree add -b w20	False	False	0	0	True	True	True	True
+small-nr	460	worktree	worktree add -b w1 again (branch exists, error)	False	False	255	255	True	True	True	True
+small-nr	461	worktree	worktree add <existing path> (error 128)	False	False	128	128	True	True	True	True
+small-nr	462	worktree	worktree add -b w23 <path> nosuchrev (error 128)	False	False	128	128	True	True	True	True
+small-nr	463	worktree	worktree add (no path, usage rc 129)	False	False	129	129	True	True	True	True
+small-nr	464	worktree	worktree add <path> checked-out branch (error 128)	False	False	128	128	True	True	True	True
+small-nr	465	worktree	worktree add -b '' <path> (empty branch name)	False	False	255	255	True	True	True	True
+small-nr	466	worktree	worktree add -b bad..name <path> (invalid ref)	False	False	255	255	True	True	True	True
+small-nr	467	worktree	worktree add from inside a linked worktree (cwd=wt-1)	False	False	0	0	True	True	True	True
+small-nr	468	worktree	GIT_DIR set: worktree add -b w28	False	False	0	0	True	True	True	True
+small-nr	469	worktree	worktree add --detach with explicit HEAD	False	False	0	0	True	True	True	True
+small-nr	470	worktree	worktree list --porcelain	False	False	0	0	True	True	True	True
+small-nr	471	worktree	worktree list	False	False	0	0	True	True	True	True
+small-nr	472	worktree	worktree lock --reason r wt-2	False	False	0	0	True	True	True	True
+small-nr	473	worktree	worktree list -v (locked)	False	False	0	0	True	True	True	True
+small-nr	474	worktree	worktree remove locked (error)	False	False	128	128	True	True	True	True
+small-nr	475	worktree	worktree unlock wt-2	False	False	0	0	True	True	True	True
+small-nr	476	worktree	worktree move wt-2 wt-2m	False	False	0	0	True	True	True	True
+small-nr	477	worktree	worktree remove wt-2m	False	False	128	128	True	True	True	True
+small-nr	478	worktree	dirty a worktree (untracked file in wt-1)	False	False	0	0	True	True	True	True
+small-nr	479	worktree	worktree remove (dirty, error)	False	False	128	128	True	True	True	True
+small-nr	480	worktree	worktree remove --force wt-4	False	False	0	0	True	True	True	True
+small-nr	481	worktree	worktree prune -n -v (dry)	False	False	0	0	True	True	True	True
+small-nr	482	worktree	worktree repair	False	False	0	0	True	True	True	True
+small-nr	483	worktree	rm -rf wt-3 then worktree prune -v	False	False	0	0	True	True	True	True
+small-nr	484	worktree	wt-1 manifest (files, modes, hashes, .git file)	False	False	0	0	True	True	True	True
+small-nr	485	worktree	wt-1: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	486	worktree	wt-1: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	487	worktree	wt-1: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	488	worktree	wt-1: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	489	worktree	wt-1: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	490	worktree	wt-1: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	491	worktree	wt-7 manifest (files, modes, hashes, .git file)	False	False	0	0	True	True	True	True
+small-nr	492	worktree	wt-7: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	493	worktree	wt-7: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	494	worktree	wt-7: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	495	worktree	wt-7: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	496	worktree	wt-7: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	497	worktree	wt-7: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	498	worktree	wt-13 manifest (files, modes, hashes, .git file)	False	False	0	0	True	True	True	True
+small-nr	499	worktree	wt-13: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	500	worktree	wt-13: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	501	worktree	wt-13: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	502	worktree	wt-13: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	503	worktree	wt-13: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	504	worktree	wt-13: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	505	worktree	wt-14 manifest (files, modes, hashes, .git file)	False	False	0	0	True	True	True	True
+small-nr	506	worktree	wt-14: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	507	worktree	wt-14: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	508	worktree	wt-14: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	509	worktree	wt-14: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	510	worktree	wt-14: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	511	worktree	wt-14: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	512	worktree	wt-16 manifest (files, modes, hashes, .git file)	False	False	0	0	True	True	True	True
+small-nr	513	worktree	wt-16: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	514	worktree	wt-16: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	515	worktree	wt-16: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	516	worktree	wt-16: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	517	worktree	wt-16: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	518	worktree	wt-16: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	519	worktree	wt-29 manifest (files, modes, hashes, .git file)	False	False	0	0	True	True	True	True
+small-nr	520	worktree	wt-29: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	521	worktree	wt-29: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	522	worktree	wt-29: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	523	worktree	wt-29: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	524	worktree	wt-29: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	525	worktree	wt-29: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	526	worktree	hook log of the worktree add runs: post-checkout invocations	False	False	0	0	True	True	True	True
+small-nr	527	worktree: special repository states	main dirty: modify tracked file	False	False	0	0	True	True	True	True
+small-nr	528	worktree: special repository states	main dirty: untracked + ignored	False	False	0	0	True	True	True	True
+small-nr	529	worktree: special repository states	main dirty: ignored	False	False	0	0	True	True	True	True
+small-nr	530	worktree: special repository states	worktree add -b dirty1 (main is dirty)	False	False	0	0	True	True	True	True
+small-nr	531	worktree: special repository states	wt-d1 manifest	False	False	0	0	True	True	True	True
+small-nr	532	worktree: special repository states	wt-d1: status -s	False	False	0	0	True	True	True	True
+small-nr	533	worktree: special repository states	wt-d1: diff HEAD --stat	False	False	0	0	True	True	True	True
+small-nr	534	worktree: special repository states	checkout -- . (clean main)	False	False	0	0	True	True	True	True
+small-nr	535	worktree: special repository states	stage skip-worktree + assume-unchanged on main	False	False	0	0	True	True	True	True
+small-nr	536	worktree: special repository states	wt-f1 manifest	False	False	0	0	True	True	True	True
+small-nr	537	worktree: special repository states	submodule present in main: worktree add -b sm1	False	False	0	0	True	True	True	True
+small-nr	538	worktree: special repository states	wt-sm manifest (submodule dir state)	False	False	0	0	True	True	True	True
+small-nr	539	worktree: special repository states	wt-sm: status -s	False	False	0	0	True	True	True	True
+small-nr	540	worktree: special repository states	sparse repo: worktree add -b sp1	False	False	0	0	True	True	True	True
+small-nr	541	worktree: special repository states	wt-sp manifest (sparse repo)	False	False	0	0	True	True	True	True
+small-nr	542	worktree: special repository states	wt-sp: sparse-checkout list	False	False	0	0	True	True	True	True
+small-nr	543	worktree: special repository states	wt-sp: status -s	False	False	0	0	True	True	True	True
+small-nr	544	worktree: special repository states	core.hooksPath hook + worktree add	False	False	0	0	True	True	True	True
+small-nr	545	worktree: special repository states	worktree add with extensions.worktreeConfig + per-worktree config	False	False	0	0	True	True	True	True
+small-nr	546	worktree: clone path (hooks installed)	hooks installed: worktree list (before)	False	False	0	0	True	True	True	True
+small-nr	547	worktree: clone path (hooks installed)	hooks installed: status --porcelain=v2 -b (before)	False	False	0	0	True	True	True	True
+small-nr	548	worktree: clone path (hooks installed)	hooks installed: worktree add -b c1 <abs path>	False	False	0	0	True	True	True	True
+small-nr	549	worktree: clone path (hooks installed)	hooks installed: worktree add --detach <abs path>	False	False	0	0	True	True	True	True
+small-nr	550	worktree: clone path (hooks installed)	hooks installed: worktree add <abs path> (auto branch)	False	False	0	0	True	True	True	True
+small-nr	551	worktree: clone path (hooks installed)	hooks installed: worktree add -b c4 <path> HEAD~1	False	False	0	0	True	True	True	True
+small-nr	552	worktree: clone path (hooks installed)	hooks installed: worktree add --detach <path> HEAD	False	False	0	0	True	True	True	True
+small-nr	553	worktree: clone path (hooks installed)	hooks installed: worktree add -d <path> <branch name as commit>	False	False	0	0	True	True	True	True
+small-nr	554	worktree: clone path (hooks installed)	hooks installed: worktree add -b c7 relative path (../<name>)	False	False	0	0	True	True	True	True
+small-nr	555	worktree: clone path (hooks installed)	hooks installed: worktree -C <repo> worktree add -b c8	False	False	0	0	True	True	True	True
+small-nr	556	worktree: clone path (hooks installed)	hooks installed: worktree add -b c9 path with space and unicode	False	False	0	0	True	True	True	True
+small-nr	557	worktree: clone path (hooks installed)	hooks installed: worktree add -b c1 again (branch exists)	False	False	255	255	True	True	True	True
+small-nr	558	worktree: clone path (hooks installed)	hooks installed: worktree add onto an existing path	False	False	128	128	True	True	True	True
+small-nr	559	worktree: clone path (hooks installed)	hooks installed: worktree add -b cx3 <path> nosuchrev	False	False	128	128	True	True	True	True
+small-nr	560	worktree: clone path (hooks installed)	hooks installed: worktree add from inside a linked worktree	False	False	0	0	True	True	True	True
+small-nr	561	worktree: clone path (hooks installed)	hooks installed: cw-1 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+small-nr	562	worktree: clone path (hooks installed)	hooks installed: cw-1: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	563	worktree: clone path (hooks installed)	hooks installed: cw-1: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	564	worktree: clone path (hooks installed)	hooks installed: cw-1: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	565	worktree: clone path (hooks installed)	hooks installed: cw-1: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	566	worktree: clone path (hooks installed)	hooks installed: cw-1: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	567	worktree: clone path (hooks installed)	hooks installed: cw-1: fsck	False	False	0	0	True	True	True	True
+small-nr	568	worktree: clone path (hooks installed)	hooks installed: cw-1: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	569	worktree: clone path (hooks installed)	hooks installed: cw-2 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+small-nr	570	worktree: clone path (hooks installed)	hooks installed: cw-2: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	571	worktree: clone path (hooks installed)	hooks installed: cw-2: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	572	worktree: clone path (hooks installed)	hooks installed: cw-2: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	573	worktree: clone path (hooks installed)	hooks installed: cw-2: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	574	worktree: clone path (hooks installed)	hooks installed: cw-2: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	575	worktree: clone path (hooks installed)	hooks installed: cw-2: fsck	False	False	0	0	True	True	True	True
+small-nr	576	worktree: clone path (hooks installed)	hooks installed: cw-2: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	577	worktree: clone path (hooks installed)	hooks installed: cw-3 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+small-nr	578	worktree: clone path (hooks installed)	hooks installed: cw-3: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	579	worktree: clone path (hooks installed)	hooks installed: cw-3: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	580	worktree: clone path (hooks installed)	hooks installed: cw-3: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	581	worktree: clone path (hooks installed)	hooks installed: cw-3: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	582	worktree: clone path (hooks installed)	hooks installed: cw-3: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	583	worktree: clone path (hooks installed)	hooks installed: cw-3: fsck	False	False	0	0	True	True	True	True
+small-nr	584	worktree: clone path (hooks installed)	hooks installed: cw-3: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	585	worktree: clone path (hooks installed)	hooks installed: cw-4 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+small-nr	586	worktree: clone path (hooks installed)	hooks installed: cw-4: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	587	worktree: clone path (hooks installed)	hooks installed: cw-4: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	588	worktree: clone path (hooks installed)	hooks installed: cw-4: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	589	worktree: clone path (hooks installed)	hooks installed: cw-4: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	590	worktree: clone path (hooks installed)	hooks installed: cw-4: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	591	worktree: clone path (hooks installed)	hooks installed: cw-4: fsck	False	False	0	0	True	True	True	True
+small-nr	592	worktree: clone path (hooks installed)	hooks installed: cw-4: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	593	worktree: clone path (hooks installed)	hooks installed: cw-10 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+small-nr	594	worktree: clone path (hooks installed)	hooks installed: cw-10: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	595	worktree: clone path (hooks installed)	hooks installed: cw-10: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	596	worktree: clone path (hooks installed)	hooks installed: cw-10: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	597	worktree: clone path (hooks installed)	hooks installed: cw-10: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	598	worktree: clone path (hooks installed)	hooks installed: cw-10: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	599	worktree: clone path (hooks installed)	hooks installed: cw-10: fsck	False	False	0	0	True	True	True	True
+small-nr	600	worktree: clone path (hooks installed)	hooks installed: cw-10: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	601	worktree: clone path (hooks installed)	hooks installed: cw-9 é 日本 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+small-nr	602	worktree: clone path (hooks installed)	hooks installed: cw-9 é 日本: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	603	worktree: clone path (hooks installed)	hooks installed: cw-9 é 日本: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	604	worktree: clone path (hooks installed)	hooks installed: cw-9 é 日本: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	605	worktree: clone path (hooks installed)	hooks installed: cw-9 é 日本: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	606	worktree: clone path (hooks installed)	hooks installed: cw-9 é 日本: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	607	worktree: clone path (hooks installed)	hooks installed: cw-9 é 日本: fsck	False	False	0	0	True	True	True	True
+small-nr	608	worktree: clone path (hooks installed)	hooks installed: cw-9 é 日本: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	609	worktree: clone path (hooks installed)	hooks installed: dirty main (modify tracked file, untracked, ignored)	False	False	0	0	True	True	True	True
+small-nr	610	worktree: clone path (hooks installed)	hooks installed: status -s (dirty main)	False	False	0	0	True	True	True	True
+small-nr	611	worktree: clone path (hooks installed)	hooks installed: worktree add -b c11 (main is dirty)	False	False	0	0	True	True	True	True
+small-nr	612	worktree: clone path (hooks installed)	hooks installed: cw-11 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+small-nr	613	worktree: clone path (hooks installed)	hooks installed: cw-11: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	614	worktree: clone path (hooks installed)	hooks installed: cw-11: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	615	worktree: clone path (hooks installed)	hooks installed: cw-11: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	616	worktree: clone path (hooks installed)	hooks installed: cw-11: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	617	worktree: clone path (hooks installed)	hooks installed: cw-11: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	618	worktree: clone path (hooks installed)	hooks installed: cw-11: fsck	False	False	0	0	True	True	True	True
+small-nr	619	worktree: clone path (hooks installed)	hooks installed: cw-11: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	620	worktree: clone path (hooks installed)	hooks installed: status -s (main still dirty after the add)	False	False	0	0	True	True	True	True
+small-nr	621	worktree: clone path (hooks installed)	hooks installed: diff --stat (main still dirty)	False	False	0	0	True	True	True	True
+small-nr	622	worktree: clone path (hooks installed)	hooks installed: skip-worktree + assume-unchanged on main files, then add	False	False	0	0	True	True	True	True
+small-nr	623	worktree: clone path (hooks installed)	hooks installed: cw-12 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+small-nr	624	worktree: clone path (hooks installed)	hooks installed: cw-12: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	625	worktree: clone path (hooks installed)	hooks installed: cw-12: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	626	worktree: clone path (hooks installed)	hooks installed: cw-12: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	627	worktree: clone path (hooks installed)	hooks installed: cw-12: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	628	worktree: clone path (hooks installed)	hooks installed: cw-12: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	629	worktree: clone path (hooks installed)	hooks installed: cw-12: fsck	False	False	0	0	True	True	True	True
+small-nr	630	worktree: clone path (hooks installed)	hooks installed: cw-12: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	631	worktree: clone path (hooks installed)	hooks installed: undo skip-worktree/assume-unchanged	False	False	0	0	True	True	True	True
+small-nr	632	worktree: clone path (hooks installed)	hooks installed: worktree list --porcelain	False	False	0	0	True	True	True	True
+small-nr	633	worktree: clone path (hooks installed)	hooks installed: worktree list -v	False	False	0	0	True	True	True	True
+small-nr	634	worktree: clone path (hooks installed)	hooks installed: worktree lock --reason r	False	False	0	0	True	True	True	True
+small-nr	635	worktree: clone path (hooks installed)	hooks installed: worktree remove locked (error)	False	False	128	128	True	True	True	True
+small-nr	636	worktree: clone path (hooks installed)	hooks installed: worktree unlock	False	False	0	0	True	True	True	True
+small-nr	637	worktree: clone path (hooks installed)	hooks installed: worktree move	False	False	0	0	True	True	True	True
+small-nr	638	worktree: clone path (hooks installed)	hooks installed: worktree remove (clean worktree)	False	False	0	0	True	True	True	True
+small-nr	639	worktree: clone path (hooks installed)	hooks installed: dirty a worktree (untracked file)	False	False	0	0	True	True	True	True
+small-nr	640	worktree: clone path (hooks installed)	hooks installed: worktree remove dirty (error)	False	False	128	128	True	True	True	True
+small-nr	641	worktree: clone path (hooks installed)	hooks installed: worktree remove --force	False	False	0	0	True	True	True	True
+small-nr	642	worktree: clone path (hooks installed)	hooks installed: rm -rf a worktree then worktree prune -v	False	False	0	0	True	True	True	True
+small-nr	643	worktree: clone path (hooks installed)	hooks installed: worktree repair	False	False	0	0	True	True	True	True
+small-nr	644	worktree: clone path (hooks installed)	hooks installed: worktree list --porcelain (after lifecycle)	False	False	0	0	True	True	True	True
+small-nr	645	worktree: clone path (hooks installed)	hooks installed: branch --list	False	False	0	0	True	True	True	True
+small-nr	646	worktree: clone path (hooks installed)	hooks installed: fsck --full	False	False	0	0	True	True	True	True
+small-nr	647	worktree: clone path (hooks installed)	hooks installed: gc --prune=now --quiet	False	False	0	0	True	True	True	True
+small-nr	648	worktree: clone path (hooks installed)	hooks installed: fsck --full (after gc)	False	False	0	0	True	True	True	True
+small-nr	649	worktree: clone path (hooks installed)	hooks installed: .git dir manifest (excl objects, index, treepool contents)	False	False	0	0	False	True	True	False
+small-nr	650	worktree: clone path (no hooks)	no hooks: worktree list (before)	False	False	0	0	True	True	True	True
+small-nr	651	worktree: clone path (no hooks)	no hooks: status --porcelain=v2 -b (before)	False	False	0	0	True	True	True	True
+small-nr	652	worktree: clone path (no hooks)	no hooks: worktree add -b c1 <abs path>	False	False	0	0	True	True	True	True
+small-nr	653	worktree: clone path (no hooks)	no hooks: worktree add --detach <abs path>	False	False	0	0	True	True	True	True
+small-nr	654	worktree: clone path (no hooks)	no hooks: worktree add <abs path> (auto branch)	False	False	0	0	True	True	True	True
+small-nr	655	worktree: clone path (no hooks)	no hooks: worktree add -b c4 <path> HEAD~1	False	False	0	0	True	True	True	True
+small-nr	656	worktree: clone path (no hooks)	no hooks: worktree add --detach <path> HEAD	False	False	0	0	True	True	True	True
+small-nr	657	worktree: clone path (no hooks)	no hooks: worktree add -d <path> <branch name as commit>	False	False	0	0	True	True	True	True
+small-nr	658	worktree: clone path (no hooks)	no hooks: worktree add -b c7 relative path (../<name>)	False	False	0	0	True	True	True	True
+small-nr	659	worktree: clone path (no hooks)	no hooks: worktree -C <repo> worktree add -b c8	False	False	0	0	True	True	True	True
+small-nr	660	worktree: clone path (no hooks)	no hooks: worktree add -b c9 path with space and unicode	False	False	0	0	True	True	True	True
+small-nr	661	worktree: clone path (no hooks)	no hooks: worktree add -b c1 again (branch exists)	False	False	255	255	True	True	True	True
+small-nr	662	worktree: clone path (no hooks)	no hooks: worktree add onto an existing path	False	False	128	128	True	True	True	True
+small-nr	663	worktree: clone path (no hooks)	no hooks: worktree add -b cx3 <path> nosuchrev	False	False	128	128	True	True	True	True
+small-nr	664	worktree: clone path (no hooks)	no hooks: worktree add from inside a linked worktree	False	False	0	0	True	True	True	True
+small-nr	665	worktree: clone path (no hooks)	no hooks: nh-1 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+small-nr	666	worktree: clone path (no hooks)	no hooks: nh-1: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	667	worktree: clone path (no hooks)	no hooks: nh-1: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	668	worktree: clone path (no hooks)	no hooks: nh-1: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	669	worktree: clone path (no hooks)	no hooks: nh-1: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	670	worktree: clone path (no hooks)	no hooks: nh-1: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	671	worktree: clone path (no hooks)	no hooks: nh-1: fsck	False	False	0	0	True	True	True	True
+small-nr	672	worktree: clone path (no hooks)	no hooks: nh-1: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	673	worktree: clone path (no hooks)	no hooks: nh-2 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+small-nr	674	worktree: clone path (no hooks)	no hooks: nh-2: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	675	worktree: clone path (no hooks)	no hooks: nh-2: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	676	worktree: clone path (no hooks)	no hooks: nh-2: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	677	worktree: clone path (no hooks)	no hooks: nh-2: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	678	worktree: clone path (no hooks)	no hooks: nh-2: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	679	worktree: clone path (no hooks)	no hooks: nh-2: fsck	False	False	0	0	True	True	True	True
+small-nr	680	worktree: clone path (no hooks)	no hooks: nh-2: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	681	worktree: clone path (no hooks)	no hooks: nh-3 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+small-nr	682	worktree: clone path (no hooks)	no hooks: nh-3: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	683	worktree: clone path (no hooks)	no hooks: nh-3: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	684	worktree: clone path (no hooks)	no hooks: nh-3: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	685	worktree: clone path (no hooks)	no hooks: nh-3: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	686	worktree: clone path (no hooks)	no hooks: nh-3: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	687	worktree: clone path (no hooks)	no hooks: nh-3: fsck	False	False	0	0	True	True	True	True
+small-nr	688	worktree: clone path (no hooks)	no hooks: nh-3: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	689	worktree: clone path (no hooks)	no hooks: nh-4 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+small-nr	690	worktree: clone path (no hooks)	no hooks: nh-4: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	691	worktree: clone path (no hooks)	no hooks: nh-4: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	692	worktree: clone path (no hooks)	no hooks: nh-4: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	693	worktree: clone path (no hooks)	no hooks: nh-4: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	694	worktree: clone path (no hooks)	no hooks: nh-4: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	695	worktree: clone path (no hooks)	no hooks: nh-4: fsck	False	False	0	0	True	True	True	True
+small-nr	696	worktree: clone path (no hooks)	no hooks: nh-4: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	697	worktree: clone path (no hooks)	no hooks: nh-10 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+small-nr	698	worktree: clone path (no hooks)	no hooks: nh-10: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	699	worktree: clone path (no hooks)	no hooks: nh-10: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	700	worktree: clone path (no hooks)	no hooks: nh-10: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	701	worktree: clone path (no hooks)	no hooks: nh-10: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	702	worktree: clone path (no hooks)	no hooks: nh-10: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	703	worktree: clone path (no hooks)	no hooks: nh-10: fsck	False	False	0	0	True	True	True	True
+small-nr	704	worktree: clone path (no hooks)	no hooks: nh-10: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	705	worktree: clone path (no hooks)	no hooks: nh-9 é 日本 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+small-nr	706	worktree: clone path (no hooks)	no hooks: nh-9 é 日本: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	707	worktree: clone path (no hooks)	no hooks: nh-9 é 日本: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	708	worktree: clone path (no hooks)	no hooks: nh-9 é 日本: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	709	worktree: clone path (no hooks)	no hooks: nh-9 é 日本: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	710	worktree: clone path (no hooks)	no hooks: nh-9 é 日本: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	711	worktree: clone path (no hooks)	no hooks: nh-9 é 日本: fsck	False	False	0	0	True	True	True	True
+small-nr	712	worktree: clone path (no hooks)	no hooks: nh-9 é 日本: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	713	worktree: clone path (no hooks)	no hooks: dirty main (modify tracked file, untracked, ignored)	False	False	0	0	True	True	True	True
+small-nr	714	worktree: clone path (no hooks)	no hooks: status -s (dirty main)	False	False	0	0	True	True	True	True
+small-nr	715	worktree: clone path (no hooks)	no hooks: worktree add -b c11 (main is dirty)	False	False	0	0	True	True	True	True
+small-nr	716	worktree: clone path (no hooks)	no hooks: nh-11 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+small-nr	717	worktree: clone path (no hooks)	no hooks: nh-11: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	718	worktree: clone path (no hooks)	no hooks: nh-11: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	719	worktree: clone path (no hooks)	no hooks: nh-11: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	720	worktree: clone path (no hooks)	no hooks: nh-11: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	721	worktree: clone path (no hooks)	no hooks: nh-11: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	722	worktree: clone path (no hooks)	no hooks: nh-11: fsck	False	False	0	0	True	True	True	True
+small-nr	723	worktree: clone path (no hooks)	no hooks: nh-11: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	724	worktree: clone path (no hooks)	no hooks: status -s (main still dirty after the add)	False	False	0	0	True	True	True	True
+small-nr	725	worktree: clone path (no hooks)	no hooks: diff --stat (main still dirty)	False	False	0	0	True	True	True	True
+small-nr	726	worktree: clone path (no hooks)	no hooks: skip-worktree + assume-unchanged on main files, then add	False	False	0	0	True	True	True	True
+small-nr	727	worktree: clone path (no hooks)	no hooks: nh-12 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+small-nr	728	worktree: clone path (no hooks)	no hooks: nh-12: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+small-nr	729	worktree: clone path (no hooks)	no hooks: nh-12: ls-files -s	False	False	0	0	True	True	True	True
+small-nr	730	worktree: clone path (no hooks)	no hooks: nh-12: reflog HEAD	False	False	0	0	True	True	True	True
+small-nr	731	worktree: clone path (no hooks)	no hooks: nh-12: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+small-nr	732	worktree: clone path (no hooks)	no hooks: nh-12: config --list --worktree	False	False	128	128	True	True	True	True
+small-nr	733	worktree: clone path (no hooks)	no hooks: nh-12: fsck	False	False	0	0	True	True	True	True
+small-nr	734	worktree: clone path (no hooks)	no hooks: nh-12: .git/worktrees admin files	False	False	0	0	True	True	True	True
+small-nr	735	worktree: clone path (no hooks)	no hooks: undo skip-worktree/assume-unchanged	False	False	0	0	True	True	True	True
+small-nr	736	worktree: clone path (no hooks)	no hooks: worktree list --porcelain	False	False	0	0	True	True	True	True
+small-nr	737	worktree: clone path (no hooks)	no hooks: worktree list -v	False	False	0	0	True	True	True	True
+small-nr	738	worktree: clone path (no hooks)	no hooks: worktree lock --reason r	False	False	0	0	True	True	True	True
+small-nr	739	worktree: clone path (no hooks)	no hooks: worktree remove locked (error)	False	False	128	128	True	True	True	True
+small-nr	740	worktree: clone path (no hooks)	no hooks: worktree unlock	False	False	0	0	True	True	True	True
+small-nr	741	worktree: clone path (no hooks)	no hooks: worktree move	False	False	0	0	True	True	True	True
+small-nr	742	worktree: clone path (no hooks)	no hooks: worktree remove (clean worktree)	False	False	0	0	True	True	True	True
+small-nr	743	worktree: clone path (no hooks)	no hooks: dirty a worktree (untracked file)	False	False	0	0	True	True	True	True
+small-nr	744	worktree: clone path (no hooks)	no hooks: worktree remove dirty (error)	False	False	128	128	True	True	True	True
+small-nr	745	worktree: clone path (no hooks)	no hooks: worktree remove --force	False	False	0	0	True	True	True	True
+small-nr	746	worktree: clone path (no hooks)	no hooks: rm -rf a worktree then worktree prune -v	False	False	0	0	True	True	True	True
+small-nr	747	worktree: clone path (no hooks)	no hooks: worktree repair	False	False	0	0	True	True	True	True
+small-nr	748	worktree: clone path (no hooks)	no hooks: worktree list --porcelain (after lifecycle)	False	False	0	0	True	True	True	True
+small-nr	749	worktree: clone path (no hooks)	no hooks: branch --list	False	False	0	0	True	True	True	True
+small-nr	750	worktree: clone path (no hooks)	no hooks: fsck --full	False	False	0	0	True	True	True	True
+small-nr	751	worktree: clone path (no hooks)	no hooks: gc --prune=now --quiet	False	False	0	0	True	True	True	True
+small-nr	752	worktree: clone path (no hooks)	no hooks: fsck --full (after gc)	False	False	0	0	True	True	True	True
+small-nr	753	worktree: clone path (no hooks)	no hooks: .git dir manifest (excl objects, index, treepool contents)	False	False	0	0	False	True	True	False
+small-nr	754	worktree: signal during an add (no hooks)	no hooks: SIGINT to process group ~0.1 s into `worktree add -b sg1`	False	False	0	0	True	True	True	True
+small-nr	755	worktree: signal during an add (no hooks)	no hooks: SIGTERM to process group ~0.1 s into `worktree add -b sg2`	False	False	0	0	True	True	True	True
+small-nr	756	worktree: signal during an add (no hooks)	no hooks: after signals: worktree list	False	False	0	0	True	True	True	True
+small-nr	757	worktree: signal during an add (no hooks)	no hooks: after signals: status -s	False	False	0	0	True	True	True	True
+small-nr	758	worktree: signal during an add (no hooks)	no hooks: after signals: which target dirs and admin dirs exist	False	False	0	0	True	True	True	True
+small-nr	759	worktree: signal during an add (no hooks)	no hooks: after signals: fsck	False	False	0	0	True	True	True	True
+small-nr	760	worktree: signal during an add (no hooks)	no hooks: after signals: worktree add -b sg3 at the first target path (retry)	False	False	128	128	True	True	True	True
+small-nr	761	worktree: signal during an add (no hooks)	no hooks: after signals: worktree list (after retry)	False	False	0	0	True	True	True	True
+small-nr	762	worktree	worktree remove --force wt-15 (the orphan; keeps fsck meaningful)	False	False	0	0	True	True	True	True
+small-nr	763	worktree	branch -D w15	False	False	1	1	True	True	True	True
+small-nr	764	maintenance	gc	False	False	0	0	True	True	True	True
+small-nr	765	maintenance	gc --prune=now --quiet	False	False	0	0	True	True	True	True
+small-nr	766	maintenance	gc --auto	False	False	0	0	True	True	True	True
+small-nr	767	maintenance	fsck	False	False	0	0	True	True	True	True
+small-nr	768	maintenance	fsck --full --strict	False	False	0	0	True	True	True	True
+small-nr	769	maintenance	count-objects -v	False	False	0	0	True	True	True	True
+small-nr	770	maintenance	count-objects -vH	False	False	0	0	False	True	True	False
+small-nr	771	maintenance	repack -ad	False	False	0	0	True	True	True	True
+small-nr	772	maintenance	prune	False	False	0	0	True	True	True	True
+small-nr	773	maintenance	pack-refs --all	False	False	0	0	True	True	True	True
+small-nr	774	maintenance	maintenance run --task=gc	False	False	0	0	True	True	True	True
+small-nr	775	maintenance	fsck (after maintenance)	False	False	0	0	True	True	True	True
+small-nr	776	maintenance	worktree list (after gc)	False	False	0	0	True	True	True	True
+small-nr	777	maintenance	status -s (after gc)	False	False	0	0	True	True	True	True
+small-nr	778	final state	main repo .git dir manifest (excl objects, index, treepool contents)	False	False	0	0	False	True	True	False
+small-nr	779	final state	main work tree manifest	False	False	0	0	True	True	True	True
+small-nr	780	final state	final: log --all --oneline | count	False	False	0	0	True	True	True	True
+small-nr	781	final state	final: for-each-ref	False	False	0	0	True	True	True	True
+small-nr	782	final state	final: worktree list --porcelain	False	False	0	0	True	True	True	True
+small-nr	783	final state	final: fsck	False	False	0	0	True	True	True	True
+tp-nr	0	setup	write tools	False	False	0	0	True	True	True	True
+tp-nr	1	setup	clone --local (source repo)	False	False	0	0	True	True	True	True
+tp-nr	2	setup	remote remove origin	False	False	0	0	True	True	True	True
+tp-nr	3	setup	config user.name (local)	False	False	0	0	True	True	True	True
+tp-nr	4	setup	config user.email (local)	False	False	0	0	True	True	True	True
+tp-nr	5	setup	rev-parse --abbrev-ref HEAD (capture BR)	False	False	0	0	True	True	True	True
+tp-nr	6	setup	clone --bare --local (the remote)	False	False	0	0	True	True	True	True
+tp-nr	7	setup	remote add origin <local bare>	False	False	0	0	True	True	True	True
+tp-nr	8	setup	fetch origin	False	False	0	0	True	True	True	True
+tp-nr	9	setup	branch -u origin/BR	False	False	0	0	True	True	True	True
+tp-nr	10	setup	install hooks in repo	False	False	0	0	True	True	True	True
+tp-nr	11	setup	config filter.up.smudge	False	False	0	0	True	True	True	True
+tp-nr	12	setup	config filter.up.clean	False	False	0	0	True	True	True	True
+tp-nr	13	setup	config credential.helper	False	False	0	0	True	True	True	True
+tp-nr	14	setup	write pt/a.txt	False	False	0	0	True	True	True	True
+tp-nr	15	setup	write pt/b.txt	False	False	0	0	True	True	True	True
+tp-nr	16	setup	write pt/uni é 日本 💥.txt	False	False	0	0	True	True	True	True
+tp-nr	17	setup	write pt/sp ace.txt	False	False	0	0	True	True	True	True
+tp-nr	18	setup	write pt/f.up	False	False	0	0	True	True	True	True
+tp-nr	19	setup	write pt/f.crlf	False	False	0	0	True	True	True	True
+tp-nr	20	setup	write .gitattributes	False	False	0	0	True	True	True	True
+tp-nr	21	setup	write .gitignore	False	False	0	0	True	True	True	True
+tp-nr	22	setup	write pt/run.sh (exec bit)	False	False	0	0	True	True	True	True
+tp-nr	23	setup	write pt/bin.dat (binary)	False	False	0	0	True	True	True	True
+tp-nr	24	setup	symlink pt/link	False	False	0	0	True	True	True	True
+tp-nr	25	setup	write pt/big.txt (6 MiB)	False	False	0	0	True	True	True	True
+tp-nr	26	setup	add -A (setup)	False	False	0	0	True	True	True	True
+tp-nr	27	setup	commit -m (base, hooks fire)	False	False	0	0	True	True	True	True
+tp-nr	28	setup	build bisect branch (8 commits via git)	False	False	0	0	True	True	True	True
+tp-nr	29	setup	submodule source repo (init + commit)	False	False	0	0	True	True	True	True
+tp-nr	30	setup	clone --local (sparse copy)	False	False	0	0	True	True	True	True
+tp-nr	31	setup	sparse-checkout set pt	False	False	0	0	True	True	True	True
+tp-nr	32	setup	clone --local (clean copy: no attributes, no submodules, for the clone path)	False	False	0	0	True	True	True	True
+tp-nr	33	setup	clean copy: remote remove origin	False	False	0	0	True	True	True	True
+tp-nr	34	setup	clean copy: config user.name	False	False	0	0	True	True	True	True
+tp-nr	35	setup	clean copy: config user.email	False	False	0	0	True	True	True	True
+tp-nr	36	setup	clean copy: install hooks	False	False	0	0	True	True	True	True
+tp-nr	37	setup	clean copy: first tracked file (capture F1) + exclude *.ign	False	False	0	0	True	True	True	True
+tp-nr	38	setup	clone --local (second clean copy, NO hooks)	False	False	0	0	True	True	True	True
+tp-nr	39	setup	no-hooks copy: remote remove origin	False	False	0	0	True	True	True	True
+tp-nr	40	setup	no-hooks copy: config user.name	False	False	0	0	True	True	True	True
+tp-nr	41	setup	no-hooks copy: config user.email	False	False	0	0	True	True	True	True
+tp-nr	42	setup	no-hooks copy: first tracked file (capture F2) + exclude *.ign	False	False	0	0	True	True	True	True
+tp-nr	43	init/clone (after enrol)	init <dir>	False	False	0	0	True	True	True	True
+tp-nr	44	init/clone (after enrol)	init -q <dir>	False	False	0	0	True	True	True	True
+tp-nr	45	init/clone (after enrol)	init --bare	False	False	0	0	True	True	True	True
+tp-nr	46	init/clone (after enrol)	init -b trunk	False	False	0	0	True	True	True	True
+tp-nr	47	init/clone (after enrol)	init again (reinitialize)	False	False	0	0	True	True	True	True
+tp-nr	48	init/clone (after enrol)	clone --local <repo> c1	False	False	0	0	True	True	True	True
+tp-nr	49	init/clone (after enrol)	clone --bare <repo> c2.git	False	False	0	0	True	True	True	True
+tp-nr	50	init/clone (after enrol)	clone --depth 1 file://	False	False	0	0	True	True	True	True
+tp-nr	51	init/clone (after enrol)	clone --mirror	False	False	0	0	True	True	True	True
+tp-nr	52	init/clone (after enrol)	clone nonexistent (rc 128)	False	False	128	128	True	True	True	True
+tp-nr	53	init/clone (after enrol)	clone -b nosuch (rc 128)	False	False	128	128	True	True	True	True
+tp-nr	54	init/clone (after enrol)	clone into non-empty dir (rc 128)	False	False	128	128	True	True	True	True
+tp-nr	55	init/clone (after enrol)	-C c1 rev-parse --git-dir	False	False	0	0	True	True	True	True
+tp-nr	56	status	status (clean)	False	False	0	0	True	True	True	True
+tp-nr	57	status	status -s (clean)	False	False	0	0	True	True	True	True
+tp-nr	58	status	status --porcelain=v2 -b (clean)	False	False	0	0	True	True	True	True
+tp-nr	59	status	status --porcelain=v2 -z (clean)	False	False	0	0	True	True	True	True
+tp-nr	60	status	status --long -b (clean)	False	False	0	0	True	True	True	True
+tp-nr	61	status	status --ignored -sb (clean)	False	False	0	0	True	True	True	True
+tp-nr	62	status	dirty: modify pt/a.txt	False	False	0	0	True	True	True	True
+tp-nr	63	status	dirty: new untracked pt/new.txt	False	False	0	0	True	True	True	True
+tp-nr	64	status	dirty: ignored file	False	False	0	0	True	True	True	True
+tp-nr	65	status	dirty: delete pt/b.txt	False	False	0	0	True	True	True	True
+tp-nr	66	status	status (dirty)	False	False	0	0	True	True	True	True
+tp-nr	67	status	status -s (dirty)	False	False	0	0	True	True	True	True
+tp-nr	68	status	status --porcelain=v2 -b (dirty)	False	False	0	0	True	True	True	True
+tp-nr	69	status	status --porcelain=v2 -z (dirty)	False	False	0	0	True	True	True	True
+tp-nr	70	status	status --ignored -sb (dirty)	False	False	0	0	True	True	True	True
+tp-nr	71	status	status -uno (dirty)	False	False	0	0	True	True	True	True
+tp-nr	72	status	status -uall -s (dirty)	False	False	0	0	True	True	True	True
+tp-nr	73	status	status -- pt/a.txt (dirty)	False	False	0	0	True	True	True	True
+tp-nr	74	status	status --untracked-files=all --porcelain -z (dirty)	False	False	0	0	True	True	True	True
+tp-nr	75	diff	diff	False	False	0	0	True	True	True	True
+tp-nr	76	diff	diff --stat	False	False	0	0	True	True	True	True
+tp-nr	77	diff	diff --numstat	False	False	0	0	True	True	True	True
+tp-nr	78	diff	diff --name-status	False	False	0	0	True	True	True	True
+tp-nr	79	diff	diff -U0	False	False	0	0	True	True	True	True
+tp-nr	80	diff	diff --word-diff	False	False	0	0	True	True	True	True
+tp-nr	81	diff	diff --binary	False	False	0	0	True	True	True	True
+tp-nr	82	diff	diff -z --name-only	False	False	0	0	True	True	True	True
+tp-nr	83	diff	diff -- pt/a.txt	False	False	0	0	True	True	True	True
+tp-nr	84	diff	diff --exit-code	False	False	1	1	True	True	True	True
+tp-nr	85	diff	diff --quiet	False	False	1	1	True	True	True	True
+tp-nr	86	diff	diff --check	False	False	0	0	True	True	True	True
+tp-nr	87	diff	diff --color=always	False	False	0	0	True	True	True	True
+tp-nr	88	diff	diff HEAD	False	False	0	0	True	True	True	True
+tp-nr	89	diff	diff HEAD~1 HEAD --stat	False	False	0	0	True	True	True	True
+tp-nr	90	diff	diff HEAD~1..HEAD --name-only	False	False	0	0	True	True	True	True
+tp-nr	91	diff	diff HEAD~1...HEAD --shortstat	False	False	0	0	True	True	True	True
+tp-nr	92	diff	diff --no-index (differ)	False	False	1	1	True	True	True	True
+tp-nr	93	diff	diff --no-index (same)	False	False	0	0	True	True	True	True
+tp-nr	94	diff	diff-tree -r HEAD	False	False	0	0	True	True	True	True
+tp-nr	95	diff	diff-files	False	False	0	0	True	True	True	True
+tp-nr	96	diff	diff-index HEAD	False	False	0	0	True	True	True	True
+tp-nr	97	add/commit	add pt/a.txt	False	False	0	0	True	True	True	True
+tp-nr	98	add/commit	add -n .	False	False	0	0	True	True	True	True
+tp-nr	99	add/commit	add nosuchfile (error)	False	False	128	128	True	True	True	True
+tp-nr	100	add/commit	add -A	False	False	0	0	True	True	True	True
+tp-nr	101	add/commit	diff --cached	False	False	0	0	True	True	True	True
+tp-nr	102	add/commit	diff --cached --stat -M	False	False	0	0	True	True	True	True
+tp-nr	103	add/commit	rm --cached pt/new.txt	False	False	0	0	True	True	True	True
+tp-nr	104	add/commit	restore --staged pt/new.txt	False	False	1	1	True	True	True	True
+tp-nr	105	add/commit	add pt/new.txt	False	False	0	0	True	True	True	True
+tp-nr	106	add/commit	mv pt/new.txt pt/moved.txt	False	False	0	0	True	True	True	True
+tp-nr	107	add/commit	commit -m (hooks fire)	False	False	0	0	True	True	True	True
+tp-nr	108	add/commit	edit for editor commit	False	False	0	0	True	True	True	True
+tp-nr	109	add/commit	add pt/e.txt	False	False	0	0	True	True	True	True
+tp-nr	110	add/commit	commit (editor via GIT_EDITOR script)	False	False	0	0	True	True	True	True
+tp-nr	111	add/commit	commit --amend --no-edit	False	False	0	0	True	True	True	True
+tp-nr	112	add/commit	commit --allow-empty -m (spaces, quotes, unicode)	False	False	0	0	True	True	True	True
+tp-nr	113	add/commit	commit --allow-empty --allow-empty-message -m ''	False	False	0	0	True	True	True	True
+tp-nr	114	add/commit	edit for commit -F -	False	False	0	0	True	True	True	True
+tp-nr	115	add/commit	add pt/f.txt	False	False	0	0	True	True	True	True
+tp-nr	116	add/commit	commit -F - (stdin)	False	False	0	0	True	True	True	True
+tp-nr	117	add/commit	commit (nothing to commit, rc 1)	False	False	1	1	True	True	True	True
+tp-nr	118	add/commit	edit for failing pre-commit	False	False	0	0	True	True	True	True
+tp-nr	119	add/commit	add pt/g.txt	False	False	0	0	True	True	True	True
+tp-nr	120	add/commit	commit with failing pre-commit hook	False	False	1	1	True	True	True	True
+tp-nr	121	add/commit	commit with failing commit-msg hook	False	False	1	1	True	True	True	True
+tp-nr	122	add/commit	commit --no-verify	False	False	0	0	True	True	True	True
+tp-nr	123	add/commit	commit --allow-empty --author --date	False	False	0	0	True	True	True	True
+tp-nr	124	log/show	log --oneline -n 20	False	False	0	0	True	True	True	True
+tp-nr	125	log/show	log --graph --oneline --all -n 40	False	False	0	0	True	True	True	True
+tp-nr	126	log/show	log --format %H%x00%an%x00%s -n 5	False	False	0	0	True	True	True	True
+tp-nr	127	log/show	log --stat -n 3	False	False	0	0	True	True	True	True
+tp-nr	128	log/show	log -p -n 2 -- pt/a.txt	False	False	0	0	True	True	True	True
+tp-nr	129	log/show	log --follow pt/moved.txt	False	False	0	0	True	True	True	True
+tp-nr	130	log/show	log -S appended	False	False	0	0	True	True	True	True
+tp-nr	131	log/show	log --grep pt:	False	False	0	0	True	True	True	True
+tp-nr	132	log/show	log --pretty=raw -n 1	False	False	0	0	True	True	True	True
+tp-nr	133	log/show	log --name-status -n 3	False	False	0	0	True	True	True	True
+tp-nr	134	log/show	log -g -n 8 (reflog walk)	False	False	0	0	True	True	True	True
+tp-nr	135	log/show	log --all --decorate --oneline -n 12	False	False	0	0	True	True	True	True
+tp-nr	136	log/show	reflog -n 12	False	False	0	0	True	True	True	True
+tp-nr	137	log/show	shortlog -sn -n? HEAD	False	False	0	0	True	True	True	True
+tp-nr	138	log/show	show HEAD --stat	False	False	0	0	True	True	True	True
+tp-nr	139	log/show	show HEAD~1:pt/a.txt	False	False	0	0	True	True	True	True
+tp-nr	140	log/show	show --format=%B -s HEAD	False	False	0	0	True	True	True	True
+tp-nr	141	log/show	show nosuchrev (error)	False	False	128	128	True	True	True	True
+tp-nr	142	log/show	log nosuchrev (error)	False	False	128	128	True	True	True	True
+tp-nr	143	log/show	log -1 --date=iso --format=%ad	False	False	0	0	True	True	True	True
+tp-nr	144	branch/switch/checkout/tag	branch	False	False	0	0	True	True	True	True
+tp-nr	145	branch/switch/checkout/tag	branch -a -vv	False	False	0	0	True	True	True	True
+tp-nr	146	branch/switch/checkout/tag	branch --show-current	False	False	0	0	True	True	True	True
+tp-nr	147	branch/switch/checkout/tag	branch feat1	False	False	0	0	True	True	True	True
+tp-nr	148	branch/switch/checkout/tag	branch -m feat1 feat2	False	False	0	0	True	True	True	True
+tp-nr	149	branch/switch/checkout/tag	branch --list 'f*'	False	False	0	0	True	True	True	True
+tp-nr	150	branch/switch/checkout/tag	branch --contains HEAD	False	False	0	0	True	True	True	True
+tp-nr	151	branch/switch/checkout/tag	branch -d feat2	False	False	0	0	True	True	True	True
+tp-nr	152	branch/switch/checkout/tag	branch -d nosuch (error)	False	False	1	1	True	True	True	True
+tp-nr	153	branch/switch/checkout/tag	switch -c s1	False	False	0	0	True	True	True	True
+tp-nr	154	branch/switch/checkout/tag	switch -	False	False	0	0	True	True	True	True
+tp-nr	155	branch/switch/checkout/tag	checkout -b c1	False	False	0	0	True	True	True	True
+tp-nr	156	branch/switch/checkout/tag	checkout --detach	False	False	0	0	True	True	True	True
+tp-nr	157	branch/switch/checkout/tag	checkout -	False	False	0	0	True	True	True	True
+tp-nr	158	branch/switch/checkout/tag	checkout HEAD~1 -- pt/a.txt	False	False	0	0	True	True	True	True
+tp-nr	159	branch/switch/checkout/tag	checkout HEAD -- pt/a.txt	False	False	0	0	True	True	True	True
+tp-nr	160	branch/switch/checkout/tag	checkout nosuchbranch (error)	False	False	1	1	True	True	True	True
+tp-nr	161	branch/switch/checkout/tag	switch nosuch (error)	False	False	128	128	True	True	True	True
+tp-nr	162	branch/switch/checkout/tag	switch BR	False	False	0	0	True	True	True	True
+tp-nr	163	branch/switch/checkout/tag	branch -D s1 c1	False	False	0	0	True	True	True	True
+tp-nr	164	branch/switch/checkout/tag	tag t1	False	False	0	0	True	True	True	True
+tp-nr	165	branch/switch/checkout/tag	tag -a t2 -m msg	False	False	0	0	True	True	True	True
+tp-nr	166	branch/switch/checkout/tag	tag -l	False	False	0	0	True	True	True	True
+tp-nr	167	branch/switch/checkout/tag	tag -n	False	False	0	0	True	True	True	True
+tp-nr	168	branch/switch/checkout/tag	describe --tags	False	False	0	0	True	True	True	True
+tp-nr	169	branch/switch/checkout/tag	describe --always	False	False	0	0	True	True	True	True
+tp-nr	170	branch/switch/checkout/tag	tag -d t1	False	False	0	0	True	True	True	True
+tp-nr	171	branch/switch/checkout/tag	tag t2 (exists, error)	False	False	128	128	True	True	True	True
+tp-nr	172	merge/rebase/cherry-pick	make topic branches (m-a, m-b diverging)	False	False	0	0	True	True	True	True
+tp-nr	173	merge/rebase/cherry-pick	merge m-c (fast-forward)	False	False	0	0	True	True	True	True
+tp-nr	174	merge/rebase/cherry-pick	merge --no-ff m-a -m	False	False	0	0	True	True	True	True
+tp-nr	175	merge/rebase/cherry-pick	merge m-b (conflict, rc 1)	False	False	1	1	True	True	True	True
+tp-nr	176	merge/rebase/cherry-pick	status during conflicted merge	False	False	0	0	True	True	True	True
+tp-nr	177	merge/rebase/cherry-pick	diff during conflicted merge	False	False	0	0	True	True	True	True
+tp-nr	178	merge/rebase/cherry-pick	merge --abort	False	False	0	0	True	True	True	True
+tp-nr	179	merge/rebase/cherry-pick	merge --squash m-b (conflict)	False	False	1	1	True	True	True	True
+tp-nr	180	merge/rebase/cherry-pick	reset --hard (after squash)	False	False	0	0	True	True	True	True
+tp-nr	181	merge/rebase/cherry-pick	merge nosuch (error)	False	False	1	1	True	True	True	True
+tp-nr	182	merge/rebase/cherry-pick	switch m-b	False	False	0	0	True	True	True	True
+tp-nr	183	merge/rebase/cherry-pick	rebase BR (conflict, rc 1)	False	False	1	1	True	True	True	True
+tp-nr	184	merge/rebase/cherry-pick	rebase --abort	False	False	0	0	True	True	True	True
+tp-nr	185	merge/rebase/cherry-pick	resolve + rebase --continue	False	False	0	0	True	True	True	True
+tp-nr	186	merge/rebase/cherry-pick	rebase -i (GIT_SEQUENCE_EDITOR=true) HEAD~2	False	False	0	0	True	True	True	True
+tp-nr	187	merge/rebase/cherry-pick	rebase --onto BR HEAD~1	False	False	0	0	True	True	True	True
+tp-nr	188	merge/rebase/cherry-pick	cherry-pick cp-src	False	False	0	0	True	True	True	True
+tp-nr	189	merge/rebase/cherry-pick	cherry-pick -x cp-conf (conflict)	False	False	1	1	True	True	True	True
+tp-nr	190	merge/rebase/cherry-pick	cherry-pick --abort	False	False	0	0	True	True	True	True
+tp-nr	191	merge/rebase/cherry-pick	cherry-pick -n cp-src2	False	False	0	0	True	True	True	True
+tp-nr	192	merge/rebase/cherry-pick	reset --hard HEAD	False	False	0	0	True	True	True	True
+tp-nr	193	merge/rebase/cherry-pick	switch BR	False	False	0	0	True	True	True	True
+tp-nr	194	stash/reset/restore/clean	dirty for stash	False	False	0	0	True	True	True	True
+tp-nr	195	stash/reset/restore/clean	untracked for stash -u	False	False	0	0	True	True	True	True
+tp-nr	196	stash/reset/restore/clean	stash push -m x	False	False	0	0	True	True	True	True
+tp-nr	197	stash/reset/restore/clean	stash list	False	False	0	0	True	True	True	True
+tp-nr	198	stash/reset/restore/clean	stash show -p	False	False	0	0	True	True	True	True
+tp-nr	199	stash/reset/restore/clean	stash pop	False	False	0	0	True	True	True	True
+tp-nr	200	stash/reset/restore/clean	stash push -u	False	False	0	0	True	True	True	True
+tp-nr	201	stash/reset/restore/clean	stash apply	False	False	0	0	True	True	True	True
+tp-nr	202	stash/reset/restore/clean	stash drop	False	False	0	0	True	True	True	True
+tp-nr	203	stash/reset/restore/clean	stash pop (empty, error)	False	False	1	1	True	True	True	True
+tp-nr	204	stash/reset/restore/clean	reset --soft HEAD~1	False	False	0	0	True	True	True	True
+tp-nr	205	stash/reset/restore/clean	reset --mixed	False	False	0	0	True	True	True	True
+tp-nr	206	stash/reset/restore/clean	reset -- pt/a.txt	False	False	0	0	True	True	True	True
+tp-nr	207	stash/reset/restore/clean	restore pt/a.txt	False	False	0	0	True	True	True	True
+tp-nr	208	stash/reset/restore/clean	restore --source=HEAD~1 --worktree pt/a.txt	False	False	0	0	True	True	True	True
+tp-nr	209	stash/reset/restore/clean	restore --staged --worktree .	False	False	0	0	True	True	True	True
+tp-nr	210	stash/reset/restore/clean	clean -n	False	False	0	0	True	True	True	True
+tp-nr	211	stash/reset/restore/clean	clean -nd -x	False	False	0	0	True	True	True	True
+tp-nr	212	stash/reset/restore/clean	clean -fd	False	False	0	0	True	True	True	True
+tp-nr	213	stash/reset/restore/clean	reset --hard ORIG_HEAD	False	False	0	0	True	True	True	True
+tp-nr	214	remote/fetch/pull/push	remote -v	False	False	0	0	True	True	True	True
+tp-nr	215	remote/fetch/pull/push	remote show origin	False	False	0	0	True	True	True	True
+tp-nr	216	remote/fetch/pull/push	fetch origin	False	False	0	0	True	True	True	True
+tp-nr	217	remote/fetch/pull/push	fetch --all --prune --tags	False	False	0	0	True	True	True	True
+tp-nr	218	remote/fetch/pull/push	push origin HEAD:refs/heads/pt-a	False	False	0	0	True	True	True	True
+tp-nr	219	remote/fetch/pull/push	push -u origin BR	False	False	0	0	True	True	True	True
+tp-nr	220	remote/fetch/pull/push	push --tags	False	False	0	0	True	True	True	True
+tp-nr	221	remote/fetch/pull/push	push origin :refs/heads/pt-a (delete)	False	False	0	0	True	True	True	True
+tp-nr	222	remote/fetch/pull/push	ls-remote origin	False	False	0	0	True	True	True	True
+tp-nr	223	remote/fetch/pull/push	ls-remote --heads origin	False	False	0	0	True	True	True	True
+tp-nr	224	remote/fetch/pull/push	second clone pushes a commit	False	False	0	0	True	True	True	True
+tp-nr	225	remote/fetch/pull/push	push (rejected, non-fast-forward)	False	False	1	1	True	True	True	True
+tp-nr	226	remote/fetch/pull/push	local commit so push is rejected	False	False	0	0	True	True	True	True
+tp-nr	227	remote/fetch/pull/push	push (rejected)	False	False	1	1	True	True	True	True
+tp-nr	228	remote/fetch/pull/push	pull --ff-only (diverged, error)	False	False	128	128	True	True	True	True
+tp-nr	229	remote/fetch/pull/push	pull --rebase	False	False	0	0	True	True	True	True
+tp-nr	230	remote/fetch/pull/push	push	False	False	0	0	True	True	True	True
+tp-nr	231	remote/fetch/pull/push	fetch nosuchremote (error)	False	False	128	128	True	True	True	True
+tp-nr	232	remote/fetch/pull/push	remote rename origin up	False	False	0	0	True	True	True	True
+tp-nr	233	remote/fetch/pull/push	remote set-url up	False	False	0	0	True	True	True	True
+tp-nr	234	remote/fetch/pull/push	remote prune up	False	False	0	0	True	True	True	True
+tp-nr	235	remote/fetch/pull/push	remote rename up origin	False	False	0	0	True	True	True	True
+tp-nr	236	remote/fetch/pull/push	remote add dup (error)	False	False	3	3	True	True	True	True
+tp-nr	237	config	config --list --local	False	False	0	0	True	True	True	True
+tp-nr	238	config	config --get user.name	False	False	0	0	True	True	True	True
+tp-nr	239	config	config --get nosuch (rc 1)	False	False	1	1	True	True	True	True
+tp-nr	240	config	config -z --list --local	False	False	0	0	True	True	True	True
+tp-nr	241	config	config --list --show-origin	False	False	0	0	True	True	True	True
+tp-nr	242	config	config --type=bool --get core.bare	False	False	0	0	True	True	True	True
+tp-nr	243	config	config --get-regexp remote	False	False	0	0	True	True	True	True
+tp-nr	244	config	config pt.k v	False	False	0	0	True	True	True	True
+tp-nr	245	config	config --unset pt.k	False	False	0	0	True	True	True	True
+tp-nr	246	config	config -f file k.v 1	False	False	0	0	True	True	True	True
+tp-nr	247	config	config --global user.name (HOME=throwaway)	False	False	0	0	True	True	True	True
+tp-nr	248	config	config --global --list	False	False	0	0	True	True	True	True
+tp-nr	249	config	config --list (global visible)	False	False	0	0	True	True	True	True
+tp-nr	250	config	config --global --unset user.name	False	False	0	0	True	True	True	True
+tp-nr	251	config	config (bad key, error)	False	False	2	2	True	True	True	True
+tp-nr	252	config	env config: GIT_CONFIG_COUNT	False	False	0	0	True	True	True	True
+tp-nr	253	config	-c pt.cli=1 config --get	False	False	0	0	True	True	True	True
+tp-nr	254	plumbing	rev-parse HEAD	False	False	0	0	True	True	True	True
+tp-nr	255	plumbing	rev-parse --show-toplevel	False	False	0	0	True	True	True	True
+tp-nr	256	plumbing	rev-parse --git-dir	False	False	0	0	True	True	True	True
+tp-nr	257	plumbing	rev-parse --absolute-git-dir	False	False	0	0	True	True	True	True
+tp-nr	258	plumbing	rev-parse --git-common-dir	False	False	0	0	True	True	True	True
+tp-nr	259	plumbing	rev-parse --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	260	plumbing	rev-parse --is-inside-work-tree	False	False	0	0	True	True	True	True
+tp-nr	261	plumbing	rev-parse --short HEAD~1	False	False	0	0	True	True	True	True
+tp-nr	262	plumbing	rev-parse HEAD~1^{tree}	False	False	0	0	True	True	True	True
+tp-nr	263	plumbing	rev-parse --verify nosuch (rc 128)	False	False	128	128	True	True	True	True
+tp-nr	264	plumbing	rev-parse --symbolic-full-name @{u}	False	False	0	0	True	True	True	True
+tp-nr	265	plumbing	rev-list --count HEAD	False	False	0	0	True	True	True	True
+tp-nr	266	plumbing	rev-list --max-count=3 --all	False	False	0	0	True	True	True	True
+tp-nr	267	plumbing	rev-list --objects HEAD~3..HEAD	False	False	0	0	True	True	True	True
+tp-nr	268	plumbing	ls-files	False	False	0	0	True	True	True	True
+tp-nr	269	plumbing	ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	270	plumbing	ls-files -m	False	False	0	0	True	True	True	True
+tp-nr	271	plumbing	ls-files -o --exclude-standard	False	False	0	0	True	True	True	True
+tp-nr	272	plumbing	ls-files -z	False	False	0	0	True	True	True	True
+tp-nr	273	plumbing	ls-tree HEAD	False	False	0	0	True	True	True	True
+tp-nr	274	plumbing	ls-tree -r --name-only HEAD pt	False	False	0	0	True	True	True	True
+tp-nr	275	plumbing	ls-tree -l -z HEAD pt/	False	False	0	0	True	True	True	True
+tp-nr	276	plumbing	grep -n 'line' pt/a.txt	False	False	0	0	True	True	True	True
+tp-nr	277	plumbing	grep -c line	False	False	0	0	True	True	True	True
+tp-nr	278	plumbing	grep -l b-	False	False	1	1	True	True	True	True
+tp-nr	279	plumbing	grep nomatch (rc 1)	False	False	1	1	True	True	True	True
+tp-nr	280	plumbing	grep -z -e line	False	False	0	0	True	True	True	True
+tp-nr	281	plumbing	grep --no-index -n appended	False	False	0	0	True	True	True	True
+tp-nr	282	plumbing	blame pt/a.txt	False	False	0	0	True	True	True	True
+tp-nr	283	plumbing	blame -L 1,3 pt/a.txt	False	False	0	0	True	True	True	True
+tp-nr	284	plumbing	blame --porcelain pt/a.txt	False	False	0	0	True	True	True	True
+tp-nr	285	plumbing	blame -e pt/b.txt	False	False	128	128	True	True	True	True
+tp-nr	286	plumbing	cat-file -p HEAD	False	False	0	0	True	True	True	True
+tp-nr	287	plumbing	cat-file -t HEAD	False	False	0	0	True	True	True	True
+tp-nr	288	plumbing	cat-file -s HEAD	False	False	0	0	True	True	True	True
+tp-nr	289	plumbing	cat-file -e nosuch (rc 128)	False	False	128	128	True	True	True	True
+tp-nr	290	plumbing	cat-file -p HEAD^{tree}	False	False	0	0	True	True	True	True
+tp-nr	291	plumbing	hash-object pt/a.txt	False	False	0	0	True	True	True	True
+tp-nr	292	plumbing	var GIT_AUTHOR_IDENT	False	False	0	0	True	True	True	True
+tp-nr	293	plumbing	check-ignore -v	False	False	0	0	True	True	True	True
+tp-nr	294	plumbing	name-rev HEAD	False	False	0	0	True	True	True	True
+tp-nr	295	plumbing	for-each-ref	False	False	0	0	True	True	True	True
+tp-nr	296	plumbing	show-ref	False	False	0	0	True	True	True	True
+tp-nr	297	plumbing	symbolic-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	298	plumbing	merge-base HEAD m-a	False	False	0	0	True	True	True	True
+tp-nr	299	plumbing	diff-tree --stat HEAD	False	False	0	0	True	True	True	True
+tp-nr	300	plumbing	count-objects -v	False	False	0	0	True	True	True	True
+tp-nr	301	plumbing	write-tree	False	False	0	0	True	True	True	True
+tp-nr	302	plumbing	ls-files --stage pt/uni é 日本 💥.txt	False	False	0	0	True	True	True	True
+tp-nr	303	plumbing	ls-files (quotepath default)	False	False	0	0	True	True	True	True
+tp-nr	304	plumbing	-c core.quotepath=false ls-files	False	False	0	0	True	True	True	True
+tp-nr	305	stdin passthrough	hash-object --stdin (binary 256B..)	False	False	0	0	True	True	True	True
+tp-nr	306	stdin passthrough	hash-object -w --stdin (3 MiB)	False	False	0	0	True	True	True	True
+tp-nr	307	stdin passthrough	hash-object --stdin (empty)	False	False	0	0	True	True	True	True
+tp-nr	308	stdin passthrough	hash-object --stdin-paths	False	False	128	128	True	True	True	True
+tp-nr	309	stdin passthrough	cat-file --batch	False	False	0	0	True	True	True	True
+tp-nr	310	stdin passthrough	cat-file --batch-check	False	False	0	0	True	True	True	True
+tp-nr	311	stdin passthrough	update-index --index-info (stdin)	False	False	0	0	True	True	True	True
+tp-nr	312	stdin passthrough	check-ignore --stdin	False	False	0	0	True	True	True	True
+tp-nr	313	stdin passthrough	mktree (stdin)	False	False	0	0	True	True	True	True
+tp-nr	314	stdin passthrough	fast-import (stdin)	False	False	0	0	True	True	True	True
+tp-nr	315	stdin passthrough	stdin closed: hash-object --stdin	False	False	0	0	True	True	True	True
+tp-nr	316	stdin passthrough	stdin closed: git status	False	False	0	0	True	True	True	True
+tp-nr	317	stdin passthrough	stdout closed: git --version	False	False	0	0	True	True	True	True
+tp-nr	318	stdin passthrough	stdout closed: git log -1 --oneline	False	False	0	0	True	True	True	True
+tp-nr	319	stdin passthrough	stderr closed: git nosuch	False	False	0	0	True	True	True	True
+tp-nr	320	stdin passthrough	stdin+stdout+stderr closed	False	False	0	0	True	True	True	True
+tp-nr	321	stdin passthrough	SIGPIPE ignored by caller: log -p --all | head -n 1	False	False	0	0	True	True	True	True
+tp-nr	322	stdin passthrough	SIGPIPE ignored by caller: cat-file -p big blob | head -c 5	False	False	0	0	True	True	True	True
+tp-nr	323	stdin passthrough	inherited fd 9 reaches an alias shell	False	False	0	0	True	True	True	True
+tp-nr	324	stdin passthrough	argv[0] seen by git: GIT_TRACE	False	False	0	0	True	True	True	True
+tp-nr	325	stdin passthrough	stdin is a directory	False	False	0	0	True	True	True	True
+tp-nr	326	argv	rev-parse --sq-quote spaces/empty/unicode	False	False	0	0	True	True	True	True
+tp-nr	327	argv	rev-parse --sq-quote non-UTF-8 bytes	False	False	0	0	True	True	True	True
+tp-nr	328	argv	-c 'x.y=a b' config --get x.y	False	False	0	0	True	True	True	True
+tp-nr	329	argv	-C 'dir with space' (missing, error)	False	False	128	128	True	True	True	True
+tp-nr	330	argv	-C 'dir with space' rev-parse --show-toplevel	False	False	0	0	True	True	True	True
+tp-nr	331	argv	git commit -m '' (empty message, error)	False	False	1	1	True	True	True	True
+tp-nr	332	argv	alias echoing args	False	False	0	0	True	True	True	True
+tp-nr	333	argv	very long argv: 20000 args (~600 KB)	False	False	0	0	True	True	True	True
+tp-nr	334	argv	very long argv: one 500000-byte arg	False	False	0	0	True	True	True	True
+tp-nr	335	global options / env	--version	False	False	0	0	True	True	True	True
+tp-nr	336	global options / env	version --build-options	False	False	0	0	True	True	True	True
+tp-nr	337	global options / env	--exec-path	False	False	0	0	True	True	True	True
+tp-nr	338	global options / env	--html-path	False	False	0	0	True	True	True	True
+tp-nr	339	global options / env	--man-path	False	False	0	0	True	True	True	True
+tp-nr	340	global options / env	--info-path	False	False	0	0	True	True	True	True
+tp-nr	341	global options / env	(no args: usage, rc 1)	False	False	1	1	True	True	True	True
+tp-nr	342	global options / env	-C {R}/repo rev-parse --show-toplevel	False	False	0	0	True	True	True	True
+tp-nr	343	global options / env	-C nonexistent status (rc 128)	False	False	128	128	True	True	True	True
+tp-nr	344	global options / env	-C repo -C pt rev-parse --show-prefix	False	False	0	0	True	True	True	True
+tp-nr	345	global options / env	--git-dir/--work-tree status -s	False	False	0	0	True	True	True	True
+tp-nr	346	global options / env	--git-dir log -1 --oneline	False	False	0	0	True	True	True	True
+tp-nr	347	global options / env	--git-dir only (no work tree) status (rc 128)	False	False	0	0	True	True	True	True
+tp-nr	348	global options / env	--bare --git-dir remote.git log -1	False	False	0	0	True	True	True	True
+tp-nr	349	global options / env	--no-pager log -1	False	False	0	0	True	True	True	True
+tp-nr	350	global options / env	-P log -1	False	False	0	0	True	True	True	True
+tp-nr	351	global options / env	--no-optional-locks status -s	False	False	0	0	True	True	True	True
+tp-nr	352	global options / env	--literal-pathspecs ls-files 'pt/*.txt'	False	False	0	0	True	True	True	True
+tp-nr	353	global options / env	--namespace=ns rev-parse --git-dir	False	False	0	0	True	True	True	True
+tp-nr	354	global options / env	--bogus-option (rc 129)	False	False	129	129	True	True	True	True
+tp-nr	355	global options / env	-c (missing value, rc 129)	False	False	129	129	True	True	True	True
+tp-nr	356	global options / env	-C (missing value, rc 129)	False	False	129	129	True	True	True	True
+tp-nr	357	global options / env	status --nonsense (rc 129)	False	False	129	129	True	True	True	True
+tp-nr	358	global options / env	status -h (usage, rc 129)	False	False	129	129	True	True	True	True
+tp-nr	359	global options / env	unknown command frobnicate (rc 1)	False	False	1	1	True	True	True	True
+tp-nr	360	global options / env	typo: statsu (suggestion, rc 1)	False	False	1	1	True	True	True	True
+tp-nr	361	global options / env	help -a	False	False	0	0	True	True	True	True
+tp-nr	362	global options / env	help -g	False	False	0	0	True	True	True	True
+tp-nr	363	global options / env	help --config (names only)	False	False	0	0	True	True	True	True
+tp-nr	364	global options / env	not a repo: status (rc 128)	False	False	128	128	True	True	True	True
+tp-nr	365	global options / env	not a repo: rev-parse --is-inside-work-tree	False	False	128	128	True	True	True	True
+tp-nr	366	global options / env	GIT_DIR+GIT_WORK_TREE status -s	False	False	0	0	True	True	True	True
+tp-nr	367	global options / env	GIT_DIR only rev-parse --git-dir	False	False	0	0	True	True	True	True
+tp-nr	368	global options / env	GIT_INDEX_FILE alt ls-files (empty)	False	False	0	0	True	True	True	True
+tp-nr	369	global options / env	GIT_INDEX_FILE alt read-tree HEAD	False	False	0	0	True	True	True	True
+tp-nr	370	global options / env	GIT_INDEX_FILE alt ls-files | count	False	False	0	0	True	True	True	True
+tp-nr	371	global options / env	GIT_CEILING_DIRECTORIES	False	False	128	128	True	True	True	True
+tp-nr	372	global options / env	GIT_TRACE=1 rev-parse HEAD (trace lines, times normalised)	False	False	0	0	True	True	True	True
+tp-nr	373	global options / env	GIT_TRACE=1 with external git-lfs-less alias	False	False	0	0	True	True	True	True
+tp-nr	374	global options / env	GIT_EXEC_PATH set explicitly --exec-path	False	False	0	0	True	True	True	True
+tp-nr	375	global options / env	GIT_PAGER=cat log -1	False	False	0	0	True	True	True	True
+tp-nr	376	global options / env	GIT_OPTIONAL_LOCKS=0 status -s	False	False	0	0	True	True	True	True
+tp-nr	377	global options / env	env -i {GIT} --version (empty environment)	False	False	0	0	True	True	True	True
+tp-nr	378	global options / env	env -i HOME GIT -C repo rev-parse HEAD	False	False	0	0	True	True	True	True
+tp-nr	379	global options / env	cwd deleted: git status	False	False	0	0	True	True	True	True
+tp-nr	380	global options / env	shell alias calls git via PATH	False	False	0	0	True	True	True	True
+tp-nr	381	global options / env	alias to builtin (alias.wl = worktree list)	False	False	0	0	True	True	True	True
+tp-nr	382	global options / env	alias.x status -sb	False	False	0	0	True	True	True	True
+tp-nr	383	global options / env	alias chain with args	False	False	0	0	True	True	True	True
+tp-nr	384	patch: format-patch/apply/am	format-patch -n -o patches HEAD~3	False	False	0	0	True	True	True	True
+tp-nr	385	patch: format-patch/apply/am	format-patch --stdout -1	False	False	0	0	True	True	True	True
+tp-nr	386	patch: format-patch/apply/am	export diff for apply	False	False	0	0	True	True	True	True
+tp-nr	387	patch: format-patch/apply/am	apply --check (already applied, rc 1)	False	False	1	1	True	True	True	True
+tp-nr	388	patch: format-patch/apply/am	apply -R --check	False	False	0	0	True	True	True	True
+tp-nr	389	patch: format-patch/apply/am	apply -R --stat	False	False	0	0	True	True	True	True
+tp-nr	390	patch: format-patch/apply/am	apply -R (stdin)	False	False	0	0	True	True	True	True
+tp-nr	391	patch: format-patch/apply/am	checkout -- . (undo apply)	False	False	0	0	True	True	True	True
+tp-nr	392	patch: format-patch/apply/am	am: re-apply HEAD's patch on a topic branch	False	False	0	0	True	True	True	True
+tp-nr	393	patch: format-patch/apply/am	am --abort (nothing, rc 128)	False	False	128	128	True	True	True	True
+tp-nr	394	patch: format-patch/apply/am	am (stdin mbox)	False	False	0	0	True	True	True	True
+tp-nr	395	bisect	bisect start bis (bad) HEAD~?	False	False	0	0	True	True	True	True
+tp-nr	396	bisect	bisect run: ! test -e pt/bad	False	False	0	0	True	True	True	True
+tp-nr	397	bisect	bisect log	False	False	0	0	True	True	True	True
+tp-nr	398	bisect	bisect reset	False	False	0	0	True	True	True	True
+tp-nr	399	submodule	submodule status (none)	False	False	0	0	True	True	True	True
+tp-nr	400	submodule	submodule add (file protocol allowed)	False	False	0	0	True	True	True	True
+tp-nr	401	submodule	submodule status	False	False	0	0	True	True	True	True
+tp-nr	402	submodule	commit .gitmodules	False	False	0	0	True	True	True	True
+tp-nr	403	submodule	submodule foreach	False	False	0	0	True	True	True	True
+tp-nr	404	submodule	submodule update --init	False	False	0	0	True	True	True	True
+tp-nr	405	submodule	submodule deinit -f sub	False	False	0	0	True	True	True	True
+tp-nr	406	submodule	status after submodule	False	False	0	0	True	True	True	True
+tp-nr	407	credential	credential fill (local helper)	False	False	0	0	True	True	True	True
+tp-nr	408	credential	credential approve	False	False	0	0	True	True	True	True
+tp-nr	409	credential	credential reject	False	False	0	0	True	True	True	True
+tp-nr	410	credential	credential fill (no helper, prompts disabled, rc 128)	False	False	128	128	True	True	True	True
+tp-nr	411	pipe/pager/SIGPIPE	git show HEAD:pt/big.txt | head -c 5	False	False	0	0	True	True	True	True
+tp-nr	412	pipe/pager/SIGPIPE	git cat-file -p <big blob> | head -n 1	False	False	0	0	True	True	True	True
+tp-nr	413	pipe/pager/SIGPIPE	git log -p --all | head -n 1	False	False	0	0	True	True	True	True
+tp-nr	414	pipe/pager/SIGPIPE	git grep -n . (big) | head -n 1	False	False	0	0	True	True	True	True
+tp-nr	415	pipe/pager/SIGPIPE	git archive HEAD | head -c 10	False	False	0	0	True	True	True	True
+tp-nr	416	pipe/pager/SIGPIPE	git rev-list --objects --all | head -n 1	False	False	0	0	True	True	True	True
+tp-nr	417	pipe/pager/SIGPIPE	git show big | head -n 1 (stderr kept)	False	False	0	0	True	True	True	True
+tp-nr	418	pipe/pager/SIGPIPE	pty: core.pager='head -n 2' git log -p (SIGPIPE to git)	False	False	-13	-13	True	True	True	True
+tp-nr	419	pipe/pager/SIGPIPE	pty: pager script git log -3 (pager spawned by git)	False	False	0	0	True	True	True	True
+tp-nr	420	pipe/pager/SIGPIPE	pty: git status (colour/tty path)	False	False	0	0	True	True	True	True
+tp-nr	421	signals	SIGINT to process group: alias '!sleep 20'	False	False	-2	-2	True	True	True	True
+tp-nr	422	signals	SIGINT to git pid only: alias '!sleep 20'	False	False	-9	-9	True	True	True	True
+tp-nr	423	signals	SIGTERM to process group: alias '!sleep 20'	False	False	-15	-15	True	True	True	True
+tp-nr	424	signals	SIGTERM to git pid only: alias '!sleep 20'	False	False	-15	-15	True	True	True	True
+tp-nr	425	signals	SIGINT to process group: hash-object --stdin blocked on stdin	False	False	-2	-2	True	True	True	True
+tp-nr	426	signals	SIGINT to pid only: hash-object --stdin blocked on stdin	False	False	-2	-2	True	True	True	True
+tp-nr	427	signals	SIGTERM to pid: hash-object --stdin	False	False	-15	-15	True	True	True	True
+tp-nr	428	signals	prepare change for signalled commit	False	False	0	0	True	True	True	True
+tp-nr	429	signals	SIGINT to process group: commit with sleeping pre-commit hook	False	False	-2	-2	True	True	True	True
+tp-nr	430	signals	after signalled commit: index.lock present?	False	False	0	0	True	True	True	True
+tp-nr	431	signals	SIGINT to process group: commit with sleeping editor	False	False	-2	-2	True	True	True	True
+tp-nr	432	signals	after signalled editor commit: cleanup	False	False	0	0	True	True	True	True
+tp-nr	433	signals	SIGTERM to pid, caller had SIGTERM BLOCKED (signal mask inherited?): hash-object --stdin	False	False	-9	-9	True	True	True	True
+tp-nr	434	signals	SIGINT to pid, caller had SIGINT IGNORED: hash-object --stdin	False	False	-9	-9	True	True	True	True
+tp-nr	435	signals	SIGTERM to pid, caller had SIGTERM IGNORED: hash-object --stdin	False	False	-9	-9	True	True	True	True
+tp-nr	436	worktree	worktree list (before adds)	False	False	0	0	True	True	True	True
+tp-nr	437	worktree	worktree list --porcelain (before adds)	False	False	0	0	True	True	True	True
+tp-nr	438	worktree	worktree list -v (before adds)	False	False	0	0	True	True	True	True
+tp-nr	439	worktree	worktree list --porcelain -z (before adds)	False	False	0	0	True	True	True	True
+tp-nr	440	worktree	worktree add -b w1 <path>	False	False	0	0	True	True	True	True
+tp-nr	441	worktree	worktree add --detach <path>	False	False	0	0	True	True	True	True
+tp-nr	442	worktree	worktree add <path> (auto branch)	False	False	0	0	True	True	True	True
+tp-nr	443	worktree	worktree add -b w4 <path> HEAD~1	False	False	0	0	True	True	True	True
+tp-nr	444	worktree	worktree add --detach <path> <tag>	False	False	0	0	True	True	True	True
+tp-nr	445	worktree	worktree add -d <path> <branch>	False	False	0	0	True	True	True	True
+tp-nr	446	worktree	worktree add <path> <existing branch>	False	False	0	0	True	True	True	True
+tp-nr	447	worktree	worktree add -B w1 (reset branch)	False	False	0	0	True	True	True	True
+tp-nr	448	worktree	worktree add --force <path> (checked-out branch)	False	False	0	0	True	True	True	True
+tp-nr	449	worktree	worktree add --no-checkout -b w10	False	False	0	0	True	True	True	True
+tp-nr	450	worktree	worktree add --lock -b w11	False	False	0	0	True	True	True	True
+tp-nr	451	worktree	worktree add -q -b w12	False	False	0	0	True	True	True	True
+tp-nr	452	worktree	worktree add --track -b w13 origin/BR	False	False	0	0	True	True	True	True
+tp-nr	453	worktree	worktree add -b w14 <path> origin/BR (remote-tracking start)	False	False	0	0	True	True	True	True
+tp-nr	454	worktree	worktree add --orphan -b w15	False	False	0	0	True	True	True	True
+tp-nr	455	worktree	worktree add relative path ../x (cwd=repo)	False	False	0	0	True	True	True	True
+tp-nr	456	worktree	worktree add path with spaces + unicode	False	False	0	0	True	True	True	True
+tp-nr	457	worktree	worktree add -b w18 --end-of-options style: -- path	False	False	0	0	True	True	True	True
+tp-nr	458	worktree	worktree -C repo worktree add -b w19 <abs path>	False	False	0	0	True	True	True	True
+tp-nr	459	worktree	worktree -c core.hooksPath=/dev/null worktree add -b w20	False	False	0	0	True	True	True	True
+tp-nr	460	worktree	worktree add -b w1 again (branch exists, error)	False	False	255	255	True	True	True	True
+tp-nr	461	worktree	worktree add <existing path> (error 128)	False	False	128	128	True	True	True	True
+tp-nr	462	worktree	worktree add -b w23 <path> nosuchrev (error 128)	False	False	128	128	True	True	True	True
+tp-nr	463	worktree	worktree add (no path, usage rc 129)	False	False	129	129	True	True	True	True
+tp-nr	464	worktree	worktree add <path> checked-out branch (error 128)	False	False	128	128	True	True	True	True
+tp-nr	465	worktree	worktree add -b '' <path> (empty branch name)	False	False	255	255	True	True	True	True
+tp-nr	466	worktree	worktree add -b bad..name <path> (invalid ref)	False	False	255	255	True	True	True	True
+tp-nr	467	worktree	worktree add from inside a linked worktree (cwd=wt-1)	False	False	0	0	True	True	True	True
+tp-nr	468	worktree	GIT_DIR set: worktree add -b w28	False	False	0	0	True	True	True	True
+tp-nr	469	worktree	worktree add --detach with explicit HEAD	False	False	0	0	True	True	True	True
+tp-nr	470	worktree	worktree list --porcelain	False	False	0	0	True	True	True	True
+tp-nr	471	worktree	worktree list	False	False	0	0	True	True	True	True
+tp-nr	472	worktree	worktree lock --reason r wt-2	False	False	0	0	True	True	True	True
+tp-nr	473	worktree	worktree list -v (locked)	False	False	0	0	True	True	True	True
+tp-nr	474	worktree	worktree remove locked (error)	False	False	128	128	True	True	True	True
+tp-nr	475	worktree	worktree unlock wt-2	False	False	0	0	True	True	True	True
+tp-nr	476	worktree	worktree move wt-2 wt-2m	False	False	0	0	True	True	True	True
+tp-nr	477	worktree	worktree remove wt-2m	False	False	128	128	True	True	True	True
+tp-nr	478	worktree	dirty a worktree (untracked file in wt-1)	False	False	0	0	True	True	True	True
+tp-nr	479	worktree	worktree remove (dirty, error)	False	False	128	128	True	True	True	True
+tp-nr	480	worktree	worktree remove --force wt-4	False	False	0	0	True	True	True	True
+tp-nr	481	worktree	worktree prune -n -v (dry)	False	False	0	0	True	True	True	True
+tp-nr	482	worktree	worktree repair	False	False	0	0	True	True	True	True
+tp-nr	483	worktree	rm -rf wt-3 then worktree prune -v	False	False	0	0	True	True	True	True
+tp-nr	484	worktree	wt-1 manifest (files, modes, hashes, .git file)	False	False	0	0	True	True	True	True
+tp-nr	485	worktree	wt-1: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	486	worktree	wt-1: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	487	worktree	wt-1: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	488	worktree	wt-1: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	489	worktree	wt-1: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	490	worktree	wt-1: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	491	worktree	wt-7 manifest (files, modes, hashes, .git file)	False	False	0	0	True	True	True	True
+tp-nr	492	worktree	wt-7: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	493	worktree	wt-7: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	494	worktree	wt-7: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	495	worktree	wt-7: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	496	worktree	wt-7: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	497	worktree	wt-7: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	498	worktree	wt-13 manifest (files, modes, hashes, .git file)	False	False	0	0	True	True	True	True
+tp-nr	499	worktree	wt-13: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	500	worktree	wt-13: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	501	worktree	wt-13: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	502	worktree	wt-13: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	503	worktree	wt-13: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	504	worktree	wt-13: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	505	worktree	wt-14 manifest (files, modes, hashes, .git file)	False	False	0	0	True	True	True	True
+tp-nr	506	worktree	wt-14: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	507	worktree	wt-14: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	508	worktree	wt-14: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	509	worktree	wt-14: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	510	worktree	wt-14: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	511	worktree	wt-14: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	512	worktree	wt-16 manifest (files, modes, hashes, .git file)	False	False	0	0	True	True	True	True
+tp-nr	513	worktree	wt-16: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	514	worktree	wt-16: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	515	worktree	wt-16: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	516	worktree	wt-16: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	517	worktree	wt-16: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	518	worktree	wt-16: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	519	worktree	wt-29 manifest (files, modes, hashes, .git file)	False	False	0	0	True	True	True	True
+tp-nr	520	worktree	wt-29: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	521	worktree	wt-29: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	522	worktree	wt-29: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	523	worktree	wt-29: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	524	worktree	wt-29: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	525	worktree	wt-29: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	526	worktree	hook log of the worktree add runs: post-checkout invocations	False	False	0	0	True	True	True	True
+tp-nr	527	worktree: special repository states	main dirty: modify tracked file	False	False	0	0	True	True	True	True
+tp-nr	528	worktree: special repository states	main dirty: untracked + ignored	False	False	0	0	True	True	True	True
+tp-nr	529	worktree: special repository states	main dirty: ignored	False	False	0	0	True	True	True	True
+tp-nr	530	worktree: special repository states	worktree add -b dirty1 (main is dirty)	False	False	0	0	True	True	True	True
+tp-nr	531	worktree: special repository states	wt-d1 manifest	False	False	0	0	True	True	True	True
+tp-nr	532	worktree: special repository states	wt-d1: status -s	False	False	0	0	True	True	True	True
+tp-nr	533	worktree: special repository states	wt-d1: diff HEAD --stat	False	False	0	0	True	True	True	True
+tp-nr	534	worktree: special repository states	checkout -- . (clean main)	False	False	0	0	True	True	True	True
+tp-nr	535	worktree: special repository states	stage skip-worktree + assume-unchanged on main	False	False	0	0	True	True	True	True
+tp-nr	536	worktree: special repository states	wt-f1 manifest	False	False	0	0	True	True	True	True
+tp-nr	537	worktree: special repository states	submodule present in main: worktree add -b sm1	False	False	0	0	True	True	True	True
+tp-nr	538	worktree: special repository states	wt-sm manifest (submodule dir state)	False	False	0	0	True	True	True	True
+tp-nr	539	worktree: special repository states	wt-sm: status -s	False	False	0	0	True	True	True	True
+tp-nr	540	worktree: special repository states	sparse repo: worktree add -b sp1	False	False	0	0	True	True	True	True
+tp-nr	541	worktree: special repository states	wt-sp manifest (sparse repo)	False	False	0	0	True	True	True	True
+tp-nr	542	worktree: special repository states	wt-sp: sparse-checkout list	False	False	0	0	True	True	True	True
+tp-nr	543	worktree: special repository states	wt-sp: status -s	False	False	0	0	True	True	True	True
+tp-nr	544	worktree: special repository states	core.hooksPath hook + worktree add	False	False	0	0	True	True	True	True
+tp-nr	545	worktree: special repository states	worktree add with extensions.worktreeConfig + per-worktree config	False	False	0	0	True	True	True	True
+tp-nr	546	worktree: clone path (hooks installed)	hooks installed: worktree list (before)	False	False	0	0	True	True	True	True
+tp-nr	547	worktree: clone path (hooks installed)	hooks installed: status --porcelain=v2 -b (before)	False	False	0	0	True	True	True	True
+tp-nr	548	worktree: clone path (hooks installed)	hooks installed: worktree add -b c1 <abs path>	False	False	0	0	True	True	True	True
+tp-nr	549	worktree: clone path (hooks installed)	hooks installed: worktree add --detach <abs path>	False	False	0	0	True	True	True	True
+tp-nr	550	worktree: clone path (hooks installed)	hooks installed: worktree add <abs path> (auto branch)	False	False	0	0	True	True	True	True
+tp-nr	551	worktree: clone path (hooks installed)	hooks installed: worktree add -b c4 <path> HEAD~1	False	False	0	0	True	True	True	True
+tp-nr	552	worktree: clone path (hooks installed)	hooks installed: worktree add --detach <path> HEAD	False	False	0	0	True	True	True	True
+tp-nr	553	worktree: clone path (hooks installed)	hooks installed: worktree add -d <path> <branch name as commit>	False	False	0	0	True	True	True	True
+tp-nr	554	worktree: clone path (hooks installed)	hooks installed: worktree add -b c7 relative path (../<name>)	False	False	0	0	True	True	True	True
+tp-nr	555	worktree: clone path (hooks installed)	hooks installed: worktree -C <repo> worktree add -b c8	False	False	0	0	True	True	True	True
+tp-nr	556	worktree: clone path (hooks installed)	hooks installed: worktree add -b c9 path with space and unicode	False	False	0	0	True	True	True	True
+tp-nr	557	worktree: clone path (hooks installed)	hooks installed: worktree add -b c1 again (branch exists)	False	False	255	255	True	True	True	True
+tp-nr	558	worktree: clone path (hooks installed)	hooks installed: worktree add onto an existing path	False	False	128	128	True	True	True	True
+tp-nr	559	worktree: clone path (hooks installed)	hooks installed: worktree add -b cx3 <path> nosuchrev	False	False	128	128	True	True	True	True
+tp-nr	560	worktree: clone path (hooks installed)	hooks installed: worktree add from inside a linked worktree	False	False	0	0	True	True	True	True
+tp-nr	561	worktree: clone path (hooks installed)	hooks installed: cw-1 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+tp-nr	562	worktree: clone path (hooks installed)	hooks installed: cw-1: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	563	worktree: clone path (hooks installed)	hooks installed: cw-1: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	564	worktree: clone path (hooks installed)	hooks installed: cw-1: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	565	worktree: clone path (hooks installed)	hooks installed: cw-1: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	566	worktree: clone path (hooks installed)	hooks installed: cw-1: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	567	worktree: clone path (hooks installed)	hooks installed: cw-1: fsck	False	False	0	0	True	True	True	True
+tp-nr	568	worktree: clone path (hooks installed)	hooks installed: cw-1: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	569	worktree: clone path (hooks installed)	hooks installed: cw-2 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+tp-nr	570	worktree: clone path (hooks installed)	hooks installed: cw-2: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	571	worktree: clone path (hooks installed)	hooks installed: cw-2: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	572	worktree: clone path (hooks installed)	hooks installed: cw-2: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	573	worktree: clone path (hooks installed)	hooks installed: cw-2: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	574	worktree: clone path (hooks installed)	hooks installed: cw-2: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	575	worktree: clone path (hooks installed)	hooks installed: cw-2: fsck	False	False	0	0	True	True	True	True
+tp-nr	576	worktree: clone path (hooks installed)	hooks installed: cw-2: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	577	worktree: clone path (hooks installed)	hooks installed: cw-3 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+tp-nr	578	worktree: clone path (hooks installed)	hooks installed: cw-3: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	579	worktree: clone path (hooks installed)	hooks installed: cw-3: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	580	worktree: clone path (hooks installed)	hooks installed: cw-3: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	581	worktree: clone path (hooks installed)	hooks installed: cw-3: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	582	worktree: clone path (hooks installed)	hooks installed: cw-3: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	583	worktree: clone path (hooks installed)	hooks installed: cw-3: fsck	False	False	0	0	True	True	True	True
+tp-nr	584	worktree: clone path (hooks installed)	hooks installed: cw-3: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	585	worktree: clone path (hooks installed)	hooks installed: cw-4 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+tp-nr	586	worktree: clone path (hooks installed)	hooks installed: cw-4: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	587	worktree: clone path (hooks installed)	hooks installed: cw-4: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	588	worktree: clone path (hooks installed)	hooks installed: cw-4: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	589	worktree: clone path (hooks installed)	hooks installed: cw-4: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	590	worktree: clone path (hooks installed)	hooks installed: cw-4: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	591	worktree: clone path (hooks installed)	hooks installed: cw-4: fsck	False	False	0	0	True	True	True	True
+tp-nr	592	worktree: clone path (hooks installed)	hooks installed: cw-4: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	593	worktree: clone path (hooks installed)	hooks installed: cw-10 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+tp-nr	594	worktree: clone path (hooks installed)	hooks installed: cw-10: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	595	worktree: clone path (hooks installed)	hooks installed: cw-10: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	596	worktree: clone path (hooks installed)	hooks installed: cw-10: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	597	worktree: clone path (hooks installed)	hooks installed: cw-10: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	598	worktree: clone path (hooks installed)	hooks installed: cw-10: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	599	worktree: clone path (hooks installed)	hooks installed: cw-10: fsck	False	False	0	0	True	True	True	True
+tp-nr	600	worktree: clone path (hooks installed)	hooks installed: cw-10: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	601	worktree: clone path (hooks installed)	hooks installed: cw-9 é 日本 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+tp-nr	602	worktree: clone path (hooks installed)	hooks installed: cw-9 é 日本: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	603	worktree: clone path (hooks installed)	hooks installed: cw-9 é 日本: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	604	worktree: clone path (hooks installed)	hooks installed: cw-9 é 日本: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	605	worktree: clone path (hooks installed)	hooks installed: cw-9 é 日本: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	606	worktree: clone path (hooks installed)	hooks installed: cw-9 é 日本: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	607	worktree: clone path (hooks installed)	hooks installed: cw-9 é 日本: fsck	False	False	0	0	True	True	True	True
+tp-nr	608	worktree: clone path (hooks installed)	hooks installed: cw-9 é 日本: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	609	worktree: clone path (hooks installed)	hooks installed: dirty main (modify tracked file, untracked, ignored)	False	False	0	0	True	True	True	True
+tp-nr	610	worktree: clone path (hooks installed)	hooks installed: status -s (dirty main)	False	False	0	0	True	True	True	True
+tp-nr	611	worktree: clone path (hooks installed)	hooks installed: worktree add -b c11 (main is dirty)	False	False	0	0	True	True	True	True
+tp-nr	612	worktree: clone path (hooks installed)	hooks installed: cw-11 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+tp-nr	613	worktree: clone path (hooks installed)	hooks installed: cw-11: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	614	worktree: clone path (hooks installed)	hooks installed: cw-11: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	615	worktree: clone path (hooks installed)	hooks installed: cw-11: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	616	worktree: clone path (hooks installed)	hooks installed: cw-11: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	617	worktree: clone path (hooks installed)	hooks installed: cw-11: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	618	worktree: clone path (hooks installed)	hooks installed: cw-11: fsck	False	False	0	0	True	True	True	True
+tp-nr	619	worktree: clone path (hooks installed)	hooks installed: cw-11: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	620	worktree: clone path (hooks installed)	hooks installed: status -s (main still dirty after the add)	False	False	0	0	True	True	True	True
+tp-nr	621	worktree: clone path (hooks installed)	hooks installed: diff --stat (main still dirty)	False	False	0	0	True	True	True	True
+tp-nr	622	worktree: clone path (hooks installed)	hooks installed: skip-worktree + assume-unchanged on main files, then add	False	False	0	0	True	True	True	True
+tp-nr	623	worktree: clone path (hooks installed)	hooks installed: cw-12 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+tp-nr	624	worktree: clone path (hooks installed)	hooks installed: cw-12: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	625	worktree: clone path (hooks installed)	hooks installed: cw-12: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	626	worktree: clone path (hooks installed)	hooks installed: cw-12: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	627	worktree: clone path (hooks installed)	hooks installed: cw-12: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	628	worktree: clone path (hooks installed)	hooks installed: cw-12: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	629	worktree: clone path (hooks installed)	hooks installed: cw-12: fsck	False	False	0	0	True	True	True	True
+tp-nr	630	worktree: clone path (hooks installed)	hooks installed: cw-12: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	631	worktree: clone path (hooks installed)	hooks installed: undo skip-worktree/assume-unchanged	False	False	0	0	True	True	True	True
+tp-nr	632	worktree: clone path (hooks installed)	hooks installed: worktree list --porcelain	False	False	0	0	True	True	True	True
+tp-nr	633	worktree: clone path (hooks installed)	hooks installed: worktree list -v	False	False	0	0	True	True	True	True
+tp-nr	634	worktree: clone path (hooks installed)	hooks installed: worktree lock --reason r	False	False	0	0	True	True	True	True
+tp-nr	635	worktree: clone path (hooks installed)	hooks installed: worktree remove locked (error)	False	False	128	128	True	True	True	True
+tp-nr	636	worktree: clone path (hooks installed)	hooks installed: worktree unlock	False	False	0	0	True	True	True	True
+tp-nr	637	worktree: clone path (hooks installed)	hooks installed: worktree move	False	False	0	0	True	True	True	True
+tp-nr	638	worktree: clone path (hooks installed)	hooks installed: worktree remove (clean worktree)	False	False	0	0	True	True	True	True
+tp-nr	639	worktree: clone path (hooks installed)	hooks installed: dirty a worktree (untracked file)	False	False	0	0	True	True	True	True
+tp-nr	640	worktree: clone path (hooks installed)	hooks installed: worktree remove dirty (error)	False	False	128	128	True	True	True	True
+tp-nr	641	worktree: clone path (hooks installed)	hooks installed: worktree remove --force	False	False	0	0	True	True	True	True
+tp-nr	642	worktree: clone path (hooks installed)	hooks installed: rm -rf a worktree then worktree prune -v	False	False	0	0	True	True	True	True
+tp-nr	643	worktree: clone path (hooks installed)	hooks installed: worktree repair	False	False	0	0	True	True	True	True
+tp-nr	644	worktree: clone path (hooks installed)	hooks installed: worktree list --porcelain (after lifecycle)	False	False	0	0	True	True	True	True
+tp-nr	645	worktree: clone path (hooks installed)	hooks installed: branch --list	False	False	0	0	True	True	True	True
+tp-nr	646	worktree: clone path (hooks installed)	hooks installed: fsck --full	False	False	0	0	True	True	True	True
+tp-nr	647	worktree: clone path (hooks installed)	hooks installed: gc --prune=now --quiet	False	False	0	0	True	True	True	True
+tp-nr	648	worktree: clone path (hooks installed)	hooks installed: fsck --full (after gc)	False	False	0	0	True	True	True	True
+tp-nr	649	worktree: clone path (hooks installed)	hooks installed: .git dir manifest (excl objects, index, treepool contents)	False	False	0	0	False	True	True	False
+tp-nr	650	worktree: clone path (no hooks)	no hooks: worktree list (before)	False	False	0	0	True	True	True	True
+tp-nr	651	worktree: clone path (no hooks)	no hooks: status --porcelain=v2 -b (before)	False	False	0	0	True	True	True	True
+tp-nr	652	worktree: clone path (no hooks)	no hooks: worktree add -b c1 <abs path>	False	False	0	0	True	True	True	True
+tp-nr	653	worktree: clone path (no hooks)	no hooks: worktree add --detach <abs path>	False	False	0	0	True	True	True	True
+tp-nr	654	worktree: clone path (no hooks)	no hooks: worktree add <abs path> (auto branch)	False	False	0	0	True	True	True	True
+tp-nr	655	worktree: clone path (no hooks)	no hooks: worktree add -b c4 <path> HEAD~1	False	False	0	0	True	True	True	True
+tp-nr	656	worktree: clone path (no hooks)	no hooks: worktree add --detach <path> HEAD	False	False	0	0	True	True	True	True
+tp-nr	657	worktree: clone path (no hooks)	no hooks: worktree add -d <path> <branch name as commit>	False	False	0	0	True	True	True	True
+tp-nr	658	worktree: clone path (no hooks)	no hooks: worktree add -b c7 relative path (../<name>)	False	False	0	0	True	True	True	True
+tp-nr	659	worktree: clone path (no hooks)	no hooks: worktree -C <repo> worktree add -b c8	False	False	0	0	True	True	True	True
+tp-nr	660	worktree: clone path (no hooks)	no hooks: worktree add -b c9 path with space and unicode	False	False	0	0	True	True	True	True
+tp-nr	661	worktree: clone path (no hooks)	no hooks: worktree add -b c1 again (branch exists)	False	False	255	255	True	True	True	True
+tp-nr	662	worktree: clone path (no hooks)	no hooks: worktree add onto an existing path	False	False	128	128	True	True	True	True
+tp-nr	663	worktree: clone path (no hooks)	no hooks: worktree add -b cx3 <path> nosuchrev	False	False	128	128	True	True	True	True
+tp-nr	664	worktree: clone path (no hooks)	no hooks: worktree add from inside a linked worktree	False	False	0	0	True	True	True	True
+tp-nr	665	worktree: clone path (no hooks)	no hooks: nh-1 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+tp-nr	666	worktree: clone path (no hooks)	no hooks: nh-1: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	667	worktree: clone path (no hooks)	no hooks: nh-1: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	668	worktree: clone path (no hooks)	no hooks: nh-1: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	669	worktree: clone path (no hooks)	no hooks: nh-1: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	670	worktree: clone path (no hooks)	no hooks: nh-1: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	671	worktree: clone path (no hooks)	no hooks: nh-1: fsck	False	False	0	0	True	True	True	True
+tp-nr	672	worktree: clone path (no hooks)	no hooks: nh-1: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	673	worktree: clone path (no hooks)	no hooks: nh-2 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+tp-nr	674	worktree: clone path (no hooks)	no hooks: nh-2: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	675	worktree: clone path (no hooks)	no hooks: nh-2: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	676	worktree: clone path (no hooks)	no hooks: nh-2: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	677	worktree: clone path (no hooks)	no hooks: nh-2: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	678	worktree: clone path (no hooks)	no hooks: nh-2: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	679	worktree: clone path (no hooks)	no hooks: nh-2: fsck	False	False	0	0	True	True	True	True
+tp-nr	680	worktree: clone path (no hooks)	no hooks: nh-2: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	681	worktree: clone path (no hooks)	no hooks: nh-3 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+tp-nr	682	worktree: clone path (no hooks)	no hooks: nh-3: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	683	worktree: clone path (no hooks)	no hooks: nh-3: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	684	worktree: clone path (no hooks)	no hooks: nh-3: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	685	worktree: clone path (no hooks)	no hooks: nh-3: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	686	worktree: clone path (no hooks)	no hooks: nh-3: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	687	worktree: clone path (no hooks)	no hooks: nh-3: fsck	False	False	0	0	True	True	True	True
+tp-nr	688	worktree: clone path (no hooks)	no hooks: nh-3: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	689	worktree: clone path (no hooks)	no hooks: nh-4 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+tp-nr	690	worktree: clone path (no hooks)	no hooks: nh-4: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	691	worktree: clone path (no hooks)	no hooks: nh-4: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	692	worktree: clone path (no hooks)	no hooks: nh-4: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	693	worktree: clone path (no hooks)	no hooks: nh-4: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	694	worktree: clone path (no hooks)	no hooks: nh-4: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	695	worktree: clone path (no hooks)	no hooks: nh-4: fsck	False	False	0	0	True	True	True	True
+tp-nr	696	worktree: clone path (no hooks)	no hooks: nh-4: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	697	worktree: clone path (no hooks)	no hooks: nh-10 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+tp-nr	698	worktree: clone path (no hooks)	no hooks: nh-10: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	699	worktree: clone path (no hooks)	no hooks: nh-10: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	700	worktree: clone path (no hooks)	no hooks: nh-10: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	701	worktree: clone path (no hooks)	no hooks: nh-10: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	702	worktree: clone path (no hooks)	no hooks: nh-10: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	703	worktree: clone path (no hooks)	no hooks: nh-10: fsck	False	False	0	0	True	True	True	True
+tp-nr	704	worktree: clone path (no hooks)	no hooks: nh-10: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	705	worktree: clone path (no hooks)	no hooks: nh-9 é 日本 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+tp-nr	706	worktree: clone path (no hooks)	no hooks: nh-9 é 日本: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	707	worktree: clone path (no hooks)	no hooks: nh-9 é 日本: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	708	worktree: clone path (no hooks)	no hooks: nh-9 é 日本: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	709	worktree: clone path (no hooks)	no hooks: nh-9 é 日本: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	710	worktree: clone path (no hooks)	no hooks: nh-9 é 日本: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	711	worktree: clone path (no hooks)	no hooks: nh-9 é 日本: fsck	False	False	0	0	True	True	True	True
+tp-nr	712	worktree: clone path (no hooks)	no hooks: nh-9 é 日本: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	713	worktree: clone path (no hooks)	no hooks: dirty main (modify tracked file, untracked, ignored)	False	False	0	0	True	True	True	True
+tp-nr	714	worktree: clone path (no hooks)	no hooks: status -s (dirty main)	False	False	0	0	True	True	True	True
+tp-nr	715	worktree: clone path (no hooks)	no hooks: worktree add -b c11 (main is dirty)	False	False	0	0	True	True	True	True
+tp-nr	716	worktree: clone path (no hooks)	no hooks: nh-11 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+tp-nr	717	worktree: clone path (no hooks)	no hooks: nh-11: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	718	worktree: clone path (no hooks)	no hooks: nh-11: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	719	worktree: clone path (no hooks)	no hooks: nh-11: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	720	worktree: clone path (no hooks)	no hooks: nh-11: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	721	worktree: clone path (no hooks)	no hooks: nh-11: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	722	worktree: clone path (no hooks)	no hooks: nh-11: fsck	False	False	0	0	True	True	True	True
+tp-nr	723	worktree: clone path (no hooks)	no hooks: nh-11: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	724	worktree: clone path (no hooks)	no hooks: status -s (main still dirty after the add)	False	False	0	0	True	True	True	True
+tp-nr	725	worktree: clone path (no hooks)	no hooks: diff --stat (main still dirty)	False	False	0	0	True	True	True	True
+tp-nr	726	worktree: clone path (no hooks)	no hooks: skip-worktree + assume-unchanged on main files, then add	False	False	0	0	True	True	True	True
+tp-nr	727	worktree: clone path (no hooks)	no hooks: nh-12 manifest (files, modes, hashes)	False	False	0	0	True	True	True	True
+tp-nr	728	worktree: clone path (no hooks)	no hooks: nh-12: status --porcelain=v2 -b	False	False	0	0	True	True	True	True
+tp-nr	729	worktree: clone path (no hooks)	no hooks: nh-12: ls-files -s	False	False	0	0	True	True	True	True
+tp-nr	730	worktree: clone path (no hooks)	no hooks: nh-12: reflog HEAD	False	False	0	0	True	True	True	True
+tp-nr	731	worktree: clone path (no hooks)	no hooks: nh-12: rev-parse --git-dir --git-common-dir --abbrev-ref HEAD	False	False	0	0	True	True	True	True
+tp-nr	732	worktree: clone path (no hooks)	no hooks: nh-12: config --list --worktree	False	False	128	128	True	True	True	True
+tp-nr	733	worktree: clone path (no hooks)	no hooks: nh-12: fsck	False	False	0	0	True	True	True	True
+tp-nr	734	worktree: clone path (no hooks)	no hooks: nh-12: .git/worktrees admin files	False	False	0	0	True	True	True	True
+tp-nr	735	worktree: clone path (no hooks)	no hooks: undo skip-worktree/assume-unchanged	False	False	0	0	True	True	True	True
+tp-nr	736	worktree: clone path (no hooks)	no hooks: worktree list --porcelain	False	False	0	0	True	True	True	True
+tp-nr	737	worktree: clone path (no hooks)	no hooks: worktree list -v	False	False	0	0	True	True	True	True
+tp-nr	738	worktree: clone path (no hooks)	no hooks: worktree lock --reason r	False	False	0	0	True	True	True	True
+tp-nr	739	worktree: clone path (no hooks)	no hooks: worktree remove locked (error)	False	False	128	128	True	True	True	True
+tp-nr	740	worktree: clone path (no hooks)	no hooks: worktree unlock	False	False	0	0	True	True	True	True
+tp-nr	741	worktree: clone path (no hooks)	no hooks: worktree move	False	False	0	0	True	True	True	True
+tp-nr	742	worktree: clone path (no hooks)	no hooks: worktree remove (clean worktree)	False	False	0	0	True	True	True	True
+tp-nr	743	worktree: clone path (no hooks)	no hooks: dirty a worktree (untracked file)	False	False	0	0	True	True	True	True
+tp-nr	744	worktree: clone path (no hooks)	no hooks: worktree remove dirty (error)	False	False	128	128	True	True	True	True
+tp-nr	745	worktree: clone path (no hooks)	no hooks: worktree remove --force	False	False	0	0	True	True	True	True
+tp-nr	746	worktree: clone path (no hooks)	no hooks: rm -rf a worktree then worktree prune -v	False	False	0	0	True	True	True	True
+tp-nr	747	worktree: clone path (no hooks)	no hooks: worktree repair	False	False	0	0	True	True	True	True
+tp-nr	748	worktree: clone path (no hooks)	no hooks: worktree list --porcelain (after lifecycle)	False	False	0	0	True	True	True	True
+tp-nr	749	worktree: clone path (no hooks)	no hooks: branch --list	False	False	0	0	True	True	True	True
+tp-nr	750	worktree: clone path (no hooks)	no hooks: fsck --full	False	False	0	0	True	True	True	True
+tp-nr	751	worktree: clone path (no hooks)	no hooks: gc --prune=now --quiet	False	False	0	0	True	True	True	True
+tp-nr	752	worktree: clone path (no hooks)	no hooks: fsck --full (after gc)	False	False	0	0	True	True	True	True
+tp-nr	753	worktree: clone path (no hooks)	no hooks: .git dir manifest (excl objects, index, treepool contents)	False	False	0	0	False	True	True	False
+tp-nr	754	worktree: signal during an add (no hooks)	no hooks: SIGINT to process group ~0.1 s into `worktree add -b sg1`	False	False	-2	-2	True	True	True	True
+tp-nr	755	worktree: signal during an add (no hooks)	no hooks: SIGTERM to process group ~0.1 s into `worktree add -b sg2`	False	False	-15	-15	True	True	True	True
+tp-nr	756	worktree: signal during an add (no hooks)	no hooks: after signals: worktree list	False	False	0	0	True	True	True	True
+tp-nr	757	worktree: signal during an add (no hooks)	no hooks: after signals: status -s	False	False	0	0	True	True	True	True
+tp-nr	758	worktree: signal during an add (no hooks)	no hooks: after signals: which target dirs and admin dirs exist	False	False	1	1	True	True	True	True
+tp-nr	759	worktree: signal during an add (no hooks)	no hooks: after signals: fsck	False	False	0	0	True	True	True	True
+tp-nr	760	worktree: signal during an add (no hooks)	no hooks: after signals: worktree add -b sg3 at the first target path (retry)	False	False	0	0	True	True	True	True
+tp-nr	761	worktree: signal during an add (no hooks)	no hooks: after signals: worktree list (after retry)	False	False	0	0	True	True	True	True
+tp-nr	762	worktree	worktree remove --force wt-15 (the orphan; keeps fsck meaningful)	False	False	0	0	True	True	True	True
+tp-nr	763	worktree	branch -D w15	False	False	1	1	True	True	True	True
+tp-nr	764	maintenance	gc	False	False	0	0	True	True	True	True
+tp-nr	765	maintenance	gc --prune=now --quiet	False	False	0	0	True	True	True	True
+tp-nr	766	maintenance	gc --auto	False	False	0	0	True	True	True	True
+tp-nr	767	maintenance	fsck	False	False	0	0	True	True	True	True
+tp-nr	768	maintenance	fsck --full --strict	False	False	0	0	True	True	True	True
+tp-nr	769	maintenance	count-objects -v	False	False	0	0	False	True	True	False
+tp-nr	770	maintenance	count-objects -vH	False	False	0	0	False	True	True	False
+tp-nr	771	maintenance	repack -ad	False	False	0	0	True	True	True	True
+tp-nr	772	maintenance	prune	False	False	0	0	True	True	True	True
+tp-nr	773	maintenance	pack-refs --all	False	False	0	0	True	True	True	True
+tp-nr	774	maintenance	maintenance run --task=gc	False	False	0	0	True	True	True	True
+tp-nr	775	maintenance	fsck (after maintenance)	False	False	0	0	True	True	True	True
+tp-nr	776	maintenance	worktree list (after gc)	False	False	0	0	True	True	True	True
+tp-nr	777	maintenance	status -s (after gc)	False	False	0	0	True	True	True	True
+tp-nr	778	final state	main repo .git dir manifest (excl objects, index, treepool contents)	False	False	0	0	False	True	True	False
+tp-nr	779	final state	main work tree manifest	False	False	0	0	True	True	True	True
+tp-nr	780	final state	final: log --all --oneline | count	False	False	0	0	True	True	True	True
+tp-nr	781	final state	final: for-each-ref	False	False	0	0	True	True	True	True
+tp-nr	782	final state	final: worktree list --porcelain	False	False	0	0	True	True	True	True
+tp-nr	783	final state	final: fsck	False	False	0	0	True	True	True	True

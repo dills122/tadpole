@@ -1,0 +1,76 @@
+F HEAD :: 'ref: refs/heads/ao/git-shim-parity/passthrough-1\n'
+F config :: '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n\tignorecase = true\n\tprecomposeunicode = true\n[user]\n\tname = Local Tester\n\temail = local@example.invalid\n'
+F description :: "Unnamed repository; edit this file 'description' to name the repository.\n"
+F info/exclude :: "# git ls-files --others --exclude-from=.git/info/exclude\n# Lines that start with '#' are comments.\n# For a project mostly in C, the following would be a good set of\n# exclude patterns (uncomment them if you want to use them):\n# *.[oa]\n# *~\n*.ign\n"
+F info/refs :: 'eeb3795a3e04338cebc5606fb32c8d17dc6e54bc\trefs/heads/ao/git-shim-parity/passthrough-1\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc\trefs/heads/c1\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc\trefs/heads/c10\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc\trefs/heads/c11\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc\trefs/heads/c12\n4eb1eb7f435e0b81281cc8dc51e5894d463d90ef\trefs/heads/c4\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc\trefs/heads/c7\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc\trefs/heads/c8\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc\trefs/heads/c9\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc\trefs/heads/cx2\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc\trefs/heads/nh-3\n'
+F logs/HEAD :: ''
+F logs/refs/heads/ao/git-shim-parity/passthrough-1 :: ''
+F logs/refs/heads/c1 :: ''
+F logs/refs/heads/c10 :: ''
+F logs/refs/heads/c11 :: ''
+F logs/refs/heads/c12 :: ''
+F logs/refs/heads/c4 :: ''
+F logs/refs/heads/c7 :: ''
+F logs/refs/heads/c8 :: ''
+F logs/refs/heads/c9 :: ''
+F logs/refs/heads/cx2 :: ''
+F logs/refs/heads/nh-3 :: ''
+F packed-refs :: '# pack-refs with: peeled fully-peeled sorted \neeb3795a3e04338cebc5606fb32c8d17dc6e54bc refs/heads/ao/git-shim-parity/passthrough-1\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc refs/heads/c1\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc refs/heads/c10\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc refs/heads/c11\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc refs/heads/c12\n4eb1eb7f435e0b81281cc8dc51e5894d463d90ef refs/heads/c4\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc refs/heads/c7\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc refs/heads/c8\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc refs/heads/c9\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc refs/heads/cx2\neeb3795a3e04338cebc5606fb32c8d17dc6e54bc refs/heads/nh-3\n'
+F worktrees/nh-10/HEAD :: 'ref: refs/heads/c10\n'
+F worktrees/nh-10/commondir :: '../..\n'
+F worktrees/nh-10/gitdir :: '<AR>/tp-up/nh-10/.git\n'
+F worktrees/nh-10/index size=90623 sha=fbe744a1c46c
+F worktrees/nh-10/logs/HEAD :: ''
+F worktrees/nh-10/treepool-managed :: 'backend=clone\nop=62c5-18ef2c0a108d5470-0\n'
+F worktrees/nh-11/HEAD :: 'ref: refs/heads/c11\n'
+F worktrees/nh-11/commondir :: '../..\n'
+F worktrees/nh-11/gitdir :: '<AR>/tp-up/nh-11/.git\n'
+F worktrees/nh-11/index size=90623 sha=f596321caea7
+F worktrees/nh-11/logs/HEAD :: ''
+F worktrees/nh-11/treepool-managed :: 'backend=clone\nop=6351-18ef2c0c96f2af90-0\n'
+F worktrees/nh-12/HEAD :: 'ref: refs/heads/c12\n'
+F worktrees/nh-12/commondir :: '../..\n'
+F worktrees/nh-12/gitdir :: '<AR>/tp-up/nh-12/.git\n'
+F worktrees/nh-12/index size=90623 sha=d03f40f3dfcd
+F worktrees/nh-12/logs/HEAD :: ''
+F worktrees/nh-12/treepool-managed :: 'backend=clone\nop=639a-18ef2c0d54182230-0\n'
+F worktrees/nh-4/HEAD :: 'ref: refs/heads/c4\n'
+F worktrees/nh-4/commondir :: '../..\n'
+F worktrees/nh-4/gitdir :: '<AR>/tp-up/nh-4/.git\n'
+F worktrees/nh-4/index size=90623 sha=e631748c49cc
+F worktrees/nh-4/logs/HEAD :: ''
+F worktrees/nh-4/treepool-managed :: 'backend=clone\nop=61fc-18ef2c0874a364d8-0\n'
+F worktrees/nh-5/HEAD :: 'eeb3795a3e04338cebc5606fb32c8d17dc6e54bc\n'
+F worktrees/nh-5/commondir :: '../..\n'
+F worktrees/nh-5/gitdir :: '<AR>/tp-up/nh-5/.git\n'
+F worktrees/nh-5/index size=90623 sha=146aea511cd0
+F worktrees/nh-5/logs/HEAD :: ''
+F worktrees/nh-5/treepool-managed :: 'backend=clone\nop=6216-18ef2c08aefeb998-0\n'
+F worktrees/nh-6/HEAD :: 'eeb3795a3e04338cebc5606fb32c8d17dc6e54bc\n'
+F worktrees/nh-6/commondir :: '../..\n'
+F worktrees/nh-6/gitdir :: '<AR>/tp-up/nh-6/.git\n'
+F worktrees/nh-6/index size=90623 sha=6cd1f2f6ad6d
+F worktrees/nh-6/logs/HEAD :: ''
+F worktrees/nh-6/treepool-managed :: 'backend=clone\nop=6232-18ef2c08e6fc5bc0-0\n'
+F worktrees/nh-7/HEAD :: 'ref: refs/heads/c7\n'
+F worktrees/nh-7/commondir :: '../..\n'
+F worktrees/nh-7/gitdir :: '<AR>/tp-up/nh-7/.git\n'
+F worktrees/nh-7/index size=90623 sha=f637232d1a7f
+F worktrees/nh-7/logs/HEAD :: ''
+F worktrees/nh-7/treepool-managed :: 'backend=clone\nop=6247-18ef2c0926ac8ec0-0\n'
+F worktrees/nh-8/HEAD :: 'ref: refs/heads/c8\n'
+F worktrees/nh-8/commondir :: '../..\n'
+F worktrees/nh-8/gitdir :: '<AR>/tp-up/nh-8/.git\n'
+F worktrees/nh-8/index size=90623 sha=f089590a1acb
+F worktrees/nh-8/logs/HEAD :: ''
+F worktrees/nh-8/treepool-managed :: 'backend=clone\nop=6260-18ef2c09654f5130-0\n'
+F worktrees/nh-9-é-日本/HEAD :: 'ref: refs/heads/c9\n'
+F worktrees/nh-9-é-日本/commondir :: '../..\n'
+F worktrees/nh-9-é-日本/gitdir :: '<AR>/tp-up/nh-9 é 日本/.git\n'
+F worktrees/nh-9-é-日本/index size=90623 sha=70ea44106db8
+F worktrees/nh-9-é-日本/logs/HEAD :: ''
+F worktrees/nh-9-é-日本/treepool-managed :: 'backend=clone\nop=628a-18ef2c09ac11be28-0\n'
+TREEPOOL-STATE treepool/enabled
+TREEPOOL-STATE treepool/journal.log
+TREEPOOL-STATE treepool/lock
+TREEPOOL-STATE treepool/spool/events.jsonl

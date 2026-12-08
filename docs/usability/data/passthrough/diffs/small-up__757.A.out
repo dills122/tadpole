@@ -1,0 +1,5 @@
+HEAD is now at e013128 Stabilize staging Access redirects and document Cloudflare tokens (#24)
+rc=0
+status=exited
+leftover_after_1s=[]
+NOTE: the signal was NOT delivered: the process group had already exited (the command finished first)
