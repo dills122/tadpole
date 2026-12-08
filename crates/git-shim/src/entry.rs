@@ -54,7 +54,7 @@ pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
         .and_then(pinned_git)
     {
         Ok(real_git) => real_git,
-        Err(why) => return fail_open(&args, &guard, exe.as_deref(), &why),
+        Err(why) => return fail_open(&args, &guard, exe.as_deref(), &why, &[]),
     };
 
     // Apple's /usr/bin/git launcher costs an extra process per call. When the
@@ -113,6 +113,7 @@ pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
         &guard,
         exe.as_deref(),
         &format!("cannot run pinned git {}: {err}", real_git.display()),
+        &[real_git],
     )
 }
 
@@ -140,19 +141,29 @@ fn pinned_git(exe: &Path) -> Result<PathBuf, String> {
 }
 
 /// Runs the next `git` that is not this shim, with argv, environment and stdio
-/// unchanged and nothing printed. Only when there is none: a clear refusal,
-/// exit 127. `why` is for that refusal only.
-fn fail_open(args: &[OsString], guard: &Guard, exe: Option<&Path>, why: &str) -> ExitCode {
-    let Some(git) = fallback::find(exe) else {
-        return fail(EXIT_CANNOT_RUN, &fallback::none_found_message(why));
-    };
-    let err = Command::new(&git)
-        .args(args)
-        .env(MARKER_ENV, guard.child_marker())
-        .exec();
+/// unchanged and nothing printed. A candidate that cannot be started (an
+/// `exec` error, for example a script whose interpreter is gone) is skipped for
+/// the next one, and so is `failed` (a pin that already could not be started).
+/// Only when none can run: a clear refusal, exit 127. `why` is for that
+/// refusal only.
+fn fail_open(
+    args: &[OsString],
+    guard: &Guard,
+    exe: Option<&Path>,
+    why: &str,
+    failed: &[PathBuf],
+) -> ExitCode {
+    let candidates = fallback::candidates(exe, failed);
+    // `exec` returns only when it failed; on success this never comes back.
+    let failures = fallback::try_each(&candidates, |git| {
+        Command::new(git)
+            .args(args)
+            .env(MARKER_ENV, guard.child_marker())
+            .exec()
+    });
     fail(
         EXIT_CANNOT_RUN,
-        &format!("cannot run git {}: {err} ({why})", git.display()),
+        &fallback::none_found_message(why, &failures),
     )
 }
 

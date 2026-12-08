@@ -46,9 +46,11 @@ is missing, not runnable, or the shim itself, it runs the next `git` on `PATH`
 that is not the shim (an entry is skipped when its `git` has the shim's device and
 inode, or when it is the shim's own directory), then `/usr/bin/git` if that is
 not the shim, with argv, environment and stdio unchanged and nothing printed.
-Only when no such Git exists does it print
+A candidate that exists but cannot start (for example a script whose interpreter is
+gone) is skipped for the next one, as is a pin that already failed to start. Only
+when no such Git exists or none can run does it print
 `git: treepool git shim is not configured ... and no other git was found on PATH`
-and exit 127. A copy of the shim with its own inode is not recognised; the
+(or `... could be run (<each failure>)`) and exit 127. A copy of the shim with its own inode is not recognised; the
 recursion guard below ends that chain with exit 126.
 
 ## Recursion guard

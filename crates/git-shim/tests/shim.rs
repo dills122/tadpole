@@ -761,6 +761,62 @@ fn fail_open_with_a_copy_of_the_shim_ahead_of_real_git_still_terminates() {
     assert_ne!(out.code, None, "killed by a signal: {out:?}");
 }
 
+/// A `git` that exists and is executable but cannot start: its interpreter is gone.
+fn broken_git_dir(side: &Side) -> PathBuf {
+    let dir = side.root.join("broken-bin");
+    fs::create_dir_all(&dir).unwrap();
+    let git = dir.join("git");
+    fs::write(&git, "#!/nonexistent/treepool-interpreter\n").unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    dir
+}
+
+#[test]
+fn fail_open_skips_a_candidate_that_cannot_exec_and_runs_the_next_git() {
+    let side = Side::new();
+    let dir = shim_dir(&side, false);
+    let broken = broken_git_dir(&side);
+    let path = format!("{}:{}:/usr/bin:/bin", dir.display(), broken.display());
+    let shim = dir.join("git");
+    let shim = shim.to_str().unwrap();
+    for args in [
+        &["--version"][..],
+        &["rev-parse", "HEAD"],
+        &["not-a-command"],
+    ] {
+        let plain = run_with(REAL_GIT, &side.repo(), args, &path, &[], None);
+        let open = run_with(shim, &side.repo(), args, &path, &[], None);
+        assert_eq!(open, plain, "git {args:?}");
+    }
+}
+
+#[test]
+fn a_pin_that_cannot_exec_is_skipped_even_when_it_is_also_first_on_path() {
+    let side = Side::new();
+    let dir = shim_dir(&side, false);
+    let broken = broken_git_dir(&side);
+    fs::write(
+        dir.join("git-shim.conf"),
+        format!("real_git = {}\n", broken.join("git").display()),
+    )
+    .unwrap();
+    // The failed pin is the first non-shim git on PATH.
+    let path = format!("{}:{}:/usr/bin:/bin", dir.display(), broken.display());
+    let shim = dir.join("git");
+    let shim = shim.to_str().unwrap();
+    let plain = run_with(
+        REAL_GIT,
+        &side.repo(),
+        &["rev-parse", "HEAD"],
+        &path,
+        &[],
+        None,
+    );
+    let open = run_with(shim, &side.repo(), &["rev-parse", "HEAD"], &path, &[], None);
+    assert_eq!(open, plain);
+    assert_eq!(open.code, Some(0), "{open:?}");
+}
+
 #[test]
 fn fail_open_exports_the_recursion_marker_to_the_git_it_runs() {
     let side = Side::new();
