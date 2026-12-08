@@ -50,14 +50,14 @@ Scope for the MVP: macOS on APFS, one volume per repo and its worktrees. The vir
 ```mermaid
 flowchart TD
   n1["<b>Agents and launchers</b><br/>Orchestrator (Codex, Claude Code),<br/>Claude CLI, Codex desktop,<br/>a developer terminal"]
-  n2["<b>git-shim (binary named git)</b><br/>parses worktree add, passes all<br/>else to real Git unchanged<br/>dispatch seam exists, not wired yet<br/>[BUILT]"]
+  n2["<b>git-shim (binary named git)</b><br/>parses worktree add, passes all<br/>else to real Git unchanged<br/>creates through the clone backend (1.6b, SHIM-1; 2026-12-08)<br/>fails open if its pin is lost (SHIM-3)<br/>[BUILT]"]
   n3["<b>Real Git (pinned path)</b><br/>owns registration, refs, index,<br/>objects, merges, hooks"]
   n10["<b>APFS volume (a repo and all its worktrees share one)</b><br/>clonefile, F_LOG2PHYS_EXT (measure), renamex_np RENAME_SWAP"]
   n16["<b>Conformance harness</b><br/>fixtures, plain-Git oracle, scenario runner,<br/>physical-extent measure, parity traces<br/>[BUILT]"]
   n17["<b>treepool CLI</b><br/>enroll, status, inventory, doctor<br/>stub today; same RPC client as the app<br/>[PLANNED]"]
   n18["<b>SwiftUI menu bar app</b><br/>repos and worktrees views built<br/>space, cleanup, removal screens planned<br/>thin: no business rules<br/>[BUILT (PARTIAL)]"]
   subgraph g1["core crate (Rust library): storage and Git logic"]
-    n4["<b>CloneBackend</b><br/>create, inspect, release<br/>reshare (1.10) merged, off by default<br/>recover (1.11) still open<br/>[BUILT (PARTIAL)]"]
+    n4["<b>CloneBackend</b><br/>create, inspect, release<br/>reshare (1.10) merged, off by default<br/>recover (1.11) merged (#58)<br/>[BUILT (PARTIAL)]"]
     n5["<b>Eligibility engine</b><br/>clone it, or hand it to plain Git?<br/>every doubt becomes a typed Delegate<br/>[BUILT]"]
     n6["<b>Verified clone primitive</b><br/>fd-relative, no-follow, hash vs blob<br/>[BUILT]"]
     n7["<b>Volume probe</b><br/>APFS? does clonefile work? same volume?<br/>[BUILT]"]
@@ -94,6 +94,8 @@ Other text drawn in the figure:
 - CLI and app use the same RPC
 
 *Caption:* Components. Solid arrows are calls, dashed arrows are looser (traits, best-effort notices). Colors: green built, amber partial, grey dashed planned.
+
+> **Note 2026-12-08 (docs triage, main at `607f9db`; fixes [#188](https://github.com/dills122/tadpole/issues/188)).** Two node labels in the diagram above were updated, because the earlier text was overtaken by merged work: the shim now creates worktrees through the clone backend (1.6b [#73](https://github.com/dills122/tadpole/pull/73), SHIM-1 [#100](https://github.com/dills122/tadpole/pull/100); the earlier label said "dispatch seam exists, not wired yet"), and recovery of creations (1.11 [#58](https://github.com/dills122/tadpole/pull/58)) is merged (the earlier label said "recover (1.11) still open"). The table rows below and the nodes for the CLI, the app and the daemon keep their 2026-12-06 text and are **not** all current: the CLI is no longer a stub, the app has more than two views, recovery, reconcile, space, cleanup and removal are in the daemon (see [Where the build stands](#where-the-build-stands) and the [README](../../README.md)). The current shim behaviour is in [alpha.md](../alpha.md).
 
 | Area | What it covers | State | Where |
 | --- | --- | --- | --- |
@@ -782,6 +784,8 @@ Also listed by the reviews: ACCESS masks EXECUTE and PATHCONF reports case-sensi
 Owner-approved 2026-12-06 [S89]: fixes first (harness validity, tracker, descriptors, honest docs, CI only if cheap), then a corrected full run by the owner in Terminal with hard deadlines, futility stops and informational arms. **Targets unchanged. Decision rule, fixed before the run:** all three targets met in both modes with zero correctness failures and complete telemetry means a bounded V.2 durability prototype (a handle scheme plus an in-process kill and restart test), not promotion; anything else parks Track V behind FSKit. Full plan in the [brief](../brief.md#2026-12-06-v1-corrected-run-plan-and-decision-rule). Predictions (not measurements): warm status 1.3 to 2.0× (S) and 1.5 to 3× (C), scan 1.3 to 8× (the likeliest miss), build 1.0 to 1.5×. The macOS client sent one ACCESS per first open and almost no GETATTR in the diagnose run, which is why a warm scan may cost few RPCs; that is a reviewer inference, not yet tested.
 
 ## Where the build stands
+
+**Update 2026-12-08 (docs triage, main at `607f9db`).** Merged since the updates below, in the order they matter to this document: the shim creates through the clone backend (1.6b #73, SHIM-1 #100, SHIM-2 #140 for `-b <new> <path> <remote-tracking ref>`) and fails open when its pin is lost (SHIM-3 #157); crash recovery of creations (1.11 #58); daemon reconcile, spool reader and managed coverage (DAEMON-1 #101); measured space (SPACE-1 #98); removal, cleanup, recovery and collection wired (WIRE-1 #131); Gate 1 run (#95) and its line 4 follow-ups ([G1b](../gates/gate-1b.md), [G1c](../gates/gate-1c.md), [G1d](../gates/gate-1d.md), [G1e](../gates/gate-1e.md)). Gate 1 as written does not pass: line 2 and line 4 are misses, accepted by the owner for the pilot ([gate-1.md](../gates/gate-1.md)). Where the earlier updates below say the shim is unwired, recovery is open, or Gate 1 is not run, this paragraph supersedes them; the older text is kept. The current user-facing state is [alpha.md](../alpha.md).
 
 **Update 2026-12-06 (later, main at `37c270e`).** Merged since the update below: E0 and E26 (PRs 48, 50, 52), 1.8r (PR 49), E21 (PR 45), E22 (PR 44), E23 (PR 47), E13 (PR 51), E24 (PR 53), E20 (PR 54), the V.1 passthrough server (PR 42), its results write-up (PR 43) and the diagnosis (PR 46). The "still unmerged: the 1.8 harness and the V.1 server branch" sentence below is superseded: both are merged. **Pre-Gate-1 fixes D9 (E20, E21, E22) are all merged.** Still open before Gate 1: E1, E15, E17, E6-lite, 1.7b, 1.11, 1.12, D3c and G1. Results are in [Results 2026-12-06 (later)](#results-later); VFS in [VFS status](#vfs-status). Open items and their order: [backlog v2](../superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#1-status-of-every-v1-item).
 

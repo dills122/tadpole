@@ -208,6 +208,8 @@ Labels as above: **[measured]**, **[modeled]**, **[inferred]**, **[unverified]**
 * **What the verdict does not say.** NC-G2's second pass line, "**at least 3 census repositories** above the floor, or Line 4 is not evaluable", is **not met: 2 census repositories qualify (C2, C7)**. Line 4 therefore stays "not evaluable" through Tier B, as the Tier B design already says. The go rule as registered does not contain that line; it is reported here because NC-G2 names it.
 * **Not claimed:** any time. The machine load average was 4.5 to 52 while the seed runs were going (printed per run, `load1` in the records); no table of times is made. NC-G3 (quiet-machine time) is **not done**.
 
+> **Note 2026-12-08 (docs triage; no measurement changed).** "Line 4 stays not evaluable" above means that Gate 1 line 4 cannot yet be *re-measured with the seed clone*, because only 2 census repositories qualify and NC-G2 asks for 3. It is not a second verdict on the line. The line's recorded status is **MISS** from [Gate 1b](gate-1b.md) (0 of 4 repositories at 50%); see the current-status paragraph at the top of [gate-1.md](gate-1.md). Later evidence: [Gate 1d](gate-1d.md) (non-Node repositories) and [Gate 1e](gate-1e.md) (build-output advice).
+
 ### Eligibility under the NC-G2 policy (counts, lockfile and installed-tree level) [measured]
 
 Policy: refuse any package that declares `install`, `preinstall` or `postinstall`, or ships a `binding.gyp`, **except** `fsevents` and `esbuild` (exact package name; the scan trusts a directory only if its name and its `package.json` `name` agree, so a lookalike, a scoped package or an alias is not allowed; unit-tested).

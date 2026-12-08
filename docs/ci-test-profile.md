@@ -1,6 +1,6 @@
 # Per-test profile of the Rust test suite
 
-Measured 2026-12-07 on the worker machine (Apple Silicon, macOS, `nice -n 10`), one test per process, one at a time, `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` as in CI, commit `54ae7fe`. Seconds are wall time of that process, including its start-up and any disk-image setup, so they add up to more than a parallel `cargo test` run. Cut ignored tests (run by hand) are listed as `ignored`. See [CI pipeline](ci.md#test-tiers) for how the tiers are used. Generated: do not edit by hand.
+Measured 2026-12-07 on the worker machine (Apple Silicon, macOS, `nice -n 10`), one test per process, one at a time, `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` as in CI, commit `54ae7fe`. Seconds are wall time of that process, including its start-up and any disk-image setup, so they add up to more than a parallel `cargo test` run. Cut ignored tests (run by hand) are listed as `ignored`. See [CI pipeline](ci.md#test-tiers-ci-5-2026-12-07) for how the tiers are used. Generated: do not edit by hand.
 
 
 ## cli bin:treepool

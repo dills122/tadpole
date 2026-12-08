@@ -83,6 +83,8 @@ Binaries and tree for the numbers below: `origin/main` at `8813a32` (includes #9
 3. **The menu-bar app's "service not running" text** still says to run `treepoold`, not `treepool service start` ([alpha-app2](alpha-app2.md)); not changed here (not this item's files).
 4. **Not instant.** A worktree made a moment ago may be missing from the first `inventory` call; it is there within about a second [measured once].
 
+> **Status 2026-12-08 (docs triage, [#186](https://github.com/dills122/tadpole/issues/186); the list above is kept as written 2026-12-07).** Item 1 is still true: the flag forms still go to plain Git ([#199](https://github.com/dills122/tadpole/issues/199)). Item 2 is **closed**: `changes` is computed (`clean`, `changes` or `unknown`) since DAEMON-1 ([#101](https://github.com/dills122/tadpole/pull/101)), as [alpha.md](../../alpha.md) gap 2 says. Item 3 is **closed**: the string `treepoold` is gone from `app/Sources` and the banner says `treepool service start` (FIX-1, [#142](https://github.com/dills122/tadpole/pull/142), UX-1 [#99](https://github.com/dills122/tadpole/pull/99)) [measured: grep of `app/Sources` at `607f9db`]. Item 4 (not instant, about a second) is unchanged and not re-measured.
+
 ### Smoke script result
 
 `scripts/alpha-smoke.sh --bin-dir <release dir>` against the binaries above [measured]: step headings, the GAP and FAIL lines and the result:

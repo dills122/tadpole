@@ -1,5 +1,9 @@
 # First release · Shared storage for Git worktrees
 
+> **Historical scope draft, partly superseded (marked 2026-12-08, fixes [#187](https://github.com/dills122/tadpole/issues/187)).** This is the 2026-12-05 first-release scope. Three statements below are no longer true: "No implementation authorized" (Phase 0 and the swarm build are authorized, [AGENTS.md](../AGENTS.md), [S58], [S87], and the alpha is built and in use on this repository's own worktrees); the storage architecture "remains open" (the clone backend is the MVP path, see the [brief](brief.md)); and automatic re-share and adoption of existing worktrees are in the scope text, but re-share is **off by default** and adoption of existing worktrees, which depends on it, is unavailable (owner decision 1, 2026-12-06, [brief](brief.md#2026-12-06-swarm-preparation-decisions); worktrees made before Tadpole are reported as unmanaged or missed, not adopted; see [alpha guide](alpha.md) gaps 5 and 9).
+>
+> **Where to read now.** The [README](../README.md) is the short current summary; the [alpha guide](alpha.md) has the real status, known gaps and what to report; measured results and owner gate records are in [docs/gates](gates/README.md); every owner decision, dated, is in the [brief](brief.md); the build plan that superseded this file is [backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md); open work is in the GitHub milestones [Alpha polish](https://github.com/dills122/tadpole/milestone/1) and [Next features](https://github.com/dills122/tadpole/milestone/2). The text below is kept as the 2026-12-05 record and is not edited.
+
 2026-12-05 · Planning swarm · Product scope [S45] · No implementation authorized
 
 ## Owner direction
