@@ -2,8 +2,8 @@
 //!
 //! One `key = value` per line, `#` comments, unknown keys ignored. The file is
 //! `git-shim.conf` next to the shim binary, or the file named by
-//! [`CONFIG_ENV`]. There is no fallback: with no valid pin the shim fails
-//! closed rather than search `PATH`, where it would find itself.
+//! [`CONFIG_ENV`]. With no valid pin the shim fails open to the next real Git
+//! (see `fallback`), which never is the shim itself.
 
 use std::ffi::OsString;
 use std::fmt;

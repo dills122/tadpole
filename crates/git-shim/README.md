@@ -39,16 +39,24 @@ mutates anything.
 ## Configuration
 
 `real_git = /absolute/path/to/git` in `git-shim.conf` next to the binary, or in
-the file named by `TREEPOOL_GIT_SHIM_CONFIG`. There is no fallback to `PATH`
-(where the shim would find itself): with no valid pin it prints
-`git: treepool git shim is not configured ...` and exits 127.
+the file named by `TREEPOOL_GIT_SHIM_CONFIG`.
+
+The shim fails open. If the config is missing, unreadable or invalid, or the pin
+is missing, not runnable, or the shim itself, it runs the next `git` on `PATH`
+that is not the shim (an entry is skipped when its `git` has the shim's device and
+inode, or when it is the shim's own directory), then `/usr/bin/git` if that is
+not the shim, with argv, environment and stdio unchanged and nothing printed.
+Only when no such Git exists does it print
+`git: treepool git shim is not configured ... and no other git was found on PATH`
+and exit 127. A copy of the shim with its own inode is not recognised; the
+recursion guard below ends that chain with exit 126.
 
 ## Recursion guard
 
 The shim sets `TREEPOOL_GIT_SHIM_ACTIVE=<depth>` for the Git it executes. A
 shim that finds the marker (a hook or alias calling `git` through `PATH`) does
 not parse or dispatch; it executes the pinned Git. A pin that resolves to the
-shim itself is refused (exit 127), and a chain deeper than 16 stops with exit
+shim itself counts as no pin (fail open, above), and a chain deeper than 16 stops with exit
 126.
 
 ## Signals and child processes (E22)

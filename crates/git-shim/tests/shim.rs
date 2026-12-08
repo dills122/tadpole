@@ -598,49 +598,248 @@ fn shim_dir(side: &Side, with_config: bool) -> PathBuf {
     dir
 }
 
+/// A pin target that is not Git: prints a fixed line, so a run that went
+/// through the pin (not a fallback to the next `git`) is observable.
+fn stub_pin(side: &Side) -> PathBuf {
+    let stub = side.root.join("stub-git");
+    fs::write(&stub, "#!/bin/sh\necho pinned-stub\n").unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    stub
+}
+
 #[test]
 fn an_absolute_path_to_real_git_bypasses_the_shim() {
     let side = Side::new();
-    // A shim with no configuration fails closed, so reaching it is observable.
     let dir = shim_dir(&side, false);
+    fs::write(
+        dir.join("git-shim.conf"),
+        format!("real_git = {}\n", stub_pin(&side).display()),
+    )
+    .unwrap();
     let path = format!("{}:/usr/bin:/bin", dir.display());
 
     let via_path = run_with("git", &side.repo(), &["--version"], &path, &[], None);
-    assert_eq!(via_path.code, Some(127), "{via_path:?}");
-    assert!(via_path.stderr.contains("not configured"), "{via_path:?}");
-    assert!(via_path.stdout.is_empty());
+    assert_eq!(via_path.code, Some(0), "{via_path:?}");
+    assert_eq!(via_path.stdout, "pinned-stub\n", "{via_path:?}");
 
     let absolute = run_with(REAL_GIT, &side.repo(), &["--version"], &path, &[], None);
     assert_eq!(absolute.code, Some(0), "{absolute:?}");
     assert!(absolute.stdout.starts_with("git version"));
 }
 
+/// How the config next to the shim is broken, for the fail-open table.
+enum Conf {
+    Missing,
+    Unreadable,
+    Text(&'static str),
+    PointsAtMissingFile,
+    PointsAtShim,
+    PointsAtSymlinkToShim,
+    PointsAtDirectory,
+}
+
+fn break_config(side: &Side, dir: &Path, how: &Conf) {
+    let conf = dir.join("git-shim.conf");
+    let shim = dir.join("git");
+    match how {
+        Conf::Missing => {}
+        Conf::Unreadable => {
+            fs::write(&conf, format!("real_git = {REAL_GIT}\n")).unwrap();
+            fs::set_permissions(&conf, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        Conf::Text(text) => fs::write(&conf, text).unwrap(),
+        Conf::PointsAtMissingFile => fs::write(&conf, "real_git = /nonexistent/git\n").unwrap(),
+        Conf::PointsAtShim => fs::write(&conf, format!("real_git = {}\n", shim.display())).unwrap(),
+        Conf::PointsAtSymlinkToShim => {
+            let link = side.root.join("link-to-shim");
+            std::os::unix::fs::symlink(&shim, &link).unwrap();
+            fs::write(&conf, format!("real_git = {}\n", link.display())).unwrap();
+        }
+        Conf::PointsAtDirectory => fs::write(&conf, "real_git = /usr/bin\n").unwrap(),
+    }
+}
+
+fn is_root() -> bool {
+    unsafe { libc::geteuid() == 0 }
+}
+
 #[test]
-fn missing_or_bad_configuration_fails_closed_without_searching_path() {
+fn a_lost_or_bad_configuration_fails_open_to_the_next_git_unchanged() {
+    let cases: [(&str, Conf); 9] = [
+        ("missing", Conf::Missing),
+        ("unreadable", Conf::Unreadable),
+        ("empty", Conf::Text("")),
+        ("no real_git key", Conf::Text("other = 1\n")),
+        ("relative pin", Conf::Text("real_git = git\n")),
+        ("garbage", Conf::Text("nonsense\n")),
+        ("pin missing file", Conf::PointsAtMissingFile),
+        ("pin is the shim", Conf::PointsAtShim),
+        ("pin is a symlink to the shim", Conf::PointsAtSymlinkToShim),
+    ];
+    let cases = cases
+        .into_iter()
+        .chain([("pin is a directory", Conf::PointsAtDirectory)]);
+    for (name, how) in cases {
+        if matches!(how, Conf::Unreadable) && is_root() {
+            continue; // root reads mode 000 files
+        }
+        let side = Side::new();
+        let dir = shim_dir(&side, false);
+        break_config(&side, &dir, &how);
+        let path = format!("{}:/usr/bin:/bin", dir.display());
+        let shim = dir.join("git");
+        let shim = shim.to_str().unwrap();
+
+        for args in [
+            &["--version"][..],
+            &["status", "--porcelain"],
+            &["rev-parse", "HEAD"],
+            &["log", "-1", "--format=%s"],
+            &["not-a-command"],
+            &["rev-parse", "--verify", "nope"],
+        ] {
+            let plain = run_with(REAL_GIT, &side.repo(), args, &path, &[], None);
+            let open = run_with(shim, &side.repo(), args, &path, &[], None);
+            assert_eq!(open, plain, "{name}: git {args:?}");
+        }
+        // A failing command keeps its status, and nothing extra is printed.
+        let bad = run_with(shim, &side.repo(), &["not-a-command"], &path, &[], None);
+        assert_eq!(bad.code, Some(1), "{name}: {bad:?}");
+        assert!(!bad.stderr.contains("treepool"), "{name}: {bad:?}");
+    }
+}
+
+#[test]
+fn fail_open_skips_the_shims_own_directory_and_other_shims_with_the_same_inode() {
     let side = Side::new();
     let dir = shim_dir(&side, false);
-    // Real git sits on PATH behind the shim; the shim must still refuse.
+    // A second PATH entry that holds a hard link to the same shim, then real git.
+    let other = side.root.join("shimbin-link");
+    fs::create_dir_all(&other).unwrap();
+    fs::hard_link(dir.join("git"), other.join("git")).unwrap();
+    // The shim's own directory twice, once spelled through a symlink.
+    let alias = side.root.join("shimbin-alias");
+    std::os::unix::fs::symlink(&dir, &alias).unwrap();
+    let path = format!(
+        "{}:{}:{}:/usr/bin:/bin",
+        alias.display(),
+        other.display(),
+        dir.display()
+    );
+    let out = run_with(
+        dir.join("git").to_str().unwrap(),
+        &side.repo(),
+        &["--version"],
+        &path,
+        &[],
+        None,
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert!(out.stdout.starts_with("git version"), "{out:?}");
+}
+
+#[test]
+fn fail_open_with_a_copy_of_the_shim_ahead_of_real_git_still_terminates() {
+    // A copy has its own inode, so it is not skipped; the recursion guard ends
+    // the chain instead of looping.
+    let side = Side::new();
+    let a = shim_dir(&side, false);
+    let b = side.root.join("shimbin-copy");
+    fs::create_dir_all(&b).unwrap();
+    fs::copy(SHIM, b.join("git")).unwrap();
+    fs::set_permissions(b.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", a.display(), b.display());
+    let out = run_with(
+        a.join("git").to_str().unwrap(),
+        &side.repo(),
+        &["--version"],
+        &path,
+        &[],
+        None,
+    );
+    assert_ne!(out.code, Some(0), "{out:?}");
+    assert_ne!(out.code, None, "killed by a signal: {out:?}");
+}
+
+#[test]
+fn fail_open_exports_the_recursion_marker_to_the_git_it_runs() {
+    let side = Side::new();
+    let dir = shim_dir(&side, false);
+    let path = format!("{}:/usr/bin:/bin", dir.display());
+    let out = run_with(
+        dir.join("git").to_str().unwrap(),
+        &side.repo(),
+        &["-c", "alias.m=!echo marker=$TREEPOOL_GIT_SHIM_ACTIVE", "m"],
+        &path,
+        &[],
+        None,
+    );
+    assert_eq!(out.stdout, "marker=1\n", "{out:?}");
+}
+
+#[test]
+fn fail_open_with_only_the_shim_on_path_finds_the_fixed_fallback() {
+    let side = Side::new();
+    let dir = shim_dir(&side, false);
+    let path = dir.display().to_string();
+    let out = run_with(
+        dir.join("git").to_str().unwrap(),
+        &side.repo(),
+        &["--version"],
+        &path,
+        &[],
+        None,
+    );
+    // /usr/bin/git is the fixed fallback and is not the shim.
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert!(out.stdout.starts_with("git version"), "{out:?}");
+}
+
+#[test]
+fn fail_open_passes_stdin_and_exit_codes_and_dies_by_sigint_like_git() {
+    let side = Side::new();
+    let dir = shim_dir(&side, false);
     let path = format!("{}:/usr/bin:/bin", dir.display());
     let shim = dir.join("git");
     let shim = shim.to_str().unwrap();
+    let input = b"hello from stdin\n";
+    let plain = run_with(
+        REAL_GIT,
+        &side.repo(),
+        &["hash-object", "--stdin"],
+        &path,
+        &[],
+        Some(input),
+    );
+    let open = run_with(
+        shim,
+        &side.repo(),
+        &["hash-object", "--stdin"],
+        &path,
+        &[],
+        Some(input),
+    );
+    assert_eq!(open, plain);
+    assert_eq!(open.code, Some(0));
 
-    let none = run_with(shim, &side.repo(), &["status"], &path, &[], None);
-    assert_eq!(none.code, Some(127));
-    assert!(none.stdout.is_empty(), "{none:?}");
-
-    for bad in ["real_git = git\n", "real_git =\n", "nonsense\n"] {
-        fs::write(dir.join("git-shim.conf"), bad).unwrap();
-        let out = run_with(shim, &side.repo(), &["status"], &path, &[], None);
-        assert_eq!(out.code, Some(127), "{bad:?}: {out:?}");
-        assert!(out.stderr.contains("not configured"), "{out:?}");
-    }
-
-    // A pin to a path that does not exist reports that path and does not run
-    // another git.
-    fs::write(dir.join("git-shim.conf"), "real_git = /nonexistent/git\n").unwrap();
-    let out = run_with(shim, &side.repo(), &["status"], &path, &[], None);
-    assert_eq!(out.code, Some(127));
-    assert!(out.stderr.contains("/nonexistent/git"), "{out:?}");
+    // A signal ends the process by that signal, as it does for plain Git:
+    // the shim has exec'd away, so nothing of it is left to swallow it.
+    // `cat-file --batch` waits on stdin until it is signalled.
+    let mut child = Command::new(shim)
+        .current_dir(side.repo())
+        .args(["cat-file", "--batch"])
+        .env_clear()
+        .env("PATH", &path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    let status = child.wait().unwrap();
+    use std::os::unix::process::ExitStatusExt as _;
+    assert_eq!(status.signal(), Some(libc::SIGINT), "{status:?}");
 }
 
 #[test]
@@ -678,7 +877,7 @@ fn a_nested_git_call_through_path_does_not_recurse() {
 }
 
 #[test]
-fn a_shim_pinned_to_itself_stops_instead_of_looping() {
+fn a_shim_pinned_to_itself_does_not_loop_and_fails_open() {
     let side = Side::new();
     let dir = shim_dir(&side, false);
     let shim = dir.join("git");
@@ -687,35 +886,17 @@ fn a_shim_pinned_to_itself_stops_instead_of_looping() {
         format!("real_git = {}\n", shim.display()),
     )
     .unwrap();
+    // Only the shim is on PATH: the fixed fallback is the next Git.
     let out = run_with(
         shim.to_str().unwrap(),
         &side.repo(),
-        &["status"],
-        "/usr/bin",
+        &["--version"],
+        &dir.display().to_string(),
         &[],
         None,
     );
-    assert_ne!(out.code, Some(0));
-    assert_ne!(out.code, None, "killed by a signal: {out:?}");
-    assert!(out.stderr.contains("itself"), "{out:?}");
-
-    // Through a symlink as well.
-    let link = dir.join("link");
-    std::os::unix::fs::symlink(&shim, &link).unwrap();
-    fs::write(
-        dir.join("git-shim.conf"),
-        format!("real_git = {}\n", link.display()),
-    )
-    .unwrap();
-    let out = run_with(
-        shim.to_str().unwrap(),
-        &side.repo(),
-        &["status"],
-        "/usr/bin",
-        &[],
-        None,
-    );
-    assert!(out.stderr.contains("itself"), "{out:?}");
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert!(out.stdout.starts_with("git version"), "{out:?}");
 }
 
 #[test]
