@@ -49,6 +49,10 @@ public final class WindowWorkspace {
         guard !navigationLocked else { return false }
         section = target
         pendingLoad = nil
+        // Leaving Cleanup drops a preview that is waiting for the daemon (it deletes nothing), so a
+        // late answer or failure cannot land on a screen nobody is looking at, nor lock navigation.
+        // Here the model is not removing and has no undismissed result: that is `navigationLocked`.
+        if target != .cleanup { cleanup?.cancel() }
         switch target {
         case .overview, .launcherCoverage:
             break

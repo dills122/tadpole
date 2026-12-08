@@ -152,6 +152,34 @@ final class MainWindowNavigationTests: XCTestCase {
         await model.stop()
     }
 
+    /// Review of #251: a preview still waiting for the daemon must not outlive the Cleanup screen,
+    /// or its late failure would lock navigation where the result cannot be reached.
+    func testLeavingCleanupDuringAPreviewCancelsItSoALateAnswerCannotLockNavigation() async throws {
+        for target in [MainSection.overview, .attention, .settings, .launcherCoverage, .worktrees, .space] {
+            let gate = GatedCleanupPerformer(gateDryRun: true)
+            let model = makeModel(cleanup: gate)
+            await model.openRepository("repo_a", section: .cleanup)
+            let cleanup = try XCTUnwrap(model.workspace.cleanup)
+            await cleanup.refresh()
+            cleanup.toggle("wt_feat01")
+            let preview = Task { await cleanup.review() }
+            while cleanup.phase != .previewing { try await Task.sleep(for: .milliseconds(2)) }
+            XCTAssertFalse(model.workspace.navigationLocked)
+
+            let left = await model.open(section: target)
+            XCTAssertTrue(left, "\(target): leaving during a preview is allowed")
+            gate.release()
+            await preview.value
+            XCTAssertFalse(model.workspace.navigationLocked, "\(target): a late answer must not lock navigation")
+            if let c = model.workspace.cleanup, target != .worktrees, target != .space {
+                XCTAssertEqual(c.phase, .list, "\(target)")
+            }
+            let again = await model.open(section: .overview)
+            XCTAssertTrue(again, "\(target)")
+            await model.stop()
+        }
+    }
+
     func testTheResultKeepsNavigationLockedUntilItIsDismissed() async throws {
         let gate = GatedCleanupPerformer()
         gate.release()

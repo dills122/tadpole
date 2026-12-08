@@ -46,12 +46,16 @@ final class GatedCleanupPerformer: CleanupPerformer, @unchecked Sendable {
     private var continuation: CheckedContinuation<Void, Never>?
     private var released = false
     private(set) var realRemovals = 0
+    /// Also hold the preview (dry run) until `release()`.
+    private let gateDryRun: Bool
+
+    init(gateDryRun: Bool = false) { self.gateDryRun = gateDryRun }
 
     func candidates(repoId: String?) async throws -> CandidatesResult { try goldenResult("cleanup.candidates") }
 
     func remove(worktreeIds: [String], dryRun: Bool) async throws -> CleanupRemoveResult {
-        if !dryRun {
-            lock.withLock { realRemovals += 1 }
+        if !dryRun || gateDryRun {
+            if !dryRun { lock.withLock { realRemovals += 1 } }
             await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
                 let resumeNow = lock.withLock { () -> Bool in
                     if released { return true }
