@@ -308,7 +308,6 @@ fn a_legacy_worktree_is_not_an_attention_item_even_before_a_pass_clears_its_miss
     sb.add_worktree(&main, &sb.root.join("wts/old"), "old");
     let server = sb.server();
     let repo = enroll(&server, &main);
-    let (_conn, rx) = subscribe_attention(&server);
     let id = {
         let list = ok(&server, "worktrees.list", json!({"repo_id": repo}));
         let row = list["worktrees"]
@@ -320,6 +319,14 @@ fn a_legacy_worktree_is_not_an_attention_item_even_before_a_pass_clears_its_miss
             .clone();
         WorktreeId::new(row["id"].as_str().unwrap())
     };
+    // Enroll reads the worktrees at once, so the row is already a miss; start from not
+    // yet looked at, as before.
+    server
+        .registry()
+        .set_coverage(&id, Coverage::Unknown)
+        .unwrap();
+    server.refresh_attention();
+    let (_conn, rx) = subscribe_attention(&server);
     // An old row still says `missed` (recorded by an earlier build).
     server
         .registry()
@@ -433,10 +440,6 @@ fn attention_changed_is_sent_once_per_change_with_the_current_items() {
     sb.add_worktree(&main, &wt, "plain");
     let server = sb.server();
     let repo = enroll(&server, &main);
-    let (_conn, rx) = subscribe_attention(&server);
-    assert!(attention_events(&rx).is_empty());
-
-    // A worktree the shim missed: coverage `missed` is an attention item.
     let id = {
         let list = ok(&server, "worktrees.list", json!({"repo_id": repo}));
         let row = list["worktrees"]
@@ -448,6 +451,17 @@ fn attention_changed_is_sent_once_per_change_with_the_current_items() {
             .clone();
         WorktreeId::new(row["id"].as_str().unwrap())
     };
+    // Enroll now reads the worktrees at once, so this one is already a miss. Start from
+    // the state this test is about: not yet looked at.
+    server
+        .registry()
+        .set_coverage(&id, Coverage::Unknown)
+        .unwrap();
+    server.refresh_attention();
+    let (_conn, rx) = subscribe_attention(&server);
+    assert!(attention_events(&rx).is_empty());
+
+    // A worktree the shim missed: coverage `missed` is an attention item.
     server
         .registry()
         .set_coverage(&id, Coverage::Missed)
@@ -620,4 +634,338 @@ fn enrolling_and_releasing_keep_the_dates_file_current() {
     ok(&server, "repos.remove", json!({"repo_id": repo}));
     let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert!(v["repos"].as_array().unwrap().is_empty());
+}
+
+// ---- #257: a worktree whose directory is gone is never "missed" -------------------
+
+fn rows_of(server: &Server, repo: &str) -> Vec<Value> {
+    ok(server, "worktrees.list", json!({"repo_id": repo}))["worktrees"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn linked_id(server: &Server, repo: &str) -> WorktreeId {
+    let rows = rows_of(server, repo);
+    let row = rows.iter().find(|w| w["kind"] == "linked").unwrap();
+    WorktreeId::new(row["id"].as_str().unwrap())
+}
+
+fn missed_counts(server: &Server, repo: &str) -> (u64, u64) {
+    let list = ok(server, "repos.list", json!({}));
+    let row = list["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == repo)
+        .unwrap()
+        .clone();
+    let status = ok(server, "diagnostics.status", json!({}));
+    (
+        row["counts"]["missed"].as_u64().unwrap(),
+        status["counts"]["missed"].as_u64().unwrap(),
+    )
+}
+
+#[test]
+fn a_worktree_whose_directory_is_gone_is_never_missed_or_an_attention_item() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.root.join("wts/plain");
+    sb.add_worktree(&main, &wt, "plain");
+    let server = sb.server();
+    let repo = enroll(&server, &main);
+    let id = linked_id(&server, &repo);
+    server
+        .registry()
+        .set_coverage(&id, Coverage::Missed)
+        .unwrap();
+    server.refresh_attention();
+    assert_eq!(
+        missed_counts(&server, &repo),
+        (1, 1),
+        "a present miss counts"
+    );
+    assert_eq!(status_attention(&server).as_array().unwrap().len(), 1);
+    let (_conn, rx) = subscribe_attention(&server);
+
+    // Deleted by hand; the reconcile pass notices the directory is gone.
+    std::fs::remove_dir_all(&wt).unwrap();
+    {
+        let git = treepool_core::git::Git::new().scrubbed(sb.home());
+        let mut reg = server.registry();
+        crate::reconcile::Reconciler::new(git)
+            .reconcile_all(&mut reg)
+            .unwrap();
+    }
+    server.refresh_attention();
+
+    let events = attention_events(&rx);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["params"]["attention"], json!([]));
+    assert_eq!(status_attention(&server), json!([]));
+    assert_eq!(missed_counts(&server, &repo), (0, 0));
+    let row = rows_of(&server, &repo)
+        .into_iter()
+        .find(|w| w["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(row["presence"], "missing", "still listed, plainly gone");
+    assert_ne!(row["coverage"]["state"], "missed");
+}
+
+#[test]
+fn a_miss_on_an_offline_volume_is_kept_as_it_is() {
+    // An offline volume is not "gone": the row keeps its miss until the volume is back.
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.root.join("wts/plain");
+    sb.add_worktree(&main, &wt, "plain");
+    let server = sb.server();
+    let repo = enroll(&server, &main);
+    let id = linked_id(&server, &repo);
+    server
+        .registry()
+        .set_coverage(&id, Coverage::Missed)
+        .unwrap();
+    let db = sb.root.join("db/registry.db");
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .execute("UPDATE worktree SET presence = 'volume_offline'", [])
+        .unwrap();
+    server.refresh_attention();
+    assert_eq!(missed_counts(&server, &repo), (1, 1));
+    let items = status_attention(&server);
+    assert_eq!(items[0]["kind"], "missed_coverage");
+}
+
+// ---- #208 m2, m6: a new or returning repository is read at once --------------------
+
+fn coverage_of(server: &Server, repo: &str, kind: &str) -> Vec<String> {
+    rows_of(server, repo)
+        .iter()
+        .filter(|w| w["kind"] == kind)
+        .map(|w| w["coverage"]["state"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// What the clone backend leaves in a worktree's Git admin directory when it finishes.
+fn mark_as_made_by_tadpole(main: &Path, name: &str) {
+    std::fs::write(
+        main.join(".git/worktrees")
+            .join(name)
+            .join("treepool-managed"),
+        "backend=clone\nop=op1\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_main_checkout_is_unmanaged_the_moment_enroll_returns() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let server = sb.server();
+    let repo = enroll(&server, &main);
+    assert_eq!(coverage_of(&server, &repo, "main"), ["unmanaged"]);
+}
+
+#[test]
+fn enrolling_again_after_a_release_shows_managed_worktrees_as_managed_at_once() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    sb.add_worktree(&main, &sb.root.join("wts/mine"), "mine");
+    mark_as_made_by_tadpole(&main, "mine");
+    let server = sb.server();
+
+    let repo = enroll(&server, &main);
+    assert_eq!(coverage_of(&server, &repo, "linked"), ["managed"]);
+
+    ok(&server, "repos.remove", json!({"repo_id": repo}));
+    let repo = enroll(&server, &main);
+    assert_eq!(
+        coverage_of(&server, &repo, "linked"),
+        ["managed"],
+        "not unknown until something re-reads it"
+    );
+    assert_eq!(coverage_of(&server, &repo, "main"), ["unmanaged"]);
+}
+
+// ---- #219: low_space and daemon_trouble -------------------------------------------
+
+use std::sync::atomic::AtomicU64;
+
+fn server_with_free(sb: &Sandbox, free: &Arc<AtomicU64>) -> Server {
+    let free = Arc::clone(free);
+    sb.server()
+        .with_free_space(Arc::new(move |_| Some(free.load(SeqCst))))
+}
+
+fn volume_of(server: &Server, repo: &str) -> String {
+    let list = ok(server, "repos.list", json!({}));
+    list["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == repo)
+        .unwrap()["volume_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn set_minimum(server: &Server, mode: &str, volume: &str, minimum: u64) {
+    ok(
+        server,
+        "settings.set",
+        json!({"app": {"low_space": {
+            "mode": mode,
+            "volume_minimums": [{"volume_id": volume, "minimum_free_bytes": minimum}],
+        }}}),
+    );
+}
+
+#[test]
+fn a_volume_under_its_minimum_is_one_attention_change_and_clears_when_space_returns() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let free = Arc::new(AtomicU64::new(5_000));
+    let server = server_with_free(&sb, &free);
+    let repo = enroll(&server, &main);
+    let volume = volume_of(&server, &repo);
+    let (_conn, rx) = subscribe_attention(&server);
+
+    // No minimum chosen: nothing is low, however little is free.
+    free.store(1, SeqCst);
+    server.refresh_attention();
+    assert!(attention_events(&rx).is_empty());
+
+    set_minimum(&server, "warn", &volume, 1_000);
+    // Saving the setting re-evaluates at once: 1 byte free is under 1,000.
+    let events = attention_events(&rx);
+    assert_eq!(events.len(), 1, "{events:?}");
+    let items = &events[0]["params"]["attention"];
+    assert_eq!(
+        *items,
+        json!([{"kind": "low_space", "repo_id": null, "worktree_id": null, "volume_id": volume}])
+    );
+    assert_eq!(*items, status_attention(&server));
+
+    // Nothing changed: no second event.
+    for _ in 0..3 {
+        server.refresh_attention();
+        ok(&server, "diagnostics.status", json!({}));
+    }
+    assert!(attention_events(&rx).is_empty());
+
+    // Exactly at the minimum is allowed (the floor is inclusive); that clears it.
+    free.store(1_000, SeqCst);
+    server.refresh_attention();
+    let events = attention_events(&rx);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["params"]["attention"], json!([]));
+    assert_eq!(status_attention(&server), json!([]));
+}
+
+#[test]
+fn a_decline_mode_minimum_is_low_space_too() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let free = Arc::new(AtomicU64::new(10));
+    let server = server_with_free(&sb, &free);
+    let repo = enroll(&server, &main);
+    let volume = volume_of(&server, &repo);
+    set_minimum(&server, "decline", &volume, 11);
+    assert_eq!(status_attention(&server)[0]["kind"], "low_space");
+}
+
+#[test]
+fn a_volume_whose_free_space_is_unknown_is_not_reported_low() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let server = sb
+        .server()
+        .with_free_space(Arc::new(|_: &Path| None::<u64>));
+    let repo = enroll(&server, &main);
+    let volume = volume_of(&server, &repo);
+    set_minimum(&server, "warn", &volume, u64::MAX);
+    assert_eq!(status_attention(&server), json!([]));
+}
+
+#[test]
+fn repeated_failed_passes_are_daemon_trouble_and_one_good_pass_clears_it() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let server = sb.server();
+    enroll(&server, &main);
+    let (_conn, rx) = subscribe_attention(&server);
+
+    // One or two bad passes in a row can be a passing hiccup.
+    server.attention.pass_failed();
+    server.attention.pass_failed();
+    server.refresh_attention();
+    assert!(attention_events(&rx).is_empty());
+
+    server.attention.pass_failed();
+    server.refresh_attention();
+    let events = attention_events(&rx);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(
+        events[0]["params"]["attention"],
+        json!([{"kind": "daemon_trouble", "repo_id": null, "worktree_id": null, "volume_id": null}])
+    );
+    assert_eq!(events[0]["params"]["attention"], status_attention(&server));
+
+    // Still failing: the list did not change, so nothing is sent.
+    server.attention.pass_failed();
+    server.refresh_attention();
+    assert!(attention_events(&rx).is_empty());
+
+    server.attention.pass_succeeded();
+    server.refresh_attention();
+    let events = attention_events(&rx);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["params"]["attention"], json!([]));
+}
+
+/// The real loop, with a registry that cannot be read: the passes fail, the daemon says
+/// so, and says so once. Repairing the registry clears it.
+#[test]
+fn the_live_loop_reports_daemon_trouble_when_passes_keep_failing() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let server = sb.server();
+    let _repo = enroll(&server, &main);
+    let db = sb.root.join("db/registry.db");
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    sql.execute_batch("ALTER TABLE worktree RENAME TO worktree_hidden")
+        .unwrap();
+    server.start_live(
+        live::LiveConfig {
+            reconcile_every: Duration::from_millis(50),
+            spool_every: Duration::from_millis(50),
+        },
+        treepool_core::git::Git::new().scrubbed(sb.home()),
+    );
+    let (_conn, rx) = subscribe_attention(&server);
+    let wait = |what: &str| -> Value {
+        let until = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < until {
+            if let Some(e) = attention_events(&rx).into_iter().next() {
+                return e;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("timed out waiting for: {what}");
+    };
+    let e = wait("daemon trouble");
+    assert_eq!(e["params"]["attention"][0]["kind"], "daemon_trouble");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        attention_events(&rx).is_empty(),
+        "reported once, not every pass"
+    );
+
+    sql.execute_batch("ALTER TABLE worktree_hidden RENAME TO worktree")
+        .unwrap();
+    let e = wait("trouble clears");
+    assert_eq!(e["params"]["attention"], json!([]));
 }

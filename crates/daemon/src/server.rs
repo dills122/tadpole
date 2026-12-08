@@ -666,9 +666,10 @@ pub struct Server {
     observed: Arc<Mutex<live::Observed>>,
     /// The running reconcile loop and spool watcher, once `start_live` has run.
     live: std::sync::OnceLock<live::Live>,
-    /// The attention list last published, to tell a change from no change (repos.rs).
-    /// `None` until first looked at, which counts as an empty list.
-    attention: Arc<Mutex<Option<Vec<Value>>>>,
+    /// The attention list last published, to tell a change from no change, and the two
+    /// facts it needs besides the registry: how the reconcile loop is doing and how much
+    /// space is free (repos.rs).
+    attention: Arc<repos::Attention>,
     /// Where the read-only dates file for the CLI goes, if anywhere (install_epoch.rs).
     epochs_file: Option<PathBuf>,
     /// How removal and cleanup run, and the force reviews they keep (removal.rs).
@@ -712,6 +713,15 @@ impl Server {
             next_conn: Mutex::new(1),
             queue,
         }
+    }
+
+    /// Read each volume's free bytes from `free` (given the repository's Git directory)
+    /// instead of asking the kernel. Tests pass a fake so a volume can be made low.
+    #[must_use]
+    #[allow(dead_code)] // Used by tests; the daemon binary asks the kernel.
+    pub fn with_free_space(mut self, free: repos::FreeFn) -> Self {
+        self.attention = Arc::new(repos::Attention::with_free(free));
+        self
     }
 
     /// Take space numbers from `space` instead of the daemon's shared reporter. Tests pass
@@ -984,9 +994,15 @@ impl Server {
             })
         };
         // Publish after the registry lock is released.
-        let mut hub = lock(&self.hub);
-        for fields in &events {
-            hub.publish(Topic::Settings, "events.settingsChanged", fields);
+        {
+            let mut hub = lock(&self.hub);
+            for fields in &events {
+                hub.publish(Topic::Settings, "events.settingsChanged", fields);
+            }
+        }
+        // A new minimum can make a volume low (or not low) at once. Hub lock released.
+        if change.app.iter().any(|(k, _)| k == "low_space") {
+            self.refresh_attention();
         }
         Ok(Reply::ok(result))
     }

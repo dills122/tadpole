@@ -1306,7 +1306,13 @@ fn diagnostics_status_reports_counts_registry_and_socket() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
     sb.linked(&main, "wts/feature", "feature");
-    let server = sb.server();
+    // Enroll reads the worktrees at once. A real enrollment is dated now, after the
+    // worktree was made, so it is not a miss; the unit-test clock says day zero, so date
+    // this one far ahead to be the same.
+    let server = sb.server().with_enroller(
+        sb.enroller_with(|_| Support::Supported)
+            .with_clock(Box::new(|| 4_000_000_000)),
+    );
     let empty = ok(&server, "diagnostics.status", json!({}));
     assert_eq!(empty["counts"]["repos"], 0);
     assert_eq!(empty["volumes"], json!([]));

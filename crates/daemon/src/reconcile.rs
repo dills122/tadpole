@@ -551,12 +551,26 @@ impl Reconciler {
     /// pass limited to the hinted repositories whenever hints arrive (hints queued while
     /// a pass runs are merged into the next one). No pass runs at start; call
     /// [`Reconciler::pass`] once at startup if one is wanted. `on_pass` receives each
-    /// report (the daemon turns it into events).
+    /// report (the daemon turns it into events). The daemon itself runs
+    /// [`Reconciler::spawn_watched`]; this one ignores a pass that could not run.
+    #[cfg(test)]
     pub fn spawn(
         self: Arc<Self>,
         reg: Arc<Mutex<Registry>>,
         interval: Duration,
         on_pass: impl Fn(&PassReport) + Send + 'static,
+    ) -> LoopHandle {
+        self.spawn_watched(reg, interval, on_pass, |_| {})
+    }
+
+    /// [`Reconciler::spawn`] that also tells `on_error` when a pass could not run (the
+    /// registry could not be read or written), so the daemon can say it is in trouble.
+    pub fn spawn_watched(
+        self: Arc<Self>,
+        reg: Arc<Mutex<Registry>>,
+        interval: Duration,
+        on_pass: impl Fn(&PassReport) + Send + 'static,
+        on_error: impl Fn(&RegistryError) + Send + 'static,
     ) -> LoopHandle {
         let (tx, rx) = mpsc::channel();
         let join = std::thread::spawn(move || {
@@ -582,7 +596,10 @@ impl Reconciler {
                 };
                 match self.pass(&reg, hints.as_deref()) {
                     Ok(report) => on_pass(&report),
-                    Err(e) => eprintln!("treepoold: reconcile: {e}"),
+                    Err(e) => {
+                        eprintln!("treepoold: reconcile: {e}");
+                        on_error(&e);
+                    }
                 }
             }
         });

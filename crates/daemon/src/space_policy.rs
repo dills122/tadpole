@@ -233,6 +233,12 @@ impl Policy {
         self.mode
     }
 
+    /// Whether any volume has a minimum. Without one, nothing is ever "low" and nothing
+    /// needs asking about free space.
+    pub fn has_minimums(&self) -> bool {
+        !self.minimums.is_empty()
+    }
+
     pub fn minimum_for(&self, volume: VolumeId) -> Option<u64> {
         self.minimums.get(&wire_id(volume)).copied()
     }

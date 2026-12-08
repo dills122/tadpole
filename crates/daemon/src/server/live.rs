@@ -39,7 +39,9 @@ use crate::collect::{Collected, Collector, Request as CollectRequest, Volume, Vo
 use crate::coverage::{apply_pass, LauncherBook, Ledger};
 use crate::enroll::{reach, Reach};
 use crate::reconcile::{Hint, LoopHandle, PassReport, Reconciler};
-use crate::registry::{Head, Management, Presence, Registry, WorktreeId, WorktreeRecord};
+use crate::registry::{
+    Head, Management, Presence, Registry, RegistryError, WorktreeId, WorktreeRecord,
+};
 use crate::spool::{name_launcher, Kind, SpoolReader};
 
 /// What the spool has shown: delegation counts and launcher sightings, for
@@ -410,11 +412,27 @@ impl Server {
                 announce(&hub, report, &events);
                 // After every pass, with no registry lock held: a pass is what moves
                 // coverage, and what finds a moved repository or an absent volume.
+                attention.pass_succeeded();
                 super::repos::refresh_attention(&registry, &hub, &attention, true);
             }
         };
-        let handle =
-            Arc::new(reconciler.spawn(Arc::clone(&registry), config.reconcile_every, on_pass));
+        let on_error = {
+            let registry = Arc::clone(&registry);
+            let hub = Arc::clone(&hub);
+            let attention = Arc::clone(&attention);
+            move |_: &RegistryError| {
+                // A pass that cannot run counts toward daemon trouble; the list is
+                // re-read so the news goes out when the third one fails.
+                attention.pass_failed();
+                super::repos::refresh_attention(&registry, &hub, &attention, true);
+            }
+        };
+        let handle = Arc::new(reconciler.spawn_watched(
+            Arc::clone(&registry),
+            config.reconcile_every,
+            on_pass,
+            on_error,
+        ));
 
         // Every registered repository gets one pass at startup.
         if let Ok(repos) = lock(&registry).repos() {

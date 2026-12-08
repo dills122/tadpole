@@ -25,6 +25,7 @@
 //! that says so; calling the same method again repairs it.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -43,6 +44,7 @@ use crate::marker::{self, Marker};
 use crate::registry::{
     Availability, Head, Management, Presence, Registry, RepoRecord, WorktreeId, WorktreeRecord,
 };
+use crate::space_policy::Policy;
 
 /// The methods item 2.2b wires, for tests that tell them from the rest.
 #[cfg(test)]
@@ -206,7 +208,18 @@ pub(super) fn free_bytes_of(path: &Path) -> Option<u64> {
     statfs_of(path).map(|(_, _, free)| free)
 }
 
-fn volume_info(repo: &RepoRecord) -> VolumeInfo {
+/// Where a volume's free bytes come from. The daemon asks the kernel; tests pass a fake.
+pub(super) type FreeFn = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
+
+fn volume_info(repo: &RepoRecord, free: Option<&FreeFn>) -> VolumeInfo {
+    let mut info = volume_info_from_kernel(repo);
+    if let (Some(free), true) = (free, info.online) {
+        info.free_bytes = free(&repo.common_dir);
+    }
+    info
+}
+
+fn volume_info_from_kernel(repo: &RepoRecord) -> VolumeInfo {
     let online = reach(repo) != Reach::VolumeOffline;
     if online {
         // The nearest existing ancestor is on the repository's volume (reach checked it
@@ -249,10 +262,10 @@ fn volume_info(repo: &RepoRecord) -> VolumeInfo {
 
 /// One entry per volume that holds an enrolled repository, ordered by id. When several
 /// repositories share a volume, one that could be asked wins.
-fn volumes_of(repos: &[RepoRecord]) -> Vec<VolumeInfo> {
+fn volumes_of(repos: &[RepoRecord], free: Option<&FreeFn>) -> Vec<VolumeInfo> {
     let mut out: Vec<VolumeInfo> = Vec::new();
     for repo in repos {
-        let info = volume_info(repo);
+        let info = volume_info(repo, free);
         match out.iter_mut().find(|v| v.id == info.id) {
             Some(existing) if !existing.online && info.online => *existing = info,
             Some(_) => {}
@@ -261,6 +274,20 @@ fn volumes_of(repos: &[RepoRecord]) -> Vec<VolumeInfo> {
     }
     out.sort_by_key(|v| v.id.0);
     out
+}
+
+/// The coverage the daemon reports for a row. A worktree whose directory is gone cannot
+/// have been missed by Tadpole and there is nothing left for anyone to fix, so it is
+/// reported as `unmanaged`, not `missed`: it is not counted as a miss and is no attention
+/// item (#257). The row itself still says `presence: missing`, and the stored value is
+/// kept, so a directory that comes back is a miss again. A row on an offline volume has
+/// presence `volume_offline`, not `missing`, and is left as it is.
+fn reported_coverage(w: &WorktreeRecord) -> Coverage {
+    if w.presence == Presence::Missing && w.coverage == Coverage::Missed {
+        Coverage::Unmanaged
+    } else {
+        w.coverage
+    }
 }
 
 #[derive(Default)]
@@ -293,29 +320,47 @@ struct AttentionInput {
     missed: Vec<WorktreeId>,
 }
 
-fn attention_inputs(reg: &Registry) -> Result<Vec<AttentionInput>, RpcError> {
-    let mut out = Vec::new();
+struct AttentionInputs {
+    repos: Vec<AttentionInput>,
+    /// The stored `app.low_space` setting; its per-volume minimums are what "low" means.
+    policy: Policy,
+}
+
+fn attention_inputs(reg: &Registry) -> Result<AttentionInputs, RpcError> {
+    let mut repos = Vec::new();
     for repo in reg.repos()? {
         let cutoff = install_epoch::cutoff_for(reg, &repo.id)?;
         // A worktree created before Tadpole was installed is not Tadpole's to manage; it is
         // never an attention item, even while an older build's `missed` row awaits a pass.
+        // Neither is one whose directory is gone ([`reported_coverage`]).
         let missed = reg
             .worktrees(&repo.id)?
             .into_iter()
-            .filter(|w| w.coverage == Coverage::Missed)
+            .filter(|w| reported_coverage(w) == Coverage::Missed)
             .filter(|w| !install_epoch::is_legacy_row(&repo.common_dir, w, cutoff))
             .map(|w| w.id)
             .collect();
-        out.push(AttentionInput { repo, missed });
+        repos.push(AttentionInput { repo, missed });
     }
-    Ok(out)
+    // A setting the schema does not allow cannot be read as a minimum: no volume is low.
+    let policy = Policy::from_setting(reg.app_setting("low_space")?.as_ref()).unwrap_or_else(|e| {
+        eprintln!("treepoold: low space setting ignored: {}", e.0);
+        Policy::default()
+    });
+    Ok(AttentionInputs { repos, policy })
 }
 
 /// The `attention` list of `diagnostics.status` and of `events.attentionChanged`: one
 /// definition, so the event always carries what the status call would say.
-fn attention_items(inputs: &[AttentionInput]) -> Vec<Value> {
+///
+/// `low_space`: an online volume whose free bytes are below the minimum the owner set for
+/// it in `app.low_space` (warn or decline mode alike; exactly the minimum is not low, as in
+/// the policy's own floor). A volume with no minimum is never low: no number was chosen
+/// [S43]. A volume whose free space cannot be read is not reported.
+/// `daemon_trouble`: the reconcile loop's passes keep failing ([`Attention::in_trouble`]).
+fn attention_items(inputs: &AttentionInputs, ctx: &Attention) -> Vec<Value> {
     let mut attention = Vec::new();
-    for AttentionInput { repo, missed } in inputs {
+    for AttentionInput { repo, missed } in &inputs.repos {
         for id in missed {
             attention.push(json!({
                 "kind": "missed_coverage", "repo_id": repo.id.as_str(),
@@ -335,7 +380,72 @@ fn attention_items(inputs: &[AttentionInput]) -> Vec<Value> {
             }));
         }
     }
+    if inputs.policy.has_minimums() {
+        let repos: Vec<RepoRecord> = inputs.repos.iter().map(|i| i.repo.clone()).collect();
+        for v in volumes_of(&repos, ctx.free.as_ref()) {
+            let low = match (v.online, v.free_bytes, inputs.policy.minimum_for(v.id)) {
+                (true, Some(free), Some(minimum)) => free < minimum,
+                _ => false,
+            };
+            if low {
+                attention.push(json!({
+                    "kind": "low_space", "repo_id": null,
+                    "worktree_id": null, "volume_id": volume_wire_id(v.id),
+                }));
+            }
+        }
+    }
+    if ctx.in_trouble() {
+        attention.push(trouble_item());
+    }
     attention
+}
+
+fn trouble_item() -> Value {
+    json!({"kind": "daemon_trouble", "repo_id": null, "worktree_id": null, "volume_id": null})
+}
+
+/// Passes in a row that must fail before the daemon says it is in trouble. One or two can
+/// be a passing hiccup (a busy registry); three in a row, at the pass interval, is not.
+const TROUBLE_AFTER: u32 = 3;
+
+/// What `refresh_attention` remembers and reads besides the registry.
+#[derive(Default)]
+pub(super) struct Attention {
+    /// The list last published (or seeded). `None` until first looked at, which counts as
+    /// an empty list.
+    last: Mutex<Option<Vec<Value>>>,
+    /// Reconcile passes that failed since the last good one.
+    failures: AtomicU32,
+    /// Free bytes of a volume, if not asked of the kernel (tests).
+    free: Option<FreeFn>,
+}
+
+impl Attention {
+    pub(super) fn with_free(free: FreeFn) -> Self {
+        Self {
+            free: Some(free),
+            ..Self::default()
+        }
+    }
+
+    /// A reconcile pass failed.
+    pub(super) fn pass_failed(&self) {
+        let _ = self
+            .failures
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                Some(n.saturating_add(1))
+            });
+    }
+
+    /// A reconcile pass worked.
+    pub(super) fn pass_succeeded(&self) {
+        self.failures.store(0, Ordering::SeqCst);
+    }
+
+    fn in_trouble(&self) -> bool {
+        self.failures.load(Ordering::SeqCst) >= TROUBLE_AFTER
+    }
 }
 
 fn repo_setting(reg: &Registry, id: &RepoId, key: &str) -> Result<Value, RpcError> {
@@ -349,7 +459,7 @@ fn repo_setting(reg: &Registry, id: &RepoId, key: &str) -> Result<Value, RpcErro
 fn repo_value(reg: &Registry, repo: &RepoRecord) -> Result<Value, RpcError> {
     let mut counts = CoverageCounts::default();
     for w in reg.worktrees(&repo.id)? {
-        counts.add(w.coverage);
+        counts.add(reported_coverage(&w));
     }
     Ok(json!({
         "id": repo.id.as_str(),
@@ -524,7 +634,7 @@ pub(super) fn worktree_value(
         "head": commit.as_ref().map_or(NULL_COMMIT, |c| c.as_str()),
         "detached": detached,
         "presence": presence_text(w.presence),
-        "coverage": coverage_value(w.coverage),
+        "coverage": coverage_value(reported_coverage(w)),
         "local_changes": {
             "state": "unknown", "staged": null, "unstaged": null,
             "untracked": null, "ignored": null,
@@ -773,7 +883,7 @@ impl Server {
         for view in &mut views {
             self.fill_review_counts(view, how)?;
         }
-        let volumes: Vec<Value> = volumes_of(&repos)
+        let volumes: Vec<Value> = volumes_of(&repos, self.attention.free.as_ref())
             .iter()
             .map(VolumeInfo::to_value)
             .collect();
@@ -799,6 +909,14 @@ impl Server {
                     resolved_from,
                 } => {
                     let reply = write_marker(&repo.common_dir, Marker::Enabled, MARKER_RETRY)
+                        .map(|()| {
+                            // Read the worktrees now, not on the next pass: a returning
+                            // repository's own worktrees are managed and the main checkout
+                            // is unmanaged from the first answer (#208 m2, m6).
+                            if let Err(e) = self.enroller.settle(&mut reg, &repo.id) {
+                                eprintln!("treepoold: first read of {}: {e}", repo.id.as_str());
+                            }
+                        })
                         .and_then(|()| repo_value(&reg, &repo))
                         .map(|view| {
                             let from = resolved_from.map(|p| p.to_string_lossy().into_owned());
@@ -1052,11 +1170,11 @@ impl Server {
         let mut counts = CoverageCounts::default();
         for repo in &repos {
             for w in reg.worktrees(&repo.id)? {
-                counts.add(w.coverage);
+                counts.add(reported_coverage(&w));
             }
         }
-        let attention = attention_items(&attention_inputs(&reg)?);
-        let volumes: Vec<Value> = volumes_of(&repos)
+        let attention = attention_items(&attention_inputs(&reg)?, &self.attention);
+        let volumes: Vec<Value> = volumes_of(&repos, self.attention.free.as_ref())
             .iter()
             .map(VolumeInfo::to_value)
             .collect();
@@ -1093,30 +1211,34 @@ impl Server {
 /// `publish` is false, which is how it is seeded) publish `events.attentionChanged` with
 /// the current items when they differ. A list never looked at counts as empty.
 ///
-/// `last` is held across the read and the publish, so two refreshes cannot publish out of
-/// order. The registry is locked only to read, and never by a caller that is waiting for
-/// `last`, so the order is always `last` first, then the registry or the hub.
+/// `ctx.last` is held across the read and the publish, so two refreshes cannot publish out
+/// of order. The registry is locked only to read, and never by a caller that is waiting
+/// for `ctx.last`, so the order is always `last` first, then the registry or the hub.
 pub(super) fn refresh_attention(
     registry: &Mutex<Registry>,
     hub: &Mutex<super::Hub>,
-    last: &Mutex<Option<Vec<Value>>>,
+    ctx: &Attention,
     publish: bool,
 ) {
-    let mut last = lock(last);
+    let mut last = lock(&ctx.last);
     let inputs = {
         let reg = lock(registry);
         attention_inputs(&reg)
     };
-    let inputs = match inputs {
-        Ok(i) => i,
+    let items = match inputs {
+        // The stat that finds an offline volume or a low one runs with the registry unlocked.
+        Ok(inputs) => attention_items(&inputs, ctx),
+        // A registry that cannot be read says nothing about coverage, so no "all clear" is
+        // published from it. If passes have kept failing, that is itself the news.
+        Err(e) if ctx.in_trouble() => {
+            eprintln!("treepoold: attention list unavailable: {}", e.message);
+            vec![trouble_item()]
+        }
         Err(e) => {
-            // Unknown stays unknown: nothing is published from a registry that cannot be read.
             eprintln!("treepoold: attention list unavailable: {}", e.message);
             return;
         }
     };
-    // The stat that finds an offline volume runs with the registry unlocked.
-    let items = attention_items(&inputs);
     let changed = last
         .as_ref()
         .map_or(!items.is_empty(), |before| *before != items);
