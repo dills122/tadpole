@@ -74,7 +74,7 @@
 //! that is **clean**: no staged, unstaged or untracked change, no conflict, submodule,
 //! secret-looking ignored file or commit at risk (a detached HEAD is at risk), not the main
 //! checkout, not locked. It must also be **idle under the lenient policy**
-//! ([`IdlePolicy::IgnoreUnreadableOtherUid`]): nothing changed inside it within the settle
+//! ([`IdlePolicy::IgnoreUnreadableOtherUidOrSystem`]): nothing changed inside it within the settle
 //! period, and no process that can be described has its working directory or a file open
 //! inside it. Processes of other users that libproc will not describe are not counted; a
 //! refused process of the caller's own uid, or any other failure, still blocks. The 30-day
@@ -516,7 +516,7 @@ impl<'a> Remover<'a> {
                 (self.idle)(
                     wt,
                     self.settings.settle,
-                    IdlePolicy::IgnoreUnreadableOtherUid,
+                    IdlePolicy::IgnoreUnreadableOtherUidOrSystem,
                 ) == Idle::Yes
             }
             _ => false,
@@ -1478,7 +1478,8 @@ mod tests {
             self.calls.lock().unwrap().push((settle, policy));
             match policy {
                 IdlePolicy::Strict => self.strict,
-                IdlePolicy::IgnoreUnreadableOtherUid => self.lenient,
+                IdlePolicy::IgnoreUnreadableOtherUid
+                | IdlePolicy::IgnoreUnreadableOtherUidOrSystem => self.lenient,
             }
         }
 
@@ -1542,7 +1543,10 @@ mod tests {
         assert!(calls.iter().all(|c| c.0 == DEFAULT_SETTLE), "{calls:?}");
         assert_eq!(
             probe.policies()[..2],
-            [IdlePolicy::Strict, IdlePolicy::IgnoreUnreadableOtherUid]
+            [
+                IdlePolicy::Strict,
+                IdlePolicy::IgnoreUnreadableOtherUidOrSystem
+            ]
         );
     }
 

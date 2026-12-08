@@ -12,6 +12,7 @@ use super::*;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 use treepool_core::clone::idle::{Idle, IdlePolicy};
 use treepool_core::types::{Capability, Support, VolumeId};
 
@@ -857,10 +858,14 @@ impl Detector {
                 IdlePolicy::Strict => {
                     Idle::Unknown(treepool_core::clone::idle::UnknownReason::Permission)
                 }
-                IdlePolicy::IgnoreUnreadableOtherUid if holder.load(SeqCst) => {
+                IdlePolicy::IgnoreUnreadableOtherUid
+                | IdlePolicy::IgnoreUnreadableOtherUidOrSystem
+                    if holder.load(SeqCst) =>
+                {
                     Idle::No(treepool_core::clone::idle::Busy::Cwd { pid: 42 })
                 }
-                IdlePolicy::IgnoreUnreadableOtherUid => Idle::Yes,
+                IdlePolicy::IgnoreUnreadableOtherUid
+                | IdlePolicy::IgnoreUnreadableOtherUidOrSystem => Idle::Yes,
             }
         })
     }
@@ -940,6 +945,72 @@ fn a_clean_settled_worktree_is_removed_after_preview_and_confirmation_like_plain
     assert!(
         sb.git_state(&main).1.contains(&"fresh".to_owned()),
         "the branch is kept"
+    );
+    assert_eq!(sb.git(&main, &["status", "--porcelain"]), "");
+}
+
+/// FIX-3, end to end on this host: the REAL idle scan answers (no injected result). Only the
+/// settle clock is injected: before "the settle passes" the real scan runs with the asked
+/// five minutes (the worktree was just created, so it is changing); afterwards it runs with a
+/// zero settle, standing in for five minutes having gone by.
+#[test]
+fn a_clean_settled_worktree_is_removed_with_the_real_idle_scan() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let fresh = sb.root.join("wts/fresh");
+    sb.add_worktree(&main, &fresh, "fresh");
+
+    let passed = Arc::new(AtomicBool::new(false));
+    let clock = passed.clone();
+    let real: IdleFn = Arc::new(move |wt, settle, policy| {
+        let settle = if clock.load(SeqCst) {
+            Duration::ZERO
+        } else {
+            settle
+        };
+        treepool_core::clone::idle::is_idle_with_policy(wt, settle, policy)
+    });
+    let server = sb.server_with_idle(real);
+    let (_repo, ids) = enroll(&server, &main);
+    active_just_now(&server, &ids);
+    let id = &ids[&fresh];
+
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    assert_eq!(p["preview"]["blockers"], json!(["changing"]), "{p}");
+    assert_eq!(
+        ok(&server, "worktrees.remove", json!({"worktree_id": id}))["result"]["status"],
+        "skipped"
+    );
+    assert!(fresh.is_dir());
+
+    passed.store(true, SeqCst);
+    let mut preview = Value::Null;
+    for _ in 0..200 {
+        // A child another test forked can briefly hold a descriptor; poll like the detector tests.
+        preview = ok(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": id, "dry_run": true}),
+        );
+        if preview["preview"]["blockers"] == json!([]) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(preview["preview"]["blockers"], json!([]), "{preview}");
+    assert!(fresh.is_dir(), "a preview removes nothing");
+
+    let r = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
+    assert_eq!(r["result"]["status"], "removed", "{r}");
+    assert!(!fresh.exists(), "directory gone");
+    assert!(
+        sb.git_state(&main).1.contains(&"fresh".to_owned()),
+        "branch kept"
     );
     assert_eq!(sb.git(&main, &["status", "--porcelain"]), "");
 }

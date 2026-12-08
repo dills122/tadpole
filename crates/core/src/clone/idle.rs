@@ -25,6 +25,14 @@
 //! (one that has exited since it was refused holds nothing and is ignored),
 //! and so does any non-permission failure.
 //!
+//! [`IdlePolicy::IgnoreUnreadableOtherUidOrSystem`] adds one more case on top of that
+//! (FIX-3). On a real Mac, own-uid system agents (UserEventAgent, fskit, ...) refuse
+//! the descriptor query, so the policy above answers Unknown for every directory. This
+//! policy also ignores a permission-refused process whose executable path
+//! (`proc_pidpath`) lies under a short fixed allow-list of system locations
+//! ([`SYSTEM_EXE_PREFIXES`]). A refused process whose path cannot be read, or lies
+//! anywhere else, still gives Unknown. Readable processes are judged as always.
+//!
 //! "Nothing changed during the settle period" is a look-back: no entry in the worktree
 //! has an mtime or ctime newer than `now - settle`. The call itself does not sleep. A
 //! timestamp in the future counts as a change. Reads (atime) do not count.
@@ -92,6 +100,41 @@ pub enum IdlePolicy {
     /// refused process of the caller's own uid, or any other failure, still gives
     /// Unknown. Only for callers with their own later safety net.
     IgnoreUnreadableOtherUid,
+    /// Everything [`IdlePolicy::IgnoreUnreadableOtherUid`] ignores, and also a refused
+    /// process (permission error only) of any uid whose executable path, from
+    /// `proc_pidpath`, is under [`SYSTEM_EXE_PREFIXES`]. A refused process whose path
+    /// cannot be obtained or is outside the list still gives Unknown. For callers with
+    /// their own later safety net, on machines where own-uid system agents refuse the
+    /// query.
+    IgnoreUnreadableOtherUidOrSystem,
+}
+
+/// Executable locations treated as "system" by
+/// [`IdlePolicy::IgnoreUnreadableOtherUidOrSystem`]. Deliberately short and fixed. Only
+/// OS-owned, not user-writable trees: never `/Applications`, `/Users`, `/opt`,
+/// `/private/tmp`, `/Library` outside `/Library/Apple`, or `/usr/local` (a package
+/// manager's user-writable prefix, carved out of `/usr`).
+pub const SYSTEM_EXE_PREFIXES: &[&str] = &[
+    "/System",
+    "/usr",
+    "/sbin",
+    "/bin",
+    "/Library/Apple",
+    "/System/Library",
+];
+
+/// Prefixes under [`SYSTEM_EXE_PREFIXES`] that are still user-writable.
+const SYSTEM_EXE_EXCLUDED: &[&str] = &["/usr/local"];
+
+/// True when `exe` is an absolute, `..`-free path under [`SYSTEM_EXE_PREFIXES`] and not
+/// under [`SYSTEM_EXE_EXCLUDED`]. Matching is by whole path components.
+fn is_system_exe(exe: &Path) -> bool {
+    use std::path::Component;
+    if !exe.is_absolute() || exe.components().any(|c| c == Component::ParentDir) {
+        return false;
+    }
+    SYSTEM_EXE_PREFIXES.iter().any(|p| exe.starts_with(p))
+        && !SYSTEM_EXE_EXCLUDED.iter().any(|p| exe.starts_with(p))
 }
 
 /// Why a worktree is not idle. Carries ids only, never paths.
@@ -150,6 +193,8 @@ trait ProcessSource {
     /// Paths of the process's open vnode descriptors.
     fn open_files(&self, pid: i32) -> Result<Vec<VnodePath>, ProcError>;
     fn owner(&self, pid: i32) -> Result<Owner, ProcError>;
+    /// The process's executable path (`proc_pidpath`).
+    fn exe_path(&self, pid: i32) -> Result<PathBuf, ProcError>;
     fn self_uid(&self) -> u32;
 }
 
@@ -301,7 +346,9 @@ fn scan_processes(
         match procs.cwd(pid) {
             Ok(Some(v)) => match matcher.classify(&v) {
                 Verdict::Inside => return Ok(Some(Busy::Cwd { pid })),
-                Verdict::Undetermined(r) => note(&mut incomplete, r),
+                Verdict::Undetermined(r) => {
+                    unresolved(procs, pid, r, policy, &mut incomplete);
+                }
                 Verdict::Outside => {}
             },
             Ok(None) | Err(ProcError::Gone) => {}
@@ -312,7 +359,9 @@ fn scan_processes(
                 for v in &files {
                     match matcher.classify(v) {
                         Verdict::Inside => return Ok(Some(Busy::OpenFile { pid })),
-                        Verdict::Undetermined(r) => note(&mut incomplete, r),
+                        Verdict::Undetermined(r) => {
+                            unresolved(procs, pid, r, policy, &mut incomplete);
+                        }
                         Verdict::Outside => {}
                     }
                 }
@@ -336,11 +385,18 @@ fn refused(
     policy: IdlePolicy,
     incomplete: &mut Option<UnknownReason>,
 ) {
-    if err == ProcError::Denied
-        && policy == IdlePolicy::IgnoreUnreadableOtherUid
-        && belongs_to_other_uid(procs, pid)
-    {
-        return;
+    if err == ProcError::Denied {
+        let other_uid = || belongs_to_other_uid(procs, pid);
+        let ignore = match policy {
+            IdlePolicy::Strict => false,
+            IdlePolicy::IgnoreUnreadableOtherUid => other_uid(),
+            IdlePolicy::IgnoreUnreadableOtherUidOrSystem => {
+                other_uid() || is_system_process(procs, pid)
+            }
+        };
+        if ignore {
+            return;
+        }
     }
     note(
         incomplete,
@@ -351,6 +407,27 @@ fn refused(
     );
 }
 
+/// Records that a path held by process `pid` could not be resolved (`reason`), unless the
+/// policy lets it be ignored. Under [`IdlePolicy::IgnoreUnreadableOtherUidOrSystem`] a
+/// permission failure on a path held by a system process (for example a file under
+/// `/private/var/db/biome/streams/restricted`, which this uid cannot `stat`) is ignored
+/// like a refused system process: it is the same missing view into a system agent.
+fn unresolved(
+    procs: &dyn ProcessSource,
+    pid: i32,
+    reason: UnknownReason,
+    policy: IdlePolicy,
+    incomplete: &mut Option<UnknownReason>,
+) {
+    if reason == UnknownReason::Permission
+        && policy == IdlePolicy::IgnoreUnreadableOtherUidOrSystem
+        && is_system_process(procs, pid)
+    {
+        return;
+    }
+    note(incomplete, reason);
+}
+
 /// True when the process is known to belong to another uid, or has exited since it was
 /// refused (it holds nothing). False when the owner cannot be read for any other reason,
 /// or when any of its uids is the caller's.
@@ -358,6 +435,17 @@ fn belongs_to_other_uid(procs: &dyn ProcessSource, pid: i32) -> bool {
     let me = procs.self_uid();
     match procs.owner(pid) {
         Ok(o) => o.euid != me && o.ruid != me && o.svuid != me,
+        Err(ProcError::Gone) => true,
+        Err(ProcError::Denied | ProcError::Failed) => false,
+    }
+}
+
+/// True when the process's executable path is readable and is a system location, or the
+/// process has exited since it was refused (it holds nothing). False when the path cannot
+/// be read for any other reason.
+fn is_system_process(procs: &dyn ProcessSource, pid: i32) -> bool {
+    match procs.exe_path(pid) {
+        Ok(p) => is_system_exe(&p),
         Err(ProcError::Gone) => true,
         Err(ProcError::Denied | ProcError::Failed) => false,
     }
@@ -422,6 +510,8 @@ impl Matcher<'_> {
 const PROC_ALL_PIDS: u32 = 1;
 const PROC_PIDFDVNODEPATHINFO: c_int = 2;
 const MAXPATHLEN: usize = 1024;
+/// `PROC_PIDPATHINFO_MAXSIZE` from `<libproc.h>`: `4 * MAXPATHLEN`.
+const PROC_PIDPATHINFO_MAXSIZE: usize = 4 * MAXPATHLEN;
 
 /// `struct proc_fileinfo` from `<sys/proc_info.h>`.
 #[repr(C)]
@@ -554,6 +644,22 @@ impl ProcessSource for LibprocSource {
             ruid: info.pbsi_ruid,
             svuid: info.pbsi_svuid,
         })
+    }
+
+    fn exe_path(&self, pid: i32) -> Result<PathBuf, ProcError> {
+        let mut buf = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
+        clear_errno();
+        // SAFETY: `buf` is `buf.len()` writable bytes and that is the size passed.
+        let got =
+            unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast::<c_void>(), buf.len() as u32) };
+        if got <= 0 {
+            return Err(match errno() {
+                0 => ProcError::Failed,
+                e => proc_error(e),
+            });
+        }
+        buf.truncate(got as usize);
+        Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&buf)))
     }
 
     fn self_uid(&self) -> u32 {
@@ -708,6 +814,7 @@ mod tests {
         procs: HashMap<i32, FakeProc>,
         list_fails: bool,
         owners: HashMap<i32, Result<Owner, ProcError>>,
+        exes: HashMap<i32, Result<PathBuf, ProcError>>,
     }
     /// The uid the fake "daemon" runs as.
     const ME: u32 = 501;
@@ -752,6 +859,12 @@ mod tests {
             self.owners
                 .get(&pid)
                 .copied()
+                .unwrap_or(Err(ProcError::Failed))
+        }
+        fn exe_path(&self, pid: i32) -> Result<PathBuf, ProcError> {
+            self.exes
+                .get(&pid)
+                .cloned()
                 .unwrap_or(Err(ProcError::Failed))
         }
         fn self_uid(&self) -> u32 {
@@ -1324,6 +1437,276 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ---- FIX-3: system-agent EPERM -------------------------------------------------
+
+    const SYSTEM: IdlePolicy = IdlePolicy::IgnoreUnreadableOtherUidOrSystem;
+
+    /// One refused process of our own uid with the given `proc_pidpath` answer.
+    fn refused_with_exe(exe: Result<PathBuf, ProcError>) -> Fake {
+        let mut f = table(vec![(10, proc_denied(), Ok(uid(ME)))]);
+        f.exes.insert(10, exe);
+        f
+    }
+    fn exe(p: &str) -> Result<PathBuf, ProcError> {
+        Ok(PathBuf::from(p))
+    }
+
+    #[test]
+    fn system_policy_ignores_a_refused_own_uid_process_under_a_system_path() {
+        let (_tmp, wt, _file) = worktree();
+        for p in [
+            "/usr/libexec/UserEventAgent",
+            "/System/Library/CoreServices/fskitd",
+            "/System/Library/PrivateFrameworks/X.framework/Versions/A/XPCServices/y",
+            "/Library/Apple/System/Library/CoreServices/z",
+            "/sbin/launchd",
+            "/bin/sh",
+            "/usr/sbin/cfprefsd",
+        ] {
+            let f = refused_with_exe(exe(p));
+            assert_eq!(check_with(&wt, OLD, &f, SYSTEM), Idle::Yes, "{p}");
+        }
+    }
+
+    #[test]
+    fn existing_policies_still_block_on_a_refused_own_uid_system_process() {
+        let (_tmp, wt, _file) = worktree();
+        let f = refused_with_exe(exe("/usr/libexec/UserEventAgent"));
+        for policy in [IdlePolicy::Strict, LENIENT] {
+            assert_eq!(
+                check_with(&wt, OLD, &f, policy),
+                Idle::Unknown(UnknownReason::Permission),
+                "{policy:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn system_policy_blocks_when_the_path_cannot_be_obtained() {
+        let (_tmp, wt, _file) = worktree();
+        for e in [ProcError::Denied, ProcError::Failed] {
+            let f = refused_with_exe(Err(e));
+            assert_eq!(
+                check_with(&wt, OLD, &f, SYSTEM),
+                Idle::Unknown(UnknownReason::Permission),
+                "{e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn system_policy_blocks_on_a_path_outside_the_allow_list() {
+        let (_tmp, wt, _file) = worktree();
+        for p in [
+            "/Applications/Some.app/Contents/MacOS/Some",
+            "/Users/me/bin/agent",
+            "/opt/homebrew/bin/agent",
+            "/usr/local/bin/agent",
+            "/private/tmp/agent",
+            "/tmp/agent",
+            "/Library/Foo/agent",
+            "/Library/Apple2/agent",
+            "/usrx/agent",
+            "/Systemx/agent",
+            "/usr/../Users/me/agent",
+            "usr/bin/agent",
+            "",
+        ] {
+            let f = refused_with_exe(exe(p));
+            assert_eq!(
+                check_with(&wt, OLD, &f, SYSTEM),
+                Idle::Unknown(UnknownReason::Permission),
+                "{p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn system_policy_does_not_hide_a_non_permission_failure() {
+        let (_tmp, wt, _file) = worktree();
+        let broken = FakeProc {
+            cwd: Some(Err(ProcError::Failed)),
+            ..Default::default()
+        };
+        let mut f = table(vec![(10, broken, Ok(uid(ME)))]);
+        f.exes.insert(10, exe("/usr/libexec/UserEventAgent"));
+        assert_eq!(
+            check_with(&wt, OLD, &f, SYSTEM),
+            Idle::Unknown(UnknownReason::Other)
+        );
+    }
+
+    #[test]
+    fn system_policy_keeps_the_other_uid_rule() {
+        let (_tmp, wt, _file) = worktree();
+        let f = table(vec![(10, proc_denied(), Ok(uid(0)))]);
+        assert_eq!(check_with(&wt, OLD, &f, SYSTEM), Idle::Yes);
+    }
+
+    #[test]
+    fn system_policy_readable_holders_still_block() {
+        let (_tmp, wt, file) = worktree();
+        let mut f = refused_with_exe(exe("/usr/libexec/UserEventAgent"));
+        f.procs.insert(
+            11,
+            FakeProc {
+                cwd: Some(Ok(Some(vp(&wt)))),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            check_with(&wt, OLD, &f, SYSTEM),
+            Idle::No(Busy::Cwd { pid: 11 })
+        );
+        f.procs.insert(
+            11,
+            FakeProc {
+                files: Some(Ok(vec![vp(&file)])),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            check_with(&wt, OLD, &f, SYSTEM),
+            Idle::No(Busy::OpenFile { pid: 11 })
+        );
+    }
+
+    #[test]
+    fn system_policy_one_unlisted_refusal_spoils_the_answer() {
+        let (_tmp, wt, _file) = worktree();
+        let mut f = refused_with_exe(exe("/usr/libexec/UserEventAgent"));
+        f.procs.insert(12, proc_denied());
+        f.owners.insert(12, Ok(uid(ME)));
+        f.exes.insert(12, exe("/Users/me/agent"));
+        assert_eq!(
+            check_with(&wt, OLD, &f, SYSTEM),
+            Idle::Unknown(UnknownReason::Permission)
+        );
+    }
+
+    #[test]
+    fn system_policy_ignores_an_unresolvable_path_held_by_a_system_process_only() {
+        // A readable process holds a path in a directory this uid cannot examine.
+        let (tmp, wt, _file) = worktree();
+        let locked = tmp.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::write(locked.join("f"), b"x").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let holder = || FakeProc {
+            files: Some(Ok(vec![vp(&locked.join("f"))])),
+            ..Default::default()
+        };
+        let mut f = table(vec![(10, holder(), Ok(uid(ME)))]);
+        f.exes
+            .insert(10, exe("/System/Library/PrivateFrameworks/X/agent"));
+        let seen = (
+            check_with(&wt, OLD, &f, SYSTEM),
+            check_with(&wt, OLD, &f, LENIENT),
+        );
+        f.exes.insert(10, exe("/Users/me/agent"));
+        let user_proc = check_with(&wt, OLD, &f, SYSTEM);
+        f.exes.insert(10, Err(ProcError::Failed));
+        let no_path = check_with(&wt, OLD, &f, SYSTEM);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(seen.0, Idle::Yes);
+        assert_eq!(seen.1, Idle::Unknown(UnknownReason::Permission));
+        assert_eq!(user_proc, Idle::Unknown(UnknownReason::Permission));
+        assert_eq!(no_path, Idle::Unknown(UnknownReason::Permission));
+    }
+
+    #[test]
+    fn system_exe_allow_list_is_short_and_fixed() {
+        assert_eq!(
+            SYSTEM_EXE_PREFIXES,
+            [
+                "/System",
+                "/usr",
+                "/sbin",
+                "/bin",
+                "/Library/Apple",
+                "/System/Library"
+            ]
+        );
+        assert!(!is_system_exe(Path::new("/usr/local/bin/x")));
+        assert!(is_system_exe(Path::new("/usr/bin/x")));
+    }
+
+    // ---- FIX-3: real scan on this host (no injected process table) -----------------
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    #[test]
+    fn real_scan_judges_an_empty_temp_dir_idle_under_the_system_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = eventually(
+            || is_idle_with_policy(tmp.path(), OLD, SYSTEM),
+            |r| *r == Idle::Yes,
+        );
+        assert_eq!(r, Idle::Yes);
+    }
+
+    #[test]
+    fn real_scan_judges_a_clean_fresh_git_worktree_idle_under_the_system_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("main");
+        fs::create_dir(&main).unwrap();
+        git(&main, &["init", "-q", "-b", "main"]);
+        fs::write(main.join("a.txt"), b"x").unwrap();
+        git(&main, &["add", "a.txt"]);
+        git(&main, &["commit", "-q", "-m", "init"]);
+        let wt = tmp.path().join("wt");
+        git(
+            &main,
+            &["worktree", "add", "-q", "-b", "topic", wt.to_str().unwrap()],
+        );
+        let r = eventually(
+            || is_idle_with_policy(&wt, OLD, SYSTEM),
+            |r| *r == Idle::Yes,
+        );
+        assert_eq!(r, Idle::Yes);
+    }
+
+    #[test]
+    fn real_scan_judges_a_dir_held_as_cwd_by_a_child_busy_under_the_system_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let child = Guard(sleeper().current_dir(tmp.path()).spawn().unwrap());
+        let want = Idle::No(Busy::Cwd { pid: child.pid() });
+        let r = eventually(
+            || is_idle_with_policy(tmp.path(), OLD, SYSTEM),
+            |r| *r == want,
+        );
+        assert_eq!(r, want);
+    }
+
+    #[test]
+    fn real_exe_path_of_this_process_and_launchd() {
+        let src = LibprocSource;
+        let me = src.exe_path(std::process::id() as i32).unwrap();
+        assert_eq!(me, std::env::current_exe().unwrap().canonicalize().unwrap());
+        assert!(is_system_exe(&src.exe_path(1).unwrap()));
+        assert!(
+            !is_system_exe(&me),
+            "a cargo test binary is not a system path"
+        );
+    }
+
+    #[test]
+    fn real_exe_path_of_a_missing_process_is_gone() {
+        let mut c = Command::new("true").spawn().unwrap();
+        let pid = c.id() as i32;
+        c.wait().unwrap();
+        assert_eq!(LibprocSource.exe_path(pid), Err(ProcError::Gone));
     }
 
     #[test]
