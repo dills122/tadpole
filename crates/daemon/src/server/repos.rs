@@ -291,15 +291,15 @@ struct AttentionInput {
 
 fn attention_inputs(reg: &Registry) -> Result<Vec<AttentionInput>, RpcError> {
     let mut out = Vec::new();
-    let installed = reg.installed_at()?;
     for repo in reg.repos()? {
+        let cutoff = install_epoch::cutoff_for(reg, &repo.id)?;
         // A worktree created before Tadpole was installed is not Tadpole's to manage; it is
         // never an attention item, even while an older build's `missed` row awaits a pass.
         let missed = reg
             .worktrees(&repo.id)?
             .into_iter()
             .filter(|w| w.coverage == Coverage::Missed)
-            .filter(|w| !install_epoch::is_legacy_row(&repo.common_dir, w, installed))
+            .filter(|w| !install_epoch::is_legacy_row(&repo.common_dir, w, cutoff))
             .map(|w| w.id)
             .collect();
         out.push(AttentionInput { repo, missed });
@@ -627,6 +627,8 @@ const MARKER_UNCHANGED: &str = "Nothing was changed.";
 
 impl Server {
     fn publish_repo(&self, change: &str, repo: &RepoId) {
+        // A repository added or released changes the dates the CLI shows.
+        self.export_epochs();
         // Every repos.* call that changes a repository also asks for a coverage pass.
         if change != "removed" {
             self.hint_repo(repo);
@@ -638,6 +640,17 @@ impl Server {
         );
         // Removing a repository, or a moved one coming back, changes the attention list.
         self.refresh_attention();
+    }
+
+    /// Rewrite the read-only dates file the CLI reads ([`install_epoch::export`]), if this
+    /// server was given a place for it. Never with the registry locked by the caller.
+    pub fn export_epochs(&self) {
+        let Some(path) = &self.epochs_file else {
+            return;
+        };
+        if let Err(e) = install_epoch::export(&self.registry(), path) {
+            eprintln!("treepoold: dates file: {e}");
+        }
     }
 
     /// Publish `events.attentionChanged` when the attention list is not what was last

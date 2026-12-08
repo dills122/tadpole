@@ -456,9 +456,19 @@ fn purge_state(dir: &Path) -> Result<(), String> {
     std::fs::remove_dir_all(dir).map_err(|e| e.to_string())
 }
 
+/// The install date and each repository's "managed since", as the service wrote them next
+/// to its registry. The wire has no field for them, so this is text only.
+fn service_epochs(client: &Client) -> Option<crate::install_epoch::Epochs> {
+    crate::install_epoch::read(client.socket().parent()?)
+}
+
 pub fn status(client: &Client) -> Result<Output, CliError> {
     let result = client.call("diagnostics.status", json!({}))?;
-    let text = render::status(&result);
+    let mut text = render::status(&result);
+    if let Some(e) = service_epochs(client) {
+        text.push('\n');
+        text.push_str(&crate::install_epoch::summary(&e).join("\n"));
+    }
     Ok(Output::ok(result, text))
 }
 
@@ -478,10 +488,8 @@ pub fn inventory(client: &Client, reference: Option<&str>) -> Result<Output, Cli
         .unwrap_or_default();
     // The service decides what is unmanaged; the words for "created before Tadpole was
     // installed" come from the install date in its directory.
-    let legacy = client
-        .socket()
-        .parent()
-        .map(|dir| crate::install_epoch::legacy_ids(dir, &worktrees))
+    let legacy = service_epochs(client)
+        .map(|e| crate::install_epoch::legacy_reasons(&e, &worktrees))
         .unwrap_or_default();
     let text = render::inventory(&repos, &worktrees, &legacy);
     Ok(Output::ok(
@@ -722,6 +730,13 @@ pub fn doctor(
             detail: render::attention_lines(&attention, &repos, &worktrees).join("\n        "),
         }
     });
+    // Read-only information, never a warning: when each date was set.
+    if let Some(e) = service_epochs(client) {
+        checks.push(Check::pass(
+            "dates",
+            crate::install_epoch::summary(&e).join("\n        "),
+        ));
+    }
     checks.extend(crate::shim::doctor_checks(path, shim_dir));
     let code = if checks.iter().all(|c| c.status == "pass") {
         exit::OK

@@ -121,6 +121,8 @@ pub enum Why {
     /// Found in Git, never through the shim, and created before Tadpole was installed
     /// (the install date, [`crate::install_epoch`]): not Tadpole's to manage.
     CreatedBeforeInstall,
+    /// Same, but newer than the install: made before this repository was added to Tadpole.
+    CreatedBeforeRepository,
 }
 
 /// What coverage a worktree gets from one observation, or `None` to leave it as it is.
@@ -133,18 +135,18 @@ pub fn classify(
     current: Coverage,
     marker: Option<marker::Marker>,
 ) -> Option<(Coverage, Why)> {
-    classify_legacy(origin, current, marker, false)
+    classify_legacy(origin, current, marker, None)
 }
 
-/// [`classify`] with one more fact: `legacy`, the worktree was created before the install
-/// date. A found-later legacy worktree is `Unmanaged` whatever the marker says, and an
+/// [`classify`] with one more fact: `legacy`, the worktree was created before its
+/// repository's cutoff (the install date or the date the repository was added). A found-later legacy worktree is `Unmanaged` whatever the marker says, and an
 /// earlier `Missed` is withdrawn. Evidence of the shim (`Shim`, `Creating`) and the main
 /// checkout are unaffected by age.
 pub fn classify_legacy(
     origin: &Origin,
     current: Coverage,
     marker: Option<marker::Marker>,
-    legacy: bool,
+    legacy: Option<install_epoch::Legacy>,
 ) -> Option<(Coverage, Why)> {
     match origin {
         Origin::Shim { .. } => Some((Coverage::Managed, Why::CreatedThroughShim)),
@@ -156,9 +158,15 @@ pub fn classify_legacy(
         )),
         Origin::Primary => Some((Coverage::Unmanaged, Why::PrimaryCheckout)),
         Origin::Unknown => None,
-        Origin::FoundLater if legacy => match current {
+        Origin::FoundLater if legacy.is_some() => match current {
             Coverage::Unmanaged => None,
-            _ => Some((Coverage::Unmanaged, Why::CreatedBeforeInstall)),
+            _ => Some((
+                Coverage::Unmanaged,
+                match legacy {
+                    Some(install_epoch::Legacy::BeforeRepository) => Why::CreatedBeforeRepository,
+                    _ => Why::CreatedBeforeInstall,
+                },
+            )),
         },
         Origin::FoundLater => match (current, marker) {
             // Already classified as found-later: sticky.
@@ -196,17 +204,22 @@ pub fn apply_pass(reg: &mut Registry, report: &PassReport) -> Result<Vec<Change>
             continue;
         };
         let marker = marker::read(&repo.common_dir);
+        let enrolled_at = reg.repo_enrolled_at(&repo.id)?;
         for obs in &outcome.worktrees {
             let Some(row) = reg.worktree(&obs.id)? else {
                 continue;
             };
-            // Only a found-later worktree is judged by age; the date and the creation
-            // time must both be known, or nothing changes.
-            let legacy = matches!(obs.origin, Origin::FoundLater)
-                && install_epoch::is_legacy(
+            // Only a found-later worktree is judged by age; its creation time and the
+            // dates must be known, or nothing changes.
+            let legacy = if matches!(obs.origin, Origin::FoundLater) {
+                install_epoch::legacy_kind(
                     install_epoch::created_at(&repo.common_dir, &row.admin_id),
                     installed_at,
-                );
+                    enrolled_at,
+                )
+            } else {
+                None
+            };
             let Some((to, why)) = classify_legacy(&obs.origin, row.coverage, marker, legacy) else {
                 continue;
             };

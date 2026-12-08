@@ -831,3 +831,46 @@ fn confirm_move_refuses_a_volume_that_cannot_host_clones_and_changes_nothing() {
         Availability::Moved
     );
 }
+
+// ---- per-repository enrollment date (owner refinement 2026-12-08) -----------------
+
+fn enroller_at(sb: &Sandbox, at: i64) -> Enroller {
+    sb.enroller().with_clock(Box::new(move || at))
+}
+
+#[test]
+fn two_repositories_enrolled_at_different_times_keep_their_own_dates() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let (a, b) = (sb.repo("a"), sb.repo("b"));
+    let ra = repo_of(&enroller_at(&sb, 1_000).enroll(&mut reg, &a).unwrap()).clone();
+    let rb = repo_of(&enroller_at(&sb, 2_000).enroll(&mut reg, &b).unwrap()).clone();
+    assert_eq!(reg.repo_enrolled_at(&ra.id).unwrap(), Some(1_000));
+    assert_eq!(reg.repo_enrolled_at(&rb.id).unwrap(), Some(2_000));
+}
+
+#[test]
+fn enrolling_again_pause_and_resume_keep_the_date() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let a = sb.repo("a");
+    let repo = repo_of(&enroller_at(&sb, 1_000).enroll(&mut reg, &a).unwrap()).clone();
+    // The same repository again, much later: already enrolled, same date.
+    let again = enroller_at(&sb, 9_000).enroll(&mut reg, &a).unwrap();
+    assert!(matches!(again, EnrollOutcome::AlreadyEnrolled { .. }));
+    let later = enroller_at(&sb, 9_500);
+    later.pause(&mut reg, &repo.id).unwrap();
+    later.resume(&mut reg, &repo.id).unwrap();
+    assert_eq!(reg.repo_enrolled_at(&repo.id).unwrap(), Some(1_000));
+}
+
+#[test]
+fn release_then_enroll_the_same_repository_starts_a_new_date() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let a = sb.repo("a");
+    let repo = repo_of(&enroller_at(&sb, 1_000).enroll(&mut reg, &a).unwrap()).clone();
+    crate::leave::leave(&mut reg, &repo.id, false).unwrap();
+    let again = repo_of(&enroller_at(&sb, 5_000).enroll(&mut reg, &a).unwrap()).clone();
+    assert_eq!(reg.repo_enrolled_at(&again.id).unwrap(), Some(5_000));
+}

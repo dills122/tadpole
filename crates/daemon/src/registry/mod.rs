@@ -560,6 +560,17 @@ impl Registry {
         Ok(n > 0)
     }
 
+    /// Forget a repository's enrollment date, so a test can pick one.
+    #[cfg(test)]
+    pub(crate) fn clear_enrolled_at_for_test(&mut self, id: &RepoId) {
+        self.conn
+            .execute(
+                "UPDATE repository SET enrolled_at = NULL WHERE repo_id = ?1",
+                [id.as_str()],
+            )
+            .expect("clear enrolled_at");
+    }
+
     #[cfg(test)]
     fn break_journal_for_test(&self) {
         self.conn
@@ -789,6 +800,32 @@ impl Registry {
             "INSERT INTO app_setting (key, value) VALUES (?1, ?2)
              ON CONFLICT (key) DO NOTHING",
             params![INSTALLED_AT_KEY, at.to_string()],
+        )?;
+        Ok(n == 1)
+    }
+
+    /// When the repository was first enrolled (epoch seconds), or `None` if unknown (a row
+    /// from a v1 registry, or one rebuilt from Git). Registry-owned: it survives upserts,
+    /// pause and resume and a move, and goes with the row on `remove_repo`, so enrolling
+    /// the same repository again after a release starts a new date.
+    pub fn repo_enrolled_at(&self, id: &RepoId) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT enrolled_at FROM repository WHERE repo_id = ?1",
+                [id.as_str()],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// Record the enrollment date unless one is already recorded. Returns `true` only when
+    /// this call wrote it; an unknown repository is `false`.
+    pub fn set_enrolled_at_once(&mut self, id: &RepoId, at: i64) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE repository SET enrolled_at = ?2 WHERE repo_id = ?1 AND enrolled_at IS NULL",
+            params![id.as_str(), at],
         )?;
         Ok(n == 1)
     }

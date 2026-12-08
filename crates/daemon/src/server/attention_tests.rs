@@ -280,6 +280,28 @@ fn worktrees_made_after_the_install_date_are_counted_as_before() {
 }
 
 #[test]
+fn a_worktree_made_before_its_repository_was_added_is_not_counted_either() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    sb.dirty(&main, &sb.root.join("wts/dirty"), "dirty");
+    let server = sb.server();
+    let repo = enroll(&server, &main);
+    // Installed long ago, but this repository was added an hour from now: its worktree
+    // (made now) predates that.
+    {
+        let mut reg = server.registry();
+        reg.set_installed_at_once(repos::now_secs() - 86_400)
+            .unwrap();
+        let id = RepoId::new(repo.clone());
+        reg.clear_enrolled_at_for_test(&id);
+        reg.set_enrolled_at_once(&id, repos::now_secs() + 3600)
+            .unwrap();
+    }
+    assert_eq!(repo_counts(&server, &repo), (0, 0));
+    assert_eq!(list_counts(&server, &repo), (1, 0), "still listed");
+}
+
+#[test]
 fn a_legacy_worktree_is_not_an_attention_item_even_before_a_pass_clears_its_miss() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
@@ -572,4 +594,30 @@ fn the_live_daemon_publishes_attention_after_a_pass_and_not_on_every_pass() {
     );
     let e = wait_for_event("the item clears when the worktree is gone");
     assert_eq!(e["params"]["attention"], json!([]));
+}
+
+// ---- the dates file the CLI reads ---------------------------------------------------
+
+#[test]
+fn enrolling_and_releasing_keep_the_dates_file_current() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let file = sb.root.join("db/epochs.json");
+    let server = sb.server().with_epochs_file(file.clone());
+    {
+        let mut reg = server.registry();
+        reg.set_installed_at_once(1_000).unwrap();
+    }
+    let repo = enroll(&server, &main);
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(v["installed_at"], 1_000);
+    let row = &v["repos"].as_array().unwrap()[0];
+    assert_eq!(row["id"], repo.as_str());
+    assert_eq!(row["name"], "proj");
+    // The unit-test clock dates every enrollment 0; production uses the real clock.
+    assert_eq!(row["enrolled_at"], 0);
+
+    ok(&server, "repos.remove", json!({"repo_id": repo}));
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(v["repos"].as_array().unwrap().is_empty());
 }

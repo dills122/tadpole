@@ -40,7 +40,8 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use treepool_core::types::Coverage;
+use serde_json::json;
+use treepool_core::types::{Coverage, RepoId};
 
 use crate::registry::{Registry, RegistryError, WorktreeRecord};
 
@@ -148,21 +149,112 @@ pub fn created_at(common_dir: &Path, admin_id: &str) -> Option<i64> {
     pick_created(birth, mtime)
 }
 
-/// Created strictly before the install date. Unknown on either side is not legacy.
-pub fn is_legacy(created: Option<i64>, installed: Option<i64>) -> bool {
-    matches!((created, installed), (Some(c), Some(i)) if c < i)
+/// A repository's cutoff: the later of the app install date and the date the repository
+/// was enrolled (never earlier than the install). An unknown date is skipped; both unknown
+/// is no cutoff.
+pub fn cutoff(installed: Option<i64>, enrolled: Option<i64>) -> Option<i64> {
+    match (installed, enrolled) {
+        (Some(i), Some(e)) => Some(i.max(e)),
+        (i, e) => i.or(e),
+    }
+}
+
+/// The cutoff of one registered repository, from the registry.
+pub fn cutoff_for(reg: &Registry, repo: &RepoId) -> Result<Option<i64>, RegistryError> {
+    Ok(cutoff(reg.installed_at()?, reg.repo_enrolled_at(repo)?))
+}
+
+/// Created strictly before the cutoff. Unknown on either side is not legacy.
+pub fn is_legacy(created: Option<i64>, cutoff: Option<i64>) -> bool {
+    matches!((created, cutoff), (Some(c), Some(i)) if c < i)
+}
+
+/// Why a worktree is legacy: the weaker claim is about the repository, the stronger one
+/// about the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Legacy {
+    /// Older than the app install itself.
+    BeforeInstall,
+    /// Newer than the install, older than the moment its repository was added.
+    BeforeRepository,
+}
+
+/// [`is_legacy`] with the reason. Both reasons apply to a worktree older than the install;
+/// that one reads [`Legacy::BeforeInstall`].
+pub fn legacy_kind(
+    created: Option<i64>,
+    installed: Option<i64>,
+    enrolled: Option<i64>,
+) -> Option<Legacy> {
+    if !is_legacy(created, cutoff(installed, enrolled)) {
+        return None;
+    }
+    Some(if is_legacy(created, installed) {
+        Legacy::BeforeInstall
+    } else {
+        Legacy::BeforeRepository
+    })
 }
 
 /// Whether a registered worktree is a legacy one: a linked worktree that the shim did not
-/// make (not `Managed`, not `Pending`) and that was created before the install date. This
+/// make (not `Managed`, not `Pending`) and that was created before its repository's
+/// `cutoff` ([`cutoff_for`]). This
 /// reads the disk (two `stat`s), never Git, so it is safe next to the registry lock.
-pub fn is_legacy_row(common_dir: &Path, w: &WorktreeRecord, installed: Option<i64>) -> bool {
+pub fn is_legacy_row(common_dir: &Path, w: &WorktreeRecord, cutoff: Option<i64>) -> bool {
     !matches!(w.coverage, Coverage::Managed | Coverage::Pending { .. })
-        && is_legacy(created_at(common_dir, &w.admin_id), installed)
+        && is_legacy(created_at(common_dir, &w.admin_id), cutoff)
 }
 
-/// Words for text that explains a legacy worktree.
+/// Words for text that explains a legacy worktree, by reason.
 pub const LEGACY_TEXT: &str = "created before Tadpole was installed";
+pub const LEGACY_REPO_TEXT: &str = "created before this repository was added to Tadpole";
+
+/// The read-only copy of both dates the CLI reads, next to the registry: the wire has no
+/// field for them (`Repo` and `diagnostics.status` are closed objects) and the CLI does not
+/// open the database. The registry is the truth; this file is rewritten from it whenever a
+/// repository is enrolled or released and at start, and only when its content changed.
+pub const EXPORT_FILE: &str = "epochs.json";
+
+pub fn export_path(db: &Path) -> PathBuf {
+    sidecar_path(db).with_file_name(EXPORT_FILE)
+}
+
+/// Write [`EXPORT_FILE`] from the registry (atomic, 0600; skipped if unchanged).
+pub fn export(reg: &Registry, path: &Path) -> Result<(), RegistryError> {
+    let mut repos = Vec::new();
+    for r in reg.repos()? {
+        repos.push(json!({
+            "id": r.id.as_str(),
+            "name": r.display_name,
+            "enrolled_at": reg.repo_enrolled_at(&r.id)?,
+        }));
+    }
+    repos.sort_by_key(|v| v["id"].as_str().map(str::to_owned));
+    let text = format!(
+        "{}\n",
+        json!({"installed_at": reg.installed_at()?, "repos": repos})
+    );
+    if fs::read_to_string(path).is_ok_and(|old| old == text) {
+        return Ok(());
+    }
+    let tmp = path.with_extension("tmp");
+    let write = || -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)
+    };
+    if let Err(e) = write() {
+        // A failed export only leaves the CLI without the words; never a service error.
+        eprintln!("treepoold: {}: {e}", path.display());
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests;

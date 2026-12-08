@@ -1119,3 +1119,82 @@ fn a_path_inside_a_linked_worktree_is_resolved_by_git_without_listing_worktrees(
     assert!(seen.contains(&"repos.pause".to_string()), "{seen:?}");
     assert!(!seen.contains(&"worktrees.list".to_string()), "{seen:?}");
 }
+
+// ---- the two dates (install date, "managed since"), text only ------------------------
+
+fn write_epochs(d: &Daemon, text: &str) {
+    fs::write(d.socket.parent().unwrap().join("epochs.json"), text).unwrap();
+}
+
+const EPOCHS: &str = r#"{"installed_at": 1796736120, "repos": [
+    {"id": "repo_a", "name": "acme-web", "enrolled_at": 1796740000},
+    {"id": "repo_b", "name": "other", "enrolled_at": null}]}"#;
+
+#[test]
+fn status_shows_the_install_date_once_and_managed_since_per_repository() {
+    let d = Daemon::start();
+    write_epochs(&d, EPOCHS);
+    let run = treepool(&d.socket, &["status"], None);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout
+            .contains("Tadpole installed: 2026-12-08 13:22 UTC"),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(run.stdout.matches("Tadpole installed").count(), 1);
+    assert!(
+        run.stdout
+            .contains("acme-web managed since 2026-12-08 14:26 UTC"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("other managed since: not recorded"),
+        "{}",
+        run.stdout
+    );
+    // The documents for programs are untouched.
+    let json = treepool(&d.socket, &["--json", "status"], None).json();
+    assert!(json.get("installed_at").is_none());
+}
+
+#[test]
+fn status_without_the_dates_file_says_nothing_extra() {
+    let d = Daemon::start();
+    let run = treepool(&d.socket, &["status"], None);
+    assert!(!run.stdout.contains("Tadpole installed"), "{}", run.stdout);
+}
+
+#[test]
+fn doctor_shows_the_dates_as_information_not_a_warning() {
+    let w = World::new();
+    assert_eq!(w.install(&w.path(&[&w.real_dir])).code, 0);
+    let path = w.path(&[&w.shim_dir(), &w.real_dir]);
+    let d = Daemon::start();
+    healthy_status(&d);
+    write_epochs(&d, EPOCHS);
+    let common = w.root().join("repo/.git");
+    fs::create_dir_all(common.join("treepool")).unwrap();
+    fs::write(common.join("treepool/enabled"), "enabled\n").unwrap();
+    with_repo_at(&d, &common, "enabled");
+    let run = treepool_with(
+        &d.socket,
+        &["doctor"],
+        None,
+        &[("PATH", &path), ("HOME", w.home().as_os_str())],
+        None,
+    );
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    let line = run
+        .stdout
+        .lines()
+        .find(|l| l.contains("dates"))
+        .expect("a dates line");
+    assert!(line.starts_with("[ok  ]"), "{line}");
+    assert!(
+        run.stdout.contains("acme-web managed since"),
+        "{}",
+        run.stdout
+    );
+}

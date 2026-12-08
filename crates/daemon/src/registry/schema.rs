@@ -26,10 +26,16 @@ pub struct Migration {
 }
 
 /// All migrations, oldest first. Version `n` is the state after `MIGRATIONS[..n]`.
-pub const MIGRATIONS: [Migration; 1] = [Migration {
-    up: V1_UP,
-    down: V1_DOWN,
-}];
+pub const MIGRATIONS: [Migration; 2] = [
+    Migration {
+        up: V1_UP,
+        down: V1_DOWN,
+    },
+    Migration {
+        up: V2_UP,
+        down: V2_DOWN,
+    },
+];
 
 /// The newest schema version this build understands.
 pub const LATEST: u32 = MIGRATIONS.len() as u32;
@@ -112,6 +118,14 @@ DROP TABLE pending_adoption;
 DROP TABLE worktree;
 DROP TABLE repository;
 ";
+
+/// v2 (install-date item, 2026-12-08): when each repository was first enrolled, in epoch
+/// seconds. `NULL` means unknown: rows from a v1 registry and rows rebuilt from Git. A
+/// repository's cutoff is `max(app install date, enrolled_at)`, so `NULL` only means the
+/// app install date applies. Registry-owned state, not derivable from Git.
+const V2_UP: &str = "ALTER TABLE repository ADD COLUMN enrolled_at INTEGER;";
+
+const V2_DOWN: &str = "ALTER TABLE repository DROP COLUMN enrolled_at;";
 
 /// Connection settings every open applies: busy timeout first (so the later pragmas wait
 /// for a concurrent opener instead of failing), WAL, enforced foreign keys.

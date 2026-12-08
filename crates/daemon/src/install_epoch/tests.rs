@@ -208,3 +208,96 @@ fn now() -> i64 {
         .unwrap()
         .as_secs() as i64
 }
+
+// ---- the per-repository cutoff ---------------------------------------------------
+
+#[test]
+fn the_cutoff_is_the_later_of_the_install_and_the_enrollment() {
+    assert_eq!(cutoff(Some(100), Some(300)), Some(300));
+    assert_eq!(
+        cutoff(Some(300), Some(100)),
+        Some(300),
+        "never earlier than the install"
+    );
+    assert_eq!(cutoff(Some(100), None), Some(100), "enrollment unknown");
+    assert_eq!(cutoff(None, Some(100)), Some(100));
+    assert_eq!(cutoff(None, None), None);
+}
+
+#[test]
+fn a_worktree_between_the_two_dates_is_legacy_for_the_repository_only() {
+    // installed 100; repo A enrolled 150; repo B enrolled 400. A worktree made at 300.
+    let (installed, a, b) = (Some(100), Some(150), Some(400));
+    assert_eq!(
+        legacy_kind(Some(300), installed, a),
+        None,
+        "after A's cutoff"
+    );
+    assert_eq!(
+        legacy_kind(Some(300), installed, b),
+        Some(Legacy::BeforeRepository),
+        "after the install but before B was added"
+    );
+    assert_eq!(
+        legacy_kind(Some(50), installed, a),
+        Some(Legacy::BeforeInstall),
+        "older than the install itself"
+    );
+    assert_eq!(
+        legacy_kind(Some(50), installed, b),
+        Some(Legacy::BeforeInstall),
+        "both apply: the install is the stronger statement"
+    );
+    assert_eq!(legacy_kind(None, installed, b), None, "unknown creation");
+    assert_eq!(legacy_kind(Some(1), None, None), None, "no dates at all");
+}
+
+// ---- the read-only export the CLI reads ------------------------------------------
+
+#[test]
+fn the_export_lists_the_install_date_and_each_repository() {
+    use treepool_core::types::{BackendId, VolumeId};
+    let d = Dirs::new();
+    let mut reg = d.open();
+    ensure(&d.db(), &mut reg, 1_000, None).unwrap();
+    let mk = |n: &str| crate::registry::RepoRecord {
+        id: derive(n),
+        display_name: n.into(),
+        common_dir: PathBuf::from(format!("/w/{n}/.git")),
+        primary_path: PathBuf::from(format!("/w/{n}")),
+        volume: VolumeId(1),
+        backend: BackendId::new("clone"),
+        management: crate::registry::Management::Enabled,
+        availability: crate::registry::Availability::Available,
+    };
+    let (a, b) = (mk("a"), mk("b"));
+    reg.upsert_repo(&a).unwrap();
+    reg.upsert_repo(&b).unwrap();
+    reg.set_enrolled_at_once(&a.id, 1_500).unwrap();
+
+    let path = export_path(&d.db());
+    assert_eq!(path.parent(), d.db().parent());
+    export(&reg, &path).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(v["installed_at"], 1_000);
+    let repos = v["repos"].as_array().unwrap();
+    assert_eq!(repos.len(), 2);
+    let ra = repos.iter().find(|r| r["id"] == a.id.as_str()).unwrap();
+    assert_eq!(ra["name"], "a");
+    assert_eq!(ra["enrolled_at"], 1_500);
+    let rb = repos.iter().find(|r| r["id"] == b.id.as_str()).unwrap();
+    assert!(
+        rb["enrolled_at"].is_null(),
+        "unknown stays null, never invented"
+    );
+
+    // Release: the repository leaves the file.
+    reg.remove_repo(&a.id).unwrap();
+    export(&reg, &path).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(v["repos"].as_array().unwrap().len(), 1);
+}
+
+fn derive(n: &str) -> treepool_core::types::RepoId {
+    crate::registry::derive_repo_id(Path::new(&format!("/w/{n}/.git")))
+}
