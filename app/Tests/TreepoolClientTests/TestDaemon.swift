@@ -6,6 +6,9 @@ import Foundation
 final class TestDaemon: @unchecked Sendable {
     enum Reply {
         case golden(String)  // file name under api/golden; its id is replaced by the request id
+        /// `worktrees.list.response.json` with its worktrees repeated `count` times, each with its
+        /// own id, path and a long branch name (for layout tests that need a long list).
+        case manyWorktrees(count: Int)
         case silence
         case drop  // close this connection without answering
     }
@@ -130,10 +133,27 @@ final class TestDaemon: @unchecked Sendable {
         lock.lock(); methods.append(method); rawRequests.append(line); lock.unlock()
         let reply = handler(method)
         if case .drop = reply { shutdown(fd, SHUT_RDWR); return }
-        guard case .golden(let name) = reply,
-              let data = try? Data(contentsOf: Self.goldenDir.appendingPathComponent(name)),
+        let name: String
+        var repeated = 0
+        switch reply {
+        case .golden(let n): name = n
+        case .manyWorktrees(let count): name = "worktrees.list.response.json"; repeated = count
+        default: return
+        }
+        guard let data = try? Data(contentsOf: Self.goldenDir.appendingPathComponent(name)),
               var reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         reply["id"] = obj["id"]
+        if repeated > 0, var result = reply["result"] as? [String: Any],
+           let template = (result["worktrees"] as? [[String: Any]])?.first {
+            result["worktrees"] = (0..<repeated).map { i -> [String: Any] in
+                var w = template
+                w["id"] = "wt_many\(i)"
+                w["path"] = "/Users/dev/code/acme-web-trees/a-fairly-long-worktree-directory-name-\(i)"
+                w["branch"] = "ao/treepool-\(100 + i)/a-fairly-long-branch-name-for-row-\(i)"
+                return w
+            }
+            reply["result"] = result
+        }
         if let out = try? JSONSerialization.data(withJSONObject: reply) { write(fd, out) }
     }
 
