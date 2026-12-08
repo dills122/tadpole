@@ -1,0 +1,10 @@
+{
+  "name": "t1c-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "debug": "4.3.4",
+    "is-number": "7.0.0",
+    "semver": "7.5.4"
+  }
+}
