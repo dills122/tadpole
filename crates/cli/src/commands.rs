@@ -9,6 +9,7 @@ use crate::error::{exit, CliError};
 use crate::render;
 
 /// What a command produced: the document for `--json`, the text for people, the exit code.
+#[derive(Debug)]
 pub struct Output {
     pub json: Value,
     pub text: String,
@@ -530,8 +531,19 @@ impl Check {
     }
 }
 
-fn doctor_output(checks: Vec<Check>, code: u8) -> Output {
-    let ok = checks.iter().all(|c| c.status == "pass");
+fn doctor_output(
+    checks: Vec<Check>,
+    code: u8,
+    restart: &crate::restart::Inputs,
+    steps: &[crate::restart::Step],
+) -> Output {
+    // A step that is missing is something to look at, even when every check above passed.
+    let code = if code == exit::OK && !steps.is_empty() {
+        exit::ATTENTION
+    } else {
+        code
+    };
+    let ok = checks.iter().all(|c| c.status == "pass") && steps.is_empty();
     let mut lines: Vec<String> = checks
         .iter()
         .map(|c| {
@@ -543,6 +555,7 @@ fn doctor_output(checks: Vec<Check>, code: u8) -> Output {
             format!("[{mark}] {}: {}", c.name, c.detail)
         })
         .collect();
+    lines.push(crate::restart::render(restart, steps));
     lines.push(if ok {
         "Everything checks out.".into()
     } else {
@@ -553,6 +566,7 @@ fn doctor_output(checks: Vec<Check>, code: u8) -> Output {
         "checks": checks.iter().map(|c| json!({
             "name": c.name, "status": c.status, "detail": c.detail,
         })).collect::<Vec<_>>(),
+        "after_restart": crate::restart::to_json(restart, steps),
     });
     Output {
         json,
@@ -565,7 +579,16 @@ pub fn doctor(
     client: &Client,
     path: Option<&std::ffi::OsStr>,
     shim_dir: Option<&str>,
+    probe: &crate::restart::Probe,
 ) -> Result<Output, CliError> {
+    let finish = |checks: Vec<Check>, code: u8, service_running: bool| {
+        let unfinished = checks
+            .iter()
+            .any(|c| c.name == "unfinished" && c.status != "pass");
+        let inputs = crate::restart::gather(probe, service_running, unfinished, path, shim_dir);
+        let steps = crate::restart::steps(&inputs);
+        doctor_output(checks, code, &inputs, &steps)
+    };
     let status = match client.call("diagnostics.status", json!({})) {
         Ok(s) => s,
         Err(
@@ -586,7 +609,7 @@ pub fn doctor(
                 detail: e.human(),
             }];
             checks.extend(crate::shim::doctor_checks(path, shim_dir));
-            return Ok(doctor_output(checks, code));
+            return Ok(finish(checks, code, false));
         }
         Err(e) => return Err(e),
     };
@@ -744,7 +767,7 @@ pub fn doctor(
     } else {
         exit::ATTENTION
     };
-    Ok(doctor_output(checks, code))
+    Ok(finish(checks, code, true))
 }
 
 /// Does each available repository's marker file say what the registry says? The shim reads

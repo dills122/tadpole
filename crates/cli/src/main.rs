@@ -3,13 +3,16 @@
 //! Every command is a client of the daemon's `treepool/0` JSON-RPC API over the Unix
 //! socket. The binary decides nothing about repositories itself.
 
+mod app_login;
 mod args;
 mod client;
 mod commands;
 mod deps;
 mod error;
 mod install_epoch;
+mod launchd;
 mod render;
+mod restart;
 mod service;
 mod shim;
 
@@ -51,6 +54,12 @@ fn ask(question: &str) -> Result<bool, CliError> {
     Ok(yes)
 }
 
+/// The real account and the real launchd. The only place they are built; tests never get here.
+fn agent_env() -> launchd::AgentEnv<'static> {
+    static HOST: launchd::RealHost = launchd::RealHost;
+    launchd::AgentEnv::real(&HOST)
+}
+
 fn run(invocation: &Invocation) -> Result<Output, CliError> {
     let socket = match &invocation.socket {
         Some(s) => s.clone(),
@@ -65,8 +74,17 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
             let path = std::env::var_os("PATH");
             shim::install(dir, shim.as_deref(), path.as_deref())
         }
-        Command::ServiceStart { dir, daemon } => service::start(dir.as_deref(), daemon.as_deref()),
-        Command::ServiceStop { dir } => service::stop(dir.as_deref()),
+        Command::ServiceStart { dir, daemon } => {
+            service::start(&agent_env(), dir.as_deref(), daemon.as_deref())
+        }
+        Command::ServiceStop { dir } => service::stop(&agent_env(), dir.as_deref()),
+        Command::ServiceStatus { dir } => service::status(&agent_env(), dir.as_deref()),
+        Command::ServiceInstall { dir, daemon } => {
+            service::install(&agent_env(), dir.as_deref(), daemon.as_deref())
+        }
+        Command::ServiceUninstall { dir } => service::uninstall(&agent_env(), dir.as_deref()),
+        Command::AppInstallLogin => app_login::install_login(&agent_env()),
+        Command::AppUninstallLogin => app_login::uninstall_login(&agent_env()),
         Command::Enroll { path } => commands::enroll(&client, path.as_deref()),
         Command::Pause { repo } => commands::pause(&client, repo.as_deref()),
         Command::Resume { repo } => commands::resume(&client, repo.as_deref()),
@@ -79,7 +97,13 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
         Command::Coverage => commands::coverage(&client),
         Command::Doctor { shim_dir } => {
             let path = std::env::var_os("PATH");
-            commands::doctor(&client, path.as_deref(), shim_dir.as_deref())
+            let probe = restart::Probe {
+                home: std::env::var_os("HOME")
+                    .filter(|h| !h.is_empty())
+                    .map(PathBuf::from),
+                app_running: &restart::app_running,
+            };
+            commands::doctor(&client, path.as_deref(), shim_dir.as_deref(), &probe)
         }
         Command::Help | Command::Version => unreachable!("handled before run"),
     }

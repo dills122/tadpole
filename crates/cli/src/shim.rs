@@ -271,6 +271,63 @@ pub fn install(dir: &str, shim: Option<&str>, path: Option<&OsStr>) -> Result<Ou
     ))
 }
 
+/// Where the shim stands for the doctor's "After a restart" list.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ShimRestart {
+    /// No Tadpole shim anywhere doctor looks: not a restart problem, `shim installed` says so.
+    NotInstalled,
+    /// This terminal's `git` is the shim.
+    FirstOnPath,
+    /// A shim exists in `dir`, but this terminal would not run it for `git`.
+    NotFirst { dir: PathBuf },
+}
+
+/// Is the installed shim the `git` this terminal runs? Looks in `shim_dir`, else the first PATH
+/// directory holding a shim, else `~/.tadpole/shimbin` (where a new terminal after a restart
+/// has no PATH entry to find it by). Reads only.
+pub fn restart_state(
+    path: Option<&OsStr>,
+    shim_dir: Option<&str>,
+    home: Option<&Path>,
+) -> ShimRestart {
+    let dirs = path_dirs(path);
+    let given = shim_dir.and_then(|d| absolute(d).ok());
+    let on_path = dirs.iter().find(|d| has_shim_conf(d)).cloned();
+    let usual = home.map(|h| h.join(".tadpole/shimbin"));
+    let Some(dir) = given
+        .into_iter()
+        .chain(on_path)
+        .chain(usual)
+        .find(|d| has_shim_conf(d))
+    else {
+        return ShimRestart::NotInstalled;
+    };
+    let shim = dir.join(SHIM_NAME);
+    let first = dirs
+        .iter()
+        .map(|d| d.join(SHIM_NAME))
+        .find(|c| is_executable_file(c));
+    match first {
+        Some(first) if dirs.iter().any(|d| same_dir(d, &dir)) && same_file(&first, &shim) => {
+            ShimRestart::FirstOnPath
+        }
+        _ => ShimRestart::NotFirst { dir },
+    }
+}
+
+/// `'...'` for fish: inside single quotes only `\` and `\'` are special.
+pub fn fish_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// The fish line that puts `dir` first on PATH, for `~/.config/fish/config.fish`.
+pub fn fish_line(dir: &Path) -> String {
+    format!(
+        "fish_add_path --global --move --prepend {}",
+        fish_quote(&dir.display().to_string())
+    )
+}
+
 /// The doctor's shim checks. `shim_dir` names a directory to check; without it, the first
 /// directory on `path` holding a shim.
 pub fn doctor_checks(path: Option<&OsStr>, shim_dir: Option<&str>) -> Vec<Check> {

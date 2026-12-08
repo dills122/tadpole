@@ -30,8 +30,19 @@ commands:
                        Copy the Tadpole git shim into <dir> as `git`, pin the real Git, and
                        print the one `export PATH=...` line for this terminal. Never touches PATH.
     --shim <path>      The shim binary to copy (default: the `git` next to this program).
-  service start        Start the Tadpole service as a background child process (runs `treepoold`).
-  service stop         Stop it again. Never installs a login item or launchd job.
+  service start        Start the Tadpole service (runs `treepoold`): as a background child process,
+                       or through its launchd agent once `service install` has been run.
+  service stop         Stop it again. Never installs a login item or launchd job by itself.
+  service status       Say whether the service is running, how (launchd agent or manual process)
+                       and since when. Exit 3 when it is not running.
+  service install      Opt in: make the service start by itself at login and after a restart, as a
+                       launchd user agent (io.github.dills122.tadpole.service) in
+                       ~/Library/LaunchAgents. Refuses as root and off macOS. Safe to repeat.
+  service uninstall    Undo `service install`: unload the agent and delete the file it wrote.
+                       Leaves the service's state, logs and the shim in place.
+  app install-login    Opt in: open ~/.tadpole/Tadpole.app at every login (a launchd user agent,
+                       io.github.dills122.tadpole.app). Needs the bundle: scripts/make-app-bundle.sh.
+  app uninstall-login  Undo it. Does not quit the app or delete the bundle.
     --dir <dir>        Where the service keeps its socket, registry, log and pid file
                        (default: ~/Library/Application Support/Treepool, where
                        `treepool status` and the app look).
@@ -92,6 +103,18 @@ pub enum Command {
     ServiceStop {
         dir: Option<String>,
     },
+    ServiceStatus {
+        dir: Option<String>,
+    },
+    ServiceInstall {
+        dir: Option<String>,
+        daemon: Option<String>,
+    },
+    ServiceUninstall {
+        dir: Option<String>,
+    },
+    AppInstallLogin,
+    AppUninstallLogin,
     Help,
     Version,
 }
@@ -284,21 +307,49 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
         }
         "service" => {
             only(&["--dir", "--daemon"])?;
+            let no_daemon = |sub: &str| {
+                if daemon.is_some() {
+                    Err(CliError::Usage(format!(
+                        "`--daemon` does not apply to `service {sub}`."
+                    )))
+                } else {
+                    Ok(())
+                }
+            };
             match rest.as_slice() {
                 [sub] if sub == "start" => Ok(make(Command::ServiceStart {
                     dir: dir.clone(),
                     daemon: daemon.clone(),
                 })),
+                [sub] if sub == "install" => Ok(make(Command::ServiceInstall {
+                    dir: dir.clone(),
+                    daemon: daemon.clone(),
+                })),
                 [sub] if sub == "stop" => {
-                    if daemon.is_some() {
-                        return Err(CliError::Usage(
-                            "`--daemon` does not apply to `service stop`.".into(),
-                        ));
-                    }
+                    no_daemon("stop")?;
                     Ok(make(Command::ServiceStop { dir: dir.clone() }))
                 }
+                [sub] if sub == "status" => {
+                    no_daemon("status")?;
+                    Ok(make(Command::ServiceStatus { dir: dir.clone() }))
+                }
+                [sub] if sub == "uninstall" => {
+                    no_daemon("uninstall")?;
+                    Ok(make(Command::ServiceUninstall { dir: dir.clone() }))
+                }
                 _ => Err(CliError::Usage(
-                    "Use `treepool service start` or `treepool service stop`.".into(),
+                    "Use `treepool service start`, `stop`, `status`, `install` or `uninstall`."
+                        .into(),
+                )),
+            }
+        }
+        "app" => {
+            only(&[])?;
+            match rest.as_slice() {
+                [sub] if sub == "install-login" => Ok(make(Command::AppInstallLogin)),
+                [sub] if sub == "uninstall-login" => Ok(make(Command::AppUninstallLogin)),
+                _ => Err(CliError::Usage(
+                    "Use `treepool app install-login` or `treepool app uninstall-login`.".into(),
                 )),
             }
         }
@@ -417,10 +468,46 @@ mod tests {
                 dir: Some("/s".into())
             }
         );
+        assert_eq!(
+            p(&["service", "install", "--dir", "/s", "--daemon", "/d"])
+                .unwrap()
+                .command,
+            Command::ServiceInstall {
+                dir: Some("/s".into()),
+                daemon: Some("/d".into())
+            }
+        );
+        assert_eq!(
+            p(&["service", "uninstall"]).unwrap().command,
+            Command::ServiceUninstall { dir: None }
+        );
+        assert_eq!(
+            p(&["service", "status", "--dir", "/s"]).unwrap().command,
+            Command::ServiceStatus {
+                dir: Some("/s".into())
+            }
+        );
+        assert!(p(&["service", "uninstall", "--daemon", "/x"]).is_err());
+        assert!(p(&["service", "status", "--daemon", "/x"]).is_err());
         assert!(p(&["service"]).is_err());
         assert!(p(&["service", "restart"]).is_err());
         assert!(p(&["service", "stop", "--daemon", "/x"]).is_err());
         assert!(p(&["status", "--dir", "/x"]).is_err());
+    }
+
+    #[test]
+    fn app_login_subcommands() {
+        assert_eq!(
+            p(&["app", "install-login"]).unwrap().command,
+            Command::AppInstallLogin
+        );
+        assert_eq!(
+            p(&["app", "uninstall-login"]).unwrap().command,
+            Command::AppUninstallLogin
+        );
+        assert!(p(&["app"]).is_err());
+        assert!(p(&["app", "install"]).is_err());
+        assert!(p(&["app", "install-login", "--dir", "/x"]).is_err());
     }
 
     #[test]
