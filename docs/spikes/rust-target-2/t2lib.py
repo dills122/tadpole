@@ -143,12 +143,24 @@ def unit_facts(units, anon):
             '_rebuilt_set': sorted(k for k, f in path.items() if not f)}
 
 
+def anon_key(k, anon):
+    """`pkg@ver:target:kind[:test]` with BOTH the package and the target name
+    pseudonymized for an anonymous repository (same mapping everywhere, so sets
+    still compare equal)."""
+    if not anon.on:
+        return k
+    head, _, rest = k.partition(':')
+    pkg, _, ver = head.partition('@')
+    target, _, tail = rest.partition(':')
+    return f"{anon(pkg)}@{ver}:{anon(target)}" + (f':{tail}' if tail else '')
+
+
 def public_facts(f, anon):
     out = {k: v for k, v in f.items() if not k.startswith('_')}
-    out['rebuilt_set_size'] = len(f['_rebuilt_set'])
-    out['rebuilt_set_sha256'] = hashlib.sha256('\n'.join(f['_rebuilt_set']).encode()).hexdigest()[:16]
-    out['rebuilt_set'] = [re.sub(r'^([^@:]+)@', lambda m: anon(m.group(1)) + '@', k) if anon.on else k
-                          for k in f['_rebuilt_set']]
+    keys = [anon_key(k, anon) for k in f['_rebuilt_set']]
+    out['rebuilt_set_size'] = len(keys)
+    out['rebuilt_set_sha256'] = hashlib.sha256('\n'.join(sorted(keys)).encode()).hexdigest()[:16]
+    out['rebuilt_set'] = sorted(keys)
     return out
 
 
