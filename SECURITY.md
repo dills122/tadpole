@@ -14,4 +14,4 @@ This is a small, early project. Reports are read and answered on a best-effort b
 
 ## What is not a vulnerability
 
-Tadpole is a storage feature, not a sandbox. A worktree's private edits are a copy-on-write property, not a security boundary, and Tadpole does not isolate processes or users from each other (see the [README](README.md#goal-and-non-goals)). Ordinary bugs go in a normal issue.
+Tadpole is a storage feature, not a sandbox. A worktree's private edits are a copy-on-write property, not a security boundary, and Tadpole does not isolate processes or users from each other (see [how it works in depth](docs/how-it-works.md#goal-and-non-goals)). Ordinary bugs go in a normal issue.
