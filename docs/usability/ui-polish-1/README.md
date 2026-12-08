@@ -15,7 +15,7 @@ vocabulary), 4.7 (states), 4.10 (accessibility). The shared parts are in `app/So
 and dark, over a stub daemon serving realistic data (one repository, 22 worktrees with long branch names, measured and
 unmeasured space, four attention items). The data shapes come from the live daemon (read only: `diagnostics.status`,
 `repos.list`, `worktrees.list`, `cleanup.candidates`, `settings.get`); every path and id in the fixtures is made up
-(`PolishFixtures.swift`), and the harness puts a made-up shim directory first on PATH so no machine path is drawn.
+(`PolishFixtures.swift`), and the harness puts a throwaway shim directory (a unique temp directory per run, removed afterwards) first on PATH so no machine path is drawn; the committed pictures were made with an earlier fixed `/tmp` name, a regenerated set shows a temp path.
 
 `before-*` was drawn from `origin/main` (710093d) with the same harness, `after-*` from this branch.
 

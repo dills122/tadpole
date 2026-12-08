@@ -33,23 +33,30 @@ final class UIPolishRenderTests: XCTestCase {
     /// The real popover has an "Open Tadpole" button because the app installs a window lifecycle.
     let lifecycle = WindowLifecycle(activation: NoActivation())
 
-    /// A made-up shim directory first on PATH, so the Git shim line shows a path that is not the
-    /// machine's own, and the same on every machine.
+    /// A shim directory first on PATH, so the Git shim line shows a shim that is first and the output
+    /// never depends on the machine's own PATH. It lives in a temporary root unique to this test
+    /// invocation, which is the only thing teardown removes (concurrent runs from other worktrees
+    /// and anything else in the temp directory are untouched).
     private var savedPath: String?
+    private var tempRoot: URL?
 
     override func setUp() async throws {
-        let shim = "/tmp/tadpole-polish/shimbin"
-        try FileManager.default.createDirectory(atPath: shim, withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: shim + "/git", contents: Data("#!/bin/sh\n".utf8),
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tadpole-polish-\(UUID().uuidString)", isDirectory: true)
+        let shim = root.appendingPathComponent("shimbin", isDirectory: true)
+        try FileManager.default.createDirectory(at: shim, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: shim.appendingPathComponent("git").path, contents: Data("#!/bin/sh\n".utf8),
                                        attributes: [.posixPermissions: 0o755])
-        FileManager.default.createFile(atPath: shim + "/git-shim.conf", contents: Data())
+        FileManager.default.createFile(atPath: shim.appendingPathComponent("git-shim.conf").path, contents: Data())
+        tempRoot = root
         savedPath = ProcessInfo.processInfo.environment["PATH"]
-        setenv("PATH", shim + ":/usr/bin:/bin", 1)
+        setenv("PATH", shim.path + ":/usr/bin:/bin", 1)
     }
 
     override func tearDown() async throws {
         if let savedPath { setenv("PATH", savedPath, 1) }
-        try? FileManager.default.removeItem(atPath: "/tmp/tadpole-polish")
+        if let tempRoot { try? FileManager.default.removeItem(at: tempRoot) }
+        tempRoot = nil
     }
 
     static var outDir: URL? {
