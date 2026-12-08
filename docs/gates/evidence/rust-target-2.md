@@ -174,6 +174,57 @@ Disclosure of an unintended download while building the harness: a scratch shell
 
 Any failure of L13, L14 or the extended L6 is a result, not a retune. By the go/no-go table of section 0.11 an **L6** miss is a NO-GO until explained; an L13 or L14 miss is treated the same way (a seeded tree that reads the source's files or runs the source's binary is not equivalent to a clean build). What each would mean: if L13 fails only for tests that use `CARGO_BIN_EXE` or `CARGO_MANIFEST_DIR`, the adapter's `seed_ok` would have to **refuse** (or the seeded tree must have those test units rebuilt: delete their fingerprints) whenever the seed's test units embed such a path; the scan of L15 is the list of what to refuse on [PROPOSED, not run].
 
-## Results
+## STOPPED BY THE OWNER 2026-12-08: no verdict, no pass line was evaluated; partial data only
 
-*(written after the run)*
+The owner decided on 2026-12-08 (relayed by the orchestrator) that this run is not worth several hours of machine time now, and stopped it. **There is no verdict.** None of the pass lines L1 to L14 and none of the go/no-go table of section 0.11 was evaluated: the summarizer was never run, because no pair finished and no pair record was written (the harness writes a pair's record at the end of its image). The pre-registration above (section 0, addenda 1 and 2) stands as written and unchanged. Every number below is a **single stage reading of a single tree in a single image, from the run's log** [measured]; none is a result against a line.
+
+### What exists in this PR
+
+| Item | Where |
+|---|---|
+| Pre-registration, committed before any harness code or build | section 0 above (`725fb59`); addendum 1 (dry-run fixes, `74839bb`); addendum 2 (compile-time path hazard, `db829da`) |
+| Harness | [`docs/spikes/rust-target-2/`](../../spikes/rust-target-2/) |
+| Lockfile fetch and build-script listings of the three repositories | [`fetch-audit-T.json`](../data/rust-target-2/fetch-audit-T.json), [`fetch-audit-P.json`](../data/rust-target-2/fetch-audit-P.json), [`fetch-audit-R8.json`](../data/rust-target-2/fetch-audit-R8.json) (R8 anonymized) |
+| The stage readings that were measured before the stop | [`partial-T-pair1-stages.txt`](../data/rust-target-2/partial-T-pair1-stages.txt) |
+
+### Findings that do not need the run
+
+* **The fixture dry run reproduced the compile-time-path hazard** raised in the design review of PR #270 (addendum 2). On a throwaway three-crate workspace whose integration tests read a file through `env!("CARGO_MANIFEST_DIR")` and run `env!("CARGO_BIN_EXE_...")`: (a) with the seed worktree renamed away, the seeded **unedited** tree's tests failed (2 failed, exit 101) while the edited trees' tests, whose test units had been rebuilt, passed; (b) when the data file was changed only in the seeded tree, the seeded tree's test result did **not** change (it still read the seed's file), while a clean tree's result did [measured on the fixture, not on any of the three repositories; the fixture is not data]. The probes therefore discriminate: they can fail, and on the fixture they do. Whether the same happens in this repository (its daemon and cli tests read `api/schema.json`, the golden files and `CARGO_BIN_EXE_treepool` that way) and in ripgrep (its integration tests run `CARGO_BIN_EXE_rg`) **was not measured**. The read-only scan before the run found no runtime path use in R8's built closure [measured, read-only scan].
+* **Build scripts** of the built closure of all three repositories were read before any build (T: 87 registry crates in the closure, 18 with a build script; P: 41 and 14; R8: 64 and 24, of which 11 are in the closure) and judged safe: every process spawn is a `rustc --version` or similar probe, a platform probe for another operating system (`freebsd-version`, `emcc`), or a local `cc` compile of bundled C (`libsqlite3-sys`, `pcre2-sys`); file writes go to `OUT_DIR`; none opens a network connection [read, not run]. ripgrep's own `build.rs` runs `git rev-parse`; R8's own build script prints linker arguments only; this repository has no build script of its own (the `build.rs` under `crates/conformance/tests/` is a test source file). R8's lockfile also pins 11 packages from one public GitHub git repository, which the one lockfile fetch contacted (disclosed in section 0.4); none of them is in the built closure.
+* **The harness works end to end on the fixture** (self-test: sandbox, runner override, carry rule unit checks; dry run of both pair orders, all three variants and all probes). The runner override (`CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=/usr/bin/env`) stops a config-file runner from running, so nothing is codesigned [measured by the self-test on a fixture].
+
+### The partial data: T, pair 1, variant D (debug, incremental on), one image, free-space delta of the volume, MiB [measured, one reading each]
+
+Subject commit `53e0912`. The load wait ended after the full 10 minutes with the one-minute load average between 6.7 and 31 during the wait (6.7 at its end) and 7 to 26 afterwards; **wall seconds in the file are not claimed**, CPU seconds were kept in the pair record that was never written. The stage `cost` is S1 + S2 + S3 (plus clone and carry for a seeded tree), as in section 0.7.
+
+| Tree | Worktree add | Clone + carry | S1 build | S2 test build | S3 test run | **Cost** | Share of the cold cost |
+|---|---|---|---|---|---|---|---|
+| a (cold, the seed) | 24.3 | | 472.6 | 1,589.2 | 282.3 | **2,344.1** | |
+| u (seeded, no edit) | | 6.2 | 0.1 | 0.2 | 5.2 | **11.9** | 0.5% |
+| l (seeded, leaf edit in `crates/demo/src/lib.rs`) | | 6.2 | 20.5 | 52.6 | 5.4 | **84.8** | 3.6% |
+
+The S3b readings (daemon and cli tests, outside the cost): cold 0.1 and 201.9 MiB, u 0.1 and 0.0 MiB; l was not finished. **What is missing, so that nothing above can be read as a pass:** the units rebuilt or fresh per tree (not in the log), whether any test result equals the cold tree's (the counts were in the unwritten record), the core-edit tree c, variants I and R, the hazard probes H1 to H3, L13 and L14, the source-removed check, the plain S4 references, pair 2, and the repositories P and R8. The shares are arithmetic on one reading each [modeled]; they say that the two trees were cheap, **not** that they were correct, and the dry run above shows why correctness is the open question.
+
+### Disclosures
+
+* **Unintended toolchain download while building the harness** (also in addendum 1): a scratch shell with `HOME` pointed at a scratch directory ran the `rustup` proxy in this repository, whose `rust-toolchain.toml` pins `1.97.1`; with no toolchain under that scratch `HOME`, rustup downloaded the toolchain (about 590 MiB) into the scratch directory, and that shell's experiment used it. The owner's `~/.rustup` and `~/.cargo` were not the target (its three toolchains are unchanged) and the directory was deleted at once. The rule "nothing is installed" was broken by that one command.
+* **Network use:** one lockfile fetch per repository (three), including the GitHub git packages for R8, and one `git clone --depth 1` of ripgrep from GitHub into a scratch directory; no build or test command ran with the network (all under a sandbox that denies it), and no fetch happened for the stopped run beyond those.
+* **Process handling:** a first attempt to stop an early run used a broad `pkill` that the permission system refused; no process was killed by it. Both stops (the first run, killed under a minute in with no stage finished, and this owner stop) used the exact process ids of this work only.
+* **Cleanup at the stop:** this work's processes were killed by pid; its one attached image was detached (`hdiutil info` shows no image of this work) and its directory removed; the private directory (the R8 map outside Git, the fetched cargo homes, the ripgrep clone, the metadata files, the logs and the fixture) was deleted. No original repository was modified. R8's name, path and commit appear nowhere in this PR [scanned before the PR].
+
+### How to resume (the committed harness is enough; nothing here is retained)
+
+Everything private was deleted, so a resume starts from the fetch. From the repository root, with a private directory outside Git (`TPRT2_PRIVATE`, default `/private/tmp/tprt2-private`, chmod 700):
+
+```sh
+python3 -I docs/spikes/rust-target-2/selftest2.py                                   # sandbox, runner override, carry rule
+git clone --depth 1 https://github.com/BurntSushi/ripgrep.git "$TPRT2_PRIVATE/rg-src" && git -C "$TPRT2_PRIVATE/rg-src" checkout 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f   # the pinned commit may need a deeper clone
+# R8: write $TPRT2_PRIVATE/r8-map.json (repo, commit, pkg, leaf_file, core_pkg, core_file, forbidden) from the owner's local checkout; see the harness README
+export TPRT2_MAP="$TPRT2_PRIVATE/r8-map.json"
+for L in T P R8; do python3 -I docs/spikes/rust-target-2/fetch2.py $L docs/gates/data/rust-target-2/fetch-audit-$L.json; python3 -I docs/spikes/rust-target-2/meta2.py $L; done
+#   read $TPRT2_PRIVATE/scripts-<label>.txt for each repository, then: touch $TPRT2_PRIVATE/approved-<label>
+for P in 1 2; do for L in T P R8; do python3 -I docs/spikes/rust-target-2/run2.py $L $P docs/gates/data/rust-target-2; done; done
+python3 -I docs/spikes/rust-target-2/summarize2.py docs/gates/data/rust-target-2 > docs/gates/data/rust-target-2/summary.md
+```
+
+A resumed run is a **fresh run under the same pre-registration** (a pair is one image; there is no resume inside an image). Expect hours: the cold debug tree of this repository alone took 280 s wall under load, and each seeded tree runs the test commands again (about 4 minutes wall for the S3 of T under load 7 to 25). The pre-registered lines were fixed before any build and are not changed by this stop; the fixture hazard above is a reason to expect L13 and L14 to be at risk, not a result.
