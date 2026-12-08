@@ -38,7 +38,7 @@ let package = Package(
             name: "TreepoolApp",
             dependencies: [
                 "TreepoolClient", "TreepoolRepos", "TreepoolWorktrees", "TreepoolEnroll",
-                "TreepoolSpace", "TreepoolCleanup", "TreepoolRemove",
+                "TreepoolSpace", "TreepoolCleanup", "TreepoolRemove", "TreepoolSettings",
             ],
             path: "Sources/App",
             exclude: ["Main"],
@@ -65,7 +65,7 @@ let package = Package(
             // against the golden-serving TestDaemon that lives in this target.
             dependencies: [
                 "TreepoolClient", "TreepoolApp", "TreepoolRepos", "TreepoolWorktrees", "TreepoolEnroll",
-                "TreepoolSpace", "TreepoolCleanup", "TreepoolRemove",
+                "TreepoolSpace", "TreepoolCleanup", "TreepoolRemove", "TreepoolSettings",
             ],
             path: "Tests/TreepoolClientTests"
         ),

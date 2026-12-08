@@ -5,6 +5,7 @@ import TreepoolClient
 import TreepoolEnroll
 import TreepoolRemove
 import TreepoolRepos
+import TreepoolSettings
 import TreepoolSpace
 import TreepoolWorktrees
 
@@ -42,6 +43,8 @@ public final class AppModel {
     public private(set) var space: SpaceModel?
     /// The open repository's cleanup screen, built when the person opens it.
     public private(set) var cleanup: CleanupModel?
+    /// The settings and attention screen, built when the person opens it from the header.
+    public private(set) var settings: SettingsModel?
     /// The launcher coverage screen is open.
     public private(set) var showingCoverage = false
 
@@ -92,6 +95,7 @@ public final class AppModel {
         repoDialog.cancel()
         removeFlow.normal.cancel()
         removeFlow.force.cancel()
+        closeSettings()
         closeRepoForced()
         await client.stop()
     }
@@ -203,10 +207,21 @@ public final class AppModel {
         await worktrees?.refresh()
         await space?.refresh()
         await cleanup?.refresh()
+        await settings?.refresh()
         await refreshStatus()
     }
 
     public func showCoverage(_ show: Bool) { showingCoverage = show }
+
+    /// Opens settings and attention. Reads only; a change is sent only by its own control.
+    public func openSettings() async {
+        guard settings == nil else { return }
+        let model = SettingsModel(performer: DaemonSettingsPerformer(client: client))
+        settings = model
+        await model.refresh()
+    }
+
+    public func closeSettings() { settings = nil }
 
     /// User clicked "Start service". The only path that registers the launchd agent.
     public func startService() {

@@ -4,6 +4,7 @@ import TreepoolClient
 import TreepoolEnroll
 import TreepoolRemove
 import TreepoolRepos
+import TreepoolSettings
 import TreepoolSpace
 import TreepoolWorktrees
 
@@ -75,6 +76,12 @@ public struct MenuBarContentView: View {
         } else if model.removeFlow.isOpen {
             Divider()
             ScrollView { RemoveFlowView(flow: model.removeFlow).frame(maxWidth: .infinity, alignment: .leading) }
+                .frame(maxHeight: 360)
+        } else if let settings = model.settings {
+            Divider()
+            Button { model.closeSettings() } label: { Label("Back", systemImage: "chevron.left") }
+                .buttonStyle(.link)
+            ScrollView { SettingsScreen(model: settings).frame(maxWidth: .infinity, alignment: .leading) }
                 .frame(maxHeight: 360)
         } else if model.showingCoverage {
             Divider()
@@ -164,10 +171,17 @@ public struct MenuBarContentView: View {
                     Label("\(status.attention.count) need attention", systemImage: "bell.badge")
                         .font(.callout)
                 }
-                if !model.showingCoverage, !model.repoDialog.isOpen, !model.removeFlow.isOpen {
+                if !model.showingCoverage, !model.repoDialog.isOpen, !model.removeFlow.isOpen, model.settings == nil {
                     Button { model.showCoverage(true) } label: { Label("Launcher coverage", systemImage: "checkmark.shield") }
                         .buttonStyle(.link)
                 }
+            }
+            // Outside the status check: with the service down, settings still shows why.
+            if !model.showingCoverage, !model.repoDialog.isOpen, !model.removeFlow.isOpen, model.settings == nil {
+                Button { Task { await model.openSettings() } } label: {
+                    Label("Settings and attention", systemImage: "gearshape")
+                }
+                .buttonStyle(.link)
             }
             content
             Divider()

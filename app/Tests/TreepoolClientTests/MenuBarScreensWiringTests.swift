@@ -5,6 +5,7 @@ import TreepoolClient
 import TreepoolApp
 @testable import TreepoolCleanup
 @testable import TreepoolRemove
+@testable import TreepoolSettings
 
 /// The Space, Cleanup, Remove and Force remove screens are reachable from the menu bar
 /// window, and their models are built with the real `DaemonClient` (item APP-WIRE-2).
@@ -225,6 +226,24 @@ final class MenuBarScreensWiringTests: XCTestCase {
         XCTAssertEqual(model.repoScreen, .worktrees)
         model.closeRepo()
         XCTAssertNil(model.worktrees)
+        await model.stop()
+        daemon.stop()
+    }
+
+    func testSettingsAndAttentionOpensFromTheHeaderThroughTheRealClient() async throws {
+        let daemon = try TestDaemon()
+        let model = try await started(daemon)
+        let closed = try render(model)
+        XCTAssertNil(model.settings)
+        await model.openSettings()
+        let settings = try XCTUnwrap(model.settings)
+        XCTAssertTrue(settings.hasLoaded)
+        XCTAssertNil(settings.loadError)
+        XCTAssertEqual(try requests(daemon, "settings.get").count, 1, "read through the client")
+        XCTAssertTrue(try requests(daemon, "settings.set").isEmpty, "opening changes nothing")
+        XCTAssertNotEqual(try render(model).height, closed.height, "the window shows settings in place of the list")
+        model.closeSettings()
+        XCTAssertNil(model.settings)
         await model.stop()
         daemon.stop()
     }
