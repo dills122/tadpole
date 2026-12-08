@@ -1075,3 +1075,47 @@ fn purge_after_a_release_still_keeps_unfinished_records() {
     assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
     assert!(repo.join(".git/treepool/ops/op1").exists());
 }
+
+#[test]
+fn a_path_inside_a_linked_worktree_is_resolved_by_git_without_listing_worktrees() {
+    // `worktrees.list` classifies every worktree and is slow on a big repository; a path
+    // command must not pay for that when Git can name the repository.
+    let w = World::new();
+    let d = Daemon::start();
+    let repo = w.root().join("proj");
+    fs::create_dir_all(&repo).unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let linked = w.root().join("linked");
+    git(
+        &repo,
+        &["worktree", "add", "-q", "-b", "x", linked.to_str().unwrap()],
+    );
+    let common = repo.join(".git").canonicalize().unwrap();
+    with_repo_at(&d, &common, "enabled");
+
+    let run = treepool_with(
+        &d.socket,
+        &["pause", linked.to_str().unwrap()],
+        None,
+        &[],
+        None,
+    );
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    let seen = d.seen_methods();
+    assert!(seen.contains(&"repos.pause".to_string()), "{seen:?}");
+    assert!(!seen.contains(&"worktrees.list".to_string()), "{seen:?}");
+}

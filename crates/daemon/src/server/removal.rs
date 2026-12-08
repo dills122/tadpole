@@ -69,7 +69,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 use treepool_core::classify::activity::{InactivityPolicy, SystemClock};
@@ -116,6 +116,25 @@ pub(super) struct RemovalState {
     /// What each dry run showed, by worktree id. A destructive call is made only against
     /// an entry kept here; see the module docs.
     kept: Mutex<Kept>,
+    /// The classifications `worktrees.list` showed lately, by worktree path. See
+    /// [`Server::classify_into`].
+    glances: Mutex<HashMap<PathBuf, Glance>>,
+}
+
+/// How long `worktrees.list` reuses a classification. The look reads Git and walks the
+/// whole worktree for the idle check, which is far too slow to repeat on every refresh of
+/// a screen. Short, so a label is never old news; removal and cleanup never use it.
+const GLANCE_TTL: Duration = Duration::from_secs(30);
+
+/// One look at a worktree, kept for [`GLANCE_TTL`].
+struct Glance {
+    at: Instant,
+    /// Wall-clock seconds of the look, shown as `merge.checked_at`.
+    taken: i64,
+    /// The recorded activity the look was made with; a change makes the look stale.
+    last_activity: Option<i64>,
+    classification: Classification,
+    merge: Option<MergeAssessment>,
 }
 
 /// The reviews a dry run keeps. One entry per worktree and kind; a new dry run of a
@@ -143,6 +162,7 @@ impl RemovalState {
         Self {
             env,
             kept: Mutex::default(),
+            glances: Mutex::default(),
         }
     }
 }
@@ -625,6 +645,10 @@ impl Server {
     /// Looks at one worktree through the removal engine (the same preview as
     /// `cleanup.candidates`) and fills its state fields. Runs Git and the idle check, so the
     /// registry must not be locked by the caller.
+    ///
+    /// With `reuse` (the list), a look made in the last [`GLANCE_TTL`] is shown again
+    /// instead of walking the worktree once more; `checked_at` stays the time of that look.
+    /// `worktrees.inspect` asks for a fresh one.
     pub(super) fn classify_into(
         &self,
         repo: &RepoRecord,
@@ -632,9 +656,23 @@ impl Server {
         settings: &Settings,
         value: &mut Value,
         now: i64,
+        reuse: bool,
     ) {
         if Self::untouchable(repo).is_some() {
             return apply_unchecked(value);
+        }
+        if reuse {
+            let glances = lock(&self.removal.glances);
+            if let Some(g) = glances.get(&w.path) {
+                if g.at.elapsed() < GLANCE_TTL && g.last_activity == w.last_activity {
+                    return apply_classification(
+                        value,
+                        &g.classification,
+                        g.merge.as_ref(),
+                        g.taken,
+                    );
+                }
+            }
         }
         let clock = SystemClock;
         let remover = self.remover(&clock, settings.clone());
@@ -644,7 +682,21 @@ impl Server {
             last_activity: w.last_activity,
         };
         match remover.preview(&request) {
-            Ok(p) => apply_classification(value, &p.classification, p.merge.as_ref(), now),
+            Ok(p) => {
+                apply_classification(value, &p.classification, p.merge.as_ref(), now);
+                let mut glances = lock(&self.removal.glances);
+                glances.retain(|_, g| g.at.elapsed() < GLANCE_TTL);
+                glances.insert(
+                    w.path.clone(),
+                    Glance {
+                        at: Instant::now(),
+                        taken: now,
+                        last_activity: w.last_activity,
+                        classification: p.classification,
+                        merge: p.merge,
+                    },
+                );
+            }
             Err(_) => apply_unchecked(value),
         }
     }

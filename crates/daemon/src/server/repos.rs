@@ -826,7 +826,7 @@ impl Server {
         // The same look `cleanup.candidates` takes, so the two screens agree.
         let mut out = Vec::with_capacity(rows.len());
         for (repo, settings, w, mut value) in rows {
-            self.classify_into(&repo, &w, &settings, &mut value, now);
+            self.classify_into(&repo, &w, &settings, &mut value, now, true);
             out.push(value);
         }
         Ok(Reply::ok(json!({ "worktrees": out })))
@@ -859,7 +859,7 @@ impl Server {
         // Git can be slow: never ask it with the registry locked.
         drop(reg);
         // The list's look, then the merge answer with its exact target and freshness.
-        self.classify_into(&repo, &w, &settings, &mut worktree, now);
+        self.classify_into(&repo, &w, &settings, &mut worktree, now, false);
         worktree["merge"] = merge_value(&w, target_setting, now);
         Ok(Reply::ok(json!({
             "worktree": worktree,

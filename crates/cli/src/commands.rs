@@ -120,6 +120,12 @@ fn resolve_repo(client: &Client, reference: Option<&str>) -> Result<Value, CliEr
     }
     // Not in a primary checkout or `.git`: it may be inside a linked worktree, which can
     // live anywhere. The daemon lists every worktree path with its repository.
+    // Git answers that for a path that exists, with no work for the service. Only a path Git
+    // cannot read (a worktree that was deleted) asks the service, whose list also looks at
+    // every worktree's state and is slow on a big repository.
+    if let Some(repo) = repo_of_git_path(&repos, &given) {
+        return Ok(repo);
+    }
     if let Some(repo) = repo_of_worktree_path(client, &repos, &wanted) {
         return Ok(repo);
     }
@@ -127,6 +133,29 @@ fn resolve_repo(client: &Client, reference: Option<&str>) -> Result<Value, CliEr
         "a repository containing {}. Run `treepool inventory` to list them or `treepool enroll` to add one",
         given.display()
     )))
+}
+
+/// The enrolled repository whose Git directory is the one `path` belongs to, asked of Git.
+/// `None` when Git cannot say (not a repository, path missing) or no enrolled repository has
+/// that Git directory.
+fn repo_of_git_path(repos: &[Value], path: &Path) -> Option<Value> {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .current_dir(path)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let common = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let wanted = spellings(&common);
+    repos
+        .iter()
+        .find(|repo| {
+            spellings(Path::new(str_of(repo, "common_dir")))
+                .iter()
+                .any(|c| wanted.contains(c))
+        })
+        .cloned()
 }
 
 /// The repository owning the deepest linked worktree that contains one of `wanted`.

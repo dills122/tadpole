@@ -1139,3 +1139,60 @@ fn a_paused_repository_is_never_listed_as_current() {
         assert_eq!(w["cleanup"]["reasons"], json!(["unavailable"]), "{w}");
     }
 }
+
+#[test]
+fn the_list_reuses_a_recent_look_but_inspect_and_cleanup_look_again() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let done = sb.root.join("wts/done");
+    sb.merged(&main, &done, "done");
+    let looks = Arc::new(AtomicUsize::new(0));
+    let counter = looks.clone();
+    let server = sb.server_with_idle(Arc::new(move |_, _, _| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Idle::Yes
+    }));
+    let (repo, ids) = enroll(&server, &main);
+
+    // The first list walks each worktree (the recorded activity changed since enroll);
+    // shown again within the window it walks nothing.
+    let first = ok(&server, "worktrees.list", json!({"repo_id": repo}));
+    let after_enroll = looks.load(Ordering::SeqCst);
+    let again = ok(&server, "worktrees.list", json!({"repo_id": repo}));
+    assert_eq!(looks.load(Ordering::SeqCst), after_enroll, "no new walk");
+    assert_eq!(first, again);
+
+    // Inspect and the cleanup screen always look fresh.
+    ok(
+        &server,
+        "worktrees.inspect",
+        json!({"worktree_id": ids[&done]}),
+    );
+    let after_inspect = looks.load(Ordering::SeqCst);
+    assert!(after_inspect > after_enroll, "inspect looks again");
+    ok(&server, "cleanup.candidates", json!({"repo_id": repo}));
+    assert!(
+        looks.load(Ordering::SeqCst) > after_inspect,
+        "cleanup looks again"
+    );
+
+    // A change in the recorded activity makes the kept look stale.
+    let before = looks.load(Ordering::SeqCst);
+    server
+        .registry()
+        .set_last_activity(
+            &WorktreeId::new(ids[&done].clone()),
+            Some(repos::now_secs()),
+        )
+        .unwrap();
+    let recent = ok(&server, "worktrees.list", json!({"repo_id": repo}));
+    assert!(looks.load(Ordering::SeqCst) > before, "looked again");
+    let row = recent["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["path"] == done.to_str().unwrap())
+        .unwrap();
+    assert_eq!(row["activity"]["state"], "active");
+}
