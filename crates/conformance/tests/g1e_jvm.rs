@@ -507,6 +507,14 @@ fn append_jsonl(dir: &Path, name: &str, value: &Value) {
     writeln!(f, "{value}").expect("write raw data");
 }
 
+/// `TREEPOOL_G1E_ARMS=pair:arm,pair:arm` limits a run to those arm runs (used
+/// only to complete arm runs that could not start; unset runs every arm).
+fn arm_wanted(pair: usize, arm: &str) -> bool {
+    std::env::var("TREEPOOL_G1E_ARMS")
+        .ok()
+        .is_none_or(|o| o.split(',').any(|x| x == format!("{pair}:{arm}")))
+}
+
 fn env_usize(name: &str, default: usize) -> usize {
     std::env::var(name)
         .ok()
@@ -1442,6 +1450,9 @@ fn record_g1e_jvm() {
             ArmOrder::SubjectFirst => ["on", "off"],
         };
         for (position, arm) in arms.iter().enumerate() {
+            if !arm_wanted(pair, arm) {
+                continue;
+            }
             let rec = repo_arm(&Run {
                 origin: &s.origin,
                 pair,
