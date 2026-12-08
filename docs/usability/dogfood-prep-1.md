@@ -94,7 +94,7 @@ Stopped at step 3. What would have been run, for the owner to approve ([unverifi
 export PATH=/Users/dsteele/.tadpole/bin:$PATH    # this one shell only, no shim dir
 treepool service start                           # default location ~/Library/Application Support/Treepool/
 treepool enroll /Users/dsteele/repos/treepool    # writes only /Users/dsteele/repos/treepool/.git/treepool/
-treepool doctor; treepool status                 # expect 9 worktrees listed as unmanaged, nothing else changed
+treepool doctor; treepool status                 # expect main checkout unmanaged, the 8 linked worktrees unknown (missed after a rescan), 0 managed [inferred from the twin: enroll said 0 unmanaged, 4 unknown; inventory later 1 unmanaged, 3 missed]
 git -C /Users/dsteele/repos/treepool status --short; git -C /Users/dsteele/repos/treepool worktree list   # compare with the "before" below
 ```
 
