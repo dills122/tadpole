@@ -1,0 +1,355 @@
+# Build-output adapters: one seed engine, an adapter per ecosystem
+
+2026-12-08 · worker BO-0 (design only) · **a design note, not a build: nothing here is implemented and no code or measurement was added** · authority: the owner's order of 2026-12-08, "node we seem to have figured out for enough users, but for rust and other languages we only save the file space, not deps or build output" · builds on: [Tier B](tier-b-dependency-sharing.md) (the seed store, merged under `crates/core/src/deps/`), [SPIKE-RUST](../gates/evidence/rust-target.md), [Gate 1d](../gates/gate-1d.md) · public sources: [build-output-sources.md](build-output-sources.md)
+
+**Labels** follow the [charter](../swarm-charter.md) section 7: **[measured]** (a committed run), **[modeled]** (arithmetic on stated inputs), **[inferred]**, **[unverified]**, **[PROPOSED]** (a design choice not yet decided by the owner). This note adds **[documented]**: read in a public page, **through a search result and not by opening the page** (see the sources file); it is weaker than [measured] and says only what the page was reported to say. Repositories are labels only (`R8`, `R13`, ...) as in Gate 1d; census names are never written here. Efforts are S (under a day), M (one to two days), L (three to five), rough author estimates [not measured].
+
+**A running measurement.** The orchestrator reports a measurement, RUST-TARGET-2, running at the time of writing. Its pre-registration is **not in the repository at `53e0912` and was not read**. The Rust go/no-go list in section 6.2 is built on the follow-up list SPIKE-RUST fixed in [its "Go/no-go tests for the next step"](../gates/evidence/rust-target.md#gono-go-tests-for-the-next-step-fixed-now-for-whoever-runs-it) and section 0.9. **When RUST-TARGET-2's pre-registration lands, it governs the Rust measurement; where it differs from section 6.2, the differences are recorded and the stricter line applies.** This note does not wait for it.
+
+## 1. Result in one paragraph
+
+**Build the Rust adapter first, as the second instance of the Tier B seed engine, and give every other language advice, not a clone.** Gate 1d measured the reason: the clone arm shares tracked files and nothing else, so for R8 (a Rust library, 403.9 MiB of `target/` per worktree) the saving is 1.3%, for this repository `target/` is 1.7 GiB per added worktree, and for a Python virtual environment (R14, 114.8 MiB) 5.7% [measured, [Gate 1d](../gates/gate-1d.md)]. SPIKE-RUST then showed that a plain `clonefile` of `target/` saves only 33% because Cargo rebuilds every workspace crate (file times), while a clone plus a **time carry** (set the file time of every tracked file whose bytes equal the seed's to the seed's) rebuilt 0 of 152 units and cost 5.1 MiB instead of 1,767 MiB (99.7% less), and a one-line edit in the core crate still cost 1,103 MiB (37.6% less) [measured, one run, this repository, debug profile; SPIKE-RUST M1b]. The Tier B code is mostly reusable: the store, staging, `clonefile`, exclusive-rename publication, rollback, sweep, events, the shim hook and the daemon accounting do not know what a package manager is. What is Node-specific is the seed's **targets, key, end-of-install evidence, scripts policy, read-only check and the `.cache` skip**, and **one generic rule is wrong for Rust as written: the shape walk refuses any file with more than one hard link** (`crates/core/src/deps/hash.rs`), and Cargo is expected to hard-link its final binaries out of `target/debug/deps/` [inferred; not counted in any committed data] (section 3.2). The other six ecosystems divide cleanly: **Python** should be advised toward `uv` (a venv is not relocatable, and a cloned venv with an editable install would silently import another worktree's code), **C and C++** and **Swift** cannot be cloned (build trees embed absolute paths, [documented](build-output-sources.md)), **Go**, **.NET** and **JVM** already keep their expensive state in a per-user cache outside the worktree, so there is little or nothing to clone. **Not yet known:** whether the time carry holds on a second Rust workspace and on a leaf-crate edit, what a swarm burst gets when no fresh seed exists yet, and whether a hook that must clone and verify a multi-GiB seed fits the 30 s budget.
+
+## 2. What exists today, and which parts are generic
+
+Read at `53e0912`. "Generic" means the code could serve any ecosystem with no change; "mixed" means the shape is generic and some lines are Node's; "Node" means it is about npm, yarn classic or `node_modules`.
+
+| Part | What it does | Verdict | What Rust (or any adapter) needs changed |
+|---|---|---|---|
+| `deps/clone.rs` (`FsOps`, `SysOps`) | `clonefile` of a directory, `renamex_np(RENAME_EXCL)`, volume question (device, APFS) | **generic** | nothing |
+| `deps/stage.rs` (`Store`, `Op`, lock, `sweep`, `remove_seed_dir`) | `<git common dir>/treepool/deps/{seeds,stage,lock,events}`, exclusive lock for capture and eviction, shared for materialize, stale stage and partial-seed sweep, `<key>.used` | **generic** | nothing; seeds of two ecosystems live side by side under distinct key hashes |
+| `deps/events.rs` (`Reason`, `Event`, `append`, `read_all`) | append-only JSON lines, codes and counts, no paths | **mixed** | `Reason` has Node variants (`NoNodeModules`, `EndArtefactMissing`, `UnknownDotEntry`, `Pm(Refusal)`); needs an ecosystem field in `Event` and an ecosystem-defined reason code (a `Reason::Eco(&'static str)` variant) so the log stays path-free and the "no path" test still holds |
+| `deps/hash.rs` (`walk`, `shape`, `content`, `shapes`, `dot_entries`) | tree walk without following symlinks, shape hash (path, kind, mode, size, link target), content Merkle hash, **findings: absolute or escaping symlinks, files with `nlink > 1`, devices** | **mixed** | the `.cache` skip is Node's (`CACHE_DIR`); the **hard-link finding is a refusal for Node and must become a policy** (section 3.2); the symlink rule is generic |
+| `deps/verify.rs` (`Marker`, `read_marker`, `verify_seed`, `rollback`) | marker written last by rename, seed verified against shape and content hash, rollback of unmodified published directories (device, inode, ctime) | **mixed** | `Marker` carries `end_artefact`, `check_exit`, `check_flags`, `node_version`, `pm_version`; these become an ecosystem-defined `facts` map; marker `version` goes from 1 to 2 and a version-1 marker reads as Node. Rollback and `verify_seed` are generic |
+| `deps/status.rs` | read-only view of the store: seeds, bytes, ages, outcome counts, symlink-safe | **generic** (it only reads the marker) | show the ecosystem per seed |
+| `deps/seed.rs` (`Engine`) | the orchestration: `run` = key, materialize, else capture from `source`, then materialize; `step` points (kill harness, cancel flag, budget); capture refusals in design 4.2 order; `build_partial`; publication; rollback; `sweep`; `evict` | **mixed (the skeleton is generic)**; Node lines: the early `source/node_modules` test, `targets_of` (root plus workspace member `node_modules`), `KNOWN_DOT_ENTRIES`, the end-of-install artefact, `scan_installed` (scripts policy), `run_check` (the PM's read-only check), `.cache` removal, `SUPPORTED` | split into a generic `Engine<E: Ecosystem>` and a Node `Ecosystem`; behaviour for Node **byte-identical** (section 3.3) |
+| `deps/key.rs` (`DepsKey`, `compute_key`) | key from the new worktree's files: lockfile hash, PM and version, node version, platform, arch, scripts policy, workspace shape, config-file hashes | **Node** | stays as Node's key; `canonical()` text `treepool-deps-key/1` is **not changed** (changing it would orphan every existing Node seed) |
+| `deps/pm/`, `deps/scripts.rs`, `deps/workspace.rs` | detection, runner, cleaned environment, npm and yarn classic checks, install-script policy, workspace shape | **Node**, except `CleanEnv`, `PmRunner`, `SystemRunner` and `resolve_in_path`, which are a **generic "run a tool with a cleaned environment and a process group"** facility and are reused for `rustc -vV` and `cargo --version` | rename or re-export; no behaviour change |
+| `crates/git-shim/src/deps_hook.rs` | `after_create`, the `deps-share` marker (`auto` or off), `catch_unwind`, a 30 s budget, cancel flag, a `PATH` with repository entries removed | **mixed** | marker reading, panic guard, budget, cancel and the `PATH` rule are generic; the hook calls the Node engine directly and needs to call "every enabled ecosystem" (section 3.5) |
+| `crates/daemon/src/deps_report.rs`, `space_report.rs` | seeds are one more owner tree in the extent scan; a file budget for dependency directories read from the markers | **generic** | the cap `DEP_FILES_CAP` was sized for `node_modules` (150,000 files); a Rust seed is about 7,000 files [measured, this repository] and fits |
+| `crates/cli/src/deps.rs` | `treepool deps status` | **generic** | show ecosystem |
+
+**Answer to "what stays and what moves".** Nothing leaves `crates/core/src/deps/`. The Node-only files (`key.rs`, `pm/`, `scripts.rs`, `workspace.rs`) and the Node lines of `seed.rs` move into a sub-module `deps/eco/node/` (a rename plus one trait implementation, with the existing tests in `deps/tests/{key,seed,faults,writer}.rs` unchanged as the oracle). Rust is added as `deps/eco/rust/`. The store, hash, verify, events, status, clone and stage files stay where they are with the changes listed above.
+
+## 3. The shared adapter interface
+
+### 3.1 The trait
+
+[PROPOSED.] The engine owns every safety property (staging outside the worktree, exclusive publication, one-time marker, rollback of unmodified directories, kill points, budget, cancel, events). An adapter answers questions and does ecosystem work only through this surface, so it cannot weaken a safety property by omission.
+
+```rust
+// crates/core/src/deps/eco/mod.rs  (new; sketch, not code to paste)
+pub trait Ecosystem {
+    /// "node", "rust", ...  Part of the seed key hash, the marker and every event.
+    fn id(&self) -> &'static str;
+
+    /// Is this worktree mine? Process-free where possible (a lockfile, a manifest).
+    /// Err(refusal) = "do nothing", with a typed reason.
+    fn detect(&self, project: &Path) -> Result<Detected, EcoRefusal>;
+
+    /// The directories to seed, relative to the project, each Git-ignored, none a symlink.
+    fn targets(&self, project: &Path, detected: &Detected) -> Result<Vec<String>, EcoRefusal>;
+
+    /// Everything that must be equal for a seed to be valid, computed from the NEW
+    /// worktree's own files and cleaned-environment tool versions (never the source's).
+    fn key(&self, project: &Path, env: &CleanEnv, runner: &dyn Runner) -> Result<SeedKey, EcoRefusal>;
+
+    /// Source side: is this tree a complete, quiet, fresh build or install? Read-only.
+    /// Returns facts for the marker (end artefact, build epoch, manifest of tracked files).
+    fn seed_ok(&self, source: &Path, targets: &[String], ctx: &SeedCtx) -> Result<Facts, EcoRefusal>;
+
+    /// Hash-walk policy: which dot entries are known, which subdirectory to skip,
+    /// whether hard links inside the tree are allowed (section 3.2).
+    fn walk_policy(&self) -> WalkPolicy;
+
+    /// After capture: an ecosystem check on the SEED (scripts policy for Node). Read-only.
+    fn check_seed(&self, seed_tree: &Path, targets: &[String], facts: &Facts) -> Result<(), EcoRefusal>;
+
+    /// After publication into the worktree, before anything runs: ecosystem fix-ups.
+    /// Rust: the time carry. Node: none. May write ONLY to the paths it names in
+    /// `Fixup::touches`, which the engine records, tests and logs.
+    fn post_fix(&self, dest: &Path, seed: &SeedView, facts: &Facts) -> Result<Fixup, EcoRefusal>;
+
+    /// The tool's own cheap read-only check of the published tree, or None.
+    /// A verdict that differs from the one recorded at capture rolls the run back.
+    fn verify(&self, dest: &Path, env: &CleanEnv, runner: &dyn Runner, facts: &Facts)
+        -> Result<Option<Verdict>, EcoRefusal>;
+
+    /// One line for `deps status` and the Space screen: what this seed is.
+    fn status_line(&self, marker: &Marker) -> String;
+}
+```
+
+| Method | Node (today, in `seed.rs`, `key.rs`, `pm/`) | Rust (this note) |
+|---|---|---|
+| `detect` | one lockfile, supported kind | `Cargo.lock` and a `Cargo.toml` workspace or package; refuse if the effective target directory is not inside the worktree (4.1) |
+| `targets` | root and member `node_modules` | `target/` (whole), or `target/` **and** the `build-dir` when Cargo's `build.build-dir` is set inside the worktree [documented, B4] |
+| `key` | `DepsKey/1` | rustc commit hash and host triple, cargo version, `Cargo.lock` SHA-256, workspace shape, effective `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `RUSTC_WRAPPER` and `[build]` settings read from worktree-local config files, `CARGO_HOME` location (4.1) |
+| `seed_ok` | idle, end artefact, no unknown dot entry, before/after shape hash | idle; no cargo or rustc process with the source as working directory; **every tracked file's mtime is not newer than the oldest workspace-unit dep-info** (the freshness fact the carry depends on); records the manifest (path, size, SHA-256, mtime) of the tracked files |
+| `walk_policy` | `.cache` skipped; hard links refused | nothing skipped; hard links allowed **only if every link's peers are inside the same target** (3.2) |
+| `check_seed` | install-script policy | none (build scripts already ran in the source; their outputs are inside `target/`) |
+| `post_fix` | none | the **time carry** |
+| `verify` | `npm ls --all --offline`, `yarn check --integrity`, differential | **None.** Tadpole does not run builds, and `cargo build` has no dry-run mode that reports freshness [inferred; `--unit-graph` is not freshness]. The safety net is Cargo's own fingerprint check plus `seed_ok` and the carry rule |
+| `status_line` | `npm 10.9.9, 60,211 entries` | `rustc 1.97.1, aarch64-apple-darwin, 7,228 files, profiles: debug` |
+
+### 3.2 The generic rules that must change for Rust
+
+1. **Hard links.** `hash::shape` counts `nlink > 1` as a finding and `seed.rs` turns it into `UnsafeEntry`. For Node that is right (a pnpm store link would reach outside the tree). For Rust it would refuse every seed if Cargo hard-links final binaries out of `target/debug/deps/` into `target/debug/` [inferred: Cargo "uplifts" final artifacts; the SPIKE harness counts "hard links once" in its allocated-bytes helper, which suggests the author expected them, but **no committed record counts multiply-linked files in a Rust target**]. A policy is needed: allowed when **all peers are inside the seeded tree** (the engine counts links per inode within the walk and compares with `nlink`; a surplus means a link to the outside, a refusal). Two facts are **[unverified]** and are the first Rust test (6.2, R-HL): how many multiply-linked files a real Cargo target has, and whether `clonefile(2)` of a directory keeps intra-tree hard links as links or splits them. Either result is acceptable if bytes are equal and writing a file in the clone never reaches the seed (the engine's content hash on the seed proves the latter).
+2. **Content hash on every reuse.** `Engine::new` sets `ContentMode::Always` (design decision O4's strict side). A Rust seed is about 1.9 GiB of allocated bytes [measured: 1.88 GiB, 7,228 files]; reading it fully on **every** worktree creation would cost far more than the clone (4.6 to 4.7 MiB and 4 to 5 s [measured]) and may exceed the 30 s hook budget [unverified: no read throughput was measured for this]. Rust must use the shape hash per reuse and the content hash at capture and after any doubt (the recommendation already written in O4). This is a per-ecosystem **mode default**, not a trait method.
+3. **Writes into the worktree outside the target.** Tier B's C1b says nothing outside `node_modules` changes. The time carry **sets the modification time of tracked files** in the new worktree. That is invisible to `git status` and `git diff` (Git compares content, and a changed stat only makes Git re-read the file) [inferred; test C1a] but it **is** a write to files the user owns. It must be a named, recorded exception: the adapter lists the paths it touches (`Fixup::touches`), the engine refuses any path outside the worktree's tracked set and any write before it re-verifies, through the same open file descriptor, that the file's bytes equal the manifest entry (so an editor that saved a moment ago is never touched), and the events log counts them. Owner question Q6.
+4. **Reasons.** The refusal set grows by `eco:<code>`; the log keeps codes only.
+5. **`Engine::run` early exit.** The engine tests `source/node_modules` before touching the store; this becomes `E::detect` plus `E::targets`.
+
+### 3.3 What must not change
+
+The Node behaviour, its key text, its tests and its marker semantics. The refactor item (BO-1, section 6.3) is accepted only if every existing test in `crates/core/src/deps/tests/`, `crates/git-shim/tests/deps_hook.rs` and `crates/conformance/tests/deps_seed.rs` passes **unmodified** and a version-1 marker still verifies.
+
+### 3.4 The marker and the store
+
+One store, many seeds: `seeds/<key-hex>/` where the key hash already covers the ecosystem id as its first canonical line. A seed's `marker.json` version 2 adds `"ecosystem"`, `"facts"` (a string map: for Rust the build epoch, the profile directories present, the rustc commit hash) and, for Rust only, `"carry_manifest"`: a sorted list of `(tracked path, size, SHA-256, mtime)` for the source's tracked files at capture, held **in the marker** (about 800 entries here [measured: 797 tracked files]; a 100,000-file repository would have a manifest of megabytes, a risk noted in 6.1). Eviction, `<key>.used`, the two-seed keep rule and the 14-day rule are unchanged.
+
+### 3.5 Hook and opt-in
+
+`deps_hook::after_create` today asks one engine. [PROPOSED]: it asks each enabled ecosystem in a fixed order (node, rust), each with its own share of the one 30 s budget and each writing its own events, and a failure in one never stops the other. The opt-in is **a new marker, `<git common dir>/treepool/build-share`**, whose content lists ecosystem ids one per line (`rust`), same reading rules as `deps-share` (regular file, not a symlink, at most 64 bytes, anything unparsable is off). `deps-share` keeps its present meaning (Node, exactly `auto`) so no Node test changes. **Default OFF for every ecosystem.** The settings screen and a per-repository switch need the schema change that [CR-DEPS-1](../change-requests/t2c-deps-share-setting.md) already describes for Node, extended to a per-ecosystem list; that is a frozen-contract change and needs the owner's written approval at a gate window (charter section 4, rule 4). The alpha needs only the marker.
+
+## 4. Ecosystem by ecosystem
+
+Each subsection answers the same questions in the same order. **Bytes** are Gate 1d medians per worktree unless stated [measured]. Evidence labels are on every claim.
+
+### 4.1 Rust and Cargo `target/` (the first adapter)
+
+| | |
+|---|---|
+| **Private bytes per worktree today** | This repository: **1,767 to 1,798 MiB** of `target/debug` for `cargo build --workspace` plus `cargo test --workspace --no-run`, three cold builds agreeing within 1.7%; 49.5% in `deps`, 44.2% in `incremental`, 4.1% final binaries, 2.1% build-script output [measured, SPIKE-RUST]. R8 (one library crate, debug): **403.9 MiB** build plus 16.4 MiB after an edit [measured, Gate 1d]. The clone arm saves 1.3% on R8 [measured] |
+| **What is safe to share** | Everything under `target/` **provided the new worktree's source file times are not newer than the outputs for files whose bytes did not change**. Measured: registry units are fresh after a plain clone (0 of 108 rebuilt, 2 of 2 pairs); workspace units are not (44 of 44 rebuilt) because the new files are newer [measured]. With the time carry: 0 of 152 units rebuilt, 5.1 MiB, final binaries bit-identical to the source's (5 of 5); one added function in the core crate: 38 of 44 workspace units rebuilt, the edit **is** compiled (marker found in the rlib), 1,103.3 MiB, 37.6% less than cold [measured, one run] |
+| **Freshness and identity key** | Cargo decides freshness of a unit by comparing input file times with the dep-info file written last [documented, B1]; `-Z checksum-freshness` replaces times by checksums but is nightly-only [documented, B2]. The unit's metadata hash uses a path **relative to the workspace** for path packages, so two worktrees at different absolute paths use the **same unit file names** [documented, B3; measured: M2 and M3 shared one file set]. Key for the seed: rustc commit hash and host (`rustc -vV`), cargo version, `Cargo.lock` hash, workspace shape, effective `RUSTFLAGS` and `[build]` settings from worktree-local `.cargo/config.toml`, `RUSTC_WRAPPER`, `CARGO_HOME` location (registry unit paths) [PROPOSED; mismatch behaviour not run]. A wrong key costs bytes, not correctness, because Cargo's fingerprints then rebuild [inferred, SPIKE-RUST break list]; the one hole is file times |
+| **Invisibility checks (read-only)** | `git check-ignore -q target` (and the build-dir when split); `target` is a real directory, not a symlink; **the effective target directory is inside the worktree** (see "silently wrong" below); idle detector on `target/` (no process with it as working directory or an open file inside, a settle period); no cargo or rustc process with the source as working directory; tracked files not newer than the oldest workspace dep-info (`seed_ok`); shape hash before and after the clone; symlink rule; hard-link policy (3.2). `git status --porcelain=v2 --untracked-files=all` byte-equal with and without the adapter, as Tier B C1a; M1 and M1b showed only `!! target/` [measured] |
+| **What can silently go wrong, and the check that catches it** | (1) **A seed whose worktree files are older than its outputs gives stale code**: a worktree with a marker edit, files set 40 days old, seeded by clone, rebuilt 0 of 152 units and had no marker [measured, 2 of 2 pairs]. Caught by: the carry is applied only to files whose **bytes equal the capture-time manifest**, never "all tracked files"; files that differ keep their new times and rebuild. A fault test makes a seed from a source that was edited after its build and requires `seed_ok` to refuse (pre-registered as test (c) in SPIKE-RUST's follow-up). (2) **A shared `CARGO_TARGET_DIR` (or `build.target-dir`, or a shared `build-dir`) across worktrees gives the other worktree's code, silently**: b's first build compiled nothing and ran a's code, then a became contaminated with b's code, same final binary bytes, 2 of 2 pairs, in M2 and M3 [measured]. Caught by: `detect` refuses when the environment or a worktree-local config file points the target or build dir outside the worktree or at a path shared by two worktrees, and the Space screen can say so as **advice** (a user who has set this globally is already in the hazard). Whether Tadpole may read the user's `~/.cargo/config.toml` to see a global setting is owner question Q4 (it conflicts with Tier B's C4a). (3) **A build script that reads an ignored file outside the tracked set**: Cargo's own `rerun-if` rules decide; a missing or newer file reruns the script [inferred]. Not tested. (4) **Paths inside artifacts**: 54 of 211 registry output files differ between two independent cold builds in different worktrees, so a clone carries the source's target path in them (debuginfo and panic strings, cause not established) [measured; cause unverified]. Cosmetic by [inferred]; it means a seed is test-equivalent to a clean build, not byte-identical. (5) **A seed holds bytes alive**: deleting or `cargo clean`-ing the source frees nothing until every clone is gone [inferred, APFS clone semantics]; the Space screen must show the seed |
+| **Opt-in and fallback** | Off by default, per repository, marker `build-share` (3.5). No fresh seed, a key mismatch, any refusal, any error, a cancelled or over-budget hook: the worktree is what plain creation makes and the shim's output and exit status are unchanged (Tier B C5c). Tadpole never builds to make a seed |
+| **Cargo's build-dir split** | `build.build-dir` / `CARGO_BUILD_BUILD_DIR` (Cargo 1.91) put intermediate files in a separate directory and leave final binaries in `target-dir` [documented, B4, B5]; measured on 1.97.1: sharing one build dir across worktrees has the same wrong-code hazard (M3, 2 of 2) [measured]. The layout is called internal and a new one is nightly-only [documented, B4], so the adapter treats it as opaque (clone the whole directory) and the cargo version is in the key. If the build dir is inside the worktree and ignored, it is a second target of the same seed |
+| **sccache** | `RUSTC_WRAPPER=sccache` caches compiler outputs by key; `SCCACHE_BASEDIRS` lets different checkouts share hits [documented, S105, S106]. It saves **time**, not worktree disk (the outputs are still written into each `target/`) and is said not to cache incremental compilation [unverified: SPIKE-RUST could not confirm it]. It coexists with the seed (Cargo's fingerprints are unaffected) and is in the key. The adapter recommends nothing about it. Tier A may mention it |
+| **Effort** | L for the adapter and its tests (6.3 BO-2 to BO-5) |
+| **Verdict** | **GO to build, opt-in, after RUST-TARGET-2 and the section 6.2 tests pass.** Modeled saving at 5 worktrees: **80%** if none edits the core crate, **30%** if all do [modeled, SPIKE-RUST]. For R8's workload (5 worktrees, build, edit, revert) the same arithmetic gives about **77% less than plain Git** instead of 1.3% (clone arm 2,102.1 MiB, of which the build is 2,018.8 MiB; the source worktree pays 403.8 MiB once, the other four about 0.3% of that, the edit stage stays at 81.9 MiB) [modeled; assumes SPIKE-RUST's 0.3% ratio transfers to R8, one repository; **not a result**] |
+
+### 4.2 Python virtual environments
+
+| | |
+|---|---|
+| **Private bytes today** | R14 (wheels only into a venv, hash-checked): **114.8 MiB per worktree** for the dependency step, 1.0 MiB build, total clone-arm saving **5.7%**, below the 64 MiB floor [measured, Gate 1d]. Python has no build output of its own; byte-compilation stood in [measured, labelled modeled work] |
+| **What is safe to share** | **Not the venv itself.** The wheel contents are safe to share, which is what `uv` does by linking from its cache. A venv's console scripts hard-code the interpreter's absolute path in the shebang and `pyvenv.cfg` `home` is absolute [documented, B8], so a cloned venv's scripts point into the **source** venv. Worse and silent: an **editable install** (`pip install -e .`, `uv sync` of a project) records the source worktree's path in a `.pth` or finder file, so a cloned venv in worktree B would import worktree A's code [inferred; not measured; this is Python's equivalent of the Cargo shared-target hazard] |
+| **Identity key (if ever cloned)** | lockfile hash (`uv.lock`, `poetry.lock`, hashed requirements), Python exact version and build, platform, arch, the install tool and its version |
+| **Invisibility checks** | `git check-ignore -q .venv`; `pyvenv.cfg` parse; scan scripts and `.pth` files for the source's absolute path (a **refusal** here, unlike Rust where paths in artifacts are cosmetic: a path in a script is behaviour) |
+| **What can go silently wrong** | the editable-install case above; a stale `__pycache__` (harmless); a venv created by a Python that has since been upgraded (`home` points to a missing interpreter, loud) |
+| **uv** | uv links wheels into a venv from its cache; the default link mode is **clone (copy-on-write) on macOS and Linux** in the source of uv 0.0.53, and a different default (hardlink) in 0.0.48 [documented, B6, search snippet; the official uv pages were not reached]. When the cache and the venv are on different volumes uv copies, and an explicit hardlink mode is downgraded silently [documented, B7, a user's report]. So the lever is: **the uv cache on the worktrees' volume** (the default `~/.cache/uv` is on the home volume, which is usually the worktrees' volume too [inferred]) |
+| **Opt-in and fallback** | Not an adapter. Advice only |
+| **Effort** | S for the advice (Tier A, 6.3 BO-6); S for the measurement that decides whether the advice is worth showing (6.2 P-1) |
+| **Verdict** | **Advise `uv` rather than clone a venv. NO-GO for a venv adapter.** A fixed reopening condition is in 6.2. One honesty point for line 4: `uv`'s saving applies to plain Git's arm equally (both arms would use `uv`), so it changes **disk**, not the clone-versus-plain **ratio**, exactly as a same-volume pnpm store did in [Gate 1c](../gates/gate-1c.md); the claim is "your worktrees cost less", not "Tadpole saved this" |
+
+### 4.3 C and C++ (CMake and Ninja)
+
+| | |
+|---|---|
+| **Private bytes today** | R13 (CMake and Ninja, one target): **82.7 MiB build output** per worktree plus 0.7 MiB configure; clone arm **49.4%**, 0.6 points short of the line; 1.2% of the private bytes (about 5 MiB of 413) is the whole difference [measured, Gate 1d] |
+| **What is safe to share** | **Not the build directory.** `CMakeCache.txt` records the source directory (`CMAKE_HOME_DIRECTORY`) and the binary directory, and a copied build tree whose cache names another directory fails to configure; the standard fix is deleting the cache or the build directory [documented, B9, search snippets]. `build.ninja` and the dependency files hold absolute paths [inferred; stated by experience, not read from a page here]. A clone is therefore broken by construction, not merely stale |
+| **Identity key (if a cache were shared)** | compiler path and exact version, flags, source file content, include paths |
+| **ccache and sccache** | ccache `base_dir` rewrites absolute paths under it to relative ones and `hash_dir=false` can give hits across different directories at the cost of wrong working-directory paths in debug info; the manual calls rewriting "a brittle hack" and one report found the documentation did not match what it saw [documented, B10]. Either tool saves **compile time** across worktrees. **Disk:** ccache copies cached objects into each build directory; ccache has a file-clone option that would make that copy copy-on-write on APFS [unverified: background knowledge, not in any page reached; **its presence and behaviour on this machine are the first thing to test**]. If it works, the build directory's bytes become shared with the cache without any Tadpole code |
+| **Invisibility checks** | none needed (no clone) |
+| **What can silently go wrong** | ccache with `base_dir` and a wrong `hash_dir` choice: objects with a wrong working directory in debug info (cosmetic) or, per one bug report, a cache hit that is not correct [documented, B10, snippet; unverified] |
+| **Opt-in and fallback** | advice only; the user's own ccache configuration is theirs |
+| **Effort** | S for the measurement (6.2 C-1); S for the advice |
+| **Verdict** | **NO-GO for cloning a CMake or Ninja build directory (fixed now: it cannot pass).** **Advise a compiler cache; measure ccache with its clone option on a same-volume cache first.** Not MVP |
+
+### 4.4 Go
+
+| | |
+|---|---|
+| **Private bytes today** | R3: the worktrees hold **no build output**; the Go build cache is one directory per user, shared by every worktree, and grew **207.6 MiB for five worktrees (40.9 MiB each, the same on both arms)**; clone arm 39.7% [measured, Gate 1d]. The cache **did not hit across worktrees** [inferred, not tested]: compile actions embed the directory |
+| **What is safe to share** | It is already shared. With `-trimpath` the package directory is **left out of the cache key**, and a test in Go's own repository builds in one directory and again in another and expects no compile [documented, B12, search snippet]. The cache is safe for several processes on one machine, not across machines [documented, B13] |
+| **Key / checks / silent errors** | the Go toolchain's own action ID; nothing for Tadpole to compute. Silent error: none found; the module cache (`GOMODCACHE`) is read-only content-addressed data [inferred] |
+| **Opt-in and fallback** | `GOFLAGS=-trimpath` is a user setting (`go env -w` writes the user's global Go environment, which Tadpole never does) |
+| **Effort** | S (advice and one measurement, 6.2 G-1) |
+| **Verdict** | **Nothing to build.** Advise `-trimpath` for repositories that build in many worktrees, **if** G-1 shows the shared cache stops growing with the number of worktrees. `vendor/` is tracked data and is already shared by the clone [inferred] |
+
+### 4.5 .NET
+
+| | |
+|---|---|
+| **Private bytes today** | R12: build output **14.7 MiB**, dependency step 0.9 MiB, private total **17.7 MiB** per worktree against 365.2 MiB tracked; clone arm **94.7%** [measured, Gate 1d]. The NuGet global packages folder did not grow [measured]: packages are extracted once into a per-user folder |
+| **What is safe to share** | The packages folder is already shared. `obj/` holds `project.assets.json` (restore output) [documented, B14]; whether it holds absolute paths is not in the pages reached (they say a project file with absolute paths breaks when moved) and is [inferred from experience] to include the project path and package folders. **A clone of `obj/` and `bin/` is not worth the risk for 15 MiB** |
+| **Key / checks / silent errors** | not designed |
+| **Opt-in and fallback** | none |
+| **Effort** | 0 |
+| **Verdict** | **No adapter, no advice needed.** The private part is small next to what the clone already shares; the line is met on R12 without it. Revisit only if a .NET repository with a large `bin/` appears |
+
+### 4.6 JVM (Gradle and Maven)
+
+| | |
+|---|---|
+| **Private bytes today** | **Not measured.** G1d skipped its one Kotlin and Gradle repository because Kotlin-DSL build scripts and a wrapper that downloads a Gradle distribution could not be judged safe [measured fact, Gate 1d]. Every number about JVM bytes is **[unverified]** |
+| **What is safe to share** | The Gradle User Home (`~/.gradle`) holds dependency caches and the **local build cache** (`build-cache-1`), already one per user [documented, B16]. The build cache is keyed by input hashes and Gradle's guidance is that task inputs be **relocatable** (`@PathSensitive`) so outputs load into a different build directory [documented, B16]; so enabling it lets many worktrees reuse task outputs **without any clone** and Gradle cleans unused entries after 7 days by default [documented, B16]. The project's `build/` directory still receives the unpacked outputs (private bytes, copied) [inferred]. The project's `.gradle/` directory and the configuration cache are [inferred] not relocatable; one old report says the dependency cache stored absolute paths [documented, B17, old]. Maven: `~/.m2` shared, `target/` private [unverified, background] |
+| **Key / checks / silent errors** | none for Tadpole. Silent error: a non-relocatable task input produces a cache miss, not a wrong result [inferred] |
+| **Opt-in and fallback** | `org.gradle.caching=true` is the user's setting in their `gradle.properties` or the build; Tadpole writes neither |
+| **Effort** | S for a measurement (6.2 J-1), blocked on choosing a repository whose build scripts can be read and judged safe |
+| **Verdict** | **No adapter.** Advise the Gradle build cache and say plainly that disk may not fall (outputs are unpacked per worktree), time will. Not MVP |
+
+### 4.7 Swift, SwiftPM and Xcode
+
+| | |
+|---|---|
+| **Private bytes today** | **Not measured** in any committed file. [unverified] |
+| **What is safe to share** | SwiftPM's `.build` holds `workspace-state.json` and other files that treat paths as absolute, and the layout is called an implementation detail that can change between versions [documented, B18, B19, search snippets]. Xcode's DerivedData is a per-user folder outside the repository, with a folder name derived from the project and a hash of its path [unverified: not in any result; background knowledge]; if so every worktree gets its own DerivedData folder and **Tadpole's Space screen, which scans the worktree, does not see it at all** [inferred] |
+| **Key / checks / silent errors** | not designed |
+| **Opt-in and fallback** | `swift build --build-path` and `xcodebuild -derivedDataPath` move the directory [documented, B20, B18]; Tadpole sets neither |
+| **Effort** | S for a measurement (6.2 S-1): bytes of `.build` and of the DerivedData folder per worktree on a disposable copy of one Swift package |
+| **Verdict** | **Measure before any claim; no adapter.** Not MVP. A cheap, honest Tier A item is to **show** per-worktree DerivedData bytes if the measurement shows they are large |
+
+### 4.8 One table
+
+| Ecosystem | Per-worktree private bytes (measured unless noted) | Share by clone? | Shared already? | Verdict | Effort |
+|---|---|---|---|---|---|
+| Rust | 1,767 to 1,798 MiB (this repository); 403.9 MiB (R8) | **yes, with the time carry** (5.1 MiB unedited, 1,103 MiB after a core edit) | no | **adapter, opt-in** | L |
+| Python | 114.8 MiB (R14) | no (venv not relocatable; editable-install hazard) | uv's cache, if used | **advise uv** | S |
+| C and C++ | 82.7 MiB (R13) | no (CMake and Ninja embed absolute paths) | compiler cache if used | advise a compiler cache; measure | S |
+| Go | 0 in the worktree; 40.9 MiB of a per-user cache | nothing to clone | yes, per user | advise `-trimpath`; measure | S |
+| .NET | 14.7 MiB (R12) | not worth it | packages yes | none | 0 |
+| JVM | not measured | no | Gradle user home yes | advise Gradle build cache; measure | S |
+| Swift | not measured | no | no | measure | S |
+
+## 5. The swarm case
+
+**The scenario.** An agent swarm creates many worktrees of one repository within minutes (the owner's charter allows up to 6 workers at once; a user's own agents may create more). Each worktree will build. What does the adapter do?
+
+### 5.1 What one seed is
+
+One seed per **key**, not per worktree. For Rust the key is section 4.1's: toolchain and host, cargo version, `Cargo.lock` hash, workspace shape, flags, `CARGO_HOME`. **Profile is not in the key** [PROPOSED, a departure from the order's wording]: the profile directories (`debug`, `release`, per-triple directories) sit side by side inside `target/`, Cargo keeps them independent, and keying by profile would multiply seeds of overlapping bytes. The marker lists which profile directories the seed holds; a worktree that builds a profile the seed lacks simply builds it. If seeds per profile are wanted (a partial clone of `target/debug` only), the cost is two or three seeds per toolchain; the owner can ask for it (Q10).
+
+### 5.2 Who builds the first seed
+
+Tadpole never builds (Tier B's rule, kept; owner question Q2 asks whether that changes). A seed is **captured from a build somebody already made**, at the moment a **later** worktree is created, from the source `anchor_of` chooses. Today that function returns the **first non-bare worktree listed by `git worktree list` whose directory exists** (`crates/core/src/clone/backend.rs`), which is the main checkout in the usual layout [inferred from Git's listing order]. The candidates:
+
+| Source | When it works | When it does not |
+|---|---|---|
+| **The main checkout** (the default anchor) | The user builds and tests in it. It is the most stable tree: nobody edits it between a build and the next creation | It is often **not** at rest: tracked files were edited after the last build (`seed_ok` refuses), an editor or rust-analyzer is writing in `target/` (the idle detector says busy or unknown; with `IgnoreUnreadableOtherUid` a quarter of processes are unreadable on a normal account [documented in `idle.rs`, not re-measured]), or the user builds in a worktree, not main |
+| **The most recent agent worktree whose build finished and is quiet** | A swarm that builds in every worktree has, a few minutes after creation, many complete builds | Agent worktrees are **edited** while they work, so `seed_ok` (tracked files not newer than the build) fails except in the window right after a build and before the next edit; a seed made from a worktree **at a different commit** is still valid (Cargo rebuilds what differs, the carry applies only to bytes equal to the manifest) but drifts |
+| **The first worktree that finishes** | Natural for a swarm | The shim is not invoked when a build ends. Capture happens only at the **next creation**, or from a daemon trigger [PROPOSED, later: capture on build-quiet, which needs a daemon watcher and is not in this design's MVP] |
+| **A Tadpole-run build in a private staging worktree** | Guarantees a seed | Breaks "Tadpole never builds": 157 to 184 CPU seconds cold for this repository [measured], network if dependencies are not fetched, and it spends the user's machine unasked. **Owner decision Q2; recommendation: no** |
+
+**What a burst gets.** If ten worktrees are created inside one minute and no fresh seed exists, **all ten pay the full price**: seed capture happens at the first creation only if the source qualifies, and the clones of that creation then serve the other nine. If the main checkout is built and at rest, the first creation captures (a clone of 1.9 GiB in 4 to 5 s and a shape hash [measured clone time; hash time unmeasured]) and every later one clones. If it is not, the burst pays full price and **only worktrees created after some tree qualifies benefit**. This is an honest limit: the adapter helps the steady state (a repository that is built in its main checkout, with worktrees created over days) more than the instantaneous burst. T3-style measurement of both cases is in 6.2 (R-SW).
+
+### 5.3 Concurrent captures and builds
+
+* Capture takes the exclusive store lock (`Store::lock(false)`), materialize the shared lock; **ten simultaneous creations produce one capture** (the second finds a valid seed after the lock and returns `AlreadySeeded`) and ten clones [inferred from `capture_inner`; test R-SW].
+* The lock is **not** held while a build runs; Tadpole never takes a Cargo lock. Each clone has its own `.cargo-lock` file inode [inferred], so two builds in two worktrees never block each other, unlike a shared `CARGO_TARGET_DIR`, where the lock contention behaviour was **not exercised** [unverified, SPIKE-RUST].
+* The seed is immutable (mode 0500, nothing in Tadpole opens it for writing); a clone is copy-on-write, so one worktree's build never reaches the seed or a sibling. The content hash at capture, and the shape hash per reuse, catch a foreign write (Tier B section 5).
+* The seed's cost is **shown** (the daemon already counts it as an owner tree) and the bytes are shared, not extra, until the source is deleted or cleaned; then the seed is the only holder: about 1.9 GiB for this repository, once.
+
+### 5.4 Freshness and eviction
+
+* **Drift.** A seed ages as the repository moves: more units rebuild per new worktree (the b2 case, 1,103 MiB, is the upper figure for a core edit in this repository [measured]). A new key (`Cargo.lock`, toolchain) is a **different seed**; an old seed is evicted when it is not the newest for the repository (keep at most 2, [PROPOSED], as Tier B), unused for 14 days, the repository is unenrolled, the user removes it, or free space is below the low-space floor.
+* **A looser key for `Cargo.lock`** (use the nearest seed when the lock differs by a few crates) would help repositories whose lock changes often: Cargo reuses every unit whose fingerprint still matches, and dead units for old versions remain in `target/` forever [inferred; Cargo does not collect them]. It is **not in the MVP**: it needs a measurement of how many units a one-crate bump rebuilds (6.2 R-LK) and a bloat rule.
+* **Superseding.** A newer valid capture for the same key replaces the older; an invalid seed is never repaired (Tier B 5).
+* **Hook time.** Capture (clone, shape hash before and after, content hash of 1.9 GiB) plus the carry (hash 797 tracked files in both trees) must fit the budget; **none of the hash costs has been measured** and the budget is 30 s [PROPOSED in Tier B]. If a repository's tracked files number in the tens of thousands, the carry manifest and its hashing are a risk (6.1).
+
+## 6. Recommendation, fixed go/no-go lists, and items
+
+### 6.1 Ranked recommendation
+
+| Rank | Ecosystem | Action | MVP? | Why |
+|---|---|---|---|---|
+| 1 | **Rust** | Build the adapter, opt-in, after the section 6.2 tests pass | **yes, if the tests pass** (it is the only ecosystem with a measured, large, shareable private part and a measured mechanism) | R8 1.3% to about 77% [modeled]; this repository 1.7 GiB per added worktree |
+| 2 | Python | Tier A advice to use `uv` with its cache on the worktrees' volume; one measurement first | **yes, advice only** (S) | R14 is 5.7%; a cheap text; no code that touches the user's files |
+| 3 | Go | Tier A advice `-trimpath`, after G-1 | later | small bytes (40.9 MiB) |
+| 4 | C and C++ | Measure ccache with file-clone; advise | later | R13 is a near miss (49.4%); 1.2% of its private bytes would pass it |
+| 5 | JVM | Measure, then advise the Gradle build cache | later | unmeasured |
+| 6 | Swift | Measure | later | unmeasured |
+| 7 | .NET | Nothing | no | 94.7% already |
+
+**Risks to the Rust recommendation, largest first.** (1) The time carry is validated by **one run** on **one repository** in the debug profile; a failure on a second workspace is a no-go. (2) The carry writes file times in the user's tracked files (3.2 point 3) and is only as safe as `seed_ok`'s freshness fact. (3) The hard-link rule is unverified (3.2 point 1). (4) The hook's time. (5) A burst without a fresh seed gets nothing (5.2). (6) The saving depends on edit locality: a core-crate edit still costs 62% of cold [measured]; the claim must say so. (7) No cheap verification exists (`verify` is none), so more rests on `seed_ok` than in Node.
+
+### 6.2 Go/no-go tests, fixed now
+
+Thresholds are fixed **now** and are not changed after a run (the project's rule, as in Tier B section 7). Each Rust line must hold **in both pairs** where pairs are run. Reference lines U1 to U4 are SPIKE-RUST's section 0.9; they are repeated, not softened.
+
+**Rust: all of these, or no-go.**
+
+| # | Test | Pass |
+|---|---|---|
+| R-U1 | M1b b1 (same commit), 2 pairs, this repository | clone plus build cost at most **10%** of the cold worktree's and a gap of at least 64 MiB; registry units rebuilt at most 2%; workspace units rebuilt at most 4 of 44 |
+| R-U2 | M1b b2 (one added function in `crates/core/src/lib.rs`) | the core rlib contains the marker (the edit is compiled); registry units rebuilt at most 2% |
+| R-U3 | the source rebuilt afterwards; `git status --porcelain --ignored` | 0 units rebuilt; only `!! target/` (b1) or `target/` and the edit (b2) |
+| R-U4 | b1 final binaries | same bytes as the source's |
+| R-LEAF | a **leaf-crate** edit (a crate nothing depends on) | at most **25%** of cold [modeled expectation, unmeasured] |
+| R-STALE | **fault test:** seed from a source whose tracked file was edited after its build | `seed_ok` **refuses**; a miss here is a no-go whatever the bytes are |
+| R-CARRY | the carry on a worktree whose file differs from the manifest, and one whose file is not in it | those files keep their new time and rebuild; the edit is compiled |
+| R-RACE | a file the user saved between the manifest check and the time write | the write is skipped (bytes re-verified through the open descriptor); the file is never touched |
+| R-HL | count multiply-linked files in a real Cargo target; clone it; write a file in the clone through cargo | the policy of 3.2 point 1 holds: the clone is complete, the seed's content hash is unchanged after the clone's build, no file outside the tree is linked |
+| R-CLEAN | `cargo clean` in the source after seeding; `cargo clean` in a clone | every clone still works; the seed is unchanged |
+| R-KEY | different `RUSTFLAGS`, release profile, a different cargo or rustc version, a different `CARGO_HOME` | the seed is refused **or** Cargo rebuilds and the final binaries equal a fresh build's |
+| R-TGT | `CARGO_TARGET_DIR` set to a shared path; `build.target-dir` outside the worktree in a worktree-local config | the adapter **refuses** with a typed reason |
+| R-WRAP | `RUSTC_WRAPPER` set (a stub wrapper) | works or refuses; never a wrong binary |
+| R-INV | Tier B's C1 to C5 as tests with Rust: `git status` byte-equal on and off; worktree byte-equal outside `target/` **except** the recorded mtime writes; the shim's stdout, stderr and exit status byte-equal in every refusal and fault; any doubt does nothing; the user's cargo registry and config never opened (sandbox denies them) | all pass; an assertion is never weakened |
+| R-WS2 | **a second Rust workspace** that is not this repository (the owner authorises which; census R7 to R9 need authorisation, [gate-1b.md](../gates/gate-1b.md) decision 5) | R-U1 to R-U4 equivalents pass |
+| R-SW | swarm: 5 worktrees created within 60 s from one qualifying main checkout; and 5 created when none qualifies | the first case: one capture, 4 clones, each meets R-U1; the second: every worktree is exactly what plain creation makes |
+| R-TIME | hook time on this repository's seed | capture plus carry within the budget (30 s) **or** the budget is set from this measurement, recorded; clone alone 4 to 5 s [measured] |
+
+**Python (advice).**
+
+| # | Test | Pass |
+|---|---|---|
+| P-1 | R14's workload with `uv sync` (clone link mode, cache on the image's volume), 5 worktrees, 3 pairs, Gate 1d's method | per-worktree private bytes at most **15%** of pip's 114.8 MiB; otherwise **the advice is not shown** |
+| P-NO | venv clone | **NO-GO, fixed:** reopen only if P-1 passes **and** the owner asks, and then only with a refusal on any absolute path in `bin/` or any `.pth` that names the source |
+
+**C and C++.**
+
+| # | Test | Pass |
+|---|---|---|
+| C-NO | clone of a CMake or Ninja build directory | **NO-GO, fixed**: it cannot pass (the cache names the source directory) |
+| C-1 | R13-like build, 5 worktrees, ccache with its file-clone option on a same-volume cache, 3 pairs | build-directory private bytes at most **50%** of the plain build's; otherwise the advice says time only |
+
+**Go.** G-1: 5 worktrees with and without `-trimpath`, one shared cache: cache growth with `-trimpath` at most **50%** of without; otherwise no advice.
+
+**JVM.** J-1: one Gradle repository whose scripts can be read and judged safe, build cache on versus off, 5 worktrees: report bytes and time; advice only if disk or time falls by at least **30%**.
+
+**Swift.** S-1: report `.build` and the worktree's DerivedData folder bytes on a disposable copy; no pass line (a measurement).
+
+**.NET.** None.
+
+### 6.3 Staged items
+
+Paths are proposals checked against the repository at `53e0912`; the orchestrator re-checks them before each spawn. "Merged" means on `main` today. Sizes S, M, L as above.
+
+| Item | Stage | What | Owns | Depends on | Size |
+|---|---|---|---|---|---|
+| **BO-0** | now | **RUST-TARGET-2** (already running) | its own paths | spike harness, merged | (running) |
+| **BO-1** | after BO-0's pre-registration lands | **Refactor to the trait, Node unchanged** (section 3): `Ecosystem` trait, `Engine<E>`, Node moved to `deps/eco/node/`, `Reason::Eco`, marker v2, `WalkPolicy` with the hard-link policy and `.cache` skip as parameters; **no Rust code** | `crates/core/src/deps/eco/mod.rs` and `eco/node/*` (new), `deps/{seed,key,verify,hash,events,status}.rs`, `deps/pm/*`, `deps/scripts.rs`, `deps/workspace.rs` (moved), `deps/tests/*` (**no assertion changed**), `pub mod eco;` in `deps/mod.rs` | Tier B T1a, T1b, T1c, T2a, T2b merged | **M** |
+| **BO-2** | after BO-1 and a Rust R-U1 to R-U4 pass | **Rust adapter core:** `detect`, `targets`, `key`, `seed_ok`, the manifest, the time carry with the descriptor re-verification, `walk_policy`, refusal codes, with a scripted runner for `rustc -vV` and `cargo --version`; unit and fault tests (R-STALE, R-CARRY, R-RACE, R-KEY, R-TGT, R-WRAP as unit tests with a stub tool and a synthetic target tree) | `crates/core/src/deps/eco/rust/*` (new), `crates/core/src/deps/carry.rs` (new), `deps/tests/rust_*.rs` (new) | BO-1 | **L** |
+| **BO-3** | after BO-1 | **Hook and marker:** `build-share` marker reader, a loop over enabled ecosystems with per-ecosystem budget shares, per-ecosystem events; Node behaviour and `deps-share` unchanged | `crates/git-shim/src/deps_hook.rs` (additions), `crates/git-shim/tests/deps_hook.rs` (additions); one changed call in `handler.rs` only if the signature must change (otherwise none) | BO-1 | **M** |
+| **BO-4** | after BO-1 | **Status and space:** ecosystem in `deps status`, in `deps_report`, in the seed owner tree label; a Rust seed in the 150,000-file budget test | `crates/core/src/deps/status.rs`, `crates/daemon/src/deps_report.rs`, `crates/cli/src/deps.rs` | BO-1 | **S** |
+| **BO-5** | after BO-2 and BO-3 | **Conformance on disposable APFS images**, real cargo, network denied, `#[ignore]` by default: R-U1 to R-U4, R-LEAF, R-HL, R-CLEAN, R-INV, R-SW, R-TIME; evidence file | `crates/conformance/tests/build_seed_rust.rs` (new), `docs/gates/evidence/bo5.md` (new), `docs/gates/data/bo5/` (new) | BO-2, BO-3 | **M** |
+| **BO-6** | now (docs and Swift text only) | **Tier A advice:** Python (uv and the cache's volume), Go (`-trimpath`), C and C++ (compiler cache), Gradle (build cache), and the **shared `CARGO_TARGET_DIR` warning** (needs Q4); detection reads only the worktree and the ignored-directory scan the app already does | `app/Sources/Space/DependencyDetection.swift`, `SpacePresentation.swift`, tests in `app/Tests/TreepoolSpaceTests/` | NA1 and 4.6 (merged); the measurements P-1, G-1, C-1 for the **text** | **S** per ecosystem |
+| **BO-7** | now, independent | **Measurements** P-1, C-1, G-1, J-1, S-1 (one item each, harness copied from `g1d_space.rs`, never edited in place) | `crates/conformance/tests/g1e_<lang>.rs` (new), `docs/gates/gate-1e.md` (new), `docs/gates/data/g1e/` (new) | Gate 1d merged; owner's repository authorisation | **S to M** each |
+| **BO-8** | only with the owner's written approval at a gate window | **Schema:** a per-ecosystem build-share setting (extends CR-DEPS-1) | frozen files and daemon settings, as T2c | BO-3; owner approval | **L** |
+| **BO-9** | later, optional | **Capture on build-quiet** (daemon trigger) and the looser `Cargo.lock` key (R-LK) | `crates/daemon/src/...`, `deps/eco/rust/key.rs` | BO-5 passes; owner decides Q2 | **L** |
+
+**MVP versus later.** MVP candidates: BO-1 to BO-5 (Rust, opt-in, default off) **only if R-U1 to R-WS2 pass**, and BO-6 for Python and the shared-target warning. Everything else is later. If RUST-TARGET-2 or R-STALE fails, BO-1 still has value only if a second ecosystem needs it; **it is not started in that case**, and the owner is told.
+
+**Order and slots.** BO-0 is running. BO-6 and BO-7 are independent of the Rust lane and can run now (disjoint paths). BO-1 waits for BO-0's pre-registration only so the trait is shaped by what the measurement tests; it is one lane in `crates/core/src/deps/` (no other worker there). BO-2 is the long pole. BO-3 and BO-4 can run together after BO-1 (disjoint paths).
+
+## 7. Open owner questions
+
+| # | Question | Recommendation |
+|---|---|---|
+| **Q1** | After RUST-TARGET-2 and R-U1 to R-U4 pass, may BO-1 to BO-5 start, and which second Rust workspace may R-WS2 use (the census Rust repositories R7 to R9 need an explicit authorisation)? | Yes after the pass; the owner names the second workspace |
+| **Q2** | Who makes the first seed: only a build the user already made (this note), a Tadpole-run build in a private staging worktree (extends Tier B's O3), or a daemon capture when a build goes quiet (BO-9)? | Only an existing build for the MVP; decide BO-9 after R-SW shows what a burst gets |
+| **Q3** | Separate per-ecosystem marker `build-share` (this note) or widen `deps-share`? And a per-ecosystem setting in the schema (BO-8, frozen)? | Separate marker; schema only after the pilot |
+| **Q4** | May Tier A read the user's `~/.cargo/config.toml` (read-only, only the `target-dir` and `build-dir` keys) to warn about a shared target directory? It conflicts with Tier B's C4a for the adapter; for advice the app's scan is a different contract | Yes for the app's advice (read-only, parsed for two keys, never written); no for the adapter |
+| **Q5** | Content-hash policy for a multi-GiB seed: shape per reuse, content at capture and after any doubt (Tier B O4's recommended side)? | Yes, for Rust |
+| **Q6** | The time carry writes the modification time of tracked files in a new worktree (3.2 point 3): an accepted, recorded exception to "nothing outside the target changes"? | Yes, with the descriptor re-verification and a count in the log |
+| **Q7** | Gate 1 line 4 and build output (already open in the [brief](../brief.md), 2026-12-08 open questions, item 3): does a Rust build output enter the claim? | The owner decides; this note changes no line |
+| **Q8** | Tier A advice for uv, `-trimpath`, a compiler cache, the Gradle build cache: advice text only, **never** writing the user's configuration. Or an A+ "setup" command like `tadpole node setup` for these? | Text only |
+| **Q9** | Python: advice after P-1, or advice now without a measurement? | After P-1 (one S measurement) |
+| **Q10** | Seed key and profile: one seed per toolchain and lockfile with every profile inside (this note), or one seed per profile? | One seed, all profiles |
+
+## 8. Not done
+
+No code, no benchmark, no build, no install, no private repository, no network fetch by this work. Public pages were reached only through search results (see the [sources file](build-output-sources.md)); several claims are therefore [documented] at snippet strength or [inferred]. Hard-link counts, `clonefile` behaviour on intra-tree hard links, ccache's clone option, the NuGet assets file's contents, DerivedData naming, JVM and Swift bytes, hook timings and hash throughput are **not measured anywhere in the repository**. `docs/brief.md` and `docs/sources.md` are not edited (not owned paths); the orchestrator should record the owner's answers to Q1 to Q10 and register the sources B1 to B20.
