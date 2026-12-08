@@ -42,6 +42,18 @@ final class WindowLifecycleTests: XCTestCase {
         XCTAssertEqual(lifecycle.openWindowCount, 0)
     }
 
+    func testTheSameWindowOpenedAndClosedTwiceSwitchesTheDockIconBothTimes() {
+        let (lifecycle, fake) = make()
+        let w = NSWindow()
+        lifecycle.noteOpenRequested()
+        for _ in 0..<2 {
+            XCTAssertTrue(lifecycle.windowAppeared(w))
+            XCTAssertTrue(lifecycle.windowAppeared(w), "becoming key again is harmless")
+            lifecycle.windowClosed(w)
+        }
+        XCTAssertEqual(fake.events, ["regular", "accessory", "regular", "accessory"])
+    }
+
     func testAppearingKeepsTheDockIconWhileOpen() {
         let (lifecycle, fake) = make()
         lifecycle.noteOpenRequested()

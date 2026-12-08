@@ -17,23 +17,31 @@ struct WindowObserver: NSViewRepresentable {
 
     final class TrackingView: NSView {
         var lifecycle: WindowLifecycle?
-        private var closeObserver: NSObjectProtocol?
+        private var observers: [NSObjectProtocol] = []
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
-            closeObserver = nil
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
             guard let window, let lifecycle else { return }
             guard lifecycle.windowAppeared(window) else {
                 // Not asked for and the app only just launched: close it without a Dock icon.
                 Task { @MainActor in window.close() }
                 return
             }
-            closeObserver = NotificationCenter.default.addObserver(
+            observers.append(NotificationCenter.default.addObserver(
                 forName: NSWindow.willCloseNotification, object: window, queue: .main
             ) { _ in
                 MainActor.assumeIsolated { lifecycle.windowClosed(window) }
-            }
+            })
+            // If SwiftUI reuses this window and view for a second open, no new
+            // `viewDidMoveToWindow` comes; becoming key registers it again (a no-op when it is
+            // already registered), so the Dock icon follows every open and close. [unverified]
+            observers.append(NotificationCenter.default.addObserver(
+                forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated { _ = lifecycle.windowAppeared(window) }
+            })
         }
     }
 }
