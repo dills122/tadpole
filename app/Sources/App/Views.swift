@@ -70,14 +70,14 @@ public struct MenuBarContentView: View {
     /// One screen at a time. A dialog replaces the list inline, so it is still there if the
     /// menu bar window closes and opens again.
     @ViewBuilder private var content: some View {
-        if model.repoDialog.isOpen {
+        if model.popoverRepoDialogOpen {
             Divider()
             // Height-bounded so a long review (coverage, alternatives) scrolls instead of
             // being clipped inside the 320-point menu bar window; the buttons stay reachable.
             BoundedScroll(maxHeight: Self.maxScrollHeight) {
                 RepoDialogView(model: model.repoDialog).frame(maxWidth: .infinity, alignment: .leading)
             }
-        } else if model.removeFlow.isOpen {
+        } else if model.popoverRemoveFlowOpen {
             Divider()
             BoundedScroll(maxHeight: Self.maxScrollHeight) {
                 RemoveFlowView(flow: model.removeFlow).frame(maxWidth: .infinity, alignment: .leading)
@@ -175,7 +175,7 @@ public struct MenuBarContentView: View {
                     .font(.callout)
                 if let attention = StatusSummary.attention(count: status.attention.count) {
                     // The list lives on the settings screen, so on the main screens the line opens it.
-                    if model.showingCoverage || model.repoDialog.isOpen || model.removeFlow.isOpen || model.settings != nil {
+                    if model.showingCoverage || model.popoverRepoDialogOpen || model.popoverRemoveFlowOpen || model.settings != nil {
                         Label(attention, systemImage: "bell.badge").font(.callout)
                     } else {
                         Button { Task { await model.openSettings() } } label: {
@@ -185,13 +185,13 @@ public struct MenuBarContentView: View {
                         .font(.callout)
                     }
                 }
-                if !model.showingCoverage, !model.repoDialog.isOpen, !model.removeFlow.isOpen, model.settings == nil {
+                if !model.showingCoverage, !model.popoverRepoDialogOpen, !model.popoverRemoveFlowOpen, model.settings == nil {
                     Button { model.showCoverage(true) } label: { Label("Launcher coverage", systemImage: "checkmark.shield") }
                         .buttonStyle(.link)
                 }
             }
             // Outside the status check: with the service down, settings still shows why.
-            if !model.showingCoverage, !model.repoDialog.isOpen, !model.removeFlow.isOpen, model.settings == nil {
+            if !model.showingCoverage, !model.popoverRepoDialogOpen, !model.popoverRemoveFlowOpen, model.settings == nil {
                 Button { Task { await model.openSettings() } } label: {
                     Label("Settings and attention", systemImage: "gearshape")
                 }

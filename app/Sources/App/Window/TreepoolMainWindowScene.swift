@@ -43,25 +43,25 @@ struct TadpoleCommands: Commands {
         CommandGroup(replacing: .appSettings) {
             Button("Settings…") { show(.settings) }
                 .keyboardShortcut(",", modifiers: .command)
-                .disabled(model.navigationLocked)
+                .disabled(model.workspace.navigationLocked)
         }
         CommandGroup(after: .newItem) {
-            Button("Enroll Repository…") { model.startEnroll() }
+            Button("Enroll Repository…") { model.startEnroll(from: .window) }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(model.repoDialog.isOpen)
             Button("Refresh") { Task { await model.refreshAll() } }
                 .keyboardShortcut("r", modifiers: .command)
-                .disabled(model.navigationLocked)
+                .disabled(model.workspace.navigationLocked)
         }
         CommandMenu("Go") {
             ForEach(MainSection.sidebar.filter { $0 != .settings }) { section in
                 if let key = section.shortcut {
                     Button(section.title) { show(section) }
                         .keyboardShortcut(KeyEquivalent(key), modifiers: .command)
-                        .disabled(model.navigationLocked)
+                        .disabled(model.workspace.navigationLocked)
                 } else {
                     Button(section.title) { show(section) }
-                        .disabled(model.navigationLocked)
+                        .disabled(model.workspace.navigationLocked)
                 }
             }
         }

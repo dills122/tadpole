@@ -33,10 +33,10 @@ final class MainWindowNavigationTests: XCTestCase {
         let model = makeModel()
         await model.open(section: .attention)
         XCTAssertEqual(model.section, .attention)
-        let first = try XCTUnwrap(model.settings)
+        let first = try XCTUnwrap(model.workspace.settings)
         await model.open(section: .settings)
         XCTAssertEqual(model.section, .settings)
-        XCTAssertTrue(model.settings === first, "the same model, not a second load")
+        XCTAssertTrue(model.workspace.settings === first, "the same model, not a second load")
         await model.stop()
     }
 
@@ -45,9 +45,9 @@ final class MainWindowNavigationTests: XCTestCase {
         for s in [MainSection.worktrees, .space, .cleanup] {
             await model.open(section: s)
             XCTAssertEqual(model.section, s)
-            XCTAssertNil(model.worktrees)
-            XCTAssertNil(model.space)
-            XCTAssertNil(model.cleanup)
+            XCTAssertNil(model.workspace.worktrees)
+            XCTAssertNil(model.workspace.space)
+            XCTAssertNil(model.workspace.cleanup)
         }
         await model.stop()
     }
@@ -57,8 +57,7 @@ final class MainWindowNavigationTests: XCTestCase {
         let opened = await model.openRepository("repo_a")
         XCTAssertTrue(opened)
         XCTAssertEqual(model.section, .worktrees)
-        XCTAssertEqual(model.worktrees?.repoId, "repo_a")
-        XCTAssertEqual(model.repoScreen, .worktrees)
+        XCTAssertEqual(model.workspace.worktrees?.repoId, "repo_a")
         await model.stop()
     }
 
@@ -66,16 +65,15 @@ final class MainWindowNavigationTests: XCTestCase {
         let model = makeModel(cleanup: GatedCleanupPerformer())
         await model.openRepository("repo_a", section: .space)
         XCTAssertEqual(model.section, .space)
-        XCTAssertNotNil(model.space)
-        XCTAssertEqual(model.repoScreen, .space)
+        XCTAssertNotNil(model.workspace.space)
         await model.openRepository("repo_a", section: .cleanup)
         XCTAssertEqual(model.section, .cleanup)
-        XCTAssertNotNil(model.cleanup)
-        XCTAssertNil(model.space)
+        XCTAssertNotNil(model.workspace.cleanup)
+        XCTAssertNil(model.workspace.space)
         // A section that is not about one repository falls back to the worktrees.
         await model.openRepository("repo_b", section: .settings)
         XCTAssertEqual(model.section, .worktrees)
-        XCTAssertEqual(model.worktrees?.repoId, "repo_b")
+        XCTAssertEqual(model.workspace.worktrees?.repoId, "repo_b")
         await model.stop()
     }
 
@@ -83,14 +81,13 @@ final class MainWindowNavigationTests: XCTestCase {
         let model = makeModel(cleanup: GatedCleanupPerformer())
         await model.openRepository("repo_a")
         await model.open(section: .space)
-        XCTAssertNotNil(model.space)
+        XCTAssertNotNil(model.workspace.space)
         await model.open(section: .cleanup)
-        XCTAssertNil(model.space)
-        XCTAssertNotNil(model.cleanup)
+        XCTAssertNil(model.workspace.space)
+        XCTAssertNotNil(model.workspace.cleanup)
         await model.open(section: .worktrees)
-        XCTAssertNil(model.cleanup)
-        XCTAssertEqual(model.repoScreen, .worktrees)
-        XCTAssertEqual(model.worktrees?.repoId, "repo_a")
+        XCTAssertNil(model.workspace.cleanup)
+        XCTAssertEqual(model.workspace.worktrees?.repoId, "repo_a")
         await model.stop()
     }
 
@@ -99,7 +96,7 @@ final class MainWindowNavigationTests: XCTestCase {
         await model.openRepository("repo_a")
         await model.open(section: .overview)
         XCTAssertEqual(model.section, .overview)
-        XCTAssertEqual(model.worktrees?.repoId, "repo_a")
+        XCTAssertEqual(model.workspace.worktrees?.repoId, "repo_a")
         await model.stop()
     }
 
@@ -117,7 +114,7 @@ final class MainWindowNavigationTests: XCTestCase {
     /// Opens a repository's cleanup, selects the one selectable row and previews it.
     private func reviewed(_ model: AppModel) async throws -> CleanupModel {
         await model.openRepository("repo_a", section: .cleanup)
-        let cleanup = try XCTUnwrap(model.cleanup)
+        let cleanup = try XCTUnwrap(model.workspace.cleanup)
         cleanup.toggle("wt_feat01")
         await cleanup.review()
         guard case .reviewing = cleanup.phase else {
@@ -131,10 +128,10 @@ final class MainWindowNavigationTests: XCTestCase {
         let gate = GatedCleanupPerformer()
         let model = makeModel(cleanup: gate)
         let cleanup = try await reviewed(model)
-        XCTAssertFalse(model.navigationLocked)
+        XCTAssertFalse(model.workspace.navigationLocked)
         let removal = Task { await cleanup.confirm() }
         while cleanup.phase != .removing { try await Task.sleep(for: .milliseconds(2)) }
-        XCTAssertTrue(model.navigationLocked)
+        XCTAssertTrue(model.workspace.navigationLocked)
 
         for s in MainSection.sidebar where s != .cleanup {
             let opened = await model.open(section: s)
@@ -145,9 +142,9 @@ final class MainWindowNavigationTests: XCTestCase {
         XCTAssertFalse(linked)
         await model.openAttention(.daemonTrouble)
         XCTAssertEqual(model.section, .cleanup)
-        XCTAssertTrue(model.cleanup === cleanup)
-        XCTAssertEqual(model.worktrees?.repoId, "repo_a")
-        XCTAssertNil(model.settings)
+        XCTAssertTrue(model.workspace.cleanup === cleanup)
+        XCTAssertEqual(model.workspace.worktrees?.repoId, "repo_a")
+        XCTAssertNil(model.workspace.settings)
 
         gate.release()
         await removal.value
@@ -162,17 +159,77 @@ final class MainWindowNavigationTests: XCTestCase {
         let cleanup = try await reviewed(model)
         await cleanup.confirm()
         guard case .finished = cleanup.phase else { return XCTFail("\(cleanup.phase)") }
-        XCTAssertTrue(model.navigationLocked)
+        XCTAssertTrue(model.workspace.navigationLocked)
         let refused = await model.open(section: .overview)
         XCTAssertFalse(refused)
         XCTAssertEqual(model.section, .cleanup)
 
         await cleanup.dismissOutcome()
-        XCTAssertFalse(model.navigationLocked)
+        XCTAssertFalse(model.workspace.navigationLocked)
         let allowed = await model.open(section: .overview)
         XCTAssertTrue(allowed)
         XCTAssertEqual(model.section, .overview)
         await model.stop()
+    }
+
+    // MARK: the window and the popover do not share screens (review of #251)
+
+    func testTheWindowBuildsItsOwnModelsAndLeavesThePopoverAlone() async {
+        let model = makeModel(cleanup: GatedCleanupPerformer())
+        await model.open(section: .settings)
+        await model.openRepository("repo_a", section: .space)
+        await model.openRepository("repo_a", section: .cleanup)
+        XCTAssertNotNil(model.workspace.settings)
+        XCTAssertNotNil(model.workspace.worktrees)
+        XCTAssertNotNil(model.workspace.cleanup)
+        XCTAssertNil(model.settings, "the popover would otherwise show Settings in place of its list")
+        XCTAssertNil(model.worktrees)
+        XCTAssertNil(model.space)
+        XCTAssertNil(model.cleanup)
+        XCTAssertFalse(model.showingCoverage)
+        await model.stop()
+    }
+
+    func testThePopoverClosingItsSettingsDoesNotCloseTheWindowsOrRebuildAnything() async {
+        let model = makeModel()
+        await model.open(section: .settings)
+        let windows = model.workspace.settings
+        await model.openSettings()
+        XCTAssertNotNil(model.settings)
+        XCTAssertFalse(model.workspace.settings === model.settings)
+        model.closeSettings()
+        XCTAssertNil(model.settings)
+        XCTAssertTrue(model.workspace.settings === windows)
+        await model.stop()
+    }
+
+    func testAWindowCleanupRemovalDoesNotLockThePopover() async throws {
+        let gate = GatedCleanupPerformer()
+        let model = makeModel(cleanup: gate)
+        let cleanup = try await reviewed(model)
+        let removal = Task { await cleanup.confirm() }
+        while cleanup.phase != .removing { try await Task.sleep(for: .milliseconds(2)) }
+        XCTAssertTrue(model.workspace.navigationLocked)
+        XCTAssertFalse(model.navigationLocked)
+        model.selectRepo("repo_p")
+        XCTAssertEqual(model.worktrees?.repoId, "repo_p")
+        gate.release()
+        await removal.value
+        await model.stop()
+    }
+
+    func testADialogShowsOnlyOnTheSurfaceThatOpenedIt() {
+        let model = makeModel()
+        model.startEnroll(from: .window)
+        XCTAssertTrue(model.windowRepoDialogOpen)
+        XCTAssertFalse(model.popoverRepoDialogOpen)
+        model.startEnroll(from: .popover)
+        XCTAssertTrue(model.windowRepoDialogOpen, "an open dialog stays where it was opened")
+        model.repoDialog.cancel()
+        model.startEnroll()
+        XCTAssertTrue(model.popoverRepoDialogOpen)
+        XCTAssertFalse(model.windowRepoDialogOpen)
+        model.repoDialog.cancel()
     }
 
     // MARK: first launch

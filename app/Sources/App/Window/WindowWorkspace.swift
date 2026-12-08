@@ -1,0 +1,131 @@
+import Foundation
+import Observation
+import TreepoolCleanup
+import TreepoolClient
+import TreepoolSettings
+import TreepoolSpace
+import TreepoolWorktrees
+
+/// What the main window shows: its selected section and its own models for the open
+/// repository, kept apart from the menu bar popover's (`AppModel.worktrees` and friends). One
+/// surface closing, locking or rebuilding a screen can then never change the other (review of
+/// #251). UI-2 removes the popover's copies.
+@MainActor
+@Observable
+public final class WindowWorkspace {
+    /// The selected sidebar item, set by the sidebar, the menu commands and deep links.
+    public private(set) var section: MainSection = .overview
+    /// The open repository's worktrees, or nil before one is chosen.
+    public private(set) var worktrees: WorktreesModel?
+    public private(set) var space: SpaceModel?
+    public private(set) var cleanup: CleanupModel?
+    /// Built for the Attention and Settings sections.
+    public private(set) var settings: SettingsModel?
+
+    @ObservationIgnored private let client: DaemonClient
+    @ObservationIgnored private let cleanupPerformer: CleanupPerformer?
+    /// The load started by the last `navigate(to:)`, so `open(section:)` can wait for it.
+    @ObservationIgnored private var pendingLoad: Task<Void, Never>?
+
+    init(client: DaemonClient, cleanupPerformer: CleanupPerformer? = nil) {
+        self.client = client
+        self.cleanupPerformer = cleanupPerformer
+    }
+
+    /// True while a cleanup removal in the window is running, or its result has not been
+    /// dismissed. Same rule as `AppModel.navigationLocked`: the result must stay reachable.
+    public var navigationLocked: Bool {
+        switch cleanup?.phase {
+        case .removing?, .finished?: return true
+        default: return false
+        }
+    }
+
+    /// Selects a sidebar section and builds what it shows. Refused (returns false, nothing
+    /// changes) while `navigationLocked`. The section is set before this returns; the daemon
+    /// reads it starts run in the background (`open(section:)` waits for them).
+    @discardableResult
+    public func navigate(to target: MainSection) -> Bool {
+        guard !navigationLocked else { return false }
+        section = target
+        pendingLoad = nil
+        switch target {
+        case .overview, .launcherCoverage:
+            break
+        case .worktrees:
+            if worktrees != nil { closeRepoScreens() }
+        case .space:
+            if let repoId = worktrees?.repoId, space == nil {
+                closeRepoScreens()
+                let model = SpaceModel(repoId: repoId, source: DaemonSpaceSource(client: client))
+                // Subscribe before the first fetch so no event between the two is missed.
+                model.observe(client.eventUpdates())
+                space = model
+            }
+        case .cleanup:
+            if let repoId = worktrees?.repoId, cleanup == nil {
+                closeRepoScreens()
+                let model = CleanupModel(
+                    repoId: repoId, performer: cleanupPerformer ?? DaemonCleanupPerformer(client: client))
+                cleanup = model
+                pendingLoad = Task { await model.refresh() }
+            }
+        case .attention, .settings:
+            if settings == nil {
+                let model = SettingsModel(performer: DaemonSettingsPerformer(client: client))
+                settings = model
+                pendingLoad = Task { await model.refresh() }
+            }
+        }
+        return true
+    }
+
+    @discardableResult
+    public func open(section target: MainSection) async -> Bool {
+        guard navigate(to: target) else { return false }
+        await pendingLoad?.value
+        return true
+    }
+
+    /// A repository's deep link: opens it on its worktrees, unless `section` is another
+    /// repository section. Refused while `navigationLocked`.
+    @discardableResult
+    public func navigateToRepository(_ repoId: String, section target: MainSection = .worktrees) -> Bool {
+        guard !navigationLocked else { return false }
+        worktrees?.stop()
+        closeRepoScreens()
+        let detail = WorktreesModel(repoId: repoId, source: DaemonWorktreesSource(client: client))
+        detail.observe(client.eventUpdates())
+        worktrees = detail
+        return navigate(to: target.needsRepository ? target : .worktrees)
+    }
+
+    @discardableResult
+    public func openRepository(_ repoId: String, section target: MainSection = .worktrees) async -> Bool {
+        guard navigateToRepository(repoId, section: target) else { return false }
+        await pendingLoad?.value
+        return true
+    }
+
+    /// Reads every open list again.
+    func refresh() async {
+        await worktrees?.refresh()
+        await space?.refresh()
+        await cleanup?.refresh()
+        await settings?.refresh()
+    }
+
+    func stop() {
+        worktrees?.stop()
+        worktrees = nil
+        closeRepoScreens()
+        settings = nil
+    }
+
+    private func closeRepoScreens() {
+        space?.stop()
+        space = nil
+        cleanup?.cancel()
+        cleanup = nil
+    }
+}

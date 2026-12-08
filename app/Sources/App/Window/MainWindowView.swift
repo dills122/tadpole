@@ -29,7 +29,7 @@ public struct MainWindowView: View {
             .navigationSplitViewColumnWidth(
                 min: MainWindowMetrics.sidebarMin, ideal: MainWindowMetrics.sidebarIdeal, max: MainWindowMetrics.sidebarMax)
             // A cleanup removal keeps its screen until the result is dismissed.
-            .disabled(model.navigationLocked)
+            .disabled(model.workspace.navigationLocked)
         } detail: {
             MainSectionContent(model: model)
         }
@@ -40,8 +40,8 @@ public struct MainWindowView: View {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
                 .help("Refresh")
-                .disabled(model.navigationLocked)
-                Button { model.startEnroll() } label: {
+                .disabled(model.workspace.navigationLocked)
+                Button { model.startEnroll(from: .window) } label: {
                     Label("Enroll Repository…", systemImage: "plus")
                 }
                 .help("Enroll Repository…")
@@ -49,10 +49,10 @@ public struct MainWindowView: View {
             }
         }
         // The dialogs are the existing views, shown as sheets. Only their own buttons close them.
-        .sheet(isPresented: Binding(get: { model.repoDialog.isOpen }, set: { _ in })) {
+        .sheet(isPresented: Binding(get: { model.windowRepoDialogOpen }, set: { _ in })) {
             DialogSheet { RepoDialogView(model: model.repoDialog) }
         }
-        .sheet(isPresented: Binding(get: { model.removeFlow.isOpen }, set: { _ in })) {
+        .sheet(isPresented: Binding(get: { model.windowRemoveFlowOpen }, set: { _ in })) {
             DialogSheet { RemoveFlowView(flow: model.removeFlow) }
         }
         // A closed dialog may have changed something; read the lists again.
