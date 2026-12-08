@@ -8,9 +8,9 @@ Labels follow the [swarm charter](../swarm-charter.md): **[measured]** run on th
 
 - **Owner decision (2026-12-08, relayed by the orchestrator): F3, F4, F5 and D1 are ACCEPTABLE.** Step 4 was then run.
 - **Step 3 (disposable twin comparison): FAIL as the order first defined it ("any difference stops the run"); differences owner-accepted.** All seven worktrees the shim created in the form runs (f1 to f7) differ from their plain-Git twin in the repository's administrative files; the one form the shim passed through to Git (f9) is identical. Three of the differences are already documented (passthrough F3, F4, F5). **One is new** (D1, below). Nothing else differed: status, HEAD, branch config, `worktree list --porcelain`, file bytes, modes, `ls-files -s`, `fsck`, and stdout, stderr and exit status of every command were equal, with `extensions.worktreeConfig=true` set [measured].
-- **Step 4 (service + enrollment of the real repository): done, then STOPPED by its own rule and the repository was PAUSED.** The service runs at the default location and `/Users/dsteele/repos/treepool` is enrolled with the marker `paused`. `git status` is byte-equal before and after; `git worktree list --porcelain` and `git config --local -l` differ in **one branch name only, renamed by Orchestrator itself 3 seconds before the enrollment** (below). The order says any difference stops the run and pauses, so I paused; the registry sees 10 worktrees (main `unmanaged`, 9 `missed`, 0 managed) [measured].
+- **Step 4 (service + enrollment of the real repository): done. It stopped once under its own rule (the repository was paused), then the repository was resumed after the owner side agreed the one difference is noise.** The service runs at the default location and `/Users/dsteele/repos/treepool` is enrolled, marker `enabled`. `git status` is byte-equal before and after; `git worktree list --porcelain` and `git config --local -l` differ in **one branch name only, renamed by Orchestrator itself 3 seconds before the enrollment** (below). The registry sees 10 worktrees (main `unmanaged`, 9 `missed`, 0 managed) [measured].
 - **Steps 1 and 2 are done.** The shim, `treepool` and `treepoold` are installed under `/Users/dsteele/.tadpole/`. The shim pins `/usr/bin/git` (Apple Git 2.50.1), which is **not** the shim [measured].
-- **Next for the owner:** say whether the rename counts as noise (then `treepool resume` in the repository, and the fish line can go in). Nothing is on any `PATH` or shell config.
+- **Next for the owner:** nothing is pending in Tadpole. The rename was agreed as noise and `treepool resume` has been run (see step 4). The fish line can go in when the owner chooses; nothing is on any `PATH` or shell config yet.
 
 ## Step 1: release build [measured]
 
@@ -150,7 +150,7 @@ set -e fish_user_paths[(contains -i /Users/dsteele/.tadpole/shimbin $fish_user_p
 
 Anything started from the old shell (Agent Orchestrator, editors) keeps the old `PATH` until it is restarted. Take the line out before removing the directory: a broken directory (config missing) makes every `git` fail with exit 127 ([passthrough P4](passthrough-1.md)); a missing directory is skipped by `PATH` search, so plain Git is found [inferred].
 
-### Undo enrollment (step 4 has run; the repository is paused now)
+### Undo enrollment (step 4 has run; the repository is enrolled and `enabled` now)
 
 ```sh
 treepool pause                       # inside the repository; next create goes to plain Git, nothing deleted
@@ -180,7 +180,7 @@ Do this only after the fish line is gone and the service is stopped.
 
 Restart Orchestrator only when **all** of these hold. They are conditions, not a decision; the order says not to restart anything, so none of this was done.
 
-1. **The owner has accepted D1 and F3 to F5** (done, 2026-12-08), step 4 has run (done) and the repository has been **resumed** (`treepool resume` in it): it is paused now, so until then the shim hands every create to plain Git.
+1. **The owner has accepted D1 and F3 to F5** (done, 2026-12-08), step 4 has run (done) and the repository has been **resumed** (done, marker `enabled`), so creates through the shim take the clone path once the shim is on a `PATH`. The earlier paused phase was historical.
 2. **No `git worktree add` is in flight** and no worker is mid-commit, mid-push or in the middle of a long Git operation. An interrupted clone-path create makes plain Git's retry fine in the tests (F6) but prints a different message. Let every running worker report, or pause them.
 3. **The fish line is in and the restart is from a fish terminal**, then check there first: `type -a git` shows the shim first and `cat /Users/dsteele/.tadpole/shimbin/git-shim.conf` shows the Git you want. Orchestrator launched from the Dock or Finder, or any launcher that does not take the login shell's `PATH`, will not see the shim ([pass 1 M1](pass-1.md), [passthrough, not covered](passthrough-1.md#not-covered)); then `treepool coverage` shows `orchestrator  missed`. This is the one unproven link: whether Orchestrator's own `git` calls inherit that `PATH` [unverified].
 4. **The service is running** (`treepool status`). The shim itself does not need it, but the registry and `inventory` do.
@@ -189,5 +189,5 @@ Restart Orchestrator only when **all** of these hold. They are conditions, not a
 
 ## What was left behind and what was not touched
 
-- Left, by design: `/Users/dsteele/.tadpole/` (4 files, see step 2); the running service and its files in `~/Library/Application Support/Treepool/`; `/Users/dsteele/repos/treepool/.git/treepool/` (enrollment marker, now `paused`). Nothing else: the twins and the isolated service of step 3 were deleted and stopped.
+- Left, by design: `/Users/dsteele/.tadpole/` (4 files, see step 2); the running service and its files in `~/Library/Application Support/Treepool/`; `/Users/dsteele/repos/treepool/.git/treepool/` (enrollment marker, `enabled`; it was `paused` for a short time during step 4, then resumed). Nothing else: the twins and the isolated service of step 3 were deleted and stopped.
 - Not touched [measured]: `/Users/dsteele/repos/treepool` apart from `.git/treepool/` (same status, same worktree list and config except Orchestrator's own branch rename); the owner's `~/.gitconfig` (read only, copied for step 3); `~/.config/fish`; any `PATH`; launchd; Git config of any scope; no Orchestrator restart.
