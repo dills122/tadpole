@@ -21,7 +21,8 @@
 # Always exits 0 so the answer can be used as a job output.
 #
 # Per path (first match wins), after the docs rules:
-#   Markdown (*.md), docs/brand/*, docs/images/*   no gate, unless code reads the file
+#   Markdown (*.md), LICENSE and NOTICE (repository root, exact names), docs/brand/*,
+#   docs/images/*, *.png and *.svg under docs/    no gate, unless code reads the file
 #   crates/core/*, crates/daemon/*                 rust and swift (the Swift tests build
 #                                                  the daemon, and the daemon depends on core)
 #   crates/{cli,conformance,demo,git-shim}/*       rust
@@ -142,7 +143,10 @@ classify() {
         [ "$found" = 1 ] && continue
 
         case "$path" in
-        *.md | docs/brand/* | docs/images/*) ;;
+        # Docs-only: Markdown anywhere, the two licence files at the repository
+        # root (exact names), PNG and SVG images anywhere under docs/ (this
+        # includes docs/brand/ and docs/images/). Anything else is code.
+        *.md | LICENSE | NOTICE | docs/brand/* | docs/images/* | docs/*.png | docs/*.svg) ;;
         *) mark_path "$path" ;;
         esac
     done <<<"$files"

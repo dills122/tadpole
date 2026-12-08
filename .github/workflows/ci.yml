@@ -3,19 +3,28 @@ name: CI
 on:
   pull_request:
     branches: [main]
+    # `labeled` so that adding the `run-mac` label starts a run that includes
+    # the macOS jobs. Removing a label starts nothing.
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
   # Nightly: every gate and every test tier, on main (scheduled runs use the
   # default branch). 06:17 UTC is 01:17 in Toronto (EST) or 02:17 (EDT).
   schedule:
     - cron: "17 6 * * *"
+  # Manual run of every gate and every test tier on the chosen ref
+  # (gh workflow run ci.yml --ref <branch>).
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# Cancel superseded PR runs; never cancel runs on main.
+# Cancel superseded PR runs (one group per PR ref). Every other run (push to
+# main, nightly, manual) gets a group of its own, so it is never cancelled and
+# never replaces a queued older run of main: with one shared group GitHub keeps
+# only the newest pending run and cancels the other pending ones.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # scripts/check.sh stays the single source of truth: each job below runs one of
@@ -23,6 +32,12 @@ concurrency:
 # argument runs everything for local use. The rust tests are tiered (docs/ci.md,
 # "Test tiers"): a PR runs the fast tier, plus the clone-path correctness tier
 # when it touches the clone path; a push to main and the nightly run all tiers.
+#
+# Pull requests run only the cheap ubuntu jobs (`changes` and `fmt`): GitHub's
+# free macOS pool starves, so no macOS job is required on a PR. The macOS jobs
+# (`rust`, `swift`) run on a push to main, the nightly, a manual run, and a PR
+# that carries the `run-mac` label. The `mac` output of `changes` says which.
+# docs/ci.md, "The flow", has the table of events and what `check` means.
 # Do not use trigger-level paths-ignore: a docs-only PR must still get a `check`
 # status, so the `check` job at the bottom always runs and aggregates the others.
 jobs:
@@ -36,6 +51,7 @@ jobs:
       rust: ${{ steps.classify.outputs.rust }}
       swift: ${{ steps.classify.outputs.swift }}
       tiers: ${{ steps.classify.outputs.tiers }}
+      mac: ${{ steps.classify.outputs.mac }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,13 +67,27 @@ jobs:
       - name: Check the tier path rule (scripts/test-ci-tiers.sh)
         run: scripts/test-ci-tiers.sh
 
+      # Self-contained checks of the retry decision (.github/workflows/ci-retry.yml).
+      - name: Check the retry decision (scripts/test-ci-retry.sh)
+        run: scripts/test-ci-retry.sh
+
       - name: Classify the change (which gates it needs)
         id: classify
         env:
           EVENT_NAME: ${{ github.event_name }}
           PUSH_BEFORE: ${{ github.event.before }}
+          HAS_RUN_MAC: ${{ contains(github.event.pull_request.labels.*.name, 'run-mac') }}
         run: |
           set -u
+          # Do the macOS jobs run? Always, except on a pull request without the
+          # `run-mac` label. The label need not exist in the repository: without
+          # it nothing matches and the PR runs the cheap jobs only.
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$HAS_RUN_MAC" != true ]; then
+            echo "mac=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "mac=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "event: ${EVENT_NAME}, run-mac label: ${HAS_RUN_MAC}"
           base=""
           if [ "$EVENT_NAME" = "pull_request" ]; then
             # HEAD is the PR merge commit; its first parent is the base branch tip.
@@ -138,11 +168,15 @@ jobs:
   rust:
     name: rust
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.mac == 'true'
     # macOS: the isolated APFS volume the tests require is a macOS facility.
     # Private-repo macOS minutes bill at a multiplier, so keep this one lean.
     runs-on: macos-latest
-    timeout-minutes: 20
+    # The full tiers take about 18 min on a runner. Sized to also cover a queue
+    # wait of up to about 25 min in case GitHub counts it against this limit
+    # (unverified); a job that never gets a runner is retried once on main
+    # (.github/workflows/ci-retry.yml).
+    timeout-minutes: 45
     env:
       TREEPOOL_REQUIRE_ISOLATED_VOLUME: "1"
     steps:
@@ -173,12 +207,13 @@ jobs:
   swift:
     name: swift
     needs: changes
-    if: needs.changes.outputs.swift == 'true'
+    if: needs.changes.outputs.swift == 'true' && needs.changes.outputs.mac == 'true'
     # macOS only: the SwiftUI app. No SwiftPM cache: app/Package.swift has no
     # external dependencies (nothing to fetch), and a cached .build adds
     # stale-artifact risk for little gain.
     runs-on: macos-latest
-    timeout-minutes: 20
+    # The job runs in about 2 min; the rest covers a queue wait (see `rust`).
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -188,9 +223,11 @@ jobs:
         run: scripts/check.sh swift
 
   # Stable job name: the required status check. Always runs, so every PR gets a
-  # result. Strict in both directions: each gate must be `success` when its flag
-  # is true and `skipped` when it is false; a missing, failed or cancelled gate
-  # fails the check. scripts/test-ci-changes.sh runs this step's script against a
+  # result. Strict in both directions: each gate must be `success` when it is
+  # required and `skipped` when it is not; a missing, failed or cancelled gate
+  # fails the check. `fmt` is required when the code flag is true. `rust` and
+  # `swift` are required when their flag is true AND the macOS jobs are on
+  # (mac=true: not a plain pull request); on a plain PR they must be `skipped`. scripts/test-ci-changes.sh runs this step's script against a
   # matrix of results, so keep the step name and the `run: |` form.
   check:
     name: check
@@ -205,17 +242,27 @@ jobs:
           CODE: ${{ needs.changes.outputs.code }}
           RUST_FLAG: ${{ needs.changes.outputs.rust }}
           SWIFT_FLAG: ${{ needs.changes.outputs.swift }}
+          MAC: ${{ needs.changes.outputs.mac }}
           FMT: ${{ needs.fmt.result }}
           RUST: ${{ needs.rust.result }}
           SWIFT: ${{ needs.swift.result }}
         run: |
-          echo "changes=$CHANGES (code=$CODE rust=$RUST_FLAG swift=$SWIFT_FLAG) fmt=$FMT rust=$RUST swift=$SWIFT"
+          echo "changes=$CHANGES (code=$CODE rust=$RUST_FLAG swift=$SWIFT_FLAG mac=$MAC) fmt=$FMT rust=$RUST swift=$SWIFT"
           if [ "$CHANGES" != "success" ]; then
             echo "::error::changes job did not succeed ($CHANGES)"
             exit 1
           fi
           fail=0
-          for row in "fmt:$CODE:$FMT" "rust:$RUST_FLAG:$RUST" "swift:$SWIFT_FLAG:$SWIFT"; do
+          if [ "$MAC" != true ] && [ "$MAC" != false ]; then
+            echo "::error::unexpected mac output: '$MAC'"
+            exit 1
+          fi
+          # A macOS gate is required only when the macOS jobs are on.
+          rust_need="$RUST_FLAG"
+          swift_need="$SWIFT_FLAG"
+          if [ "$MAC" = false ] && [ "$RUST_FLAG" = true ]; then rust_need=false; fi
+          if [ "$MAC" = false ] && [ "$SWIFT_FLAG" = true ]; then swift_need=false; fi
+          for row in "fmt:$CODE:$FMT" "rust:$rust_need:$RUST" "swift:$swift_need:$SWIFT"; do
             name="${row%%:*}"
             rest="${row#*:}"
             flag="${rest%%:*}"
@@ -237,4 +284,4 @@ jobs:
           if [ "$fail" != 0 ]; then
             exit 1
           fi
-          echo "check OK (code=$CODE rust=$RUST_FLAG swift=$SWIFT_FLAG)"
+          echo "check OK (code=$CODE rust=$RUST_FLAG swift=$SWIFT_FLAG mac=$MAC)"
