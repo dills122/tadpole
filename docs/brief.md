@@ -396,6 +396,16 @@ This entry changes no frozen contract and no measured number.
 
 Reported by the owner 2026-12-08 through the coordinating orchestrator ([S104](sources.md)): the owner **deleted 104 merged remote branches** on the GitHub repository. No worker did this and none is asked to. Two old unmerged branches were not part of it and are an open question below.
 
+## 2026-12-08 App UI design approved: all ten section 6 answers "as recommended"
+
+Decided by the owner on 2026-12-08; relayed by the coordinating orchestrator (session treepool-1) in the UI-0 brief kept outside Git ([S110](sources.md)). The relay is the blanket phrase "all ten answers as recommended"; the owner's literal reply is not in this repository, and this entry is the relayed content, not a quotation. The design is [design/app-ui.md](design/app-ui.md) (PR #233); its section 6 marks each answer DECIDED.
+
+- **Decided, as the recommendation in section 6 reads:** (1) the Dock icon shows only while a Tadpole window is open; (2) Settings is a sidebar item and `⌘,` selects it; (3) the summary popover, not a plain menu; (4) the plain-words rewrites of Launcher coverage (4.6.8) and the grouped attention copy (4.6.7) are approved, so tests that assert the old sentences are changed deliberately in item UI-8, never deleted or skipped; (5) keep the system accent, no brand tint; (6) keep macOS 14 and guard the two macOS 15 calls with `#available`; (7) open the window at first launch only when no repository is enrolled; (8) the attention badge counts groups needing a look; (9) the owner does the click-checks, on macOS 26, with a ten-line script per stage.
+- **Question 10 (menu bar attention dot) is not settled.** Its text carried no recommendation, so "as recommended" cannot be taken to mean the dot. The worker read the recommendation in 4.6.1 and item UI-2 (a dot "if feasible") into it. **That reading is the worker's, not the owner's: the owner is asked to confirm it or say no.** Until then UI-2 treats the dot as optional and needs no new asset.
+- **Not decided here:** the sizes and layouts in section 4 stay [PROPOSED] until the owner has seen them on a real Mac; no item is started by this entry beyond UI-0.
+
+This entry changes no frozen contract and no measured number.
+
 ## 2026-12-08 Open owner questions at the end of the 2026-12-08 session
 
 **These are open questions, not decisions.** The owner paused for the night on 2026-12-08. Work resumes from this list and from the [status update in backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#status-update-2026-12-08-main-at-d872ea9).

@@ -13,6 +13,7 @@ let package = Package(
         .library(name: "TreepoolCleanup", targets: ["TreepoolCleanup"]),
         .library(name: "TreepoolRemove", targets: ["TreepoolRemove"]),
         .library(name: "TreepoolSettings", targets: ["TreepoolSettings"]),
+        .library(name: "TreepoolUI", targets: ["TreepoolUI"]),
         .library(name: "TreepoolApp", targets: ["TreepoolApp"]),
         .executable(name: "TreepoolMenuBar", targets: ["TreepoolMenuBar"]),
     ],
@@ -33,12 +34,15 @@ let package = Package(
         .target(name: "TreepoolRemove", dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolEnroll"], path: "Sources/Remove"),
         // Item 3.5: settings and attention (low space, inactivity, paused, service and shim guidance).
         .target(name: "TreepoolSettings", dependencies: ["TreepoolClient", "TreepoolRepos"], path: "Sources/Settings"),
+        // Item UI-0: type styles, spacing, status chips, empty state and banner shared by every
+        // screen (docs/design/app-ui.md 4.3 and 4.4). Reads the daemon enums, owns no state.
+        .target(name: "TreepoolUI", dependencies: ["TreepoolClient"], path: "Sources/UI"),
         // Item 3.1: SwiftUI views and the app model. Main/ is the executable below.
         .target(
             name: "TreepoolApp",
             dependencies: [
                 "TreepoolClient", "TreepoolRepos", "TreepoolWorktrees", "TreepoolEnroll",
-                "TreepoolSpace", "TreepoolCleanup", "TreepoolRemove", "TreepoolSettings",
+                "TreepoolSpace", "TreepoolCleanup", "TreepoolRemove", "TreepoolSettings", "TreepoolUI",
             ],
             path: "Sources/App",
             exclude: ["Main"],
@@ -105,6 +109,11 @@ let package = Package(
             name: "TreepoolSettingsTests",
             dependencies: ["TreepoolSettings", "TreepoolClient"],
             path: "Tests/TreepoolSettingsTests"
+        ),
+        .testTarget(
+            name: "TreepoolUITests",
+            dependencies: ["TreepoolUI", "TreepoolClient"],
+            path: "Tests/TreepoolUITests"
         ),
         .testTarget(
             name: "TreepoolAppTests",
