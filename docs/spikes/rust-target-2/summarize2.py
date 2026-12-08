@@ -177,8 +177,12 @@ def main():
     md.append('## Costs, MiB (free-space delta; C = cold S1+S2+S3, Xu/Xl/Xc = seeded tree incl. clone and carry)\n')
     md.append('| Repo | Variant | Pair | C | Xu (% of C) | Xl (% of C) | Xc (% of C) | CPU s S1+S2: cold / u / l / c |\n|---|---|---|---|---|---|---|---|')
     for (label, var, pair), (lines, num) in res.items():
+        need = ('C', 'Xu', 'Xl', 'Xc', 'pct_u', 'pct_l', 'pct_c', 'cpu_a', 'cpu_u', 'cpu_l', 'cpu_c')
         if num.get('C') is None:
             md.append(f'| {label} | {var} | {pair} | no data | | | | |')
+            continue
+        if any(k not in num for k in need):          # aborted variant: cold tree failed or seed refused
+            md.append(f"| {label} | {var} | {pair} | {num['C']} (cold) | no data | no data | no data | no data (aborted variant) |")
             continue
         md.append(f"| {label} | {var} | {pair} | {num['C']} | {num['Xu']} ({num['pct_u']}%) | {num['Xl']} ({num['pct_l']}%) | "
                   f"{num['Xc']} ({num['pct_c']}%) | {num['cpu_a']} / {num['cpu_u']} / {num['cpu_l']} / {num['cpu_c']} |")
