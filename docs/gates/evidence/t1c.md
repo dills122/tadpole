@@ -77,8 +77,8 @@ Authority: the orchestrator's request after FIX-3 merged ("re-run once the rows 
 | Run | Result [measured] |
 |---|---|
 | Default tests, `cargo test -p treepool-conformance --test deps_seed` | **12 passed, 0 failed, 2 ignored.** 36 `IDLE answer Yes (settle 0ns)`, 0 `IDLE-FALLBACK` |
-| `real_npm_fixture` (npm 10.9.9, node v22.23.3) | **All 15 rows PASS**, 1 run, 1 preflight fetch. The engine's two idle checks answered `Yes` (settle 5 s at capture, then 0). `Materialized`, 1 dir, 91 entries, 184,939 bytes. Clone equals a fresh install: 90 entries each, 0 differ; equals the source: 0 differ; hidden lockfile mtime equal to the nanosecond; check exit 0 on clone and source, tree unchanged |
-| `real_yarn_classic_fixture` (yarn 1.22.19) | **All 16 rows PASS**, 1 run, 1 preflight fetch. Both idle checks `Yes`. `Materialized`, 1 dir, 91 entries, 183,625 bytes. Clone equals a fresh install: 90 entries each, 0 differ; `yarn check --integrity` exit 1 on clone, source and fresh install alike (finding 2 unchanged) |
+| `real_npm_fixture` (npm 10.9.9, node v22.23.3) | **All 14 rows PASS**, 1 run, 1 preflight fetch. The engine's two idle checks answered `Yes` (settle 5 s at capture, then 0). `Materialized`, 1 dir, 91 entries, 184,939 bytes. Clone equals a fresh install: 90 entries each, 0 differ; equals the source: 0 differ; hidden lockfile mtime equal to the nanosecond; check exit 0 on clone and source, tree unchanged |
+| `real_yarn_classic_fixture` (yarn 1.22.19) | **All 14 rows PASS**, 1 run, 1 preflight fetch. Both idle checks `Yes`. `Materialized`, 1 dir, 91 entries, 183,625 bytes. Clone equals a fresh install: 90 entries each, 0 differ; `yarn check --integrity` exit 1 on clone, source and fresh install alike (finding 2 unchanged) |
 
 Rows that depend on a capture and are now backed by the real scan: C1a, C1b, C1c, C2a (seed, source and fresh install), C2b, C2c, C3b, C4a, C5d (the row names are those of the first table). The C5a refusals did not depend on the idle answer and are unchanged.
 
