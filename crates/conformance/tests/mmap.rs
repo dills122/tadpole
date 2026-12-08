@@ -299,6 +299,31 @@ fn status(wt: &Path, home: &Path) -> String {
         .to_string()
 }
 
+/// Makes Git's stat comparison unambiguous for a file whose bytes just changed
+/// through a mapping.
+///
+/// A store through a `MAP_SHARED` mapping without `msync` leaves the size as it
+/// was, and macOS updates the mtime and ctime lazily. A default Git build
+/// compares them in whole seconds only. When the lazy update lands in the same
+/// second as the index entry (written when the clone was created, a moment
+/// earlier), `git status` finds the file stat-clean and never looks at its
+/// content, so it prints nothing for a file whose bytes differ. [measured] 5 of
+/// 20 runs under CPU load: file mtime equal to the index mtime, ctime in the
+/// same second, `git status` and `git diff` empty, bytes at the path changed.
+/// Plain Git does the same; it is not specific to the re-share.
+///
+/// The bytes were already asserted equal to the expected ones. This sets the
+/// mtime to a fixed time far from the index entry's, so Git must compare the
+/// content, and it changes no content.
+fn make_stat_unambiguous(path: &Path) {
+    let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|f| f.set_modified(long_ago))
+        .expect("set the mtime");
+}
+
 fn one_case(msync: bool) {
     let w = world("e18-mmap");
     let rel = target_file(&w);
@@ -393,6 +418,7 @@ fn forward_case(msync: bool) {
     writer.exit();
     assert_eq!(fs::read(&in_clone).unwrap(), with_marker(&base));
     assert_eq!(fs::read(w.fx.root.join(&rel)).unwrap(), base);
+    make_stat_unambiguous(&in_clone);
     assert!(status(&view.path, &w.home).contains(&format!("M {}", rel.display())));
 }
 
