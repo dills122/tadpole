@@ -87,6 +87,14 @@ The dry run (not data; the fixture is not this repository) showed that Cargo has
 
 Thresholds in 0.6 are unchanged.
 
+### 0.9 Addendum 2, written after pair 1 of the main run finished and before pair 2 finished and before anything below ran
+
+Pair 1 of the main run showed [measured, `pair1.json`]: after a seed clone **0 of 108 registry units rebuilt and all 44 workspace units rebuilt**, because the new worktree's source files are newer than the cloned outputs, and that rebuild wrote 1,187 MiB (A1 = 33.7% below A0). The same run's M1 stale probe showed Cargo trusts file times and builds nothing when they are older. So the obvious variant is the one a build-output adapter would actually need, and it was not in the pre-registered list. It is added as **M1b**, a single exploratory measurement after the main run, **not a pair, not part of the verdicts of M1 to M3, and not a retry of M1**:
+
+* **M1b** = M1 plus a *time carry*: after the new worktree's tracked files are written and before cargo runs, every tracked file whose **bytes equal** the same path in the seed's source worktree gets the source file's modification time; a file that differs keeps its new time. Variants in one fresh image after one cold build: **b1** the same commit (nothing differs), **b2** the same commit plus the marker edit of section 0.8 in `crates/core/src/lib.rs`.
+* **Pass lines, fixed now:** U1 (b1) clone plus build cost at most **10%** of A0 and a gap of at least 64 MiB, registry units rebuilt at most 2%, workspace units rebuilt at most 4 of 44. U2 (b2) the core rlib **contains the marker** (the edit is compiled) and registry units rebuilt at most 2%; the cost is reported, not judged. U3 rebuilding the source afterwards rebuilds 0 units, and `git status --porcelain --ignored` of b1 shows only `target/` (b2: `target/` and the edit). U4 (b1) every final binary has the same bytes as the source's (the units are the same units).
+* **Reading:** U1 to U4 all pass in the one run: M1b is a GO candidate for the adapter's Rust core, still opt-in and off by default; any miss: reported as a miss. One run only; no retry.
+
 ## Results
 
 *Not run yet.*
