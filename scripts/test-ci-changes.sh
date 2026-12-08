@@ -92,6 +92,17 @@ RS
     echo p >"$d/docs/brand/logo.png"
     echo p >"$d/docs/images/shot.png"
     echo p >"$d/README.md"
+    echo p >"$d/LICENSE"
+    echo p >"$d/NOTICE"
+    echo p >"$d/CONTRIBUTING.md"
+    echo p >"$d/SECURITY.md"
+    echo p >"$d/CODE_OF_CONDUCT.md"
+    echo p >"$d/docs/diagram.svg"
+    echo p >"$d/docs/gates/data/chart.png"
+    echo p >"$d/docs/gates/data/shot.PNG"
+    echo p >"$d/docs/brand/mark.svg"
+    echo p >"$d/docs/brand/kit.ai"
+    echo p >"$d/LICENSES.txt"
     echo p >"$d/NOTES.md"
     echo p >"$d/crates/git-shim/GUIDE.md"
     echo p >"$d/src/a.rs"
@@ -149,7 +160,29 @@ check "$M" "Markdown only (docs and root)" none 'echo x >>docs/a.md; echo x >>NO
 check "$M" "Markdown in a crate directory" none 'echo x >>crates/git-shim/GUIDE.md'
 check "$M" "brand png only" none 'echo x >>docs/brand/logo.png'
 check "$M" "docs/images png only" none 'echo x >>docs/images/shot.png'
+check "$M" "LICENSE only" none 'echo x >>LICENSE'
+check "$M" "NOTICE only" none 'echo x >>NOTICE'
+check "$M" "CONTRIBUTING.md, SECURITY.md, CODE_OF_CONDUCT.md" none 'echo x >>CONTRIBUTING.md; echo x >>SECURITY.md; echo x >>CODE_OF_CONDUCT.md'
+check "$M" "new .github/SECURITY.md" none 'echo x >.github/SECURITY.md'
+check "$M" "svg directly under docs" none 'echo x >>docs/diagram.svg'
+check "$M" "png and svg deep under docs (data dir, not read by code)" none 'echo x >>docs/gates/data/chart.png; echo x >>docs/new.svg'
+check "$M" "docs/brand svg" none 'echo x >>docs/brand/mark.svg'
+check "$M" "docs/brand any file (existing rule)" none 'echo x >>docs/brand/kit.ai'
+check "$M" "LICENSE plus Markdown plus images" none 'echo x >>LICENSE; echo x >>docs/a.md; echo x >>docs/diagram.svg'
 check "$M" "rename of a Markdown file inside docs" none 'git mv docs/a.md docs/b.md'
+
+echo "-- licence and image lookalikes stay code (fail closed)"
+check "$M" "LICENSES.txt is not LICENSE (both)" both 'echo x >>LICENSES.txt'
+check "$M" "LICENSE-MIT is not LICENSE (both)" both 'echo x >LICENSE-MIT'
+check "$M" "NOTICE in a crate directory is code (rust, by the crate rule)" rust 'echo x >crates/cli/NOTICE'
+check "$M" "LICENSE in a subdirectory is unknown (both)" both 'echo x >src/LICENSE'
+check "$M" "upper-case PNG outside brand (both)" both 'echo x >>docs/gates/data/shot.PNG'
+check "$M" "svgz under docs (both)" both 'echo x >docs/x.svgz'
+check "$M" "png outside docs (both)" both 'echo x >src/a.png'
+check "$M" "svg under a crate is code (rust, by the crate rule)" rust 'echo x >crates/cli/a.svg'
+check "$M" "LICENSE plus a rust-only change (rust)" rust 'echo x >>LICENSE; echo x >>crates/cli/src/new.rs'
+check "$M" "LICENSE plus an unknown path (both)" both 'echo x >>LICENSE; echo x >>Makefile'
+check "$M" "png under docs plus an app change (swift)" swift 'echo x >>docs/gates/data/chart.png; echo x >>app/Package.swift'
 
 echo "-- one area at a time"
 check "$M" "app-only change (swift only)" swift 'echo x >>app/Sources/b.swift'
@@ -212,6 +245,9 @@ git -C "$R" commit -qm "real tree" --allow-empty
 echo "-- the real tree"
 check "$R" "real tree: docs/ci.md only" none 'echo x >>docs/ci.md'
 check "$R" "real tree: README.md only" none 'echo x >>README.md'
+check "$R" "real tree: LICENSE and NOTICE" none 'echo x >>LICENSE; echo x >>NOTICE'
+check "$R" "real tree: CONTRIBUTING.md and SECURITY.md" none 'echo x >>CONTRIBUTING.md; echo x >>SECURITY.md'
+check "$R" "real tree: docs/brand png" none 'echo x >docs/brand/new-card.png'
 check "$R" "real tree: several Markdown files" none 'echo x >>docs/ci.md; echo x >>docs/brief.md; echo x >>AGENTS.md'
 check "$R" "real tree: parity.py (read by parity.rs)" rust 'echo x >>docs/spikes/parity.py'
 check "$R" "real tree: a docs data file" both 'echo x >>docs/gates/data/e0/dup.jsonl'
@@ -285,13 +321,21 @@ if [ -z "$AGG" ]; then
     FAILS=$((FAILS + 1))
 fi
 
-# agg <name> <pass|fail> <changes> <code> <rust flag> <swift flag> <fmt> <rust> <swift>
-agg() {
+# aggm <name> <pass|fail> <mac> <changes> <code> <rust flag> <swift flag> <fmt> <rust> <swift>
+aggm() {
     local name="$1" want="$2" got=pass
-    CHANGES="$3" CODE="$4" RUST_FLAG="$5" SWIFT_FLAG="$6" FMT="$7" RUST="$8" SWIFT="$9" \
+    MAC="$3" CHANGES="$4" CODE="$5" RUST_FLAG="$6" SWIFT_FLAG="$7" FMT="$8" RUST="$9" SWIFT="${10}" \
         bash -c "$AGG" >/dev/null 2>&1 || got=fail
     [ -n "$AGG" ] || got=fail-no-script
     report "check: $name" "$got" "$want"
+}
+# agg <name> <pass|fail> <changes> <code> <rust flag> <swift flag> <fmt> <rust> <swift>
+# The macOS jobs are on (mac=true): a push to main, the nightly, a manual run or
+# a pull request with the run-mac label.
+agg() {
+    local name="$1" want="$2"
+    shift 2
+    aggm "$name" "$want" true "$@"
 }
 echo "-- the check aggregate"
 agg "docs-only, all skipped" pass success false false false skipped skipped skipped
@@ -316,6 +360,32 @@ agg "empty flags (classifier output missing)" fail success "" "" "" skipped skip
 agg "rust flag empty" fail success true "" true success skipped success
 agg "swift flag garbage" fail success true true maybe success success success
 agg "missing job result" fail success true true true success "" success
+
+
+echo "-- the check aggregate on a plain pull request (mac=false: macOS jobs skipped)"
+aggm "plain PR, docs-only" pass false success false false false skipped skipped skipped
+aggm "plain PR, code needing both: only fmt ran, macOS skipped" pass false success true true true success skipped skipped
+aggm "plain PR, rust-only code: macOS skipped" pass false success true true false success skipped skipped
+aggm "plain PR, swift-only code: macOS skipped" pass false success true false true success skipped skipped
+aggm "plain PR, fmt failed" fail false success true true true failure skipped skipped
+aggm "plain PR, fmt skipped though code is true" fail false success true true true skipped skipped skipped
+aggm "plain PR, changes failed" fail false failure true true true success skipped skipped
+aggm "plain PR, fmt ran on docs-only" fail false success false false false success skipped skipped
+aggm "plain PR, rust ran though mac is false" fail false success true true true success success skipped
+aggm "plain PR, swift ran though mac is false" fail false success true true true success skipped success
+aggm "plain PR, rust cancelled" fail false success true true true success cancelled skipped
+aggm "plain PR, garbage flag still fails" fail false success true maybe true success skipped skipped
+aggm "mac output empty" fail "" success true true true success success success
+aggm "mac output garbage" fail maybe success false false false skipped skipped skipped
+echo "-- the check aggregate with the macOS jobs on (main, nightly, manual, run-mac)"
+aggm "mac on, code: rust skipped though required" fail true success true true true success skipped success
+aggm "mac on, code: swift skipped though required" fail true success true true true success success skipped
+aggm "mac on, code: all green" pass true success true true true success success success
+aggm "mac on, docs-only push: all skipped" pass true success false false false skipped skipped skipped
+aggm "mac on, started and failed rust" fail true success true true true success failure success
+aggm "mac on, starved (cancelled) rust" fail true success true true true success cancelled success
+aggm "mac on, starved (cancelled) swift" fail true success true true true success success cancelled
+aggm "mac on, rust-only code, swift skipped" pass true success true true false success success skipped
 
 if [ "$FAILS" -ne 0 ]; then
     echo "$FAILS classifier check(s) failed" >&2
