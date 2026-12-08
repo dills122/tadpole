@@ -93,16 +93,32 @@ struct OpenTadpoleButton: View {
     }
 }
 
-/// Opens the window once, at first launch, when no repository is enrolled. Put on the menu
-/// bar icon, the one view that exists from launch.
+/// Opens the window in two cases, from the menu bar icon, the one view that exists from launch:
+/// once at first launch when no repository is enrolled, and whenever something outside the
+/// window asks for it (`ShowWindowRequests`: a second launch, `--show-window`, a reopen), so
+/// the window stays reachable when the icon itself is hidden by a full menu bar (issue #263).
 struct FirstLaunchWindowHook<Content: View>: View {
     let model: AppModel
     let lifecycle: WindowLifecycle?
+    var requests: ShowWindowRequests = .shared
     @ViewBuilder let content: () -> Content
     @Environment(\.openWindow) private var openWindow
 
+    /// The repository list has answered, loaded or failed.
+    private var loadFinished: Bool { model.repos.hasLoaded || model.repos.loadError != nil }
+
     var body: some View {
         content()
+            .onChange(of: requests.isDue(loadFinished: loadFinished), initial: true) { _, due in
+                guard due, let lifecycle, requests.take(loadFinished: loadFinished) else { return }
+                let open = openWindow
+                Task {
+                    // Keeps the section the window was on; opens on Overview the first time.
+                    await TadpoleWindow.show(model: model, lifecycle: lifecycle, section: nil, popover: nil) {
+                        open(id: MainWindowMetrics.windowID)
+                    }
+                }
+            }
             .onChange(of: model.firstLaunchWindowDue, initial: true) { _, due in
                 guard due, let lifecycle, model.takeFirstLaunchWindowDecision() else { return }
                 let open = openWindow
