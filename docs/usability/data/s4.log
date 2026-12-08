@@ -1,0 +1,41 @@
+$ tp inventory
+forage (repo_8209a2cbe148fb100e5a6b9a46302e00): enabled, available, 5 worktrees (4 managed, 0 pending, 0 missed, 1 unmanaged, 0 unknown)
+  /private/tmp/up1/repos/forage
+  branch      id                                   coverage   changes  cleanup  shared  private  unmeasurable  path
+  (detached)  wt_6eb5e8f8ee1b9d5c3b48bcbcafe838bb  managed    unknown  current  1.1 MB  0 B      none          /private/tmp/up1/repos/d
+  c           wt_6eb5e8fb641b9d5c3b48bcbcafe9bc54  managed    unknown  current  1.1 MB  0 B      none          /private/tmp/up1/repos/c
+  b           wt_6eb5e8fdda1b9d5c3b48bcbcafeb3fed  managed    unknown  current  1.1 MB  0 B      none          /private/tmp/up1/repos/b
+  a           wt_6eb5e900501b9d5c3b48bcbcafecc386  managed    unknown  current  1.1 MB  8.2 KB   none          /private/tmp/up1/repos/a
+  main        wt_b0287cfd084eeb5e90d938ace41cbd4d  unmanaged  unknown  current  1.1 MB  0 B      none          /private/tmp/up1/repos/forage
+[exit 0]
+$ tp status
+Tadpole service 0.0.0 (process 23836), running for 1m
+Socket: /tmp/up1/svc/treepool.sock
+Registry: ok (schema 1)
+Repositories: 1. Worktrees: 5 (managed 4, pending 0, missed 0, unmanaged 1, unknown 0)
+Volumes:
+  /System/Volumes/Data  online, APFS, 284.8 GB free
+Launchers:
+  orchestrator  missed
+  claude_cli  missed
+  codex_desktop  missed
+  plain_terminal  managed
+Nothing needs attention.
+[exit 0]
+$ tp coverage
+Worktrees by coverage:
+  managed 4   pending 0   missed 0   unmanaged 1   unknown 0
+  managed: Tadpole made it. missed: made by plain Git in an enrolled repository (the shim was not in the way).
+  unmanaged: not Tadpole's to manage (the main checkout, a paused repository). unknown: not checked yet.
+
+Launchers (who ran `git worktree add`):
+  orchestrator  missed
+  claude_cli  missed
+  codex_desktop  missed
+  plain_terminal  managed
+  A launcher stays `missed` until Tadpole sees it use the shim.
+
+Handed to plain Git: nothing recorded.
+
+No missed worktree needs attention.
+[exit 0]
