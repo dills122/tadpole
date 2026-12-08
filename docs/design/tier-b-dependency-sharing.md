@@ -175,6 +175,8 @@ The shim is in-process and daemon-optional (D2): it reads **a file**, not the da
 >
 > Both are needed **before the app can show or set Tier B**; neither is needed to build, test or measure it.
 
+**Exact text for the owner (2026-12-08, draft, nothing applied):** [t2c-deps-share-setting.md](../change-requests/t2c-deps-share-setting.md) turns CR-DEPS-1 into exact schema, golden, daemon, Swift and CLI changes and proposes a smaller per-repository report in place of CR-DEPS-2.
+
 ### 6.3 Reporting, honestly
 
 - `worktrees.list` and `worktrees.inspect` already return shared and private bytes from the E24 extent inventory (item 4.1, `crates/daemon/src/space_report.rs`). With the seed included as an owner they are correct without a schema change.
