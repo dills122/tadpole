@@ -44,7 +44,9 @@ final class UIPolishRenderTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("tadpole-polish-\(UUID().uuidString)", isDirectory: true)
         let shim = root.appendingPathComponent("shimbin", isDirectory: true)
-        try FileManager.default.createDirectory(at: shim, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(at: shim, withIntermediateDirectories: false)
         FileManager.default.createFile(atPath: shim.appendingPathComponent("git").path, contents: Data("#!/bin/sh\n".utf8),
                                        attributes: [.posixPermissions: 0o755])
         FileManager.default.createFile(atPath: shim.appendingPathComponent("git-shim.conf").path, contents: Data())
@@ -55,7 +57,12 @@ final class UIPolishRenderTests: XCTestCase {
 
     override func tearDown() async throws {
         if let savedPath { setenv("PATH", savedPath, 1) }
-        if let tempRoot { try? FileManager.default.removeItem(at: tempRoot) }
+        // Only the directory this invocation made: under the temp directory and with its own unique name.
+        if let tempRoot,
+           tempRoot.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL,
+           tempRoot.lastPathComponent.hasPrefix("tadpole-polish-") {
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
         tempRoot = nil
     }
 
