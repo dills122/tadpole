@@ -135,19 +135,29 @@ fn resolve_repo(client: &Client, reference: Option<&str>) -> Result<Value, CliEr
     )))
 }
 
+/// The Git directory `dir` belongs to (a primary checkout's `.git`, shared by its linked
+/// worktrees), asked of Git. The caller's repository-selecting variables are dropped so the
+/// answer is about `dir`, not about `GIT_DIR`. `None` when Git cannot say.
+fn git_common_dir(dir: &Path) -> Option<PathBuf> {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    Some(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+}
+
 /// The enrolled repository whose Git directory is the one `path` belongs to, asked of Git.
 /// `None` when Git cannot say (not a repository, path missing) or no enrolled repository has
 /// that Git directory.
 fn repo_of_git_path(repos: &[Value], path: &Path) -> Option<Value> {
-    let out = std::process::Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(path)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    let common = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    let wanted = spellings(&common);
+    let wanted = spellings(&git_common_dir(path)?);
     repos
         .iter()
         .find(|repo| {
@@ -324,15 +334,7 @@ fn purge_released(
             given.display()
         ))
     };
-    let out = std::process::Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(&given)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .ok_or_else(none_here)?;
-    let common = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let common = git_common_dir(&given).ok_or_else(none_here)?;
     let dir = purge_target(&json!({ "common_dir": common }))?;
     if std::fs::symlink_metadata(&dir).is_err() {
         return Err(none_here());
