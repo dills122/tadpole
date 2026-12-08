@@ -55,6 +55,7 @@ Cheap to check later, and no more than that: the proposal's operation states (qu
 
 - **R1** renames the internals in one PR. *(Superseded 2026-12-07: R1 now runs alone just before packaging 6.1a and does not block W6; earlier text: "right after Gate 1 and before W6".)* See the [backlog](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#r1-rename-to-tadpole-after-gate-1-and-the-availability-check).
 - **R1b** was the owner's availability check. **Answered 2026-12-07 by accepting the risk in writing** (see section 1). R1 still needs its own owner-approved change request for the frozen files, and runs alone just before packaging (6.1a).
+- The R1 change request (draft, awaiting owner approval) is [change-requests/r1-rename-to-tadpole.md](change-requests/r1-rename-to-tadpole.md).
 - Until then: new docs and user-facing strings say Tadpole; identifiers say `treepool`.
 
 ## 6. Sources

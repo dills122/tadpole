@@ -5,8 +5,13 @@ import TreepoolClient
 /// in the review step does, and it says so.
 public struct CleanupView: View {
     let model: CleanupModel
+    let readyOnly: Bool
 
-    public init(model: CleanupModel) { self.model = model }
+    /// `readyOnly` shows just the "Ready to remove" group.
+    public init(model: CleanupModel, readyOnly: Bool = false) {
+        self.model = model
+        self.readyOnly = readyOnly
+    }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -17,7 +22,7 @@ public struct CleanupView: View {
             case .list:
                 if model.hasLoaded {
                     CleanupListView(
-                        presentation: model.presentation,
+                        presentation: readyOnly ? model.presentation.readyOnly : model.presentation,
                         onToggle: { model.toggle($0) }, onSelectGroup: { model.selectGroup($0) },
                         onClear: { model.clearSelection() }, onReview: { Task { await model.review() } })
                 } else if model.loadError == nil {
