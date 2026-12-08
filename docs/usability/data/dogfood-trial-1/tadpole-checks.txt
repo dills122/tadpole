@@ -1,0 +1,58 @@
+Read-only Tadpole checks, run from the trial worktree after the first commit (12:19 EST)
+
+$ treepool status
+Tadpole service 0.0.0 (process 39426), running for 1m
+Socket: /Users/dsteele/Library/Application Support/Treepool/treepool.sock
+Registry: ok (schema 1)
+Repositories: 1. Worktrees: 9 (managed 1, pending 0, missed 7, unmanaged 1, unknown 0)
+Volumes:
+  /System/Volumes/Data  online, APFS, 292.7 GB free
+Launchers:
+  orchestrator  managed
+  claude_cli  missed
+  codex_desktop  missed
+  plain_terminal  missed
+Needs attention:
+  - missed coverage, repository repo_c9b809b46eb287548ee8040c71bcbdc1, worktree wt_092a0a86b8b5ae0b59c5420465bb8bfd
+  - missed coverage, repository repo_c9b809b46eb287548ee8040c71bcbdc1, worktree wt_092a0f566bb5ae0b59c5420467c2ddfc
+  - missed coverage, repository repo_c9b809b46eb287548ee8040c71bcbdc1, worktree wt_092a13e622b5ae0b59c5420469a2d271
+  - missed coverage, repository repo_c9b809b46eb287548ee8040c71bcbdc1, worktree wt_41006ca578fb1c81ce643a3fb7bd7863
+  - missed coverage, repository repo_c9b809b46eb287548ee8040c71bcbdc1, worktree wt_b2accdf0c65cf4ce32567394866bab75
+  - missed coverage, repository repo_c9b809b46eb287548ee8040c71bcbdc1, worktree wt_d977c7ee3ffae34b9df2cf728c0a2094
+  - missed coverage, repository repo_c9b809b46eb287548ee8040c71bcbdc1, worktree wt_d977c7f0b5fae34b9df2cf728c0ba42d
+[exit 0]
+$ treepool doctor
+[ok  ] service: running, version 0.0.0, process 39426
+[ok  ] protocol: treepool/0, same as this command
+[ok  ] registry: readable
+[ok  ] volumes: 1 online and usable
+[ok  ] repositories: 1 enrolled, all available
+[ok  ] markers: 1 repository marker(s) match the service
+[look] attention: missed coverage: branch ao/restage-shim/restage-doc at /Users/dsteele/.ao/data/worktrees/treepool/treepool-136 (repository treepool)
+        missed coverage: branch ao/index-refresh/root at /Users/dsteele/.ao/data/worktrees/treepool/treepool-102 (repository treepool)
+        missed coverage: branch ao/wire-app-screens/app-wire-2 at /Users/dsteele/.ao/data/worktrees/treepool/treepool-110 (repository treepool)
+        missed coverage: detached HEAD at /private/tmp/audit-main (repository treepool)
+        missed coverage: branch ao/treepool-orchestrator at /Users/dsteele/.ao/data/worktrees/treepool/orchestrator/treepool-orchestrator (repository treepool)
+        missed coverage: branch ao/stabilize-tests/stabilize-1 at /Users/dsteele/.ao/data/worktrees/treepool/treepool-96 (repository treepool)
+        missed coverage: branch ao/ci-green/root at /Users/dsteele/.ao/data/worktrees/treepool/treepool-97 (repository treepool)
+[ok  ] shim installed: /Users/dsteele/.tadpole/shimbin/git (found on PATH)
+[ok  ] shim first on PATH: this terminal runs the shim for `git`
+[ok  ] real git: /usr/bin/git, not the shim
+Something needs a look; see the lines above.
+[exit 5]
+$ treepool inventory
+treepool (repo_c9b809b46eb287548ee8040c71bcbdc1): enabled, available, 9 worktrees (1 managed, 0 pending, 7 missed, 1 unmanaged, 0 unknown)
+  /Users/dsteele/repos/treepool
+  branch                          id                                   coverage   changes  cleanup       shared        private       unmeasurable                     path
+  ao/shim-dogfood-trial/root      wt_092a0a8442b5ae0b59c5420465ba0864  managed    clean    current       14.5 MB       9.3 MB        2 files could not be measured    /Users/dsteele/.ao/data/worktrees/treepool/treepool-137
+  ao/restage-shim/restage-doc     wt_092a0a86b8b5ae0b59c5420465bb8bfd  missed     clean    needs review  127.0 KB      3.6 GB        297 files could not be measured  /Users/dsteele/.ao/data/worktrees/treepool/treepool-136
+  ao/index-refresh/root           wt_092a0f566bb5ae0b59c5420467c2ddfc  missed     changes  needs review  13.4 MB       577.7 MB      19 files could not be measured   /Users/dsteele/.ao/data/worktrees/treepool/treepool-102
+  ao/wire-app-screens/app-wire-2  wt_092a13e622b5ae0b59c5420469a2d271  missed     changes  needs review  0 B           3.0 GB        265 files could not be measured  /Users/dsteele/.ao/data/worktrees/treepool/treepool-110
+  main                            wt_2efdb7f59f673020f5d18d11c6ce297a  unmanaged  changes  current       1.0 MB        196.5 MB      53 files could not be measured   /Users/dsteele/repos/treepool
+  (detached)                      wt_41006ca578fb1c81ce643a3fb7bd7863  missed     unknown  needs review  not measured  not measured  not measured                     /private/tmp/audit-main
+  ao/treepool-orchestrator        wt_b2accdf0c65cf4ce32567394866bab75  missed     clean    current       221.2 KB      155.6 KB      none                             /Users/dsteele/.ao/data/worktrees/treepool/orchestrator/treepool-orchestrator
+  ao/stabilize-tests/stabilize-1  wt_d977c7ee3ffae34b9df2cf728c0a2094  missed     changes  needs review  127.0 KB      4.0 GB        269 files could not be measured  /Users/dsteele/.ao/data/worktrees/treepool/treepool-96
+  ao/ci-green/root                wt_d977c7f0b5fae34b9df2cf728c0ba42d  missed     changes  needs review  0 B           16.0 MB       none                             /Users/dsteele/.ao/data/worktrees/treepool/treepool-97
+  "not measured" means Tadpole has not measured that worktree's disk use. It is not 0 bytes.
+  `treepool-demo` measures the savings on a disposable copy.
+[exit 0]
