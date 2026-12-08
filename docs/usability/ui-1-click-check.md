@@ -1,6 +1,6 @@
 # UI-1 click-check: the main window and how it opens
 
-2026-12-08 · for the owner, on a real Mac running macOS 26 · item UI-1 of [the app UI design](../design/app-ui.md) (sections 4.2, 4.5, 4.8, 4.11; owner decisions in section 6, 2026-12-08) · issue [#235](https://github.com/dills122/treepool/issues/235)
+2026-12-08 · for the owner, on a real Mac running macOS 26 · item UI-1 of [the app UI design](../design/app-ui.md) (sections 4.2, 4.5, 4.8, 4.11; owner decisions in section 6, 2026-12-08) · issue [#235](https://github.com/dills122/tadpole/issues/235)
 
 **Why this exists.** No worker can click or screenshot the menu bar or a window ([usability pass 1](pass-1.md)). The window shell, its sizes, the sidebar, the shortcuts and the Dock-icon switch were built and their logic is tested, but **nothing below has been seen on a screen**. Everything marked **[unverified]** stays unverified until you run this. About ten minutes.
 
