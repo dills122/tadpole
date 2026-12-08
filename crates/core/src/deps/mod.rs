@@ -17,14 +17,23 @@
 
 use std::fmt;
 
+pub mod clone;
+pub mod events;
+pub mod hash;
 pub mod key;
 pub mod pm;
 pub mod scripts;
+pub mod seed;
+pub mod stage;
+pub mod verify;
 pub mod workspace;
 
 #[cfg(test)]
 mod tests {
+    mod faults;
     mod key;
+    mod seed;
+    mod writer;
 }
 
 /// Why Tier B does nothing for a worktree. Each variant maps to one section 4.6 reason code
