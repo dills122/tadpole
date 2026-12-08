@@ -404,6 +404,13 @@ fn inspect_does_not_present_a_stale_commits_merge_status_as_current() {
     assert_eq!(merge_of()["state"], "unknown");
 }
 
+/// A `worktreeChanged` the reconcile pass sent. The background space scan sends its own
+/// (`fields` is only `["space"]`, its numbers landing at a time these tests do not control),
+/// and these tests are about what Git and the pass change.
+fn from_the_pass(n: &Value) -> bool {
+    n["method"] == "events.worktreeChanged" && n["params"]["fields"] != json!(["space"])
+}
+
 /// Notifications that arrive on `rx` within `wait`, parsed.
 fn drain(rx: &std::sync::mpsc::Receiver<String>, wait: Duration) -> Vec<Value> {
     let mut out = Vec::new();
@@ -460,7 +467,7 @@ fn a_worktrees_subscriber_sees_git_derived_updates_and_removals() {
     sb.run(&wt, &["add", "-A"]);
     sb.run(&wt, &["commit", "-q", "-m", "n"]);
     let ev = await_event(&rx, "an update for the moved HEAD", |n| {
-        n["method"] == "events.worktreeChanged" && n["params"]["worktree_id"] == wid
+        from_the_pass(n) && n["params"]["worktree_id"] == wid
     });
     assert_eq!(ev["params"]["change"], "updated");
     assert_eq!(ev["params"]["repo_id"], id);
@@ -503,7 +510,7 @@ fn an_unchanged_repository_publishes_no_worktree_events() {
     server.activate(&out);
     let seen = drain(&rx, Duration::from_millis(700));
     assert!(
-        seen.iter().all(|n| n["method"] != "events.worktreeChanged"),
+        seen.iter().all(|n| !from_the_pass(n)),
         "several passes over an unchanged repository say nothing: {seen:?}"
     );
 }
@@ -532,7 +539,7 @@ fn a_moved_worktree_is_announced_so_a_worktrees_subscriber_refetches_its_path() 
     let after = sb.root.join("wts/after");
     sb.run(&main, &["worktree", "move", s(&wt), s(&after)]);
     let ev = await_event(&rx, "an update for the moved path", |n| {
-        n["method"] == "events.worktreeChanged" && n["params"]["worktree_id"] == wid
+        from_the_pass(n) && n["params"]["worktree_id"] == wid
     });
     assert_eq!(ev["params"]["change"], "updated");
     assert!(

@@ -7,9 +7,32 @@
 
 # Tadpole
 
-**Tadpole** is a planned macOS background app that lets you keep many Git worktrees open without paying for a full copy of your code in each one.
+**Keep many Git worktrees open on a Mac without paying for a full copy of your code in each one.**
 
-> **Name note.** The owner adopted the product name Tadpole on 2026-12-06. Availability of the name has not been checked. The repository, the Rust crates, the binaries (`treepool`, `treepoold`, the `git` shim), the protocol and the docs are all still called **treepool** and will be until a single rename PR after Gate 1. Read "treepool" in the code and docs as "Tadpole". The decision, what is parked, and the product vocabulary are in [naming](docs/naming.md) and the [brief](docs/brief.md). The logo and brand kit are provisional: see [brand](docs/brand.md).
+[![CI](../../actions/workflows/ci.yml/badge.svg?branch=main)](../../actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+- **What it does.** When a worktree is created, Tadpole makes each tracked file an **APFS clone** of the same file in a sibling worktree, so the new worktree shares disk blocks with it until a file is edited. Git stays the source of truth, and anything Tadpole cannot reproduce exactly is handed to plain Git.
+- **Why it matters.** People who run several coding agents in parallel give each one its own worktree, and every worktree normally holds a full copy of the tracked files. Ten agents on a big repository use about ten times the disk.
+- **Status: alpha.** There is no installer and no supported use in your own projects yet. You build it from source, and you can try it on a throwaway copy of a repository.
+
+**Try it in 10 minutes:** the [alpha tester guide](docs/alpha.md#try-it-in-10-minutes) builds it, enrolls a disposable copy of a repository, creates worktrees through the shim and shows what they cost. Nothing is installed and your own repository is never written to.
+
+### What the numbers say today
+
+Every number has a label and a source document. **[measured]** is committed raw data, **[modeled]** is arithmetic on measured data. A result that misses its target is reported as a miss.
+
+| Question | Result | Label and source |
+|---|---|---|
+| Disk cost of tracked files | **96.2 to 99.4% less** physical space than plain Git for 10 worktrees of three real repositories (tracked files only, no build). On a 160 MiB tracked fixture one added worktree costs 56 KiB, against 160 MiB with plain Git | [measured], [Gate 1](docs/gates/gate-1.md) |
+| With `node_modules` and a build | Cloning alone saves **13.2 to 24.7%** on three measured JavaScript repositories and about 0% on a fourth that has very heavy dependencies, because installed dependencies are untracked and each worktree installs its own | [measured], [Gate 1b](docs/gates/gate-1b.md) |
+| Sharing dependencies too | With the package-manager store on the same volume, pnpm repositories reached 51.6 to 89.5% on three of four (store not counted). Cloning a seed `node_modules` reached 93.5 to 98.0% on seven npm repositories that passed its script policy. This is the Tier B work, still being built and not part of the alpha path | [measured], [Gate 1c](docs/gates/gate-1c.md) |
+| Rust and Python, and other languages | Build-heavy repositories save little today: **1.3%** (Rust, debug build) and **5.7%** (Python with a virtual environment). Large tracked data helps: 94.7% (C#), 49.4% (C++), 39.7% (Go). Only 1 of 5 reached the 50% line | [measured], [Gate 1d](docs/gates/gate-1d.md) |
+| Speed of creating a worktree | **Slower than plain Git, about 3 times** on 2,000 and 20,000 small files (2.85 and 3.03 times); about 1.1 times on a few large files. The Gate 1 speed line was missed and the owner accepted proceeding with the miss on record | [measured], [Gate 1](docs/gates/gate-1.md) |
+
+These numbers come from one Apple-silicon Mac and from disposable copies, not from a pilot on real daily use. Disk savings depend on how much of a repository is tracked files rather than generated ones.
+
+> **Name note.** The owner adopted the product name Tadpole on 2026-12-06. No trademark register was checked; the owner reviewed an [availability report](docs/naming-availability.md) and accepted the remaining risk on 2026-12-07. The repository, the Rust crates, the binaries (`treepool`, `treepoold`, the `git` shim), the protocol and the docs are all still called **treepool** and will be until a single rename PR after Gate 1. Read "treepool" in the code and docs as "Tadpole". The decision, what is parked, and the product vocabulary are in [naming](docs/naming.md) and the [brief](docs/brief.md). The logo and brand kit are provisional: see [brand](docs/brand.md).
 
 ## What it is and why
 
@@ -109,39 +132,42 @@ Every step is written to a journal as started, then done. Between registration a
 
 ## Current status
 
-**As of 2026-12-06, main at `bde6486`. Early build, no installer.** Testers start with the [alpha tester guide](docs/alpha.md), which also lists the known gaps. Numbers below carry a label: **[measured]** committed raw data, **[modeled]** arithmetic on stated inputs, **[inferred]** reasoning from code, **[unverified]** nobody has checked. Details and sources are in the [tech design](docs/design/tech-design.md) and the [evidence files](docs/gates/evidence/).
+**Checked 2026-12-08 against `main` at `9bae9a1`. Alpha, no installer.** Testers start with the [alpha tester guide](docs/alpha.md), which also lists the known gaps. Numbers carry a label: **[measured]** committed raw data, **[modeled]** arithmetic on stated inputs, **[inferred]** reasoning from code, **[unverified]** nobody has checked. The running record of what merged is the "Status update 2026-12-08" in [backlog v2](docs/superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md); details are in the [tech design](docs/design/tech-design.md) and the [evidence files](docs/gates/evidence/).
 
 | Part | State |
 |---|---|
 | Clone engine (`crates/core`): eligibility, volume probe, verified clone, Git inspector, create path, journal and crash recovery, idle detector | Built and merged |
 | Re-share (put sharing back after Git rewrites a file) | Merged but **off by default**. Safety is not established for processes the OS cannot describe. Adopting existing worktrees depends on it, so that is unavailable for now |
-| Conformance harness (disposable fixtures, plain-Git oracle, physical disk measurement) | Built |
-| Git shim | Built. Eligible `worktree add` requests are created in-process through the clone engine; everything else passes straight to real Git (PR #73). Only two command shapes are taken over today (`-b <name> <path> <commit>` and `--detach <path> <commit>`, with the commit written out); other shapes pass to Git and get no sharing, silently ([alpha gaps](docs/alpha.md)) |
-| Background service | Registry, enrollment and the reconcile loop built. 11 of the 15 RPC methods answer for real (repositories, worktree list and inspect, settings, diagnostics and events). The four worktree-removal and cleanup methods (`worktrees.remove`, `worktrees.forceRemove`, `cleanup.candidates`, `cleanup.remove`) answer "not implemented" (PRs #68, #69) |
-| CLI | Built as a client of the service: `enroll`, `pause`, `resume`, `release`, `status`, `inventory`, `doctor` (PR #68). It needs the service running |
-| Menu bar app | SwiftUI shell with repositories and worktrees views, plus enroll, pause, resume and remove-from-app, each behind a confirmation that says no files are deleted. Space shows "unknown" until measured, never 0 B. Space and cleanup screens not started (PR #78). A worktree removal dialog exists (PR #84), but the service methods behind worktree removal are not built yet. The app is not part of the alpha path and has not been checked against the real service [unverified] |
+| Conformance harness (disposable fixtures, plain-Git oracle, physical disk measurement) | Built, and used for the Gate 1 records |
+| Git shim | Built. Eligible `git worktree add` requests are created in-process through the clone engine, and everything else passes straight to real Git. Taken over: `-b <name> <path> [<commit>]`, `--detach <path> [<commit>]`, `<path>` alone, and `-b <new> <path> <remote-tracking ref>`. Other shapes, for example `add <path> <existing-branch>`, pass to Git and get no sharing, silently ([alpha gaps](docs/alpha.md#known-gaps-what-does-not-work-or-is-not-in-the-alpha)). If its pinned Git is lost it runs the next real Git on `PATH` |
+| Background service | Built. Registry, enrollment, reconcile, restart recovery and release. **All 15 RPC methods have a handler**, including worktree removal, forced removal and cleanup |
+| CLI | Built as a client of the service: `enroll`, `pause`, `resume`, `release`, `status`, `inventory`, `coverage`, `doctor`, `shim install`, `service start` and `stop`, `deps status`. It needs the service running. Removal, cleanup, space and settings are app-only for the MVP |
+| Menu bar app | SwiftUI package with repositories and worktrees views, enroll, pause, resume, remove-from-app, Space and Cleanup screens, removal and forced removal screens, and settings and attention. Space shows "unknown" until measured, never 0 B. **Not packaged**: it is not part of the alpha path, and no `.app` bundle or installer exists. A new UI design (summary popover plus main window) is a proposal in [app UI](docs/design/app-ui.md) |
 | Savings demo | Merged: `treepool-demo`, see [what you can try today](#what-you-can-try-today) |
-| Space accounting, cleanup, removal | Planned. A building block (a one-pass physical extent inventory) is merged |
-| Brand kit | Provisional logo and menu bar mark merged ([brand](docs/brand.md)); name availability still unchecked |
+| Space accounting, cleanup, removal | Built and merged (backlog items 4.1 to 4.6 and 5.1 to 5.5). Gate 5, the owner's safety review, is still open |
+| Dependency sharing (Tier B) | In progress. The key, the seed store, the shim hook and `treepool deps status` are merged; the setting and the acceptance re-run are waiting for the owner's approval. See [Gate 1c](docs/gates/gate-1c.md) |
+| Packaging, signing, installer | Not started. The unsigned package comes after the rename and Gate 5, and the owner performs signing |
+| Brand kit | Provisional logo and menu bar mark merged ([brand](docs/brand.md)) |
 | Virtual filesystem track | Research experiment, see below |
 
-**Done since this table was first drafted:** the typed Delegate outcome and an "unmeasurable" space slot (D3c), the demo's post-merge fixes, the end-to-end alpha flow with real binaries and a tester guide, and the app's enroll, coverage, pause, resume and remove dialogs (PR #84). **Open right now:** faster CI that skips macOS for docs-only changes (PR #77), launcher coverage reporting (PR #83), merge-target and ancestry checks (PR #82), activity and inactivity classification (PR #81), and load and flake follow-ups (PRs #85, #86). Until coverage reporting lands, the CLI shows coverage as unknown and space as `0 B`, which means not measured.
+**Gate 1 has run.** It does not pass as written: the creation-speed line is missed and the line for real repositories with a build is missed ([evidence table](#what-the-evidence-says-so-far)). The owner accepted proceeding with both on record. Gate 2 (the virtual filesystem decision) and Gate 5 are the owner's and are open.
 
 ### What the evidence says so far
 
 | Claim | Result | Label |
 |---|---|---|
-| Disk cost of one added worktree of a 160 MiB tracked checkout | Plain Git 167,833,600 B; clone path 57,344 B (isolated disk image, 3 identical runs) | [measured] ([design](docs/design/tech-design.md#scaling-to-n-worktrees-per-repo)) |
-| Ten worktrees plus a build-and-edit workload on a small Rust project with no dependencies | 7.6 to 12.0 MiB on the clone path against 19.0 to 23.5 MiB on plain Git. This fixture has no `node_modules`, so it says nothing about dependency-heavy repos | [measured] ([1.12](docs/gates/evidence/1.12.md)) |
+| Disk cost of one added worktree of a 160 MiB tracked checkout | Plain Git 167,833,600 B; clone path 57,344 B (isolated disk image, identical in 5 of 5 pairs) | [measured] ([Gate 1, line 3](docs/gates/gate-1.md#line-3-one-added-worktree-on-the-tracked-only-160-mib-fixture-pass-line-3)) |
+| Ten worktrees of real repositories, tracked files only, no build | 96.2%, 97.2% and 99.4% less physical space than plain Git on three repositories, 5 pairs each | [measured], percentages [modeled] ([Gate 1, line 4](docs/gates/gate-1.md#line-4-real-repositories-pass-line-4-not-evaluated-tracked-file-partial-evidence)) |
+| Savings on real repositories with dependencies and a build | **Missed.** 0 of 4 JavaScript repositories reach 50% with the clone alone (best 24.7%, worst 0.2%). Installed dependencies are 89 to 96% of the bytes. With the package-manager store on the same volume, 3 of 4 pnpm repositories pass 50% | [measured] ([Gate 1b](docs/gates/gate-1b.md), [Gate 1c](docs/gates/gate-1c.md)) |
+| Non-JavaScript repositories after a build | 1 of 5 reaches 50% with the gap above the floor (C#, 94.7%). Rust 1.3% and Python 5.7%, both below the floor | [measured] ([Gate 1d](docs/gates/gate-1d.md)) |
+| **Creation speed on small files** | **Slower than plain Git.** Median time to a clean `git status`: 1,229 ms against 435 ms at 2,000 files (2.85 times) and 10,700 ms against 3,610 ms at 20,000 files (3.03 times), width 1. About 1.1 times on 20 large files. The fixed Gate 1 speed line is missed as built | [measured] ([Gate 1, line 2](docs/gates/gate-1.md#line-2-creation-latency-pass-line-2)) |
 | Build output and edits equal plain Git's in every worktree; no stale artifact | 30 of 30 runs | [measured] ([1.12](docs/gates/evidence/1.12.md)) |
-| **Creation speed on many small files** | **Slower than plain Git.** At 2,000 files of 2 KiB the clone path took about 5.7 times plain Git for one worktree and about 6.7 times for ten at once. On a few large files it is about 1.25 times. Per-file filesystem work, not hashing, is the main cost. The fixed Gate 1 speed line is missed as built | [measured] ([E1](docs/gates/evidence/e1.md)) |
 | Disk returns after files are rewritten and then restored | **0% returns with re-share off**, in 3 of 3 runs. A bypass experiment that overrides the safety check returned it fully, which is not a product claim | [measured] ([1.7b](docs/gates/evidence/s2-idle-disk.md)) |
 | Whole-family saving as worktrees multiply | About 64% at 10 added worktrees and 75% at 200, from assumed inputs. It falls toward zero if generated data dominates or the worktrees drift away from the shared blocks | [modeled] ([design](docs/design/tech-design.md#scaling-to-n-worktrees-per-repo)) |
 | The demo on a generated repository of 400 small files, 3 worktrees | Plain Git 10.1 MiB against 940 KiB with Tadpole, same files and modes (parity pass). One run on a very busy machine, a debug build and synthetic random files, so the timings in it are not claims and the disk figure is not a real-repository result | [measured] ([demo](docs/demo.md)) |
 | Duplication already present in real multi-worktree repositories | 78% to 98% of tracked bytes are byte-identical across worktrees. This is a ceiling on what sharing could save, not a saving | [measured], then [modeled] ([E0](docs/gates/evidence/e0.md)) |
-| Savings on real repositories with dependencies | **Not measured yet.** Gate 1 requires at least 50% less physical space on at least 3 real repositories; that run has not happened | [unverified] |
 
-**What this means.** The storage idea works on the tested fixtures: new worktrees cost almost nothing on disk and match plain Git. The price today is creation time on small-file repositories. Whether that is acceptable, and whether real repositories save enough, is what Gate 1 decides. Tadpole makes no savings claim beyond the rows above.
+**What this means.** The storage idea works: new worktrees cost almost nothing on disk for tracked files and match plain Git. The price today is creation time on small-file repositories, and the saving shrinks fast when untracked dependencies or build output dominate. Whether to share dependencies too is the Tier B work above. Tadpole makes no savings claim beyond the rows above.
 
 ### The virtual filesystem option
 
@@ -242,20 +268,22 @@ That is the single check command. It runs, in order, and stops at the first fail
 ```mermaid
 flowchart LR
   p0["Phase 0<br/>foundation and<br/>test harness<br/>done"]
-  p1["Phase 1<br/>clone backend<br/>mostly done"]
-  g1{{"Gate 1<br/>creation numbers<br/>owner reviews"}}
-  p2["Phase 2<br/>service and CLI<br/>in progress"]
-  p3["Phase 3<br/>menu bar app<br/>in progress"]
+  p1["Phase 1<br/>clone backend<br/>done"]
+  g1{{"Gate 1<br/>run, speed and build<br/>lines missed,<br/>owner accepted"}}
+  p2["Phase 2<br/>service and CLI<br/>built"]
+  p3["Phase 3<br/>menu bar app<br/>built, not packaged"]
   g2{{"Gate 2<br/>VFS promotion<br/>owner decides"}}
-  p4["Phase 4 to 5<br/>space, cleanup,<br/>removal"]
-  g5{{"Gate 5<br/>inventory, space<br/>and cleanup safety<br/>owner reviews"}}
-  p6["Phase 6<br/>pilot-ready build<br/>unsigned"]
+  p4["Phase 4 to 5<br/>space, cleanup,<br/>removal<br/>built"]
+  g5{{"Gate 5<br/>inventory, space<br/>and cleanup safety<br/>open, owner reviews"}}
+  p6["Phase 6<br/>pilot-ready build<br/>unsigned<br/>not started"]
 
   p0 --> p1 --> g1 --> p2 --> p3 --> p4 --> g5 --> p6
   g1 --> g2
   g2 -. "may change the backend" .-> p4
 ```
 
-The build is run by an autonomous swarm of workers that pauses and reports to the owner at Gates 1, 2 and 5. Gate 1 has not been run: it compares creation speed and space against plain Git on fixed, pre-agreed lines, and a miss is recorded as a result, not hidden. Signing, notarization and publishing are outside what the swarm may do.
+The build is run by an autonomous swarm of workers that pauses and reports to the owner at Gates 1, 2 and 5. Gate 1 has been run (see [its record](docs/gates/gate-1.md)): it compares creation speed and space against plain Git on fixed, pre-agreed lines, and the misses are recorded as results, not hidden. Gates 2 and 5 are open. Signing, notarization and publishing are outside what the swarm may do.
 
-Private planning workspace: review notes and machine-specific details before sharing any material. The owner's list of repositories used for surveys is kept outside Git.
+## Contributing, security and license
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to build and how work is organised, and [SECURITY.md](SECURITY.md) to report a vulnerability. The code is licensed under the [Apache License 2.0](LICENSE) ([NOTICE](NOTICE)). The logo and brand kit in [docs/brand/](docs/brand/) are **all rights reserved** and are not under that license ([brand](docs/brand.md)). The census of real repositories used for the measurements is kept outside Git, and repositories in it are labels only.

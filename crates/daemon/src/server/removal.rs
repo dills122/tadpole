@@ -994,14 +994,15 @@ impl Server {
     /// at counts as the list shows it (`needs_review`, except the protected main checkout):
     /// never a measured zero. The registry is locked only to read, not during any look.
     pub(super) fn review_counts(&self, id: &RepoId) -> Result<(u64, u64), RpcError> {
-        let (repo, settings, rows) = {
+        let (repo, settings, rows, cutoff) = {
             let reg = self.registry();
             let Some(repo) = reg.repo(id)? else {
                 return Ok((0, 0));
             };
             let settings = Self::removal_settings(&reg, &repo)?;
             let rows = reg.worktrees(id)?;
-            (repo, settings, rows)
+            let cutoff = crate::install_epoch::cutoff_for(&reg, id)?;
+            (repo, settings, rows, cutoff)
         };
         let now = now_secs();
         // One budget for the whole repository, not one per worktree.
@@ -1014,7 +1015,14 @@ impl Server {
                 None => "needs_review",
             };
             match group {
-                "needs_review" => review += 1,
+                // A worktree created before Tadpole was installed is still listed with its
+                // group and removable by the same rules, but it is not Tadpole's to count
+                // as needing attention.
+                "needs_review"
+                    if !crate::install_epoch::is_legacy_row(&repo.common_dir, w, cutoff) =>
+                {
+                    review += 1
+                }
                 "ready_to_remove" => ready += 1,
                 _ => {}
             }

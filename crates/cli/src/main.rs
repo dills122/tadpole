@@ -8,6 +8,7 @@ mod client;
 mod commands;
 mod deps;
 mod error;
+mod install_epoch;
 mod render;
 mod service;
 mod shim;

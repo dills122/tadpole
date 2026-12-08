@@ -669,6 +669,8 @@ pub struct Server {
     /// The attention list last published, to tell a change from no change (repos.rs).
     /// `None` until first looked at, which counts as an empty list.
     attention: Arc<Mutex<Option<Vec<Value>>>>,
+    /// Where the read-only dates file for the CLI goes, if anywhere (install_epoch.rs).
+    epochs_file: Option<PathBuf>,
     /// How removal and cleanup run, and the force reviews they keep (removal.rs).
     removal: removal::RemovalState,
     /// Where the space numbers of `worktrees.list` and `worktrees.inspect` come from: the
@@ -704,6 +706,7 @@ impl Server {
             observed: Arc::default(),
             live: std::sync::OnceLock::new(),
             attention: Arc::default(),
+            epochs_file: None,
             removal: removal::RemovalState::default(),
             space: crate::space_report::shared(),
             next_conn: Mutex::new(1),
@@ -745,6 +748,13 @@ impl Server {
     #[cfg(test)]
     pub fn with_look_wait(mut self, wait: std::time::Duration) -> Self {
         self.removal = std::mem::take(&mut self.removal).with_look_wait(wait);
+        self
+    }
+
+    /// Keep the read-only dates file at `path` up to date (see `install_epoch::export`).
+    #[must_use]
+    pub fn with_epochs_file(mut self, path: PathBuf) -> Self {
+        self.epochs_file = Some(path);
         self
     }
 

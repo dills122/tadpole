@@ -3,7 +3,11 @@
 //! Missing or null fields print as `unknown`, never as zero: an unmeasured number must
 //! not look like a measured one.
 
+use std::collections::HashMap;
+
 use serde_json::Value;
+
+use crate::install_epoch::{LEGACY_REPO_TEXT, LEGACY_TEXT};
 
 /// Decimal units, as Finder shows them.
 pub fn bytes(n: u64) -> String {
@@ -282,6 +286,12 @@ pub fn status(r: &Value) -> String {
             n(&counts, "unknown"),
         ),
     ];
+    if counts.get("unmanaged").and_then(Value::as_u64).unwrap_or(0) > 0 {
+        out.push(
+            "  unmanaged = not Tadpole's to manage: a main checkout, a paused repository, or a worktree made before Tadpole was installed or before its repository was added. `treepool inventory` says which."
+            .into(),
+        );
+    }
     if let Some(volumes) = r.get("volumes").and_then(Value::as_array) {
         out.push("Volumes:".into());
         out.extend(volumes.iter().map(|v| format!("  {}", volume_line(v))));
@@ -321,7 +331,7 @@ pub fn coverage_report(r: &Value) -> String {
             n(&counts, "unknown"),
         ),
         "  managed: Tadpole made it. missed: made by plain Git in an enrolled repository (the shim was not in the way).".to_string(),
-        "  unmanaged: not Tadpole's to manage (the main checkout, a paused repository). unknown: not checked yet.".to_string(),
+        "  unmanaged: not Tadpole's to manage (the main checkout, a paused repository, a worktree created before Tadpole was installed or before its repository was added). unknown: not checked yet.".to_string(),
         String::new(),
     ];
     match r.get("launchers").and_then(Value::as_array) {
@@ -397,7 +407,7 @@ pub fn repo_line(r: &Value) -> String {
     )
 }
 
-fn worktree_row(w: &Value) -> Vec<String> {
+fn worktree_row(w: &Value, legacy: &HashMap<String, &'static str>) -> Vec<String> {
     let branch = match w.get("branch").and_then(Value::as_str) {
         Some(b) => b.to_string(),
         None => "(detached)".to_string(),
@@ -406,7 +416,13 @@ fn worktree_row(w: &Value) -> Vec<String> {
     vec![
         branch,
         s(w, "id").to_string(),
-        coverage(w.get("coverage").unwrap_or(&Value::Null)),
+        {
+            let c = coverage(w.get("coverage").unwrap_or(&Value::Null));
+            match legacy.get(s(w, "id")) {
+                Some(why) => format!("{c} ({why})"),
+                None => c,
+            }
+        },
         s(w.get("local_changes").unwrap_or(&Value::Null), "state").to_string(),
         words(s(w.get("cleanup").unwrap_or(&Value::Null), "group")),
         shared,
@@ -417,7 +433,13 @@ fn worktree_row(w: &Value) -> Vec<String> {
 }
 
 /// Repositories, each with its worktrees. `worktrees` is every worktree of the answer.
-pub fn inventory(repos: &[Value], worktrees: &[Value]) -> String {
+/// `legacy` maps the id of each unmanaged worktree created before its repository's cutoff
+/// (the install, or the day the repository was added) to the words that say which.
+pub fn inventory(
+    repos: &[Value],
+    worktrees: &[Value],
+    legacy: &HashMap<String, &'static str>,
+) -> String {
     if repos.is_empty() {
         return "No repositories are enrolled yet. Run `treepool enroll` inside one.".into();
     }
@@ -442,8 +464,19 @@ pub fn inventory(repos: &[Value], worktrees: &[Value]) -> String {
             ]
             .map(String::from)
             .to_vec()];
-            rows.extend(mine.iter().map(|w| worktree_row(w)));
+            rows.extend(mine.iter().map(|w| worktree_row(w, legacy)));
             block.extend(table(&rows).lines().map(|l| format!("  {l}")));
+            let has = |why: &str| mine.iter().any(|w| legacy.get(s(w, "id")) == Some(&why));
+            if has(LEGACY_TEXT) {
+                block.push(format!(
+                    "  \"{LEGACY_TEXT}\": plain Git made it before this Mac had Tadpole. Tadpole does not manage it, does not\n  count it as missed or as needing attention, and still lists it. Removing it follows the usual checks."
+                ));
+            }
+            if has(LEGACY_REPO_TEXT) {
+                block.push(format!(
+                    "  \"{LEGACY_REPO_TEXT}\": it was there before Tadpole began managing this repository. Tadpole does not\n  manage it, does not count it as missed or as needing attention, and still lists it. Removing it follows the usual checks."
+                ));
+            }
             if mine
                 .iter()
                 .any(|w| space_view(w.get("space")) == SpaceView::NotMeasured)
@@ -463,6 +496,83 @@ pub fn inventory(repos: &[Value], worktrees: &[Value]) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn inventory_says_plainly_which_unmanaged_worktrees_predate_the_install() {
+        let repos = [
+            json!({"id": "repo_1", "display_name": "acme", "management": "enabled",
+            "availability": "available", "primary_path": "/r", "counts": {}}),
+        ];
+        let wt = |id: &str, state: &str| {
+            json!({"id": id, "repo_id": "repo_1", "branch": id, "path": format!("/w/{id}"),
+                "coverage": {"state": state, "reason": null}})
+        };
+        let worktrees = [
+            wt("old", "unmanaged"),
+            wt("main", "unmanaged"),
+            wt("new", "missed"),
+        ];
+        let legacy: HashMap<String, &'static str> = [("old".to_string(), LEGACY_TEXT)].into();
+        let text = inventory(&repos, &worktrees, &legacy);
+        let line = |id: &str| {
+            text.lines()
+                .find(|l| l.contains(&format!("/w/{id}")))
+                .unwrap()
+                .to_owned()
+        };
+        assert!(
+            line("old").contains("unmanaged (created before Tadpole was installed)"),
+            "{text}"
+        );
+        assert!(!line("main").contains("created before"), "{text}");
+        assert!(!line("new").contains("created before"), "{text}");
+        // Nothing legacy: no explanation block, and the plain word stays.
+        let plain = inventory(&repos, &worktrees, &HashMap::new());
+        assert!(!plain.contains("created before"), "{plain}");
+    }
+
+    #[test]
+    fn inventory_tells_a_repository_cutoff_from_an_install_cutoff() {
+        let repos = [
+            json!({"id": "repo_1", "display_name": "acme", "management": "enabled",
+            "availability": "available", "primary_path": "/r", "counts": {}}),
+        ];
+        let wt = |id: &str| {
+            json!({"id": id, "repo_id": "repo_1", "branch": id, "path": format!("/w/{id}"),
+                "coverage": {"state": "unmanaged", "reason": null}})
+        };
+        let legacy: HashMap<String, &'static str> = [
+            ("a".to_string(), LEGACY_TEXT),
+            ("b".to_string(), LEGACY_REPO_TEXT),
+        ]
+        .into();
+        let text = inventory(&repos, &[wt("a"), wt("b")], &legacy);
+        let line = |id: &str| {
+            text.lines()
+                .find(|l| l.contains(&format!("/w/{id}")))
+                .unwrap()
+                .to_owned()
+        };
+        assert!(
+            line("a").contains("unmanaged (created before Tadpole was installed)"),
+            "{text}"
+        );
+        assert!(
+            line("b").contains("unmanaged (created before this repository was added to Tadpole)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn status_and_coverage_explain_unmanaged_in_words() {
+        let r = json!({"daemon": {"version": "0", "pid": 1}, "uptime_seconds": 5,
+            "counts": {"repos": 1, "worktrees": 3, "unmanaged": 2}});
+        assert!(status(&r).contains("made before Tadpole was installed"));
+        let none = json!({"daemon": {"version": "0", "pid": 1}, "uptime_seconds": 5,
+            "counts": {"repos": 1, "worktrees": 3, "unmanaged": 0}});
+        assert!(!status(&none).contains("created before"));
+        assert!(coverage_report(&r).contains("created before Tadpole was installed"));
+    }
 
     #[test]
     fn bytes_use_decimal_units() {

@@ -1074,7 +1074,8 @@ fn diagnostics_status_reports_counts_registry_and_socket() {
     assert_eq!(st["api_version"], API_VERSION);
     assert_eq!(st["socket_path"], s(&sb.root.join("run/t.sock")));
     assert_eq!(st["registry"]["state"], "ok");
-    assert_eq!(st["registry"]["schema_version"], 1);
+    // The registry schema is at v2 (per-repository enrollment date); the wire only says integer.
+    assert_eq!(st["registry"]["schema_version"], 2);
     assert_eq!(st["daemon"]["pid"], std::process::id());
     assert_eq!(st["daemon"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(st["counts"]["repos"], 1);

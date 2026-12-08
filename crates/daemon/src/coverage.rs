@@ -20,6 +20,7 @@
 //! | `Primary` | `Unmanaged` | the main checkout is never created by the shim |
 //! | `FoundLater`, repository `enabled` | `Missed` | registered with Git, never seen going through the shim |
 //! | `FoundLater`, repository `paused` | `Unmanaged` | the repository was not meant to be intercepted |
+//! | `FoundLater`, created before the install date | `Unmanaged` | not Tadpole's to manage |
 //! | `FoundLater`, marker missing or unreadable | unchanged | cannot say whether it should have been intercepted |
 //! | `Unknown` (Git does not list it, volume offline) | unchanged | no observation, no claim |
 //!
@@ -29,7 +30,15 @@
 //! paused into a miss. Only evidence changes a classification: the marker appearing makes
 //! it `Managed`.
 //!
-//! **A worktree that predates enrollment is `Missed`** like any other found-later one in
+//! **A worktree created before Tadpole was installed is `Unmanaged`, not `Missed`** (owner
+//! spec 2026-12-08). "Created" is the birth of its admin directory and "installed" is the
+//! install date ([`crate::install_epoch`]); both must be known, else the rules above apply
+//! unchanged. It is classified like a paused-repository worktree (`Unmanaged`, "not
+//! Tadpole's to manage"), so it drops out of the missed count and the attention list, and
+//! an earlier `Missed` row is withdrawn on the next pass. It stays in the inventory and is
+//! removable by the same rules as any other worktree.
+//!
+//! **A worktree that predates enrollment but not the install is `Missed`** like any other found-later one in
 //! an enabled repository. It was never created through the service, which is the fact this
 //! module reports; item 2.7r (adoption) is where "existing, so not expected" is worded.
 //!
@@ -75,6 +84,7 @@ use std::collections::{HashMap, VecDeque};
 use serde_json::{json, Value};
 use treepool_core::types::{Coverage, DelegateReason, PendingReason, RepoId};
 
+use crate::install_epoch;
 use crate::marker;
 use crate::reconcile::{Origin, PassReport};
 use crate::registry::{Registry, RegistryError, WorktreeId};
@@ -108,16 +118,35 @@ pub enum Why {
     FoundWhileEnabled,
     /// Found in Git, never through the shim, repository paused.
     FoundWhilePaused,
+    /// Found in Git, never through the shim, and created before Tadpole was installed
+    /// (the install date, [`crate::install_epoch`]): not Tadpole's to manage.
+    CreatedBeforeInstall,
+    /// Same, but newer than the install: made before this repository was added to Tadpole.
+    CreatedBeforeRepository,
 }
 
 /// What coverage a worktree gets from one observation, or `None` to leave it as it is.
 ///
 /// `current` is the coverage already stored; `marker` is the repository's enabled marker
 /// as the shim reads it (`None` for missing or unreadable).
+#[cfg(test)]
 pub fn classify(
     origin: &Origin,
     current: Coverage,
     marker: Option<marker::Marker>,
+) -> Option<(Coverage, Why)> {
+    classify_legacy(origin, current, marker, None)
+}
+
+/// [`classify`] with one more fact: `legacy`, the worktree was created before its
+/// repository's cutoff (the install date or the date the repository was added). A found-later legacy worktree is `Unmanaged` whatever the marker says, and an
+/// earlier `Missed` is withdrawn. Evidence of the shim (`Shim`, `Creating`) and the main
+/// checkout are unaffected by age.
+pub fn classify_legacy(
+    origin: &Origin,
+    current: Coverage,
+    marker: Option<marker::Marker>,
+    legacy: Option<install_epoch::Legacy>,
 ) -> Option<(Coverage, Why)> {
     match origin {
         Origin::Shim { .. } => Some((Coverage::Managed, Why::CreatedThroughShim)),
@@ -129,6 +158,16 @@ pub fn classify(
         )),
         Origin::Primary => Some((Coverage::Unmanaged, Why::PrimaryCheckout)),
         Origin::Unknown => None,
+        Origin::FoundLater if legacy.is_some() => match current {
+            Coverage::Unmanaged => None,
+            _ => Some((
+                Coverage::Unmanaged,
+                match legacy {
+                    Some(install_epoch::Legacy::BeforeRepository) => Why::CreatedBeforeRepository,
+                    _ => Why::CreatedBeforeInstall,
+                },
+            )),
+        },
         Origin::FoundLater => match (current, marker) {
             // Already classified as found-later: sticky.
             (Coverage::Missed | Coverage::Unmanaged, _) => None,
@@ -156,6 +195,7 @@ pub struct Change {
 /// made; a second call with the same report returns none.
 pub fn apply_pass(reg: &mut Registry, report: &PassReport) -> Result<Vec<Change>, RegistryError> {
     let mut changes = Vec::new();
+    let installed_at = reg.installed_at()?;
     for outcome in &report.repos {
         if outcome.raced || outcome.applied.is_none() {
             continue;
@@ -164,11 +204,23 @@ pub fn apply_pass(reg: &mut Registry, report: &PassReport) -> Result<Vec<Change>
             continue;
         };
         let marker = marker::read(&repo.common_dir);
+        let enrolled_at = reg.repo_enrolled_at(&repo.id)?;
         for obs in &outcome.worktrees {
             let Some(row) = reg.worktree(&obs.id)? else {
                 continue;
             };
-            let Some((to, why)) = classify(&obs.origin, row.coverage, marker) else {
+            // Only a found-later worktree is judged by age; its creation time and the
+            // dates must be known, or nothing changes.
+            let legacy = if matches!(obs.origin, Origin::FoundLater) {
+                install_epoch::legacy_kind(
+                    install_epoch::created_at(&repo.common_dir, &row.admin_id),
+                    installed_at,
+                    enrolled_at,
+                )
+            } else {
+                None
+            };
+            let Some((to, why)) = classify_legacy(&obs.origin, row.coverage, marker, legacy) else {
                 continue;
             };
             if to == row.coverage {

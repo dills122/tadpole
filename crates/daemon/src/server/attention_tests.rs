@@ -239,6 +239,101 @@ fn repo_counts_follow_a_change_in_the_worktrees() {
     assert_eq!(repo_counts(&server, &repo), list_counts(&server, &repo));
 }
 
+// ---- install date: worktrees made before Tadpole was installed ------------------
+
+#[test]
+fn worktrees_made_before_the_install_date_are_not_counted_but_stay_listed() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    sb.merged(&main, &sb.root.join("wts/done"), "done");
+    sb.dirty(&main, &sb.root.join("wts/dirty"), "dirty");
+    let server = sb.server();
+    let repo = enroll(&server, &main);
+    assert_eq!(repo_counts(&server, &repo), (1, 1));
+
+    // Tadpole was installed after both worktrees were made: the dirty one no longer counts
+    // as needing review (the clean merged one is still offered as ready) ...
+    server
+        .registry()
+        .set_installed_at_once(repos::now_secs() + 3600)
+        .unwrap();
+    assert_eq!(repo_counts(&server, &repo), (0, 1));
+    // ... but both are still listed, with their cleanup group, removable by the same rules.
+    assert_eq!(list_counts(&server, &repo), (1, 1));
+    let c = ok(&server, "cleanup.candidates", json!({"repo_id": repo}));
+    assert_eq!(c["candidates"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn worktrees_made_after_the_install_date_are_counted_as_before() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    sb.merged(&main, &sb.root.join("wts/done"), "done");
+    sb.dirty(&main, &sb.root.join("wts/dirty"), "dirty");
+    let server = sb.server();
+    let repo = enroll(&server, &main);
+    server
+        .registry()
+        .set_installed_at_once(repos::now_secs() - 3600)
+        .unwrap();
+    assert_eq!(repo_counts(&server, &repo), (1, 1));
+}
+
+#[test]
+fn a_worktree_made_before_its_repository_was_added_is_not_counted_either() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    sb.dirty(&main, &sb.root.join("wts/dirty"), "dirty");
+    let server = sb.server();
+    let repo = enroll(&server, &main);
+    // Installed long ago, but this repository was added an hour from now: its worktree
+    // (made now) predates that.
+    {
+        let mut reg = server.registry();
+        reg.set_installed_at_once(repos::now_secs() - 86_400)
+            .unwrap();
+        let id = RepoId::new(repo.clone());
+        reg.clear_enrolled_at_for_test(&id);
+        reg.set_enrolled_at_once(&id, repos::now_secs() + 3600)
+            .unwrap();
+    }
+    assert_eq!(repo_counts(&server, &repo), (0, 0));
+    assert_eq!(list_counts(&server, &repo), (1, 0), "still listed");
+}
+
+#[test]
+fn a_legacy_worktree_is_not_an_attention_item_even_before_a_pass_clears_its_miss() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    sb.add_worktree(&main, &sb.root.join("wts/old"), "old");
+    let server = sb.server();
+    let repo = enroll(&server, &main);
+    let (_conn, rx) = subscribe_attention(&server);
+    let id = {
+        let list = ok(&server, "worktrees.list", json!({"repo_id": repo}));
+        let row = list["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["kind"] == "linked")
+            .unwrap()
+            .clone();
+        WorktreeId::new(row["id"].as_str().unwrap())
+    };
+    // An old row still says `missed` (recorded by an earlier build).
+    server
+        .registry()
+        .set_coverage(&id, Coverage::Missed)
+        .unwrap();
+    server
+        .registry()
+        .set_installed_at_once(repos::now_secs() + 3600)
+        .unwrap();
+    server.refresh_attention();
+    assert!(attention_events(&rx).is_empty());
+    assert_eq!(status_attention(&server), json!([]));
+}
+
 #[test]
 fn a_paused_repository_counts_what_the_list_says_not_a_measured_zero() {
     let sb = Sandbox::new();
@@ -499,4 +594,30 @@ fn the_live_daemon_publishes_attention_after_a_pass_and_not_on_every_pass() {
     );
     let e = wait_for_event("the item clears when the worktree is gone");
     assert_eq!(e["params"]["attention"], json!([]));
+}
+
+// ---- the dates file the CLI reads ---------------------------------------------------
+
+#[test]
+fn enrolling_and_releasing_keep_the_dates_file_current() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let file = sb.root.join("db/epochs.json");
+    let server = sb.server().with_epochs_file(file.clone());
+    {
+        let mut reg = server.registry();
+        reg.set_installed_at_once(1_000).unwrap();
+    }
+    let repo = enroll(&server, &main);
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(v["installed_at"], 1_000);
+    let row = &v["repos"].as_array().unwrap()[0];
+    assert_eq!(row["id"], repo.as_str());
+    assert_eq!(row["name"], "proj");
+    // The unit-test clock dates every enrollment 0; production uses the real clock.
+    assert_eq!(row["enrolled_at"], 0);
+
+    ok(&server, "repos.remove", json!({"repo_id": repo}));
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(v["repos"].as_array().unwrap().is_empty());
 }
