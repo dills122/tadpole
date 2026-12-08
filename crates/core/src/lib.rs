@@ -3,6 +3,7 @@
 pub mod backend;
 pub mod classify;
 pub mod clone;
+pub mod deps;
 pub mod git;
 pub mod space;
 pub mod types;
