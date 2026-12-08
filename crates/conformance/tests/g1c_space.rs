@@ -1157,6 +1157,15 @@ fn key_of(ctx: &Ctx, pm: Pm, wt: &Path, subdir: &str, home: &Path) -> Option<Key
 // The scripts rule (design 4.5)
 // ---------------------------------------------------------------------------
 
+/// The two packages whose install scripts the owner allows (O2, answered
+/// 2026-12-08: "allow fsevents and esbuild scripts for the seed-clone re-run").
+/// Every other package that declares an install script is still refused.
+const ALLOWED_SCRIPT_PACKAGES: [&str; 2] = ["esbuild", "fsevents"];
+
+fn is_allowed_script_package(name: &str) -> bool {
+    ALLOWED_SCRIPT_PACKAGES.contains(&name)
+}
+
 #[derive(Default, Debug, PartialEq, Eq)]
 struct ScriptScan {
     packages: u64,
@@ -1164,15 +1173,39 @@ struct ScriptScan {
     with_install_script: u64,
     /// Packages that ship a `binding.gyp` (npm runs `node-gyp rebuild`).
     with_gyp: u64,
-    /// Packages refused by either.
+    /// Packages refused by either (the T0 rule).
     refused: u64,
+    /// Of those, the packages that are not on the allow-list (the NC-G2
+    /// policy refuses a tree when this is above zero).
+    refused_other: u64,
+    /// The allow-listed packages found with a script or a `binding.gyp`.
+    allowed: std::collections::BTreeSet<String>,
 }
 
 impl ScriptScan {
-    /// The rule: the tree is refused if any package is.
+    /// The T0 rule: the tree is refused if any package is.
     fn refuses(&self) -> bool {
         self.refused > 0
     }
+
+    /// The NC-G2 policy: refused if any package outside the allow-list is.
+    fn policy_refuses(&self) -> bool {
+        self.refused_other > 0
+    }
+}
+
+/// The package name of an installed directory: its directory name, with the
+/// scope when the parent is `@scope`. Equal to the `name` field or it is not
+/// trusted (an alias or a lookalike never reaches the allow-list).
+fn installed_name(p: &Path, json: Option<&Value>) -> Option<String> {
+    let dir = p.file_name()?.to_string_lossy().into_owned();
+    let parent = p.parent()?.file_name()?.to_string_lossy().into_owned();
+    let by_dir = if parent.starts_with('@') {
+        format!("{parent}/{dir}")
+    } else {
+        dir
+    };
+    (json?["name"].as_str() == Some(by_dir.as_str())).then_some(by_dir)
 }
 
 fn scan_package(p: &Path, out: &mut ScriptScan) {
@@ -1183,18 +1216,26 @@ fn scan_package(p: &Path, out: &mut ScriptScan) {
         return;
     }
     out.packages += 1;
-    let script = fs::read_to_string(p.join("package.json"))
+    let json = fs::read_to_string(p.join("package.json"))
         .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .is_some_and(|j| {
-            ["install", "preinstall", "postinstall"]
-                .iter()
-                .any(|k| j["scripts"].get(*k).is_some_and(|v| v.is_string()))
-        });
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let script = json.as_ref().is_some_and(|j| {
+        ["install", "preinstall", "postinstall"]
+            .iter()
+            .any(|k| j["scripts"].get(*k).is_some_and(|v| v.is_string()))
+    });
     let gyp = p.join("binding.gyp").is_file();
     out.with_install_script += u64::from(script);
     out.with_gyp += u64::from(gyp);
-    out.refused += u64::from(script || gyp);
+    if script || gyp {
+        out.refused += 1;
+        match installed_name(p, json.as_ref()).filter(|n| is_allowed_script_package(n)) {
+            Some(n) => {
+                out.allowed.insert(n);
+            }
+            None => out.refused_other += 1,
+        }
+    }
     scan_modules(&p.join("node_modules"), out);
 }
 
@@ -1235,6 +1276,146 @@ fn lockfile_install_scripts(text: &str) -> Option<(u64, u64)> {
         .filter(|(k, v)| !k.is_empty() && v["hasInstallScript"].as_bool() == Some(true))
         .count() as u64;
     Some((total, with))
+}
+
+/// The NC-G2 policy applied to an npm lockfile of version 2 or 3.
+#[derive(Default, Debug, PartialEq, Eq)]
+struct LockScan {
+    total: u64,
+    /// Packages marked `hasInstallScript`.
+    with_script: u64,
+    /// Of those, the ones that are not on the allow-list.
+    other: u64,
+    allowed: std::collections::BTreeSet<String>,
+}
+
+/// `None` for version 1 or text that is not a lockfile. An entry is
+/// allow-listed only if the last path component of its key is on the list and
+/// its `name` field, when there is one, says the same.
+fn lockfile_script_policy(text: &str) -> Option<LockScan> {
+    let j: Value = serde_json::from_str(text).ok()?;
+    let pk = j.get("packages")?.as_object()?;
+    let mut out = LockScan::default();
+    for (k, v) in pk.iter().filter(|(k, _)| !k.is_empty()) {
+        out.total += 1;
+        if v["hasInstallScript"].as_bool() != Some(true) {
+            continue;
+        }
+        out.with_script += 1;
+        let by_key = k.rsplit("node_modules/").next().unwrap_or("");
+        let named = v["name"].as_str().is_none_or(|n| n == by_key);
+        if named && is_allowed_script_package(by_key) {
+            out.allowed.insert(by_key.to_string());
+        } else {
+            out.other += 1;
+        }
+    }
+    Some(out)
+}
+
+/// Keys of every package directory (or link) under a `node_modules`, written
+/// as an npm lockfile writes them: `node_modules/a`, `node_modules/@s/b`,
+/// `node_modules/a/node_modules/c`.
+fn installed_package_keys(nm: &Path, prefix: &str, out: &mut std::collections::BTreeSet<String>) {
+    let Ok(rd) = fs::read_dir(nm) else { return };
+    let mut one = |dir_name: &str, p: &Path| {
+        let key = format!("{prefix}{dir_name}");
+        out.insert(key.clone());
+        if fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) {
+            installed_package_keys(
+                &p.join("node_modules"),
+                &format!("{key}/node_modules/"),
+                out,
+            );
+        }
+    };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        if name.starts_with('@') {
+            if let Ok(inner) = fs::read_dir(e.path()) {
+                for i in inner.flatten() {
+                    let n = format!("{name}/{}", i.file_name().to_string_lossy());
+                    one(&n, &i.path());
+                }
+            }
+        } else {
+            one(&name, &e.path());
+        }
+    }
+}
+
+/// Tadpole's lockfile-against-tree verifier (NC-G1): reads the lockfile text
+/// and the `node_modules` of `dir` and counts, never names: lockfile entries
+/// whose directory is missing (`missing`, or `missing_optional` for optional
+/// ones that this platform skips), installed versions that differ from the
+/// lockfile's, and installed packages the lockfile does not list. Read only.
+/// `None` when there is no version 2 or 3 lockfile to compare with.
+fn verify_lockfile_against_tree(lock_text: &str, dir: &Path) -> Option<Value> {
+    let j: Value = serde_json::from_str(lock_text).ok()?;
+    let pk = j.get("packages")?.as_object()?;
+    let (mut checked, mut missing, mut missing_optional, mut mismatch) = (0u64, 0u64, 0u64, 0u64);
+    let mut listed: std::collections::BTreeSet<String> = Default::default();
+    for (k, v) in pk {
+        // Keys of installed packages carry a `node_modules/` component;
+        // workspace sources and the root do not.
+        if !(k.starts_with("node_modules/") || k.contains("/node_modules/")) {
+            continue;
+        }
+        if k.starts_with("node_modules/") {
+            listed.insert(k.clone());
+        }
+        checked += 1;
+        let at = dir.join(k);
+        if fs::symlink_metadata(&at).is_err() {
+            if v["optional"].as_bool() == Some(true) {
+                missing_optional += 1;
+            } else {
+                missing += 1;
+            }
+            continue;
+        }
+        if v["link"].as_bool() == Some(true) {
+            continue;
+        }
+        if let Some(want) = v["version"].as_str() {
+            let have = fs::read_to_string(at.join("package.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                .and_then(|p| p["version"].as_str().map(str::to_string));
+            if have.as_deref() != Some(want) {
+                mismatch += 1;
+            }
+        }
+    }
+    let mut installed = Default::default();
+    installed_package_keys(&dir.join("node_modules"), "node_modules/", &mut installed);
+    let extraneous = installed.difference(&listed).count() as u64;
+    Some(json!({
+        "packages_in_lockfile": pk.len().saturating_sub(1),
+        "checked": checked,
+        "missing": missing,
+        "missing_optional": missing_optional,
+        "version_mismatch": mismatch,
+        "extraneous": extraneous,
+        "clean": missing == 0 && mismatch == 0 && extraneous == 0,
+    }))
+}
+
+/// The one command that runs the allow-listed install scripts: `npm rebuild`
+/// of exactly the named packages, offline. A name outside the allow-list is
+/// dropped before it reaches a command line.
+fn allowed_rebuild_argv(names: &[String]) -> Vec<String> {
+    let mut v = svec(&["npm", "rebuild", "--offline", "--no-audit", "--no-fund"]);
+    v.extend(
+        names
+            .iter()
+            .filter(|n| is_allowed_script_package(n))
+            .cloned(),
+    );
+    v
 }
 
 // ---------------------------------------------------------------------------
@@ -1324,18 +1505,9 @@ fn svec(a: &[&str]) -> Vec<String> {
 /// The check commands of design 4.4 for a package manager.
 fn check_commands(pm: Pm) -> Vec<Vec<String>> {
     match pm {
-        Pm::Npm => vec![
-            svec(&["npm", "ls", "--all", "--offline"]),
-            svec(&[
-                "npm",
-                "install",
-                "--offline",
-                "--ignore-scripts",
-                "--no-audit",
-                "--no-fund",
-                "--dry-run",
-            ]),
-        ],
+        // NC-G1: `npm ls` alone. `npm install --dry-run` is not read-only
+        // (it rewrote `.package-lock.json` on P4) and is not run.
+        Pm::Npm => vec![svec(&["npm", "ls", "--all", "--offline"])],
         Pm::Yarn => vec![svec(&["yarn", "check", "--integrity"])],
         _ => vec![],
     }
@@ -1373,13 +1545,7 @@ fn pm_check(ctx: &Ctx, pm: Pm, dir: &Path, tag: &str, profile: &str) -> (Value, 
     let mut verdicts = Vec::new();
     let mut changes = Vec::new();
     let nm = dir.join("node_modules");
-    // Exploratory variant, never part of the pre-registered run: only the
-    // first command (`npm ls`), without the dry-run install.
-    let first_only = std::env::var("TREEPOOL_G1C_CHECK").is_ok_and(|v| v == "first-only");
-    let commands: Vec<Vec<String>> = check_commands(pm)
-        .into_iter()
-        .take(if first_only { 1 } else { usize::MAX })
-        .collect();
+    let commands: Vec<Vec<String>> = check_commands(pm);
     for (i, argv) in commands.iter().enumerate() {
         let log = format!("check-{tag}-{i}.log");
         let shape_before = dir_shape(&nm);
@@ -1399,8 +1565,84 @@ fn pm_check(ctx: &Ctx, pm: Pm, dir: &Path, tag: &str, profile: &str) -> (Value, 
             "hidden_lockfile_size_after": fs::metadata(nm.join(".package-lock.json")).map(|m| m.len()).ok(),
         }));
     }
+    // NC-G1: Tadpole's own lockfile-against-tree verifier (npm). It reads the
+    // lockfile and the tree and writes nothing; its counts are part of the
+    // verdict, so a clone must give the same counts as the source.
+    if pm == Pm::Npm {
+        let shape_before = dir_shape(&nm);
+        let lock_before = mtime_nsec(&nm.join(".package-lock.json"));
+        let (v, t_cmd) = timed(|| {
+            fs::read_to_string(dir.join("package-lock.json"))
+                .ok()
+                .and_then(|t| verify_lockfile_against_tree(&t, dir))
+        });
+        verdicts.push(json!({"lockfile_verifier": v}));
+        changes.push(json!({
+            "command": "lockfile_verifier",
+            "time_command_only": t_cmd,
+            "shape_changed": dir_shape(&nm) != shape_before,
+            "hidden_lockfile_mtime_changed": mtime_nsec(&nm.join(".package-lock.json")) != lock_before,
+        }));
+    }
     fs::remove_dir_all(&scratch).ok();
     (Value::Array(verdicts), Value::Array(changes))
+}
+
+/// NC-G2: run the install scripts of the allow-listed packages that the tree
+/// has, and nothing else, by `npm rebuild` of those names, offline, inside the
+/// per-process sandbox profile (no network) with the real caches denied.
+/// Records what they produced: the exit status, the entries that changed
+/// anywhere in the tree and, for the allow-listed packages themselves, the
+/// files added or changed with their sizes. No script text, no census name.
+fn allowed_scripts_step(ctx: &Ctx, dir: &Path, tag: &str, profile: &str) -> Value {
+    let nm = dir.join("node_modules");
+    let scan = scan_scripts(&nm);
+    let names: Vec<String> = scan.allowed.iter().cloned().collect();
+    if names.is_empty() {
+        return json!({"ran": false, "packages": []});
+    }
+    let before = walk_tree(&nm, true);
+    let argv = allowed_rebuild_argv(&names);
+    let (code, t) = timed(|| {
+        run_profiled(
+            ctx,
+            &argv,
+            dir,
+            &format!("allowed-scripts-{tag}.log"),
+            Some(profile),
+        )
+    });
+    let after = walk_tree(&nm, true);
+    let in_allowed = |rel: &str| rel.split('/').any(is_allowed_script_package);
+    let old: HashMap<&str, &Entry> = before.iter().map(|e| (e.rel.as_str(), e)).collect();
+    let mut produced: Vec<Value> = Vec::new();
+    for e in &after {
+        let same = old.get(e.rel.as_str()).is_some_and(|o| {
+            o.kind == e.kind && o.size == e.size && o.hash == e.hash && o.link == e.link
+        });
+        if !same && e.kind != 'd' && in_allowed(&e.rel) {
+            let cut: Vec<&str> = e.rel.rsplit('/').take(2).collect();
+            produced.push(json!({
+                "what": if old.contains_key(e.rel.as_str()) { "changed" } else { "added" },
+                "file": cut.into_iter().rev().collect::<Vec<_>>().join("/"),
+                "kind": e.kind.to_string(), "size": e.size, "mode": e.mode,
+            }));
+        }
+    }
+    let kept: HashSet<&str> = after.iter().map(|e| e.rel.as_str()).collect();
+    let removed = before
+        .iter()
+        .filter(|e| !kept.contains(e.rel.as_str()))
+        .count();
+    produced.truncate(24);
+    json!({
+        "ran": true, "packages": names, "command": argv[1..].join(" "),
+        "network": "denied by the sandbox profile", "exit": code, "time": t,
+        "entries_before": before.len(), "entries_after": after.len(),
+        "entries_differing_anywhere_in_the_tree": count_diff(&before, &after, true),
+        "entries_removed": removed,
+        "produced_in_allowed_packages_first_24": produced,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1465,6 +1707,31 @@ struct Qualifying {
 fn go_rule(runs: &[Qualifying]) -> bool {
     let saving_enough = runs.iter().filter(|r| r.saving >= 0.5).count();
     saving_enough >= 2 && runs.iter().all(|r| r.invisible)
+}
+
+/// For npm: the lockfile verifier's `clean` flag in a verdict (every other
+/// package manager has no such verifier and is clean by definition).
+fn verifier_is_clean(pm: Pm, verdict: &Value) -> bool {
+    pm != Pm::Npm
+        || verdict.as_array().is_some_and(|a| {
+            a.iter()
+                .any(|v| v["lockfile_verifier"]["clean"].as_bool() == Some(true))
+        })
+}
+
+/// C2b, per command: no check command (the package manager's or the
+/// verifier) changed the tree's shape or the hidden lockfile's mtime, on the
+/// source or on any clone.
+fn no_check_changed_anything(source: &Value, clones: &[Value]) -> bool {
+    let clean = |changes: &Value| {
+        changes.as_array().is_some_and(|a| {
+            a.iter().all(|c| {
+                c["shape_changed"].as_bool() == Some(false)
+                    && c["hidden_lockfile_mtime_changed"].as_bool() == Some(false)
+            })
+        })
+    };
+    clean(source) && clones.iter().all(|c| clean(&c["check_changes"]))
 }
 
 fn timed<T>(f: impl FnOnce() -> T) -> (T, Value) {
@@ -1907,9 +2174,13 @@ fn seed_arm(r: &SeedRun) -> Value {
                            "network_used": true}),
         );
     }
+    // NC-G2: the scripts of the allow-listed packages run once on the source
+    // install (sandboxed, no network); every other install below does the
+    // same, so both arms pay for them alike.
+    let scan = scan_scripts(&src_nm);
+    let allowed_src = allowed_scripts_step(ctx, &src_dir, "src", &profile);
     let src_entries = walk_tree(&src_nm, true);
     let entry_count = src_entries.len();
-    let scan = scan_scripts(&src_nm);
     let (src_alloc, src_logical, src_files) = alloc_of(&src_nm, false);
     let tracked = tracked_files(r.scratch_home, src).unwrap_or_default();
     let tracked_rel: HashSet<String> = tracked.iter().map(|(p, _)| p.clone()).collect();
@@ -1951,7 +2222,11 @@ fn seed_arm(r: &SeedRun) -> Value {
         "node_modules_alloc_bytes": src_alloc,
         "scripts_scan": {"packages": scan.packages, "install_script": scan.with_install_script,
                          "binding_gyp": scan.with_gyp, "refused": scan.refused,
-                         "refused_by_rule": scan.refuses()},
+                         "refused_by_rule": scan.refuses(),
+                         "refused_other_than_allowed": scan.refused_other,
+                         "allowed_packages_with_scripts": scan.allowed,
+                         "refused_by_policy": scan.policy_refuses()},
+        "allowed_scripts_source": allowed_src,
         "target_ignored_by_git": ignored,
         "created_worktrees": made.len(),
         "network_used": true,
@@ -1965,6 +2240,7 @@ fn seed_arm(r: &SeedRun) -> Value {
 
     if r.arm == "plain" {
         let mut installs = Vec::new();
+        let mut allowed_runs: Vec<Value> = Vec::new();
         let mut failed = 0;
         for (i, d) in dirs.iter().enumerate() {
             let argv: Vec<String> = spec
@@ -1984,6 +2260,9 @@ fn seed_arm(r: &SeedRun) -> Value {
             });
             failed += usize::from(code != 0);
             installs.push(t);
+            let step = allowed_scripts_step(ctx, d, &format!("plain{i}"), &profile);
+            allowed_runs.push(json!({"ran": step["ran"], "exit": step["exit"],
+                "entries_differing": step["entries_differing_anywhere_in_the_tree"]}));
         }
         let installed_free = settled_free(vol);
         let w0_nm = dirs[0].join("node_modules");
@@ -1994,6 +2273,7 @@ fn seed_arm(r: &SeedRun) -> Value {
             "free_after": installed_free,
             "dependency_cost_bytes": created_free as i64 - installed_free as i64,
             "fresh_install_vs_source_differing_entries": fresh_vs_src,
+            "allowed_scripts_steps_of_the_added_worktrees": allowed_runs,
         });
         rec["valid"] = json!(failed == 0 && made.len() == n);
         rec["load1_end"] = json!(load1());
@@ -2074,6 +2354,7 @@ fn seed_arm(r: &SeedRun) -> Value {
     let mut outside_equal = true;
     let mut key_equal = true;
     let mut verdict_equal = true;
+    let mut verifier_clean = verifier_is_clean(spec.pm, &verdict_src);
     let mut identical_to_seed = true;
     let mut target_free = true;
     for (i, w) in made.iter().enumerate() {
@@ -2120,6 +2401,7 @@ fn seed_arm(r: &SeedRun) -> Value {
             });
         }
         verdict_equal &= verdict == verdict_src;
+        verifier_clean &= verifier_is_clean(spec.pm, &verdict);
         status_equal &= status_of(home, w) == status_before[i];
         outside_equal &= outside_digest(w) == outside_before[i];
         let clone_entries = walk_tree(&target, true);
@@ -2176,6 +2458,11 @@ fn seed_arm(r: &SeedRun) -> Value {
     } else {
         -1
     };
+    let allowed_fresh = if fresh_code == 0 {
+        allowed_scripts_step(ctx, &fresh_dir, "fresh", &profile)
+    } else {
+        Value::Null
+    };
     let fresh_entries = walk_tree(&fresh_dir.join("node_modules"), true);
     let w0_nm = dirs[0].join("node_modules");
     let w0_entries = walk_tree(&w0_nm, true);
@@ -2202,6 +2489,8 @@ fn seed_arm(r: &SeedRun) -> Value {
         "c2a_clone_equals_fresh_install": clone_vs_fresh == 0 && fresh_code == 0,
         "c2b_verdict_equals_capture_verdict": verdict_equal,
         "c2b_check_leaves_tree_unchanged": shape_unchanged_by_check,
+        "c2b_lockfile_verifier_clean_on_source_and_every_clone": verifier_clean,
+        "c2b_no_check_command_changed_the_tree_or_the_hidden_lockfile_mtime": no_check_changed_anything(&changes_src, &per),
         "c2c_hidden_lockfile_mtime_kept": spec.pm != Pm::Npm || (mt_src.is_some() && mt_src == lock_mtimes["clone_before_check"].as_array().map(|a| (a[0].as_i64().unwrap_or(-1), a[1].as_i64().unwrap_or(-1)))),
         "c2c_mtime_also_kept_through_the_check": spec.pm != Pm::Npm || lock_mtimes["clone_before_check"] == lock_mtimes["clone_after_check"],
         "c3a_key_equal_for_every_worktree": key_equal,
@@ -2222,6 +2511,8 @@ fn seed_arm(r: &SeedRun) -> Value {
         && checks["c2a_clone_equals_fresh_install"] == true
         && checks["c2b_verdict_equals_capture_verdict"] == true
         && checks["c2b_check_leaves_tree_unchanged"] == true
+        && checks["c2b_lockfile_verifier_clean_on_source_and_every_clone"] == true
+        && checks["c2b_no_check_command_changed_the_tree_or_the_hidden_lockfile_mtime"] == true
         && checks["c2c_hidden_lockfile_mtime_kept"] == true
         && checks["c3a_key_equal_for_every_worktree"] == true
         && checks["c3b_declared_dependencies_present_as_fresh"] == true
@@ -2277,6 +2568,10 @@ fn seed_arm(r: &SeedRun) -> Value {
                 "install-fresh2.log",
                 Some(SANDBOX_PROFILE),
             ) == 0
+            && {
+                allowed_scripts_step(ctx, &fresh2_dir, "fresh2", &profile);
+                true
+            }
             && run_profiled(
                 ctx,
                 &spec.build,
@@ -2307,6 +2602,7 @@ fn seed_arm(r: &SeedRun) -> Value {
         });
     }
     rec["fresh_install_exit"] = json!(fresh_code);
+    rec["allowed_scripts_fresh_install"] = allowed_fresh;
     rec["dependency_cost_bytes"] = json!(created_free as i64 - cloned_free as i64);
     rec["valid"] = json!(made.len() == n && fresh_code == 0 && check_ok);
     rec["load1_end"] = json!(load1());
@@ -2352,6 +2648,9 @@ fn scan_arm(spec: &RepoSpec, sizes: (u64, u64, u64), scratch_home: &Path, privat
         "packages": scan.packages, "install_script": scan.with_install_script,
         "binding_gyp": scan.with_gyp, "refused_packages": scan.refused,
         "refused_by_rule": scan.refuses(),
+        "refused_other_than_allowed": scan.refused_other,
+        "allowed_packages_with_scripts": scan.allowed,
+        "refused_by_policy": scan.policy_refuses(),
     }))
 }
 
@@ -2748,6 +3047,43 @@ fn record_g1c_scan() {
     fs::remove_dir_all(&home).ok();
 }
 
+/// (c, lockfile level) The NC-G2 policy on a directory of npm lockfiles
+/// (`TREEPOOL_G1C_LOCKS`, one `<label>.json` each, kept outside Git). Reads
+/// text only, runs nothing, uses no network. A record carries the label and
+/// counts; the allow-listed names are public (`esbuild`, `fsevents`).
+#[test]
+#[ignore = "measurement: reads a directory of lockfiles (outside Git)"]
+fn record_g1c_lockfile_policy() {
+    let Some(dir) = out_dir() else {
+        eprintln!("TREEPOOL_G1C_OUT is not set: nothing to write");
+        return;
+    };
+    let locks = PathBuf::from(std::env::var_os("TREEPOOL_G1C_LOCKS").expect("TREEPOOL_G1C_LOCKS"));
+    let mut files: Vec<PathBuf> = fs::read_dir(&locks)
+        .expect("lockfile directory")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    files.sort();
+    for f in files {
+        let label = f.file_stem().map(|s| s.to_string_lossy().into_owned());
+        let text = fs::read_to_string(&f).unwrap_or_default();
+        let rec = match lockfile_script_policy(&text) {
+            Some(l) => json!({
+                "line": "1c-nc-g2-lockfile", "label": label, "evaluable": true,
+                "packages": l.total, "marked_has_install_script": l.with_script,
+                "marked_other_than_allowed": l.other, "allowed_marked": l.allowed,
+                "refused_by_t0_rule": l.with_script > 0,
+                "refused_by_policy": l.other > 0,
+            }),
+            None => json!({"line": "1c-nc-g2-lockfile", "label": label, "evaluable": false}),
+        };
+        eprintln!("1c-nc-g2 {rec}");
+        append_jsonl(&dir, "lockfiles.jsonl", &rec);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Unit tests of the pure helpers
 // ---------------------------------------------------------------------------
@@ -3013,8 +3349,9 @@ fn every_check_command_is_offline_and_script_free() {
     for argv in check_commands(Pm::Npm) {
         assert!(argv.contains(&"--offline".to_string()), "{argv:?}");
     }
-    assert!(check_commands(Pm::Npm)[1].contains(&"--dry-run".to_string()));
-    assert!(check_commands(Pm::Npm)[1].contains(&"--ignore-scripts".to_string()));
+    // T0's second command (`npm install --dry-run`) is gone (NC-G1): it is not
+    // read-only. See `the_npm_check_is_read_only_ls_alone_and_never_an_install`.
+    assert_eq!(check_commands(Pm::Npm).len(), 1);
     // The design forbids the yarn install command as a check: it can write.
     assert_eq!(
         check_commands(Pm::Yarn),
@@ -3277,4 +3614,235 @@ fn bytes_are_split_into_tracked_dependencies_and_output() {
 fn the_volume_is_large_enough_for_the_copy_every_worktree_and_their_installs() {
     let mib = volume_mib_for(50 * MIB, 20 * MIB, 1500, 10, 300);
     assert!(mib >= 2048 + 150 + 26 * 13 + 11 * 600, "{mib}");
+}
+
+// ---------------------------------------------------------------------------
+// NC-G1 and NC-G2 (Gate 1c re-run, owner-authorized 2026-12-08)
+// ---------------------------------------------------------------------------
+
+fn write_pkg(nm: &Path, rel: &str, json: &str, gyp: bool) {
+    let p = nm.join(rel);
+    fs::create_dir_all(&p).unwrap();
+    fs::write(p.join("package.json"), json).unwrap();
+    if gyp {
+        fs::write(p.join("binding.gyp"), "{}").unwrap();
+    }
+}
+
+#[test]
+fn the_npm_check_is_read_only_ls_alone_and_never_an_install() {
+    // NC-G1: `npm install --dry-run` rewrote `.package-lock.json` on P4.
+    let cmds = check_commands(Pm::Npm);
+    assert_eq!(cmds, vec![svec(&["npm", "ls", "--all", "--offline"])]);
+    for argv in &cmds {
+        for banned in ["install", "ci", "i", "--dry-run", "rebuild", "update"] {
+            assert!(!argv.contains(&banned.to_string()), "{argv:?} has {banned}");
+        }
+    }
+}
+
+#[test]
+fn the_scripts_policy_allows_only_fsevents_and_esbuild() {
+    let d = scratch_dir("policy");
+    let nm = d.join("node_modules");
+    write_pkg(
+        &nm,
+        "fsevents",
+        r#"{"name":"fsevents","scripts":{"install":"node-gyp rebuild"}}"#,
+        true,
+    );
+    write_pkg(
+        &nm,
+        "esbuild",
+        r#"{"name":"esbuild","scripts":{"postinstall":"node install.js"}}"#,
+        false,
+    );
+    let s = scan_scripts(&nm);
+    assert_eq!(s.refused, 2, "the T0 rule still sees both: {s:?}");
+    assert!(s.refuses(), "the T0 rule is unchanged");
+    assert_eq!(s.refused_other, 0, "{s:?}");
+    assert!(!s.policy_refuses());
+    assert_eq!(
+        s.allowed.iter().cloned().collect::<Vec<_>>(),
+        ["esbuild", "fsevents"]
+    );
+    // Any other package that declares a script keeps the repository refused.
+    write_pkg(
+        &nm,
+        "core-js",
+        r#"{"name":"core-js","scripts":{"postinstall":"node x"}}"#,
+        false,
+    );
+    let s = scan_scripts(&nm);
+    assert_eq!((s.refused, s.refused_other), (3, 1), "{s:?}");
+    assert!(s.policy_refuses());
+    fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn the_allow_list_cannot_be_reached_by_a_lookalike_or_an_alias() {
+    let d = scratch_dir("lookalike");
+    let nm = d.join("node_modules");
+    // A package that merely contains the name, a scope, and a directory that
+    // is named fsevents but is another package.
+    write_pkg(
+        &nm,
+        "fsevents-extra",
+        r#"{"name":"fsevents-extra","scripts":{"install":"x"}}"#,
+        false,
+    );
+    write_pkg(
+        &nm,
+        "@evil/esbuild",
+        r#"{"name":"@evil/esbuild","scripts":{"install":"x"}}"#,
+        false,
+    );
+    write_pkg(
+        &nm,
+        "fsevents",
+        r#"{"name":"not-fsevents","scripts":{"install":"x"}}"#,
+        false,
+    );
+    let s = scan_scripts(&nm);
+    assert_eq!((s.refused, s.refused_other), (3, 3), "{s:?}");
+    assert!(s.allowed.is_empty());
+    assert!(s.policy_refuses());
+    fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn the_lockfile_policy_counts_the_packages_other_than_the_allowed_two() {
+    let only_allowed = r#"{"lockfileVersion":3,"packages":{
+        "":{"name":"root"},
+        "node_modules/a":{"version":"1"},
+        "node_modules/fsevents":{"version":"2","hasInstallScript":true,"optional":true},
+        "node_modules/vite/node_modules/esbuild":{"version":"0.2","hasInstallScript":true}}}"#;
+    let l = lockfile_script_policy(only_allowed).unwrap();
+    assert_eq!((l.total, l.with_script, l.other), (3, 2, 0), "{l:?}");
+    assert_eq!(
+        l.allowed.iter().cloned().collect::<Vec<_>>(),
+        ["esbuild", "fsevents"]
+    );
+    let mixed = r#"{"lockfileVersion":3,"packages":{
+        "node_modules/fsevents":{"hasInstallScript":true},
+        "node_modules/core-js":{"hasInstallScript":true},
+        "node_modules/@scope/esbuild":{"hasInstallScript":true},
+        "node_modules/x":{"name":"fsevents","hasInstallScript":true}}}"#;
+    let l = lockfile_script_policy(mixed).unwrap();
+    assert_eq!((l.with_script, l.other), (4, 3), "{l:?}");
+    assert!(lockfile_script_policy(r#"{"lockfileVersion":1,"dependencies":{}}"#).is_none());
+    assert!(lockfile_script_policy("not json").is_none());
+}
+
+#[test]
+fn the_lockfile_verifier_reads_the_tree_and_changes_nothing() {
+    let d = scratch_dir("verifier");
+    let nm = d.join("node_modules");
+    let lock = r#"{"lockfileVersion":3,"packages":{
+        "":{"name":"root"},
+        "node_modules/a":{"version":"1.0.0"},
+        "node_modules/@s/b":{"version":"2.0.0"},
+        "node_modules/a/node_modules/c":{"version":"3.0.0"},
+        "node_modules/opt":{"version":"1.0.0","optional":true},
+        "packages/w":{"name":"w","version":"1.0.0"},
+        "node_modules/w":{"resolved":"packages/w","link":true}}}"#;
+    write_pkg(&nm, "a", r#"{"name":"a","version":"1.0.0"}"#, false);
+    write_pkg(&nm, "@s/b", r#"{"name":"b","version":"2.0.0"}"#, false);
+    write_pkg(
+        &nm,
+        "a/node_modules/c",
+        r#"{"name":"c","version":"3.0.0"}"#,
+        false,
+    );
+    std::os::unix::fs::symlink("../packages/w", nm.join("w")).unwrap();
+    fs::create_dir_all(nm.join(".bin")).unwrap();
+    fs::write(nm.join(".package-lock.json"), "{}").unwrap();
+    let before = dir_shape(&nm);
+    let v = verify_lockfile_against_tree(lock, &d).unwrap();
+    assert_eq!(dir_shape(&nm), before, "the verifier reads only");
+    assert_eq!(v["missing"], 0, "{v}");
+    assert_eq!(v["missing_optional"], 1, "{v}");
+    assert_eq!(v["version_mismatch"], 0, "{v}");
+    assert_eq!(v["extraneous"], 0, "{v}");
+    assert_eq!(v["clean"], true);
+    assert_eq!(v["checked"], 5);
+
+    // A required package gone, one at another version, one the lockfile does
+    // not know.
+    fs::remove_dir_all(nm.join("@s")).unwrap();
+    write_pkg(&nm, "a", r#"{"name":"a","version":"1.0.1"}"#, false);
+    write_pkg(&nm, "stray", r#"{"name":"stray","version":"1.0.0"}"#, false);
+    let v = verify_lockfile_against_tree(lock, &d).unwrap();
+    assert_eq!(
+        (
+            v["missing"].as_u64(),
+            v["version_mismatch"].as_u64(),
+            v["extraneous"].as_u64()
+        ),
+        (Some(1), Some(1), Some(1)),
+        "{v}"
+    );
+    assert_eq!(v["clean"], false);
+    assert!(verify_lockfile_against_tree("{}", &d).is_none());
+    assert!(verify_lockfile_against_tree(r#"{"lockfileVersion":1}"#, &d).is_none());
+    assert!(!v.to_string().contains("stray"), "counts only, no names");
+    fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn only_fsevents_and_esbuild_scripts_run_and_only_by_name() {
+    assert_eq!(
+        allowed_rebuild_argv(&["esbuild".into(), "fsevents".into()]),
+        svec(&[
+            "npm",
+            "rebuild",
+            "--offline",
+            "--no-audit",
+            "--no-fund",
+            "esbuild",
+            "fsevents"
+        ])
+    );
+    // A name outside the allow-list never reaches the command.
+    assert_eq!(
+        allowed_rebuild_argv(&["esbuild".into(), "core-js".into()]),
+        svec(&[
+            "npm",
+            "rebuild",
+            "--offline",
+            "--no-audit",
+            "--no-fund",
+            "esbuild"
+        ])
+    );
+}
+
+#[test]
+fn a_check_that_changed_the_tree_or_the_hidden_lockfile_mtime_fails_c2b() {
+    let ok = json!([{"shape_changed": false, "hidden_lockfile_mtime_changed": false},
+                    {"command": "lockfile_verifier", "shape_changed": false,
+                     "hidden_lockfile_mtime_changed": false}]);
+    let touched = json!([{"shape_changed": false, "hidden_lockfile_mtime_changed": true}]);
+    let clone = |c: &Value| json!({"check_changes": c});
+    assert!(no_check_changed_anything(&ok, &[clone(&ok)]));
+    assert!(!no_check_changed_anything(&touched, &[clone(&ok)]));
+    assert!(!no_check_changed_anything(
+        &ok,
+        &[clone(&ok), clone(&touched)]
+    ));
+    assert!(!no_check_changed_anything(&json!(null), &[]));
+}
+
+#[test]
+fn the_verifier_must_report_clean_for_npm_and_is_not_asked_of_yarn() {
+    let clean = json!([{"exit": 0}, {"lockfile_verifier": {"clean": true}}]);
+    let dirty = json!([{"exit": 0}, {"lockfile_verifier": {"clean": false}}]);
+    let none = json!([{"exit": 0}, {"lockfile_verifier": null}]);
+    assert!(verifier_is_clean(Pm::Npm, &clean));
+    assert!(!verifier_is_clean(Pm::Npm, &dirty));
+    assert!(
+        !verifier_is_clean(Pm::Npm, &none),
+        "no lockfile to verify with"
+    );
+    assert!(verifier_is_clean(Pm::Yarn, &json!([{"exit": 0}])));
 }

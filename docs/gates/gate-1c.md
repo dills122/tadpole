@@ -2,6 +2,8 @@
 
 2026-12-07 · worker for Tier B item T0 · plan: [tier-b-dependency-sharing.md](../design/tier-b-dependency-sharing.md), section 7 (item T0 and its pre-registered rule) · authority: the owner's approval O5 = option (i) of 2026-12-07 (the package-manager store lives inside the disposable image, filled by one network fetch of lockfile-pinned packages per repository per image; extends the G1b / [S93](../sources.md) allowance) · parent: [gate-1b.md](gate-1b.md) · harness: [`g1c_space.rs`](../../crates/conformance/tests/g1c_space.rs) · raw data and summarizer: [`data/g1c/t0/`](data/g1c/t0/).
 
+**Update 2026-12-08:** the owner re-registered the rule and this measurement was re-run once. The result is in the [dated section at the end of this document](#2026-12-08-re-run-nc-g1-and-nc-g2-o2-answered). **The verdict below is kept as written and is not edited.**
+
 Labels: **[measured]** (a committed raw record), **[modeled]** (arithmetic on measured numbers), **[inferred]**, **[unverified]**. Repository labels are local to this document: `R1`, `R3`, `R4`, `R6` are the G1b repositories of the same names (pnpm); `C1` to `C15` are the 15 census candidates (11 of the census table and the 4 husky candidates); `S1` is census `C12` and `S2` is census `C5` (the two repositories with the spike's entry counts); `P1` to `P6` are public repositories, named below. Census repositories are never named.
 
 ## Verdict
@@ -189,3 +191,129 @@ python3 -I docs/gates/data/g1c/t0/summarize_g1c.py docs/gates/data/g1c/t0 > docs
 ```
 
 Raw data: [`seed-run1.jsonl`](data/g1c/t0/seed-run1.jsonl), [`seed-rerun.jsonl`](data/g1c/t0/seed-rerun.jsonl), [`p4-ls-only.jsonl`](data/g1c/t0/p4-ls-only.jsonl), [`pnpm.jsonl`](data/g1c/t0/pnpm.jsonl), [`scan.jsonl`](data/g1c/t0/scan.jsonl), [`host.jsonl`](data/g1c/t0/host.jsonl); generated tables: [`summary.md`](data/g1c/t0/summary.md).
+
+## 2026-12-08 re-run: NC-G1 and NC-G2, O2 answered
+
+2026-12-08 · worker for NC0/NC1 (measurement only) · authority: the owner's decision of 2026-12-08 recorded in [brief.md](../brief.md#2026-12-08-gate-1c-re-registered-o2-answered-allow-fsevents-and-esbuild-scripts-npm-check-made-read-only-t0-re-run-once): "allow fsevents and esbuild scripts for the seed-clone re-run" · corrected rule: [node-pnpm-engine.md, section 5.2](../design/node-pnpm-engine.md) (NC-G1, NC-G2) · harness: [`g1c_space.rs`](../../crates/conformance/tests/g1c_space.rs), extended, no T0 test weakened (one assertion that required the removed dry-run was replaced by its opposite, see below) · raw data and summarizer: [`data/g1c/nc/`](data/g1c/nc/) ([`summary.md`](data/g1c/nc/summary.md) is the generated output).
+
+Labels as above: **[measured]**, **[modeled]**, **[inferred]**, **[unverified]**. `C2`, `C5`, `C7`, `C10`, `C12` are census candidates (never named); `P1` to `P6` and the lockfile-only repositories are public.
+
+### Verdict
+
+**Go rule, numbers as registered 2026-12-07 and unchanged: GO.** At least 2 qualifying repositories save at least 50%, every invisibility check passes on every qualifying repository, the 64 MiB floor is met. [measured, one run, 2 pairs per repository]
+
+* **Qualifying (scripts policy passes, run through the seed arm): 7**: five public (P1 koa, P2 yargs, P3 commander, P4 jsdom, P6 pug) and **two census (C2, C7)**.
+* **Saving by free-space delta: 93.5% to 98.0%** on all 7; the gap between the arms (plain minus seed) is 171 to 901 MiB per repository, above the 64 MiB floor on all 7.
+* **Invisibility: every check passed in 14 of 14 pairs** (7 repositories, 2 pairs each), **including P4, which failed in T0**. The failing command is gone (NC-G1); nothing else changed on P4.
+* **What the verdict does not say.** NC-G2's second pass line, "**at least 3 census repositories** above the floor, or Line 4 is not evaluable", is **not met: 2 census repositories qualify (C2, C7)**. Line 4 therefore stays "not evaluable" through Tier B, as the Tier B design already says. The go rule as registered does not contain that line; it is reported here because NC-G2 names it.
+* **Not claimed:** any time. The machine load average was 4.5 to 52 while the seed runs were going (printed per run, `load1` in the records); no table of times is made. NC-G3 (quiet-machine time) is **not done**.
+
+### Eligibility under the NC-G2 policy (counts, lockfile and installed-tree level) [measured]
+
+Policy: refuse any package that declares `install`, `preinstall` or `postinstall`, or ships a `binding.gyp`, **except** `fsevents` and `esbuild` (exact package name; the scan trusts a directory only if its name and its `package.json` `name` agree, so a lookalike, a scoped package or an alias is not allowed; unit-tested).
+
+| | T0 rule (any script) | NC-G2 policy | Newly eligible |
+|---|---|---|---|
+| **Census, npm or yarn classic (5)** | 0 | **2** (C2, C7) | C2, C7 |
+| **Public (18 evaluated in T0)** | 5 | **9** | Leaflet, axios, backbone, marked |
+
+* **Census.** C2 and C7 (nested npm lockfiles): the lockfile marks 2 packages, `esbuild` and `fsevents`, nothing else, so both pass; both were then run. C12 (npm): the lockfile marks 8 packages, 5 of them not on the list, **refused**. C5 (yarn classic, installed tree scanned): 9 packages with a script, none on the list, **refused**. C10 (yarn classic, installed tree scanned): 2 packages with a script, 1 not on the list, **refused**; it also has submodules and delegates anyway.
+* **Public.** Lockfile level for the npm ones (`hasInstallScript`), installed-tree scan for the yarn classic ones. Now **eligible (9)**: koa, commander, yargs, jsdom, pug (all as in T0), plus Leaflet and axios (`fsevents` only), backbone (`fsevents` only) and marked (`esbuild` only). **Refused (9)**: mocha (1 other package), jquery (3), underscore (2), async (1), nodemailer (1), three.js (1), superagent (1), jshint (1), node-postgres (5, installed tree). Counts of packages other than the two allowed are in [`summary.md`](data/g1c/nc/summary.md).
+* **A caveat on the public lockfiles.** T0's 34-name probe did not record commits, so these 12 lockfiles were read again at the current `HEAD` of each default branch, on 2026-12-08 (blobless depth-1 clone, one blob read each). They may differ from T0's reading; the T0 counts for the same 12 were all "refused", and 8 of them still are. The commits read: mocha `2bf2b2c2a3886264f41fca4f832ff04c17ed881d`, jquery `1bb74a971d615351d3b9af62ef8a0f0e4b1a6286`, marked `8407ec18476adc18773f9b7ff76aa7c145a97dd9`, underscore `5c1e5f686f8500af9c9d15614ed60289d6d35d6b`, backbone `79ce81ea7c55ab440fc201c964fe44706e5c57ac`, async `3921e54bd0704157dbea238fdfcc0c3619abde1a`, Leaflet `d1ba354d1b9fd7c7436e45ac28ea44161b4f18d1`, nodemailer `5b2e8b47054ec6c29950ba4f566620193a9f5299`, three.js `b0de39fe2f7710777c0a4185a1f52bcc71ebc100`, axios `b91e6e4d7700a31f8c0c95afffee2f307cf4a2cc`, superagent `d26bf6ae1a181a00dc71b756d03e8120b92207c4`, jshint `0a5644f8f529e252e7dd0c0d54334ae435b13de0`. P1 to P6 were the T0 commits.
+* **Not re-evaluated:** the corpus manifest (CORPUS-1) lockfiles, and the other 16 of T0's 34 probe names (no lockfile, version 1 or berry).
+
+### Seed-clone arm, bytes [measured, median of 2 pairs]
+
+Free-space delta of the image, MiB; plain Git's 3 added worktrees each run `npm ci` or `yarn install --frozen-lockfile` (scripts off, offline from the in-image cache) followed by the same allow-listed script step as the source; the seed arm pays the capture clone once and then 3 clones.
+
+| Label | What | Entries | Plain: 3 installs | Seed: capture | Seed: 3 clones | Seed: total | **Saved** | All checks |
+|---|---|---|---|---|---|---|---|---|
+| C2 | census, nested npm | 16,277 | 921.6 | 5.3 | 15.7 | 21.0 | **97.7%** | 2 of 2 |
+| C7 | census, nested npm | 15,101 | 731.0 | 5.0 | 14.8 | 19.8 | **97.3%** | 2 of 2 |
+| P1 | koa, npm | 9,411 | 183.1 | 3.0 | 9.0 | 11.9 | **93.5%** | 2 of 2 |
+| P2 | yargs, npm | 10,915 | 388.3 | 3.5 | 10.5 | 14.0 | **96.4%** | 2 of 2 |
+| P3 | commander, npm | 4,817 | 311.8 | 1.6 | 4.8 | 6.4 | **98.0%** | 2 of 2 |
+| P4 | jsdom, npm | 10,612 | 270.5 | 2.2 | 10.2 | 12.4 | **95.4%** | **2 of 2** (T0: 0 of 2) |
+| P6 | pug, yarn classic workspace | 10,588 | 474.5 | 3.4 | 10.1 | 13.4 | **97.2%** | 2 of 2 |
+
+T0's figures for P1 to P6 (93.1, 96.2, 97.8, 94.8, 97.1%) agree with these within about 1 point. The census trees are about 2 to 5 times larger per worktree than the public ones (C2 307 MiB and C7 244 MiB, against 61 to 158 MiB). C2 and C7 have their lockfile in a nested directory, not at the repository root; the seed, the key and the checks work from that directory.
+
+### The checks, NC-G1 included [measured]
+
+Each cell: pairs passing of pairs run; every cell is 2 of 2.
+
+| Check | C2 | C7 | P1 | P2 | P3 | P4 | P6 |
+|---|---|---|---|---|---|---|---|
+| C1a status byte-equal | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| C1b outside `node_modules` byte-equal | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| C1c nothing new outside the deps directory and targets; real caches untouched | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| C2a clone = seed = source | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| C2a clone = an independent fresh install (script step included) | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| C2b verdict equals the capture verdict | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| C2b the check leaves the tree unchanged (shape hash) | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| **C2b lockfile-against-tree verifier clean on the source and every clone (npm; new)** | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 (not asked of yarn) |
+| **C2b no check command changed the tree or the hidden lockfile's mtime (new, per command)** | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| C2c hidden lockfile mtime kept by `clonefile` | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| C3a key equal for every new worktree | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| C3b declared dependencies present as in a fresh install | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| C4a checks ran with the real caches denied | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+
+* **NC-G1 as built.** The npm checks are `npm ls --all --offline` and Tadpole's own lockfile-against-tree verifier (harness code: it reads the lockfile and the tree and writes nothing; it counts missing required packages, missing optional ones that this platform skips, versions that differ, and installed packages the lockfile does not list; its `clean` flag means 0 required packages missing, 0 versions differing and 0 extra packages, and it was clean on the source and on every clone in all 10 npm pairs; the counts themselves are not in the records, only the flag). `npm install --dry-run` is **not run**. The harness records for every command (including the verifier) whether the tree's shape or the hidden lockfile's mtime changed: **none did, in any of the 14 pairs**. The T0 test `every_check_command_is_offline_and_script_free` asserted the dry-run's flags; it now asserts that the npm check list has one command, and a new test pins that it is `npm ls --all --offline` and never an install. The yarn classic check is unchanged (`yarn check --integrity`); **no yarn lockfile verifier was written** (P6 is checked as in T0).
+* **The T0 exploratory pair on P4 (`npm ls` alone) is now the rule, and it holds in 2 of 2 pairs.** [inferred, as in T0] the T0 failure was the dry-run rewriting `.package-lock.json`.
+
+### What the allow-listed scripts did [measured]
+
+For C2 and C7 the scan finds exactly one allow-listed package with a script in the installed tree: **`esbuild`**. The step runs `npm rebuild --offline --no-audit --no-fund esbuild` in the per-process `sandbox-exec` profile (outbound network denied except loopback, real caches denied, throwaway `HOME`, `env_clear`). It ran after the source install, after each plain-arm install and after each fresh install, so both arms pay for it.
+
+| Label | Exit | What it produced | Time (not claimable) |
+|---|---|---|---|
+| C2 | 0, in both pairs | 1 entry differs in the whole tree: `bin/esbuild` of the esbuild package, changed, 10,573,778 bytes (the package's native binary put in place of its launcher) | about 0.6 s |
+| C7 | 0, in both pairs | the same, 10,590,882 bytes | about 0.6 s |
+
+* Nothing was removed; no other entry changed. The clone of a seed with that file equals a fresh install with the step run (C2a, 2 of 2).
+* **`fsevents`: its script did not run, because the installed trees have none.** The lockfiles of C2 and C7 mark `fsevents` 2.3.3 as `hasInstallScript` (an optional dependency for `darwin`), but the installed package has neither an install script nor a `binding.gyp`, so the scan finds nothing to run. [measured: the scan; the reason, that the registry flag does not match the tarball, is inferred] **This is why lockfile level and tree level disagree on `fsevents`**, and why the policy is applied to the installed tree whenever there is one.
+* **A script the allow-list does not name never ran.** The command line is built from the allow-list, and a name outside it is dropped (unit-tested).
+* P1 to P4 and P6 have no allow-listed package with a script, so the step was a no-op there (`ran: false` in every record). The five public repositories were therefore measured exactly as in T0, apart from the check.
+
+### The repository's own build on seed clones [measured]
+
+| Label | Pairs | Exit clone / fresh | Output files | Differing | Two fresh installs differ by | Tracked files changed |
+|---|---|---|---|---|---|---|
+| P1 koa, `npm run build` | 2 | 0 / 0 | 1 | 0 | 0 | no |
+| P2 yargs, `npm run compile` | 2 | 0 / 0 | 40 | 0 | 0 | no |
+| P3 commander, `npm run check:type:ts` (a type check, 0 output files; proves little) | 2 | 0 / 0 | 0 | 0 | 0 | no |
+| P4 jsdom, `npm run prepare` | 2 | 0 / 0 | 331 | **4** | **4** | no |
+| P6 pug, `yarn build` | 2 | 0 / 0 | 8 | 0 | 0 | no |
+
+As in T0: no build behaved differently on a clone; P4's 4 differing files are the same count that two fresh installs produce (the build is not deterministic), and the fresh-against-fresh baseline now exists for all five. **Builds were not run for C2 and C7** (no build command was registered for them; census builds were not attempted in T0 either), so risk 3 is still evidenced on small public repositories, not on a census tree.
+
+### What ran, under which rules
+
+* **Safety, as in G1c:** disposable `hdiutil` APFS images (one per arm per pair per repository, 28 for the seed runs and 3 for the scans), per-process `sandbox-exec` for every install, check, script and build, `env_clear`, throwaway `HOME` and `TMPDIR`, in-image package caches, no secrets, no sudo, no global configuration change; the real `~/.npm`, `~/.yarn`, pnpm stores and caches are denied by the profile and were not read (C4a passed in every pair).
+* **One preflight fetch per repository per image:** the frozen, script-free install of the source checkout (`npm ci` or `yarn install --frozen-lockfile`, `--ignore-scripts`, caches in the image), without the sandbox, as in T0. That is the only network step of the measurement. **One run, no retries:** every record in `seed.jsonl` and `scan.jsonl` is from the one run; no pair was repeated or dropped (`summary.md`, "Skipped or invalid runs": none).
+* **Reads outside the images:** 12 blobless depth-1 clones of public repositories for their lockfiles, 6 depth-1 fetches of the T0 commits of P1 to P6, and `git show` of three census lockfiles (read only, `GIT_OPTIONAL_LOCKS=0`). Census originals were copied with `git clone --local --no-hardlinks`; nothing was built, installed or checked out in an original.
+* **Data hygiene:** the label map lived in a private directory outside Git and is deleted with the command logs at the end of the work. No record holds a name, path or line of output of a census repository. The diff and `data/g1c/nc/` were searched for the census repository names and the parent directory of the originals: no hit.
+
+### Not done
+
+* **NC-G3** (quiet-machine clone and hash time): not run; no time is claimed.
+* **NC-G2's scan for the source worktree's absolute path** (the design's "counts only" scan of the seed): not built; the owner's instruction for this re-run was the allow-list policy only.
+* **Three census repositories above the floor: not met (2).** Line 4 stays not evaluable.
+* **No census build, no heavy tree:** C2 and C7 are 15 to 16 thousand entries; the 60 and 143 thousand entry census trees (C12, C5) are refused by the policy.
+* **No yarn lockfile verifier**; no yarn berry, pnpm 12 as a seed, bun, Windows or Linux.
+* **No Tier B product item was started**, no production code, no frozen file.
+
+### Reproduce
+
+```sh
+# a map (tab separated, outside Git; columns in the harness header) with `seed` and `scan` rows,
+# and a directory of npm lockfiles named <label>.json for the lockfile-level policy
+TREEPOOL_G1C_REPOS=<map> TREEPOOL_G1C_PRIVATE=<dir outside Git> TREEPOOL_G1C_OUT=<dir> \
+  nice -n 10 cargo test --release -p treepool-conformance --test g1c_space \
+  record_g1c_scan -- --ignored --nocapture --test-threads=1
+TREEPOOL_G1C_PAIRS=2 (same variables) ... record_g1c_seed -- --ignored --nocapture --test-threads=1
+TREEPOOL_G1C_LOCKS=<dir> TREEPOOL_G1C_OUT=<dir> ... record_g1c_lockfile_policy -- --ignored --nocapture
+python3 -I docs/gates/data/g1c/nc/summarize_nc.py docs/gates/data/g1c/nc > docs/gates/data/g1c/nc/summary.md
+```
+
+Raw data: [`seed.jsonl`](data/g1c/nc/seed.jsonl), [`scan.jsonl`](data/g1c/nc/scan.jsonl), [`lockfiles.jsonl`](data/g1c/nc/lockfiles.jsonl), [`host.jsonl`](data/g1c/nc/host.jsonl); generated tables: [`summary.md`](data/g1c/nc/summary.md).
