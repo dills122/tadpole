@@ -237,3 +237,103 @@ fn the_seed_directories_are_read_only_and_owned_by_the_user() {
         assert!(fs::write(seed.join("tree/intruder"), "x").is_err());
     }
 }
+
+#[test]
+fn a_cancel_after_publication_rolls_back_instead_of_leaving_unchecked_directories() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // The flag trips while the directory is being published, before the check runs.
+    let fx = Fx::new(false);
+    let runner = TRunner::npm();
+    let new = fx.wt("wt1");
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let hooked = Hooked {
+        before_publish: Some((0, Box::new(move || flag.store(true, Ordering::SeqCst)))),
+        ..Hooked::default()
+    };
+    let mut e = engine(&fx, &runner);
+    e.ops = &hooked;
+    e.cancel = Some(&cancel);
+    let before = snap(&new);
+    let o = e.run(&new, Some(&fx.source));
+    match &o {
+        Outcome::RolledBack { reason, report } => {
+            assert_eq!(reason.code(), "cancelled");
+            assert_eq!((report.removed, report.left_in_place), (1, 0));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        snap(&new),
+        before,
+        "the worktree is as plain creation left it"
+    );
+    assert!(fx.stage_entries().is_empty());
+}
+
+#[test]
+fn a_cancel_between_two_publications_keeps_the_complete_first_directory() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let fx = Fx::new(false);
+    fs::remove_dir_all(&fx.source).unwrap();
+    workspace_project(&fx.source);
+    workspace_install(&fx.source);
+    let new = fx.dir.path().canonicalize().unwrap().join("wt1");
+    workspace_project(&new);
+    let runner = TRunner::npm();
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let hooked = Hooked {
+        before_publish: Some((0, Box::new(move || flag.store(true, Ordering::SeqCst)))),
+        ..Hooked::default()
+    };
+    let mut e = engine(&fx, &runner);
+    e.ops = &hooked;
+    e.cancel = Some(&cancel);
+    let o = e.run(&new, Some(&fx.source));
+    assert!(
+        matches!(
+            o,
+            Outcome::PublishedPartial {
+                published: 1,
+                of: 2,
+                ..
+            }
+        ),
+        "{o:?}"
+    );
+    let t = ["node_modules".to_string()];
+    assert_eq!(
+        hash::shape(&new, &t, false).unwrap().hash,
+        hash::shape(&fx.source, &t, true).unwrap().hash
+    );
+    assert!(!new.join("packages/a/node_modules").exists());
+}
+
+#[test]
+fn a_failed_check_is_still_rolled_back_when_the_cancel_came_during_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let fx = Fx::new(false);
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let mut runner = TRunner::npm();
+    runner.check = Box::new(move |cwd| {
+        if cwd.ends_with("src") {
+            return crate::deps::pm::PmOutput::ok("x@1\n");
+        }
+        flag.store(true, Ordering::SeqCst);
+        crate::deps::pm::PmOutput {
+            status: Some(1),
+            stdout: "invalid: x\n".into(),
+            stderr: String::new(),
+            timed_out: false,
+        }
+    });
+    let new = fx.wt("wt1");
+    let before = snap(&new);
+    let mut e = engine(&fx, &runner);
+    e.cancel = Some(&cancel);
+    let o = e.run(&new, Some(&fx.source));
+    assert_eq!(code_of(&o), "pm_check_failed", "{o:?}");
+    assert_eq!(snap(&new), before);
+}

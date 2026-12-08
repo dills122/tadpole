@@ -240,6 +240,27 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
+    /// Only the kill harness. Used once something is published: from then on a cancel or an
+    /// expired budget must lead to a rollback decision, never to an abort that leaves
+    /// directories behind under a "refused" outcome.
+    fn kill(&self, name: &'static str) -> Flow<()> {
+        if self.points.at(name) {
+            return Err(Stop::Killed);
+        }
+        Ok(())
+    }
+
+    /// Why the run should stop now, if it should (cancel flag, then budget).
+    fn stop_reason(&self) -> Option<Reason> {
+        if self.cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            Some(Reason::Cancelled)
+        } else if self.deadline.is_some_and(|d| Instant::now() >= d) {
+            Some(Reason::BudgetExceeded)
+        } else {
+            None
+        }
+    }
+
     fn log(&self, mut ev: Event, started: Instant) {
         ev.ms = started.elapsed().as_millis() as u64;
         let _ = events::append(
@@ -703,7 +724,19 @@ impl<'a> Engine<'a> {
         self.check_targets_free(project, &marker.targets)?;
         let mut published: Vec<Published> = Vec::new();
         for (t, from) in &staged {
-            self.step("materialize:publish")?;
+            if published.is_empty() {
+                self.step("materialize:publish")?;
+            } else {
+                self.kill("materialize:publish")?;
+                if self.stop_reason().is_some() {
+                    // What is published is complete and valid; the rest is discarded.
+                    return Ok(Outcome::PublishedPartial {
+                        key: key_hex,
+                        published: published.len() as u64,
+                        of: marker.targets.len() as u64,
+                    });
+                }
+            }
             let to = project.join(t);
             match self.ops.rename_excl(from, &to) {
                 Ok(()) => {
@@ -736,7 +769,11 @@ impl<'a> Engine<'a> {
         }
 
         // The read-only check: same verdict as on the source, and it changed nothing.
-        self.step("materialize:check")?;
+        self.kill("materialize:check")?;
+        if let Some(reason) = self.stop_reason() {
+            // Unchecked directories are not left behind: roll back what nothing touched.
+            return self.rolled_back(op, &published, reason);
+        }
         let verdict = match run_check(self.runner, env, project, key.pm) {
             Ok(v) => v,
             Err(r) => return self.rolled_back(op, &published, Reason::Pm(r)),
@@ -765,7 +802,7 @@ impl<'a> Engine<'a> {
     }
 
     fn rolled_back(&self, op: &Op, published: &[Published], reason: Reason) -> Flow<Outcome> {
-        self.step("materialize:rollback")?;
+        self.kill("materialize:rollback")?;
         let report = verify::rollback(op, published);
         Ok(Outcome::RolledBack { reason, report })
     }
