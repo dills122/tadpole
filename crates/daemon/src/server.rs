@@ -8,9 +8,9 @@
 //! no real handler yet answers with a typed not-implemented error ([`RpcError::not_implemented`]),
 //! never a made-up success. Real handlers: `settings.get`, `settings.set`, `events.subscribe`,
 //! and (item 2.2b, in `repos.rs`) `repos.list`, `repos.enroll`, `repos.pause`, `repos.resume`,
-//! `repos.remove`, `worktrees.list`, `worktrees.inspect` and `diagnostics.status`. Removal
-//! and cleanup (`worktrees.remove`, `worktrees.forceRemove`, `cleanup.*`) wait for the
-//! removal phase.
+//! `repos.remove`, `worktrees.list`, `worktrees.inspect` and `diagnostics.status`, and
+//! (item WIRE-1, in `removal.rs`) `worktrees.remove`, `worktrees.forceRemove`,
+//! `cleanup.candidates` and `cleanup.remove`. All 15 methods now have a handler.
 //!
 //! **Events.** `events.subscribe` registers a subscription on the connection. Each
 //! notification carries the subscription id and a strictly increasing `seq`. Every
@@ -41,6 +41,10 @@ use crate::registry::{Registry, RegistryError, RepoSettingsChange, SettingsChang
 
 mod live;
 pub use live::LiveConfig;
+mod removal;
+pub use removal::RemovalEnv;
+#[cfg(test)]
+mod removal_tests;
 mod repos;
 #[cfg(test)]
 mod repos_tests;
@@ -393,10 +397,13 @@ const HANDLERS: [(&str, Option<Handler>); 15] = [
     ("repos.remove", Some(Server::repos_remove)),
     ("worktrees.list", Some(Server::worktrees_list)),
     ("worktrees.inspect", Some(Server::worktrees_inspect)),
-    ("worktrees.remove", None),
-    ("worktrees.forceRemove", None),
-    ("cleanup.candidates", None),
-    ("cleanup.remove", None),
+    ("worktrees.remove", Some(Server::worktrees_remove)),
+    (
+        "worktrees.forceRemove",
+        Some(Server::worktrees_force_remove),
+    ),
+    ("cleanup.candidates", Some(Server::cleanup_candidates)),
+    ("cleanup.remove", Some(Server::cleanup_remove)),
     ("settings.get", Some(Server::settings_get)),
     ("settings.set", Some(Server::settings_set)),
     ("diagnostics.status", Some(Server::diagnostics_status)),
@@ -657,6 +664,8 @@ pub struct Server {
     observed: Arc<Mutex<live::Observed>>,
     /// The running reconcile loop and spool watcher, once `start_live` has run.
     live: std::sync::OnceLock<live::Live>,
+    /// How removal and cleanup run, and the force reviews they keep (removal.rs).
+    removal: removal::RemovalState,
     next_conn: Mutex<u64>,
     queue: usize,
 }
@@ -686,6 +695,7 @@ impl Server {
             hub: Arc::new(Mutex::new(Hub::new(queue))),
             observed: Arc::default(),
             live: std::sync::OnceLock::new(),
+            removal: removal::RemovalState::default(),
             next_conn: Mutex::new(1),
             queue,
         }
@@ -697,6 +707,16 @@ impl Server {
     #[allow(dead_code)] // Used by tests; the daemon binary takes the default.
     pub fn with_enroller(mut self, enroller: Enroller) -> Self {
         self.enroller = enroller;
+        self
+    }
+
+    /// Run the removal engines with `env` instead of the daemon's own (the caller's Git
+    /// environment and the real idle detector). Tests pass a scrubbed Git and a fixed
+    /// idle answer.
+    #[must_use]
+    #[allow(dead_code)] // Used by tests; the daemon binary takes the default.
+    pub fn with_removal_env(mut self, env: RemovalEnv) -> Self {
+        self.removal = removal::RemovalState::with_env(env);
         self
     }
 

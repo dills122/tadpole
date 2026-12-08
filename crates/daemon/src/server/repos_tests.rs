@@ -461,9 +461,12 @@ fn a_marker_that_cannot_be_written_leaves_pause_and_remove_unchanged() {
         err_kind(&server, "repos.pause", json!({"repo_id": id})),
         "internal_error"
     );
+    // `repos.remove` goes through `leave::leave` (item 2.9), which cannot read the
+    // operation journal under the blocked marker directory and refuses as busy: it fails
+    // closed and changes nothing, which is what this test pins.
     assert_eq!(
         err_kind(&server, "repos.remove", json!({"repo_id": id})),
-        "internal_error"
+        "busy"
     );
     let list = ok(&server, "repos.list", json!({}));
     assert_eq!(
