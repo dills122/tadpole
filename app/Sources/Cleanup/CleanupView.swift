@@ -1,5 +1,6 @@
 import SwiftUI
 import TreepoolClient
+import TreepoolUI
 
 /// The cleanup screen. Selecting and previewing delete nothing; only the confirm button
 /// in the review step does, and it says so.
@@ -14,9 +15,9 @@ public struct CleanupView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             if let e = model.loadError {
-                Label(e, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                InlineBanner(tone: .caution, message: e)
             }
             switch model.phase {
             case .list:
@@ -26,21 +27,29 @@ public struct CleanupView: View {
                         onToggle: { model.toggle($0) }, onSelectGroup: { model.selectGroup($0) },
                         onClear: { model.clearSelection() }, onReview: { Task { await model.review() } })
                 } else if model.loadError == nil {
-                    Text("Loading cleanup candidates").foregroundStyle(.secondary)
+                    progress("Loading cleanup candidates")
                 }
             case .previewing:
-                Text("Checking what would be removed. Nothing is deleted.").foregroundStyle(.secondary)
+                progress("Checking what would be removed. Nothing is deleted.")
             case .reviewing(let review):
                 CleanupReviewView(
                     review: review, onConfirm: { Task { await model.confirm() } }, onCancel: { model.cancel() })
             case .removing:
-                Text("Removing").foregroundStyle(.secondary)
+                progress("Removing")
             case .finished(let outcome):
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(outcome.message).font(.caption).textSelection(.enabled)
+                VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                    Text(outcome.message).font(UIType.font(.body)).uiWrapping().textSelection(.enabled)
                     Button("Done") { Task { await model.dismissOutcome() } }
                 }
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func progress(_ words: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+            ProgressView().controlSize(.small)
+            Text(words).font(UIType.font(.body)).foregroundStyle(.secondary).uiWrapping()
         }
     }
 }
@@ -66,30 +75,37 @@ public struct CleanupListView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(CleanupPresentation.estimateNotice).font(.caption2).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
+            Text(CleanupPresentation.estimateNotice).uiExplanation()
             if presentation.groups.isEmpty {
-                Text(presentation.emptyText).foregroundStyle(.secondary)
+                Text(presentation.emptyText).uiExplanation()
             } else {
-                Text(presentation.totalText).font(.caption)
+                Text(presentation.totalText).font(UIType.font(.body)).uiWrapping().frame(maxWidth: .infinity, alignment: .leading)
                 ForEach(presentation.groups) { g in
-                    HStack {
-                        Text(g.title).font(.body.weight(.medium))
-                        Spacer(minLength: 0)
-                        if g.group == .readyToRemove, g.rows.contains(where: \.selectable) {
-                            Button("Select all ready") { onSelectGroup(.readyToRemove) }.font(.caption)
+                    VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                        HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+                            UISectionHeading(g.title)
+                            if g.group == .readyToRemove, g.rows.contains(where: \.selectable) {
+                                Button("Select all ready") { onSelectGroup(.readyToRemove) }
+                                    .buttonStyle(.bordered).controlSize(.small)
+                            }
                         }
+                        ForEach(g.rows) { CleanupRowView(row: $0, onToggle: onToggle) }
                     }
-                    ForEach(g.rows) { CleanupRowView(row: $0, onToggle: onToggle) }
                 }
-                HStack {
-                    Text(presentation.selectionText).font(.caption).foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                    Button("Clear") { onClear() }.font(.caption).disabled(!presentation.canReview)
-                    Button("Review removal…") { onReview() }.disabled(!presentation.canReview)
+                Divider()
+                VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                    Text(presentation.selectionText).font(UIType.font(.callout)).foregroundStyle(.secondary).uiWrapping()
+                    HStack(spacing: UISpacing.betweenRows) {
+                        Spacer(minLength: 0)
+                        Button("Clear") { onClear() }.disabled(!presentation.canReview)
+                        Button("Review removal…") { onReview() }
+                            .buttonStyle(.borderedProminent).disabled(!presentation.canReview)
+                    }
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -98,18 +114,21 @@ struct CleanupRowView: View {
     let onToggle: (String) -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .top, spacing: UISpacing.betweenRows) {
             Toggle("", isOn: Binding(get: { row.isSelected }, set: { _ in onToggle(row.id) }))
                 .labelsHidden().disabled(!row.selectable)
                 .accessibilityLabel("Select \(row.title)")
-            VStack(alignment: .leading, spacing: 1) {
-                Text(row.title).font(.body.weight(.medium)).lineLimit(1)
-                Text(row.path).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                Text(row.reasonsText).font(.caption).foregroundStyle(.secondary)
-                Text(row.reclaimText).font(.caption)
-                if let n = row.selectionNote { Text(n).font(.caption2).foregroundStyle(.orange) }
+                .frame(width: UIShape.iconColumn, alignment: .center)
+            VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+                Text(row.title).font(UIType.font(.body).weight(.medium)).uiPathLine()
+                Text(row.path).font(UIType.font(.path)).foregroundStyle(.secondary).uiPathLine()
+                Text(row.reasonsText).font(UIType.font(.callout)).foregroundStyle(.secondary).uiWrapping()
+                Text(row.reclaimText).font(UIType.font(.callout)).uiWrapping()
+                if let n = row.selectionNote { Text(n).font(UIType.font(.callout)).foregroundStyle(.orange).uiWrapping() }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.vertical, UISpacing.scale[0])
     }
 }
 
@@ -126,17 +145,17 @@ public struct CleanupReviewView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(review.headline).font(.body.weight(.medium))
-            ForEach(review.willRemove) { Text($0.text).font(.caption).textSelection(.enabled) }
-            if let e = review.estimateText { Text(e).font(.caption) }
+        VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+            UISectionHeading(review.headline)
+            ForEach(review.willRemove) { Text($0.text).font(UIType.font(.callout)).uiWrapping().textSelection(.enabled) }
+            if let e = review.estimateText { Text(e).font(UIType.font(.callout)).uiWrapping() }
             if !review.wontRemove.isEmpty {
-                Text("Would not be removed:").font(.caption.weight(.medium))
-                ForEach(review.wontRemove) { Text($0.text).font(.caption).foregroundStyle(.orange) }
+                Text("Would not be removed:").font(UIType.font(.callout).weight(.medium))
+                ForEach(review.wontRemove) { Text($0.text).font(UIType.font(.callout)).foregroundStyle(.orange).uiWrapping() }
             }
-            Text("Branches are kept. Removing a worktree deletes its folder and the files in it.")
-                .font(.caption2).foregroundStyle(.secondary)
-            HStack {
+            Text("Branches are kept. Removing a worktree deletes its folder and the files in it.").uiExplanation()
+            HStack(spacing: UISpacing.betweenRows) {
+                Spacer(minLength: 0)
                 Button("Cancel") { onCancel() }
                 Button("Remove \(review.willRemove.count) worktree\(review.willRemove.count == 1 ? "" : "s")", role: .destructive) {
                     onConfirm()
@@ -144,5 +163,6 @@ public struct CleanupReviewView: View {
                 .disabled(!review.canConfirm)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

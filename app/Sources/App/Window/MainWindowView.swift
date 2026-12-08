@@ -78,7 +78,7 @@ private struct DialogSheet<Content: View>: View {
         BoundedScroll(maxHeight: 600) {
             content().frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(UISpacing.popoverInset)
+        .padding(UISpacing.windowInset)
         .frame(width: 520)
         .interactiveDismissDisabled()
     }

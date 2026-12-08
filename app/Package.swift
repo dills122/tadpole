@@ -21,19 +21,19 @@ let package = Package(
         // Item 3.1: models, daemon client and launch agent registration (no UI).
         .target(name: "TreepoolClient", path: "Sources/Client"),
         // Item 3.2: All repositories view and its presentation model.
-        .target(name: "TreepoolRepos", dependencies: ["TreepoolClient"], path: "Sources/Repos"),
+        .target(name: "TreepoolRepos", dependencies: ["TreepoolClient", "TreepoolUI"], path: "Sources/Repos"),
         // Item 3.3: repository and worktree view and its presentation model.
-        .target(name: "TreepoolWorktrees", dependencies: ["TreepoolClient", "TreepoolRepos"], path: "Sources/Worktrees"),
+        .target(name: "TreepoolWorktrees", dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolUI"], path: "Sources/Worktrees"),
         // Item 3.4: enroll, pause, resume, remove dialogs and honest launcher coverage wording.
-        .target(name: "TreepoolEnroll", dependencies: ["TreepoolClient", "TreepoolRepos"], path: "Sources/Enroll"),
+        .target(name: "TreepoolEnroll", dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolUI"], path: "Sources/Enroll"),
         // Item 4.6: space screen (ignored bytes by directory, package manager detection).
-        .target(name: "TreepoolSpace", dependencies: ["TreepoolClient", "TreepoolRepos"], path: "Sources/Space"),
+        .target(name: "TreepoolSpace", dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolUI"], path: "Sources/Space"),
         // Item 4.6: cleanup screen over cleanup.candidates and cleanup.remove.
-        .target(name: "TreepoolCleanup", dependencies: ["TreepoolClient", "TreepoolRepos"], path: "Sources/Cleanup"),
+        .target(name: "TreepoolCleanup", dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolUI"], path: "Sources/Cleanup"),
         // Item 5.5: removal screens, the single-worktree flow and the separate force flow.
-        .target(name: "TreepoolRemove", dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolEnroll"], path: "Sources/Remove"),
+        .target(name: "TreepoolRemove", dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolEnroll", "TreepoolUI"], path: "Sources/Remove"),
         // Item 3.5: settings and attention (low space, inactivity, paused, service and shim guidance).
-        .target(name: "TreepoolSettings", dependencies: ["TreepoolClient", "TreepoolRepos"], path: "Sources/Settings"),
+        .target(name: "TreepoolSettings", dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolUI"], path: "Sources/Settings"),
         // Item UI-0: type styles, spacing, status chips, empty state and banner shared by every
         // screen (docs/design/app-ui.md 4.3 and 4.4). Reads the daemon enums, owns no state.
         .target(name: "TreepoolUI", dependencies: ["TreepoolClient"], path: "Sources/UI"),
@@ -75,13 +75,13 @@ let package = Package(
         ),
         .testTarget(
             name: "TreepoolReposTests",
-            dependencies: ["TreepoolRepos", "TreepoolClient"],
+            dependencies: ["TreepoolRepos", "TreepoolClient", "TreepoolUI"],
             path: "Tests/TreepoolReposTests",
             exclude: ["Snapshots"]
         ),
         .testTarget(
             name: "TreepoolWorktreesTests",
-            dependencies: ["TreepoolWorktrees", "TreepoolClient"],
+            dependencies: ["TreepoolWorktrees", "TreepoolClient", "TreepoolUI"],
             path: "Tests/TreepoolWorktreesTests",
             exclude: ["Snapshots"]
         ),

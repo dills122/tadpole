@@ -1,5 +1,6 @@
 import SwiftUI
 import TreepoolClient
+import TreepoolUI
 
 /// Settings and attention. Attention comes first: those are the things to act on.
 public struct SettingsScreen: View {
@@ -8,12 +9,12 @@ public struct SettingsScreen: View {
     public init(model: SettingsModel) { self.model = model }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             if let e = model.loadError {
-                Label(e, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                InlineBanner(tone: .caution, message: e)
             }
             if let e = model.changeError {
-                Label(e, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                InlineBanner(tone: .caution, message: e)
             }
             if model.hasLoaded {
                 SettingsContentView(
@@ -22,20 +23,29 @@ public struct SettingsScreen: View {
                     onMode: { m in Task { await model.setLowSpaceMode(m) } },
                     onMinimum: { id, g in Task { await model.setMinimum(volumeId: id, gigabytes: g) } })
             } else if model.loadError == nil {
-                Text("Loading settings").foregroundStyle(.secondary)
+                HStack(spacing: UISpacing.betweenRows) {
+                    ProgressView().controlSize(.small)
+                    Text("Loading settings").font(UIType.font(.body)).foregroundStyle(.secondary)
+                }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
 /// The pure content, so a render test needs no model or daemon.
 public struct SettingsContentView: View {
+    /// The widest the form gets in the window (docs/design/app-ui.md 4.2: a readable line length).
+    static let maxWidth: CGFloat = 640
+
     let presentation: SettingsPresentation
     let onInactivityDays: (Int) -> Void
     let onMode: (LowSpaceMode) -> Void
     let onMinimum: (String, Int?) -> Void
 
-    @State private var daysText = ""
+    /// What is typed. A field starts with the saved value in it, so it reads as editable; its button
+    /// is enabled only when the text differs from what is saved and is a whole number.
+    @State private var daysText: String?
     @State private var minimumText: [String: String] = [:]
 
     public init(
@@ -50,7 +60,7 @@ public struct SettingsContentView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             attention
             Divider()
             lowSpace
@@ -65,65 +75,104 @@ public struct SettingsContentView: View {
                 section("Tadpole service", ServiceGuidance.start + " " + ServiceGuidance.stop)
             }
         }
+        .frame(maxWidth: Self.maxWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func section(_ title: String, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.body.weight(.medium))
-            Text(text).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-        }
+        UISection(title) { Text(text).uiExplanation().textSelection(.enabled) }
     }
 
     private var attention: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(presentation.attention.isEmpty ? "Nothing needs your attention." : "Needs your attention")
-                .font(.body.weight(.medium))
+        UISection(presentation.attention.isEmpty ? "Nothing needs your attention." : "Needs your attention") {
             ForEach(presentation.attention) { a in
-                VStack(alignment: .leading, spacing: 1) {
-                    Label(a.title, systemImage: "exclamationmark.triangle").font(.caption.weight(.medium)).foregroundStyle(.orange)
-                    Text(a.detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                        .frame(width: UIShape.iconColumn).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+                        Text(a.title).font(UIType.font(.body).weight(.medium)).uiWrapping()
+                        Text(a.detail).uiExplanation().textSelection(.enabled)
+                    }
                 }
+                .accessibilityElement(children: .combine)
             }
         }
+    }
+
+    /// A number field's button is enabled only when there is something to save: the text is a
+    /// whole number and differs from what is saved.
+    static func canSave(_ text: String, saved: Int?) -> Bool {
+        guard let value = Int(text.trimmingCharacters(in: .whitespaces)) else { return false }
+        return value != saved
+    }
+
+    // MARK: Inactivity
+
+    private var days: String { daysText ?? String(presentation.inactivityDays) }
+    private var daysValue: Int? { Int(days.trimmingCharacters(in: .whitespaces)) }
+    private var canSaveDays: Bool { Self.canSave(days, saved: presentation.inactivityDays) }
+
+    private func saveDays() {
+        guard canSaveDays, let value = daysValue else { return }
+        onInactivityDays(value)
+        daysText = nil
     }
 
     private var inactivity: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Inactivity").font(.body.weight(.medium))
-            HStack {
-                TextField("Days", text: $daysText, prompt: Text("\(presentation.inactivityDays)"))
-                    .frame(width: 60).accessibilityLabel("Inactivity days")
-                Button("Save") {
-                    onInactivityDays(Int(daysText.trimmingCharacters(in: .whitespaces)) ?? 0)
-                    daysText = ""
-                }.disabled(daysText.isEmpty)
+        UISection("Inactivity") {
+            HStack(spacing: UISpacing.betweenRows) {
+                UINumberField("Inactivity days", text: Binding(get: { days }, set: { daysText = $0 }),
+                              placeholder: "\(presentation.inactivityDays)", unit: "days", onSubmit: saveDays)
+                Button("Save", action: saveDays).disabled(!canSaveDays)
+                Spacer(minLength: 0)
             }
-            Text(presentation.inactivityText).font(.caption).foregroundStyle(.secondary)
+            Text(presentation.inactivityText).uiExplanation()
         }
     }
 
+    // MARK: Low free space
+
+    private func minimum(_ v: SettingsPresentation.VolumeRow) -> String {
+        minimumText[v.id] ?? v.minimumGB.map(String.init) ?? ""
+    }
+
+    private func minimumValue(_ v: SettingsPresentation.VolumeRow) -> Int? {
+        Int(minimum(v).trimmingCharacters(in: .whitespaces))
+    }
+
+    private func canSetMinimum(_ v: SettingsPresentation.VolumeRow) -> Bool {
+        Self.canSave(minimum(v), saved: v.minimumGB)
+    }
+
+    private func setMinimum(_ v: SettingsPresentation.VolumeRow) {
+        guard canSetMinimum(v), let value = minimumValue(v) else { return }
+        onMinimum(v.id, value)
+        minimumText[v.id] = nil
+    }
+
     private var lowSpace: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Low free space").font(.body.weight(.medium))
+        UISection("Low free space") {
             Picker("When space is low", selection: Binding(get: { presentation.lowSpaceMode }, set: { onMode($0) })) {
                 Text("Warn only").tag(LowSpaceMode.warn)
                 Text("Decline new worktrees").tag(LowSpaceMode.decline)
             }
             .pickerStyle(.segmented).labelsHidden().accessibilityLabel("When space is low")
-            Text(presentation.lowSpaceText).font(.caption).foregroundStyle(.secondary)
+            Text(presentation.lowSpaceText).uiExplanation()
             ForEach(presentation.volumes) { v in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(v.name): \(v.freeText)").font(.caption.weight(.medium))
-                    Text(v.minimumText).font(.caption).foregroundStyle(v.isBelowMinimum ? Color.orange : Color.secondary)
-                    HStack {
-                        TextField("GB", text: Binding(get: { minimumText[v.id, default: ""] }, set: { minimumText[v.id] = $0 }),
-                                  prompt: Text(v.minimumGB.map(String.init) ?? "GB"))
-                            .frame(width: 60).accessibilityLabel("Minimum free GB for \(v.name)")
-                        Button("Set minimum") {
-                            onMinimum(v.id, Int(minimumText[v.id, default: ""].trimmingCharacters(in: .whitespaces)) ?? 0)
-                            minimumText[v.id] = ""
-                        }.disabled(minimumText[v.id, default: ""].isEmpty)
-                        if v.minimumGB != nil { Button("Clear") { onMinimum(v.id, nil) } }
+                VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                    Text("\(v.name): \(v.freeText)").font(UIType.font(.body).weight(.medium)).uiPathLine()
+                    Text(v.minimumText).font(UIType.font(.callout))
+                        .foregroundStyle(v.isBelowMinimum ? Color.orange : Color.secondary).uiWrapping()
+                    HStack(spacing: UISpacing.betweenRows) {
+                        UINumberField(
+                            "Minimum free GB for \(v.name)",
+                            text: Binding(get: { minimum(v) }, set: { minimumText[v.id] = $0 }),
+                            placeholder: "e.g. 20", unit: "GB", onSubmit: { setMinimum(v) })
+                        Button("Set minimum") { setMinimum(v) }.disabled(!canSetMinimum(v))
+                        if v.minimumGB != nil {
+                            Button("Clear") { onMinimum(v.id, nil); minimumText[v.id] = nil }
+                        }
+                        Spacer(minLength: 0)
                     }
                 }
             }

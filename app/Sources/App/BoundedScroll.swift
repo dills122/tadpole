@@ -17,8 +17,21 @@ struct BoundedScroll<Content: View>: View {
             .hidden()
             .accessibilityHidden(true)
             .allowsHitTesting(false)
+            // The invisible copy is not a place the keyboard can go, so it cannot take the focus
+            // that would scroll the real area to a text field when a screen opens.
+            .disabled(true)
             .frame(maxWidth: .infinity, maxHeight: maxHeight, alignment: .topLeading)
-            .overlay(alignment: .top) { ScrollView { content() } }
+            .overlay(alignment: .top) {
+                // A screen always opens at its top, never part-way down.
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        content().id(Self.topID)
+                    }
+                    .onAppear { proxy.scrollTo(Self.topID, anchor: .top) }
+                }
+            }
             .clipped()
     }
+
+    private static var topID: String { "bounded-scroll-top" }
 }
