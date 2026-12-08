@@ -1,0 +1,1261 @@
+=== commit-msg
+argv: .git/COMMIT_EDITMSG
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+48222ca
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: .git/COMMIT_EDITMSG
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+d46fd4f
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: .git/COMMIT_EDITMSG
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+93163f1
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: .git/COMMIT_EDITMSG
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+273685c
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: .git/COMMIT_EDITMSG
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+9c2ef97
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: .git/COMMIT_EDITMSG
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+e17fa4a
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: .git/COMMIT_EDITMSG
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+22d039e
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: .git/COMMIT_EDITMSG
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+a1b070e
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+=== post-checkout
+argv: 48222ca88fedade50c1308c03ba8d6b6bff9ccc8 48222ca88fedade50c1308c03ba8d6b6bff9ccc8 1
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=2026-01-01T00:00:00+0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=true
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+48222ca
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: 163da842ddb40016d56c0125c32d5e57ea89d266 48222ca88fedade50c1308c03ba8d6b6bff9ccc8 1
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=2026-01-01T00:00:00+0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=true
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+48222ca
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+=== post-commit
+argv: 
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+d46fd4f
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: 
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+93163f1
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: 
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+273685c
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: 
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+9c2ef97
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: 
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+e17fa4a
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: 
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+22d039e
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: 
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+a1b070e
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: 
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+163da84
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+=== pre-commit
+argv: 
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+48222ca
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: 
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+d46fd4f
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: 
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+93163f1
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: 
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+273685c
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: 
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+9c2ef97
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: 
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+e17fa4a
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: 
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+22d039e
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: 
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+a1b070e
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+=== prepare-commit-msg
+argv: .git/COMMIT_EDITMSG message
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+48222ca
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: .git/COMMIT_EDITMSG message
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+d46fd4f
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: .git/COMMIT_EDITMSG message
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+93163f1
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: .git/COMMIT_EDITMSG message
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+273685c
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: .git/COMMIT_EDITMSG message
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+9c2ef97
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: .git/COMMIT_EDITMSG message
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+e17fa4a
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: .git/COMMIT_EDITMSG message
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+22d039e
+nested rc=0
+git version 2.50.1 (Apple Git-155)
+argv: .git/COMMIT_EDITMSG message
+cwd: <AR>/small-nr/repo
+git: /Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git
+--- env
+CPATH=/usr/local/include
+GIT_AUTHOR_DATE=@1767225600 +0000
+GIT_AUTHOR_EMAIL=pt@example.invalid
+GIT_AUTHOR_NAME=Pt Tester
+GIT_COMMITTER_DATE=2026-01-01T00:00:00+0000
+GIT_COMMITTER_EMAIL=pt@example.invalid
+GIT_COMMITTER_NAME=Pt Tester
+GIT_CONFIG_GLOBAL=/dev/null
+GIT_CONFIG_NOSYSTEM=1
+GIT_EDITOR=:
+GIT_EXEC_PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core
+GIT_INDEX_FILE=.git/index
+GIT_MERGE_AUTOEDIT=no
+GIT_PREFIX=
+GIT_TERMINAL_PROMPT=0
+HOME=<AR>/home
+LANG=C
+LC_ALL=C
+LIBRARY_PATH=/usr/local/lib
+MANPATH=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/share/man:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/usr/share/man:/Applications/Xcode.app/Contents/Developer/usr/share/man:/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/man:
+PATH=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core:/usr/bin:/bin:/usr/sbin:/sbin
+PWD=<AR>/small-nr/repo
+SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+SHLVL=2
+TERM=dumb
+TMPDIR=<AR>/tmp
+_=/usr/bin/env
+__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0
+--- stdin
+--- nested git
+a1b070e
+nested rc=0
+git version 2.50.1 (Apple Git-155)

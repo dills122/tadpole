@@ -1,0 +1,5 @@
+F HEAD :: 'ref: refs/heads/c4\n'
+F commondir :: '../..\n'
+F gitdir :: '<AR>/small-down/nh-4/.git\n'
+F logs/HEAD :: '0000000000000000000000000000000000000000 180631b915c17c8a60e9d2f0164ee8c3b09bcccc Pt Tester <pt@example.invalid> 1767225600 +0000\n'
+F treepool-managed :: 'backend=clone\nop=8c02-18ef2c5ca19a7568-0\n'
