@@ -40,16 +40,19 @@ public struct IgnoredScan: Equatable, Sendable {
     /// Ignored files that sit outside any fully ignored directory.
     public let looseFiles: DirectoryStats?
     public let packageManagers: [PackageManager]
+    /// What the build-output advice depends on (BO-6). Empty unless the scanner filled it.
+    public let build: BuildEvidence
     /// Set when Git could not list ignored paths. Nothing else is trustworthy then.
     public let unavailableReason: String?
 
     public init(
         directories: [IgnoredDirectory], looseFiles: DirectoryStats?,
-        packageManagers: [PackageManager], unavailableReason: String? = nil
+        packageManagers: [PackageManager], build: BuildEvidence = BuildEvidence(), unavailableReason: String? = nil
     ) {
         self.directories = directories
         self.looseFiles = looseFiles
         self.packageManagers = packageManagers
+        self.build = build
         self.unavailableReason = unavailableReason
     }
 
@@ -128,21 +131,30 @@ public struct GitIgnoredPathLister: IgnoredPathLister {
 public struct FileSystemIgnoredScanner: IgnoredScanner {
     let lister: IgnoredPathLister
     let limits: ScanLimits
+    /// Where the user's `.cargo/config.toml` is looked for, read only (owner decision Q4).
+    let homePath: String
 
-    public init(lister: IgnoredPathLister = GitIgnoredPathLister(), limits: ScanLimits = ScanLimits()) {
+    public init(
+        lister: IgnoredPathLister = GitIgnoredPathLister(), limits: ScanLimits = ScanLimits(),
+        homePath: String = NSHomeDirectory()
+    ) {
         self.lister = lister
         self.limits = limits
+        self.homePath = homePath
     }
 
     public func scan(worktreePath: String) async -> IgnoredScan {
         let lister = self.lister
         let limits = self.limits
+        let home = self.homePath
         return await Task.detached(priority: .utility) {
-            Self.scanSync(worktreePath: worktreePath, lister: lister, limits: limits)
+            Self.scanSync(worktreePath: worktreePath, lister: lister, limits: limits, homePath: home)
         }.value
     }
 
-    static func scanSync(worktreePath: String, lister: IgnoredPathLister, limits: ScanLimits) -> IgnoredScan {
+    static func scanSync(
+        worktreePath: String, lister: IgnoredPathLister, limits: ScanLimits, homePath: String = NSHomeDirectory()
+    ) -> IgnoredScan {
         let paths: [String]
         do { paths = try lister.ignoredPaths(worktreePath: worktreePath) } catch {
             return .unavailable("\(error)")
@@ -166,9 +178,13 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
         }
         directories.sort { ($0.stats?.logicalBytes ?? -1) > ($1.stats?.logicalBytes ?? -1) }
         let looseStats: DirectoryStats? = loose.files > 0 ? loose.stats(truncated: budget.exhausted) : nil
+        let seen = evidence(root)
+        let build = BuildEvidence.gather(
+            worktreePath: worktreePath, rootNames: seen.rootNames,
+            directories: directories.map(\.name), homePath: homePath)
         return IgnoredScan(
             directories: directories, looseFiles: looseStats,
-            packageManagers: PackageManagerDetector.detect(evidence(root)))
+            packageManagers: PackageManagerDetector.detect(seen), build: build)
     }
 
     // MARK: Walking

@@ -82,6 +82,15 @@ struct SpaceSectionView: View {
             ForEach(section.advice, id: \.self) {
                 Label($0, systemImage: "lightbulb").font(.caption2).foregroundStyle(.secondary)
             }
+            ForEach(section.buildAdvice) { item in
+                VStack(alignment: .leading, spacing: 0) {
+                    Label(item.text, systemImage: item.kind == .warning ? "exclamationmark.triangle" : "lightbulb")
+                        .font(.caption2)
+                        .foregroundStyle(item.kind == .warning ? Color.orange : Color.secondary)
+                    Link("Read the evidence", destination: item.docURL).font(.caption2)
+                        .padding(.leading, 18)
+                }
+            }
         }
         .padding(.vertical, 4)
     }

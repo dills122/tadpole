@@ -168,3 +168,5 @@ Never put `$TRY/shimbin` or `target/release` on your permanent PATH, and do not 
 - Timing, with the load average at the time (`uptime`). A number taken while the machine is loaded is noise.
 
 Do not send repository contents, file names or private paths.
+
+2026-12-08 · BO-6: the app's Space screen now warns, after you scan a Cargo worktree, when your Cargo config (read only: `target-dir` and `build-dir` in `.cargo/config.toml` in the worktree, its parent folders and your home folder; the environment is not read) puts the build output outside the worktree, because several worktrees would then share one target directory and a build in one can run another's code ([SPIKE-RUST](gates/evidence/rust-target.md)). Tadpole changes no setting. Advice for Python, Go, C and C++ and Gradle is built but off until its measurement passes ([design](design/build-output-adapters.md)).

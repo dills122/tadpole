@@ -42,6 +42,8 @@ public struct SpacePresentation: Equatable, Sendable {
         public let directories: [DirectoryRow]
         public let looseFilesText: String?
         public let advice: [String]
+        /// BO-6: the Cargo warning and the per-ecosystem advice, text and a docs link each.
+        public let buildAdvice: [BuildAdviceItem]
         public let canScan: Bool
     }
 
@@ -55,15 +57,19 @@ public struct SpacePresentation: Equatable, Sendable {
         "Folder sizes come from a bounded scan run on request in this app. If it hits its limit, the numbers say \"at least\" or \"not measured\".",
     ]
 
-    public static func make(worktrees: [Worktree], scans: [String: ScanState]) -> SpacePresentation {
+    public static func make(
+        worktrees: [Worktree], scans: [String: ScanState], advice settings: BuildAdviceSettings = .shipped
+    ) -> SpacePresentation {
         SpacePresentation(
             notice: noticeLines,
-            sections: worktrees.map { section($0, scans[$0.id] ?? .notScanned) })
+            sections: worktrees.map { section($0, scans[$0.id] ?? .notScanned, count: worktrees.count, settings) })
     }
 
     // MARK: Section
 
-    private static func section(_ w: Worktree, _ state: ScanState) -> Section {
+    private static func section(
+        _ w: Worktree, _ state: ScanState, count: Int, _ settings: BuildAdviceSettings
+    ) -> Section {
         let scan: IgnoredScan? = { if case .done(let s) = state { return s } else { return nil } }()
         let usable = scan?.unavailableReason == nil ? scan : nil
         let (blocked, canScanState) = scanability(w.presence, state)
@@ -77,6 +83,7 @@ public struct SpacePresentation: Equatable, Sendable {
             directories: usable?.directories.map(row) ?? [],
             looseFilesText: usable?.looseFiles.map(loose),
             advice: usable.map(advice) ?? [],
+            buildAdvice: usable.map { BuildAdvice.items(evidence: $0.build, worktreeCount: count, settings: settings) } ?? [],
             canScan: canScanState)
     }
 

@@ -25,6 +25,13 @@ final class SpaceViewRenderTests: XCTestCase {
             let p = SpacePresentation.make(worktrees: ws, scans: [id: state])
             renders(SpaceContentView(presentation: p), name)
         }
+        // BO-6: the Cargo warning and all four advice items draw, with their links.
+        let build = IgnoredScan(
+            directories: [], looseFiles: nil, packageManagers: [],
+            build: BuildEvidence(hasCargoManifest: true, cargoTargetShared: true, pythonVenv: true, goModule: true, cmakeBuildDir: true, gradleDir: true))
+        let withAdvice = SpacePresentation.make(worktrees: ws, scans: [id: .done(build)], advice: .all)
+        XCTAssertEqual(withAdvice.sections.first?.buildAdvice.count, 5)
+        renders(SpaceContentView(presentation: withAdvice), "build advice")
         renders(SpaceContentView(presentation: .make(worktrees: [], scans: [:]), hasLoaded: false), "loading")
         renders(SpaceContentView(presentation: .make(worktrees: [], scans: [:]), loadError: "down"), "error")
     }
