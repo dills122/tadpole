@@ -24,6 +24,14 @@
 //!    ([`SkipReason::Withdrawn`]). Both leave the worktree untouched. A Git failure is
 //!    [`Failed`] and is never retried with force. One entry never stops the others.
 //!
+//! # Idle policy
+//!
+//! Owner decision 2026-12-08 ("Yes"): the daemon builds its [`Remover`] with
+//! `Settings::lenient_idle_when_ready`, so a worktree for which the strict idle check says
+//! Unknown (other users' processes cannot be read, as on a stock Mac) is still offered,
+//! but only when it passes every other gate; see `crate::remove`. Everything else here is
+//! unchanged: [`Cleaner::run`] re-reads each worktree under the same rules.
+//!
 //! # Evidence labels
 //!
 //! The estimate is [modeled]: it comes from physical extents of the scanned trees (the
@@ -549,6 +557,9 @@ mod tests {
     // ---- squash merges whose upstream is gone, and observed activity -------------
 
     use crate::remove::Settings;
+    use std::time::Duration;
+    use treepool_core::classify::activity::DEFAULT_SETTLE;
+    use treepool_core::classify::groups::{Classification, LocalItem};
 
     /// Real time plus `days`, so file and reflog times made by the fixture (now) are that
     /// old to the engine's clock.
@@ -753,6 +764,213 @@ mod tests {
         };
         let offer = evidence_cleaner(&fx, &clk).offer(&[recent]);
         assert!(offer.ready.is_empty());
+    }
+
+    // ---- the lenient idle policy for bulk cleanup (owner decision 2026-12-08) -------
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use treepool_core::clone::idle::{IdlePolicy, UnknownReason};
+
+    fn lenient_settings(settle: Duration) -> Settings {
+        Settings {
+            settle,
+            lenient_idle_when_ready: true,
+            ..Settings::default()
+        }
+    }
+
+    /// A probe that is strict-Unknown on this "Mac" and answers `lenient` under the
+    /// relaxed policy; counts how often the relaxed policy was asked.
+    fn mac_probe(
+        lenient: Idle,
+        asked: Arc<AtomicUsize>,
+    ) -> impl Fn(&Path, Duration, IdlePolicy) -> Idle {
+        move |_, _, policy| match policy {
+            IdlePolicy::Strict => Idle::Unknown(UnknownReason::Permission),
+            _ => {
+                asked.fetch_add(1, Ordering::SeqCst);
+                lenient
+            }
+        }
+    }
+
+    fn lenient_cleaner<'a>(
+        fx: &Fx,
+        clk: &'a ManualClock,
+        settings: Settings,
+        lenient: Idle,
+        asked: &Arc<AtomicUsize>,
+    ) -> Cleaner<'a> {
+        Cleaner::new(
+            Remover::scrubbed(fx.home(), clk)
+                .with_settings(settings)
+                .with_idle_probe(mac_probe(lenient, Arc::clone(asked))),
+        )
+    }
+
+    fn not_ready(offer: &Offer, wt: &Path) -> Classification {
+        match &offer
+            .not_offered
+            .iter()
+            .find(|n| n.item.worktree == wt)
+            .unwrap_or_else(|| panic!("{wt:?} was offered: {:?}", offer.ready))
+            .why
+        {
+            Refused::NotReady(c) => c.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_lenient_policy_applies_only_when_every_other_gate_passes() {
+        let fx = Fx::new();
+        let main = fx.repo();
+        let clk = ManualClock::at(T0);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let strict = || Settings::default();
+
+        // Strict is Unknown and nothing is offered, as before.
+        let ready = fx.merged(&main, "done");
+        let c = lenient_cleaner(&fx, &clk, strict(), Idle::Yes, &asked);
+        let offer = c.offer(&[item(&main, &ready)]);
+        assert!(offer.ready.is_empty());
+        assert_eq!(not_ready(&offer, &ready).group, Group::Unknown);
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+
+        // Every gate passes: the relaxed answer is used, once.
+        let c = lenient_cleaner(
+            &fx,
+            &clk,
+            lenient_settings(DEFAULT_SETTLE),
+            Idle::Yes,
+            &asked,
+        );
+        let offer = c.offer(&[item(&main, &ready)]);
+        assert_eq!(offer.ready.len(), 1, "{:?}", offer.not_offered);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+        // The relaxed policy still blocks a readable holder, and an unreadable process
+        // it does not ignore.
+        for answer in [
+            Idle::No(Busy::Cwd { pid: 1 }),
+            Idle::No(Busy::OpenFile { pid: 1 }),
+            Idle::Unknown(UnknownReason::Permission),
+        ] {
+            let c = lenient_cleaner(&fx, &clk, lenient_settings(DEFAULT_SETTLE), answer, &asked);
+            let offer = c.offer(&[item(&main, &ready)]);
+            assert!(offer.ready.is_empty(), "{answer:?}");
+            assert_ne!(not_ready(&offer, &ready).group, Group::ReadyToRemove);
+        }
+    }
+
+    #[test]
+    fn every_other_gate_failing_keeps_the_strict_result_and_never_asks_the_relaxed_policy() {
+        let fx = Fx::new();
+        let main = fx.repo();
+        let clk = ManualClock::at(T0);
+
+        let dirty = fx.merged(&main, "dirty");
+        fs::write(dirty.join("scratch.txt"), "mine\n").unwrap();
+        let tracked = fx.merged(&main, "tracked");
+        fs::write(tracked.join("tracked.txt"), "edited\n").unwrap();
+        let unmerged = fx.unmerged(&main, "wip");
+        let locked = fx.merged(&main, "held");
+        fx.git(&main, &["worktree", "lock", locked.to_str().unwrap()]);
+        let recent = fx.merged(&main, "recent");
+        let detached = fx.merged(&main, "detached");
+        fx.git(&detached, &["checkout", "-q", "--detach"]);
+        let no_record = fx.merged(&main, "norecord");
+
+        let items = [
+            item(&main, &dirty),
+            item(&main, &tracked),
+            item(&main, &unmerged),
+            item(&main, &locked),
+            item(&main, &main), // the primary worktree
+            Item {
+                last_activity: Some(T0 - DAY), // inside the 30 days
+                ..item(&main, &recent)
+            },
+            item(&main, &detached),
+            Item {
+                last_activity: None,
+                ..item(&main, &no_record)
+            },
+        ];
+        let asked = Arc::new(AtomicUsize::new(0));
+        let c = lenient_cleaner(
+            &fx,
+            &clk,
+            lenient_settings(DEFAULT_SETTLE),
+            Idle::Yes,
+            &asked,
+        );
+        let offer = c.offer(&items);
+        assert!(offer.ready.is_empty(), "{:?}", offer.ready);
+        assert_eq!(offer.not_offered.len(), items.len());
+        // Not one of them reached the relaxed question.
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        for n in &offer.not_offered {
+            let Refused::NotReady(c) = &n.why else {
+                panic!("{n:?}")
+            };
+            assert_ne!(c.group, Group::ReadyToRemove, "{n:?}");
+        }
+        assert!(not_ready(&offer, &locked).protection == Some(Protection::Locked));
+        assert!(not_ready(&offer, &main).protection == Some(Protection::MainCheckout));
+    }
+
+    /// The real idle scan, no injected answer: on a Mac where strict answers Unknown for
+    /// other users' processes this is the relaxed policy at work; elsewhere strict says Yes.
+    #[test]
+    fn with_the_real_scan_a_quiet_clean_merged_worktree_is_selectable_and_the_rest_are_not() {
+        let fx = Fx::new();
+        let main = fx.repo();
+        let ready = fx.merged(&main, "done");
+        let dirty = fx.merged(&main, "dirty");
+        fs::write(dirty.join("scratch.txt"), "mine\n").unwrap();
+        let at_risk = fx.merged(&main, "risk");
+        fx.git(&at_risk, &["checkout", "-q", "--detach"]);
+        let held = fx.merged(&main, "held");
+        let mut holder = std::process::Command::new("sleep")
+            .arg("120")
+            .current_dir(&held)
+            .spawn()
+            .unwrap();
+        // Files made just now must be older than the settle period.
+        std::thread::sleep(Duration::from_millis(2200));
+
+        let clk = ManualClock::at(T0);
+        let c = Cleaner::new(
+            Remover::scrubbed(fx.home(), &clk)
+                .with_settings(lenient_settings(Duration::from_secs(1))),
+        );
+        let offer = c.offer(&[
+            item(&main, &ready),
+            item(&main, &dirty),
+            item(&main, &at_risk),
+            item(&main, &held),
+        ]);
+        let _ = holder.kill();
+        let _ = holder.wait();
+
+        let offered: Vec<&Path> = offer
+            .ready
+            .iter()
+            .map(|o| o.item.worktree.as_path())
+            .collect();
+        assert_eq!(offered, vec![ready.as_path()], "{:?}", offer.not_offered);
+        assert!(not_ready(&offer, &dirty)
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::LocalData(_))));
+        assert!(not_ready(&offer, &at_risk)
+            .reasons
+            .contains(&Reason::LocalData(LocalItem::CommitsAtRisk)));
+        assert!(not_ready(&offer, &held)
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::InUse(Busy::Cwd { .. }))));
     }
 
     // ---- running ---------------------------------------------------------------

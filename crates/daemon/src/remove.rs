@@ -63,12 +63,29 @@
 //! - The default idle detector is strict ([`IdlePolicy::Strict`]): on a stock Mac any
 //!   process libproc will not describe makes the answer unknown, and unknown is never
 //!   ready. [`Settings::idle_policy`] selects the relaxed policy; this module does not.
-//!   The one exception is the clean, settled worktree below.
+//!   Two exceptions: the clean, settled worktree below, and
+//!   [`Settings::lenient_idle_when_ready`] (next section).
+//!
+//! # The relaxed idle policy for bulk cleanup (owner decision 2026-12-08)
+//!
+//! The owner said "Yes" on 2026-12-08: bulk cleanup may use
+//! [`IdlePolicy::IgnoreUnreadableOtherUidOrSystem`] (the system-executable allow-list
+//! only), **only for a worktree that otherwise passes every gate**: merge included and the
+//! branch advanced (ancestry against the repository's remote default, or the upstream-gone
+//! evidence), quiet for at least the configured `inactivity_days` (the 30-day default is
+//! unchanged), local state clean, not locked, not the primary worktree. A readable process
+//! with its working directory or an open file inside still blocks, and so does an
+//! unreadable process of the caller's own uid that is not under the allow-list (still
+//! Unknown). A worktree failing any gate keeps the strict result and the relaxed question
+//! is not even asked. The dry run and the kept-review recheck are untouched: the
+//! confirmation is bound to what was previewed and refuses if anything changed.
+//! Before this decision, bulk cleanup was strict and on a stock Mac nothing was ever ready.
 //!
 //! # Clean and settled worktrees (single removal only)
 //!
-//! Owner decision 2026-12-08 (usability blocker B1). Bulk cleanup stays strict, so on a
-//! stock Mac nothing is ever ready and a person cannot remove a worktree they are done with.
+//! Owner decision 2026-12-08 (usability blocker B1). Bulk cleanup was strict at the time, so
+//! on a stock Mac nothing was ever ready and a person could not remove a worktree they were
+//! done with (bulk cleanup has since gained the relaxed policy above, behind every gate).
 //! A [`Remover`] built with [`Remover::with_clean_settled_exception`] therefore also offers
 //! removal (still preview, then explicit confirmation, then the same recheck) for a worktree
 //! that is **clean**: no staged, unstaged or untracked change, no conflict, submodule,
@@ -150,6 +167,14 @@ pub struct Settings {
     /// (a squash or rebase merge) as integrated, but only for a worktree with no tracked
     /// changes and no untracked files. Off by default; the daemon's handlers turn it on.
     pub gone_upstream_evidence: bool,
+    /// Owner decision 2026-12-08 ("Yes"): when the strict idle check answers Unknown, ask
+    /// again under [`IdlePolicy::IgnoreUnreadableOtherUidOrSystem`] (the system-executable
+    /// allow-list only), **but only for a worktree that passes every other gate** (merge
+    /// included and advanced, quiet for the configured period, clean, not locked, not the
+    /// primary worktree). A readable holder, or an unreadable process the relaxed policy
+    /// does not ignore, still blocks. Any worktree failing any gate keeps the strict
+    /// result, and the relaxed question is never asked for it. Off by default.
+    pub lenient_idle_when_ready: bool,
 }
 
 impl Default for Settings {
@@ -161,6 +186,7 @@ impl Default for Settings {
             idle_policy: IdlePolicy::Strict,
             observe_activity: false,
             gone_upstream_evidence: false,
+            lenient_idle_when_ready: false,
         }
     }
 }
@@ -342,7 +368,7 @@ pub struct Remover<'a> {
     clock: &'a dyn Clock,
     idle: IdleProbe<'a>,
     /// Offer removal of a clean, settled worktree whose only unknown is an unreadable
-    /// process. Off unless the caller asks (single removal does; bulk cleanup does not).
+    /// process. Off unless the caller asks (single removal does; bulk cleanup does not, it has its own rule above).
     clean_settled_exception: bool,
 }
 
@@ -504,6 +530,7 @@ impl<'a> Remover<'a> {
             // Local data first: the gone-upstream rule needs to know the worktree is clean.
             self.gather_local(&mut g, &worktree);
             self.gather_merge(&mut g, &worktree);
+            self.relax_idle_when_ready(&mut g, req, wt);
             if self.clean_settled_exception {
                 g.clean_settled = self.clean_and_settled(&g, wt);
             }
@@ -552,17 +579,20 @@ impl<'a> Remover<'a> {
         let idle = (self.idle)(wt, self.settings.settle, self.settings.idle_policy);
         g.evidence.idle = Some(idle);
         // Only when the registry has no time of its own ("when no better source exists").
-        let observed = if self.settings.observe_activity && req.last_activity.is_none() {
+        g.observed_activity = if self.settings.observe_activity && req.last_activity.is_none() {
             activity_observed(&self.git, wt)
         } else {
             None
         };
-        g.observed_activity = observed;
+        g.evidence.activity = Some(self.activity_verdict(req, g.observed_activity, idle));
+    }
+
+    fn activity_verdict(&self, req: &Request<'_>, observed: Option<i64>, idle: Idle) -> Activity {
         let obs = Observation {
             last_activity: req.last_activity.or(observed),
             idle: Some(idle),
         };
-        let mut verdict = activity::assess(&obs, &self.settings.policy, self.clock);
+        let verdict = activity::assess(&obs, &self.settings.policy, self.clock);
         // A time that only the worktree's own files and history gave is never claimed as
         // "active": inside the period it is "unknown", which is just as far from ready.
         if observed.is_some()
@@ -571,9 +601,31 @@ impl<'a> Remover<'a> {
                 Activity::Active(ActiveReason::WithinThreshold { .. })
             )
         {
-            verdict = Activity::Unknown(UnknownCause::NoRecord);
+            return Activity::Unknown(UnknownCause::NoRecord);
         }
-        g.evidence.activity = Some(verdict);
+        verdict
+    }
+
+    /// [`Settings::lenient_idle_when_ready`]. Runs after everything else is gathered. The
+    /// relaxed question is asked only if the worktree would be ready were the strict
+    /// answer "idle"; then only an answer of `Idle::Yes` changes anything.
+    fn relax_idle_when_ready(&self, g: &mut Gathered, req: &Request<'_>, wt: &Path) {
+        let relaxed = IdlePolicy::IgnoreUnreadableOtherUidOrSystem;
+        if !self.settings.lenient_idle_when_ready
+            || self.settings.idle_policy != IdlePolicy::Strict
+            || !matches!(g.evidence.idle, Some(Idle::Unknown(_)))
+        {
+            return;
+        }
+        let mut if_idle = g.evidence.clone();
+        if_idle.idle = Some(Idle::Yes);
+        if_idle.activity = Some(self.activity_verdict(req, g.observed_activity, Idle::Yes));
+        if !classify(&if_idle).selectable() {
+            return;
+        }
+        if (self.idle)(wt, self.settings.settle, relaxed) == Idle::Yes {
+            g.evidence = if_idle;
+        }
     }
 
     fn gather_merge(&self, g: &mut Gathered, worktree: &Worktree) {
