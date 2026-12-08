@@ -1,0 +1,2944 @@
+{
+ "baseline_free_bytes": 42492833792,
+ "builds": {
+  "a0-after-m1": {
+   "cmds": [
+    {
+     "cpu_s": 0.1,
+     "cpu_sys_s": 0.0,
+     "cpu_user_s": 0.0,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 0,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 9,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 9,
+       "rebuilt": 0,
+       "units": 9
+      },
+      "rebuilt_path_units": [],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 53,
+       "rebuilt": 0,
+       "units": 53
+      },
+      "units": 62
+     },
+     "tag": "a0-after-m1-build",
+     "wall_s": 0.5
+    },
+    {
+     "cpu_s": 0.1,
+     "cpu_sys_s": 0.1,
+     "cpu_user_s": 0.0,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 0,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 18,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 42,
+       "rebuilt": 0,
+       "units": 42
+      },
+      "rebuilt_path_units": [],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 108,
+       "rebuilt": 0,
+       "units": 108
+      },
+      "units": 150
+     },
+     "tag": "a0-after-m1-test-no-run",
+     "wall_s": 0.5
+    }
+   ],
+   "cpu_s": 0.2,
+   "rc": 0,
+   "summary": {
+    "build_scripts_executed": 27,
+    "other": {
+     "fresh": 0,
+     "rebuilt": 0,
+     "units": 0
+    },
+    "path": {
+     "fresh": 44,
+     "rebuilt": 0,
+     "units": 44
+    },
+    "rebuilt_path_units": [],
+    "rebuilt_registry_units": [],
+    "registry": {
+     "fresh": 108,
+     "rebuilt": 0,
+     "units": 108
+    },
+    "units": 152
+   },
+   "wall_s": 1.0
+  },
+  "a0-cold": {
+   "cmds": [
+    {
+     "cpu_s": 40.8,
+     "cpu_sys_s": 5.3,
+     "cpu_user_s": 35.4,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 50,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 9,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 0,
+       "rebuilt": 9,
+       "units": 9
+      },
+      "rebuilt_path_units": [
+       "git:bin",
+       "treepool-demo:bin",
+       "treepool-stub:bin",
+       "treepool:bin",
+       "treepool_conformance:lib",
+       "treepool_core:lib",
+       "treepool_demo:lib",
+       "treepool_git_shim:lib",
+       "treepoold:bin"
+      ],
+      "rebuilt_registry_units": [
+       "bitflags@2.13.2:lib",
+       "block-buffer@0.10.4:lib",
+       "cc@1.13.0:lib",
+       "cfg-if@1.0.5:lib",
+       "cpufeatures@0.2.17:lib",
+       "crypto-common@0.1.7:lib",
+       "digest@0.10.7:lib",
+       "equivalent@1.0.3:lib",
+       "fallible-iterator@0.3.0:lib",
+       "fallible-streaming-iterator@0.1.9:lib",
+       "find-msvc-tools@0.1.17:lib",
+       "foldhash@0.2.0:lib",
+       "generic-array@0.14.7:custom-build",
+       "generic-array@0.14.7:lib",
+       "hashbrown@0.17.2:lib",
+       "hashlink@0.12.2:lib",
+       "indexmap@2.14.2:lib",
+       "itoa@1.0.19:lib",
+       "libc@0.2.191:custom-build",
+       "libc@0.2.191:lib",
+       "libsqlite3-sys@0.40.0:custom-build",
+       "libsqlite3-sys@0.40.0:lib",
+       "memchr@2.8.3:lib",
+       "pkg-config@0.3.34:lib",
+       "proc-macro2@1.0.107:custom-build",
+       "proc-macro2@1.0.107:lib",
+       "quote@1.0.47:custom-build",
+       "quote@1.0.47:lib",
+       "rusqlite@0.43.0:lib",
+       "serde@1.0.229:custom-build",
+       "serde@1.0.229:lib",
+       "serde_core@1.0.229:custom-build",
+       "serde_core@1.0.229:lib",
+       "serde_derive@1.0.229:proc-macro",
+       "serde_json@1.0.154:custom-build",
+       "serde_json@1.0.154:lib",
+       "serde_spanned@0.6.9:lib",
+       "sha1@0.10.7:lib",
+       "sha2@0.10.9:lib",
+       "shlex@2.0.1:lib",
+       "smallvec@1.16.6:lib",
+       "syn@3.0.10:lib",
+       "toml@0.8.23:lib",
+       "toml_datetime@0.6.11:lib",
+       "toml_edit@0.22.27:lib",
+       "toml_write@0.1.2:lib",
+       "typenum@1.20.1:lib",
+       "unicode-ident@1.0.27:lib",
+       "vcpkg@0.2.15:lib",
+       "version_check@0.9.5:lib",
+       "winnow@0.7.15:lib",
+       "zmij@1.0.23:custom-build",
+       "zmij@1.0.23:lib"
+      ],
+      "registry": {
+       "fresh": 0,
+       "rebuilt": 53,
+       "units": 53
+      },
+      "units": 62
+     },
+     "tag": "a0-cold-build",
+     "wall_s": 17.2
+    },
+    {
+     "cpu_s": 123.7,
+     "cpu_sys_s": 17.1,
+     "cpu_user_s": 106.7,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 69,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 18,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 3,
+       "rebuilt": 39,
+       "units": 42
+      },
+      "rebuilt_path_units": [
+       "alpha_e2e:test:test",
+       "build:test:test",
+       "clone_create:test:test",
+       "commands:test:test",
+       "conformance:test:test",
+       "corpus_census:test:test",
+       "demo:test:test",
+       "g1_space:test:test",
+       "g1b_space:test:test",
+       "g1c_space:test:test",
+       "git:bin:test",
+       "hooks_path:test:test",
+       "indexer:test:test",
+       "latency:test:test",
+       "latency_cold:test:test",
+       "metadata_scale:test:test",
+       "mmap:test:test",
+       "not_running:test:test",
+       "parity:test:test",
+       "prune:test:test",
+       "s2_idle_disk:test:test",
+       "shim:test:test",
+       "signals:test:test",
+       "snapshots:test:test",
+       "swarm:test:test",
+       "treepool-demo:bin",
+       "treepool-demo:bin:test",
+       "treepool-stub:bin:test",
+       "treepool:bin",
+       "treepool:bin:test",
+       "treepool_conformance:lib",
+       "treepool_conformance:lib:test",
+       "treepool_core:lib:test",
+       "treepool_demo:lib",
+       "treepool_demo:lib:test",
+       "treepool_git_shim:lib:test",
+       "treepoold:bin:test",
+       "usage:test:test",
+       "ux1:test:test"
+      ],
+      "rebuilt_registry_units": [
+       "ahash@0.8.16:custom-build",
+       "ahash@0.8.16:lib",
+       "aho-corasick@1.1.5:lib",
+       "allocator-api2@0.2.22:lib",
+       "autocfg@1.5.1:lib",
+       "bit-set@0.8.0:lib",
+       "bit-vec@0.8.0:lib",
+       "bitflags@2.13.2:lib",
+       "borrow-or-share@0.2.4:lib",
+       "bytecount@0.6.9:lib",
+       "data-encoding@2.11.1:lib",
+       "email_address@0.2.10:lib",
+       "errno@0.3.15:lib",
+       "fancy-regex@0.20.2:lib",
+       "fastrand@2.5.0:lib",
+       "fluent-uri@0.4.1:lib",
+       "getrandom@0.4.3:custom-build",
+       "getrandom@0.4.3:lib",
+       "hashbrown@0.17.2:lib",
+       "hashlink@0.12.2:lib",
+       "heck@0.5.0:lib",
+       "indexmap@2.14.2:lib",
+       "jsonschema-regex@0.64.1:lib",
+       "jsonschema-value@0.64.1:custom-build",
+       "jsonschema-value@0.64.1:lib",
+       "jsonschema@0.64.1:lib",
+       "lock_api@0.4.14:lib",
+       "memchr@2.8.3:lib",
+       "micromap@0.3.0:lib",
+       "num-bigint@0.4.8:lib",
+       "num-cmp@0.1.0:lib",
+       "num-integer@0.1.47:lib",
+       "num-traits@0.2.19:custom-build",
+       "num-traits@0.2.19:lib",
+       "once_cell@1.21.4:lib",
+       "outref@0.5.2:lib",
+       "parking_lot@0.12.5:lib",
+       "parking_lot_core@0.9.12:custom-build",
+       "parking_lot_core@0.9.12:lib",
+       "percent-encoding@2.3.2:lib",
+       "proc-macro2@1.0.107:custom-build",
+       "proc-macro2@1.0.107:lib",
+       "quote@1.0.47:custom-build",
+       "quote@1.0.47:lib",
+       "ref-cast-impl@1.0.27:proc-macro",
+       "ref-cast@1.0.27:custom-build",
+       "ref-cast@1.0.27:lib",
+       "referencing@0.64.1:lib",
+       "regex-automata@0.4.19:lib",
+       "regex-syntax@0.8.12:lib",
+       "regex@1.13.2:lib",
+       "rusqlite@0.43.0:lib",
+       "rustix@1.1.6:custom-build",
+       "rustix@1.1.6:lib",
+       "scopeguard@1.2.0:lib",
+       "serde@1.0.229:custom-build",
+       "serde@1.0.229:lib",
+       "serde_core@1.0.229:custom-build",
+       "serde_core@1.0.229:lib",
+       "serde_derive@1.0.229:proc-macro",
+       "serde_json@1.0.154:custom-build",
+       "serde_json@1.0.154:lib",
+       "serde_spanned@0.6.9:lib",
+       "strum@0.28.0:lib",
+       "strum_macros@0.28.0:proc-macro",
+       "syn@2.0.119:lib",
+       "syn@3.0.10:lib",
+       "tempfile@3.27.0:lib",
+       "toml@0.8.23:lib",
+       "toml_datetime@0.6.11:lib",
+       "toml_edit@0.22.27:lib",
+       "unicode-general-category@1.1.0:custom-build",
+       "unicode-general-category@1.1.0:lib",
+       "uuid-simd@0.8.0:lib",
+       "vsimd@0.8.0:lib",
+       "zerocopy@0.8.66:custom-build",
+       "zerocopy@0.8.66:lib"
+      ],
+      "registry": {
+       "fresh": 31,
+       "rebuilt": 77,
+       "units": 108
+      },
+      "units": 150
+     },
+     "tag": "a0-cold-test-no-run",
+     "wall_s": 43.9
+    }
+   ],
+   "cpu_s": 164.5,
+   "rc": 0,
+   "summary": {
+    "build_scripts_executed": 27,
+    "other": {
+     "fresh": 0,
+     "rebuilt": 0,
+     "units": 0
+    },
+    "path": {
+     "fresh": 0,
+     "rebuilt": 44,
+     "units": 44
+    },
+    "rebuilt_path_units": [
+     "alpha_e2e:test:test",
+     "build:test:test",
+     "clone_create:test:test",
+     "commands:test:test",
+     "conformance:test:test",
+     "corpus_census:test:test",
+     "demo:test:test",
+     "g1_space:test:test",
+     "g1b_space:test:test",
+     "g1c_space:test:test",
+     "git:bin",
+     "git:bin:test",
+     "hooks_path:test:test",
+     "indexer:test:test",
+     "latency:test:test",
+     "latency_cold:test:test",
+     "metadata_scale:test:test",
+     "mmap:test:test",
+     "not_running:test:test",
+     "parity:test:test",
+     "prune:test:test",
+     "s2_idle_disk:test:test",
+     "shim:test:test",
+     "signals:test:test",
+     "snapshots:test:test",
+     "swarm:test:test",
+     "treepool-demo:bin",
+     "treepool-demo:bin:test",
+     "treepool-stub:bin",
+     "treepool-stub:bin:test",
+     "treepool:bin",
+     "treepool:bin:test",
+     "treepool_conformance:lib",
+     "treepool_conformance:lib:test",
+     "treepool_core:lib",
+     "treepool_core:lib:test",
+     "treepool_demo:lib",
+     "treepool_demo:lib:test",
+     "treepool_git_shim:lib",
+     "treepool_git_shim:lib:test",
+     "treepoold:bin",
+     "treepoold:bin:test",
+     "usage:test:test",
+     "ux1:test:test"
+    ],
+    "rebuilt_registry_units": [
+     "ahash@0.8.16:custom-build",
+     "ahash@0.8.16:lib",
+     "aho-corasick@1.1.5:lib",
+     "allocator-api2@0.2.22:lib",
+     "autocfg@1.5.1:lib",
+     "bit-set@0.8.0:lib",
+     "bit-vec@0.8.0:lib",
+     "bitflags@2.13.2:lib",
+     "block-buffer@0.10.4:lib",
+     "borrow-or-share@0.2.4:lib",
+     "bytecount@0.6.9:lib",
+     "cc@1.13.0:lib",
+     "cfg-if@1.0.5:lib",
+     "cpufeatures@0.2.17:lib",
+     "crypto-common@0.1.7:lib",
+     "data-encoding@2.11.1:lib",
+     "digest@0.10.7:lib",
+     "email_address@0.2.10:lib",
+     "equivalent@1.0.3:lib",
+     "errno@0.3.15:lib",
+     "fallible-iterator@0.3.0:lib",
+     "fallible-streaming-iterator@0.1.9:lib",
+     "fancy-regex@0.20.2:lib",
+     "fastrand@2.5.0:lib",
+     "find-msvc-tools@0.1.17:lib",
+     "fluent-uri@0.4.1:lib",
+     "foldhash@0.2.0:lib",
+     "generic-array@0.14.7:custom-build",
+     "generic-array@0.14.7:lib",
+     "getrandom@0.4.3:custom-build",
+     "getrandom@0.4.3:lib",
+     "hashbrown@0.17.2:lib",
+     "hashlink@0.12.2:lib",
+     "heck@0.5.0:lib",
+     "indexmap@2.14.2:lib",
+     "itoa@1.0.19:lib",
+     "jsonschema-regex@0.64.1:lib",
+     "jsonschema-value@0.64.1:custom-build",
+     "jsonschema-value@0.64.1:lib",
+     "jsonschema@0.64.1:lib",
+     "libc@0.2.191:custom-build",
+     "libc@0.2.191:lib",
+     "libsqlite3-sys@0.40.0:custom-build",
+     "libsqlite3-sys@0.40.0:lib",
+     "lock_api@0.4.14:lib",
+     "memchr@2.8.3:lib",
+     "micromap@0.3.0:lib",
+     "num-bigint@0.4.8:lib",
+     "num-cmp@0.1.0:lib",
+     "num-integer@0.1.47:lib",
+     "num-traits@0.2.19:custom-build",
+     "num-traits@0.2.19:lib",
+     "once_cell@1.21.4:lib",
+     "outref@0.5.2:lib",
+     "parking_lot@0.12.5:lib",
+     "parking_lot_core@0.9.12:custom-build",
+     "parking_lot_core@0.9.12:lib",
+     "percent-encoding@2.3.2:lib",
+     "pkg-config@0.3.34:lib",
+     "proc-macro2@1.0.107:custom-build",
+     "proc-macro2@1.0.107:lib",
+     "quote@1.0.47:custom-build",
+     "quote@1.0.47:lib",
+     "ref-cast-impl@1.0.27:proc-macro",
+     "ref-cast@1.0.27:custom-build",
+     "ref-cast@1.0.27:lib",
+     "referencing@0.64.1:lib",
+     "regex-automata@0.4.19:lib",
+     "regex-syntax@0.8.12:lib",
+     "regex@1.13.2:lib",
+     "rusqlite@0.43.0:lib",
+     "rustix@1.1.6:custom-build",
+     "rustix@1.1.6:lib",
+     "scopeguard@1.2.0:lib",
+     "serde@1.0.229:custom-build",
+     "serde@1.0.229:lib",
+     "serde_core@1.0.229:custom-build",
+     "serde_core@1.0.229:lib",
+     "serde_derive@1.0.229:proc-macro",
+     "serde_json@1.0.154:custom-build",
+     "serde_json@1.0.154:lib",
+     "serde_spanned@0.6.9:lib",
+     "sha1@0.10.7:lib",
+     "sha2@0.10.9:lib",
+     "shlex@2.0.1:lib",
+     "smallvec@1.16.6:lib",
+     "strum@0.28.0:lib",
+     "strum_macros@0.28.0:proc-macro",
+     "syn@2.0.119:lib",
+     "syn@3.0.10:lib",
+     "tempfile@3.27.0:lib",
+     "toml@0.8.23:lib",
+     "toml_datetime@0.6.11:lib",
+     "toml_edit@0.22.27:lib",
+     "toml_write@0.1.2:lib",
+     "typenum@1.20.1:lib",
+     "unicode-general-category@1.1.0:custom-build",
+     "unicode-general-category@1.1.0:lib",
+     "unicode-ident@1.0.27:lib",
+     "uuid-simd@0.8.0:lib",
+     "vcpkg@0.2.15:lib",
+     "version_check@0.9.5:lib",
+     "vsimd@0.8.0:lib",
+     "winnow@0.7.15:lib",
+     "zerocopy@0.8.66:custom-build",
+     "zerocopy@0.8.66:lib",
+     "zmij@1.0.23:custom-build",
+     "zmij@1.0.23:lib"
+    ],
+    "registry": {
+     "fresh": 0,
+     "rebuilt": 108,
+     "units": 108
+    },
+    "units": 152
+   },
+   "wall_s": 61.1
+  },
+  "m1": {
+   "cmds": [
+    {
+     "cpu_s": 20.7,
+     "cpu_sys_s": 3.3,
+     "cpu_user_s": 17.3,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 6,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 9,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 0,
+       "rebuilt": 9,
+       "units": 9
+      },
+      "rebuilt_path_units": [
+       "git:bin",
+       "treepool-demo:bin",
+       "treepool-stub:bin",
+       "treepool:bin",
+       "treepool_conformance:lib",
+       "treepool_core:lib",
+       "treepool_demo:lib",
+       "treepool_git_shim:lib",
+       "treepoold:bin"
+      ],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 53,
+       "rebuilt": 0,
+       "units": 53
+      },
+      "units": 62
+     },
+     "tag": "m1-build",
+     "wall_s": 11.2
+    },
+    {
+     "cpu_s": 64.0,
+     "cpu_sys_s": 12.8,
+     "cpu_user_s": 51.2,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 6,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 18,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 3,
+       "rebuilt": 39,
+       "units": 42
+      },
+      "rebuilt_path_units": [
+       "alpha_e2e:test:test",
+       "build:test:test",
+       "clone_create:test:test",
+       "commands:test:test",
+       "conformance:test:test",
+       "corpus_census:test:test",
+       "demo:test:test",
+       "g1_space:test:test",
+       "g1b_space:test:test",
+       "g1c_space:test:test",
+       "git:bin:test",
+       "hooks_path:test:test",
+       "indexer:test:test",
+       "latency:test:test",
+       "latency_cold:test:test",
+       "metadata_scale:test:test",
+       "mmap:test:test",
+       "not_running:test:test",
+       "parity:test:test",
+       "prune:test:test",
+       "s2_idle_disk:test:test",
+       "shim:test:test",
+       "signals:test:test",
+       "snapshots:test:test",
+       "swarm:test:test",
+       "treepool-demo:bin",
+       "treepool-demo:bin:test",
+       "treepool-stub:bin:test",
+       "treepool:bin",
+       "treepool:bin:test",
+       "treepool_conformance:lib",
+       "treepool_conformance:lib:test",
+       "treepool_core:lib:test",
+       "treepool_demo:lib",
+       "treepool_demo:lib:test",
+       "treepool_git_shim:lib:test",
+       "treepoold:bin:test",
+       "usage:test:test",
+       "ux1:test:test"
+      ],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 108,
+       "rebuilt": 0,
+       "units": 108
+      },
+      "units": 150
+     },
+     "tag": "m1-test-no-run",
+     "wall_s": 17.8
+    }
+   ],
+   "cpu_s": 84.7,
+   "rc": 0,
+   "summary": {
+    "build_scripts_executed": 27,
+    "other": {
+     "fresh": 0,
+     "rebuilt": 0,
+     "units": 0
+    },
+    "path": {
+     "fresh": 0,
+     "rebuilt": 44,
+     "units": 44
+    },
+    "rebuilt_path_units": [
+     "alpha_e2e:test:test",
+     "build:test:test",
+     "clone_create:test:test",
+     "commands:test:test",
+     "conformance:test:test",
+     "corpus_census:test:test",
+     "demo:test:test",
+     "g1_space:test:test",
+     "g1b_space:test:test",
+     "g1c_space:test:test",
+     "git:bin",
+     "git:bin:test",
+     "hooks_path:test:test",
+     "indexer:test:test",
+     "latency:test:test",
+     "latency_cold:test:test",
+     "metadata_scale:test:test",
+     "mmap:test:test",
+     "not_running:test:test",
+     "parity:test:test",
+     "prune:test:test",
+     "s2_idle_disk:test:test",
+     "shim:test:test",
+     "signals:test:test",
+     "snapshots:test:test",
+     "swarm:test:test",
+     "treepool-demo:bin",
+     "treepool-demo:bin:test",
+     "treepool-stub:bin",
+     "treepool-stub:bin:test",
+     "treepool:bin",
+     "treepool:bin:test",
+     "treepool_conformance:lib",
+     "treepool_conformance:lib:test",
+     "treepool_core:lib",
+     "treepool_core:lib:test",
+     "treepool_demo:lib",
+     "treepool_demo:lib:test",
+     "treepool_git_shim:lib",
+     "treepool_git_shim:lib:test",
+     "treepoold:bin",
+     "treepoold:bin:test",
+     "usage:test:test",
+     "ux1:test:test"
+    ],
+    "rebuilt_registry_units": [],
+    "registry": {
+     "fresh": 108,
+     "rebuilt": 0,
+     "units": 108
+    },
+    "units": 152
+   },
+   "wall_s": 29.0
+  },
+  "m1x-stale-probe": {
+   "cmds": [
+    {
+     "cpu_s": 0.1,
+     "cpu_sys_s": 0.0,
+     "cpu_user_s": 0.0,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 0,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 9,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 9,
+       "rebuilt": 0,
+       "units": 9
+      },
+      "rebuilt_path_units": [],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 53,
+       "rebuilt": 0,
+       "units": 53
+      },
+      "units": 62
+     },
+     "tag": "m1x-stale-probe-build",
+     "wall_s": 0.5
+    },
+    {
+     "cpu_s": 0.1,
+     "cpu_sys_s": 0.1,
+     "cpu_user_s": 0.1,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 0,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 18,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 42,
+       "rebuilt": 0,
+       "units": 42
+      },
+      "rebuilt_path_units": [],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 108,
+       "rebuilt": 0,
+       "units": 108
+      },
+      "units": 150
+     },
+     "tag": "m1x-stale-probe-test-no-run",
+     "wall_s": 0.5
+    }
+   ],
+   "cpu_s": 0.2,
+   "rc": 0,
+   "summary": {
+    "build_scripts_executed": 27,
+    "other": {
+     "fresh": 0,
+     "rebuilt": 0,
+     "units": 0
+    },
+    "path": {
+     "fresh": 44,
+     "rebuilt": 0,
+     "units": 44
+    },
+    "rebuilt_path_units": [],
+    "rebuilt_registry_units": [],
+    "registry": {
+     "fresh": 108,
+     "rebuilt": 0,
+     "units": 108
+    },
+    "units": 152
+   },
+   "wall_s": 1.0
+  },
+  "m2a-again": {
+   "cmds": [
+    {
+     "cpu_s": 0.1,
+     "cpu_sys_s": 0.0,
+     "cpu_user_s": 0.0,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 0,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 9,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 9,
+       "rebuilt": 0,
+       "units": 9
+      },
+      "rebuilt_path_units": [],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 53,
+       "rebuilt": 0,
+       "units": 53
+      },
+      "units": 62
+     },
+     "tag": "m2a-again-build",
+     "wall_s": 0.5
+    },
+    {
+     "cpu_s": 0.1,
+     "cpu_sys_s": 0.0,
+     "cpu_user_s": 0.0,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 0,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 18,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 42,
+       "rebuilt": 0,
+       "units": 42
+      },
+      "rebuilt_path_units": [],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 108,
+       "rebuilt": 0,
+       "units": 108
+      },
+      "units": 150
+     },
+     "tag": "m2a-again-test-no-run",
+     "wall_s": 0.5
+    }
+   ],
+   "cpu_s": 0.2,
+   "rc": 0,
+   "summary": {
+    "build_scripts_executed": 27,
+    "other": {
+     "fresh": 0,
+     "rebuilt": 0,
+     "units": 0
+    },
+    "path": {
+     "fresh": 44,
+     "rebuilt": 0,
+     "units": 44
+    },
+    "rebuilt_path_units": [],
+    "rebuilt_registry_units": [],
+    "registry": {
+     "fresh": 108,
+     "rebuilt": 0,
+     "units": 108
+    },
+    "units": 152
+   },
+   "wall_s": 1.0
+  },
+  "m2a-cold": {
+   "cmds": [
+    {
+     "cpu_s": 39.9,
+     "cpu_sys_s": 5.3,
+     "cpu_user_s": 34.6,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 50,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 9,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 0,
+       "rebuilt": 9,
+       "units": 9
+      },
+      "rebuilt_path_units": [
+       "git:bin",
+       "treepool-demo:bin",
+       "treepool-stub:bin",
+       "treepool:bin",
+       "treepool_conformance:lib",
+       "treepool_core:lib",
+       "treepool_demo:lib",
+       "treepool_git_shim:lib",
+       "treepoold:bin"
+      ],
+      "rebuilt_registry_units": [
+       "bitflags@2.13.2:lib",
+       "block-buffer@0.10.4:lib",
+       "cc@1.13.0:lib",
+       "cfg-if@1.0.5:lib",
+       "cpufeatures@0.2.17:lib",
+       "crypto-common@0.1.7:lib",
+       "digest@0.10.7:lib",
+       "equivalent@1.0.3:lib",
+       "fallible-iterator@0.3.0:lib",
+       "fallible-streaming-iterator@0.1.9:lib",
+       "find-msvc-tools@0.1.17:lib",
+       "foldhash@0.2.0:lib",
+       "generic-array@0.14.7:custom-build",
+       "generic-array@0.14.7:lib",
+       "hashbrown@0.17.2:lib",
+       "hashlink@0.12.2:lib",
+       "indexmap@2.14.2:lib",
+       "itoa@1.0.19:lib",
+       "libc@0.2.191:custom-build",
+       "libc@0.2.191:lib",
+       "libsqlite3-sys@0.40.0:custom-build",
+       "libsqlite3-sys@0.40.0:lib",
+       "memchr@2.8.3:lib",
+       "pkg-config@0.3.34:lib",
+       "proc-macro2@1.0.107:custom-build",
+       "proc-macro2@1.0.107:lib",
+       "quote@1.0.47:custom-build",
+       "quote@1.0.47:lib",
+       "rusqlite@0.43.0:lib",
+       "serde@1.0.229:custom-build",
+       "serde@1.0.229:lib",
+       "serde_core@1.0.229:custom-build",
+       "serde_core@1.0.229:lib",
+       "serde_derive@1.0.229:proc-macro",
+       "serde_json@1.0.154:custom-build",
+       "serde_json@1.0.154:lib",
+       "serde_spanned@0.6.9:lib",
+       "sha1@0.10.7:lib",
+       "sha2@0.10.9:lib",
+       "shlex@2.0.1:lib",
+       "smallvec@1.16.6:lib",
+       "syn@3.0.10:lib",
+       "toml@0.8.23:lib",
+       "toml_datetime@0.6.11:lib",
+       "toml_edit@0.22.27:lib",
+       "toml_write@0.1.2:lib",
+       "typenum@1.20.1:lib",
+       "unicode-ident@1.0.27:lib",
+       "vcpkg@0.2.15:lib",
+       "version_check@0.9.5:lib",
+       "winnow@0.7.15:lib",
+       "zmij@1.0.23:custom-build",
+       "zmij@1.0.23:lib"
+      ],
+      "registry": {
+       "fresh": 0,
+       "rebuilt": 53,
+       "units": 53
+      },
+      "units": 62
+     },
+     "tag": "m2a-cold-build",
+     "wall_s": 13.1
+    },
+    {
+     "cpu_s": 122.5,
+     "cpu_sys_s": 17.0,
+     "cpu_user_s": 105.5,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 69,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 18,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 3,
+       "rebuilt": 39,
+       "units": 42
+      },
+      "rebuilt_path_units": [
+       "alpha_e2e:test:test",
+       "build:test:test",
+       "clone_create:test:test",
+       "commands:test:test",
+       "conformance:test:test",
+       "corpus_census:test:test",
+       "demo:test:test",
+       "g1_space:test:test",
+       "g1b_space:test:test",
+       "g1c_space:test:test",
+       "git:bin:test",
+       "hooks_path:test:test",
+       "indexer:test:test",
+       "latency:test:test",
+       "latency_cold:test:test",
+       "metadata_scale:test:test",
+       "mmap:test:test",
+       "not_running:test:test",
+       "parity:test:test",
+       "prune:test:test",
+       "s2_idle_disk:test:test",
+       "shim:test:test",
+       "signals:test:test",
+       "snapshots:test:test",
+       "swarm:test:test",
+       "treepool-demo:bin",
+       "treepool-demo:bin:test",
+       "treepool-stub:bin:test",
+       "treepool:bin",
+       "treepool:bin:test",
+       "treepool_conformance:lib",
+       "treepool_conformance:lib:test",
+       "treepool_core:lib:test",
+       "treepool_demo:lib",
+       "treepool_demo:lib:test",
+       "treepool_git_shim:lib:test",
+       "treepoold:bin:test",
+       "usage:test:test",
+       "ux1:test:test"
+      ],
+      "rebuilt_registry_units": [
+       "ahash@0.8.16:custom-build",
+       "ahash@0.8.16:lib",
+       "aho-corasick@1.1.5:lib",
+       "allocator-api2@0.2.22:lib",
+       "autocfg@1.5.1:lib",
+       "bit-set@0.8.0:lib",
+       "bit-vec@0.8.0:lib",
+       "bitflags@2.13.2:lib",
+       "borrow-or-share@0.2.4:lib",
+       "bytecount@0.6.9:lib",
+       "data-encoding@2.11.1:lib",
+       "email_address@0.2.10:lib",
+       "errno@0.3.15:lib",
+       "fancy-regex@0.20.2:lib",
+       "fastrand@2.5.0:lib",
+       "fluent-uri@0.4.1:lib",
+       "getrandom@0.4.3:custom-build",
+       "getrandom@0.4.3:lib",
+       "hashbrown@0.17.2:lib",
+       "hashlink@0.12.2:lib",
+       "heck@0.5.0:lib",
+       "indexmap@2.14.2:lib",
+       "jsonschema-regex@0.64.1:lib",
+       "jsonschema-value@0.64.1:custom-build",
+       "jsonschema-value@0.64.1:lib",
+       "jsonschema@0.64.1:lib",
+       "lock_api@0.4.14:lib",
+       "memchr@2.8.3:lib",
+       "micromap@0.3.0:lib",
+       "num-bigint@0.4.8:lib",
+       "num-cmp@0.1.0:lib",
+       "num-integer@0.1.47:lib",
+       "num-traits@0.2.19:custom-build",
+       "num-traits@0.2.19:lib",
+       "once_cell@1.21.4:lib",
+       "outref@0.5.2:lib",
+       "parking_lot@0.12.5:lib",
+       "parking_lot_core@0.9.12:custom-build",
+       "parking_lot_core@0.9.12:lib",
+       "percent-encoding@2.3.2:lib",
+       "proc-macro2@1.0.107:custom-build",
+       "proc-macro2@1.0.107:lib",
+       "quote@1.0.47:custom-build",
+       "quote@1.0.47:lib",
+       "ref-cast-impl@1.0.27:proc-macro",
+       "ref-cast@1.0.27:custom-build",
+       "ref-cast@1.0.27:lib",
+       "referencing@0.64.1:lib",
+       "regex-automata@0.4.19:lib",
+       "regex-syntax@0.8.12:lib",
+       "regex@1.13.2:lib",
+       "rusqlite@0.43.0:lib",
+       "rustix@1.1.6:custom-build",
+       "rustix@1.1.6:lib",
+       "scopeguard@1.2.0:lib",
+       "serde@1.0.229:custom-build",
+       "serde@1.0.229:lib",
+       "serde_core@1.0.229:custom-build",
+       "serde_core@1.0.229:lib",
+       "serde_derive@1.0.229:proc-macro",
+       "serde_json@1.0.154:custom-build",
+       "serde_json@1.0.154:lib",
+       "serde_spanned@0.6.9:lib",
+       "strum@0.28.0:lib",
+       "strum_macros@0.28.0:proc-macro",
+       "syn@2.0.119:lib",
+       "syn@3.0.10:lib",
+       "tempfile@3.27.0:lib",
+       "toml@0.8.23:lib",
+       "toml_datetime@0.6.11:lib",
+       "toml_edit@0.22.27:lib",
+       "unicode-general-category@1.1.0:custom-build",
+       "unicode-general-category@1.1.0:lib",
+       "uuid-simd@0.8.0:lib",
+       "vsimd@0.8.0:lib",
+       "zerocopy@0.8.66:custom-build",
+       "zerocopy@0.8.66:lib"
+      ],
+      "registry": {
+       "fresh": 31,
+       "rebuilt": 77,
+       "units": 108
+      },
+      "units": 150
+     },
+     "tag": "m2a-cold-test-no-run",
+     "wall_s": 47.4
+    }
+   ],
+   "cpu_s": 162.4,
+   "rc": 0,
+   "summary": {
+    "build_scripts_executed": 27,
+    "other": {
+     "fresh": 0,
+     "rebuilt": 0,
+     "units": 0
+    },
+    "path": {
+     "fresh": 0,
+     "rebuilt": 44,
+     "units": 44
+    },
+    "rebuilt_path_units": [
+     "alpha_e2e:test:test",
+     "build:test:test",
+     "clone_create:test:test",
+     "commands:test:test",
+     "conformance:test:test",
+     "corpus_census:test:test",
+     "demo:test:test",
+     "g1_space:test:test",
+     "g1b_space:test:test",
+     "g1c_space:test:test",
+     "git:bin",
+     "git:bin:test",
+     "hooks_path:test:test",
+     "indexer:test:test",
+     "latency:test:test",
+     "latency_cold:test:test",
+     "metadata_scale:test:test",
+     "mmap:test:test",
+     "not_running:test:test",
+     "parity:test:test",
+     "prune:test:test",
+     "s2_idle_disk:test:test",
+     "shim:test:test",
+     "signals:test:test",
+     "snapshots:test:test",
+     "swarm:test:test",
+     "treepool-demo:bin",
+     "treepool-demo:bin:test",
+     "treepool-stub:bin",
+     "treepool-stub:bin:test",
+     "treepool:bin",
+     "treepool:bin:test",
+     "treepool_conformance:lib",
+     "treepool_conformance:lib:test",
+     "treepool_core:lib",
+     "treepool_core:lib:test",
+     "treepool_demo:lib",
+     "treepool_demo:lib:test",
+     "treepool_git_shim:lib",
+     "treepool_git_shim:lib:test",
+     "treepoold:bin",
+     "treepoold:bin:test",
+     "usage:test:test",
+     "ux1:test:test"
+    ],
+    "rebuilt_registry_units": [
+     "ahash@0.8.16:custom-build",
+     "ahash@0.8.16:lib",
+     "aho-corasick@1.1.5:lib",
+     "allocator-api2@0.2.22:lib",
+     "autocfg@1.5.1:lib",
+     "bit-set@0.8.0:lib",
+     "bit-vec@0.8.0:lib",
+     "bitflags@2.13.2:lib",
+     "block-buffer@0.10.4:lib",
+     "borrow-or-share@0.2.4:lib",
+     "bytecount@0.6.9:lib",
+     "cc@1.13.0:lib",
+     "cfg-if@1.0.5:lib",
+     "cpufeatures@0.2.17:lib",
+     "crypto-common@0.1.7:lib",
+     "data-encoding@2.11.1:lib",
+     "digest@0.10.7:lib",
+     "email_address@0.2.10:lib",
+     "equivalent@1.0.3:lib",
+     "errno@0.3.15:lib",
+     "fallible-iterator@0.3.0:lib",
+     "fallible-streaming-iterator@0.1.9:lib",
+     "fancy-regex@0.20.2:lib",
+     "fastrand@2.5.0:lib",
+     "find-msvc-tools@0.1.17:lib",
+     "fluent-uri@0.4.1:lib",
+     "foldhash@0.2.0:lib",
+     "generic-array@0.14.7:custom-build",
+     "generic-array@0.14.7:lib",
+     "getrandom@0.4.3:custom-build",
+     "getrandom@0.4.3:lib",
+     "hashbrown@0.17.2:lib",
+     "hashlink@0.12.2:lib",
+     "heck@0.5.0:lib",
+     "indexmap@2.14.2:lib",
+     "itoa@1.0.19:lib",
+     "jsonschema-regex@0.64.1:lib",
+     "jsonschema-value@0.64.1:custom-build",
+     "jsonschema-value@0.64.1:lib",
+     "jsonschema@0.64.1:lib",
+     "libc@0.2.191:custom-build",
+     "libc@0.2.191:lib",
+     "libsqlite3-sys@0.40.0:custom-build",
+     "libsqlite3-sys@0.40.0:lib",
+     "lock_api@0.4.14:lib",
+     "memchr@2.8.3:lib",
+     "micromap@0.3.0:lib",
+     "num-bigint@0.4.8:lib",
+     "num-cmp@0.1.0:lib",
+     "num-integer@0.1.47:lib",
+     "num-traits@0.2.19:custom-build",
+     "num-traits@0.2.19:lib",
+     "once_cell@1.21.4:lib",
+     "outref@0.5.2:lib",
+     "parking_lot@0.12.5:lib",
+     "parking_lot_core@0.9.12:custom-build",
+     "parking_lot_core@0.9.12:lib",
+     "percent-encoding@2.3.2:lib",
+     "pkg-config@0.3.34:lib",
+     "proc-macro2@1.0.107:custom-build",
+     "proc-macro2@1.0.107:lib",
+     "quote@1.0.47:custom-build",
+     "quote@1.0.47:lib",
+     "ref-cast-impl@1.0.27:proc-macro",
+     "ref-cast@1.0.27:custom-build",
+     "ref-cast@1.0.27:lib",
+     "referencing@0.64.1:lib",
+     "regex-automata@0.4.19:lib",
+     "regex-syntax@0.8.12:lib",
+     "regex@1.13.2:lib",
+     "rusqlite@0.43.0:lib",
+     "rustix@1.1.6:custom-build",
+     "rustix@1.1.6:lib",
+     "scopeguard@1.2.0:lib",
+     "serde@1.0.229:custom-build",
+     "serde@1.0.229:lib",
+     "serde_core@1.0.229:custom-build",
+     "serde_core@1.0.229:lib",
+     "serde_derive@1.0.229:proc-macro",
+     "serde_json@1.0.154:custom-build",
+     "serde_json@1.0.154:lib",
+     "serde_spanned@0.6.9:lib",
+     "sha1@0.10.7:lib",
+     "sha2@0.10.9:lib",
+     "shlex@2.0.1:lib",
+     "smallvec@1.16.6:lib",
+     "strum@0.28.0:lib",
+     "strum_macros@0.28.0:proc-macro",
+     "syn@2.0.119:lib",
+     "syn@3.0.10:lib",
+     "tempfile@3.27.0:lib",
+     "toml@0.8.23:lib",
+     "toml_datetime@0.6.11:lib",
+     "toml_edit@0.22.27:lib",
+     "toml_write@0.1.2:lib",
+     "typenum@1.20.1:lib",
+     "unicode-general-category@1.1.0:custom-build",
+     "unicode-general-category@1.1.0:lib",
+     "unicode-ident@1.0.27:lib",
+     "uuid-simd@0.8.0:lib",
+     "vcpkg@0.2.15:lib",
+     "version_check@0.9.5:lib",
+     "vsimd@0.8.0:lib",
+     "winnow@0.7.15:lib",
+     "zerocopy@0.8.66:custom-build",
+     "zerocopy@0.8.66:lib",
+     "zmij@1.0.23:custom-build",
+     "zmij@1.0.23:lib"
+    ],
+    "registry": {
+     "fresh": 0,
+     "rebuilt": 108,
+     "units": 108
+    },
+    "units": 152
+   },
+   "wall_s": 60.5
+  },
+  "m2a-during-b": {
+   "cmds": [
+    {
+     "cpu_s": 0.1,
+     "cpu_sys_s": 0.0,
+     "cpu_user_s": 0.0,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 0,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 9,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 9,
+       "rebuilt": 0,
+       "units": 9
+      },
+      "rebuilt_path_units": [],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 53,
+       "rebuilt": 0,
+       "units": 53
+      },
+      "units": 62
+     },
+     "tag": "m2a-during-b-build",
+     "wall_s": 0.5
+    }
+   ],
+   "cpu_s": 0.1,
+   "rc": 0,
+   "summary": {
+    "build_scripts_executed": 9,
+    "other": {
+     "fresh": 0,
+     "rebuilt": 0,
+     "units": 0
+    },
+    "path": {
+     "fresh": 9,
+     "rebuilt": 0,
+     "units": 9
+    },
+    "rebuilt_path_units": [],
+    "rebuilt_registry_units": [],
+    "registry": {
+     "fresh": 53,
+     "rebuilt": 0,
+     "units": 53
+    },
+    "units": 62
+   },
+   "wall_s": 0.5
+  },
+  "m2b-after-touch": {
+   "cmds": [
+    {
+     "cpu_s": 18.3,
+     "cpu_sys_s": 2.9,
+     "cpu_user_s": 15.4,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 5,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 9,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 1,
+       "rebuilt": 8,
+       "units": 9
+      },
+      "rebuilt_path_units": [
+       "git:bin",
+       "treepool-demo:bin",
+       "treepool-stub:bin",
+       "treepool_conformance:lib",
+       "treepool_core:lib",
+       "treepool_demo:lib",
+       "treepool_git_shim:lib",
+       "treepoold:bin"
+      ],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 53,
+       "rebuilt": 0,
+       "units": 53
+      },
+      "units": 62
+     },
+     "tag": "m2b-after-touch-build",
+     "wall_s": 7.1
+    },
+    {
+     "cpu_s": 59.9,
+     "cpu_sys_s": 11.1,
+     "cpu_user_s": 48.8,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 5,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 18,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 9,
+       "rebuilt": 33,
+       "units": 42
+      },
+      "rebuilt_path_units": [
+       "alpha_e2e:test:test",
+       "build:test:test",
+       "clone_create:test:test",
+       "conformance:test:test",
+       "corpus_census:test:test",
+       "demo:test:test",
+       "g1_space:test:test",
+       "g1b_space:test:test",
+       "g1c_space:test:test",
+       "git:bin:test",
+       "hooks_path:test:test",
+       "indexer:test:test",
+       "latency:test:test",
+       "latency_cold:test:test",
+       "metadata_scale:test:test",
+       "mmap:test:test",
+       "parity:test:test",
+       "prune:test:test",
+       "s2_idle_disk:test:test",
+       "shim:test:test",
+       "signals:test:test",
+       "snapshots:test:test",
+       "swarm:test:test",
+       "treepool-demo:bin",
+       "treepool-demo:bin:test",
+       "treepool-stub:bin:test",
+       "treepool_conformance:lib",
+       "treepool_conformance:lib:test",
+       "treepool_core:lib:test",
+       "treepool_demo:lib",
+       "treepool_demo:lib:test",
+       "treepool_git_shim:lib:test",
+       "treepoold:bin:test"
+      ],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 108,
+       "rebuilt": 0,
+       "units": 108
+      },
+      "units": 150
+     },
+     "tag": "m2b-after-touch-test-no-run",
+     "wall_s": 25.4
+    }
+   ],
+   "cpu_s": 78.2,
+   "rc": 0,
+   "summary": {
+    "build_scripts_executed": 27,
+    "other": {
+     "fresh": 0,
+     "rebuilt": 0,
+     "units": 0
+    },
+    "path": {
+     "fresh": 6,
+     "rebuilt": 38,
+     "units": 44
+    },
+    "rebuilt_path_units": [
+     "alpha_e2e:test:test",
+     "build:test:test",
+     "clone_create:test:test",
+     "conformance:test:test",
+     "corpus_census:test:test",
+     "demo:test:test",
+     "g1_space:test:test",
+     "g1b_space:test:test",
+     "g1c_space:test:test",
+     "git:bin",
+     "git:bin:test",
+     "hooks_path:test:test",
+     "indexer:test:test",
+     "latency:test:test",
+     "latency_cold:test:test",
+     "metadata_scale:test:test",
+     "mmap:test:test",
+     "parity:test:test",
+     "prune:test:test",
+     "s2_idle_disk:test:test",
+     "shim:test:test",
+     "signals:test:test",
+     "snapshots:test:test",
+     "swarm:test:test",
+     "treepool-demo:bin",
+     "treepool-demo:bin:test",
+     "treepool-stub:bin",
+     "treepool-stub:bin:test",
+     "treepool_conformance:lib",
+     "treepool_conformance:lib:test",
+     "treepool_core:lib",
+     "treepool_core:lib:test",
+     "treepool_demo:lib",
+     "treepool_demo:lib:test",
+     "treepool_git_shim:lib",
+     "treepool_git_shim:lib:test",
+     "treepoold:bin",
+     "treepoold:bin:test"
+    ],
+    "rebuilt_registry_units": [],
+    "registry": {
+     "fresh": 108,
+     "rebuilt": 0,
+     "units": 108
+    },
+    "units": 152
+   },
+   "wall_s": 32.5
+  },
+  "m2b-concurrent": {
+   "cmds": [
+    {
+     "cpu_s": 0.1,
+     "cpu_sys_s": 0.0,
+     "cpu_user_s": 0.0,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 0,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 9,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 9,
+       "rebuilt": 0,
+       "units": 9
+      },
+      "rebuilt_path_units": [],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 53,
+       "rebuilt": 0,
+       "units": 53
+      },
+      "units": 62
+     },
+     "tag": "m2b-concurrent-build",
+     "wall_s": 0.5
+    },
+    {
+     "cpu_s": 0.1,
+     "cpu_sys_s": 0.1,
+     "cpu_user_s": 0.1,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 0,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 18,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 42,
+       "rebuilt": 0,
+       "units": 42
+      },
+      "rebuilt_path_units": [],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 108,
+       "rebuilt": 0,
+       "units": 108
+      },
+      "units": 150
+     },
+     "tag": "m2b-concurrent-test-no-run",
+     "wall_s": 0.5
+    }
+   ],
+   "cpu_s": 0.2,
+   "rc": 0,
+   "summary": {
+    "build_scripts_executed": 27,
+    "other": {
+     "fresh": 0,
+     "rebuilt": 0,
+     "units": 0
+    },
+    "path": {
+     "fresh": 44,
+     "rebuilt": 0,
+     "units": 44
+    },
+    "rebuilt_path_units": [],
+    "rebuilt_registry_units": [],
+    "registry": {
+     "fresh": 108,
+     "rebuilt": 0,
+     "units": 108
+    },
+    "units": 152
+   },
+   "wall_s": 1.0
+  },
+  "m3a-again": {
+   "cmds": [
+    {
+     "cpu_s": 0.1,
+     "cpu_sys_s": 0.0,
+     "cpu_user_s": 0.0,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 0,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 9,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 9,
+       "rebuilt": 0,
+       "units": 9
+      },
+      "rebuilt_path_units": [],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 53,
+       "rebuilt": 0,
+       "units": 53
+      },
+      "units": 62
+     },
+     "tag": "m3a-again-build",
+     "wall_s": 0.5
+    },
+    {
+     "cpu_s": 0.1,
+     "cpu_sys_s": 0.1,
+     "cpu_user_s": 0.1,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 0,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 18,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 42,
+       "rebuilt": 0,
+       "units": 42
+      },
+      "rebuilt_path_units": [],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 108,
+       "rebuilt": 0,
+       "units": 108
+      },
+      "units": 150
+     },
+     "tag": "m3a-again-test-no-run",
+     "wall_s": 0.5
+    }
+   ],
+   "cpu_s": 0.2,
+   "rc": 0,
+   "summary": {
+    "build_scripts_executed": 27,
+    "other": {
+     "fresh": 0,
+     "rebuilt": 0,
+     "units": 0
+    },
+    "path": {
+     "fresh": 44,
+     "rebuilt": 0,
+     "units": 44
+    },
+    "rebuilt_path_units": [],
+    "rebuilt_registry_units": [],
+    "registry": {
+     "fresh": 108,
+     "rebuilt": 0,
+     "units": 108
+    },
+    "units": 152
+   },
+   "wall_s": 1.0
+  },
+  "m3a-cold": {
+   "cmds": [
+    {
+     "cpu_s": 40.7,
+     "cpu_sys_s": 5.2,
+     "cpu_user_s": 35.5,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 50,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 9,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 0,
+       "rebuilt": 9,
+       "units": 9
+      },
+      "rebuilt_path_units": [
+       "git:bin",
+       "treepool-demo:bin",
+       "treepool-stub:bin",
+       "treepool:bin",
+       "treepool_conformance:lib",
+       "treepool_core:lib",
+       "treepool_demo:lib",
+       "treepool_git_shim:lib",
+       "treepoold:bin"
+      ],
+      "rebuilt_registry_units": [
+       "bitflags@2.13.2:lib",
+       "block-buffer@0.10.4:lib",
+       "cc@1.13.0:lib",
+       "cfg-if@1.0.5:lib",
+       "cpufeatures@0.2.17:lib",
+       "crypto-common@0.1.7:lib",
+       "digest@0.10.7:lib",
+       "equivalent@1.0.3:lib",
+       "fallible-iterator@0.3.0:lib",
+       "fallible-streaming-iterator@0.1.9:lib",
+       "find-msvc-tools@0.1.17:lib",
+       "foldhash@0.2.0:lib",
+       "generic-array@0.14.7:custom-build",
+       "generic-array@0.14.7:lib",
+       "hashbrown@0.17.2:lib",
+       "hashlink@0.12.2:lib",
+       "indexmap@2.14.2:lib",
+       "itoa@1.0.19:lib",
+       "libc@0.2.191:custom-build",
+       "libc@0.2.191:lib",
+       "libsqlite3-sys@0.40.0:custom-build",
+       "libsqlite3-sys@0.40.0:lib",
+       "memchr@2.8.3:lib",
+       "pkg-config@0.3.34:lib",
+       "proc-macro2@1.0.107:custom-build",
+       "proc-macro2@1.0.107:lib",
+       "quote@1.0.47:custom-build",
+       "quote@1.0.47:lib",
+       "rusqlite@0.43.0:lib",
+       "serde@1.0.229:custom-build",
+       "serde@1.0.229:lib",
+       "serde_core@1.0.229:custom-build",
+       "serde_core@1.0.229:lib",
+       "serde_derive@1.0.229:proc-macro",
+       "serde_json@1.0.154:custom-build",
+       "serde_json@1.0.154:lib",
+       "serde_spanned@0.6.9:lib",
+       "sha1@0.10.7:lib",
+       "sha2@0.10.9:lib",
+       "shlex@2.0.1:lib",
+       "smallvec@1.16.6:lib",
+       "syn@3.0.10:lib",
+       "toml@0.8.23:lib",
+       "toml_datetime@0.6.11:lib",
+       "toml_edit@0.22.27:lib",
+       "toml_write@0.1.2:lib",
+       "typenum@1.20.1:lib",
+       "unicode-ident@1.0.27:lib",
+       "vcpkg@0.2.15:lib",
+       "version_check@0.9.5:lib",
+       "winnow@0.7.15:lib",
+       "zmij@1.0.23:custom-build",
+       "zmij@1.0.23:lib"
+      ],
+      "registry": {
+       "fresh": 0,
+       "rebuilt": 53,
+       "units": 53
+      },
+      "units": 62
+     },
+     "tag": "m3a-cold-build",
+     "wall_s": 16.6
+    },
+    {
+     "cpu_s": 118.6,
+     "cpu_sys_s": 15.8,
+     "cpu_user_s": 102.8,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 69,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 18,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 3,
+       "rebuilt": 39,
+       "units": 42
+      },
+      "rebuilt_path_units": [
+       "alpha_e2e:test:test",
+       "build:test:test",
+       "clone_create:test:test",
+       "commands:test:test",
+       "conformance:test:test",
+       "corpus_census:test:test",
+       "demo:test:test",
+       "g1_space:test:test",
+       "g1b_space:test:test",
+       "g1c_space:test:test",
+       "git:bin:test",
+       "hooks_path:test:test",
+       "indexer:test:test",
+       "latency:test:test",
+       "latency_cold:test:test",
+       "metadata_scale:test:test",
+       "mmap:test:test",
+       "not_running:test:test",
+       "parity:test:test",
+       "prune:test:test",
+       "s2_idle_disk:test:test",
+       "shim:test:test",
+       "signals:test:test",
+       "snapshots:test:test",
+       "swarm:test:test",
+       "treepool-demo:bin",
+       "treepool-demo:bin:test",
+       "treepool-stub:bin:test",
+       "treepool:bin",
+       "treepool:bin:test",
+       "treepool_conformance:lib",
+       "treepool_conformance:lib:test",
+       "treepool_core:lib:test",
+       "treepool_demo:lib",
+       "treepool_demo:lib:test",
+       "treepool_git_shim:lib:test",
+       "treepoold:bin:test",
+       "usage:test:test",
+       "ux1:test:test"
+      ],
+      "rebuilt_registry_units": [
+       "ahash@0.8.16:custom-build",
+       "ahash@0.8.16:lib",
+       "aho-corasick@1.1.5:lib",
+       "allocator-api2@0.2.22:lib",
+       "autocfg@1.5.1:lib",
+       "bit-set@0.8.0:lib",
+       "bit-vec@0.8.0:lib",
+       "bitflags@2.13.2:lib",
+       "borrow-or-share@0.2.4:lib",
+       "bytecount@0.6.9:lib",
+       "data-encoding@2.11.1:lib",
+       "email_address@0.2.10:lib",
+       "errno@0.3.15:lib",
+       "fancy-regex@0.20.2:lib",
+       "fastrand@2.5.0:lib",
+       "fluent-uri@0.4.1:lib",
+       "getrandom@0.4.3:custom-build",
+       "getrandom@0.4.3:lib",
+       "hashbrown@0.17.2:lib",
+       "hashlink@0.12.2:lib",
+       "heck@0.5.0:lib",
+       "indexmap@2.14.2:lib",
+       "jsonschema-regex@0.64.1:lib",
+       "jsonschema-value@0.64.1:custom-build",
+       "jsonschema-value@0.64.1:lib",
+       "jsonschema@0.64.1:lib",
+       "lock_api@0.4.14:lib",
+       "memchr@2.8.3:lib",
+       "micromap@0.3.0:lib",
+       "num-bigint@0.4.8:lib",
+       "num-cmp@0.1.0:lib",
+       "num-integer@0.1.47:lib",
+       "num-traits@0.2.19:custom-build",
+       "num-traits@0.2.19:lib",
+       "once_cell@1.21.4:lib",
+       "outref@0.5.2:lib",
+       "parking_lot@0.12.5:lib",
+       "parking_lot_core@0.9.12:custom-build",
+       "parking_lot_core@0.9.12:lib",
+       "percent-encoding@2.3.2:lib",
+       "proc-macro2@1.0.107:custom-build",
+       "proc-macro2@1.0.107:lib",
+       "quote@1.0.47:custom-build",
+       "quote@1.0.47:lib",
+       "ref-cast-impl@1.0.27:proc-macro",
+       "ref-cast@1.0.27:custom-build",
+       "ref-cast@1.0.27:lib",
+       "referencing@0.64.1:lib",
+       "regex-automata@0.4.19:lib",
+       "regex-syntax@0.8.12:lib",
+       "regex@1.13.2:lib",
+       "rusqlite@0.43.0:lib",
+       "rustix@1.1.6:custom-build",
+       "rustix@1.1.6:lib",
+       "scopeguard@1.2.0:lib",
+       "serde@1.0.229:custom-build",
+       "serde@1.0.229:lib",
+       "serde_core@1.0.229:custom-build",
+       "serde_core@1.0.229:lib",
+       "serde_derive@1.0.229:proc-macro",
+       "serde_json@1.0.154:custom-build",
+       "serde_json@1.0.154:lib",
+       "serde_spanned@0.6.9:lib",
+       "strum@0.28.0:lib",
+       "strum_macros@0.28.0:proc-macro",
+       "syn@2.0.119:lib",
+       "syn@3.0.10:lib",
+       "tempfile@3.27.0:lib",
+       "toml@0.8.23:lib",
+       "toml_datetime@0.6.11:lib",
+       "toml_edit@0.22.27:lib",
+       "unicode-general-category@1.1.0:custom-build",
+       "unicode-general-category@1.1.0:lib",
+       "uuid-simd@0.8.0:lib",
+       "vsimd@0.8.0:lib",
+       "zerocopy@0.8.66:custom-build",
+       "zerocopy@0.8.66:lib"
+      ],
+      "registry": {
+       "fresh": 31,
+       "rebuilt": 77,
+       "units": 108
+      },
+      "units": 150
+     },
+     "tag": "m3a-cold-test-no-run",
+     "wall_s": 37.8
+    }
+   ],
+   "cpu_s": 159.3,
+   "rc": 0,
+   "summary": {
+    "build_scripts_executed": 27,
+    "other": {
+     "fresh": 0,
+     "rebuilt": 0,
+     "units": 0
+    },
+    "path": {
+     "fresh": 0,
+     "rebuilt": 44,
+     "units": 44
+    },
+    "rebuilt_path_units": [
+     "alpha_e2e:test:test",
+     "build:test:test",
+     "clone_create:test:test",
+     "commands:test:test",
+     "conformance:test:test",
+     "corpus_census:test:test",
+     "demo:test:test",
+     "g1_space:test:test",
+     "g1b_space:test:test",
+     "g1c_space:test:test",
+     "git:bin",
+     "git:bin:test",
+     "hooks_path:test:test",
+     "indexer:test:test",
+     "latency:test:test",
+     "latency_cold:test:test",
+     "metadata_scale:test:test",
+     "mmap:test:test",
+     "not_running:test:test",
+     "parity:test:test",
+     "prune:test:test",
+     "s2_idle_disk:test:test",
+     "shim:test:test",
+     "signals:test:test",
+     "snapshots:test:test",
+     "swarm:test:test",
+     "treepool-demo:bin",
+     "treepool-demo:bin:test",
+     "treepool-stub:bin",
+     "treepool-stub:bin:test",
+     "treepool:bin",
+     "treepool:bin:test",
+     "treepool_conformance:lib",
+     "treepool_conformance:lib:test",
+     "treepool_core:lib",
+     "treepool_core:lib:test",
+     "treepool_demo:lib",
+     "treepool_demo:lib:test",
+     "treepool_git_shim:lib",
+     "treepool_git_shim:lib:test",
+     "treepoold:bin",
+     "treepoold:bin:test",
+     "usage:test:test",
+     "ux1:test:test"
+    ],
+    "rebuilt_registry_units": [
+     "ahash@0.8.16:custom-build",
+     "ahash@0.8.16:lib",
+     "aho-corasick@1.1.5:lib",
+     "allocator-api2@0.2.22:lib",
+     "autocfg@1.5.1:lib",
+     "bit-set@0.8.0:lib",
+     "bit-vec@0.8.0:lib",
+     "bitflags@2.13.2:lib",
+     "block-buffer@0.10.4:lib",
+     "borrow-or-share@0.2.4:lib",
+     "bytecount@0.6.9:lib",
+     "cc@1.13.0:lib",
+     "cfg-if@1.0.5:lib",
+     "cpufeatures@0.2.17:lib",
+     "crypto-common@0.1.7:lib",
+     "data-encoding@2.11.1:lib",
+     "digest@0.10.7:lib",
+     "email_address@0.2.10:lib",
+     "equivalent@1.0.3:lib",
+     "errno@0.3.15:lib",
+     "fallible-iterator@0.3.0:lib",
+     "fallible-streaming-iterator@0.1.9:lib",
+     "fancy-regex@0.20.2:lib",
+     "fastrand@2.5.0:lib",
+     "find-msvc-tools@0.1.17:lib",
+     "fluent-uri@0.4.1:lib",
+     "foldhash@0.2.0:lib",
+     "generic-array@0.14.7:custom-build",
+     "generic-array@0.14.7:lib",
+     "getrandom@0.4.3:custom-build",
+     "getrandom@0.4.3:lib",
+     "hashbrown@0.17.2:lib",
+     "hashlink@0.12.2:lib",
+     "heck@0.5.0:lib",
+     "indexmap@2.14.2:lib",
+     "itoa@1.0.19:lib",
+     "jsonschema-regex@0.64.1:lib",
+     "jsonschema-value@0.64.1:custom-build",
+     "jsonschema-value@0.64.1:lib",
+     "jsonschema@0.64.1:lib",
+     "libc@0.2.191:custom-build",
+     "libc@0.2.191:lib",
+     "libsqlite3-sys@0.40.0:custom-build",
+     "libsqlite3-sys@0.40.0:lib",
+     "lock_api@0.4.14:lib",
+     "memchr@2.8.3:lib",
+     "micromap@0.3.0:lib",
+     "num-bigint@0.4.8:lib",
+     "num-cmp@0.1.0:lib",
+     "num-integer@0.1.47:lib",
+     "num-traits@0.2.19:custom-build",
+     "num-traits@0.2.19:lib",
+     "once_cell@1.21.4:lib",
+     "outref@0.5.2:lib",
+     "parking_lot@0.12.5:lib",
+     "parking_lot_core@0.9.12:custom-build",
+     "parking_lot_core@0.9.12:lib",
+     "percent-encoding@2.3.2:lib",
+     "pkg-config@0.3.34:lib",
+     "proc-macro2@1.0.107:custom-build",
+     "proc-macro2@1.0.107:lib",
+     "quote@1.0.47:custom-build",
+     "quote@1.0.47:lib",
+     "ref-cast-impl@1.0.27:proc-macro",
+     "ref-cast@1.0.27:custom-build",
+     "ref-cast@1.0.27:lib",
+     "referencing@0.64.1:lib",
+     "regex-automata@0.4.19:lib",
+     "regex-syntax@0.8.12:lib",
+     "regex@1.13.2:lib",
+     "rusqlite@0.43.0:lib",
+     "rustix@1.1.6:custom-build",
+     "rustix@1.1.6:lib",
+     "scopeguard@1.2.0:lib",
+     "serde@1.0.229:custom-build",
+     "serde@1.0.229:lib",
+     "serde_core@1.0.229:custom-build",
+     "serde_core@1.0.229:lib",
+     "serde_derive@1.0.229:proc-macro",
+     "serde_json@1.0.154:custom-build",
+     "serde_json@1.0.154:lib",
+     "serde_spanned@0.6.9:lib",
+     "sha1@0.10.7:lib",
+     "sha2@0.10.9:lib",
+     "shlex@2.0.1:lib",
+     "smallvec@1.16.6:lib",
+     "strum@0.28.0:lib",
+     "strum_macros@0.28.0:proc-macro",
+     "syn@2.0.119:lib",
+     "syn@3.0.10:lib",
+     "tempfile@3.27.0:lib",
+     "toml@0.8.23:lib",
+     "toml_datetime@0.6.11:lib",
+     "toml_edit@0.22.27:lib",
+     "toml_write@0.1.2:lib",
+     "typenum@1.20.1:lib",
+     "unicode-general-category@1.1.0:custom-build",
+     "unicode-general-category@1.1.0:lib",
+     "unicode-ident@1.0.27:lib",
+     "uuid-simd@0.8.0:lib",
+     "vcpkg@0.2.15:lib",
+     "version_check@0.9.5:lib",
+     "vsimd@0.8.0:lib",
+     "winnow@0.7.15:lib",
+     "zerocopy@0.8.66:custom-build",
+     "zerocopy@0.8.66:lib",
+     "zmij@1.0.23:custom-build",
+     "zmij@1.0.23:lib"
+    ],
+    "registry": {
+     "fresh": 0,
+     "rebuilt": 108,
+     "units": 108
+    },
+    "units": 152
+   },
+   "wall_s": 54.4
+  },
+  "m3b": {
+   "cmds": [
+    {
+     "cpu_s": 0.1,
+     "cpu_sys_s": 0.0,
+     "cpu_user_s": 0.0,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 0,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 9,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 9,
+       "rebuilt": 0,
+       "units": 9
+      },
+      "rebuilt_path_units": [],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 53,
+       "rebuilt": 0,
+       "units": 53
+      },
+      "units": 62
+     },
+     "tag": "m3b-build",
+     "wall_s": 0.5
+    },
+    {
+     "cpu_s": 0.1,
+     "cpu_sys_s": 0.0,
+     "cpu_user_s": 0.0,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 0,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 18,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 42,
+       "rebuilt": 0,
+       "units": 42
+      },
+      "rebuilt_path_units": [],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 108,
+       "rebuilt": 0,
+       "units": 108
+      },
+      "units": 150
+     },
+     "tag": "m3b-test-no-run",
+     "wall_s": 0.5
+    }
+   ],
+   "cpu_s": 0.2,
+   "rc": 0,
+   "summary": {
+    "build_scripts_executed": 27,
+    "other": {
+     "fresh": 0,
+     "rebuilt": 0,
+     "units": 0
+    },
+    "path": {
+     "fresh": 44,
+     "rebuilt": 0,
+     "units": 44
+    },
+    "rebuilt_path_units": [],
+    "rebuilt_registry_units": [],
+    "registry": {
+     "fresh": 108,
+     "rebuilt": 0,
+     "units": 108
+    },
+    "units": 152
+   },
+   "wall_s": 1.0
+  },
+  "m3b-after-touch": {
+   "cmds": [
+    {
+     "cpu_s": 17.3,
+     "cpu_sys_s": 2.6,
+     "cpu_user_s": 14.6,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 5,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 9,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 1,
+       "rebuilt": 8,
+       "units": 9
+      },
+      "rebuilt_path_units": [
+       "git:bin",
+       "treepool-demo:bin",
+       "treepool-stub:bin",
+       "treepool_conformance:lib",
+       "treepool_core:lib",
+       "treepool_demo:lib",
+       "treepool_git_shim:lib",
+       "treepoold:bin"
+      ],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 53,
+       "rebuilt": 0,
+       "units": 53
+      },
+      "units": 62
+     },
+     "tag": "m3b-after-touch-build",
+     "wall_s": 8.6
+    },
+    {
+     "cpu_s": 69.4,
+     "cpu_sys_s": 12.4,
+     "cpu_user_s": 57.0,
+     "flags": {
+      "blocking_on_lock": 0,
+      "compiling_lines": 5,
+      "error_lines": 0,
+      "warning_lines": 0
+     },
+     "rc": 0,
+     "summary": {
+      "build_scripts_executed": 18,
+      "other": {
+       "fresh": 0,
+       "rebuilt": 0,
+       "units": 0
+      },
+      "path": {
+       "fresh": 9,
+       "rebuilt": 33,
+       "units": 42
+      },
+      "rebuilt_path_units": [
+       "alpha_e2e:test:test",
+       "build:test:test",
+       "clone_create:test:test",
+       "conformance:test:test",
+       "corpus_census:test:test",
+       "demo:test:test",
+       "g1_space:test:test",
+       "g1b_space:test:test",
+       "g1c_space:test:test",
+       "git:bin:test",
+       "hooks_path:test:test",
+       "indexer:test:test",
+       "latency:test:test",
+       "latency_cold:test:test",
+       "metadata_scale:test:test",
+       "mmap:test:test",
+       "parity:test:test",
+       "prune:test:test",
+       "s2_idle_disk:test:test",
+       "shim:test:test",
+       "signals:test:test",
+       "snapshots:test:test",
+       "swarm:test:test",
+       "treepool-demo:bin",
+       "treepool-demo:bin:test",
+       "treepool-stub:bin:test",
+       "treepool_conformance:lib",
+       "treepool_conformance:lib:test",
+       "treepool_core:lib:test",
+       "treepool_demo:lib",
+       "treepool_demo:lib:test",
+       "treepool_git_shim:lib:test",
+       "treepoold:bin:test"
+      ],
+      "rebuilt_registry_units": [],
+      "registry": {
+       "fresh": 108,
+       "rebuilt": 0,
+       "units": 108
+      },
+      "units": 150
+     },
+     "tag": "m3b-after-touch-test-no-run",
+     "wall_s": 34.3
+    }
+   ],
+   "cpu_s": 86.7,
+   "rc": 0,
+   "summary": {
+    "build_scripts_executed": 27,
+    "other": {
+     "fresh": 0,
+     "rebuilt": 0,
+     "units": 0
+    },
+    "path": {
+     "fresh": 6,
+     "rebuilt": 38,
+     "units": 44
+    },
+    "rebuilt_path_units": [
+     "alpha_e2e:test:test",
+     "build:test:test",
+     "clone_create:test:test",
+     "conformance:test:test",
+     "corpus_census:test:test",
+     "demo:test:test",
+     "g1_space:test:test",
+     "g1b_space:test:test",
+     "g1c_space:test:test",
+     "git:bin",
+     "git:bin:test",
+     "hooks_path:test:test",
+     "indexer:test:test",
+     "latency:test:test",
+     "latency_cold:test:test",
+     "metadata_scale:test:test",
+     "mmap:test:test",
+     "parity:test:test",
+     "prune:test:test",
+     "s2_idle_disk:test:test",
+     "shim:test:test",
+     "signals:test:test",
+     "snapshots:test:test",
+     "swarm:test:test",
+     "treepool-demo:bin",
+     "treepool-demo:bin:test",
+     "treepool-stub:bin",
+     "treepool-stub:bin:test",
+     "treepool_conformance:lib",
+     "treepool_conformance:lib:test",
+     "treepool_core:lib",
+     "treepool_core:lib:test",
+     "treepool_demo:lib",
+     "treepool_demo:lib:test",
+     "treepool_git_shim:lib",
+     "treepool_git_shim:lib:test",
+     "treepoold:bin",
+     "treepoold:bin:test"
+    ],
+    "rebuilt_registry_units": [],
+    "registry": {
+     "fresh": 108,
+     "rebuilt": 0,
+     "units": 108
+    },
+    "units": 152
+   },
+   "wall_s": 42.9
+  }
+ },
+ "checks": {
+  "m1_finals_differ_from_a0": {
+   "git": true,
+   "treepool": true,
+   "treepool-demo": true,
+   "treepool-stub": true,
+   "treepoold": true
+  },
+  "m1_git_status": {
+   "entries": [
+    "!! target/"
+   ],
+   "lines": 1
+  },
+  "m1_registry_vs_a0": {
+   "differ": 1,
+   "differ_names": [
+    "build-script-build"
+   ],
+   "in_both": 211,
+   "names_a": 211,
+   "names_b": 211,
+   "only_a": 0,
+   "only_b": 0
+  },
+  "m1_source_manifest": {
+   "after_clone": {
+    "entries": 12959,
+    "sha256": "15c31ab94685584079ec4f0e3c148f2fd4d595a916814dfe7715ec788298047b"
+   },
+   "after_verify_build": {
+    "entries": 12959,
+    "sha256": "2ee3a53749786af63b302984fe2d1a512bcd4b0474f57ce221043d02d8dc8ec0"
+   },
+   "before_clone": {
+    "entries": 12959,
+    "sha256": "15c31ab94685584079ec4f0e3c148f2fd4d595a916814dfe7715ec788298047b"
+   },
+   "unchanged_after_clone": true,
+   "unchanged_after_verify": false
+  },
+  "m1_stale_probe_marker_present": false,
+  "m2_a_marker_after_a_again": true,
+  "m2_b_marker_after_first_build": false,
+  "m2_b_marker_after_touch_build": true,
+  "m2_finals": {
+   "a_and_b_finals_differ": {
+    "git": false,
+    "treepool": false,
+    "treepool-demo": false,
+    "treepool-stub": false,
+    "treepoold": false
+   },
+   "bins": [
+    "git",
+    "treepool",
+    "treepool-demo",
+    "treepool-stub",
+    "treepoold"
+   ],
+   "shared_final_equals_a_after_a_built_last": {
+    "git": true,
+    "treepool": true,
+    "treepool-demo": true,
+    "treepool-stub": true,
+    "treepoold": true
+   }
+  },
+  "m2_git_status_b": {
+   "entries": [
+    " M crates/core/src/lib.rs"
+   ],
+   "lines": 1
+  },
+  "m3_a_marker_after_a_again": true,
+  "m3_b_marker_after_first_build": false,
+  "m3_b_marker_after_touch_build": true,
+  "m3_finals": {
+   "a_and_b_finals_differ": {
+    "git": false,
+    "treepool": false,
+    "treepool-demo": false,
+    "treepool-stub": false,
+    "treepoold": false
+   },
+   "bins": [
+    "git",
+    "treepool",
+    "treepool-demo",
+    "treepool-stub",
+    "treepoold"
+   ]
+  },
+  "m3_git_status_b": {
+   "entries": [
+    " M crates/core/src/lib.rs",
+    "!! target/"
+   ],
+   "lines": 2
+  }
+ },
+ "final_free_bytes": 33981919232,
+ "load_wait": {
+  "load1_at_start": 33.6,
+  "load1_readings": [
+   47.8,
+   44.5,
+   39.8,
+   47.9,
+   50.7,
+   47.0,
+   49.4,
+   45.8,
+   38.7,
+   35.3,
+   35.8,
+   41.9,
+   39.7,
+   44.8,
+   68.6,
+   63.9,
+   55.4,
+   47.4,
+   42.7,
+   44.2,
+   33.6,
+   33.6
+  ],
+  "ok_at_start": false,
+  "waited_s": 600
+ },
+ "m0_alloc": {
+  "files": 7228,
+  "split": {
+   ".": 8192,
+   "debug": 81309696,
+   "debug/.fingerprint": 3276800,
+   "debug/build": 41140224,
+   "debug/deps": 960360448,
+   "debug/incremental": 862433280
+  },
+  "total": 1948528640
+ },
+ "m0_alloc_note": "allocated bytes of regular files, hard links once, target/ of the cold worktree",
+ "m0_core_tests": {
+  "cpu_s": 891.0,
+  "failed": 16,
+  "ignored": 6,
+  "passed": 440,
+  "ran": true,
+  "rc": 101,
+  "result": "FAILED"
+ },
+ "m1_alloc": {
+  "files": 18130,
+  "split": {
+   ".": 8192,
+   "debug": 81309696,
+   "debug/.fingerprint": 3276800,
+   "debug/build": 41140224,
+   "debug/deps": 1267953664,
+   "debug/incremental": 1720217600
+  },
+  "total": 3113906176
+ },
+ "m1_clone_wall_s": 6.53,
+ "m1_core_tests": {
+  "cpu_s": 852.0,
+  "failed": 16,
+  "ignored": 6,
+  "passed": 440,
+  "ran": true,
+  "rc": 101,
+  "result": "FAILED"
+ },
+ "m2_alloc": {
+  "files": 11960,
+  "split": {
+   ".": 8192,
+   "debug": 81309696,
+   "debug/.fingerprint": 3276800,
+   "debug/build": 41140224,
+   "debug/deps": 966590464,
+   "debug/incremental": 1649795072
+  },
+  "total": 2742120448
+ },
+ "m2_registry_vs_a0": {
+  "differ": 55,
+  "differ_names": [
+   "build-script-build",
+   "libahash-783f48727960353f.rlib",
+   "libahash-783f48727960353f.rmeta",
+   "libemail_address-43cfab87d9168139.rlib",
+   "libemail_address-43cfab87d9168139.rmeta",
+   "libfluent_uri-855d29b59ee4d8a1.rlib",
+   "libfluent_uri-855d29b59ee4d8a1.rmeta",
+   "libjsonschema-f330bdaf7679d893.rlib",
+   "libjsonschema-f330bdaf7679d893.rmeta",
+   "libjsonschema_value-363ab9c145ffd27d.rlib",
+   "libjsonschema_value-363ab9c145ffd27d.rmeta",
+   "liblibsqlite3_sys-2b039876b112375d.rlib",
+   "liblibsqlite3_sys-2b039876b112375d.rmeta",
+   "libref_cast-9943aef29920ec15.rlib",
+   "libref_cast-9943aef29920ec15.rmeta",
+   "libref_cast_impl-3377a1795c820723.dylib",
+   "libreferencing-71a8f5edf71c4dbd.rlib",
+   "libreferencing-71a8f5edf71c4dbd.rmeta",
+   "librusqlite-34aa5e6e8bb183a0.rlib",
+   "librusqlite-34aa5e6e8bb183a0.rmeta"
+  ],
+  "in_both": 211,
+  "names_a": 211,
+  "names_b": 211,
+  "only_a": 0,
+  "only_b": 0
+ },
+ "m3_alloc_build_dir": {
+  "files": 11940,
+  "split": {
+   ".": 8192,
+   "debug": 0,
+   "debug/.fingerprint": 3276800,
+   "debug/build": 41140224,
+   "debug/deps": 960303104,
+   "debug/incremental": 1649131520
+  },
+  "total": 2653859840
+ },
+ "m3_alloc_target_a": {
+  "files": 21,
+  "split": {
+   ".": 4096,
+   "debug": 81309696
+  },
+  "total": 81313792
+ },
+ "m3_alloc_target_b": {
+  "files": 21,
+  "split": {
+   ".": 4096,
+   "debug": 81309696
+  },
+  "total": 81313792
+ },
+ "m3_registry_vs_a0": {
+  "differ": 55,
+  "differ_names": [
+   "build-script-build",
+   "libahash-783f48727960353f.rlib",
+   "libahash-783f48727960353f.rmeta",
+   "libemail_address-43cfab87d9168139.rlib",
+   "libemail_address-43cfab87d9168139.rmeta",
+   "libfluent_uri-855d29b59ee4d8a1.rlib",
+   "libfluent_uri-855d29b59ee4d8a1.rmeta",
+   "libjsonschema-f330bdaf7679d893.rlib",
+   "libjsonschema-f330bdaf7679d893.rmeta",
+   "libjsonschema_value-363ab9c145ffd27d.rlib",
+   "libjsonschema_value-363ab9c145ffd27d.rmeta",
+   "liblibsqlite3_sys-2b039876b112375d.rlib",
+   "liblibsqlite3_sys-2b039876b112375d.rmeta",
+   "libref_cast-9943aef29920ec15.rlib",
+   "libref_cast-9943aef29920ec15.rmeta",
+   "libref_cast_impl-3377a1795c820723.dylib",
+   "libreferencing-71a8f5edf71c4dbd.rlib",
+   "libreferencing-71a8f5edf71c4dbd.rmeta",
+   "librusqlite-34aa5e6e8bb183a0.rlib",
+   "librusqlite-34aa5e6e8bb183a0.rmeta"
+  ],
+  "in_both": 211,
+  "names_a": 211,
+  "names_b": 211,
+  "only_a": 0,
+  "only_b": 0
+ },
+ "order": [
+  "M0",
+  "M3",
+  "M2",
+  "M1"
+ ],
+ "pair": 2,
+ "stages": {
+  "M0_cold_build": {
+   "delta_bytes": 1859977216,
+   "delta_mib": 1773.8,
+   "free_after": 40615776256,
+   "free_before": 42475753472,
+   "load1_end": 45.9,
+   "load1_start": 40.2,
+   "wall_s": 63
+  },
+  "M0_worktree_add": {
+   "delta_bytes": 17080320,
+   "delta_mib": 16.3,
+   "free_after": 42475753472,
+   "free_before": 42492833792,
+   "load1_end": 40.2,
+   "load1_start": 37.3,
+   "wall_s": 2
+  },
+  "M1_build": {
+   "delta_bytes": 1238052864,
+   "delta_mib": 1180.7,
+   "free_after": 33972723712,
+   "free_before": 35210776576,
+   "load1_end": 17.9,
+   "load1_start": 18.8,
+   "wall_s": 31
+  },
+  "M1_clone_target": {
+   "delta_bytes": 4923392,
+   "delta_mib": 4.7,
+   "free_after": 35210776576,
+   "free_before": 35215699968,
+   "load1_end": 18.8,
+   "load1_start": 18.5,
+   "wall_s": 4
+  },
+  "M1_stale_probe": {
+   "delta_bytes": 22278144,
+   "delta_mib": 21.2,
+   "free_after": 33982169088,
+   "free_before": 34004447232,
+   "load1_end": 23.0,
+   "load1_start": 22.8,
+   "wall_s": 6
+  },
+  "M1_worktree_add": {
+   "delta_bytes": 17080320,
+   "delta_mib": 16.3,
+   "free_after": 35215699968,
+   "free_before": 35232780288,
+   "load1_end": 15.7,
+   "load1_start": 15.7,
+   "wall_s": 2
+  },
+  "M2_a_cold": {
+   "delta_bytes": 1860136960,
+   "delta_mib": 1774.0,
+   "free_after": 36033257472,
+   "free_before": 37893394432,
+   "load1_end": 23.0,
+   "load1_start": 24.6,
+   "wall_s": 63
+  },
+  "M2_b_added_concurrent_with_a": {
+   "delta_bytes": 368640,
+   "delta_mib": 0.4,
+   "free_after": 36032888832,
+   "free_before": 36033257472,
+   "load1_end": 21.9,
+   "load1_start": 23.0,
+   "wall_s": 7
+  },
+  "M2_b_after_touch_then_a_again": {
+   "delta_bytes": 800104448,
+   "delta_mib": 763.0,
+   "free_after": 35232780288,
+   "free_before": 36032884736,
+   "load1_end": 15.0,
+   "load1_start": 21.9,
+   "wall_s": 36
+  },
+  "M2_worktrees_add": {
+   "delta_bytes": 34177024,
+   "delta_mib": 32.6,
+   "free_after": 37893394432,
+   "free_before": 37927571456,
+   "load1_end": 24.6,
+   "load1_start": 26.4,
+   "wall_s": 3
+  },
+  "M3_a_cold": {
+   "delta_bytes": 1852129280,
+   "delta_mib": 1766.3,
+   "free_after": 38728957952,
+   "free_before": 40581087232,
+   "load1_end": 41.3,
+   "load1_start": 58.0,
+   "wall_s": 57
+  },
+  "M3_b_added": {
+   "delta_bytes": 364544,
+   "delta_mib": 0.3,
+   "free_after": 38728593408,
+   "free_before": 38728957952,
+   "load1_end": 38.3,
+   "load1_start": 41.3,
+   "wall_s": 4
+  },
+  "M3_b_after_touch_then_a_again": {
+   "delta_bytes": 801017856,
+   "delta_mib": 763.9,
+   "free_after": 37927571456,
+   "free_before": 38728589312,
+   "load1_end": 26.4,
+   "load1_start": 35.6,
+   "wall_s": 46
+  },
+  "M3_worktrees_add": {
+   "delta_bytes": 34168832,
+   "delta_mib": 32.6,
+   "free_after": 40581087232,
+   "free_before": 40615256064,
+   "load1_end": 58.2,
+   "load1_start": 58.2,
+   "wall_s": 3
+  }
+ },
+ "tracked_files": 797,
+ "versions": {
+  "cargo": {
+   "commit-date": "2026-06-30",
+   "commit-hash": "c980f4866141969fab6254a680546a277789d6f0",
+   "first_line": "cargo 1.97.1 (c980f4866 2026-06-30)",
+   "host": "aarch64-apple-darwin",
+   "libcurl": "8.7.1 (sys:0.4.88+curl-8.20.0 system ssl:(SecureTransport) LibreSSL/3.3.6)",
+   "libgit2": "1.9.2 (sys:0.20.4 vendored)",
+   "os": "Mac OS 26.6.2 [64-bit]",
+   "release": "1.97.1",
+   "ssl": "OpenSSL 3.6.2 7 Apr 2026"
+  },
+  "rustc": {
+   "LLVM version": "22.1.6",
+   "binary": "rustc",
+   "commit-date": "2026-07-14",
+   "commit-hash": "8bab26f4f68e0e26f0bb7960be334d5b520ea452",
+   "first_line": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+   "host": "aarch64-apple-darwin",
+   "release": "1.97.1"
+  }
+ }
+}

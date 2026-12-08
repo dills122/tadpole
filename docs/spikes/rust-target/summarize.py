@@ -176,5 +176,27 @@ for N in (2, 3, 5, 10):
     m3 = A0 + (N - 1) * A3
     w(f'| {N} | {mib(plain)} | {round(100 * (1 - m1 / plain), 1)}% | {round(100 * (1 - m3 / plain), 1)}% |')
 w('\nM3 is shown only for size; its artifacts were not correct if T4(d) failed.')
+
+# ---- M1b (section 0.9), exploratory, one run
+mb = d / 'm1b.json'
+if mb.exists():
+    m = json.loads(mb.read_text())
+    st_, b_, c_ = m['stages'], m['builds'], m['checks']
+    a0 = st_['M0_cold_build']['delta_bytes']
+    cost1 = st_['M1b_b1_clone']['delta_bytes'] + st_['M1b_b1_build']['delta_bytes']
+    cost2 = st_['M1b_b2_clone']['delta_bytes'] + st_['M1b_b2_build']['delta_bytes']
+    b1, b2 = b_['b1']['summary'], b_['b2']['summary']
+    U1 = cost1 <= 0.1 * a0 and (a0 - cost1) >= FLOOR and b1['registry']['rebuilt'] <= 0.02 * b1['registry']['units'] and b1['path']['rebuilt'] <= 4
+    U2 = c_['b2_marker'] is True and b2['registry']['rebuilt'] <= 0.02 * b2['registry']['units']
+    U3 = b_['a0-after-m1b']['summary']['registry']['rebuilt'] + b_['a0-after-m1b']['summary']['path']['rebuilt'] == 0 \
+        and set(c_['b1_git_status']['entries']) <= {'!! target/'} and set(c_['b2_git_status']['entries']) <= {'!! target/', EDIT_LINE}
+    U4 = all(c_['b1_finals_equal_a0'].values())
+    w('\n## M1b (exploratory, one run, pass lines of section 0.9)\n')
+    w(f"* A0 (cold) {mib(a0)} MiB. b1 (same commit, time carry): clone {mib(st_['M1b_b1_clone']['delta_bytes'])} + build {mib(st_['M1b_b1_build']['delta_bytes'])} = **{mib(cost1)} MiB** ({round(100 * (1 - cost1 / a0), 1)}% less than cold), units rebuilt registry {b1['registry']['rebuilt']}/{b1['registry']['units']}, path {b1['path']['rebuilt']}/{b1['path']['units']}, CPU {b_['b1']['cpu_s']} s vs cold {b_['a0-cold']['cpu_s']} s")
+    w(f"* b2 (marker edit in core): clone {mib(st_['M1b_b2_clone']['delta_bytes'])} + build {mib(st_['M1b_b2_build']['delta_bytes'])} = **{mib(cost2)} MiB** ({round(100 * (1 - cost2 / a0), 1)}% less than cold), registry rebuilt {b2['registry']['rebuilt']}/{b2['registry']['units']}, path {b2['path']['rebuilt']}/{b2['path']['units']}, CPU {b_['b2']['cpu_s']} s, marker compiled: {c_['b2_marker']}")
+    w(f"* time carry: b1 {c_['b1_time_carry']}, b2 {c_['b2_time_carry']}")
+    w(f"* **U1 {'PASS' if U1 else 'FAIL'}, U2 {'PASS' if U2 else 'FAIL'}, U3 {'PASS' if U3 else 'FAIL'}, U4 {'PASS' if U4 else 'FAIL'}**")
+    w(f"* M1b {'passes all of U1 to U4 in its one run: GO candidate, opt-in' if all([U1, U2, U3, U4]) else 'misses at least one line'}")
+
 Path(d / 'summary.md').write_text('\n'.join(out) + '\n')
 print('\n'.join(out[-14:]))

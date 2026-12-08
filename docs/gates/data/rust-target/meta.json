@@ -1,0 +1,10 @@
+{
+ "host": {
+  "cpus": 10,
+  "uname": "arm64"
+ },
+ "jobs": 4,
+ "pairs": 2,
+ "repo_commit": "28eef5d6e7164434356caad134da70bae9f0eeac",
+ "started_unix": 1796691937
+}
