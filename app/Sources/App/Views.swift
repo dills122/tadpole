@@ -1,7 +1,11 @@
 import SwiftUI
+import TreepoolCleanup
 import TreepoolClient
 import TreepoolEnroll
+import TreepoolRemove
 import TreepoolRepos
+import TreepoolSettings
+import TreepoolSpace
 import TreepoolWorktrees
 
 public struct ConnectionBannerView: View {
@@ -69,9 +73,15 @@ public struct MenuBarContentView: View {
             // being clipped inside the 320-point menu bar window; the buttons stay reachable.
             ScrollView { RepoDialogView(model: model.repoDialog).frame(maxWidth: .infinity, alignment: .leading) }
                 .frame(maxHeight: 360)
-        } else if model.removeWorktree.isOpen {
+        } else if model.removeFlow.isOpen {
             Divider()
-            ScrollView { RemoveWorktreeView(model: model.removeWorktree).frame(maxWidth: .infinity, alignment: .leading) }
+            ScrollView { RemoveFlowView(flow: model.removeFlow).frame(maxWidth: .infinity, alignment: .leading) }
+                .frame(maxHeight: 360)
+        } else if let settings = model.settings {
+            Divider()
+            Button { model.closeSettings() } label: { Label("Back", systemImage: "chevron.left") }
+                .buttonStyle(.link)
+            ScrollView { SettingsScreen(model: settings).frame(maxWidth: .infinity, alignment: .leading) }
                 .frame(maxHeight: 360)
         } else if model.showingCoverage {
             Divider()
@@ -87,10 +97,35 @@ public struct MenuBarContentView: View {
                 Label("All repositories", systemImage: "chevron.left")
             }
             .buttonStyle(.link)
+            .disabled(model.navigationLocked)
             Text(model.selectedRepoName ?? "Repository").font(.headline)
+            Picker("Screen", selection: Binding(get: { model.repoScreen }, set: { screen in
+                switch screen {
+                case .worktrees: model.showWorktrees()
+                case .space: model.openSpace()
+                case .cleanup: Task { await model.openCleanup() }
+                }
+            })) {
+                Text("Worktrees").tag(AppModel.RepoScreen.worktrees)
+                Text("Space").tag(AppModel.RepoScreen.space)
+                Text("Cleanup").tag(AppModel.RepoScreen.cleanup)
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            .disabled(model.navigationLocked)
             ScrollView {
-                WorktreesView(model: detail, onRemove: { id in Task { await model.requestRemoveWorktree(worktreeId: id) } })
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Group {
+                    if let space = model.space {
+                        SpaceView(model: space)
+                    } else if let cleanup = model.cleanup {
+                        CleanupView(model: cleanup, readyOnly: true)
+                    } else {
+                        WorktreesView(
+                            model: detail,
+                            onRemove: { id in Task { await model.requestRemoveWorktree(worktreeId: id) } },
+                            onForceRemove: { id in Task { await model.requestForceRemove(worktreeId: id) } })
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxHeight: 360)
         } else if model.repos.hasLoaded {
@@ -136,10 +171,17 @@ public struct MenuBarContentView: View {
                     Label("\(status.attention.count) need attention", systemImage: "bell.badge")
                         .font(.callout)
                 }
-                if !model.showingCoverage, !model.repoDialog.isOpen, !model.removeWorktree.isOpen {
+                if !model.showingCoverage, !model.repoDialog.isOpen, !model.removeFlow.isOpen, model.settings == nil {
                     Button { model.showCoverage(true) } label: { Label("Launcher coverage", systemImage: "checkmark.shield") }
                         .buttonStyle(.link)
                 }
+            }
+            // Outside the status check: with the service down, settings still shows why.
+            if !model.showingCoverage, !model.repoDialog.isOpen, !model.removeFlow.isOpen, model.settings == nil {
+                Button { Task { await model.openSettings() } } label: {
+                    Label("Settings and attention", systemImage: "gearshape")
+                }
+                .buttonStyle(.link)
             }
             content
             Divider()
@@ -150,7 +192,7 @@ public struct MenuBarContentView: View {
         .frame(width: 320)
         // A closed dialog may have changed something; read the lists again.
         .onChange(of: model.repoDialog.isOpen) { _, open in if !open { Task { await model.dialogClosed() } } }
-        .onChange(of: model.removeWorktree.isOpen) { _, open in if !open { Task { await model.dialogClosed() } } }
+        .onChange(of: model.removeFlow.isOpen) { _, open in if !open { Task { await model.dialogClosed() } } }
     }
 }
 

@@ -7,18 +7,22 @@ import TreepoolClient
 public struct WorktreesView: View {
     let model: WorktreesModel
     let onRemove: ((String) -> Void)?
+    let onForceRemove: ((String) -> Void)?
 
-    /// `onRemove` receives a worktree id when its remove button is pressed. Nil shows no
-    /// button. The caller owns the confirmation; this view never removes anything.
-    public init(model: WorktreesModel, onRemove: ((String) -> Void)? = nil) {
+    /// `onRemove` and `onForceRemove` receive a worktree id when their button is pressed. Nil
+    /// shows no button. The caller owns the confirmation; this view never removes anything.
+    public init(
+        model: WorktreesModel, onRemove: ((String) -> Void)? = nil, onForceRemove: ((String) -> Void)? = nil
+    ) {
         self.model = model
         self.onRemove = onRemove
+        self.onForceRemove = onForceRemove
     }
 
     public var body: some View {
         WorktreesListView(
             presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError,
-            onRemove: onRemove)
+            onRemove: onRemove, onForceRemove: onForceRemove)
     }
 }
 
@@ -28,15 +32,17 @@ public struct WorktreesListView: View {
     let hasLoaded: Bool
     let loadError: String?
     let onRemove: ((String) -> Void)?
+    let onForceRemove: ((String) -> Void)?
 
     public init(
         presentation: WorktreesPresentation, hasLoaded: Bool = true, loadError: String? = nil,
-        onRemove: ((String) -> Void)? = nil
+        onRemove: ((String) -> Void)? = nil, onForceRemove: ((String) -> Void)? = nil
     ) {
         self.presentation = presentation
         self.hasLoaded = hasLoaded
         self.loadError = loadError
         self.onRemove = onRemove
+        self.onForceRemove = onForceRemove
     }
 
     public var body: some View {
@@ -50,7 +56,7 @@ public struct WorktreesListView: View {
             } else if presentation.rows.isEmpty {
                 Text("No worktrees").foregroundStyle(.secondary)
             } else {
-                ForEach(presentation.rows) { row in WorktreeRowView(row: row, onRemove: onRemove) }
+                ForEach(presentation.rows) { row in WorktreeRowView(row: row, onRemove: onRemove, onForceRemove: onForceRemove) }
             }
         }
     }
@@ -59,6 +65,7 @@ public struct WorktreesListView: View {
 struct WorktreeRowView: View {
     let row: WorktreesPresentation.Row
     let onRemove: ((String) -> Void)?
+    let onForceRemove: ((String) -> Void)?
     @State private var expanded = false
 
     var body: some View {
@@ -75,6 +82,12 @@ struct WorktreeRowView: View {
                     Button("Remove this worktree…", role: .destructive) { onRemove(row.id) }
                         .buttonStyle(.link).font(.caption)
                         .accessibilityLabel("Remove worktree \(row.title)…")
+                }
+                if let onForceRemove {
+                    // Previews only; the force dialog needs the exact path typed before it deletes.
+                    Button("Force remove…", role: .destructive) { onForceRemove(row.id) }
+                        .buttonStyle(.link).font(.caption)
+                        .accessibilityLabel("Force remove worktree \(row.title)…")
                 }
             }
             .padding(.top, 2)
