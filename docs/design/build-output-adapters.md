@@ -40,7 +40,9 @@ Read at `53e0912`. "Generic" means the code could serve any ecosystem with no ch
 ```rust
 // crates/core/src/deps/eco/mod.rs  (new; sketch, not code to paste)
 pub trait Ecosystem {
-    /// "node", "rust", ...  Part of the seed key hash, the marker and every event.
+    /// "node", "rust", ...  Recorded in the marker (`ecosystem`) and in every event. Node's key
+    /// text keeps its own header and has no ecosystem line; every other ecosystem's canonical
+    /// text starts with `ecosystem=<id>` under its own header (section 3.4).
     fn id(&self) -> &'static str;
 
     /// Is this worktree mine? Process-free where possible (a lockfile, a manifest).
@@ -106,7 +108,7 @@ The Node behaviour, its key text, its tests and its marker semantics. The refact
 
 ### 3.4 The marker and the store
 
-One store, many seeds: `seeds/<key-hex>/` where the key hash already covers the ecosystem id as its first canonical line. A seed's `marker.json` version 2 adds `"ecosystem"`, `"facts"` (a string map: for Rust the build epoch, the profile directories present, the rustc commit hash) and, for Rust only, `"carry_manifest"`: a sorted list of `(tracked path, size, SHA-256, mtime)` for the source's tracked files at capture, held **in the marker** (about 800 entries here [measured: 797 tracked files]; a 100,000-file repository would have a manifest of megabytes, a risk noted in 6.1). Eviction, `<key>.used`, the two-seed keep rule and the 14-day rule are unchanged.
+One store, many seeds: `seeds/<key-hex>/` where each ecosystem owns its own canonical key text, so hashes of different ecosystems cannot collide. **Node keeps its `treepool-deps-key/1` text unchanged** (it has no ecosystem line, and changing it would orphan every existing Node seed, section 3.3). **Every non-Node ecosystem defines a canonical text under a different header**, for example `treepool-build-key/1` followed by `ecosystem=rust` as its first line, then its own components, so a Rust key and a Node key can never hash to the same seed directory name. The marker records `ecosystem` explicitly; a version-1 marker (no `ecosystem` field) is read as Node. A seed's `marker.json` version 2 adds `"ecosystem"` (required in version 2), `"facts"` (a string map: for Rust the build epoch, the profile directories present, the rustc commit hash) and, for Rust only, `"carry_manifest"`: a sorted list of `(tracked path, size, SHA-256, mtime)` for the source's tracked files at capture, held **in the marker** (about 800 entries here [measured: 797 tracked files]; a 100,000-file repository would have a manifest of megabytes, a risk noted in 6.1). Eviction, `<key>.used`, the two-seed keep rule and the 14-day rule are unchanged.
 
 ### 3.5 Hook and opt-in
 
