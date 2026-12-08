@@ -105,9 +105,11 @@ public struct WorktreesPresentation: Equatable, Sendable {
 
     static func spaceDetail(_ s: WorktreeSpace) -> String {
         let n = s.unmeasurable.files
-        let missing = n > 0
-            ? "\(files(n)) could not be measured (at most \(ByteFormat.string(s.unmeasurable.allocatedUpperBoundBytes)) allocated, not counted above)"
-            : nil
+        // A bound of 0 beside files that could not be measured is no figure: leave it out.
+        let bound = s.unmeasurable.allocatedUpperBoundBytes > 0
+            ? " (at most \(ByteFormat.string(s.unmeasurable.allocatedUpperBoundBytes)) allocated, not counted above)"
+            : ""
+        let missing = n > 0 ? "\(files(n)) could not be measured" + bound : nil
         if isUnmeasured(s) {
             return missing.map { "not measured: " + $0 } ?? "unknown (not measured yet)"
         }

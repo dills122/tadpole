@@ -24,7 +24,12 @@ fn missing_socket_is_explained_for_every_command() {
         let text = format!("{}{}", run.stdout, run.stderr);
         assert!(text.contains("Tadpole is not running"), "{args:?}: {text}");
         assert!(text.contains("plain Git keeps working"), "{args:?}: {text}");
-        assert!(text.contains("treepoold"), "{args:?}: {text}");
+        // The command a person types, not the daemon's own name (usability pass 1, m3).
+        assert!(
+            text.contains("`treepool service start`"),
+            "{args:?}: {text}"
+        );
+        assert!(!text.contains("treepoold"), "{args:?}: {text}");
     }
 }
 

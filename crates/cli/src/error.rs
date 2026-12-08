@@ -67,7 +67,7 @@ impl CliError {
             Self::NotRunning { socket, detail } => format!(
                 "Tadpole is not running ({detail}).\n\
                  Nothing is wrong with your repositories: plain Git keeps working.\n\
-                 Start the Tadpole background service (`treepoold`) with `treepool service start`, then run this again.\n\
+                 Start the Tadpole background service with `treepool service start`, then run this again.\n\
                  Looked for the service at {socket}."
             ),
             Self::SocketDenied { socket } => format!(
@@ -161,6 +161,8 @@ mod tests {
         .human();
         assert!(text.contains("Tadpole is not running"));
         assert!(text.contains("plain Git keeps working"));
-        assert!(text.contains("treepoold"));
+        // The command a person types comes first; the daemon's own name is not needed.
+        assert!(text.contains("`treepool service start`"));
+        assert!(!text.contains("treepoold"));
     }
 }

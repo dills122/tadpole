@@ -120,6 +120,12 @@ fn resolve_repo(client: &Client, reference: Option<&str>) -> Result<Value, CliEr
     }
     // Not in a primary checkout or `.git`: it may be inside a linked worktree, which can
     // live anywhere. The daemon lists every worktree path with its repository.
+    // Git answers that for a path that exists, with no work for the service. Only a path Git
+    // cannot read (a worktree that was deleted) asks the service, whose list also looks at
+    // every worktree's state and is slow on a big repository.
+    if let Some(repo) = repo_of_git_path(&repos, &given) {
+        return Ok(repo);
+    }
     if let Some(repo) = repo_of_worktree_path(client, &repos, &wanted) {
         return Ok(repo);
     }
@@ -127,6 +133,39 @@ fn resolve_repo(client: &Client, reference: Option<&str>) -> Result<Value, CliEr
         "a repository containing {}. Run `treepool inventory` to list them or `treepool enroll` to add one",
         given.display()
     )))
+}
+
+/// The Git directory `dir` belongs to (a primary checkout's `.git`, shared by its linked
+/// worktrees), asked of Git. The caller's repository-selecting variables are dropped so the
+/// answer is about `dir`, not about `GIT_DIR`. `None` when Git cannot say.
+fn git_common_dir(dir: &Path) -> Option<PathBuf> {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    Some(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+}
+
+/// The enrolled repository whose Git directory is the one `path` belongs to, asked of Git.
+/// `None` when Git cannot say (not a repository, path missing) or no enrolled repository has
+/// that Git directory.
+fn repo_of_git_path(repos: &[Value], path: &Path) -> Option<Value> {
+    let wanted = spellings(&git_common_dir(path)?);
+    repos
+        .iter()
+        .find(|repo| {
+            spellings(Path::new(str_of(repo, "common_dir")))
+                .iter()
+                .any(|c| wanted.contains(c))
+        })
+        .cloned()
 }
 
 /// The repository owning the deepest linked worktree that contains one of `wanted`.
@@ -196,7 +235,17 @@ pub fn release(
     yes: bool,
     mut confirm: impl FnMut(&str) -> Result<bool, CliError>,
 ) -> Result<Output, CliError> {
-    let repo = resolve_repo(client, reference)?;
+    let repo = match resolve_repo(client, reference) {
+        Ok(repo) => repo,
+        // `release`, then `release --purge`: the service no longer knows the repository, but
+        // its state directory is still there. A path (or the current directory) says where.
+        Err(CliError::Refused { kind, .. })
+            if purge && kind == "repo_not_found" && reference.is_none_or(looks_like_path) =>
+        {
+            return purge_released(reference, yes, confirm);
+        }
+        Err(e) => return Err(e),
+    };
     let name = str_of(&repo, "display_name");
     // Decide about the purge before anything changes: a refused question changes nothing.
     let purge_dir = if purge {
@@ -264,6 +313,64 @@ pub fn release(
         text,
         code,
     })
+}
+
+/// `release --purge` for a repository the service already let go of: remove what the earlier
+/// plain `release` left in `<git common dir>/treepool`. Nothing is released (there is nothing
+/// to release); the same checks and the same question apply as for a purge after a release.
+fn purge_released(
+    reference: Option<&str>,
+    yes: bool,
+    mut confirm: impl FnMut(&str) -> Result<bool, CliError>,
+) -> Result<Output, CliError> {
+    let given = match reference {
+        Some(r) => absolute(r)?,
+        None => std::env::current_dir()
+            .map_err(|e| CliError::Local(format!("cannot read the current directory: {e}")))?,
+    };
+    let none_here = || {
+        not_found(&format!(
+            "a repository containing {}, and no Git repository there has a Tadpole state directory to remove. Run `treepool inventory` to list the repositories Tadpole knows",
+            given.display()
+        ))
+    };
+    let common = git_common_dir(&given).ok_or_else(none_here)?;
+    let dir = purge_target(&json!({ "common_dir": common }))?;
+    if std::fs::symlink_metadata(&dir).is_err() {
+        return Err(none_here());
+    }
+    if let Some(why) = purge_blocker(&dir) {
+        return Err(CliError::Local(format!(
+            "Not purging {}: {why} Nothing was changed.",
+            dir.display()
+        )));
+    }
+    if !yes {
+        let question = format!(
+            "Tadpole already let go of this repository. This removes {} (what the earlier release left: Tadpole's journal and on/off marker, and nothing else).\n\
+             Your worktrees and the repository are not touched. Remove it? [y/N] ",
+            dir.display()
+        );
+        if !confirm(&question)? {
+            return Ok(Output::ok(
+                json!({ "released": false, "purged": false }),
+                "Nothing was changed.".to_string(),
+            ));
+        }
+    }
+    match purge_state(&dir) {
+        Ok(()) => Ok(Output::ok(
+            json!({ "released": false, "purged": dir }),
+            format!(
+                "Tadpole no longer managed this repository. Removed {}. A later `treepool enroll` starts from a clean slate.",
+                dir.display()
+            ),
+        )),
+        Err(e) => Err(CliError::Local(format!(
+            "{} was NOT removed: {e}",
+            dir.display()
+        ))),
+    }
 }
 
 /// The directory `release --purge` removes: `<git common dir>/treepool`, only when the common
@@ -590,14 +697,22 @@ pub fn doctor(
             detail: "nothing waiting".into(),
         }
     } else {
+        // One line per item, with the branch and path of the worktree instead of its id.
+        // Names are looked up only when something needs them; a failed lookup falls back
+        // to the ids.
+        let worktrees = client
+            .call("worktrees.list", json!({}))
+            .ok()
+            .and_then(|r| r.get("worktrees").and_then(Value::as_array).cloned())
+            .unwrap_or_default();
+        let repos = client
+            .call("repos.list", json!({}))
+            .map(|r| repos_of(&r))
+            .unwrap_or_default();
         Check {
             name: "attention",
             status: "warn",
-            detail: attention
-                .iter()
-                .map(render::attention_line)
-                .collect::<Vec<_>>()
-                .join("; "),
+            detail: render::attention_lines(&attention, &repos, &worktrees).join("\n        "),
         }
     });
     checks.extend(crate::shim::doctor_checks(path, shim_dir));

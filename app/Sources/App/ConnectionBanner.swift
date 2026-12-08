@@ -60,9 +60,8 @@ public struct ConnectionBanner: Equatable, Sendable {
     /// With a registered agent the button is the way; otherwise the daemon is started by hand.
     static func howToStart(_ agent: LaunchAgentStatus) -> String {
         let git = "Git keeps working normally in the meantime."
-        // The by-hand way, named once. Until the CLI's service command is merged (UX-1,
-        // docs/alpha.md), it is the service program itself, run in a terminal.
-        let byHand = "run `treepoold` in a terminal"
+        // The by-hand way, named once: the CLI's service command, not the daemon's own name.
+        let byHand = "run `treepool service start` in a terminal"
         switch agent {
         case .notRegistered: return "\(git) Choose Start service to run it at login, or start it yourself: \(byHand)."
         case .requiresApproval: return "\(git) Approve it in System Settings, or start it yourself: \(byHand)."

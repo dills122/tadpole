@@ -97,7 +97,26 @@ impl Sandbox {
         Server::new(self.registry())
             .with_enroller(self.enroller_with(|_| Support::Supported))
             .with_socket_path(self.root.join("run/t.sock"))
+            // The real idle detector sees the files these tests just wrote as in use. A
+            // fixed answer keeps the list's state fields deterministic.
+            .with_removal_env(RemovalEnv {
+                git_home: Some(self.root.join("home")),
+                idle: Some(Arc::new(|_, _, _| treepool_core::clone::idle::Idle::Yes)),
+            })
     }
+}
+
+/// Worktree rows with `merge.checked_at` (the time of the check) blanked, so two calls a
+/// second apart compare equal.
+fn without_check_time(mut rows: Value) -> Value {
+    let list = match rows.get_mut("worktrees") {
+        Some(inner) => inner,
+        None => &mut rows,
+    };
+    for row in list.as_array_mut().unwrap() {
+        row["merge"]["checked_at"] = Value::Null;
+    }
+    rows
 }
 
 fn req(id: i64, method: &str, params: Value) -> String {
@@ -537,7 +556,7 @@ fn worktrees_list_and_inspect_show_git_facts_and_never_prune_a_missing_path() {
 
     let all = ok(&server, "worktrees.list", json!({}));
     let one = ok(&server, "worktrees.list", json!({"repo_id": id}));
-    assert_eq!(all, one);
+    assert_eq!(without_check_time(all), without_check_time(one.clone()));
     let rows = one["worktrees"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
     let main_row = rows.iter().find(|w| w["kind"] == "main").unwrap();
@@ -552,14 +571,17 @@ fn worktrees_list_and_inspect_show_git_facts_and_never_prune_a_missing_path() {
     assert_eq!(linked["protections"], json!(["locked"]));
     assert_eq!(linked["head"], main_row["head"]);
     assert_eq!(linked["repo_id"], id);
-    // What is not measured yet is said to be unknown, not clean or zero-by-guess.
-    assert_eq!(linked["local_changes"]["state"], "unknown");
-    assert_eq!(linked["merge"]["state"], "unknown");
+    // The state fields come from the classification engines (usability pass 1, M4): a
+    // clean checkout at main's commit is clean and included; nobody has observed activity,
+    // so that stays unknown; a locked worktree is protected, hence current.
+    assert_eq!(linked["local_changes"]["state"], "clean");
+    assert_eq!(linked["merge"]["state"], "included");
     assert_eq!(linked["activity"]["state"], "unknown");
-    assert_eq!(
-        linked["cleanup"],
-        json!({"group": "current", "reasons": []})
-    );
+    assert_eq!(linked["cleanup"]["group"], "current");
+    assert!(linked["cleanup"]["reasons"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("protected")));
     // Space is measured from the volume (item 4.1): the linked worktree is a plain
     // checkout, so its files are its own bytes. Never the old "0 means not measured".
     assert!(linked["space"]["private_bytes"].as_u64().unwrap() > 0);
@@ -731,8 +753,8 @@ fn a_rebuilt_registry_gets_the_same_ids_back() {
     assert_eq!(r["repo"]["id"], before_repo["id"]);
     assert_eq!(r["already_enrolled"], false);
     assert_eq!(
-        ok(&server, "worktrees.list", json!({}))["worktrees"],
-        before_wts
+        without_check_time(ok(&server, "worktrees.list", json!({}))["worktrees"].clone()),
+        without_check_time(before_wts)
     );
 }
 

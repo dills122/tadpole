@@ -383,8 +383,9 @@ fn activity_value(
 }
 
 /// The wire `merge` of one worktree, asked of Git through the core classifier (item
-/// 4.3). Runs Git, so only `worktrees.inspect` calls it; the list keeps the cheap
-/// `unknown`. The repository's `merge_target` setting names the target, else Git's own
+/// 4.3), with its exact target and freshness. Only `worktrees.inspect` calls it; the list
+/// takes the merge state from the removal engine's classification instead (`classify_into`,
+/// the same look `cleanup.candidates` takes). The repository's `merge_target` setting names the target, else Git's own
 /// default is detected. `stale` is true when the answer leans on a target that may be out
 /// of date or never fetched.
 fn merge_value(w: &WorktreeRecord, target_setting: Value, now: i64) -> Value {
@@ -803,19 +804,30 @@ impl Server {
             Some(Value::String(s)) if id_with_prefix(s, "repo_") => Some(RepoId::new(s.clone())),
             Some(_) => return Err(RpcError::invalid_params("repo_id", "Needs a repo id.")),
         };
-        let reg = self.registry();
-        let repos = match &only {
-            None => reg.repos()?,
-            Some(id) => vec![reg
-                .repo(id)?
-                .ok_or_else(|| RpcError::repo_not_found(id.as_str()))?],
-        };
         let now = now_secs();
-        let mut out = Vec::new();
-        for repo in &repos {
-            for w in reg.worktrees(&repo.id)? {
-                out.push(worktree_value(&reg, repo, &w, now)?);
+        // Registry first; Git and the idle check run after the lock is released.
+        let mut rows = Vec::new();
+        {
+            let reg = self.registry();
+            let repos = match &only {
+                None => reg.repos()?,
+                Some(id) => vec![reg
+                    .repo(id)?
+                    .ok_or_else(|| RpcError::repo_not_found(id.as_str()))?],
+            };
+            for repo in repos {
+                let settings = Self::removal_settings(&reg, &repo)?;
+                for w in reg.worktrees(&repo.id)? {
+                    let value = worktree_value(&reg, &repo, &w, now)?;
+                    rows.push((repo.clone(), settings.clone(), w, value));
+                }
             }
+        }
+        // The same look `cleanup.candidates` takes, so the two screens agree.
+        let mut out = Vec::with_capacity(rows.len());
+        for (repo, settings, w, mut value) in rows {
+            self.classify_into(&repo, &w, &settings, &mut value, now, true);
+            out.push(value);
         }
         Ok(Reply::ok(json!({ "worktrees": out })))
     }
@@ -843,9 +855,11 @@ impl Server {
         let now = now_secs();
         let mut worktree = worktree_value(&reg, &repo, &w, now)?;
         let target_setting = repo_setting(&reg, &repo.id, "merge_target")?;
+        let settings = Self::removal_settings(&reg, &repo)?;
         // Git can be slow: never ask it with the registry locked.
         drop(reg);
-        // Git is asked here and not in the list: one worktree at a time.
+        // The list's look, then the merge answer with its exact target and freshness.
+        self.classify_into(&repo, &w, &settings, &mut worktree, now, false);
         worktree["merge"] = merge_value(&w, target_setting, now);
         Ok(Reply::ok(json!({
             "worktree": worktree,

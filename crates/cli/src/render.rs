@@ -92,12 +92,14 @@ pub fn space_cells(space: Option<&Value>) -> [String; 3] {
             let field = |v: Option<u64>| v.map(bytes).unwrap_or_else(|| "unknown".into());
             let unmeasurable = match (unmeasurable_files, unmeasurable_bound) {
                 (0, _) => "none".to_string(),
-                (n, Some(b)) => format!(
+                // A bound of 0 B beside files that could not be measured contradicts itself:
+                // it only means the service has no figure, so no figure is shown.
+                (n, Some(b)) if b > 0 => format!(
                     "{n} file{} could not be measured (up to {})",
                     plural(n),
                     bytes(b)
                 ),
-                (n, None) => format!("{n} file{} could not be measured", plural(n)),
+                (n, _) => format!("{n} file{} could not be measured", plural(n)),
             };
             [field(shared), field(private), unmeasurable]
         }
@@ -211,6 +213,41 @@ pub fn attention_line(a: &Value) -> String {
         }
     }
     parts.join(", ")
+}
+
+/// One line per attention item for people: the worktree as its branch (or "detached HEAD") and
+/// path, the repository by name, so the reader can tell which. An id the lists do not hold is
+/// shown as the id.
+pub fn attention_lines(items: &[Value], repos: &[Value], worktrees: &[Value]) -> Vec<String> {
+    let find = |list: &[Value], id: &str| list.iter().find(|x| s(x, "id") == id).cloned();
+    items
+        .iter()
+        .map(|a| {
+            let mut line = words(s(a, "kind"));
+            if let Some(id) = a.get("worktree_id").and_then(Value::as_str) {
+                match find(worktrees, id) {
+                    Some(w) => {
+                        let what = match w.get("branch").and_then(Value::as_str) {
+                            Some(b) => format!("branch {b}"),
+                            None => "detached HEAD".into(),
+                        };
+                        line.push_str(&format!(": {what} at {}", s(&w, "path")));
+                    }
+                    None => line.push_str(&format!(": worktree {id}")),
+                }
+            }
+            if let Some(id) = a.get("repo_id").and_then(Value::as_str) {
+                match find(repos, id) {
+                    Some(r) => line.push_str(&format!(" (repository {})", s(&r, "display_name"))),
+                    None => line.push_str(&format!(" (repository {id})")),
+                }
+            }
+            if let Some(id) = a.get("volume_id").and_then(Value::as_str) {
+                line.push_str(&format!(" (volume {id})"));
+            }
+            line
+        })
+        .collect()
 }
 
 pub fn status(r: &Value) -> String {
@@ -510,6 +547,31 @@ mod tests {
     }
 
     #[test]
+    fn attention_names_the_worktree_by_branch_and_path() {
+        let repos = [json!({"id": "repo_1", "display_name": "acme"})];
+        let worktrees = [
+            json!({"id": "wt_1", "branch": "feature", "path": "/w/feature"}),
+            json!({"id": "wt_2", "branch": null, "path": "/w/detached"}),
+        ];
+        let items = [
+            json!({"kind": "missed_coverage", "repo_id": "repo_1", "worktree_id": "wt_1", "volume_id": null}),
+            json!({"kind": "missed_coverage", "repo_id": "repo_1", "worktree_id": "wt_2", "volume_id": null}),
+            json!({"kind": "missed_coverage", "repo_id": "repo_9", "worktree_id": "wt_9", "volume_id": null}),
+            json!({"kind": "repo_moved", "repo_id": "repo_1", "worktree_id": null, "volume_id": null}),
+        ];
+        assert_eq!(
+            attention_lines(&items, &repos, &worktrees),
+            [
+                "missed coverage: branch feature at /w/feature (repository acme)",
+                "missed coverage: detached HEAD at /w/detached (repository acme)",
+                "missed coverage: worktree wt_9 (repository repo_9)",
+                "repo moved (repository acme)",
+            ]
+            .map(String::from)
+        );
+    }
+
+    #[test]
     fn the_wire_convention_for_space() {
         let space = |shared: u64, private: u64, reclaim: u64, files: u64| {
             json!({"shared_bytes": shared, "private_bytes": private,
@@ -538,7 +600,8 @@ mod tests {
             "{partly:?}"
         );
         let cells = space_cells(Some(&space(5_000, 0, 0, 1)));
-        assert_eq!(cells[2], "1 file could not be measured (up to 0 B)");
+        // A zero upper bound is no figure: never "could not be measured (up to 0 B)".
+        assert_eq!(cells[2], "1 file could not be measured");
         // Missing or null: unknown.
         assert_eq!(space_view(None), SpaceView::Unknown);
         assert_eq!(
