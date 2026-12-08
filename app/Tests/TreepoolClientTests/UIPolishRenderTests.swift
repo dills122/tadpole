@@ -253,6 +253,34 @@ final class UIPolishRenderTests: XCTestCase {
         daemon.stop()
     }
 
+    /// UI-3: the Overview as cards grouped by disk, in each state.
+    func presentation(_ json: [String: Any], attention: [AttentionItem] = []) throws -> ReposPresentation {
+        let data = try JSONSerialization.data(withJSONObject: json)
+        return .make(list: try TreepoolCoding.makeDecoder().decode(ReposListResult.self, from: data), attention: attention)
+    }
+
+    func testOverviewStates() async throws {
+        let (model, daemon) = try await started(PolishFixtures.handler(repos: 4, attention: 4, paused: true))
+        _ = await model.open(section: .overview)
+        window(model, "overview-cards")
+        await model.stop()
+        daemon.stop()
+        let wide: CGFloat = 720
+        let shapes: [(String, AnyView)] = [
+            ("overview-one", AnyView(ReposListView(presentation: try presentation(PolishFixtures.repos()), onSelect: { _ in }, onRowAction: { _, _ in }))),
+            ("overview-two-disks", AnyView(ReposListView(presentation: try presentation(PolishFixtures.repos(repos: 4, paused: true, fast: true)), onSelect: { _ in }, onRowAction: { _, _ in }))),
+            ("overview-offline", AnyView(ReposListView(presentation: try presentation(PolishFixtures.repos(repos: 4, fast: false)), onSelect: { _ in }, onRowAction: { _, _ in }))),
+            ("overview-empty", AnyView(ReposListView(presentation: .empty, onEnroll: {}))),
+            ("overview-loading", AnyView(ReposListView(presentation: .empty, hasLoaded: false))),
+            ("overview-error", AnyView(ReposListView(presentation: try presentation(PolishFixtures.repos()), loadError: "the service did not answer", onSelect: { _ in }))),
+        ]
+        for (name, view) in shapes {
+            for dark in [false, true] {
+                shoot(view.padding(20).frame(width: wide), "state-\(name)", dark: dark, width: wide, scale: 1)
+            }
+        }
+    }
+
     func testWindowSections() async throws {
         let (model, daemon) = try await started()
         for section in [MainSection.overview, .launcherCoverage, .attention] {

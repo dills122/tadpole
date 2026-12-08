@@ -114,10 +114,25 @@ struct MainSectionContent: View {
     }
 
     private var repositories: some View {
-        ReposView(
-            model: model.repos, onSelect: { model.navigateToRepository($0) },
-            onEnroll: { model.startEnroll() },
-            onRowRequest: { kind, id in Task { await model.requestRepoAction(kind, repoId: id) } })
+        VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
+            attentionBanner
+            ReposView(
+                model: model.repos, onSelect: { model.navigateToRepository($0) },
+                onEnroll: { model.startEnroll() },
+                onRowRequest: { kind, id in Task { await model.requestRepoAction(kind, repoId: id) } },
+                showsEnrollRow: false)
+        }
+    }
+
+    /// "4 worktrees in treepool were made without Tadpole" and a Review button, above the repositories
+    /// (docs/design/app-ui.md 4.6.2). The same grouped words as the popover's card.
+    @ViewBuilder private var attentionBanner: some View {
+        if let status = model.status,
+           let card = PopoverSummary.attentionCard(status.attention, repos: model.repos.presentation, volumes: status.volumes) {
+            InlineBanner(
+                tone: .caution, message: card.lines.joined(separator: " · "),
+                actionTitle: "Review", action: { model.navigate(to: .attention) })
+        }
     }
 
     /// A repository section with no repository open: pick one, and it opens on this section.

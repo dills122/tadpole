@@ -19,8 +19,15 @@ enum PolishFixtures {
 
     static let repoNames = ["treepool", "forage", "acme-web", "docs-site", "mobile-app", "data-tools", "infra", "playground"]
 
-    static func repos(count: Int = 21, repos: Int = 1, paused: Bool = false) -> [String: Any] {
-        if repos == 0 { return ["repos": [], "volumes": [volume]] }
+    /// A second disk; repositories from the third on live there.
+    static func fastVolume(online: Bool) -> [String: Any] {
+        ["id": "vol_fast", "mount_path": "/Volumes/Fast", "online": online, "apfs": true,
+         "free_bytes": online ? 40_000_000_000 : NSNull()]
+    }
+
+    static func repos(count: Int = 21, repos: Int = 1, paused: Bool = false, fast: Bool? = nil) -> [String: Any] {
+        let volumes: [[String: Any]] = fast.map { [volume, fastVolume(online: $0)] } ?? [volume]
+        if repos == 0 { return ["repos": [], "volumes": volumes] }
         let list = (0..<repos).map { i -> [String: Any] in
             let counts: [String: Any] = [
                 "worktrees": count, "managed": 11, "pending": 0, "missed": i == 0 ? 4 : 0, "unmanaged": 6, "unknown": 0,
@@ -30,11 +37,12 @@ enum PolishFixtures {
             return [
                 "id": i == 0 ? repoId : "\(repoId)_\(i)", "display_name": name,
                 "common_dir": "/Users/dev/repos/\(name)/.git", "primary_path": "/Users/dev/repos/\(name)",
-                "volume_id": volumeId, "backend": "clone", "management": paused && i == 0 ? "paused" : "enabled",
-                "availability": "available", "counts": counts, "merge_target": NSNull(), "inactivity_days_override": NSNull(),
+                "volume_id": fast != nil && i >= 2 ? "vol_fast" : volumeId, "backend": "clone",
+                "management": paused && i == 0 ? "paused" : "enabled",
+                "availability": fast == false && i >= 2 ? "volume_offline" : "available", "counts": counts, "merge_target": NSNull(), "inactivity_days_override": NSNull(),
             ]
         }
-        return ["repos": list, "volumes": [volume]]
+        return ["repos": list, "volumes": volumes]
     }
 
     static func status(attention: Int = 4, repos: Int = 1, kinds: Bool = false) -> [String: Any] {
