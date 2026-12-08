@@ -1,0 +1,10 @@
+f01e56293d4607a3bebb9551de06c59e29735010b3db38788e394d6c7de3e2af  ~/.tadpole/bin/treepool
+5dd3dad95f1b401dbab2a87ac81417be5b94d20ed9d0b9aba95e883b2f91bc85  ~/.tadpole/bin/treepoold
+3add34c9699b6ba147fd22711f7aa943bb71653704b4e313f75aa7f459d856c7  ~/.tadpole/shimbin/git
+--- git-shim.conf
+# Written by `treepool shim install`. The real Git the Tadpole shim hands requests to.
+real_git = /usr/bin/git
+--- git --version of the pinned Git
+git version 2.50.1 (Apple Git-155)
+--- type -a git in the shell that ran the install (no shim dir on PATH)
+git is /usr/bin/git

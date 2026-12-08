@@ -1,0 +1,4 @@
+COMMIT_EDITMSG	config		index		packed-refs
+FETCH_HEAD	description	info/		refs/
+HEAD		gk/		logs/		treepool/
+ORIG_HEAD	hooks/		objects/	worktrees/

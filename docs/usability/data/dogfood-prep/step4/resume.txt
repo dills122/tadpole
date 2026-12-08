@@ -1,0 +1,2 @@
+Resumed treepool. New worktrees there use Tadpole again.
+Tadpole is re-checking the repository now.

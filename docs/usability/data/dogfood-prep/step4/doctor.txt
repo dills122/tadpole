@@ -1,0 +1,17 @@
+[ok  ] service: running, version 0.0.0, process 77036
+[ok  ] protocol: treepool/0, same as this command
+[ok  ] registry: readable
+[ok  ] volumes: 1 online and usable
+[ok  ] repositories: 1 enrolled, all available
+[ok  ] markers: 1 repository marker(s) match the service
+[look] attention: missed coverage: branch ao/dogfood-prep/dogfood-prep-1 at /Users/dsteele/.ao/data/worktrees/treepool/treepool-133 (repository treepool)
+        missed coverage: branch ao/shim-fail-open/fail-open at /Users/dsteele/.ao/data/worktrees/treepool/treepool-132 (repository treepool)
+        missed coverage: branch ao/treepool-issues/root at /Users/dsteele/.ao/data/worktrees/treepool/treepool-134 (repository treepool)
+        missed coverage: branch ao/index-refresh/root at /Users/dsteele/.ao/data/worktrees/treepool/treepool-102 (repository treepool)
+        missed coverage: branch ao/wire-app-screens/app-wire-2 at /Users/dsteele/.ao/data/worktrees/treepool/treepool-110 (repository treepool)
+        missed coverage: detached HEAD at /private/tmp/audit-main (repository treepool)
+        missed coverage: branch ao/treepool-orchestrator at /Users/dsteele/.ao/data/worktrees/treepool/orchestrator/treepool-orchestrator (repository treepool)
+        missed coverage: branch ao/stabilize-tests/stabilize-1 at /Users/dsteele/.ao/data/worktrees/treepool/treepool-96 (repository treepool)
+        missed coverage: branch ao/ci-green/root at /Users/dsteele/.ao/data/worktrees/treepool/treepool-97 (repository treepool)
+[look] shim installed: no Tadpole shim is on this terminal's PATH, so `git worktree add` runs plain Git. Fix: run `treepool shim install --dir <a directory you choose>`, then the export line it prints.
+Something needs a look; see the lines above.

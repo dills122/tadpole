@@ -1,0 +1,2 @@
+Enrolled treepool. Worktrees created from now on use Tadpole.
+treepool (repo_c9b809b46eb287548ee8040c71bcbdc1): enabled, available, 10 worktrees (0 managed, 0 pending, 0 missed, 0 unmanaged, 10 unknown)

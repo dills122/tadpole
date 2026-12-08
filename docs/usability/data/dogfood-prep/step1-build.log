@@ -1,0 +1,36 @@
+   Compiling version_check v0.9.5
+   Compiling typenum v1.20.1
+   Compiling libc v0.2.191
+   Compiling serde_core v1.0.229
+   Compiling zmij v1.0.23
+   Compiling serde_json v1.0.154
+   Compiling cfg-if v1.0.5
+   Compiling find-msvc-tools v0.1.17
+   Compiling shlex v2.0.1
+   Compiling itoa v1.0.19
+   Compiling memchr v2.8.3
+   Compiling cc v1.13.0
+   Compiling generic-array v0.14.7
+   Compiling vcpkg v0.2.15
+   Compiling pkg-config v0.3.34
+   Compiling foldhash v0.2.0
+   Compiling bitflags v2.13.2
+   Compiling hashbrown v0.17.2
+   Compiling fallible-streaming-iterator v0.1.9
+   Compiling smallvec v1.16.6
+   Compiling fallible-iterator v0.3.0
+   Compiling libsqlite3-sys v0.40.0
+   Compiling hashlink v0.12.2
+   Compiling cpufeatures v0.2.17
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling sha1 v0.10.7
+   Compiling sha2 v0.10.9
+   Compiling treepool-core v0.0.0 (/Users/dsteele/.ao/data/worktrees/treepool/treepool-133/crates/core)
+   Compiling treepool-git-shim v0.0.0 (/Users/dsteele/.ao/data/worktrees/treepool/treepool-133/crates/git-shim)
+   Compiling treepool-cli v0.0.0 (/Users/dsteele/.ao/data/worktrees/treepool/treepool-133/crates/cli)
+   Compiling rusqlite v0.43.0
+   Compiling treepool-daemon v0.0.0 (/Users/dsteele/.ao/data/worktrees/treepool/treepool-133/crates/daemon)
+    Finished `release` profile [optimized] target(s) in 23.45s
+cargo build --release -p treepool-cli -p treepool-daemon -p treepool-git-shim  72.29s user 3.11s system 320% cpu 23.505 total
