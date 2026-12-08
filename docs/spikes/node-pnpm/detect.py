@@ -219,23 +219,51 @@ def detect_static(repo, node_satisfies=None):
             'decision': decision, 'facts': facts}
 
 
+def package_roots(nm):
+    """Yield every installed package root: node_modules/<name>, node_modules/@scope/<name>,
+    and the same under a package's own node_modules, at any depth. Files bundled inside a
+    package (test fixtures, examples) are never package roots."""
+    def pkgs(nmdir):
+        try:
+            names = sorted(os.listdir(nmdir))
+        except OSError:
+            return
+        for n in names:
+            if n.startswith('.'):
+                continue
+            p = os.path.join(nmdir, n)
+            if n.startswith('@') and os.path.isdir(p):
+                for m in sorted(os.listdir(p)):
+                    yield from one(os.path.join(p, m))
+            else:
+                yield from one(p)
+
+    def one(p):
+        if os.path.isfile(os.path.join(p, 'package.json')):
+            yield p
+        sub = os.path.join(p, 'node_modules')
+        if os.path.isdir(sub) and not os.path.islink(sub):
+            yield from pkgs(sub)
+
+    yield from pkgs(str(nm))
+
+
 def scan_installed_scripts(nm):
-    """Packages under node_modules declaring install, preinstall or postinstall, or
-    shipping a binding.gyp. {name: [reasons]}."""
+    """Installed packages declaring install, preinstall or postinstall, or shipping a
+    binding.gyp, found at real package roots only. {name: [reasons]}.
+
+    (The first NB1 run used an unrestricted walk that also counted package.json files
+    bundled inside packages as dependencies; see docs/gates/evidence/np1.md, review
+    correction. The committed records keep that original scan under `install_scripts`.)"""
     res = {}
-    nm = str(nm)
-    for dp, dns, fns in os.walk(nm):
-        if os.path.basename(dp) == '.bin' or '/.bin' in dp:
-            dns[:] = []
-            continue
-        if 'package.json' in fns:
-            j = read_json(os.path.join(dp, 'package.json')) or {}
-            name = j.get('name') or os.path.basename(dp)
-            why = [k for k in ('preinstall', 'install', 'postinstall') if k in (j.get('scripts') or {})]
-            if 'binding.gyp' in fns:
-                why.append('binding.gyp')
-            if why:
-                res.setdefault(name, sorted(set(why)))
+    for p in package_roots(nm):
+        j = read_json(os.path.join(p, 'package.json')) or {}
+        name = j.get('name') or os.path.basename(p)
+        why = [k for k in ('preinstall', 'install', 'postinstall') if k in (j.get('scripts') or {})]
+        if os.path.isfile(os.path.join(p, 'binding.gyp')):
+            why.append('binding.gyp')
+        if why:
+            res.setdefault(name, sorted(set(why)))
     return res
 
 

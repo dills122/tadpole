@@ -30,13 +30,33 @@ def load(d):
     return host, repos, guard
 
 
+def scripts_pkgs(r):
+    """Packages that need install scripts, for admission.
+
+    npm repositories: the npm lockfile's own `hasInstallScript` list (recorded by detection),
+    which is what `npm ci` would run. The run's installed-tree scan (`install_scripts`) walked
+    every package.json under node_modules, including files bundled inside packages, and
+    counted fixtures (`ljharb-monorepo-symlink-test`) as dependencies; it is kept in the
+    records as the original scan and is NOT used for admission (review correction of PR 139;
+    the trees no longer exist, so the fixed scanner in detect.py was not re-run on them).
+    yarn classic has no lockfile marker: Y1 keeps its original scan (not admitted either way).
+    """
+    det = r.get('detect') or {}
+    if det.get('kind') == 'npm':
+        return sorted(det.get('facts', {}).get('lockfile_install_script_packages') or [])
+    return sorted(((r.get('native') or {}).get('install_scripts') or {}).get('packages') or {})
+
+
+def original_scan(r):
+    return sorted((((r.get('native') or {}).get('install_scripts') or {}).get('packages')) or {})
+
+
 def admission(r):
     """(admit_strict, admit_allow, why). Admitted = detection (static rows plus the installed-scripts row) sends it to the engine."""
     det = r.get('detect') or {}
     if det.get('decision') != 'engine':
         return False, False, det.get('reasons') or ['not run']
-    sc = ((r.get('native') or {}).get('install_scripts') or {}).get('packages') or {}
-    strict, allow, others = D.scripts_row(sc)
+    strict, allow, others = D.scripts_row({n: [] for n in scripts_pkgs(r)})
     return (not strict), (not allow), others
 
 
@@ -76,12 +96,12 @@ def main():
     t = host['tools']
     p(f"# NB1 summary (generated)\n\npnpm {t['pnpm_version']} (launcher sha256 `{t['pnpm_launcher_sha256']}`, native sha256 `{t['pnpm_native_sha256']}`), node {t['node']}, npm {t['npm']}, yarn {t['yarn']}. N = {host['n']}. Flags: `{' '.join(host['flags'])}`. Started {host['started']}.\n")
     p('## Detection and admission\n')
-    p('| Label | Repo | Own | Lockfile | Static decision | Reasons | Installed packages with install scripts (count) | Outside allow-list | Admit (strict) | Admit (allow-list) | Root lifecycle scripts |')
+    p('| Label | Repo | Own | Lockfile | Static decision | Reasons | Packages needing install scripts (npm lockfile list) | Outside allow-list | Admit (strict) | Admit (allow-list) | Root lifecycle scripts |')
     p('|---|---|---|---|---|---|---|---|---|---|---|')
     for r in repos:
         det = r.get('detect') or {}
         f = det.get('facts', {})
-        sc = ((r.get('native') or {}).get('install_scripts') or {})
+        sc = {'count': len(scripts_pkgs(r))} if r.get('native') else {}
         a, b, others = admission(r)
         p(f"| {r['label']} | {r.get('repo', r.get('name'))} | {'yes' if r.get('own') else ''} | {det.get('kind', '')} {det.get('lockfileVersion') or ''} | {det.get('decision', '')} | {', '.join(det.get('reasons', []))} | {sc.get('count', '')} | {', '.join(others) if isinstance(others, list) else ''} | {'yes' if a else 'no'} | {'yes' if b else 'no'} | {', '.join(f.get('root_lifecycle_scripts', []))} |")
     p('\n## Per-repository result (engine tree against native twin)\n')
@@ -136,13 +156,17 @@ def main():
             continue
         p(f"| {r['label']} | {r.get('repo')} | {s1['only_pnpm']} | {s1['only_native']} | {tc['native_pkgs']} / {tc['engine_pkgs']} | {tc['only_native']} | {tc['only_engine']} | {', '.join(tc['bins_only_native']) or '0'} | {', '.join(tc['bins_only_engine']) or '0'} |")
     p('\n## Install scripts (scripts were OFF in both arms)\n')
-    p('| Label | Repo | Packages needing scripts | Names (reason) |')
-    p('|---|---|---|---|')
+    p('Used for admission: the npm lockfile list (npm) or the original scan (yarn). The original installed-tree scan also counted package.json files bundled inside packages; its extra names are shown separately and are not used (see the evidence, review correction).\n')
+    p('| Label | Repo | Packages needing scripts (used) | Names (used) | Original scan: names not in the lockfile list (fixtures) | Lockfile names the scan missed |')
+    p('|---|---|---|---|---|---|')
     for r in repos:
-        sc = ((r.get('native') or {}).get('install_scripts'))
-        if sc is None:
+        if r.get('native') is None:
             continue
-        p(f"| {r['label']} | {r.get('repo')} | {sc['count']} | {', '.join(f'{k} ({"+".join(v)})' for k, v in sc['packages'].items()) or ''} |")
+        used = scripts_pkgs(r)
+        orig = original_scan(r)
+        extra = sorted(set(orig) - set(used)) if (r.get('detect') or {}).get('kind') == 'npm' else []
+        miss = sorted(set(used) - set(orig)) if (r.get('detect') or {}).get('kind') == 'npm' else []
+        p(f"| {r['label']} | {r.get('repo')} | {len(used)} | {', '.join(used)} | {', '.join(extra)} | {', '.join(miss)} |")
     # ---- the go rule, as registered
     p('\n## Go / no-go (design section 5, thresholds fixed before the run)\n')
     admitted = [(r, ok) for r, ok in rows if admission(r)[1] and (r.get('native') or {}).get('native_install_ok')]

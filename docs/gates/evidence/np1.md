@@ -10,14 +10,14 @@ Labels follow the [charter](../../swarm-charter.md) section 7: **[measured]**, *
 
 | Registered test | Result |
 |---|---|
-| (a) every admitted repository that passes natively passes all four checks on the engine tree | **NO.** 4 repositories were admitted (P2, P4, N1, N4). P2 and N1 pass. **P4 and N4 fail check 1**, both on the lockfile test S1 (details below). Build, test and start matched the native twin on every admitted repository. |
-| (a2) each profile has at least one admitted repository passing all four | **npm: yes** (P2, N1). **yarn classic: none**, so the profile is **dropped from the spine** as registered: the one yarn classic repository that can be built without workspaces (Y1) is sent to fallback by detection, and `pnpm import` itself refuses it (`ERR_PNPM_EXOTIC_SUBDEP`). |
-| (b) saving at least 50% at N=5 on at least 2 admitted repositories | **NO.** Of the 4 admitted repositories only N4 (56.5%) reaches 50%; P2 45.6%, P4 47.0%, N1 48.0% (and N1's gap is below the 64 MiB floor). |
+| (a) every admitted repository that passes natively passes all four checks on the engine tree | **NO.** 6 repositories were admitted (P1, P2, P3, P4, N1, N4). P1, P2, P3 and N1 pass. **P4 and N4 fail check 1**, both on the lockfile test S1 (details below). Build, test and start matched the native twin on every admitted repository. |
+| (a2) each profile has at least one admitted repository passing all four | **npm: yes** (P1, P2, P3, N1). **yarn classic: none**, so the profile is **dropped from the spine** as registered: the one yarn classic repository that can be built without workspaces (Y1) is sent to fallback by detection, and `pnpm import` itself refuses it (`ERR_PNPM_EXOTIC_SUBDEP`). |
+| (b) saving at least 50% at N=5 on at least 2 admitted repositories | **YES.** P1 (52.3%) and N4 (56.5%) of the 6 admitted repositories; P2 45.6%, P3 42.3%, P4 47.0% and N1 48.0% (N1's gap is also below the 64 MiB floor) do not. After the review correction below; the first version of this document said NO. |
 | (c) the real-store read-back guard never fires | **Met.** It ran before every pnpm process (41 read-backs in the final records) and always read back the image. |
 
-**What the measurements say under the owner's lowered bar** (all [measured] unless marked): on the 10 repositories the engine could be built for, **every build, test and start/smoke that passes on the native twin also passes on the engine tree, with one exception, N5's test, which I read as a timing flake** (below, [inferred], not retried). 9 of the 10 trees also pass the dependency checks; the two that do not (P4, N4) fail on resolution drift that the spine's own S1 check catches. So the engine tree **works and runs normally** wherever it is built. What fails the registered tests is **admission and the saving**: the detection matrix sends 6 of those 10 repositories back to the native manager (mostly the install-scripts row), the median saving at N=5 is 52% with 4 of 10 repositories below 50%, and the yarn classic profile has no working case.
+**What the measurements say under the owner's lowered bar** (all [measured] unless marked): on the 10 repositories the engine could be built for, **every build, test and start/smoke that passes on the native twin also passes on the engine tree, with one exception, N5's test, which I read as a timing flake** (below, [inferred], not retried). 8 of the 10 trees also pass the dependency checks; the two that do not (P4, N4) fail on resolution drift that the spine's own S1 check catches. So the engine tree **works and runs normally** wherever it is built. What fails the registered tests is **the drift on 2 of the 6 admitted repositories and the yarn classic profile**: detection admits 6 of the 10 (the other four are N2, N5, N7 and N8, by the scripts, `engines.node` and `.npmrc` rows), the saving at N=5 is 52% at the median with 4 of 10 repositories below 50%, and yarn classic has no working case.
 
-**Sensitivity, not a verdict** (changing the rule after the run is not allowed): if the scripts row also tolerated the four no-op packages that appear in these trees (`ljharb-monorepo-symlink-test`, `monorepo-symlink-test`, and `core-js*`), P1 and P3 would be admitted; (b) would then be met (P1 52.3%, N4 56.5%); (a) would still fail strictly on P4 and N4 and would pass only if S1 failures count as "detected and sent to fallback"; (a2) for yarn classic would still fail. This is the owner's call to re-register.
+**Sensitivity, not a verdict** (changing the rule after the run is not allowed): (a) passes if a failure that S1, S2 or the `npm ls` sanity catches counts as "detected and sent to fallback", because P4 and N4 are exactly those cases and the spine would hand them back to the native manager. Under that reading, with yarn classic dropped from the spine as (a2) already requires, the **npm profile alone would meet all four tests**: (a) on P1, P2, P3 and N1, (a2) on the same four, (b) on P1 and N4, (c) never fired. Whether to read the rule that way is the owner's call; I did not.
 
 ## What ran
 
@@ -36,16 +36,16 @@ Pass means the engine tree passes wherever the native twin passes. `n/a` = the n
 
 | Label | Repository | Lockfile | Admitted by detection | Deps (check 1) | Build | Test | Start | Result |
 |---|---|---|---|---|---|---|---|---|
-| P1 | koajs/koa | npm 3 | no (scripts row: `ljharb-monorepo-symlink-test`) | pass | pass | pass | pass | **PASS** |
+| P1 | koajs/koa | npm 3 | yes | pass | pass | pass | pass | **PASS** |
 | P2 | yargs/yargs | npm 3 | yes | pass | pass | pass | pass | **PASS** |
-| P3 | tj/commander.js | npm 3 | no (scripts row, same package) | pass | pass | pass | pass | **PASS** |
+| P3 | tj/commander.js | npm 3 | yes | pass | pass | pass | pass | **PASS** |
 | P4 | jsdom/jsdom | npm 3 | yes | **fail** (S1: 12 versions only in pnpm's lock) | pass | n/a (needs github.com at test time, fails natively) | pass | **FAIL** (check 1) |
-| N1 | dills122/Stock-Talk | npm 2 | yes | pass | n/a (no command) | pass | n/a (no `main`, fails natively) | **PASS** |
-| N2 | dills122/angular-seo | npm 2 | no (scripts row: `@angular/cli`, `@fortawesome/fontawesome-free`, `nice-napi`, and 3 tolerated) | pass | pass | n/a (Karma cannot start Chrome, times out natively) | pass (`ng serve` up) | **PASS** |
+| N1 | dills122/Stock-Talk | npm 2 | yes (only with the allow-list: its lockfile marks `fsevents`) | pass | n/a (no command) | pass | n/a (no `main`, fails natively) | **PASS** |
+| N2 | dills122/angular-seo | npm 2 | no (scripts row: `@angular/cli`, `@fortawesome/fontawesome-free`, `core-js`, `nice-napi`; `esbuild` and `fsevents` would be tolerated) | pass | pass | n/a (Karma cannot start Chrome, times out natively) | pass (`ng serve` up) | **PASS** |
 | N4 | dills122/nedb | npm 3 | yes | **fail** (S1: 4 versions only in pnpm's lock, 2 only in npm's; `npm ls` exits 1 on the engine tree, 0 natively) | n/a (no command) | pass | pass | **FAIL** (check 1) |
 | N5 | dills122/independent-reviewer | npm 3 | no (`engines.node` is `>=24.0.0 <25`, node here is 22; and 5 `tree-sitter-*` packages) | pass | pass | **fail** (1 of 908) | n/a | **FAIL** (not admitted; see flake note) |
-| N7 | mozilla/pdf.js | npm 3 | no (scripts row: `puppeteer`) | pass | n/a (no command) | n/a (no command) | n/a (smoke fails natively) | **PASS** (checks mostly n/a) |
-| N8 | jquery/jquery | npm 3 | no (`R_RC_SETTINGS` on `save-exact=true`, which is an over-broad row of mine and does not affect installs; the scripts row also refuses it: `@swc/core`, `commitplease`) | pass | pass | n/a (fails natively) | pass (up) | **PASS** |
+| N7 | mozilla/pdf.js | npm 3 | no (scripts row: `core-js`, `puppeteer`) | pass | n/a (no command) | n/a (no command) | n/a (smoke fails natively) | **PASS** (checks mostly n/a) |
+| N8 | jquery/jquery | npm 3 | no (`R_RC_SETTINGS` on `save-exact=true`, which is an over-broad row of mine and does not affect installs; the scripts row also refuses it: `@swc/core`, `commitplease`, `core-js-bundle`) | pass | pass | n/a (fails natively) | pass (up) | **PASS** |
 | Y1 | dills122/hd-keyring | yarn classic | no (`R_EXOTIC_SOURCE`) | **no engine tree** | not run on engine | not run | not run | **`pnpm import` fails: `ERR_PNPM_EXOTIC_SUBDEP`** |
 | P6 | pugjs/pug | yarn classic, workspaces | no (workspaces) | detection only | | | | falls back |
 | N3 | dills122/mtg-processor | npm shrinkwrap v1, workspaces | no | detection only | | | | falls back |
@@ -82,19 +82,19 @@ Median 52.0%. The design note's model gave 57.2% [modeled]; the measured values 
 
 ## Install scripts (scripts off in both arms)
 
-Packages in the installed native tree that declare `install`, `preinstall` or `postinstall`, or ship a `binding.gyp` [measured]. This sizes the proposed `fsevents` / `esbuild` allow-list.
+Packages that need an install step, taken from **npm's own `hasInstallScript` marks in each lockfile** (what `npm ci` would run; yarn classic has none, so Y1 keeps its installed-tree scan) [measured]. This sizes the proposed `fsevents` / `esbuild` allow-list. The first version of this section used the run's installed-tree scan, which also counted fixture files bundled inside packages; see "Review correction".
 
 | Repository | Packages | Names |
 |---|---|---|
-| P2, P4, N1, N4 | 0 | none |
-| P1, P3 | 1 | `ljharb-monorepo-symlink-test` |
-| N7 pdf.js | 3 | `core-js`, `ljharb-monorepo-symlink-test`, `puppeteer` |
-| Y1 hd-keyring | 3 | `core-js-pure`, `fsevents` (gyp and install), `monorepo-symlink-test` |
-| N8 jquery | 4 | `@swc/core`, `commitplease`, `core-js-bundle`, `ljharb-monorepo-symlink-test` |
-| N2 angular-seo | 6 | `@angular/cli`, `@fortawesome/fontawesome-free`, `core-js`, `esbuild`, `monorepo-symlink-test`, `nice-napi` (gyp and install) |
+| P1, P2, P3, P4, N4 | 0 | none |
+| N1 Stock-Talk | 1 | `fsevents` |
+| N7 pdf.js | 3 | `core-js`, `fsevents`, `puppeteer` |
+| N8 jquery | 4 | `@swc/core`, `commitplease`, `core-js-bundle`, `fsevents` |
+| N2 angular-seo | 6 | `@angular/cli`, `@fortawesome/fontawesome-free`, `core-js`, `esbuild`, `fsevents`, `nice-napi` (gyp and install) |
 | N5 independent-reviewer | 5 | the five `tree-sitter-*` packages (gyp and install) |
+| Y1 hd-keyring (yarn, installed-tree scan) | 3 | `core-js-pure`, `fsevents` (gyp and install), `monorepo-symlink-test` (a fixture; Y1 is not admitted either way) |
 
-**7 of 11 repositories have at least one**, and **`fsevents` appears in 1 and `esbuild` in 1**: the proposed allow-list of those two would admit **no** repository that the strict row refuses. The names that dominate are `ljharb-monorepo-symlink-test` and `monorepo-symlink-test` (a test-fixture package whose script does nothing), `core-js*` (prints a banner) and then real native or download steps (`nice-napi`, `tree-sitter-*`, `puppeteer`, `@swc/core`). None of them changed a build, test or start on either arm, because both arms ran with scripts off; whether any of them is needed for a real use is [unverified].
+**6 of 11 repositories have at least one**: 5 of the 10 npm repositories that were built, plus Y1. `fsevents` appears in 5 lockfiles (N1, N2, N7, N8, Y1) and `esbuild` in 1 (N2). The proposed allow-list therefore admits **one** repository the strict row refuses (N1, `fsevents` only); the others it leaves refused have other names (`core-js*`, `puppeteer`, `@swc/core`, `commitplease`, `@angular/cli`, `@fortawesome/fontawesome-free`, `nice-napi`, `tree-sitter-*`). None of them changed a build, test or start on either arm, because both arms ran with scripts off; whether any is needed for real use is [unverified].
 
 ## Resolution drift per repository
 
@@ -118,8 +118,16 @@ With `--config.minimum-release-age=0`. Lock = versions in pnpm's lockfile agains
 | bins of hoisted transitive packages differ | P2, N4, N2 | none today; detection cannot see it. Would need a bin comparison against the lockfile |
 | `.npmrc` setting the engine cannot replicate (`legacy-peer-deps` and similar) | none measured; N8's `save-exact=true` hit the row by mistake, so the row's list needs `save-exact`, `include` and `omit` reviewed | `R_RC_SETTINGS` |
 | `engines.node` outside the node on `PATH` | N5 | `R_ENGINES_NODE` |
-| install scripts | 7 of 11 | scripts row |
+| install scripts | 6 of 11 (N1, N2, N5, N7, N8, Y1) | scripts row |
 | git over ssh, credentials | N6 | refused before any install |
+
+## Review correction (PR 139)
+
+The first version of this document counted install scripts with an unrestricted walk over every `package.json` under `node_modules`. That also counted files bundled inside packages: `ljharb-monorepo-symlink-test` is a test fixture inside `resolve` (`resolve/test/resolver/multirepo/package.json`) whose `postinstall` npm never runs, and `monorepo-symlink-test` is the same kind of file. It wrongly refused P1 and P3 and flipped test (b) to NO. Corrected as follows:
+
+* `detect.py` now finds installed packages by walking `node_modules` the way `installed_pkg_set` does (real package roots and their nested `node_modules` only), with a regression test in `selftest.py`.
+* The trees no longer exist and re-running is a second run, so the corrected counts for npm repositories come from the lockfile's own `hasInstallScript` marks, which detection had already recorded (`detect.facts.lockfile_install_script_packages`). The original scan stays untouched in each record under `native.install_scripts`, and `summarize.py` shows it in a separate column. The two views differ only on fixture names (P1, P3, N2, N7, N8) and on `fsevents`, which the lockfile lists for N1, N2, N7 and N8 and the installed-tree scan did not report; why the scan missed it was not investigated [unverified].
+* Effect: admission is now P1, P2, P3, P4, N1 (with the allow-list) and N4; **(b) is YES** (P1, N4); the verdict stays NO-GO because (a) (P4, N4) and the yarn half of (a2) still fail.
 
 ## Harness correction
 
@@ -127,7 +135,7 @@ My first classification refused any lockfile host that was not a public registry
 
 ## What I would fix first
 
-1. **Admission, not the engine.** On the repositories where the engine tree was built, build, test and start matched the native twin. What keeps the registered tests from passing is that detection sends 6 of 10 back to the native manager, all 6 of them also refused by the scripts row (the only reason for P1, P3, N2 and N7), and the proposed allow-list does not touch it: its two names are in 2 of 11 trees. The scripts row needs a different rule (the table above is the data for it), and the owner needs to decide whether a package whose script is a no-op counts.
+1. **The two drift cases, before anything else.** On the repositories where the engine tree was built, build, test and start matched the native twin. What fails registered test (a) is P4 and N4, both resolution drift (optional platform packages; npm `overrides`). S1 and the `npm ls` sanity already catch them after the install, and a detection row on `overrides` catches N4 before it. The rest of admission: the scripts row refuses N2, N7 and N8, `engines.node` and the scripts row refuse N5; the proposed `fsevents` and `esbuild` allow-list admits only N1 more, so it needs the names in the table above (`core-js*`, `puppeteer`, `@swc/core`, ...) to be a decision, not a guess.
 2. **Add the S1-visible rows to detection** (npm `overrides`; optional platform packages) so that they fall back before an install, not after.
 3. **The saving is thin by construction** (the store is a second full copy next to the user's own checkout): 4 of 10 repositories are below 50% and the median is 52%. It will not reach the registered bar on small repositories whatever the detection does. Tier B's seed clone (93% to 98%) stays the stronger option for qualifying repositories.
 4. **Drop the yarn classic profile** until a repository without git-resolved sub-dependencies is shown to work; one candidate failed and nothing else was measured.
