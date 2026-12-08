@@ -11,6 +11,9 @@
 # Layout: Tadpole.app/Contents/{Info.plist, MacOS/TreepoolMenuBar, Resources/Tadpole.icns, and
 # Resources/Treepool_TreepoolApp.bundle (the SwiftPM resource bundle with the in-app images; it
 # is copied from the directory the binary was built in, and is required for a real build)}.
+# SwiftPM's generated Bundle.module does not look in Contents/Resources (it checks the .app root,
+# where codesign allows no loose content, then the absolute build path), so BrandImages
+# (app/Sources/App/BrandImages.swift) looks in Contents/Resources first.
 # Info.plist: LSUIElement is true, so there is no Dock icon at launch; the app switches itself
 # to a Dock icon only while a window is open (docs/design/app-ui.md 4.11).
 #
@@ -32,7 +35,7 @@ while [ $# -gt 0 ]; do
         --bin) BIN="${2:-}"; shift 2 ;;
         --out) OUT="${2:-}"; shift 2 ;;
         --version) VERSION="${2:-}"; shift 2 ;;
-        -h | --help) sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "make-app-bundle: unknown argument: $1 (try --help)" >&2; exit 2 ;;
     esac
 done

@@ -83,6 +83,18 @@ else
 fi
 check "no stage directory left behind" test -z "$(find "$OUT" -maxdepth 1 -name '.Tadpole.app.stage.*' 2>/dev/null)"
 
+# A resource bundle next to --bin is copied into Contents/Resources (where BrandImages looks).
+mkdir -p "$D/withres/Treepool_TreepoolApp.bundle"
+echo png > "$D/withres/Treepool_TreepoolApp.bundle/brand-mark-light.png"
+cp "$STUB" "$D/withres/TreepoolMenuBar"
+if "$MAKE" --bin "$D/withres/TreepoolMenuBar" --out "$D/out3" >"$LOG" 2>&1 \
+    && [ -f "$D/out3/Tadpole.app/Contents/Resources/Treepool_TreepoolApp.bundle/brand-mark-light.png" ] \
+    && codesign --verify --deep --strict "$D/out3/Tadpole.app" 2>/dev/null; then
+    ok "resource bundle copied into Contents/Resources and the bundle still verifies"
+else
+    bad "resource bundle copied into Contents/Resources and the bundle still verifies"; cat "$LOG" >&2
+fi
+
 # Safety refusals: a foreign Tadpole.app, a missing --bin file.
 mkdir -p "$D/foreign/Tadpole.app/Contents"
 if "$MAKE" --bin "$STUB" --out "$D/foreign" >"$LOG" 2>&1; then

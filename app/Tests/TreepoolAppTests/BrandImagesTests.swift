@@ -20,4 +20,29 @@ final class BrandImagesTests: XCTestCase {
         XCTAssertEqual(dark.size.height, 24)
         XCTAssertNotEqual(light.tiffRepresentation, dark.tiffRepresentation)
     }
+
+    /// The packaged app keeps the resource bundle in Contents/Resources, where `Bundle.module`
+    /// does not look. With only that layout present (a copy of the bundle, no build directory
+    /// needed) the lookup must still find the images.
+    func testResourceBundleIsFoundInAppResourcesLayout() throws {
+        let fm = FileManager.default
+        let resources = fm.temporaryDirectory.appendingPathComponent("brand-images-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: resources) }
+        try fm.createDirectory(at: resources, withIntermediateDirectories: true)
+        let copy = resources.appendingPathComponent("\(BrandImages.resourceBundleName).bundle")
+        try fm.copyItem(at: Bundle.module.bundleURL, to: copy)
+
+        let bundle = try XCTUnwrap(BrandImages.appResourceBundle(resourceURL: resources))
+        XCTAssertEqual(bundle.bundleURL.standardizedFileURL, copy.standardizedFileURL)
+        XCTAssertNotNil(bundle.url(forResource: "brand-mark-light", withExtension: "png"))
+        XCTAssertNotNil(bundle.url(forResource: "brand-menubar-template", withExtension: "png"))
+    }
+
+    func testResourceBundleLookupIsNilWhenAbsent() throws {
+        let empty = FileManager.default.temporaryDirectory.appendingPathComponent("brand-images-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: empty) }
+        XCTAssertNil(BrandImages.appResourceBundle(resourceURL: empty))
+        XCTAssertNil(BrandImages.appResourceBundle(resourceURL: nil))
+    }
 }
