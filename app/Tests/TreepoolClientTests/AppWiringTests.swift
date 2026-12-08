@@ -51,14 +51,14 @@ final class AppWiringTests: XCTestCase {
         daemon.stop()
     }
 
-    func testSelectingARepoLoadsItsWorktreesFromTheDaemonAndBackReturns() async throws {
+    func testOpeningARepoInTheWindowLoadsItsWorktreesFromTheDaemon() async throws {
         let daemon = try TestDaemon()
         try daemon.start()
         let client = DaemonClient(
             socketPath: daemon.path,
             policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
         let model = AppModel(client: client, registrar: NoLaunchd())
-        XCTAssertNil(model.worktrees)
+        XCTAssertNil(model.workspace.worktrees)
         model.start()
         let deadline = ContinuousClock.now + .seconds(5)
         while !model.repos.hasLoaded {
@@ -66,8 +66,8 @@ final class AppWiringTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(5))
         }
 
-        model.selectRepo("repo_a1b2c3")
-        let detail = try XCTUnwrap(model.worktrees)
+        XCTAssertTrue(model.navigateToRepository("repo_a1b2c3"))
+        let detail = try XCTUnwrap(model.workspace.worktrees)
         XCTAssertEqual(detail.repoId, "repo_a1b2c3")
         while !detail.hasLoaded {
             if ContinuousClock.now > deadline { return XCTFail("worktrees never loaded") }
@@ -84,14 +84,8 @@ final class AppWiringTests: XCTestCase {
             return (obj["params"] as? [String: Any])?["repo_id"] as? String
         }
         XCTAssertEqual(asked, ["repo_a1b2c3"])
-        XCTAssertEqual(model.selectedRepoName, "acme-web")
-        // The content switches screens: the repository detail is not the All repositories list.
-        let detailHeight = try height(of: model)
-
-        model.closeRepo()
-        XCTAssertNotEqual(try height(of: model), detailHeight)
-        XCTAssertNil(model.worktrees)
-        XCTAssertNil(model.selectedRepoName)
+        XCTAssertEqual(model.section, .worktrees)
+        XCTAssertEqual(model.repos.presentation.groups.flatMap(\.rows).first { $0.id == "repo_a1b2c3" }?.name, "acme-web")
 
         await model.stop()
         daemon.stop()

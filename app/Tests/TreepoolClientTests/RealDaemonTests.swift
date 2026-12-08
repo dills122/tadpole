@@ -135,8 +135,8 @@ final class RealDaemonTests: XCTestCase {
         let repo = try daemon.makeRepository()
         try await enroll(repo)
         let id = try XCTUnwrap(model.repos.presentation.groups.flatMap(\.rows).first?.id)
-        model.selectRepo(id)
-        let detail = try XCTUnwrap(model.worktrees)
+        XCTAssertTrue(model.navigateToRepository(id))
+        let detail = try XCTUnwrap(model.workspace.worktrees)
         try await waitFor("worktrees loaded") { detail.hasLoaded }
         let rows = detail.presentation.rows
         XCTAssertFalse(rows.isEmpty, "the primary checkout is listed")
@@ -146,7 +146,7 @@ final class RealDaemonTests: XCTestCase {
             // Record what the real daemon sent, so the evidence can quote it.
             print("REAL-DAEMON worktree row: \(row.title) | \(row.coverageText) | \(row.spaceText)")
         }
-        // Rendering the window with the real list on screen must not crash or draw nothing.
+        // Rendering the popover and the window with the real data must not crash or draw nothing.
         let renderer = ImageRenderer(content: MenuBarContentView(model: model))
         renderer.scale = 1
         XCTAssertNotNil(renderer.cgImage)
@@ -156,8 +156,8 @@ final class RealDaemonTests: XCTestCase {
         let repo = try daemon.makeRepository()
         try await enroll(repo)
         let id = try XCTUnwrap(model.repos.presentation.groups.flatMap(\.rows).first?.id)
-        model.selectRepo(id)
-        let detail = try XCTUnwrap(model.worktrees)
+        XCTAssertTrue(model.navigateToRepository(id))
+        let detail = try XCTUnwrap(model.workspace.worktrees)
         try await waitFor("worktrees loaded") { detail.hasLoaded && !detail.presentation.rows.isEmpty }
         let wt = try XCTUnwrap(detail.presentation.rows.first)
         await model.requestRemoveWorktree(worktreeId: wt.id)

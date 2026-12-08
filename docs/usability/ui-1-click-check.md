@@ -2,6 +2,10 @@
 
 2026-12-08 · for the owner, on a real Mac running macOS 26 · item UI-1 of [the app UI design](../design/app-ui.md) (sections 4.2, 4.5, 4.8, 4.11; owner decisions in section 6, 2026-12-08) · issue [#235](https://github.com/dills122/tadpole/issues/235)
 
+> **Superseded in part (2026-12-08, UI-2):** the popover is a summary now and has no inline screens, no Back button and no
+> Settings, Space or Cleanup of its own. Steps 1 and 9 below describe the popover before that change; use the popover
+> steps of [ui-2/README.md](ui-2/README.md) instead. The window steps stand.
+
 **Why this exists.** No worker can click or screenshot the menu bar or a window ([usability pass 1](pass-1.md)). The window shell, its sizes, the sidebar, the shortcuts and the Dock-icon switch were built and their logic is tested, but **nothing below has been seen on a screen**. Everything marked **[unverified]** stays unverified until you run this. About ten minutes.
 
 **Setup.** From `app/`: `swift build --product TreepoolMenuBar`, then run `.build/debug/TreepoolMenuBar` from a terminal (leave it open to read any output). Start the service first as in the [alpha guide](../alpha.md) (`treepool service start`) with at least one repository enrolled, except for step 8, which needs an empty one. Quit any other copy first (step 11 starts copies on purpose).

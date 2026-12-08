@@ -16,8 +16,6 @@ import TreepoolWorktrees
 public final class AppModel {
     public private(set) var connection: ConnectionState
     public private(set) var launchAgent: LaunchAgentStatus
-    /// The open repository's worktrees, or nil on the All repositories screen.
-    public private(set) var worktrees: WorktreesModel?
     /// Last diagnostics.status, as the daemon reported it.
     public private(set) var status: StatusResult?
     /// Set when a user-requested service action failed.
@@ -36,24 +34,8 @@ public final class AppModel {
     /// The normal remove-worktree dialog of `removeFlow`.
     public var removeWorktree: RemoveWorktreeModel { removeFlow.normal }
 
-    /// Which screen of the open repository is showing.
-    public enum RepoScreen: Equatable, Sendable { case worktrees, space, cleanup }
-    public private(set) var repoScreen: RepoScreen = .worktrees
-    /// The open repository's space screen, built when the person opens it.
-    public private(set) var space: SpaceModel?
-    /// The open repository's cleanup screen, built when the person opens it.
-    public private(set) var cleanup: CleanupModel?
-    /// The settings and attention screen, built when the person opens it from the header.
-    public private(set) var settings: SettingsModel?
-    /// The launcher coverage screen is open.
-    public private(set) var showingCoverage = false
-
     /// The main window's own screens and selected section (item UI-1, docs/design/app-ui.md 4.5).
     @ObservationIgnored public let workspace: WindowWorkspace
-    /// Which surface opened the dialog that is open now. A dialog shows only there: inline in the
-    /// popover, or as a sheet in the window.
-    public enum DialogSurface: Equatable, Sendable { case popover, window }
-    public private(set) var dialogSurface: DialogSurface = .popover
     /// True once the first-launch decision has been taken (this run or an earlier one).
     public private(set) var firstLaunchDecided: Bool
 
@@ -120,97 +102,15 @@ public final class AppModel {
         repoDialog.cancel()
         removeFlow.normal.cancel()
         removeFlow.force.cancel()
-        closeSettings()
-        closeRepoForced()
         workspace.stop()
         await client.stop()
     }
 
-    /// Name of the open repository, as listed in All repositories.
-    public var selectedRepoName: String? {
-        guard let id = worktrees?.repoId else { return nil }
-        return repos.presentation.groups.flatMap(\.rows).first { $0.id == id }?.name
-    }
-
-    /// True while a cleanup removal is running, or its result has not been dismissed. The
-    /// cleanup model must stay on screen until then, or the outcome (including any
-    /// partial failure) would be written where nothing can show it. Navigation away is
-    /// refused (nothing changes) until the person has seen the result.
-    public var navigationLocked: Bool {
-        switch cleanup?.phase {
-        case .removing?, .finished?: return true
-        default: return false
-        }
-    }
-
-    /// Opens a repository's worktrees.
-    public func selectRepo(_ repoId: String) {
-        guard !navigationLocked else { return }
-        worktrees?.stop()
-        closeRepoScreens()
-        let detail = WorktreesModel(repoId: repoId, source: DaemonWorktreesSource(client: client))
-        // Subscribe before the first fetch so no event between the two is missed.
-        detail.observe(client.eventUpdates())
-        worktrees = detail
-    }
-
-    /// Back to All repositories.
-    public func closeRepo() {
-        guard !navigationLocked else { return }
-        closeRepoForced()
-    }
-
-    private func closeRepoForced() {
-        worktrees?.stop()
-        worktrees = nil
-        closeRepoScreens()
-    }
-
-    /// Back to the open repository's worktree list.
-    public func showWorktrees() {
-        guard !navigationLocked else { return }
-        closeRepoScreens()
-    }
-
-    /// The open repository's space screen. Does nothing on All repositories.
-    public func openSpace() {
-        guard let repoId = worktrees?.repoId, !navigationLocked else { return }
-        closeRepoScreens()
-        let model = SpaceModel(repoId: repoId, source: DaemonSpaceSource(client: client))
-        // Subscribe before the first fetch so no event between the two is missed.
-        model.observe(client.eventUpdates())
-        space = model
-        repoScreen = .space
-    }
-
-    /// The open repository's cleanup screen. Reads `cleanup.candidates` and sends nothing
-    /// else. Does nothing on All repositories.
-    public func openCleanup() async {
-        guard let repoId = worktrees?.repoId, !navigationLocked else { return }
-        closeRepoScreens()
-        let model = makeCleanup(repoId)
-        cleanup = model
-        repoScreen = .cleanup
-        await model.refresh()
-    }
-
-    private func makeCleanup(_ repoId: String) -> CleanupModel {
-        CleanupModel(repoId: repoId, performer: cleanupPerformer ?? DaemonCleanupPerformer(client: client))
-    }
-
-    private func closeRepoScreens() {
-        space?.stop()
-        space = nil
-        cleanup?.cancel()
-        cleanup = nil
-        repoScreen = .worktrees
-    }
-
     // MARK: Main window navigation (item UI-1)
     //
-    // The window keeps its own models in `workspace`, apart from the popover's `worktrees`,
-    // `space`, `cleanup` and `settings` above, so one surface never opens, closes or locks the
-    // other's screens. UI-2 removes the popover's copies.
+    // The window's screens live in `workspace`. The popover (item UI-2) is a summary: it shows no
+    // repository, space, cleanup, settings or dialog screen of its own, it opens the window on the
+    // right section.
 
     /// The window's selected sidebar item.
     public var section: MainSection { workspace.section }
@@ -265,7 +165,7 @@ public final class AppModel {
 
     /// A repository row's menu: opens the review dialog. Sends nothing. An id the list does
     /// not hold opens nothing.
-    public func requestRepoAction(_ kind: RepoActionKind, repoId: String, from surface: DialogSurface = .popover) async {
+    public func requestRepoAction(_ kind: RepoActionKind, repoId: String) async {
         guard let row = repos.presentation.groups.flatMap(\.rows).first(where: { $0.id == repoId }) else { return }
         let action: RepoAction
         switch kind {
@@ -273,62 +173,35 @@ public final class AppModel {
         case .resume: action = .resume(row.ref)
         case .remove: action = .remove(row.ref)
         }
-        claimDialog(for: surface)
         await repoDialog.open(action)
     }
 
     /// "Enroll a repository…": opens the path step. Sends nothing.
-    public func startEnroll(from surface: DialogSurface = .popover) {
-        claimDialog(for: surface)
+    public func startEnroll() {
         repoDialog.startEnroll()
     }
 
-    /// The surface that opens a dialog shows it. Ignored while a dialog is already open.
-    private func claimDialog(for surface: DialogSurface) {
-        if !repoDialog.isOpen && !removeFlow.isOpen { dialogSurface = surface }
-    }
-
-    /// Dialog state per surface, so the popover and the window never both show one.
-    public var popoverRepoDialogOpen: Bool { repoDialog.isOpen && dialogSurface == .popover }
-    public var popoverRemoveFlowOpen: Bool { removeFlow.isOpen && dialogSurface == .popover }
-    public var windowRepoDialogOpen: Bool { repoDialog.isOpen && dialogSurface == .window }
-    public var windowRemoveFlowOpen: Bool { removeFlow.isOpen && dialogSurface == .window }
+    /// A dialog is open: the window shows it as a sheet.
+    public var windowRepoDialogOpen: Bool { repoDialog.isOpen }
+    public var windowRemoveFlowOpen: Bool { removeFlow.isOpen }
 
     /// A worktree row's remove button: asks the daemon for a dry run only.
-    public func requestRemoveWorktree(worktreeId: String, from surface: DialogSurface = .popover) async {
-        claimDialog(for: surface)
+    public func requestRemoveWorktree(worktreeId: String) async {
         await removeFlow.openNormal(worktreeId: worktreeId)
     }
 
     /// A worktree row's force remove button: a dry run only. Nothing is deleted before the
     /// exact path is typed and confirmed in the force dialog.
-    public func requestForceRemove(worktreeId: String, from surface: DialogSurface = .popover) async {
-        claimDialog(for: surface)
+    public func requestForceRemove(worktreeId: String) async {
         await removeFlow.openForce(worktreeId: worktreeId)
     }
 
     /// After a dialog closes the lists are read again, whether or not anything changed.
     public func dialogClosed() async {
         await repos.refresh()
-        await worktrees?.refresh()
-        await space?.refresh()
-        await cleanup?.refresh()
-        await settings?.refresh()
         await workspace.refresh()
         await refreshStatus()
     }
-
-    public func showCoverage(_ show: Bool) { showingCoverage = show }
-
-    /// Opens settings and attention. Reads only; a change is sent only by its own control.
-    public func openSettings() async {
-        guard settings == nil else { return }
-        let model = SettingsModel(performer: DaemonSettingsPerformer(client: client))
-        settings = model
-        await model.refresh()
-    }
-
-    public func closeSettings() { settings = nil }
 
     /// User clicked "Start service". The only path that registers the launchd agent.
     public func startService() {

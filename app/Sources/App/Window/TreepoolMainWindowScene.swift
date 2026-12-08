@@ -46,7 +46,7 @@ struct TadpoleCommands: Commands {
                 .disabled(model.workspace.navigationLocked)
         }
         CommandGroup(after: .newItem) {
-            Button("Enroll Repository…") { model.startEnroll(from: .window) }
+            Button("Enroll Repository…") { model.startEnroll() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(model.repoDialog.isOpen)
             Button("Refresh") { Task { await model.refreshAll() } }
@@ -64,31 +64,6 @@ struct TadpoleCommands: Commands {
                         .disabled(model.workspace.navigationLocked)
                 }
             }
-        }
-    }
-}
-
-/// The popover's "Open Tadpole" action. Absent when no window scene is installed (tests).
-struct OpenTadpoleButton: View {
-    let model: AppModel
-    @Environment(\.windowLifecycle) private var lifecycle
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        if let lifecycle {
-            Button {
-                // The popover is the key window now; remember it so it can be hidden.
-                let popover = NSApp.keyWindow
-                let open = openWindow
-                Task {
-                    await TadpoleWindow.show(model: model, lifecycle: lifecycle, section: nil, popover: popover) {
-                        open(id: MainWindowMetrics.windowID)
-                    }
-                }
-            } label: {
-                Label("Open Tadpole", systemImage: "macwindow").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent).controlSize(.large)
         }
     }
 }

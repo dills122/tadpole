@@ -17,29 +17,40 @@ enum PolishFixtures {
         "id": volumeId, "mount_path": "/System/Volumes/Data", "online": true, "apfs": true, "free_bytes": 279_800_000_000,
     ] }
 
+    static let repoNames = ["treepool", "forage", "acme-web", "docs-site", "mobile-app", "data-tools", "infra", "playground"]
+
     static func repos(count: Int = 21, repos: Int = 1, paused: Bool = false) -> [String: Any] {
         if repos == 0 { return ["repos": [], "volumes": [volume]] }
-        let counts: [String: Any] = [
-            "worktrees": count, "managed": 11, "pending": 0, "missed": 4, "unmanaged": 6, "unknown": 0,
-            "needs_review": 4, "ready_to_remove": 0,
-        ]
-        let repo: [String: Any] = [
-            "id": repoId, "display_name": "treepool", "common_dir": "/Users/dev/repos/treepool/.git",
-            "primary_path": "/Users/dev/repos/treepool", "volume_id": volumeId, "backend": "clone",
-            "management": paused ? "paused" : "enabled", "availability": "available", "counts": counts,
-            "merge_target": NSNull(), "inactivity_days_override": NSNull(),
-        ]
-        return ["repos": [repo], "volumes": [volume]]
+        let list = (0..<repos).map { i -> [String: Any] in
+            let counts: [String: Any] = [
+                "worktrees": count, "managed": 11, "pending": 0, "missed": i == 0 ? 4 : 0, "unmanaged": 6, "unknown": 0,
+                "needs_review": i == 0 ? 4 : 0, "ready_to_remove": i == 1 ? 2 : 0,
+            ]
+            let name = repoNames[i % repoNames.count]
+            return [
+                "id": i == 0 ? repoId : "\(repoId)_\(i)", "display_name": name,
+                "common_dir": "/Users/dev/repos/\(name)/.git", "primary_path": "/Users/dev/repos/\(name)",
+                "volume_id": volumeId, "backend": "clone", "management": paused && i == 0 ? "paused" : "enabled",
+                "availability": "available", "counts": counts, "merge_target": NSNull(), "inactivity_days_override": NSNull(),
+            ]
+        }
+        return ["repos": list, "volumes": [volume]]
     }
 
-    static func status(attention: Int = 4, repos: Int = 1) -> [String: Any] {
+    static func status(attention: Int = 4, repos: Int = 1, kinds: Bool = false) -> [String: Any] {
         var r = golden("diagnostics.status")
         r["volumes"] = [volume]
         r["counts"] = ["repos": repos, "worktrees": repos == 0 ? 0 : 22, "managed": 11, "pending": 0, "missed": 4,
                        "unmanaged": 6, "unknown": 0]
-        r["attention"] = (0..<attention).map { i in
+        var items = (0..<attention).map { i in
             ["kind": "missed_coverage", "repo_id": repoId, "worktree_id": "wt_polish\(i + 1)", "volume_id": NSNull()] as [String: Any]
         }
+        if kinds {
+            items.append(["kind": "low_space", "repo_id": NSNull(), "worktree_id": NSNull(), "volume_id": volumeId])
+            items.append(["kind": "repo_moved", "repo_id": repoId, "worktree_id": NSNull(), "volume_id": NSNull()])
+            items.append(["kind": "daemon_trouble", "repo_id": NSNull(), "worktree_id": NSNull(), "volume_id": NSNull()])
+        }
+        r["attention"] = items
         r["launchers"] = [
             ["launcher": "orchestrator", "coverage": ["state": "managed", "reason": NSNull()]],
             ["launcher": "claude_cli", "coverage": ["state": "missed", "reason": NSNull()]],
@@ -115,11 +126,11 @@ enum PolishFixtures {
         return r
     }
 
-    static func handler(repos reposCount: Int = 1, attention: Int = 4, paused: Bool = false) -> TestDaemon.Handler {
+    static func handler(repos reposCount: Int = 1, attention: Int = 4, paused: Bool = false, kinds: Bool = false) -> TestDaemon.Handler {
         { method in
             switch method {
             case "repos.list": return .result(repos(repos: reposCount, paused: paused))
-            case "diagnostics.status": return .result(status(attention: attention, repos: reposCount))
+            case "diagnostics.status": return .result(status(attention: attention, repos: reposCount, kinds: kinds))
             case "worktrees.list": return .result(worktrees())
             case "cleanup.candidates": return .result(cleanup())
             case "settings.get": return .result(settings())

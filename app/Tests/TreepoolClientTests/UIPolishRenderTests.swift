@@ -4,7 +4,6 @@ import XCTest
 import TreepoolClient
 @testable import TreepoolApp
 @testable import TreepoolEnroll
-@testable import TreepoolWorktrees
 
 /// UI-POLISH-1 harness: every popover screen and every window section, drawn offscreen at the
 /// real sizes in light and dark, with realistic data from `PolishFixtures`.
@@ -159,47 +158,35 @@ final class UIPolishRenderTests: XCTestCase {
 
     // MARK: Screens
 
-    func testPopoverScreens() async throws {
-        let (model, daemon) = try await started()
-        popover(model, "1-main")
-        let id = try XCTUnwrap(model.repos.presentation.groups.flatMap(\.rows).first?.id)
-        model.selectRepo(id)
-        try await waitFor("worktrees") { model.worktrees?.hasLoaded == true }
-        popover(model, "2-worktrees")
-        // One row open: the details grid and the two buttons.
-        let rows = try XCTUnwrap(model.worktrees?.presentation.rows)
-        for dark in [false, true] {
-            shoot(VStack(alignment: .leading, spacing: 4) {
-                WorktreeRowView(row: rows[1], onRemove: { _ in }, onForceRemove: { _ in }, startsExpanded: true)
-                WorktreeRowView(row: rows[2], onRemove: { _ in }, onForceRemove: { _ in })
-            }.padding(16).frame(width: Self.popoverWidth), "popover-2b-worktree-expanded", dark: dark, width: Self.popoverWidth)
-        }
-        model.openSpace()
-        try await waitFor("space") { model.space?.hasLoaded == true }
-        popover(model, "3-space")
-        await model.openCleanup()
-        popover(model, "4-cleanup")
-        model.closeRepo()
-        model.showCoverage(true)
-        popover(model, "5-coverage")
-        model.showCoverage(false)
-        await model.openSettings()
-        popover(model, "6-settings")
-        model.closeSettings()
-        await model.requestRemoveWorktree(worktreeId: "wt_polish1")
-        try await waitFor("remove review") { model.removeFlow.isOpen }
-        popover(model, "7-remove")
-        model.removeFlow.normal.cancel()
-        model.startEnroll()
-        popover(model, "8-enroll")
-        model.repoDialog.cancel()
-        await model.stop()
-        daemon.stop()
+    func testPopoverSummaries() async throws {
+        // The owner's case: one repository, an attention card.
+        let (one, d1) = try await started()
+        popover(one, "1-main")
+        await one.stop()
+        d1.stop()
+        // Three kinds of attention, three repositories.
+        let (kinds, d2) = try await started(PolishFixtures.handler(repos: 3, attention: 7, kinds: true))
+        popover(kinds, "2-three-kinds")
+        await kinds.stop()
+        d2.stop()
+        // Many repositories without and with the card: the cap and the "more" row.
+        let (many, d3) = try await started(PolishFixtures.handler(repos: 8, attention: 0))
+        popover(many, "3-many-no-card")
+        await many.stop()
+        d3.stop()
+        let (cardMany, d4) = try await started(PolishFixtures.handler(repos: 8, attention: 4))
+        popover(cardMany, "4-many-with-card")
+        await cardMany.stop()
+        d4.stop()
+        let (paused, d5) = try await started(PolishFixtures.handler(repos: 2, attention: 0, paused: true))
+        popover(paused, "5-paused")
+        await paused.stop()
+        d5.stop()
     }
 
     func testPopoverEmptyAndServiceDown() async throws {
         let (empty, d1) = try await started(PolishFixtures.handler(repos: 0, attention: 0))
-        popover(empty, "9-empty")
+        popover(empty, "6-empty")
         await empty.stop()
         d1.stop()
         let dead = AppModel(
@@ -208,7 +195,7 @@ final class UIPolishRenderTests: XCTestCase {
             registrar: NoLaunchd())
         dead.start()
         try await Task.sleep(for: .milliseconds(300))
-        popover(dead, "10-service-down")
+        popover(dead, "7-service-down")
         await dead.stop()
     }
 

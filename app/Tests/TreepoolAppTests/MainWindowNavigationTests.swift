@@ -200,9 +200,9 @@ final class MainWindowNavigationTests: XCTestCase {
         await model.stop()
     }
 
-    // MARK: the window and the popover do not share screens (review of #251)
+    // MARK: the popover is a summary with no screens of its own (item UI-2)
 
-    func testTheWindowBuildsItsOwnModelsAndLeavesThePopoverAlone() async {
+    func testTheWindowBuildsTheScreensAndTheModelHoldsNoCopyForThePopover() async {
         let model = makeModel(cleanup: GatedCleanupPerformer())
         await model.open(section: .settings)
         await model.openRepository("repo_a", section: .space)
@@ -210,54 +210,28 @@ final class MainWindowNavigationTests: XCTestCase {
         XCTAssertNotNil(model.workspace.settings)
         XCTAssertNotNil(model.workspace.worktrees)
         XCTAssertNotNil(model.workspace.cleanup)
-        XCTAssertNil(model.settings, "the popover would otherwise show Settings in place of its list")
-        XCTAssertNil(model.worktrees)
-        XCTAssertNil(model.space)
-        XCTAssertNil(model.cleanup)
-        XCTAssertFalse(model.showingCoverage)
         await model.stop()
     }
 
-    func testThePopoverClosingItsSettingsDoesNotCloseTheWindowsOrRebuildAnything() async {
-        let model = makeModel()
-        await model.open(section: .settings)
-        let windows = model.workspace.settings
-        await model.openSettings()
-        XCTAssertNotNil(model.settings)
-        XCTAssertFalse(model.workspace.settings === model.settings)
-        model.closeSettings()
-        XCTAssertNil(model.settings)
-        XCTAssertTrue(model.workspace.settings === windows)
-        await model.stop()
-    }
-
-    func testAWindowCleanupRemovalDoesNotLockThePopover() async throws {
+    func testAWindowCleanupRemovalLocksTheWindowUntilItFinishes() async throws {
         let gate = GatedCleanupPerformer()
         let model = makeModel(cleanup: gate)
         let cleanup = try await reviewed(model)
         let removal = Task { await cleanup.confirm() }
         while cleanup.phase != .removing { try await Task.sleep(for: .milliseconds(2)) }
         XCTAssertTrue(model.workspace.navigationLocked)
-        XCTAssertFalse(model.navigationLocked)
-        model.selectRepo("repo_p")
-        XCTAssertEqual(model.worktrees?.repoId, "repo_p")
+        XCTAssertFalse(model.navigateToRepository("repo_p"), "a repository deep link is refused while a removal runs")
         gate.release()
         await removal.value
         await model.stop()
     }
 
-    func testADialogShowsOnlyOnTheSurfaceThatOpenedIt() {
+    func testADialogOpensInTheWindowOnly() {
         let model = makeModel()
-        model.startEnroll(from: .window)
-        XCTAssertTrue(model.windowRepoDialogOpen)
-        XCTAssertFalse(model.popoverRepoDialogOpen)
-        model.startEnroll(from: .popover)
-        XCTAssertTrue(model.windowRepoDialogOpen, "an open dialog stays where it was opened")
-        model.repoDialog.cancel()
         model.startEnroll()
-        XCTAssertTrue(model.popoverRepoDialogOpen)
-        XCTAssertFalse(model.windowRepoDialogOpen)
+        XCTAssertTrue(model.windowRepoDialogOpen)
         model.repoDialog.cancel()
+        XCTAssertFalse(model.windowRepoDialogOpen)
     }
 
     // MARK: first launch
