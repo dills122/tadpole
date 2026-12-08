@@ -53,7 +53,9 @@
 //! it. The schema makes the cleanup total an integer, so a volume that cannot be asked
 //! reads `0` there, which then means "not measured" and not "nothing freed".
 //! `pending_free_bytes` is `0`. The idle detector runs with the engine's default (strict)
-//! policy, which on a stock Mac can answer unknown, and unknown is never ready.
+//! policy, which on a stock Mac answers unknown, and unknown is never ready, except for a
+//! worktree that passes every other gate: owner decision 2026-12-08, see
+//! `Settings::lenient_idle_when_ready` in [`crate::remove`].
 //!
 //! # Clean, settled worktrees (owner decision 2026-12-08, usability blocker B1)
 //!
@@ -1105,6 +1107,9 @@ impl Server {
             // Both only matter to what is offered; every removal re-reads them.
             observe_activity: true,
             gone_upstream_evidence: true,
+            // Owner decision 2026-12-08: the relaxed idle policy, only for a worktree that
+            // passes every other gate (see `Settings::lenient_idle_when_ready`).
+            lenient_idle_when_ready: true,
             ..Settings::default()
         })
     }
