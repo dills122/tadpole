@@ -74,7 +74,7 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 use treepool_core::classify::activity::{InactivityPolicy, SystemClock};
 use treepool_core::classify::groups::{Classification, Group, LocalItem, Protection, Reason};
-use treepool_core::classify::merge::TargetSpec;
+use treepool_core::classify::merge::{MergeAssessment, Note, TargetSpec};
 use treepool_core::clone::idle::{Busy, Idle, IdlePolicy};
 use treepool_core::git::{Git, StatusCode, StatusEntry, StatusOptions, UntrackedMode};
 use treepool_core::types::RepoId;
@@ -365,6 +365,119 @@ fn cleanup_reasons(c: &Classification) -> Vec<&'static str> {
     out
 }
 
+// ---------------------------------------------------------------------------
+// The list's state fields, from the same classification
+// ---------------------------------------------------------------------------
+
+/// Fills `local_changes`, `merge`, `activity` and `cleanup` of a worktree value from one
+/// classification, the one `cleanup.candidates` and the removal methods use. The list and
+/// the cleanup screen therefore cannot disagree.
+///
+/// Everything is read from the classification's reasons:
+/// - `local_changes`: `changes` when tracked or untracked files were found, `clean` when
+///   both checks ran and found nothing, `unknown` when a check could not run. Staged and
+///   unstaged are not told apart by the engine, so both stay `null`. `ignored` is `true`
+///   only for ignored files that need review (names that look like secrets), else `null`.
+/// - `merge`: `included`, `not_confirmed` or `unknown`. With the assessment (the list and
+///   inspect have it) the target and freshness are exact; without it the answer is marked
+///   `stale`, because how fresh the target was is not known here.
+/// - `activity`: `active` for use or recent activity, `idle` when quiet for the threshold
+///   and the idle check agreed, otherwise `unknown`.
+pub(super) fn apply_classification(
+    value: &mut Value,
+    c: &Classification,
+    merge: Option<&MergeAssessment>,
+    now: i64,
+) {
+    let has = |r: Reason| c.reasons.contains(&r);
+    let check = |item: LocalItem| {
+        if has(Reason::LocalData(item)) {
+            Some(true)
+        } else if has(Reason::LocalDataUnknown(item)) {
+            None
+        } else {
+            Some(false)
+        }
+    };
+    let (tracked, untracked) = (
+        check(LocalItem::TrackedChanges),
+        check(LocalItem::Untracked),
+    );
+    let state = if tracked == Some(true) || untracked == Some(true) {
+        "changes"
+    } else if tracked.is_none() || untracked.is_none() {
+        "unknown"
+    } else {
+        "clean"
+    };
+    value["local_changes"] = json!({
+        "state": state,
+        "staged": null,
+        "unstaged": null,
+        "untracked": untracked,
+        "ignored": (check(LocalItem::Ignored) == Some(true)).then_some(true),
+    });
+
+    let merge_state = if has(Reason::IncludedInTarget) {
+        "included"
+    } else if has(Reason::MergeNotConfirmed) {
+        "not_confirmed"
+    } else {
+        "unknown"
+    };
+    let target = merge
+        .and_then(|m| m.target.as_ref())
+        .map_or_else(|| value["merge"]["target"].clone(), |t| json!(t.reference));
+    let stale = merge_state == "unknown"
+        || merge.is_none_or(|m| {
+            m.notes
+                .iter()
+                .any(|n| matches!(n, Note::StaleTarget { .. } | Note::FreshnessUnknown))
+        });
+    value["merge"] = json!({
+        "state": merge_state,
+        "target": target,
+        "checked_at": (merge_state != "unknown").then(|| rfc3339(now)),
+        "stale": stale,
+    });
+
+    let idle_unanswered = c
+        .reasons
+        .iter()
+        .any(|r| matches!(r, Reason::IdleNotChecked | Reason::IdleUnknown(_)));
+    let in_use = c.reasons.iter().any(|r| matches!(r, Reason::InUse(_)));
+    let recent = c.reasons.iter().find_map(|r| match r {
+        Reason::RecentActivity { days, .. } => Some(*days),
+        _ => None,
+    });
+    let quiet = c.reasons.iter().find_map(|r| match r {
+        Reason::Inactive { days, .. } => Some(*days),
+        _ => None,
+    });
+    let (activity_state, days) = match (in_use, recent, quiet) {
+        (true, _, _) => ("active", None),
+        (_, Some(d), _) => ("active", Some(d)),
+        (_, _, Some(d)) if !idle_unanswered => ("idle", Some(d)),
+        _ => ("unknown", None),
+    };
+    value["activity"]["state"] = json!(activity_state);
+    value["activity"]["inactive_days"] = json!(days);
+
+    value["cleanup"] = json!({ "group": cleanup_group(c.group), "reasons": cleanup_reasons(c) });
+}
+
+/// What the list says about a worktree nobody could look at: the service does not touch a
+/// paused repository or one on an absent volume, and Git may not list the path. Never
+/// `current`, which would read as healthy; the main checkout is protected whatever Git says.
+fn apply_unchecked(value: &mut Value) {
+    let main = value["kind"] == "main";
+    value["cleanup"] = if main {
+        json!({ "group": "current", "reasons": ["protected"] })
+    } else {
+        json!({ "group": "needs_review", "reasons": ["unavailable"] })
+    };
+}
+
 /// The same result with a measured figure: the drop in disk use seen as a rise in the
 /// volume's free bytes across the removal. `None` stays `null` (not measured).
 fn with_measured(mut result: Value, measured: Option<u64>) -> Value {
@@ -509,8 +622,38 @@ impl Server {
         }
     }
 
+    /// Looks at one worktree through the removal engine (the same preview as
+    /// `cleanup.candidates`) and fills its state fields. Runs Git and the idle check, so the
+    /// registry must not be locked by the caller.
+    pub(super) fn classify_into(
+        &self,
+        repo: &RepoRecord,
+        w: &WorktreeRecord,
+        settings: &Settings,
+        value: &mut Value,
+        now: i64,
+    ) {
+        if Self::untouchable(repo).is_some() {
+            return apply_unchecked(value);
+        }
+        let clock = SystemClock;
+        let remover = self.remover(&clock, settings.clone());
+        let request = Request {
+            repo_dir: &repo.primary_path,
+            worktree: &w.path,
+            last_activity: w.last_activity,
+        };
+        match remover.preview(&request) {
+            Ok(p) => apply_classification(value, &p.classification, p.merge.as_ref(), now),
+            Err(_) => apply_unchecked(value),
+        }
+    }
+
     /// The repository's settings as the engines take them.
-    fn removal_settings(reg: &Registry, repo: &RepoRecord) -> Result<Settings, RpcError> {
+    pub(super) fn removal_settings(
+        reg: &Registry,
+        repo: &RepoRecord,
+    ) -> Result<Settings, RpcError> {
         let days = reg.resolve_setting(Some(&repo.id), "inactivity_days")?;
         let policy = InactivityPolicy::from_settings(
             days.app_default.and_then(|v| v.as_i64()),
@@ -903,7 +1046,7 @@ impl Server {
                 if !wanted.contains(&group) {
                     continue;
                 }
-                value["cleanup"] = json!({ "group": group, "reasons": cleanup_reasons(c) });
+                apply_classification(&mut value, c, None, now);
                 candidates.push(json!({ "worktree": value, "selectable": *selectable }));
             }
         }

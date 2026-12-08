@@ -223,7 +223,7 @@ fn a_vanished_worktree_directory_is_never_pruned_by_the_live_pass() {
 }
 
 #[test]
-fn inspect_asks_git_for_the_merge_status_and_the_list_does_not() {
+fn inspect_and_the_list_both_ask_git_for_the_merge_status() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
     let same = sb.linked(&main, "wts/same", "same");
@@ -248,10 +248,14 @@ fn inspect_asks_git_for_the_merge_status_and_the_list_does_not() {
     assert_eq!(same_row["merge"]["target"], "refs/heads/main");
     assert_eq!(same_row["merge"]["stale"], false);
     assert_eq!(inspect(&ahead)["merge"]["state"], "not_confirmed");
-    // The list is cheap and says it has not asked.
+    // The list asks the same engine, so the two screens agree (usability pass 1, M4).
     assert_eq!(
         row_for(&server, &id, &same).unwrap()["merge"]["state"],
-        "unknown"
+        "included"
+    );
+    assert_eq!(
+        row_for(&server, &id, &ahead).unwrap()["merge"]["state"],
+        "not_confirmed"
     );
 }
 

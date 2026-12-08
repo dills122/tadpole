@@ -101,7 +101,7 @@ use treepool_core::classify::activity::{
 use treepool_core::classify::groups::{
     classify, Check, Classification, Evidence, LocalData, Presence, Protections,
 };
-use treepool_core::classify::merge::{self, MergeRequest, TargetSpec};
+use treepool_core::classify::merge::{self, MergeAssessment, MergeRequest, TargetSpec};
 use treepool_core::clone::idle::{self, Idle, IdlePolicy, UnknownReason};
 use treepool_core::git::{
     Git, Status, StatusEntry, StatusOptions, UntrackedMode, Worktree, WorktreeHead, REPO_ENV_VARS,
@@ -211,6 +211,9 @@ pub struct Preview {
     pub branch: Option<String>,
     pub head: Option<CommitId>,
     pub classification: Classification,
+    /// The merge assessment the classification was made from (target, freshness notes), for
+    /// callers that show it. Read-only; it decides nothing here.
+    pub merge: Option<MergeAssessment>,
     pub at_risk: AtRisk,
     /// Removal is offered only because the worktree is clean and settled and no process
     /// that can be described is using it ([`Remover::with_clean_settled_exception`]); the
@@ -384,6 +387,7 @@ impl<'a> Remover<'a> {
             branch: branch_ref(worktree),
             head: g.evidence.live_head.clone(),
             classification,
+            merge: g.evidence.merge.clone(),
             at_risk: g.at_risk.clone(),
             clean_settled: g.clean_settled,
             fingerprint: fingerprint(worktree, g),

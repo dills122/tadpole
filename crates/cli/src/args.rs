@@ -27,10 +27,11 @@ commands:
                        Copy the Tadpole git shim into <dir> as `git`, pin the real Git, and
                        print the one `export PATH=...` line for this terminal. Never touches PATH.
     --shim <path>      The shim binary to copy (default: the `git` next to this program).
-  service start        Start the Tadpole service (`treepoold`) as a background child process.
+  service start        Start the Tadpole service as a background child process (runs `treepoold`).
   service stop         Stop it again. Never installs a login item or launchd job.
     --dir <dir>        Where the service keeps its socket, registry, log and pid file
-                       (default: a `tadpole` directory under your temp directory).
+                       (default: ~/Library/Application Support/Treepool, where
+                       `treepool status` and the app look).
     --daemon <path>    The `treepoold` to run (default: the one next to this program).
 
 <repo> is a repository id, its name, or a path inside it (default: here).

@@ -2,9 +2,9 @@
 //!
 //! Never launchd, never a login item, never started on its own. Everything the service
 //! writes lives in one directory the user can see and delete: its socket, registry, log and
-//! the pid file this module keeps. The default directory is `tadpole` under the temporary
-//! directory (per-user on macOS), so nothing lands in the home directory unless the user
-//! asks for it with `--dir`.
+//! the pid file this module keeps. The default directory is `~/Library/Application Support/Treepool`,
+//! the same place the CLI and the app look for the socket, so `status` finds a service started
+//! without `--dir`. `--dir` still picks another directory (tests and disposable runs).
 
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -47,8 +47,14 @@ impl Paths {
     }
 }
 
-/// `--dir` if given (made absolute), else `<temp>/tadpole`.
+/// `--dir` if given (made absolute), else the per-user location the CLI and the app look in.
 pub fn resolve_dir(given: Option<&str>) -> Result<PathBuf, CliError> {
+    resolve_dir_with(given, std::env::var_os("HOME").map(PathBuf::from))
+}
+
+/// The per-user service directory. The R1 rename will move this later; keep it in step with
+/// `default_socket` in `main.rs` and the daemon's own default.
+fn resolve_dir_with(given: Option<&str>, home: Option<PathBuf>) -> Result<PathBuf, CliError> {
     match given {
         Some(d) => {
             let p = Path::new(d);
@@ -61,7 +67,15 @@ pub fn resolve_dir(given: Option<&str>) -> Result<PathBuf, CliError> {
                 Ok(cwd.join(p))
             }
         }
-        None => Ok(std::env::temp_dir().join("tadpole")),
+        None => {
+            let home = home.filter(|h| !h.as_os_str().is_empty()).ok_or_else(|| {
+                CliError::Usage(
+                    "HOME is not set, so there is no default service directory. Pass --dir <dir>."
+                        .into(),
+                )
+            })?;
+            Ok(home.join("Library/Application Support/Treepool"))
+        }
     }
 }
 
@@ -140,7 +154,12 @@ fn explain(paths: &Paths) -> String {
     )
 }
 
-fn use_line(paths: &Paths) -> String {
+/// How to reach the service. With the default directory nothing is needed: `status` and the
+/// app already look there.
+fn use_line(paths: &Paths, default_dir: bool) -> String {
+    if default_dir {
+        return "`treepool status` and the Tadpole app find it without any setting. Stop it with `treepool service stop`.".to_string();
+    }
     format!(
         "In a terminal where you want to use it, run:\n  export TREEPOOL_SOCKET='{}'\n(or pass --socket to each command). Stop it with `treepool service stop --dir '{}'`.",
         paths.socket.display(),
@@ -169,7 +188,7 @@ pub fn start(dir: Option<&str>, daemon: Option<&str>) -> Result<Output, CliError
         let text = format!(
             "The Tadpole service is already running (process {pid}). Nothing was started.\n{}\n{}",
             explain(&paths),
-            use_line(&paths)
+            use_line(&paths, dir.is_none())
         );
         return Ok(Output::ok(json_of("already_running", Some(pid)), text));
     }
@@ -259,7 +278,7 @@ pub fn start(dir: Option<&str>, daemon: Option<&str>) -> Result<Output, CliError
         "Started the Tadpole service (process {pid}) as a background process.\n{}\n\
          It is not a login item and not a launchd job: it ends when you stop it or restart the Mac.\n{}",
         explain(&paths),
-        use_line(&paths)
+        use_line(&paths, dir.is_none())
     );
     Ok(Output::ok(json_of("started", Some(pid)), text))
 }
@@ -335,9 +354,26 @@ mod tests {
     }
 
     #[test]
-    fn default_dir_is_under_temp_not_home() {
-        let d = resolve_dir(None).unwrap();
-        assert!(d.starts_with(std::env::temp_dir()), "{d:?}");
-        assert!(d.ends_with("tadpole"));
+    fn default_dir_is_the_per_user_location_the_cli_and_app_use() {
+        let home = PathBuf::from("/Users/a");
+        let d = resolve_dir_with(None, Some(home.clone())).unwrap();
+        assert_eq!(d, home.join("Library/Application Support/Treepool"));
+        // The socket the service opens is the one `default_socket` in main.rs looks for.
+        assert_eq!(
+            Paths::new(d).socket,
+            home.join("Library/Application Support/Treepool/treepool.sock")
+        );
+    }
+
+    #[test]
+    fn default_dir_without_home_asks_for_dir() {
+        let err = resolve_dir_with(None, None).unwrap_err();
+        assert!(format!("{err:?}").contains("--dir"), "{err:?}");
+    }
+
+    #[test]
+    fn explicit_dir_still_wins() {
+        let d = resolve_dir_with(Some("/t/x"), Some("/Users/a".into())).unwrap();
+        assert_eq!(d, Path::new("/t/x"));
     }
 }

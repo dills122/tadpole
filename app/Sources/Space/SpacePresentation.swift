@@ -121,7 +121,11 @@ public struct SpacePresentation: Equatable, Sendable {
         let base = "Incremental physical (service estimate): \(ByteFormat.string(s.privateBytes)) private to this worktree, "
             + "\(ByteFormat.string(s.sharedBytes)) shared with others"
         guard n > 0 else { return base }
-        return base + "; \(files(n)) could not be measured (at most \(ByteFormat.string(s.unmeasurable.allocatedUpperBoundBytes)) allocated, not counted)"
+        // A bound of 0 beside files that could not be measured is no figure: leave it out.
+        let bound = s.unmeasurable.allocatedUpperBoundBytes > 0
+            ? " (at most \(ByteFormat.string(s.unmeasurable.allocatedUpperBoundBytes)) allocated, not counted)"
+            : ""
+        return base + "; \(files(n)) could not be measured" + bound
     }
 
     // MARK: The app's scan

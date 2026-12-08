@@ -976,3 +976,102 @@ fn service_stop_leaves_a_stranger_alone() {
     assert!(alive, "the unrelated process was not signalled");
     assert!(run.stdout.contains("not running"), "{}", run.stdout);
 }
+
+// ---- release, then release --purge (usability pass 1, m1) --------------------------------
+
+/// A real Git repository with a state directory Tadpole left behind, and a service that no
+/// longer knows any repository (the state after a plain `release`).
+fn released_repo(w: &World, d: &Daemon) -> PathBuf {
+    let repo = w.root().join("released");
+    fs::create_dir_all(&repo).unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+    fs::create_dir_all(repo.join(".git/treepool")).unwrap();
+    fs::write(repo.join(".git/treepool/journal.log"), "x\n").unwrap();
+    fs::write(repo.join("worktree-file.txt"), "keep me\n").unwrap();
+    let mut list = golden("repos.list.response")["result"].clone();
+    list["repos"] = json!([]);
+    d.override_result("repos.list", list);
+    d.override_result("worktrees.list", json!({ "worktrees": [] }));
+    repo
+}
+
+#[test]
+fn purge_after_a_plain_release_removes_the_leftover_state_directory() {
+    let w = World::new();
+    let d = Daemon::start();
+    let repo = released_repo(&w, &d);
+    let path = repo.to_str().unwrap();
+    let run = treepool_with(
+        &d.socket,
+        &["release", "--purge", "--yes", path],
+        None,
+        &[],
+        None,
+    );
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    assert!(run.stdout.contains("Removed"), "{}", run.stdout);
+    assert!(!repo.join(".git/treepool").exists());
+    // The repository and its files are untouched, and nothing was released again.
+    assert!(repo.join(".git/HEAD").is_file() && repo.join("worktree-file.txt").is_file());
+    assert!(!d.seen_methods().contains(&"repos.remove".to_string()));
+}
+
+#[test]
+fn purge_after_a_release_asks_first_and_a_no_changes_nothing() {
+    let w = World::new();
+    let d = Daemon::start();
+    let repo = released_repo(&w, &d);
+    let path = repo.to_str().unwrap();
+    let run = treepool_with(
+        &d.socket,
+        &["release", "--purge", path],
+        None,
+        &[],
+        Some("n\n"),
+    );
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("Remove it? [y/N]"), "{}", run.stderr);
+    assert!(repo.join(".git/treepool/journal.log").exists());
+}
+
+#[test]
+fn purge_of_an_unknown_path_with_nothing_to_remove_says_so() {
+    let w = World::new();
+    let d = Daemon::start();
+    let repo = released_repo(&w, &d);
+    fs::remove_dir_all(repo.join(".git/treepool")).unwrap();
+    let path = repo.to_str().unwrap();
+    let run = treepool_with(
+        &d.socket,
+        &["release", "--purge", "--yes", path],
+        None,
+        &[],
+        None,
+    );
+    assert_eq!(run.code, 4, "{}{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("does not know"), "{}", run.stderr);
+}
+
+#[test]
+fn purge_after_a_release_still_keeps_unfinished_records() {
+    let w = World::new();
+    let d = Daemon::start();
+    let repo = released_repo(&w, &d);
+    fs::create_dir_all(repo.join(".git/treepool/ops")).unwrap();
+    fs::write(repo.join(".git/treepool/ops/op1"), "unfinished").unwrap();
+    let path = repo.to_str().unwrap();
+    let run = treepool_with(
+        &d.socket,
+        &["release", "--purge", "--yes", path],
+        None,
+        &[],
+        None,
+    );
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert!(repo.join(".git/treepool/ops/op1").exists());
+}

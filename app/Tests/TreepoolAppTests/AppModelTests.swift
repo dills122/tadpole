@@ -156,7 +156,8 @@ final class ConnectionBannerTests: XCTestCase {
         let down = ConnectionState.daemonDown(.socketMissing, attempt: 1)
         let manual = ConnectionBanner.make(state: down, launchAgent: .notFound)
         XCTAssertNil(manual?.action, "no button when there is nothing to register")
-        XCTAssertTrue(manual?.message.contains("`treepoold`") == true)
+        XCTAssertTrue(manual?.message.contains("`treepool service start`") == true)
+        XCTAssertFalse(manual?.message.contains("treepoold") == true)
         XCTAssertTrue(manual?.message.contains("Git keeps working") == true)
         let registrable = ConnectionBanner.make(state: down, launchAgent: .notRegistered)
         XCTAssertEqual(registrable?.action, .startService)
@@ -167,7 +168,7 @@ final class ConnectionBannerTests: XCTestCase {
         // Whatever the launch agent says, the by-hand way is named, so the person is never left guessing.
         for agent in [LaunchAgentStatus.notFound, .notRegistered, .requiresApproval, .enabled] {
             XCTAssertTrue(ConnectionBanner.make(state: down, launchAgent: agent)?.message
-                .contains("run `treepoold` in a terminal") == true, "\(agent)")
+                .contains("run `treepool service start` in a terminal") == true, "\(agent)")
         }
     }
 }

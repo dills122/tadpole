@@ -56,6 +56,15 @@ final class WorktreesSpaceTests: XCTestCase {
                        + "(at most 12.0 KB allocated, not counted above)")
     }
 
+    func testAZeroBoundIsLeftOutNeverShownAsUpToZeroBytes() throws {
+        let p = WorktreesPresentation.make(worktrees: try worktrees(
+            space: ["shared_bytes": 1_000_000, "private_bytes": 2_000_000, "estimated_reclaimable_bytes": 0],
+            unmeasurable: (files: 1, upper: 0)))
+        let detail = try XCTUnwrap(p.rows.first?.details.first { $0.label == "space" }?.value)
+        XCTAssertTrue(detail.hasSuffix("; 1 file could not be measured"), detail)
+        XCTAssertFalse(detail.contains("0 B allocated"))
+    }
+
     func testOnlyUnmeasurableFilesIsNotMeasuredNeverZero() throws {
         let p = WorktreesPresentation.make(worktrees: try worktrees(
             space: ["shared_bytes": 0, "private_bytes": 0, "estimated_reclaimable_bytes": 0],

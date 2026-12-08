@@ -334,6 +334,20 @@ fn doctor_reports_attention_and_exits_5() {
         .stdout
         .contains("[look] repositories: renderer is volume offline"));
     assert!(run.stdout.contains("[look] attention: missed coverage"));
+    // One line per item, each naming the worktree, not a single line of ids.
+    let attention: Vec<&str> = run
+        .stdout
+        .lines()
+        .skip_while(|l| !l.starts_with("[look] attention"))
+        .take_while(|l| !l.starts_with("[") || l.starts_with("[look] attention"))
+        .collect();
+    assert!(!attention.is_empty());
+    assert!(
+        attention
+            .iter()
+            .all(|l| l.matches("repo_").count() <= 1 && l.len() < 200),
+        "{attention:#?}"
+    );
     assert!(run.stdout.contains("Something needs a look"));
     let doc = treepool(&d.socket, &["--json", "doctor"], None);
     assert_eq!(doc.code, 5);

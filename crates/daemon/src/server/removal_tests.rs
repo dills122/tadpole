@@ -1045,3 +1045,97 @@ fn dirty_or_at_risk_worktrees_with_unreadable_processes_are_still_refused() {
     assert!(dirty.join("notes.txt").is_file() && detached.is_dir());
     assert_eq!(sb.git_state(&main), before);
 }
+
+// ---- the list agrees with cleanup (usability pass 1, M4) ----------------------
+
+#[test]
+fn the_list_fills_the_state_fields_and_agrees_with_cleanup_candidates() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let done = sb.root.join("wts/done");
+    let dirty = sb.root.join("wts/dirty");
+    sb.merged(&main, &done, "done");
+    sb.dirty(&main, &dirty, "dirty");
+    let server = sb.server();
+    let (repo, _ids) = enroll(&server, &main);
+
+    let list = ok(&server, "worktrees.list", json!({"repo_id": repo}));
+    let row = |path: &Path| -> Value {
+        list["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["path"] == path.to_str().unwrap())
+            .cloned()
+            .unwrap_or_else(|| panic!("no row for {path:?}"))
+    };
+
+    // Merged and quiet: clean, included, idle, ready.
+    let d = row(&done);
+    assert_eq!(d["local_changes"]["state"], "clean", "{d}");
+    assert_eq!(d["merge"]["state"], "included", "{d}");
+    assert_eq!(d["activity"]["state"], "idle", "{d}");
+    assert_eq!(d["activity"]["inactive_days"], 40, "{d}");
+    assert_eq!(d["cleanup"]["group"], "ready_to_remove", "{d}");
+
+    // A commit not in main and an untracked file: never `current`, never `clean`.
+    let x = row(&dirty);
+    assert_eq!(x["local_changes"]["state"], "changes", "{x}");
+    assert_eq!(x["local_changes"]["untracked"], true, "{x}");
+    assert_eq!(x["merge"]["state"], "not_confirmed", "{x}");
+    assert_eq!(x["cleanup"]["group"], "needs_review", "{x}");
+
+    // The main checkout is protected, so it is `current`, with the reason.
+    let m = row(&main);
+    assert_eq!(m["cleanup"]["group"], "current", "{m}");
+    assert!(m["cleanup"]["reasons"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("protected")));
+
+    // The two screens must not disagree: every candidate row equals the list row on the
+    // four fields.
+    let c = ok(&server, "cleanup.candidates", json!({"repo_id": repo}));
+    let candidates = c["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2);
+    for cand in candidates {
+        let w = &cand["worktree"];
+        let l = row(Path::new(w["path"].as_str().unwrap()));
+        for field in ["local_changes", "activity", "cleanup"] {
+            assert_eq!(w[field], l[field], "{field} differs: {w} vs {l}");
+        }
+        assert_eq!(w["merge"]["state"], l["merge"]["state"]);
+    }
+
+    // `worktrees.inspect` shows the same cleanup answer as the list.
+    let id = d["id"].as_str().unwrap();
+    let i = ok(&server, "worktrees.inspect", json!({"worktree_id": id}));
+    assert_eq!(i["worktree"]["cleanup"], d["cleanup"]);
+    assert_eq!(i["worktree"]["local_changes"], d["local_changes"]);
+    assert_eq!(i["worktree"]["merge"]["state"], "included");
+}
+
+#[test]
+fn a_paused_repository_is_never_listed_as_current() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let done = sb.root.join("wts/done");
+    sb.merged(&main, &done, "done");
+    let server = sb.server();
+    let (repo, _ids) = enroll(&server, &main);
+    ok(&server, "repos.pause", json!({"repo_id": repo}));
+
+    let list = ok(&server, "worktrees.list", json!({"repo_id": repo}));
+    for w in list["worktrees"].as_array().unwrap() {
+        if w["kind"] == "main" {
+            // Known without asking Git: the main checkout is protected.
+            assert_eq!(w["cleanup"]["group"], "current", "{w}");
+            continue;
+        }
+        // Not looked at, so nothing is claimed: unknown fields and a group that says so.
+        assert_eq!(w["local_changes"]["state"], "unknown", "{w}");
+        assert_eq!(w["merge"]["state"], "unknown", "{w}");
+        assert_eq!(w["cleanup"]["group"], "needs_review", "{w}");
+        assert_eq!(w["cleanup"]["reasons"], json!(["unavailable"]), "{w}");
+    }
+}
