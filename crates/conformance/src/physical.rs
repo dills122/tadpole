@@ -514,6 +514,8 @@ impl IsolatedVolume {
     /// Create and attach an APFS volume of `size_mib` MiB under the system
     /// temp dir. Needs no privileges.
     pub fn create(size_mib: u64) -> Result<Self, VolumeError> {
+        // Once per process, before the first volume: detach what a dead test process left.
+        sweep_orphaned_volumes();
         let base = fs::canonicalize(std::env::temp_dir())
             .map_err(|e| VolumeError(format!("temp dir: {e}")))?;
         Self::create_in(&base, size_mib, "hdiutil")
@@ -557,8 +559,8 @@ impl IsolatedVolume {
             .map_or(0, |d| d.subsec_nanos());
         let n = VOLUMES.fetch_add(1, Ordering::Relaxed);
         let dir = base.join(format!(
-            "treepool-volume-{}-{n}-{nanos}",
-            std::process::id()
+            "{}{n}-{nanos}",
+            volume_dir_prefix(std::process::id())
         ));
         let mount = dir.join("mnt");
         let image = dir.join("vol.sparseimage");
@@ -870,6 +872,164 @@ impl Drop for IsolatedVolume {
             );
         }
     }
+}
+
+// ---- the images of dead test processes ----
+
+/// The start of the name of the directory that holds one test image (`<prefix><n>-<nanos>`,
+/// or `<prefix><random>` for a `tempfile` builder): `treepool-volume-<pid>-`. The pid is the
+/// owner's marker. A process that is killed (a timeout, a signal, a crash with `panic=abort`)
+/// never runs `Drop`, and its image stays attached; the next run reads the pid back from the
+/// name and, when that process is gone, detaches the image ([`sweep_orphaned_volumes`]).
+pub fn volume_dir_prefix(pid: u32) -> String {
+    format!("treepool-volume-{pid}-")
+}
+
+/// An image in `hdiutil info` whose directory carries a process marker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OwnedImage {
+    image: PathBuf,
+    dir: PathBuf,
+    pid: u32,
+}
+
+/// The owning pid in the name of a directory made by [`volume_dir_prefix`].
+fn pid_of_volume_dir(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("treepool-volume-")?;
+    let (pid, _) = rest.split_once('-')?;
+    pid.parse().ok()
+}
+
+/// Every image `hdiutil info` lists as `<dir>/vol.sparseimage`, where `<dir>` is named
+/// `treepool-volume-<pid>-...`. Any other image (another tool's, another name, a pid that is
+/// not a number) is not ours and is not returned.
+fn volume_images(info: &str) -> Vec<OwnedImage> {
+    info.lines()
+        .filter_map(|line| line.strip_prefix("image-path"))
+        .filter_map(|rest| {
+            let image = PathBuf::from(rest.trim_start().trim_start_matches(':').trim());
+            if image.file_name()? != "vol.sparseimage" {
+                return None;
+            }
+            let dir = image.parent()?.to_path_buf();
+            let pid = pid_of_volume_dir(&dir.file_name()?.to_string_lossy())?;
+            Some(OwnedImage { image, dir, pid })
+        })
+        .collect()
+}
+
+/// Whether process `pid` exists. A pid that cannot be signalled is still alive; a pid that
+/// cannot be a process (0, or beyond `i32`) is treated as alive, the direction that sweeps
+/// nothing.
+fn process_is_alive(pid: u32) -> bool {
+    let Ok(p) = libc::pid_t::try_from(pid) else {
+        return true;
+    };
+    if p == 0 {
+        return true;
+    }
+    // SAFETY: signal 0 only checks that the process exists.
+    if unsafe { libc::kill(p, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[derive(Debug, Default)]
+struct SweepReport {
+    swept: Vec<PathBuf>,
+    failed: Vec<(PathBuf, String)>,
+}
+
+/// Release the image of a process that is gone: `eject` it (and confirm), and only then delete
+/// its directory. The directory must carry the marker and hold the image; anything else is
+/// refused, so a wrong parse can delete nothing.
+fn release_orphan(
+    img: &OwnedImage,
+    eject: &dyn Fn(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let name = img
+        .dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned());
+    if name.as_deref().and_then(pid_of_volume_dir) != Some(img.pid)
+        || img.image.parent() != Some(img.dir.as_path())
+        || !img.dir.is_absolute()
+    {
+        return Err(format!(
+            "{} is not a test volume directory",
+            img.dir.display()
+        ));
+    }
+    eject(&img.image)?;
+    match fs::remove_dir_all(&img.dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {e}", img.dir.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The sweep over `hdiutil info` text: `release` every marked image whose process is not
+/// `alive`. One failure is reported and does not stop the others.
+fn sweep_orphans_with(
+    info: &str,
+    alive: &dyn Fn(u32) -> bool,
+    release: &mut dyn FnMut(&OwnedImage) -> Result<(), String>,
+) -> SweepReport {
+    let mut report = SweepReport::default();
+    for img in volume_images(info) {
+        if alive(img.pid) {
+            continue;
+        }
+        match release(&img) {
+            Ok(()) => report.swept.push(img.image),
+            Err(why) => report.failed.push((img.image, why)),
+        }
+    }
+    report
+}
+
+/// Detach the images that dead test processes left attached (the `treepool-volume-<pid>-`
+/// directories whose pid is no longer running) and delete their directories. Runs once per
+/// process; called by [`IsolatedVolume::create`], and by test helpers that make their own
+/// volumes under [`volume_dir_prefix`]. Never fails: a sweep that cannot run says so on
+/// stderr and the tests go on.
+pub fn sweep_orphaned_volumes() {
+    static SWEPT: std::sync::Once = std::sync::Once::new();
+    SWEPT.call_once(|| {
+        let out = match Command::new("hdiutil").arg("info").output() {
+            Ok(o) if o.status.success() => o,
+            Ok(o) => {
+                eprintln!(
+                    "treepool physical: orphan sweep skipped, hdiutil info failed ({})",
+                    o.status
+                );
+                return;
+            }
+            Err(e) => {
+                eprintln!("treepool physical: orphan sweep skipped, cannot run hdiutil: {e}");
+                return;
+            }
+        };
+        let report = sweep_orphans_with(
+            &String::from_utf8_lossy(&out.stdout),
+            &process_is_alive,
+            &mut |img| release_orphan(img, &|image| eject_confirmed("hdiutil", image)),
+        );
+        for image in &report.swept {
+            eprintln!(
+                "treepool physical: detached {} (its process is gone)",
+                image.display()
+            );
+        }
+        for (image, why) in &report.failed {
+            eprintln!(
+                "treepool physical: could not detach {} ({why})",
+                image.display()
+            );
+        }
+    });
 }
 
 /// Detach `mount`, eject the image at `image` if it is still attached, and confirm it is
@@ -1893,6 +2053,200 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         assert_eq!(
             device_of_image(text, Path::new("/tmp/c/vol.sparseimage")),
             None
+        );
+    }
+
+    // ---- sweeping the images of dead test processes ----
+
+    /// `hdiutil info` as the sweep reads it: one image of a dead process (pid 4000000), one of
+    /// a live one (pid 77), one in a directory with no process marker, one whose "pid" is not a
+    /// number, and a second image of the dead process.
+    const INFO_WITH_ORPHANS: &str = "framework       : 600\n\
+        ================================================\n\
+        image-path      : /private/var/T/treepool-volume-4000000-0-111/vol.sparseimage\n\
+        /dev/disk7          \tGUID_partition_scheme\t\n/dev/disk7s1        \tApple_APFS\t\n\
+        /dev/disk8          \tEF57347C-0000-11AA-AA11-0030654\t/private/var/T/treepool-volume-4000000-0-111/mnt\n\
+        ================================================\n\
+        image-path      : /private/var/T/treepool-volume-77-3-222/vol.sparseimage\n\
+        /dev/disk9          \tGUID_partition_scheme\t\n\
+        ================================================\n\
+        image-path      : /private/var/T/.tmpAbC123/vol.sparseimage\n\
+        /dev/disk10         \tGUID_partition_scheme\t\n\
+        ================================================\n\
+        image-path      : /private/var/T/treepool-volume-notapid-1-2/vol.sparseimage\n\
+        /dev/disk11         \tGUID_partition_scheme\t\n\
+        ================================================\n\
+        image-path      : /private/var/T/treepool-volume-4000000-5-333/vol.sparseimage\n\
+        /dev/disk12         \tGUID_partition_scheme\t\n";
+
+    #[test]
+    fn only_images_named_for_a_test_process_are_read_from_hdiutil_info() {
+        let found = volume_images(INFO_WITH_ORPHANS);
+        let pids: Vec<u32> = found.iter().map(|i| i.pid).collect();
+        assert_eq!(pids, vec![4_000_000, 77, 4_000_000], "{found:?}");
+        assert_eq!(
+            found[0].image,
+            Path::new("/private/var/T/treepool-volume-4000000-0-111/vol.sparseimage")
+        );
+        assert_eq!(
+            found[0].dir,
+            Path::new("/private/var/T/treepool-volume-4000000-0-111")
+        );
+    }
+
+    #[test]
+    fn the_sweep_ejects_the_images_of_dead_processes_and_only_those() {
+        let mut released: Vec<PathBuf> = Vec::new();
+        let report = sweep_orphans_with(INFO_WITH_ORPHANS, &|pid| pid == 77, &mut |img| {
+            released.push(img.image.clone());
+            Ok(())
+        });
+        assert_eq!(
+            released,
+            vec![
+                PathBuf::from("/private/var/T/treepool-volume-4000000-0-111/vol.sparseimage"),
+                PathBuf::from("/private/var/T/treepool-volume-4000000-5-333/vol.sparseimage"),
+            ],
+            "a live process's image, an unmarked image and an unreadable name are left alone"
+        );
+        assert_eq!(report.swept.len(), 2);
+        assert!(report.failed.is_empty());
+    }
+
+    #[test]
+    fn a_failed_release_is_reported_and_does_not_stop_the_sweep() {
+        let mut tried = 0;
+        let report = sweep_orphans_with(INFO_WITH_ORPHANS, &|_| false, &mut |img| {
+            tried += 1;
+            if img.pid == 77 {
+                Err("busy".to_string())
+            } else {
+                Ok(())
+            }
+        });
+        // All three marked images belong to a "dead" process here, one release fails.
+        assert_eq!(tried, 3);
+        assert_eq!(report.swept.len(), 2);
+        assert_eq!(report.failed.len(), 1);
+        assert!(report.failed[0].1.contains("busy"));
+    }
+
+    #[test]
+    fn a_process_that_is_running_is_alive_and_a_gone_one_is_not() {
+        assert!(process_is_alive(std::process::id()));
+        // Spawn, finish and reap a child: its pid is then free (and nothing here reuses it).
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!process_is_alive(pid));
+    }
+
+    #[test]
+    fn the_real_release_deletes_the_directory_only_after_the_eject_is_confirmed() {
+        let base = ScratchDir::new("phys-sweep-release").unwrap();
+        let marked = base.path().join("treepool-volume-4000000-0-1");
+        fs::create_dir_all(marked.join("mnt")).unwrap();
+        fs::write(marked.join("vol.sparseimage"), b"x").unwrap();
+        let img = OwnedImage {
+            image: marked.join("vol.sparseimage"),
+            dir: marked.clone(),
+            pid: 4_000_000,
+        };
+        // An eject that fails keeps everything.
+        let err = release_orphan(&img, &|_| Err("still attached".to_string()));
+        assert!(err.unwrap_err().contains("still attached"));
+        assert!(
+            marked.join("vol.sparseimage").exists(),
+            "kept after a failed eject"
+        );
+        // A confirmed eject deletes the directory.
+        release_orphan(&img, &|_| Ok(())).unwrap();
+        assert!(!marked.exists());
+        // A directory that does not carry the marker is never deleted, whatever the image says.
+        let other = base.path().join("precious");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("vol.sparseimage"), b"x").unwrap();
+        let wrong = OwnedImage {
+            image: other.join("vol.sparseimage"),
+            dir: other.clone(),
+            pid: 4_000_000,
+        };
+        assert!(release_orphan(&wrong, &|_| Ok(())).is_err());
+        assert!(other.join("vol.sparseimage").exists());
+    }
+
+    /// The whole path on a real image: a volume a dead process left attached is ejected and its
+    /// directory deleted. The image is made under another process's name, the way a killed test
+    /// binary leaves it.
+    #[test]
+    fn a_real_attached_image_of_a_dead_process_is_ejected_and_deleted() {
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!(
+            "{}real-{}",
+            volume_dir_prefix(4_000_001),
+            std::process::id()
+        ));
+        let mount = dir.join("mnt");
+        let image = dir.join("vol.sparseimage");
+        fs::create_dir_all(&mount).unwrap();
+        let made = Command::new("hdiutil")
+            .args(["create", "-size", "16m", "-fs", "APFS", "-type", "SPARSE"])
+            .arg(&image)
+            .output()
+            .unwrap();
+        let attached = made.status.success()
+            && Command::new("hdiutil")
+                .args([
+                    "attach",
+                    "-nobrowse",
+                    "-noverify",
+                    "-noautoopen",
+                    "-mountpoint",
+                ])
+                .arg(&mount)
+                .arg(&image)
+                .output()
+                .unwrap()
+                .status
+                .success();
+        if !attached {
+            let _ = fs::remove_dir_all(&dir);
+            assert!(
+                std::env::var(REQUIRE_VOLUME_ENV).as_deref() != Ok("1"),
+                "isolated APFS image required by {REQUIRE_VOLUME_ENV}=1"
+            );
+            eprintln!("SKIPPED: cannot create an isolated APFS image");
+            return;
+        }
+        assert!(is_mounted(&mount));
+        let img = OwnedImage {
+            image: image.clone(),
+            dir: dir.clone(),
+            pid: 4_000_001,
+        };
+        let info =
+            String::from_utf8_lossy(&Command::new("hdiutil").arg("info").output().unwrap().stdout)
+                .into_owned();
+        assert!(
+            volume_images(&info).contains(&img),
+            "the image is in hdiutil info"
+        );
+        release_orphan(&img, &|i| eject_confirmed("hdiutil", i)).unwrap();
+        assert!(!dir.exists(), "directory deleted");
+        assert!(!image_attached(&image).unwrap(), "no longer attached");
+    }
+
+    #[test]
+    fn a_new_volume_names_its_directory_for_this_process() {
+        let Some(v) = volume_or_skip("a_new_volume_names_its_directory_for_this_process", 32)
+        else {
+            return;
+        };
+        let dir = v.mount_path().parent().unwrap().to_path_buf();
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            name.starts_with(&volume_dir_prefix(std::process::id())),
+            "{name}"
         );
     }
 

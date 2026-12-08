@@ -34,15 +34,16 @@ cargo build --release --offline --quiet --manifest-path "$ROOT/scripts/census/Ca
     --target-dir "$TARGET"
 CENSUS="$TARGET/release/census"
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/e0-run-XXXXXX")"
-case "$WORK" in /?*) ;; *) echo "census: unusable scratch dir '$WORK' (TMPDIR must be absolute)" >&2; exit 2 ;; esac
+# shellcheck source=../lib-safe-tmp.sh
+. "$ROOT/scripts/lib-safe-tmp.sh"
+WORK="$(safe_tmp_dir e0-run)" || exit 2
 IMG="$WORK/e0.sparseimage"
 MNT="$WORK/mnt"
 mkdir -p "$MNT"
 ATTACHED=0
 cleanup() {
     if [ "$ATTACHED" = 1 ]; then hdiutil detach "$MNT" -force >/dev/null 2>&1 || true; fi
-    rm -rf "$WORK"
+    safe_rm_rf "$WORK"
 }
 trap cleanup EXIT
 
@@ -87,6 +88,7 @@ while IFS=$'\t' read -r id class path; do
     else
         echo "$id: clone failed" >&2
     fi
-    rm -rf "$copy"
+    # $copy is inside the clone area (the id has no slash); remove only that, never the area.
+    case "$copy" in "$CLONES"/?*) rm -rf -- "$copy" ;; esac
 done <"$MAP"
 echo "done" >&2

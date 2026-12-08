@@ -10,8 +10,10 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 MAKE="$ROOT/scripts/make-app-bundle.sh"
 FAILS=0
-D="$(mktemp -d "${TMPDIR:-/tmp}/app-bundle-test.XXXXXX")"
-trap 'rm -rf "$D"' EXIT
+# shellcheck source=lib-safe-tmp.sh
+. "$ROOT/scripts/lib-safe-tmp.sh"
+D="$(safe_tmp_dir app-bundle-test)" || exit 2
+trap 'safe_rm_rf "$D"' EXIT
 
 ok() { echo "PASS: $1"; }
 bad() { echo "FAIL: $1" >&2; FAILS=$((FAILS + 1)); }

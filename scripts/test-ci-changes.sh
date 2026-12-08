@@ -20,22 +20,32 @@ CLASSIFY="${CLASSIFY:-$ROOT/scripts/ci-changes.sh}"
 FAILS=0
 TMPS=()
 
+# Every scratch repository is reset with `git reset --hard` below: it must be a directory this
+# script made, outside any Git work tree (#207). Exit 2, before any Git call, otherwise.
+# shellcheck source=lib-safe-tmp.sh
+. "$ROOT/scripts/lib-safe-tmp.sh"
+
 cleanup() {
     local d
     for d in "${TMPS[@]:-}"; do
-        [ -n "$d" ] && [ -d "$d" ] && rm -rf "$d"
+        [ -n "$d" ] && safe_rm_rf "$d"
     done
 }
 trap cleanup EXIT
 
+# new_repo <variable>: sets the variable to the path of a new repository, a "repo" directory
+# inside a marked scratch directory. Not run in a subshell, so a refusal exits the script and the
+# scratch directory is on the cleanup list.
 new_repo() {
-    local d
-    d="$(mktemp -d "${TMPDIR:-/tmp}/ci-changes-test.XXXXXX")"
-    TMPS+=("$d")
+    local s d
+    s="$(safe_tmp_dir ci-changes-test)" || exit 2
+    TMPS+=("$s")
+    d="$s/repo"
+    mkdir "$d" || exit 2
     git -C "$d" init -q
     git -C "$d" config user.email test@example.invalid
     git -C "$d" config user.name test
-    echo "$d"
+    printf -v "$1" '%s' "$d"
 }
 
 # Fixture 1: a small tree shaped like the real one, with code that reads docs.
@@ -152,7 +162,7 @@ check() {
     report "$name" "$got" "$want"
 }
 
-M="$(new_repo)"
+new_repo M
 build_main_fixture "$M"
 
 echo "-- docs-only stays all false"
@@ -231,13 +241,13 @@ check "$M" "Markdown plus parity.py" rust 'echo x >>docs/a.md; echo x >>docs/spi
 check "$M" "file moved out of docs" both 'git mv docs/a.md src/a.md; echo x >>src/a.rs'
 check "$M" "rust-only change plus an unknown path" both 'echo x >>crates/cli/src/new.rs; echo x >>Makefile'
 
-D="$(new_repo)"
+new_repo D
 build_dir_fixture "$D"
 check "$D" "docs Markdown when code names the docs directory" both 'echo x >>docs/a.md'
 
 # Fixture 3: the real working tree (tracked and new files). Docs-only changes
 # here must be none; a change to the file parity.rs reads must be rust.
-R="$(new_repo)"
+new_repo R
 git -C "$ROOT" ls-files -z --cached --others --exclude-standard 2>/dev/null |
     tar --null -T - -cf - -C "$ROOT" 2>/dev/null | tar -xf - -C "$R" 2>/dev/null
 git -C "$R" add -A

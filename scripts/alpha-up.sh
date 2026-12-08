@@ -20,6 +20,8 @@
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=lib-safe-tmp.sh
+. "$HERE/scripts/lib-safe-tmp.sh"
 BIN_DIR=""
 DOWN=""
 while [ $# -gt 0 ]; do
@@ -37,11 +39,12 @@ if [ -n "$DOWN" ]; then
         /tmp/tadpole-up.* | /private/tmp/tadpole-up.*) ;;
         *) echo "alpha-up: --down only takes a /tmp/tadpole-up.* directory made by this script" >&2; exit 2 ;;
     esac
+    [ -f "$DOWN/$SAFE_TMP_MARKER" ] || { echo "alpha-up: $DOWN was not made by this script (no $SAFE_TMP_MARKER); remove it yourself if you are sure" >&2; exit 2; }
     [ -d "$DOWN/svc" ] || { echo "alpha-up: $DOWN is not an alpha-up directory (no svc/)" >&2; exit 2; }
     TP="$(cat "$DOWN/bindir" 2>/dev/null)/treepool"
     [ -x "$TP" ] || { echo "alpha-up: cannot find the treepool this directory was set up with" >&2; exit 2; }
     "$TP" service stop --dir "$DOWN/svc" || { echo "alpha-up: could not stop the service; not deleting $DOWN" >&2; exit 2; }
-    rm -rf "$DOWN"
+    safe_rm_rf "$DOWN" || exit 2
     echo "Removed $DOWN. Close the terminal you exported PATH in (or start a new one)."
     exit 0
 fi
@@ -61,13 +64,12 @@ for b in treepool treepoold git; do
 done
 
 # A short directory name: Unix sockets cannot have paths much over 100 bytes.
-ROOT="$(mktemp -d /tmp/tadpole-up.XXXXXX)" || exit 2
-ROOT="$(cd "$ROOT" && pwd -P)" || exit 2
+ROOT="$(safe_tmp_dir tadpole-up /tmp)" || exit 2
 echo "$BIN_DIR" >"$ROOT/bindir"
 fail() {
     echo "alpha-up: $1" >&2
     "$BIN_DIR/treepool" service stop --dir "$ROOT/svc" >/dev/null 2>&1
-    rm -rf "$ROOT"
+    safe_rm_rf "$ROOT"
     exit 2
 }
 

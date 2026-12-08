@@ -56,8 +56,9 @@ done
 # 104-byte limit of Unix sockets on macOS.
 REAL_GIT="${REAL_GIT:-$(command -v git || true)}"
 [ -x "$REAL_GIT" ] || { echo "alpha-smoke: no git found; set REAL_GIT=/path/to/git" >&2; exit 2; }
-ROOT="$(mktemp -d /tmp/tadpole-alpha.XXXXXX)" || exit 2
-ROOT="$(cd "$ROOT" && pwd -P)" || exit 2
+# shellcheck source=lib-safe-tmp.sh
+. "$HERE/scripts/lib-safe-tmp.sh"
+ROOT="$(safe_tmp_dir tadpole-alpha /tmp)" || exit 2
 STARTED=0
 
 cleanup() {
@@ -68,7 +69,7 @@ cleanup() {
     if [ "$KEEP" = 1 ]; then
         echo "==> Kept $ROOT (remove it yourself: rm -rf '$ROOT')"
     else
-        rm -rf "$ROOT"
+        safe_rm_rf "$ROOT"
     fi
     exit "$status"
 }

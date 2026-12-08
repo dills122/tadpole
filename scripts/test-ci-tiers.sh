@@ -11,8 +11,14 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CHECK="$ROOT/scripts/check.sh"
 FAILS=0
-D="$(mktemp -d "${TMPDIR:-/tmp}/ci-tiers-test.XXXXXX")"
-trap 'rm -rf "$D"' EXIT
+# The scratch repository is reset with `git reset --hard` below: it must be a directory this
+# script made, outside any Git work tree (#207). Exit 2, before any Git call, otherwise.
+# shellcheck source=lib-safe-tmp.sh
+. "$ROOT/scripts/lib-safe-tmp.sh"
+SCRATCH="$(safe_tmp_dir ci-tiers-test)" || exit 2
+trap 'safe_rm_rf "$SCRATCH"' EXIT
+D="$SCRATCH/repo"
+mkdir "$D" || exit 2
 
 git -C "$D" init -q
 git -C "$D" config user.email test@example.invalid
@@ -100,6 +106,44 @@ for args in "" "HEAD" "nosuchrev HEAD" "HEAD nosuchrev"; do
         FAILS=$((FAILS + 1))
     fi
 done
+
+echo "-- the tier table fails closed for every library and binary (#206)"
+# check_tiers compares the table with the targets cargo built. The fixture is a made-up table and
+# a made-up target list (the same "<package> <selector> <dir> <exe>" lines artifact_map prints);
+# no cargo is run. No override is in the table, so no test binary is needed.
+TIERS_FIXTURE="$SCRATCH/tiers.txt"
+ARTIFACTS_FIXTURE="$SCRATCH/artifacts.txt"
+cat >"$TIERS_FIXTURE" <<'T'
+target pkg-a lib fast
+target pkg-a bin:tool fast
+target pkg-a test:suite clone
+T
+tiers_gate() { # tiers_gate <name> <want: pass|fail> <must-mention> <target lines...>
+    local name="$1" want="$2" mention="$3" out status
+    shift 3
+    printf '%s\n' "$@" >"$ARTIFACTS_FIXTURE"
+    out="$(cd "$ROOT" && CHECK_TIERS_FILE="$TIERS_FIXTURE" CHECK_TIERS_ARTIFACTS="$ARTIFACTS_FIXTURE" "$CHECK" tiers 2>&1)"
+    status=$?
+    if [ "$want" = pass ] && [ "$status" -eq 0 ]; then
+        echo "ok   $name => passes"
+    elif [ "$want" = fail ] && [ "$status" -ne 0 ] && printf '%s' "$out" | grep -qF -- "$mention"; then
+        echo "ok   $name => fails and names $mention"
+    else
+        echo "FAIL $name => exit $status, want $want mentioning '$mention': $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
+        FAILS=$((FAILS + 1))
+    fi
+}
+tiers_gate "every target is in the table" pass "" \
+    "pkg-a lib /x /x/lib" "pkg-a bin:tool /x /x/tool" "pkg-a test:suite /x /x/suite"
+tiers_gate "a duplicate artifact line (cargo lists some bins twice)" pass "" \
+    "pkg-a lib /x /x/lib" "pkg-a bin:tool /x /x/tool" "pkg-a bin:tool /x /x/tool" "pkg-a test:suite /x /x/suite"
+tiers_gate "an unlisted binary" fail "bin:extra" \
+    "pkg-a lib /x /x/lib" "pkg-a bin:tool /x /x/tool" "pkg-a bin:extra /x /x/extra" "pkg-a test:suite /x /x/suite"
+tiers_gate "an unlisted binary of an unlisted package" fail "pkg-b bin:other" \
+    "pkg-a lib /x /x/lib" "pkg-a bin:tool /x /x/tool" "pkg-b bin:other /y /y/other"
+tiers_gate "an unlisted library" fail "pkg-b lib" \
+    "pkg-a lib /x /x/lib" "pkg-a bin:tool /x /x/tool" "pkg-b lib /y /y/lib"
+tiers_gate "no targets at all (cargo gave nothing)" fail "" ""
 
 if [ "$FAILS" -ne 0 ]; then
     echo "$FAILS case(s) failed" >&2

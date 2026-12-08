@@ -41,7 +41,7 @@
 //! on, in the median of the pairs and in at least 2 of 3 pairs.
 //!
 //! ```text
-//! TREEPOOL_G1E_PRIVATE=/tmp/g1e-private/jvm \
+//! TREEPOOL_G1E_PRIVATE=/outside/git/private/jvm \
 //!   cargo test --release -p treepool-conformance --test g1e_jvm record_g1e_jvm_fetch -- --ignored --nocapture --test-threads=1
 //! ... record_g1e_jvm_preflight (plain arm, 2 worktrees), then record_g1e_jvm (3 pairs, one run)
 //! ```

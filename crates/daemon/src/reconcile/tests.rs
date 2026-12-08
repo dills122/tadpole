@@ -164,6 +164,53 @@ fn outcome<'a>(report: &'a PassReport, repo: &RepoRecord) -> &'a RepoOutcome {
         .expect("repository in report")
 }
 
+/// Everything a failing offline-volume test needs to say why (#256: the failure on main left no
+/// log). The registry rows, the device of the repository, of the mount point and of its parent,
+/// the entries left in the mount point, what Git lists, and which of the sandbox's mounts the
+/// system still has. Built only for a failure message, so a passing run pays nothing for it.
+fn volume_state(
+    sb: &Sandbox,
+    reg: &Registry,
+    repo: &RepoRecord,
+    main: &Path,
+    mount: &Path,
+) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let dev = |p: &Path| match std::fs::metadata(p) {
+        Ok(m) => m.dev().to_string(),
+        Err(e) => format!("({e})"),
+    };
+    let entries = |p: &Path| match std::fs::read_dir(p) {
+        Ok(d) => d
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+        Err(e) => vec![format!("({e})")],
+    };
+    let mounts = Command::new("mount")
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter(|l| l.contains(sb.root.to_str().unwrap_or("?")))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    format!(
+        "registry rows: {:?}\nrepo volume {:?}; dev(repo)={} dev(mount)={} dev(mount parent)={}\n\
+         entries in the mount point: {:?}\ngit lists: {:?}\nsystem mounts under the sandbox: {:?}",
+        rows(reg, repo),
+        repo.volume,
+        dev(main),
+        dev(mount),
+        dev(mount.parent().unwrap_or(mount)),
+        entries(mount),
+        listed(sb, main),
+        mounts
+    )
+}
+
 fn obs<'a>(o: &'a RepoOutcome, path: &Path) -> &'a WorktreeObs {
     o.worktrees
         .iter()
@@ -608,7 +655,15 @@ struct Image {
 
 impl Image {
     fn create(mount: &Path) -> Result<Image, String> {
-        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        // Named for this process, so a run that dies with the image attached is swept by
+        // the next one (see `physical::sweep_orphaned_volumes`).
+        treepool_conformance::physical::sweep_orphaned_volumes();
+        let dir = tempfile::Builder::new()
+            .prefix(&treepool_conformance::physical::volume_dir_prefix(
+                std::process::id(),
+            ))
+            .tempdir()
+            .map_err(|e| e.to_string())?;
         let image = dir.path().join("vol.sparseimage");
         std::fs::create_dir_all(mount).map_err(|e| e.to_string())?;
         let out = Command::new("hdiutil")
@@ -836,14 +891,30 @@ fn after_a_restart_an_unlisted_row_on_an_offline_volume_is_kept() {
     img.detach().expect("detach");
     sb.run(&main, &["worktree", "prune"]);
     let restarted = sb.reconciler(); // no device memory
-    for _ in 0..2 {
+    for pass in 0..2 {
         let report = restarted.reconcile_all(&mut reg).unwrap();
         let o = outcome(&report, &repo);
-        assert!(o.removed.is_empty(), "{o:?}");
-        assert_ne!(obs(o, &wt).presence, Presence::Present);
-        assert_ne!(obs(o, &wt).presence, Presence::Missing);
+        let state = || volume_state(&sb, &reg, &repo, &main, &img.mount);
+        assert!(o.removed.is_empty(), "pass {pass}: {o:?}\n{}", state());
+        assert_ne!(
+            obs(o, &wt).presence,
+            Presence::Present,
+            "pass {pass}: {o:?}\n{}",
+            state()
+        );
+        assert_ne!(
+            obs(o, &wt).presence,
+            Presence::Missing,
+            "pass {pass}: {o:?}\n{}",
+            state()
+        );
     }
-    let row = reg.worktree(&id).unwrap().expect("record kept");
+    let row = reg.worktree(&id).unwrap().unwrap_or_else(|| {
+        panic!(
+            "the record was dropped\n{}",
+            volume_state(&sb, &reg, &repo, &main, &img.mount)
+        )
+    });
     assert_eq!(row.coverage, Coverage::Managed);
     assert_eq!(row.last_activity, Some(77));
 }
