@@ -302,3 +302,15 @@ Decided 2026-12-07 by the owner, who reviewed the worker's availability report (
 - **What this does not do:** R1 stays slotted **alone, just before packaging (6.1a)**, and still needs its **own owner-approved change request** for the frozen files. This entry does not authorize publishing a crate, a tap, a domain registration, a release asset or any other registration; each of those stays under its own item and approval. No worker is asked to register or buy anything to protect the name.
 
 This entry changes no frozen contract and no measured number.
+
+## 2026-12-08 Gate 1c re-registered: O2 answered (allow `fsevents` and `esbuild` scripts), npm check made read-only, T0 re-run once
+
+Decided 2026-12-08 by the owner; relayed by the coordinating orchestrator (session treepool-1) in a brief kept outside Git. No source id is assigned yet. The owner authorized one re-run of the Tier B seed-clone measurement (item T0, npm and yarn classic) with the two corrections that [Gate 1c](gates/gate-1c.md#what-i-recommend-the-owner-decides) named, and answered **O2** of the [Tier B design](design/tier-b-dependency-sharing.md#10-risks-stop-conditions-and-open-owner-decisions).
+
+- **O2 answer, quoted:** "allow fsevents and esbuild scripts for the seed-clone re-run" (2026-12-08). **Only those two packages.** Every other package that declares an install script (`install`, `preinstall`, `postinstall`) or ships a `binding.gyp` is still refused, and a repository that has one is refused.
+- **Corrected rule, NC-G1:** the npm invisibility check is read only: `npm ls --all --offline` alone, plus Tadpole's own lockfile-against-tree verifier. `npm install --dry-run` is removed (it rewrote `node_modules/.package-lock.json` on G1c P4).
+- **Corrected rule, NC-G2:** the scripts policy is "refuse any package with an install script except `fsevents` and `esbuild`". Those two may run their scripts **only** inside the existing per-process `sandbox-exec` profile (no network, `env_clear`, throwaway `HOME`, real caches denied), and what they produced is recorded. The allow-list is matched by exact package name; a lookalike, a scoped package or an alias never reaches it.
+- **Unchanged, as registered:** the go rule numbers. **Go** needs at least 2 qualifying repositories, each saving at least 50% of its dependency bytes by free-space delta, **all** invisibility checks passing on every qualifying repository, and the 64 MiB noise floor for any gap that is quoted. The 2026-12-07 verdict (NO-GO) is kept as written in [Gate 1c](gates/gate-1c.md); the re-run has its own verdict in the dated section appended there.
+- **Not changed by this entry:** the safety envelope (disposable images, per-process `sandbox-exec`, `env_clear`, throwaway `HOME`, per-image cache, one preflight fetch of lockfile-pinned packages per repository per image, no secrets, no sudo, no global configuration change, the user's own npm, pnpm and yarn stores and caches never opened). No Tier B product item is started. The measurement is the only work authorized.
+
+This entry changes no frozen contract and no measured number.
