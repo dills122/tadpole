@@ -2321,25 +2321,9 @@ fn remote_case(
     );
     let a = twin.shim.deep(&twin.shim.root.join("wt"), Some(branch));
     let b = twin.plain.deep(&twin.plain.root.join("wt"), Some(branch));
+    // No exemption: the reflogs equal plain Git's too (issue #164).
     for (k, v) in &a {
-        let mut want = b.get(k).cloned();
-        if ours && k == "reflog-head" {
-            // KNOWN GAP, not SHIM-2's: plain Git's `git reset --hard` after the
-            // registration leaves one `reset: moving to HEAD` entry in the new
-            // worktree's HEAD reflog; the clone backend does not write it. It
-            // is the only allowed difference (and only for created worktrees).
-            want = want.map(|w| {
-                w.lines()
-                    .filter(|l| !l.ends_with(" reset: moving to HEAD"))
-                    .map(|l| format!("{l}\n"))
-                    .collect()
-            });
-        }
-        assert_eq!(
-            Some(v),
-            want.as_ref(),
-            "{label}: `{k}` differs from plain Git"
-        );
+        assert_eq!(Some(v), b.get(k), "{label}: `{k}` differs from plain Git");
     }
     assert_eq!(a.len(), b.len(), "{label}: observed keys differ");
     if ours {

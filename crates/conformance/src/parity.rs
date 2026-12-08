@@ -132,6 +132,16 @@ pub struct AddSpec {
     /// resolved commit id. Defaults to the id itself.
     #[serde(default)]
     pub start_point: Option<String>,
+    /// The command line has no start point at all (`-b <new> <path>`,
+    /// `--detach <path>`), so Git starts at `HEAD` and a new branch's reflog says
+    /// `Created from HEAD`. The clone arm is then given no start point either.
+    #[serde(default)]
+    pub implicit_head: bool,
+    /// `git worktree add <path>` alone: no `-b` and no `--detach`, Git names the
+    /// new branch after the path's last component. Needs `implicit_head` and a
+    /// `branch` equal to that name.
+    #[serde(default)]
+    pub bare_path: bool,
     /// Target path relative to the arm directory. `{i}` is the instance.
     #[serde(default = "default_path")]
     pub path: String,
@@ -298,10 +308,32 @@ const BUNDLED: [(&str, &str); 15] = [
 ];
 
 /// Cases beyond the spike's 15 that pin a behaviour the 15 leave open.
-const EXTRA: [(&str, &str); 1] = [(
-    "disabled-dir",
-    include_str!("../traces/parity/disabled-dir.toml"),
-)];
+const EXTRA: [(&str, &str); 6] = [
+    (
+        "disabled-dir",
+        include_str!("../traces/parity/disabled-dir.toml"),
+    ),
+    (
+        "bookkeeping-new-branch",
+        include_str!("../traces/parity/bookkeeping-new-branch.toml"),
+    ),
+    (
+        "bookkeeping-bare-path",
+        include_str!("../traces/parity/bookkeeping-bare-path.toml"),
+    ),
+    (
+        "bookkeeping-detached",
+        include_str!("../traces/parity/bookkeeping-detached.toml"),
+    ),
+    (
+        "bookkeeping-remote-ref",
+        include_str!("../traces/parity/bookkeeping-remote-ref.toml"),
+    ),
+    (
+        "bookkeeping-sibling",
+        include_str!("../traces/parity/bookkeeping-sibling.toml"),
+    ),
+];
 
 impl ParityCase {
     /// Parses and validates a case: unknown fields and operations, paths that
@@ -354,6 +386,25 @@ impl ParityCase {
         }
         if self.add.flags.contains(&AddFlag::ResetBranch) && self.add.branch.is_none() {
             return bad("reset_branch needs a branch".into());
+        }
+        if self.add.bare_path {
+            let last = Path::new(&self.add.path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
+            if !self.add.implicit_head
+                || !self.add.flags.is_empty()
+                || self.add.branch.is_none()
+                || self.add.branch != last
+                || self.add.count != 1
+            {
+                return bad(
+                    "bare_path needs implicit_head, no flags, count 1 and a branch equal to the path's last component"
+                        .into(),
+                );
+            }
+        }
+        if self.add.implicit_head && self.add.start_point.is_some() {
+            return bad("implicit_head and start_point exclude each other".into());
         }
         if self.reason.is_some() && self.expect != Expect::Delegate {
             return bad("reason only goes with expect = delegate".into());
@@ -1085,6 +1136,7 @@ fn add_args(case: &ParityCase, arm: &Arm, i: u32) -> Vec<String> {
         .as_ref()
         .map(|b| b.replace("{i}", &i.to_string()));
     match branch {
+        Some(_) if spec.bare_path => {}
         Some(b) if spec.flags.contains(&AddFlag::ResetBranch) => {
             args.push("-B".into());
             args.push(b);
@@ -1096,7 +1148,9 @@ fn add_args(case: &ParityCase, arm: &Arm, i: u32) -> Vec<String> {
         None => args.push("--detach".into()),
     }
     args.push(arm.target_path(case, i).to_string_lossy().into_owned());
-    args.push(typed_start(case, arm));
+    if !spec.implicit_head {
+        args.push(typed_start(case, arm));
+    }
     args
 }
 
@@ -1137,11 +1191,9 @@ fn options(case: &ParityCase, arm: &Arm) -> CreateOptions {
             .iter()
             .map(|c| OsString::from(arm.subst(case, c)))
             .collect(),
-        start_point: case
-            .add
-            .start_point
-            .as_ref()
-            .map(|_| typed_start(case, arm)),
+        // `None` is the implicit `HEAD`; an id typed on the command line is a
+        // start point like any other.
+        start_point: (!case.add.implicit_head).then(|| typed_start(case, arm)),
         cancel: None,
     }
 }
@@ -1296,7 +1348,12 @@ fn add_worktree_subject(
             None => Target::Detached(commit),
         },
     };
-    match clone.add(&req, &CreateOptions::default()) {
+    // The oracle types the commit id, so the clone arm is given it as typed.
+    let opts = CreateOptions {
+        start_point: Some(arm.commit.clone()),
+        ..CreateOptions::default()
+    };
+    match clone.add(&req, &opts) {
         AddResult::Created(v) => {
             arm.handles.push(v);
             arm.worktrees.push(target);
@@ -1374,6 +1431,23 @@ fn compare_all(
             }
         };
         fields.extend(differing(&name, &sa, &sb));
+        if name != "repo" {
+            match (bookkeeping(&a), bookkeeping(&b)) {
+                (Ok(x), Ok(y)) => fields.extend(x.differing(&name, &y)),
+                (Err(e), _) | (_, Err(e)) => {
+                    push(
+                        report,
+                        index,
+                        label,
+                        StepOutcome::Error {
+                            side: Side::Subject,
+                            message: format!("{name}: bookkeeping: {e}"),
+                        },
+                    );
+                    return false;
+                }
+            }
+        }
     }
     let outcome = if fields.is_empty() {
         StepOutcome::Match
@@ -1393,6 +1467,92 @@ fn differing(tree: &str, a: &Snapshot, b: &Snapshot) -> Vec<String> {
         .filter(|f| *f != "allocation")
         .map(|f| format!("{tree}:{f}"))
         .collect()
+}
+
+/// What Git itself keeps about a worktree, besides its files: the entries of
+/// its administrative directory, `ORIG_HEAD`, and the reflogs of `HEAD` and of
+/// the branch it is on. Reflog lines are compared as old id, new id and message
+/// (the identity and the time on them are the machine's, not Git's logic).
+///
+/// Tadpole's own `treepool-managed` marker is left out: it is the one entry the
+/// clone path adds on purpose (issue #164, F5).
+#[derive(Debug, PartialEq, Eq)]
+struct Bookkeeping {
+    entries: Vec<String>,
+    orig_head: Option<String>,
+    head_reflog: Vec<String>,
+    /// `None` when `HEAD` is detached.
+    branch_reflog: Option<Vec<String>>,
+}
+
+/// Tadpole's marker file in a worktree's administrative directory.
+const MANAGED_MARKER: &str = "treepool-managed";
+
+fn bookkeeping(wt: &Path) -> Result<Bookkeeping, String> {
+    let link = fs::read_to_string(wt.join(".git")).map_err(|e| format!("read .git: {e}"))?;
+    let admin = PathBuf::from(
+        link.trim()
+            .strip_prefix("gitdir:")
+            .ok_or("`.git` is not a gitdir file")?
+            .trim(),
+    );
+    let mut entries: Vec<String> = fs::read_dir(&admin)
+        .map_err(|e| format!("read admin dir: {e}"))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n != MANAGED_MARKER)
+        .collect();
+    entries.sort();
+    let text = |p: PathBuf| fs::read_to_string(p).ok();
+    let head = text(admin.join("HEAD")).ok_or("read HEAD")?;
+    let branch_reflog = match head.trim().strip_prefix("ref: refs/heads/") {
+        Some(name) => {
+            let common = text(admin.join("commondir")).ok_or("read commondir")?;
+            let common = admin.join(common.trim());
+            Some(reflog_lines(&common.join("logs/refs/heads").join(name)))
+        }
+        None => None,
+    };
+    Ok(Bookkeeping {
+        entries,
+        orig_head: text(admin.join("ORIG_HEAD")),
+        head_reflog: reflog_lines(&admin.join("logs/HEAD")),
+        branch_reflog,
+    })
+}
+
+/// `<old> <new> <message>` per line of a reflog file; empty when absent.
+fn reflog_lines(path: &Path) -> Vec<String> {
+    fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| {
+            let (head, message) = line.split_once('\t').unwrap_or((line, ""));
+            let mut ids = head.split(' ');
+            format!(
+                "{} {} {message}",
+                ids.next().unwrap_or_default(),
+                ids.next().unwrap_or_default()
+            )
+        })
+        .collect()
+}
+
+impl Bookkeeping {
+    /// Field names that differ, prefixed with the tree (`wt:head_reflog`).
+    fn differing(&self, tree: &str, other: &Bookkeeping) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut note = |same: bool, field: &str| {
+            if !same {
+                out.push(format!("{tree}:{field}"));
+            }
+        };
+        note(self.entries == other.entries, "admin_entries");
+        note(self.orig_head == other.orig_head, "orig_head");
+        note(self.head_reflog == other.head_reflog, "head_reflog");
+        note(self.branch_reflog == other.branch_reflog, "branch_reflog");
+        out
+    }
 }
 
 // ---------------------------------------------------------------------------

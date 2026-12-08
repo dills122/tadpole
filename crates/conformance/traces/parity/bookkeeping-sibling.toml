@@ -1,0 +1,24 @@
+# Parity case "bookkeeping-sibling" (issue #164). Synthetic text only.
+
+name = "parity-bookkeeping-sibling"
+case = "bookkeeping-sibling"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "created"
+
+# git worktree add -b topic <path> <commit id>, then a second worktree made the
+# same way (-b <new> <path> <commit id> and --detach). The branch reflog says
+# 'Created from <id>' when the id was typed.
+
+[add]
+branch = "topic"
+
+[[step]]
+op = "add_worktree"
+path = "out/sibling"
+branch = "sib"
+
+[[step]]
+op = "add_worktree"
+path = "out/sibling-detached"

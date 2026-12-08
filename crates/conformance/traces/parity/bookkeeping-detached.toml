@@ -1,0 +1,23 @@
+# Parity case "bookkeeping-detached" (issue #164). Synthetic text only.
+
+name = "parity-bookkeeping-detached"
+case = "bookkeeping-detached"
+scenario = "S1"
+fixture = "small_files"
+scale = "tiny"
+expect = "created"
+
+# git worktree add --detach <path>.
+# Compared with plain Git at every step: the worktree's administrative files,
+# ORIG_HEAD, and the reflogs of HEAD and of the branch.
+
+[add]
+implicit_head = true
+
+[[step]]
+op = "git"
+args = ["reset", "--hard", "ORIG_HEAD"]
+
+[[step]]
+op = "git"
+args = ["status", "--short"]
