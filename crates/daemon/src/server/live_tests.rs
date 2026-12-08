@@ -178,10 +178,27 @@ fn the_spool_feeds_delegations_and_launchers_in_diagnostics_status() {
         ),
     );
     append_spool(&common, "this line is junk");
-    let status = eventually("delegations are counted", || {
-        let st = ok(&server, "diagnostics.status", json!({}));
-        (!st["delegations"].as_array().unwrap().is_empty()).then_some(st)
-    });
+    // The spool is read as it grows, so a status taken after the first `delegated` line
+    // can honestly say 1. Wait for the observable that ends the spool: both typed
+    // delegations counted and the launcher seen. The assertions below stay exact.
+    let status = eventually(
+        "both delegations are counted and the launcher is seen",
+        || {
+            let st = ok(&server, "diagnostics.status", json!({}));
+            let counted: u64 = st["delegations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| d["count"].as_u64().unwrap_or(0))
+                .sum();
+            let seen = st["launchers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["launcher"] == "claude_cli" && l["coverage"]["state"] == "managed");
+            (counted >= 2 && seen).then_some(st)
+        },
+    );
     assert_eq!(
         status["delegations"],
         json!([{"repo_id": id, "reason": "force_flag", "count": 2}])
@@ -538,8 +555,20 @@ fn a_moved_worktree_is_announced_so_a_worktrees_subscriber_refetches_its_path() 
     // coverage stay as they were.
     let after = sb.root.join("wts/after");
     sb.run(&main, &["worktree", "move", s(&wt), s(&after)]);
-    let ev = await_event(&rx, "an update for the moved path", |n| {
-        from_the_pass(n) && n["params"]["worktree_id"] == wid
+    // A pass that finished before the subscription (the one that settled the row's
+    // coverage) can still be announced after it, as an `updated` that has nothing to do
+    // with the move, and the background space scan sends its own events. A move is
+    // announced as `presence` (see `changed_fields`), and the row is committed to the
+    // registry before the event goes out, so wait for exactly that: a `presence` update
+    // from the pass for this id once the row is at the new path.
+    let ev = await_event(&rx, "a presence update for the moved path", |n| {
+        from_the_pass(n)
+            && n["params"]["worktree_id"] == wid
+            && n["params"]["change"] == "updated"
+            && n["params"]["fields"]
+                .as_array()
+                .is_some_and(|f| f.iter().any(|x| x == "presence"))
+            && row_for(&server, &id, &after).is_some()
     });
     assert_eq!(ev["params"]["change"], "updated");
     assert!(

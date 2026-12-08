@@ -89,7 +89,7 @@ mod tests;
 
 /// File the clone backend writes in a worktree's Git admin directory when creation
 /// finished. Its text is `backend=<id>\nop=<operation id>\n`.
-const MANAGED_MARKER: &str = "treepool-managed";
+pub(crate) const MANAGED_MARKER: &str = "treepool-managed";
 
 // ---------------------------------------------------------------------------
 // Results
