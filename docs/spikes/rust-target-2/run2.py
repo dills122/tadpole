@@ -110,6 +110,16 @@ class Run:
         res.update(t2.parse_tests(r['out']))
         return res
 
+    def s3b(self, wt, var, tag):
+        out = []
+        for i, args in enumerate(self.spec.get('s3b') or []):
+            with self.stage(f'{tag}.s3b{i}'):
+                r = self.cargo(args + self.flags(var) + ['--locked', '--offline'], wt, var, f'{tag}-s3b{i}', 600)
+            d = {'rc': r['rc'], 'cpu_s': r['cpu_s'], 'wall_s': r['wall_s'], 'compiling_lines': lib.stderr_flags(r['err'])['compiling_lines']}
+            d.update(t2.parse_tests(r['out']))
+            out.append(d)
+        return out
+
     def bin_checks(self, units, wt, tag):
         out = {}
         scratch = self.mnt / 'scratch'
@@ -147,6 +157,8 @@ class Run:
             res['s12'] = b
             res['s3'] = self.s3(wt, var, tag)
         res['cost_mib'] = self.mib(f'{tag}.cost')
+        if var == 'D' and self.spec.get('s3b'):
+            res['s3b'] = self.s3b(wt, var, tag)
         pub, raw = self.facts(units)
         res['units'] = pub
         res['_raw'] = raw
@@ -197,6 +209,8 @@ class Run:
             return
         # ---- D extras
         u = arms['u']
+        self.path_probes_a(a, arms, V)
+        self.path_probe_b_seeded(u, V)
         self.apply_edit(u, 'leaf')
         with self.stage('D.u.s4'):
             b, us4 = self.build12(u, 'D', 'D.u-s4')
@@ -216,6 +230,7 @@ class Run:
                                         'unchanged_after_probes': man_before == man_after_probes,
                                         'unchanged_after_verify': man_before == man_after_verify,
                                         'verify_rc': bv['rc'], 'verify_units': pv}
+        self.path_probe_b_reference(a, V)
         # plain S4 reference on the seed itself (last, it changes the seed)
         ref = {}
         for which in ('leaf', 'core'):
@@ -235,6 +250,42 @@ class Run:
             pc, rc_ = self.facts(uc)
             after[name] = {'rc': b['rc'], 'units': pc, 'rebuilt': pc['path_rebuilt'] + pc['registry_rebuilt'] + pc['other_rebuilt']}
         V['source_removed'] = {'clean_rc': cl['rc'], 'after': after}
+
+    # ---- compile-time path probes (addendum 2): L13 (a), L14 (b)
+    def path_probes_a(self, a, arms, V):
+        away = a.parent / (a.name + '.away')
+        os.rename(a, away)
+        try:
+            res = {}
+            for name in ('u', 'l', 'c'):
+                res[name] = {'s3': self.s3(arms[name], 'D', f'D.{name}-srcaway'),
+                             's3b': self.s3b(arms[name], 'D', f'D.{name}-srcaway')}
+        finally:
+            os.rename(away, a)
+        V['source_away'] = res
+
+    def _with_data_change(self, wt, fn):
+        f = Path(wt) / self.spec['data_file']
+        st = f.stat()
+        orig = f.read_bytes()
+        f.write_bytes(b'{}')
+        try:
+            return fn()
+        finally:
+            f.write_bytes(orig)
+            os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+    def path_probe_b_seeded(self, u, V):
+        if not self.spec.get('data_file'):
+            V['data_probe_u'] = None
+            return
+        V['data_probe_u'] = self._with_data_change(u, lambda: self.s3b(u, 'D', 'D.u-datachange'))
+
+    def path_probe_b_reference(self, a, V):
+        if not self.spec.get('data_file'):
+            V['data_probe_ref'] = None
+            return
+        V['data_probe_ref'] = self._with_data_change(a, lambda: self.s3b(a, 'D', 'D.a-datachange'))
 
     # ---- hazard probes (D)
     def probes(self, a, record, seed_target):
@@ -300,6 +351,7 @@ class Run:
             if meta.exists():
                 self.rec['closure_leaf'] = sorted(self.anon(x) for x in t2.dependents_closure(meta, spec['leaf_pkg']))
                 self.rec['closure_core'] = sorted(self.anon(x) for x in t2.dependents_closure(meta, spec['core_pkg']))
+            self.rec['scan'] = t2.scan_paths(self.src, self.anon, meta, [spec['leaf_pkg']] if spec['label'] == 'R8' else None)
             self.rec['baseline_free_bytes'] = img.free()
             for v in order:
                 self.variant(v)

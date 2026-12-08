@@ -37,13 +37,15 @@ def load_spec(label):
                     s1=['build', '--workspace'], s2=['test', '--workspace', '--no-run'],
                     s3=['test', '-p', 'treepool-core', '--lib', '--no-fail-fast'],
                     leaf_file='crates/demo/src/lib.rs', leaf_pkg='treepool-demo',
-                    core_file='crates/core/src/lib.rs', core_pkg='treepool-core', tree_args=['--workspace'])
+                    core_file='crates/core/src/lib.rs', core_pkg='treepool-core', tree_args=['--workspace'],
+                    s3b=[['test', '-p', 'treepool-daemon', '--no-fail-fast'], ['test', '-p', 'treepool-cli', '--no-fail-fast']],
+                    data_file='api/schema.json')
     if label == 'P':
         return dict(label='P', repo=str(PRIV / 'rg-src'), commit=RG_COMMIT, anon=False, forbidden=[],
                     s1=['build', '--workspace'], s2=['test', '--workspace', '--no-run'],
                     s3=['test', '--workspace', '--no-fail-fast'],
                     leaf_file='crates/core/main.rs', leaf_pkg='ripgrep',
-                    core_file='crates/matcher/src/lib.rs', core_pkg='grep-matcher', tree_args=['--workspace'])
+                    core_file='crates/matcher/src/lib.rs', core_pkg='grep-matcher', tree_args=['--workspace'], s3b=[], data_file=None)
     if label == 'R8':
         m = json.loads(Path(os.environ['TPRT2_MAP']).read_text())
         forb = [m['repo'], m['commit'], m['pkg'], m['core_pkg'], Path(m['repo']).name] + list(m.get('forbidden', []))
@@ -51,7 +53,7 @@ def load_spec(label):
                     s1=['build', '-p', m['pkg']], s2=['test', '-p', m['pkg'], '--no-run'],
                     s3=['test', '-p', m['pkg'], '--lib', '--no-fail-fast'],
                     leaf_file=m['leaf_file'], leaf_pkg=m['pkg'], core_file=m['core_file'], core_pkg=m['core_pkg'],
-                    tree_args=['-p', m['pkg']])
+                    tree_args=['-p', m['pkg']], s3b=[], data_file=None)
     raise SystemExit(f'unknown repository label {label}')
 
 
@@ -319,6 +321,13 @@ def make_fixture(root):
         'crates/fx-top/Cargo.toml': '[package]\nname = "fx-top"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\nfx-mid = { path = "../fx-mid" }\n',
         'crates/fx-top/src/lib.rs': 'pub fn top() -> u32 { fx_mid::mid() + 1 }\n',
         'crates/fx-top/src/main.rs': 'fn main() { println!("fx {}", fx_top::top()); }\n',
+        'data/x.txt': 'one\n',
+        'crates/fx-top/tests/data.rs': 'use std::path::PathBuf;\n#[test] fn reads_data_through_a_baked_path() {\n'
+            '    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/x.txt");\n'
+            '    assert_eq!(std::fs::read_to_string(p).unwrap(), "one\\n");\n}\n'
+            '#[test] fn runs_the_binary_by_baked_path() {\n'
+            '    let o = std::process::Command::new(env!("CARGO_BIN_EXE_fx-top")).arg("--version").output().unwrap();\n'
+            '    assert!(o.status.success());\n}\n',
     }
     for p, t in files.items():
         f = root / p
@@ -339,4 +348,59 @@ def load_fixture_spec():
     return dict(label='FX', repo=str(root), commit=lib.git(['rev-parse', 'HEAD'], cwd=root).stdout.strip(), anon=False,
                 forbidden=[], s1=['build', '--workspace'], s2=['test', '--workspace', '--no-run'],
                 s3=['test', '--workspace', '--no-fail-fast'], leaf_file='crates/fx-top/src/lib.rs', leaf_pkg='fx-top',
-                core_file='crates/fx-base/src/lib.rs', core_pkg='fx-base', tree_args=['--workspace'])
+                core_file='crates/fx-base/src/lib.rs', core_pkg='fx-base', tree_args=['--workspace'],
+                s3b=[['test', '-p', 'fx-top', '--test', 'data', '--no-fail-fast']], data_file='data/x.txt')
+
+
+# ---------------------------------------------------------------- probe (c): inventory of compile-time path uses
+SCAN_PATTERNS = ['CARGO_MANIFEST_DIR', 'OUT_DIR', 'CARGO_BIN_EXE', r'env!\(', r'option_env!\(', r'include_str!', r'include_bytes!', r'include!\(']
+
+
+def scan_paths(wt, anon, meta_path=None, closure_root=None):
+    """Counts only (no file path, no line text): per pattern, and per workspace
+    package (pseudonyms for an anonymous repository) with whether the package is
+    in the dependency closure of the repository's commands."""
+    root = Path(wt)
+    files = [f for f in lib.git(['ls-files', '-z', '--', '*.rs'], cwd=wt).stdout.split('\0') if f]
+
+    def pkg_of(rel):
+        d = (root / rel).parent
+        while d != root.parent:
+            c = d / 'Cargo.toml'
+            if c.exists():
+                m = re.search(r'^name\s*=\s*"([^"]+)"', c.read_text(errors='replace'), re.M)
+                if m:
+                    return m.group(1)
+            d = d.parent
+        return None
+    per_pat = {p: 0 for p in SCAN_PATTERNS}
+    per_pkg = {}
+    for rel in files:
+        txt = (root / rel).read_text(errors='replace')
+        kind = 'build.rs' if rel.endswith('build.rs') and '/tests/' not in rel else 'tests' if '/tests/' in rel or rel.startswith('tests/') else 'src'
+        pk = None
+        for p in SCAN_PATTERNS:
+            n = len(re.findall(p, txt))
+            if n:
+                per_pat[p] += n
+                pk = pk or pkg_of(rel)
+                key = anon(pk) if pk else '?'
+                d = per_pkg.setdefault(key, {'in_closure': None})
+                d[f'{p}@{kind}'] = d.get(f'{p}@{kind}', 0) + n
+    if meta_path and Path(meta_path).exists() and closure_root:
+        m = json.loads(Path(meta_path).read_text())
+        names = {p['id']: p['name'] for p in m['packages']}
+        nodes = {n['id']: n for n in m['resolve']['nodes']}
+        roots = [i for i, n in names.items() if n in closure_root]
+        seen, todo = set(roots), list(roots)
+        while todo:
+            x = todo.pop()
+            for d in nodes[x]['deps']:
+                if d['pkg'] not in seen:
+                    seen.add(d['pkg'])
+                    todo.append(d['pkg'])
+        inn = {anon(names[i]) for i in seen}
+        for k, d in per_pkg.items():
+            d['in_closure'] = k in inn
+    return {'tracked_rs_files': len(files), 'per_pattern': {k.replace('\\', ''): v for k, v in per_pat.items()},
+            'packages_with_uses': len(per_pkg), 'per_package': per_pkg}
