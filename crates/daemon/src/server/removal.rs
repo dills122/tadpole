@@ -30,17 +30,19 @@
 //!   and `invalid_params` for the two cleanup methods: their declared errors have nothing
 //!   closer.
 //!
-//! # What the schema cannot carry (and what is done about it)
+//! # Destructive calls are bound to what the user was shown
 //!
-//! Requests are stateless and the schema has no review token. For **normal** removal the
-//! confirmation is made from a fresh preview inside the same call, so the engine's
-//! "differs from what was confirmed" check only covers the window inside the call.
-//! For **force**, a dry run of `worktrees.remove` on a worktree that normal removal would
-//! refuse keeps the engine's review (file content digest) in memory, and
-//! `worktrees.forceRemove` confirms against that review when there is one, so an edit made
-//! after the user looked withdraws the removal (`changed`). With no kept review (a daemon
-//! restart, a client that skipped the dry run) the review is made at call time and the
-//! typed path is the only confirmation.
+//! Requests are stateless and the schema has no review token, so the daemon keeps the
+//! review itself. A dry run (`worktrees.remove` or `cleanup.remove` with `dry_run`) keeps,
+//! per worktree, the engine's confirmation of exactly what it showed: the fingerprint of
+//! a normal removal, the file-content digest of a force review, the offered entry of a
+//! cleanup. The real call uses only that kept confirmation, and the engine rechecks the
+//! worktree against it. **Nothing is confirmed during execution.** With no kept review (never
+//! previewed, a daemon restart, already used) or a worktree that differs from it, the call
+//! deletes nothing and answers `changed` (`worktrees.remove`) or `skipped` with `changed`
+//! (force and cleanup): the user previews again. A kept review is used up by the call that
+//! uses it, whatever its outcome, so a withdrawn request cannot be retried on the old
+//! review. Only a wrong typed path leaves a force review in place.
 //!
 //! # Not covered here
 //!
@@ -64,7 +66,7 @@ use treepool_core::types::RepoId;
 
 use super::repos::{now_secs, rfc3339};
 use super::{id_with_prefix, lock, unknown_keys, Call, ErrorKind, Reply, RpcError, Server};
-use crate::cleanup::{Cleaner, Item, SkipReason};
+use crate::cleanup::{Cleaner, Item, Offer, Offered, SkipReason};
 use crate::enroll::{reach, Reach};
 use crate::force::{self, ForceConfirmation, ForceRemover, ForceReview, Risk};
 use crate::registry::{Management, Registry, RepoRecord, WorktreeId, WorktreeRecord};
@@ -96,15 +98,36 @@ pub struct RemovalEnv {
 #[derive(Default)]
 pub(super) struct RemovalState {
     env: RemovalEnv,
-    /// Force reviews made by a dry run, by worktree id. See the module docs.
-    reviews: Mutex<HashMap<String, ForceReview>>,
+    /// What each dry run showed, by worktree id. A destructive call is made only against
+    /// an entry kept here; see the module docs.
+    kept: Mutex<Kept>,
+}
+
+/// The reviews a dry run keeps. One entry per worktree and kind; a new dry run of a
+/// worktree replaces all of its entries, and an entry is used up by the call that uses it.
+#[derive(Default)]
+struct Kept {
+    /// `worktrees.remove`: the confirmation of a preview that was removable.
+    normal: HashMap<String, Confirmation>,
+    /// `worktrees.forceRemove`: the review of a preview normal removal would refuse.
+    force: HashMap<String, ForceReview>,
+    /// `cleanup.remove`: the offered entries of a preview that were ready.
+    offered: HashMap<String, Offered>,
+}
+
+impl Kept {
+    fn forget(&mut self, id: &str) {
+        self.normal.remove(id);
+        self.force.remove(id);
+        self.offered.remove(id);
+    }
 }
 
 impl RemovalState {
     pub(super) fn with_env(env: RemovalEnv) -> Self {
         Self {
             env,
-            reviews: Mutex::default(),
+            kept: Mutex::default(),
         }
     }
 }
@@ -581,16 +604,21 @@ impl Server {
         })?;
 
         if dry_run {
-            // Keep the force review of a worktree normal removal would refuse, so a later
-            // forceRemove confirms against what was shown.
+            // Keep what is shown: the confirmation if normal removal would work, else
+            // the force review if force can be offered.
             let mut review = None;
-            if !preview.removable() && blockers_of(&preview.classification).is_empty() {
+            let mut kept = lock(&self.removal.kept);
+            kept.forget(id.as_str());
+            if let Some(confirm) = Confirmation::from_preview(&preview) {
+                kept.normal.insert(id.as_str().to_owned(), confirm);
+            } else if blockers_of(&preview.classification).is_empty() {
                 let forcer = self.force_remover(&clock, s.settings.clone());
                 if let Ok(r) = forcer.review(&req) {
-                    lock(&self.removal.reviews).insert(id.as_str().to_owned(), r.clone());
+                    kept.force.insert(id.as_str().to_owned(), r.clone());
                     review = Some(r);
                 }
             }
+            drop(kept);
             return Ok(Reply::ok(json!({
                 "dry_run": true,
                 "preview": self.preview_value(&s, &preview, review.as_ref()),
@@ -599,21 +627,25 @@ impl Server {
         }
 
         let estimate = s.estimate();
-        let (status, reason) = match Confirmation::from_preview(&preview) {
-            None => refusal(
-                id.as_str(),
-                &remove::Refused::NotReady(preview.classification.clone()),
-            )?,
-            Some(confirm) => match remover.remove(&req, &confirm) {
+        let (status, reason) = if preview.removable() {
+            // Only what was shown is confirmed, never what is found now. The kept
+            // confirmation is used up by this call.
+            let kept = lock(&self.removal.kept).normal.remove(id.as_str());
+            let Some(confirm) = kept else {
+                return Err(changed(id.as_str()));
+            };
+            match remover.remove(&req, &confirm) {
                 remove::Outcome::Removed(_) => ("removed", ""),
                 remove::Outcome::Refused(r) => refusal(id.as_str(), &r)?,
                 remove::Outcome::Withdrawn(_) => return Err(changed(id.as_str())),
                 remove::Outcome::Failed { .. } => ("failed", "git_refused"),
-            },
+            }
+        } else {
+            refusal(
+                id.as_str(),
+                &remove::Refused::NotReady(preview.classification.clone()),
+            )?
         };
-        if status == "removed" {
-            lock(&self.removal.reviews).remove(id.as_str());
-        }
         self.hint_repo(&s.repo.id);
         let reason = (!reason.is_empty()).then_some(reason);
         let estimated = if status == "removed" { estimate } else { 0 };
@@ -665,28 +697,35 @@ impl Server {
         if let Some(why) = Self::untouchable(&s.repo) {
             return Ok(skipped("skipped", why.reason()));
         }
-        // The review the user was shown, if the daemon still holds it; else one made now.
-        let kept = lock(&self.removal.reviews).get(id.as_str()).cloned();
-        let review = match kept {
-            Some(r) => r,
-            None => match forcer.review(&req) {
-                Ok(r) => r,
-                Err(refused) => {
-                    let (status, reason) = force_refusal(&refused);
-                    return Ok(skipped(status, reason));
-                }
-            },
-        };
-        let Ok(confirm) = ForceConfirmation::new(&review, &typed) else {
-            return Err(with_ids(
+        // Only the review the user was shown can be confirmed. None kept (never
+        // previewed, a restart, already used): nothing is reviewed or deleted now.
+        let mismatch = || {
+            // A wrong typed path leaves the review in place for another try.
+            with_ids(
                 RpcError::new(
                     ErrorKind::ConfirmationMismatch,
                     "The typed path does not match the worktree path. Nothing was deleted.",
                 ),
                 &[id.as_str()],
-            ));
+            )
         };
-        lock(&self.removal.reviews).remove(id.as_str());
+        if typed != s.wt.path.to_string_lossy() {
+            return Err(mismatch());
+        }
+        let kept = lock(&self.removal.kept).force.get(id.as_str()).cloned();
+        let Some(review) = kept else {
+            // A read-only look says why, but it is never confirmed: the answer is
+            // `changed` unless something blocks the worktree outright.
+            let (status, reason) = match forcer.review(&req) {
+                Err(refused) => force_refusal(&refused),
+                Ok(_) => ("skipped", "changed"),
+            };
+            return Ok(skipped(status, reason));
+        };
+        let Ok(confirm) = ForceConfirmation::new(&review, &typed) else {
+            return Err(mismatch());
+        };
+        lock(&self.removal.kept).force.remove(id.as_str());
 
         let (status, reason) = match forcer.force_remove(&req, &confirm) {
             force::Outcome::Removed(_) => ("removed", None),
@@ -886,31 +925,36 @@ impl Server {
         for group in by_repo.values() {
             let repo = &group[0].repo;
             let cleaner = Cleaner::new(self.remover(&clock, group[0].settings.clone()));
-            let items: Vec<Item> = group.iter().map(|s| s.item()).collect();
-            let offer = cleaner.offer(&items);
             let subject_of = |path: &Path| group.iter().find(|s| s.wt.path == path).copied();
             let skip = |s: &Subject, reason: &str| {
                 result_value(s.id(), &s.wt.path, "skipped", Some(reason), 0)
             };
-            for n in &offer.not_offered {
-                let Some(s) = subject_of(&n.item.worktree) else {
-                    continue;
-                };
-                // A refusal that is an error elsewhere (main, locked) is a skip here: one
-                // entry never stops the others.
-                let (status, reason) = refusal(s.id(), &n.why).unwrap_or(("skipped", "protected"));
-                let v = result_value(s.id(), &s.wt.path, status, Some(reason), 0);
-                if status == "failed" {
-                    failed.push(v);
-                } else {
-                    skipped.push(v);
+            let selection = if dry_run {
+                let items: Vec<Item> = group.iter().map(|s| s.item()).collect();
+                let offer = cleaner.offer(&items);
+                for n in &offer.not_offered {
+                    let Some(s) = subject_of(&n.item.worktree) else {
+                        continue;
+                    };
+                    // A refusal that is an error elsewhere (main, locked) is a skip here:
+                    // one entry never stops the others.
+                    let (status, reason) =
+                        refusal(s.id(), &n.why).unwrap_or(("skipped", "protected"));
+                    let v = result_value(s.id(), &s.wt.path, status, Some(reason), 0);
+                    if status == "failed" {
+                        failed.push(v);
+                    } else {
+                        skipped.push(v);
+                    }
                 }
-            }
-            let selection = offer.select_all();
-            combined += cleaner.estimate(&selection).reclaimable_bytes;
-            if dry_run {
+                // Keep what was offered: the real call removes only these entries.
+                let mut kept = lock(&self.removal.kept);
+                for s in group {
+                    kept.forget(s.id());
+                }
                 for o in &offer.ready {
                     if let Some(s) = subject_of(&o.item.worktree) {
+                        kept.offered.insert(s.id().to_owned(), o.clone());
                         removed.push(result_value(
                             s.id(),
                             &s.wt.path,
@@ -920,8 +964,43 @@ impl Server {
                         ));
                     }
                 }
+                drop(kept);
+                combined += cleaner.estimate(&offer.select_all()).reclaimable_bytes;
                 continue;
-            }
+            } else {
+                // Only entries the user was shown are removed: each is looked up in what
+                // a dry run kept, and used up by this call. No entry is made now.
+                let mut ready = Vec::new();
+                let mut unshown: Vec<&Subject> = Vec::new();
+                {
+                    let mut kept = lock(&self.removal.kept);
+                    for s in group {
+                        match kept.offered.remove(s.id()) {
+                            Some(o) => ready.push(o),
+                            None => unshown.push(s),
+                        }
+                    }
+                }
+                // A read-only look says why an entry that was not shown is skipped:
+                // what blocks it, else `changed`. It is never removed.
+                let items: Vec<Item> = unshown.iter().map(|s| s.item()).collect();
+                let looked = cleaner.offer(&items);
+                for s in &unshown {
+                    let reason = looked
+                        .not_offered
+                        .iter()
+                        .find(|n| n.item.worktree == s.wt.path)
+                        .and_then(|n| refusal(s.id(), &n.why).ok())
+                        .map_or("changed", |(_, reason)| reason);
+                    skipped.push(skip(s, reason));
+                }
+                Offer {
+                    ready,
+                    not_offered: Vec::new(),
+                }
+                .select_all()
+            };
+            combined += cleaner.estimate(&selection).reclaimable_bytes;
             // Activity is read again now, not taken from the offer.
             let report = cleaner.run(&selection, |path| {
                 let reg = lock(&self.registry);

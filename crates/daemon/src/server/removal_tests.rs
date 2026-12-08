@@ -456,6 +456,139 @@ fn errors_are_the_kinds_the_schema_declares() {
     }
 }
 
+// ---- bound to what was shown ----------------------------------------------
+
+/// A destructive call acts only on a review a dry run kept, and the engine rechecks the
+/// worktree against it. Without one, or after a change, nothing is deleted.
+#[test]
+fn destructive_calls_need_the_review_the_user_was_shown() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    // `*.log` is ignored but is not something the secrets check holds back.
+    std::fs::write(main.join(".git/info/exclude"), "*.log\n").unwrap();
+    let done = sb.root.join("wts/done");
+    let late = sb.root.join("wts/late");
+    let dirty = sb.root.join("wts/dirty");
+    sb.merged(&main, &done, "done");
+    sb.merged(&main, &late, "late");
+    sb.dirty(&main, &dirty, "dirty");
+    let server = sb.server();
+    let (_repo, ids) = enroll(&server, &main);
+
+    // Never previewed: normal, bulk and force all delete nothing.
+    assert_eq!(
+        err_kind(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": ids[&done]})
+        ),
+        "changed"
+    );
+    let b = ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": [ids[&done], ids[&dirty]]}),
+    );
+    assert_eq!(b["removed"], json!([]));
+    assert_eq!(b["skipped"].as_array().unwrap().len(), 2);
+    assert!(b["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["worktree_id"] == ids[&done] && r["reason"] == "changed"));
+    let f = ok(
+        &server,
+        "worktrees.forceRemove",
+        json!({"worktree_id": ids[&dirty], "confirm_path": dirty.to_str().unwrap()}),
+    );
+    assert_eq!(
+        (
+            f["result"]["status"].as_str(),
+            f["result"]["reason"].as_str()
+        ),
+        (Some("skipped"), Some("changed"))
+    );
+    assert!(done.is_dir() && dirty.join("notes.txt").is_file());
+
+    // Previewed, then a file the preview did not show appears: withdrawn, nothing deleted,
+    // and the used-up review cannot be retried.
+    ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&late], "dry_run": true}),
+    );
+    std::fs::write(late.join("build.log"), "new\n").unwrap();
+    assert_eq!(
+        err_kind(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": ids[&late]})
+        ),
+        "changed"
+    );
+    assert!(late.join("build.log").is_file());
+    assert_eq!(
+        err_kind(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": ids[&late]})
+        ),
+        "changed",
+        "a withdrawn review is gone; preview again"
+    );
+    // The same for a cleanup selection.
+    ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": [ids[&done]], "dry_run": true}),
+    );
+    let _ = std::fs::write(done.join("later.log"), "new\n");
+    let r = ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": [ids[&done]]}),
+    );
+    assert_eq!(r["removed"], json!([]), "{r}");
+    assert_eq!(r["skipped"][0]["reason"], "changed");
+    assert!(done.join("later.log").is_file());
+
+    // A fresh preview of what is there now is what gets removed.
+    ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&late], "dry_run": true}),
+    );
+    let r = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&late]}),
+    );
+    assert_eq!(r["result"]["status"], "removed", "{r}");
+    assert!(!late.exists());
+
+    // Force: the review is used up by the attempt, so a withdrawn request cannot be
+    // retried without a new preview.
+    ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&dirty], "dry_run": true}),
+    );
+    std::fs::write(dirty.join("notes.txt"), "edited\n").unwrap();
+    let w = ok(
+        &server,
+        "worktrees.forceRemove",
+        json!({"worktree_id": ids[&dirty], "confirm_path": dirty.to_str().unwrap()}),
+    );
+    assert_eq!(w["result"]["reason"], "changed");
+    let again = ok(
+        &server,
+        "worktrees.forceRemove",
+        json!({"worktree_id": ids[&dirty], "confirm_path": dirty.to_str().unwrap()}),
+    );
+    assert_eq!(again["result"]["status"], "skipped");
+    assert!(dirty.join("notes.txt").is_file());
+}
+
 // ---- force removal ----------------------------------------------------------
 
 #[test]
