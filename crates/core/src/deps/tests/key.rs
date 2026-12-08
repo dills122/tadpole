@@ -509,6 +509,8 @@ fn every_pm_process_gets_only_the_cleaned_environment() {
             .collect();
         assert_eq!(vars["PATH"], "/usr/bin:/bin");
         assert_eq!(vars["npm_config_offline"], "true");
+        // yarn must never hand off to a repo-supplied `yarn-path` script
+        assert_eq!(vars["YARN_IGNORE_PATH"], "1");
         for k in vars.keys() {
             let up = k.to_ascii_uppercase();
             assert!(!up.contains("TOKEN") && !up.contains("AUTH"), "{k}");

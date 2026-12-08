@@ -365,6 +365,9 @@ impl CleanEnv {
                 v("npm_config_ignore_scripts", "true".into()),
                 v("YARN_CACHE_FOLDER", s("cache/yarn")),
                 v("YARN_IGNORE_SCRIPTS", "true".into()),
+                // A committed `.yarnrc` can say `yarn-path "<file>"`; without this yarn hands off to
+                // that repo-supplied JS file, even for `yarn --version`. Nothing from the repo may run.
+                v("YARN_IGNORE_PATH", "1".into()),
                 v("COREPACK_HOME", s("home/corepack")),
                 v("COREPACK_ENABLE_NETWORK", "0".into()),
                 v("COREPACK_ENABLE_AUTO_PIN", "0".into()),
