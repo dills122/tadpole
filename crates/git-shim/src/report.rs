@@ -56,6 +56,9 @@ pub enum Outcome {
         path: PathBuf,
         op: Option<String>,
         no_space: bool,
+        /// Why it stopped: the failed Git command, its exit status and the first
+        /// lines it printed. One line. Absent when the backend recorded none.
+        cause: Option<String>,
     },
 }
 
@@ -150,12 +153,21 @@ pub fn explain_line(outcome: &Outcome) -> String {
                 why_text(why)
             )
         }
-        Outcome::Failed { op, no_space, .. } => format!(
-            "treepool-shim: creation did not finish{}{}; the unfinished worktree was kept",
+        Outcome::Failed {
+            op,
+            no_space,
+            cause,
+            ..
+        } => format!(
+            "treepool-shim: creation did not finish{}{}{}; the unfinished worktree was kept",
             op.as_deref()
                 .map(|o| format!(" (operation {o})"))
                 .unwrap_or_default(),
-            if *no_space { ", no space" } else { "" }
+            if *no_space { ", no space" } else { "" },
+            cause
+                .as_deref()
+                .map(|c| format!(": {c}"))
+                .unwrap_or_default()
         ),
     }
 }
@@ -228,6 +240,7 @@ mod tests {
                 path: "/x\ny".into(),
                 op: Some("op-1".into()),
                 no_space: true,
+                cause: None,
             },
         ] {
             let line = explain_line(&o);

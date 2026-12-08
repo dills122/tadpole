@@ -313,6 +313,47 @@ pub(crate) fn remove_op_record(common: &Path, op: &OpId) -> io::Result<()> {
     sync_parent(&target, "ops-dir")
 }
 
+/// `<common>/treepool/failures/<op id>`: why an operation stopped, in words.
+/// Diagnostic only. Nothing reads it to decide what to do; a missing or odd
+/// file changes nothing. It is written when an operation fails after it
+/// registered a worktree and removed when recovery settles the operation.
+pub(crate) fn failure_path(common: &Path, op: &OpId) -> PathBuf {
+    state_dir(common).join("failures").join(op.as_str())
+}
+
+/// Longest cause kept, in bytes.
+const CAUSE_MAX: usize = 800;
+
+/// Best effort: a cause that cannot be written is not worth failing for.
+pub(crate) fn write_failure_cause(common: &Path, op: &OpId, cause: &str) {
+    let path = failure_path(common, op);
+    if let Some(dir) = path.parent() {
+        if fs::create_dir_all(dir).is_err() {
+            return;
+        }
+    }
+    let clean: String = cause
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let mut end = clean.len().min(CAUSE_MAX);
+    while !clean.is_char_boundary(end) {
+        end -= 1;
+    }
+    let _ = fs::write(path, clean[..end].trim());
+}
+
+/// The cause recorded for `op`, if any.
+pub fn read_failure_cause(common: &Path, op: &OpId) -> Option<String> {
+    let text = fs::read_to_string(failure_path(common, op)).ok()?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+pub(crate) fn remove_failure_cause(common: &Path, op: &OpId) {
+    let _ = fs::remove_file(failure_path(common, op));
+}
+
 /// Creates `<common>/treepool/ops` and flushes the new directories' names.
 pub(crate) fn ensure_state_dirs(common: &Path) -> io::Result<()> {
     let ops = state_dir(common).join("ops");
