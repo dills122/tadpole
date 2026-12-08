@@ -143,4 +143,4 @@ codesign --verify --deep --strict "$APP" 2>&1 || die "codesign verification fail
 echo "==> Made $APP (version $VERSION, build $BUILD, id $BUNDLE_ID)"
 echo "    Ad hoc signed only: not a release (no Developer ID, notarization or DMG; that is item 6.1b)."
 echo "    Open it:  open \"$APP\""
-echo "    Quit it:  menu bar icon, Quit (or: osascript -e 'quit app \"Tadpole\"')"
+echo "    Quit it:  menu bar icon, "Quit Tadpole" (or: osascript -e 'quit app \"Tadpole\"')"
