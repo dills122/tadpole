@@ -1,0 +1,13 @@
+treepool (repo_c9b809b46eb287548ee8040c71bcbdc1): enabled, available, 10 worktrees (0 managed, 0 pending, 9 missed, 1 unmanaged, 0 unknown)
+  /Users/dsteele/repos/treepool
+  branch                          id                                   coverage   changes  cleanup       shared    private   unmeasurable                     path
+  ao/dogfood-prep/dogfood-prep-1  wt_<id>  missed     clean    current       127.0 KB  458.4 MB  123 files could not be measured  /Users/dsteele/.ao/data/worktrees/treepool/treepool-133
+  ao/shim-fail-open/fail-open     wt_<id>  missed     clean    current       127.0 KB  3.4 GB    226 files could not be measured  /Users/dsteele/.ao/data/worktrees/treepool/treepool-132
+  ao/treepool-issues/root         wt_<id>  missed     clean    current       0 B       23.4 MB   none                             /Users/dsteele/.ao/data/worktrees/treepool/treepool-134
+  ao/index-refresh/root           wt_<id>  missed     changes  needs review  0 B       591.1 MB  19 files could not be measured   /Users/dsteele/.ao/data/worktrees/treepool/treepool-102
+  ao/wire-app-screens/app-wire-2  wt_<id>  missed     changes  needs review  0 B       3.0 GB    265 files could not be measured  /Users/dsteele/.ao/data/worktrees/treepool/treepool-110
+  main                            wt_<id>  unmanaged  changes  current       127.0 KB  197.4 MB  53 files could not be measured   /Users/dsteele/repos/treepool
+  (detached)                      wt_<id>  missed     clean    needs review  0 B       16.0 MB   none                             /private/tmp/audit-main
+  ao/treepool-orchestrator        wt_<id>  missed     clean    current       0 B       376.8 KB  none                             /Users/dsteele/.ao/data/worktrees/treepool/orchestrator/treepool-orchestrator
+  ao/stabilize-tests/stabilize-1  wt_<id>  missed     changes  needs review  127.0 KB  4.0 GB    269 files could not be measured  /Users/dsteele/.ao/data/worktrees/treepool/treepool-96
+  ao/ci-green/root                wt_<id>  missed     changes  needs review  0 B       16.0 MB   none                             /Users/dsteele/.ao/data/worktrees/treepool/treepool-97

@@ -1,0 +1,40 @@
+worktree /Users/dsteele/repos/treepool
+HEAD abaab303513821c3f3b698f9d7e4d56c50131112
+branch refs/heads/main
+
+worktree /private/tmp/audit-main
+HEAD 74536c3153fa8f15a4bc3b46455461fa5df04fac
+detached
+
+worktree /Users/dsteele/.ao/data/worktrees/treepool/orchestrator/treepool-orchestrator
+HEAD 8d9742cae7a7ec32b505dc116b0c6186ff1241a3
+branch refs/heads/ao/treepool-orchestrator
+
+worktree /Users/dsteele/.ao/data/worktrees/treepool/treepool-102
+HEAD 74536c3153fa8f15a4bc3b46455461fa5df04fac
+branch refs/heads/ao/index-refresh/root
+
+worktree /Users/dsteele/.ao/data/worktrees/treepool/treepool-110
+HEAD c15603bd2cb10233b105f1aeec7b13ccb2de79fc
+branch refs/heads/ao/wire-app-screens/app-wire-2
+
+worktree /Users/dsteele/.ao/data/worktrees/treepool/treepool-132
+HEAD 8272565814f84925a66e6dc0321e12f9a228e1b1
+branch refs/heads/ao/shim-fail-open/fail-open
+
+worktree /Users/dsteele/.ao/data/worktrees/treepool/treepool-133
+HEAD 5c08d815cbe4154b3ab66572089235e206ae6d90
+branch refs/heads/ao/dogfood-prep/dogfood-prep-1
+
+worktree /Users/dsteele/.ao/data/worktrees/treepool/treepool-134
+HEAD 83306ac349449806cd2d8bfa8c07e4a7b71473cb
+branch refs/heads/ao/treepool-issues/root
+
+worktree /Users/dsteele/.ao/data/worktrees/treepool/treepool-96
+HEAD 451e3451505c5817f111675e389daee5401fc9f5
+branch refs/heads/ao/stabilize-tests/stabilize-1
+
+worktree /Users/dsteele/.ao/data/worktrees/treepool/treepool-97
+HEAD 74536c3153fa8f15a4bc3b46455461fa5df04fac
+branch refs/heads/ao/ci-green/root
+

@@ -1,0 +1,21 @@
+Tadpole service 0.0.0 (process 77036), running for 15s
+Socket: /Users/dsteele/Library/Application Support/Treepool/treepool.sock
+Registry: ok (schema 1)
+Repositories: 1. Worktrees: 10 (managed 0, pending 0, missed 9, unmanaged 1, unknown 0)
+Volumes:
+  /System/Volumes/Data  online, APFS, 284.3 GB free
+Launchers:
+  orchestrator  missed
+  claude_cli  missed
+  codex_desktop  missed
+  plain_terminal  missed
+Needs attention:
+  - missed coverage, repository repo_c9b809b46eb287548ee8040c71bcbdc1, worktree wt_092a0a7a6ab5ae0b59c5420465b3fa00
+  - missed coverage, repository repo_c9b809b46eb287548ee8040c71bcbdc1, worktree wt_092a0a7ce0b5ae0b59c5420465b57d99
+  - missed coverage, repository repo_c9b809b46eb287548ee8040c71bcbdc1, worktree wt_092a0a8ba4b5ae0b59c5420465be932f
+  - missed coverage, repository repo_c9b809b46eb287548ee8040c71bcbdc1, worktree wt_092a0f566bb5ae0b59c5420467c2ddfc
+  - missed coverage, repository repo_c9b809b46eb287548ee8040c71bcbdc1, worktree wt_092a13e622b5ae0b59c5420469a2d271
+  - missed coverage, repository repo_c9b809b46eb287548ee8040c71bcbdc1, worktree wt_41006ca578fb1c81ce643a3fb7bd7863
+  - missed coverage, repository repo_c9b809b46eb287548ee8040c71bcbdc1, worktree wt_b2accdf0c65cf4ce32567394866bab75
+  - missed coverage, repository repo_c9b809b46eb287548ee8040c71bcbdc1, worktree wt_d977c7ee3ffae34b9df2cf728c0a2094
+  - missed coverage, repository repo_c9b809b46eb287548ee8040c71bcbdc1, worktree wt_d977c7f0b5fae34b9df2cf728c0ba42d
