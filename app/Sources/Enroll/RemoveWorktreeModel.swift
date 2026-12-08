@@ -6,6 +6,13 @@ import TreepoolRepos
 /// `worktrees.remove`. The live one wraps `DaemonClient`; tests use a fake or the stub.
 public protocol WorktreeRemovalPerformer: Sendable {
     func remove(worktreeId: String, dryRun: Bool) async throws -> WorktreeRemoveResult
+    /// `worktrees.inspect`: the worktree's cleanup group and activity, used only to word the
+    /// preview. Nil when the performer cannot say.
+    func inspect(worktreeId: String) async throws -> Worktree?
+}
+
+extension WorktreeRemovalPerformer {
+    public func inspect(worktreeId: String) async throws -> Worktree? { nil }
 }
 
 public struct DaemonWorktreeRemoval: WorktreeRemovalPerformer {
@@ -14,6 +21,10 @@ public struct DaemonWorktreeRemoval: WorktreeRemovalPerformer {
 
     public func remove(worktreeId: String, dryRun: Bool) async throws -> WorktreeRemoveResult {
         try await client.worktreesRemove(worktreeId: worktreeId, dryRun: dryRun)
+    }
+
+    public func inspect(worktreeId: String) async throws -> Worktree? {
+        try await client.worktreesInspect(worktreeId: worktreeId).worktree
     }
 }
 
@@ -31,7 +42,36 @@ public struct RemovalReview: Equatable, Sendable {
     /// "About 48.0 MB could be freed (an estimate)." Nil when nothing is estimated.
     public let reclaimText: String?
 
+    /// Set only for a clean, settled worktree the daemon allows to be removed although it could
+    /// not check some system processes (FIX-2, #144). The schema has no text for this, so it is
+    /// worded here from the preview and the worktree's cleanup group. Nil otherwise, and never
+    /// on the force path.
+    public var processNote: String?
+
     public var canConfirm: Bool { blockers.isEmpty }
+
+    /// Nothing blocks, nothing is at risk, and nothing is unknown: the preview of a clean worktree.
+    var isCleanAndUnblocked: Bool { blockers.isEmpty && atRisk.isEmpty && nested.isEmpty }
+
+    /// The wording of the lenient case, or nil when the worktree is not that case. The daemon's
+    /// `activity_unknown` reason on a worktree that is not `ready_to_remove` means the strict
+    /// check could not tell, so only the clean-and-settled exception allows removal. [inferred]
+    /// `idleMinutes` nil is said to be not measured, never worded as zero.
+    static func processNote(for w: Worktree?, idleMinutes: Int?) -> String? {
+        guard let w, w.cleanup.group != .readyToRemove, w.cleanup.reasons.contains(.activityUnknown) else { return nil }
+        let head = "Tadpole could not check some system processes. This worktree is clean"
+        guard let idleMinutes, idleMinutes >= 1 else {
+            return head + ", but how long it has been idle was not measured. Remove it?"
+        }
+        return head + " and has been idle for \(idleText(minutes: idleMinutes)). Remove it?"
+    }
+
+    static func idleText(minutes: Int) -> String {
+        func unit(_ n: Int, _ s: String) -> String { "\(n) \(s)\(n == 1 ? "" : "s")" }
+        if minutes < 60 { return unit(minutes, "minute") }
+        if minutes < 60 * 48 { return unit(minutes / 60, "hour") }
+        return unit(minutes / (60 * 24), "day")
+    }
 
     public static func make(_ p: RemovalPreview) -> RemovalReview {
         let d = p.localData
@@ -87,10 +127,14 @@ public final class RemoveWorktreeModel {
     public var otherChoices: [RemovalChoice] { RemovalGuide.alternatives(to: .removeWorktree) }
 
     @ObservationIgnored private let performer: WorktreeRemovalPerformer
+    @ObservationIgnored private let now: @Sendable () -> Date
     /// Bumped on every open and close; an answer from an earlier session is dropped.
     @ObservationIgnored private var session = 0
 
-    public init(performer: WorktreeRemovalPerformer) { self.performer = performer }
+    public init(performer: WorktreeRemovalPerformer, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.performer = performer
+        self.now = now
+    }
 
     public var isOpen: Bool { phase != .closed }
 
@@ -104,11 +148,34 @@ public final class RemoveWorktreeModel {
         do {
             let r = try await performer.remove(worktreeId: worktreeId, dryRun: true)
             guard mine == session else { return }
-            phase = .reviewing(RemovalReview.make(r.preview))
+            var review = RemovalReview.make(r.preview)
+            if review.isCleanAndUnblocked {
+                // Only here is the extra look needed; a failed lookup leaves the ordinary dialog.
+                let w = try? await performer.inspect(worktreeId: worktreeId)
+                guard mine == session else { return }
+                review.processNote = RemovalReview.processNote(for: w, idleMinutes: idleMinutes(w))
+            }
+            phase = .reviewing(review)
         } catch {
             guard mine == session else { return }
             phase = .finished(.failed(RepoActionWording.failure(error)))
         }
+    }
+
+    /// Whole minutes since the daemon last saw activity. Nil when it has no time, the time does
+    /// not parse, or it is in the future.
+    private func idleMinutes(_ w: Worktree?) -> Int? {
+        guard let seen = w?.activity.lastObserved else { return nil }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        var date = f.date(from: seen)
+        if date == nil {
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            date = f.date(from: seen)
+        }
+        guard let date else { return nil }
+        let minutes = Int(now().timeIntervalSince(date) / 60)
+        return minutes >= 1 ? minutes : nil
     }
 
     public func cancel() { reset() }

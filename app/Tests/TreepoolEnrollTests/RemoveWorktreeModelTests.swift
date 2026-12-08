@@ -178,3 +178,169 @@ final class RemoveWorktreeStalePreviewTests: XCTestCase {
         XCTAssertEqual(m.phase, .closed)
     }
 }
+
+/// FIX-2 (#144) lets a clean, settled worktree be removed although some system processes
+/// could not be checked. The schema has no text for that, so the app words it from the
+/// preview (no blockers, nothing at risk) plus the worktree's cleanup group and reasons.
+@MainActor
+final class RemoveWorktreeLenientNoteTests: XCTestCase {
+    nonisolated static let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    static func iso(minutesAgo: Int) -> String {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f.string(from: now.addingTimeInterval(TimeInterval(-60 * minutesAgo)))
+    }
+
+    /// A worktree the daemon classed `needs_review` because activity is unknown: the shape
+    /// of a worktree that is removable only through the clean-and-settled exception.
+    func unknownActivity(
+        group: String = "needs_review", reasons: [String] = ["activity_unknown", "integration_unconfirmed"],
+        lastObserved: String? = iso(minutesAgo: 12)
+    ) throws -> Worktree {
+        let r: InspectResult = try golden("worktrees.inspect") { r in
+            var w = r["worktree"] as! [String: Any]
+            w["cleanup"] = ["group": group, "reasons": reasons]
+            w["activity"] = ["state": "unknown", "last_observed": lastObserved as Any? ?? NSNull(), "inactive_days": NSNull()]
+            r["worktree"] = w
+        }
+        return r.worktree
+    }
+
+    func model(_ fake: FakeRemoval) -> RemoveWorktreeModel {
+        RemoveWorktreeModel(performer: fake, now: { Self.now })
+    }
+
+    func review(_ m: RemoveWorktreeModel) -> RemovalReview? {
+        if case .reviewing(let r) = m.phase { return r }
+        return nil
+    }
+
+    func testCleanSettledWorktreeThatCouldNotBeFullyCheckedSaysSoInPlainWords() async throws {
+        let fake = FakeRemoval()
+        fake.inspected = try unknownActivity()
+        let m = model(fake)
+        await m.open(worktreeId: "wt_feat01")
+        let r = try XCTUnwrap(review(m))
+        XCTAssertEqual(
+            r.processNote,
+            "Tadpole could not check some system processes. This worktree is clean and has been idle for 12 minutes. Remove it?")
+        XCTAssertTrue(r.canConfirm)
+        XCTAssertEqual(fake.dryRuns, [true], "opening only previews")
+    }
+
+    func testTheExplicitConfirmationStepIsKept() async throws {
+        let fake = FakeRemoval()
+        fake.inspected = try unknownActivity()
+        fake.final = try golden("worktrees.remove") { r in
+            r["dry_run"] = false
+            r["result"] = ["worktree_id": "wt_feat01", "path": "/p", "status": "removed", "reason": NSNull(),
+                           "estimated_bytes": 1, "measured_reclaimed_bytes": NSNull(), "pending_free_bytes": 0]
+        }
+        let m = model(fake)
+        await m.open(worktreeId: "wt_feat01")
+        XCTAssertNotNil(review(m)?.processNote)
+        XCTAssertEqual(fake.dryRuns, [true])
+        await m.confirm()
+        XCTAssertEqual(fake.dryRuns, [true, false])
+    }
+
+    func testOneMinuteAndLongerIdleTimesAreWordedSensibly() throws {
+        XCTAssertEqual(RemovalReview.idleText(minutes: 1), "1 minute")
+        XCTAssertEqual(RemovalReview.idleText(minutes: 59), "59 minutes")
+        XCTAssertEqual(RemovalReview.idleText(minutes: 60), "1 hour")
+        XCTAssertEqual(RemovalReview.idleText(minutes: 180), "3 hours")
+        XCTAssertEqual(RemovalReview.idleText(minutes: 60 * 48), "2 days")
+    }
+
+    func testIdleTimeNotMeasuredIsSaidSoNotMadeUp() async throws {
+        let fake = FakeRemoval()
+        fake.inspected = try unknownActivity(lastObserved: nil)
+        let m = model(fake)
+        await m.open(worktreeId: "wt_feat01")
+        let note = try XCTUnwrap(review(m)?.processNote)
+        XCTAssertEqual(
+            note,
+            "Tadpole could not check some system processes. This worktree is clean, but how long it has been idle was not measured. Remove it?")
+        XCTAssertFalse(note.contains("0 minutes"))
+    }
+
+    func testAnUnreadableOrFutureTimeIsNotWordedAsAnIdleTime() async throws {
+        for bad in ["not a time", Self.iso(minutesAgo: -30)] {
+            let fake = FakeRemoval()
+            fake.inspected = try unknownActivity(lastObserved: bad)
+            let m = model(fake)
+            await m.open(worktreeId: "wt_feat01")
+            let note = try XCTUnwrap(review(m)?.processNote, bad)
+            XCTAssertTrue(note.contains("was not measured"), note)
+        }
+    }
+
+    func testNotShownForAnOrdinaryReadyToRemoveWorktree() async throws {
+        let fake = FakeRemoval()
+        fake.inspected = try unknownActivity(group: "ready_to_remove", reasons: ["idle_beyond_threshold", "integration_confirmed"])
+        let m = model(fake)
+        await m.open(worktreeId: "wt_feat01")
+        XCTAssertNil(review(m)?.processNote)
+        XCTAssertTrue(try XCTUnwrap(review(m)).canConfirm)
+    }
+
+    func testNotShownWhenTheGroupIsNotAboutUnknownActivity() async throws {
+        let fake = FakeRemoval()
+        fake.inspected = try unknownActivity(group: "current", reasons: ["recently_active"])
+        let m = model(fake)
+        await m.open(worktreeId: "wt_feat01")
+        XCTAssertNil(review(m)?.processNote)
+    }
+
+    func testNeverShownWhenARealHolderOrAnyBlockerIsReported() async throws {
+        for blocker in ["busy", "changing", "unavailable", "locked", "main"] {
+            let fake = FakeRemoval()
+            fake.inspected = try unknownActivity()
+            fake.preview = { r in
+                var p = r["preview"] as! [String: Any]
+                p["blockers"] = [blocker]
+                r["preview"] = p
+            }
+            let m = model(fake)
+            await m.open(worktreeId: "wt_feat01")
+            let r = try XCTUnwrap(review(m), blocker)
+            XCTAssertNil(r.processNote, blocker)
+            XCTAssertFalse(r.canConfirm, blocker)
+            XCTAssertEqual(fake.inspectCount, 0, "no extra lookup when something already blocks: \(blocker)")
+        }
+    }
+
+    func testNeverShownWhenAnythingIsAtRiskOrNotKnown() async throws {
+        let edits: [(inout [String: Any]) -> Void] = [
+            { p in p["local_data"] = ["staged_files": 0, "unstaged_files": 1, "untracked_files": 0, "ignored_files": 0] },
+            { p in p["local_data"] = ["staged_files": 0, "unstaged_files": 0, "untracked_files": NSNull(), "ignored_files": 0] },
+            { p in p["commits_at_risk"] = 2 },
+            { p in p["commits_at_risk"] = NSNull() },
+            { p in p["nested_repositories"] = ["vendor/lib"] },
+        ]
+        for (i, edit) in edits.enumerated() {
+            let fake = FakeRemoval()
+            fake.inspected = try unknownActivity()
+            fake.preview = { r in
+                var p = r["preview"] as! [String: Any]
+                edit(&p)
+                r["preview"] = p
+            }
+            let m = model(fake)
+            await m.open(worktreeId: "wt_feat01")
+            XCTAssertNil(review(m)?.processNote, "case \(i)")
+            XCTAssertFalse(try XCTUnwrap(review(m)).atRisk.isEmpty && review(m)?.nested.isEmpty == true, "case \(i) is at risk")
+        }
+    }
+
+    func testIfTheExtraLookupFailsTheOrdinaryDialogIsShownWithNoClaim() async throws {
+        let fake = FakeRemoval()
+        fake.inspectFailure = ClientError.notConnected
+        let m = model(fake)
+        await m.open(worktreeId: "wt_feat01")
+        let r = try XCTUnwrap(review(m))
+        XCTAssertNil(r.processNote)
+        XCTAssertTrue(r.canConfirm)
+    }
+}

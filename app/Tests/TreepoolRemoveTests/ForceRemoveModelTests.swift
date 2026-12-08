@@ -142,4 +142,17 @@ final class ForceRemoveModelTests: XCTestCase {
         guard case .finished(.failed(let msg)) = m.phase else { return XCTFail("\(m.phase)") }
         XCTAssertTrue(msg.contains("nothing was changed"))
     }
+
+    /// #165: the "could not check some system processes" line is for the normal removal of a
+    /// clean, settled worktree only. A force removal is never worded that way.
+    func testForceRemovalNeverShowsTheCouldNotCheckProcessesLine() async throws {
+        let m = await opened(try FakeForce(preview: .success(removeReply())))
+        guard case .reviewing(let r) = m.phase else { return XCTFail("\(m.phase)") }
+        XCTAssertNil(r.processNote)
+        var withNote = r
+        withNote.processNote = "Tadpole could not check some system processes."
+        let w = ForceWarning.make(withNote)
+        let all = ([w.headline, w.typePrompt] + w.lines).joined(separator: " ")
+        XCTAssertFalse(all.contains("system processes"), all)
+    }
 }

@@ -68,6 +68,11 @@ final class FakeRemoval: WorktreeRemovalPerformer, @unchecked Sendable {
     var preview: (inout [String: Any]) -> Void = { _ in }
     var final: WorktreeRemoveResult?
     var failure: Error?
+    /// What `worktrees.inspect` answers for the dialog's extra look. Nil: the default answer (none).
+    var inspected: Worktree?
+    var inspectFailure: Error?
+    private var _inspects = 0
+    var inspectCount: Int { lock.withLock { _inspects } }
     private func record(_ d: Bool) { lock.lock(); _calls.append(d); lock.unlock() }
     var dryRuns: [Bool] { lock.lock(); defer { lock.unlock() }; return _calls }
 
@@ -76,6 +81,12 @@ final class FakeRemoval: WorktreeRemovalPerformer, @unchecked Sendable {
         if let failure { throw failure }
         if !dryRun, let final { return final }
         return try golden("worktrees.remove", edit: preview)
+    }
+
+    func inspect(worktreeId: String) async throws -> Worktree? {
+        lock.withLock { _inspects += 1 }
+        if let inspectFailure { throw inspectFailure }
+        return inspected
     }
 }
 
