@@ -27,6 +27,7 @@
 mod attr;
 mod command;
 mod config;
+pub mod launcher;
 mod rev;
 mod status;
 #[cfg(test)]

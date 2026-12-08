@@ -511,7 +511,7 @@ struct Out {
 /// runner takes a crate-private options type, so the few read-only commands the
 /// inspector has no wrapper for (symbolic-ref, reflog, shallow check) go here.
 fn run(git: &Git, cwd: &Path, args: &[&str]) -> Result<Out, std::io::Error> {
-    let out = Command::new(git.program_path())
+    let out = Command::new(git.spawn_path())
         .current_dir(cwd)
         .env_clear()
         .envs(git.child_env())

@@ -1715,7 +1715,7 @@ pub(crate) fn run_git(
     stdin: Option<&[u8]>,
     cancel: Option<&AtomicBool>,
 ) -> Result<RunOut, RunError> {
-    let mut child = Command::new(git.program_path())
+    let mut child = Command::new(git.spawn_path())
         .current_dir(cwd)
         .env_clear()
         .envs(git.child_env())
