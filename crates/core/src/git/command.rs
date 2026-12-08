@@ -210,6 +210,13 @@ impl Git {
         &self.program
     }
 
+    /// The binary to spawn for this handle: [`Git::program_path`], except that
+    /// Apple's `/usr/bin/git` launcher is replaced by the real Git behind it
+    /// when that is provably the same Git (see [`super::launcher`]).
+    pub fn spawn_path(&self) -> &Path {
+        super::launcher::spawn_path(&self.program)
+    }
+
     /// The environment a child gets. Pure: used by `run` and by tests.
     pub(crate) fn child_env(&self) -> Vec<(OsString, OsString)> {
         let base: Vec<(OsString, OsString)> = match &self.base_env {
@@ -281,7 +288,7 @@ impl Git {
         if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
             return Ok(cancelled_before_start());
         }
-        let mut cmd = Command::new(&self.program);
+        let mut cmd = Command::new(self.spawn_path());
         cmd.current_dir(cwd)
             .env_clear()
             .envs(self.child_env())

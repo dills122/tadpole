@@ -7,6 +7,8 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
+use treepool_core::git::launcher;
+
 use crate::config::{config_path, Config, CONFIG_ENV};
 use crate::dispatch::{decide, explain, AddHandler, Decision, Pinned};
 use crate::guard::{Guard, MARKER_ENV};
@@ -77,6 +79,12 @@ pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
         );
     }
 
+    // Apple's /usr/bin/git launcher costs an extra process per call. When the
+    // pinned Git is the launcher, run the real Git behind it (same version, see
+    // `treepool_core::git::launcher`); anything uncertain keeps the pin as is.
+    // Done after the self-check above, once, and used for every Git this run starts.
+    let real_git = launcher::resolve_unverified(&config.real_git);
+
     let explain_on = explain_enabled(std::env::var_os(EXPLAIN_ENV).as_deref());
     let report = Report::default();
     if guard.nested() {
@@ -92,7 +100,7 @@ pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
                 CancelToken::default()
             };
             let pinned = Pinned {
-                real_git: config.real_git.clone(),
+                real_git: real_git.clone(),
                 child_marker: guard.child_marker(),
                 report: report.clone(),
             };
@@ -116,13 +124,13 @@ pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
     }
     // Replaces this process: same argv tail, cwd, stdio and environment, plus
     // the marker. Only returns on failure.
-    let err = Command::new(&config.real_git)
+    let err = Command::new(&real_git)
         .args(&args)
         .env(MARKER_ENV, guard.child_marker())
         .exec();
     fail(
         EXIT_CANNOT_RUN,
-        &format!("cannot run pinned git {}: {err}", config.real_git.display()),
+        &format!("cannot run pinned git {}: {err}", real_git.display()),
     )
 }
 

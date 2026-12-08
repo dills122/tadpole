@@ -300,6 +300,32 @@ fn failing_commands_keep_their_exit_status() {
     assert_same(&["checkout", "no-such-branch"], "");
 }
 
+/// PERF-1: the shim execs the real Git behind Apple's `/usr/bin/git` launcher
+/// when it can prove it is the same Git. Every pass-through below must still
+/// match plain `/usr/bin/git` byte for byte: stdout, stderr and exit status.
+#[test]
+fn pass_through_with_the_resolved_pin_matches_the_launcher_over_a_command_set() {
+    let real = Side::new();
+    let shim = Side::new();
+    let commands: &[&[&str]] = &[
+        &["--version"],
+        &["--exec-path"],
+        &["status", "--porcelain=v2", "--branch"],
+        &["log", "--format=%H %an %s"],
+        &["cat-file", "-p", "HEAD"],
+        &["rev-parse", "--git-dir", "--show-toplevel"],
+        &["config", "--get", "no.such.key"],
+        &["rev-parse", "--verify", "no-such-ref"],
+        &["diff", "--exit-code", "HEAD~9"],
+        &["not-a-git-command"],
+    ];
+    for args in commands {
+        let expected = real.real(&real.repo(), args);
+        let got = shim.shim(&shim.repo(), args);
+        assert_eq!(got, expected, "shim differs from /usr/bin/git for {args:?}");
+    }
+}
+
 #[test]
 fn working_directory_is_preserved() {
     let (_, _, out) = assert_same(&["rev-parse", "--show-prefix"], "sub");
