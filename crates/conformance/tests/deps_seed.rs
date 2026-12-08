@@ -42,10 +42,10 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use treepool_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
-use treepool_core::clone::idle::{is_idle_with_policy, Busy, Idle, IdlePolicy, UnknownReason};
+use treepool_core::clone::idle::{Busy, Idle, UnknownReason};
 use treepool_core::deps::events;
 use treepool_core::deps::pm::{resolve_in_path, CleanEnv, PmCommand, PmOutput, PmRunner};
-use treepool_core::deps::seed::{Engine, IdleCheck, Outcome};
+use treepool_core::deps::seed::{Engine, IdleCheck, Outcome, SystemIdle};
 use treepool_core::deps::stage::Store;
 
 // ---------------------------------------------------------------------------
@@ -396,7 +396,7 @@ impl World {
 /// Whether the real process scan cannot finish **on this host for any directory at all**: the
 /// same call on a fresh empty directory answers `Unknown(Permission)`. Measured on the machine
 /// that built this item: 62 vnode descriptors of the user's own system agents refuse
-/// `proc_pidfdinfo` with `EPERM`, and the policy [`IdlePolicy::IgnoreUnreadableOtherUid`] only
+/// `proc_pidfdinfo` with `EPERM`, and the policy the engine used before FIX-3 (`IgnoreUnreadableOtherUid`) only
 /// ignores other users' processes, so every directory is `Unknown` and the product would
 /// answer `source_busy` for every capture. That is a finding for the product, reported
 /// separately; it is not hidden here.
@@ -405,8 +405,9 @@ fn host_scan_is_incomplete() -> bool {
     *CACHED.get_or_init(|| {
         let d = std::env::temp_dir().join(format!("t1c-idle-probe-{}", std::process::id()));
         fs::create_dir_all(&d).unwrap();
-        let r = is_idle_with_policy(&d, Duration::ZERO, IdlePolicy::IgnoreUnreadableOtherUid);
+        let r = SystemIdle.idle(&d, Duration::ZERO);
         let _ = fs::remove_dir_all(&d);
+        eprintln!("IDLE-PROBE: the product detector on a fresh empty directory answers {r:?}");
         let incomplete = r == Idle::Unknown(UnknownReason::Permission);
         if incomplete {
             eprintln!(
@@ -444,21 +445,19 @@ fn quiet_for(dir: &Path, settle: Duration) -> Idle {
     Idle::Yes
 }
 
-/// The real detector with the product's policy; see [`host_scan_is_incomplete`].
+/// The product's own detector, [`SystemIdle`] (the engine's default); see [`host_scan_is_incomplete`].
 struct HostIdle;
 static HOST_IDLE: HostIdle = HostIdle;
 
 impl IdleCheck for HostIdle {
     fn idle(&self, dir: &Path, settle: Duration) -> Idle {
-        let r = match is_idle_with_policy(dir, settle, IdlePolicy::IgnoreUnreadableOtherUid) {
+        let r = match SystemIdle.idle(dir, settle) {
             Idle::Unknown(UnknownReason::Permission) if host_scan_is_incomplete() => {
                 quiet_for(dir, settle)
             }
             other => other,
         };
-        if r != Idle::Yes {
-            eprintln!("IDLE answer {r:?} (settle {settle:?})");
-        }
+        eprintln!("IDLE answer {r:?} (settle {settle:?})");
         r
     }
 }
