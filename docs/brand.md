@@ -2,7 +2,9 @@
 
 **Status: provisional.** The product name Tadpole was adopted by the owner on 2026-12-06 ([naming.md](naming.md), [brief entry](brief.md#2026-12-06-product-name-tadpole-adopted-and-vocabulary-scope)). The logo and brand kit below were made by the owner with another agent and handed to this repository as a zip (kept outside Git). The **kit's own README names Undercurrent as the official product mark and Pip as an alternate**, and this repository follows that. Whether the owner explicitly confirmed Undercurrent as the app mark is **not recorded anywhere in the repository**: see [Open questions](#5-open-questions-for-the-owner-not-decided-here), item 1. Until the owner confirms, treat the choice as provisional and cheap to reverse (the alternate family is kept in [`brand/alt/`](#4-the-alternate-pip)).
 
-Nothing here is a trademark, licence or availability claim. Name availability is unchecked ([R1b](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#r1b-name-availability-check-owner-task-not-a-worker-item)), and the kit says the same.
+**Licence of these files (owner decision of 2026-12-07 and 2026-12-08, [brief](brief.md#2026-12-08-license-copyright-holder-apple-developer-account-and-open-source)): everything in `docs/brand/` is all rights reserved and is not under the Apache License 2.0 that covers the code.** The Tadpole name, logo and brand kit may not be reused without the owner's permission. The same note is in [NOTICE](../NOTICE). The repository is public; the files can be viewed and the README shows the mark, but viewing is not a licence to reuse them.
+
+Nothing here is a trademark or availability claim. Name availability is unchecked ([R1b](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#r1b-name-availability-check-owner-task-not-a-worker-item)), and the kit says the same.
 
 The kit's README, verbatim, is kept in [brand/README-source.md](brand/README-source.md). It is the source for everything in section 1. It describes the zip layout, so file names in it (`web/…`, `macos/…`) point into the zip, not into this repository; the repository layout is in section 3.
 
@@ -113,7 +115,7 @@ Added to `README.md` in this PR (PR #74, the README rewrite, has merged). It is 
 </p>
 ```
 
-Paths are relative to the repository root. If the README moves, or the image is shown on a docs site, the paths change. The repository is private; the logo becomes public only if the repository does, which is the owner's call (open question 8).
+Paths are relative to the repository root. If the README moves, or the image is shown on a docs site, the paths change. *(Written when the repository was private; it is public now.)* The repository was private; the logo becomes public only if the repository does, which is the owner's call (open question 8).
 
 ## 4. The alternate (Pip)
 
@@ -126,11 +128,11 @@ Kept so the owner can still choose, as SVG masters only (light, dark, black, whi
 1. **Which mark is the app mark?** The kit says Undercurrent is official and Pip an alternate; this repository followed it. Please confirm, or choose Pip, or ask for a different treatment.
 2. **Trademark and name availability.** The kit says the names and branding "have not been checked for trademark or distribution-name availability". Nobody has searched crates.io, Homebrew, GitHub, domains or any trademark register for Tadpole, Undercurrent or Pip. Item R1b is the owner's check ([naming.md](naming.md)). Note that **Undercurrent and Pip are names of the marks only**; no decision uses them as product or feature names, and none should until checked.
 3. **Fonts and licences.** The kit specifies **no typeface** and ships **no wordmark**: the marks are symbols only. The contact sheet is set in a sans-serif face the kit does not name. If a wordmark, website or installer needs type, a font must be chosen and its licence checked. The kit supplies no font files.
-4. **Licence of the assets.** The kit states no licence for the artwork and no copyright holder. It says the imagery is original. The repository has no licence statement for these files either. Who holds the rights, and under what licence they are released with the repository, is undecided. Until then, do not assume the marks are open for reuse, and do not add a licence header to them.
+4. **Licence of the assets.** *Answered 2026-12-08: all rights reserved, see the note at the top and [NOTICE](../NOTICE).* The text below is kept as written and is superseded on the licence question only. The kit states no licence for the artwork and no copyright holder. It says the imagery is original. The repository has no licence statement for these files either. Who holds the rights, and under what licence they are released with the repository, is undecided. Until then, do not assume the marks are open for reuse, and do not add a licence header to them.
 5. **Provenance of the concept images.** The marks were reconstructed "from the selected concept images". The kit does not say how those concept images were made (for example by an image generator, a designer, or a stock source), and this repository cannot tell. If the answer affects copyright or trademark registrability, the owner should confirm it. This worker makes no claim either way.
 6. **Does the app mark need a native check?** The kit says the `.icns` and catalog references were checked structurally but not built in Xcode or viewed on a real Dock or menu bar. The owner (or a human with the running app) should look; see "What remains" above.
 7. **Light or dark terminal art.** A CLI cannot reliably tell whether the terminal background is light or dark. The CLI banner doc defaults to plain ASCII (works on both) unless the user chooses. Does the owner want a setting for this, or ASCII only?
-8. **Scope of use before the availability check.** [naming.md](naming.md) says nothing public may use the name until R1b. The same applies to the marks: this repository is private, but a README logo, a release asset or a website would make them public. The owner decides when.
+8. **Scope of use before the availability check.** [naming.md](naming.md) says nothing public may use the name until R1b. The same applies to the marks: *(Superseded as a fact on 2026-12-08: the repository is public [measured, GitHub API on that date] and the README shows the mark. The name question is answered in the [R1b entry](brief.md#2026-12-07-r1b-answered-the-owner-keeps-the-name-tadpole-and-accepts-the-remaining-risk).)* The text as written: this repository is private, but a README logo, a release asset or a website would make them public. The owner decides when.
 
 ## 6. Plan items
 
