@@ -2,7 +2,7 @@
 
 2026-12-08 · supports [build-output-adapters.md](build-output-adapters.md). **Every row was reached through a web-search result, not by opening the page** (the worker had search and no page fetch). A claim that rests only on a row here is therefore labelled **[documented]** in the design with the words "search snippet" and is the weakest kind of documented claim: it says what the search result's text said, nothing more. Nothing below was run or installed. Repository measurements are in the design and in the gate files, not here.
 
-IDs are local to this file (`B1` to `B20`). They are not in [sources.md](../sources.md) (not an owned path of this item); the orchestrator should register them there. Existing source IDs that the design also uses: S105 to S109 (sccache, the Rust forum thread, Cargo PR 15104, the Rust blog on the build-dir layout, the Cargo build-cache reference), recorded in [sources.md](../sources.md).
+IDs are local to this file (`B1` to `B22`). They are not in [sources.md](../sources.md) (not an owned path of this item); the orchestrator should register them there. Existing source IDs that the design also uses: S105 to S109 (sccache, the Rust forum thread, Cargo PR 15104, the Rust blog on the build-dir layout, the Cargo build-cache reference), recorded in [sources.md](../sources.md).
 
 | ID | URL | What the snippet said (paraphrase) | Used for |
 |---|---|---|---|
@@ -26,5 +26,7 @@ IDs are local to this file (`B1` to `B20`). They are not in [sources.md](../sour
 | B18 | <https://bugs.swift.org/browse/SR-2048> and <https://hive.tuist.dev/forage/items/github-issue/04eab011-c496-4acd-9caa-8df90f50773b> | SwiftPM relocatability was a stated goal; `.build/workspace-state.json` and related files treat paths as absolute | SwiftPM `.build` (4.7) |
 | B19 | <https://forums.swift.org/t/swiftpm-included-with-xcode-16b3-changes-plugin-output-folder-to-destination/73220> | A maintainer says the `.build` layout is an implementation detail that can change without warning | SwiftPM (4.7) |
 | B20 | <https://forums.swift.org/t/swiftpm-package-build-via-xcodebuild-with-specified-derived-data-path/59055/2> | `xcodebuild -derivedDataPath` and SwiftPM's cache location interact | DerivedData (4.7). The way DerivedData folders are named was **not** in any result |
+| B21 | <https://doc.rust-lang.org/stable/nightly-rustc/src/cargo/compiler/fingerprint/dep_info.rs.html#308-343> | Cargo's dep-info filtering drops command-synthesised environment dependencies. **Cited by the PR reviewer; not opened by this worker** | compile-time path use is not tracked (3.2 point 6) |
+| B22 | <https://doc.rust-lang.org/stable/nightly-rustc/src/cargo/workspace/manifest.rs.html#202-214> | Cargo's tracked-metadata list does not include `CARGO_MANIFEST_DIR`; the source notes the analogous `OUT_DIR` relocation problem. **Cited by the PR reviewer; not opened by this worker** | same |
 
 Facts the design uses from background knowledge, **not** from any row above, are labelled **[unverified]** in the design: ccache's `file_clone` option, the NuGet assets file's absolute paths, Xcode's DerivedData folder naming, Cargo's hard-linking of final binaries out of `deps/`, and the Maven layout.
