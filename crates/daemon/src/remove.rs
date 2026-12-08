@@ -63,6 +63,25 @@
 //! - The default idle detector is strict ([`IdlePolicy::Strict`]): on a stock Mac any
 //!   process libproc will not describe makes the answer unknown, and unknown is never
 //!   ready. [`Settings::idle_policy`] selects the relaxed policy; this module does not.
+//!   The one exception is the clean, settled worktree below.
+//!
+//! # Clean and settled worktrees (single removal only)
+//!
+//! Owner decision 2026-12-08 (usability blocker B1). Bulk cleanup stays strict, so on a
+//! stock Mac nothing is ever ready and a person cannot remove a worktree they are done with.
+//! A [`Remover`] built with [`Remover::with_clean_settled_exception`] therefore also offers
+//! removal (still preview, then explicit confirmation, then the same recheck) for a worktree
+//! that is **clean**: no staged, unstaged or untracked change, no conflict, submodule,
+//! secret-looking ignored file or commit at risk (a detached HEAD is at risk), not the main
+//! checkout, not locked. It must also be **idle under the lenient policy**
+//! ([`IdlePolicy::IgnoreUnreadableOtherUid`]): nothing changed inside it within the settle
+//! period, and no process that can be described has its working directory or a file open
+//! inside it. Processes of other users that libproc will not describe are not counted; a
+//! refused process of the caller's own uid, or any other failure, still blocks. The 30-day
+//! inactivity and the merge checks are **not** required on this path. It is never taken by a
+//! remover without the exception ([`Preview::clean_settled`] is then always false), so
+//! `cleanup.*` keeps its rules. A dirty worktree, or one with commits at risk, keeps the
+//! strict behaviour above.
 //! - A branch checked out in the worktree counts as no commit at risk (the branch is kept).
 //!   A detached HEAD always counts as at risk, because this module cannot prove which refs
 //!   reach it.
@@ -83,7 +102,7 @@ use treepool_core::classify::groups::{
     classify, Check, Classification, Evidence, LocalData, Presence, Protections,
 };
 use treepool_core::classify::merge::{self, MergeRequest, TargetSpec};
-use treepool_core::clone::idle::{self, Idle, IdlePolicy};
+use treepool_core::clone::idle::{self, Idle, IdlePolicy, UnknownReason};
 use treepool_core::git::{
     Git, Status, StatusEntry, StatusOptions, UntrackedMode, Worktree, WorktreeHead, REPO_ENV_VARS,
 };
@@ -193,13 +212,17 @@ pub struct Preview {
     pub head: Option<CommitId>,
     pub classification: Classification,
     pub at_risk: AtRisk,
+    /// Removal is offered only because the worktree is clean and settled and no process
+    /// that can be described is using it ([`Remover::with_clean_settled_exception`]); the
+    /// classification alone would not allow it. Always false without the exception.
+    pub clean_settled: bool,
     fingerprint: Fingerprint,
 }
 
 impl Preview {
     /// Whether ordinary removal may be offered. Rechecked at removal.
     pub fn removable(&self) -> bool {
-        self.classification.selectable()
+        self.classification.selectable() || self.clean_settled
     }
 }
 
@@ -279,6 +302,8 @@ struct Gathered {
     evidence: Evidence,
     at_risk: AtRisk,
     ignored_all: Vec<PathBuf>,
+    /// See [`Preview::clean_settled`].
+    clean_settled: bool,
 }
 
 type IdleProbe<'a> = Box<dyn Fn(&Path, Duration, IdlePolicy) -> Idle + 'a>;
@@ -291,6 +316,9 @@ pub struct Remover<'a> {
     settings: Settings,
     clock: &'a dyn Clock,
     idle: IdleProbe<'a>,
+    /// Offer removal of a clean, settled worktree whose only unknown is an unreadable
+    /// process. Off unless the caller asks (single removal does; bulk cleanup does not).
+    clean_settled_exception: bool,
 }
 
 impl<'a> Remover<'a> {
@@ -312,7 +340,17 @@ impl<'a> Remover<'a> {
             settings: Settings::default(),
             clock,
             idle: Box::new(idle::is_idle_with_policy),
+            clean_settled_exception: false,
         }
+    }
+
+    /// Also allows removal of a clean worktree that has settled, when the only thing the
+    /// strict idle check could not do is describe other users' processes. See the module
+    /// docs. For `worktrees.remove` only.
+    #[must_use]
+    pub fn with_clean_settled_exception(mut self) -> Self {
+        self.clean_settled_exception = true;
+        self
     }
 
     #[must_use]
@@ -347,6 +385,7 @@ impl<'a> Remover<'a> {
             head: g.evidence.live_head.clone(),
             classification,
             at_risk: g.at_risk.clone(),
+            clean_settled: g.clean_settled,
             fingerprint: fingerprint(worktree, g),
         }
     }
@@ -361,7 +400,7 @@ impl<'a> Remover<'a> {
             Err(refused) => return Outcome::Refused(refused),
         };
         let classification = classify(&g.evidence);
-        if !classification.selectable() {
+        if !classification.selectable() && !g.clean_settled {
             return Outcome::Refused(Refused::NotReady(classification));
         }
         let changed = differences(&confirm.fingerprint, &fingerprint(worktree, &g));
@@ -410,6 +449,7 @@ impl<'a> Remover<'a> {
             evidence: Evidence::default(),
             at_risk: AtRisk::default(),
             ignored_all: Vec::new(),
+            clean_settled: false,
         };
         let list = match self.git.worktree_list(req.repo_dir) {
             Ok(list) => list,
@@ -435,9 +475,48 @@ impl<'a> Remover<'a> {
             self.gather_activity(&mut g, req, wt);
             self.gather_merge(&mut g, &worktree);
             self.gather_local(&mut g, &worktree);
+            if self.clean_settled_exception {
+                g.clean_settled = self.clean_and_settled(&g, wt);
+            }
         }
         g.registration = Registration::Listed(worktree);
         g
+    }
+
+    /// The clean-and-settled exception (module docs). Reads the evidence already gathered;
+    /// asks the idle detector again, leniently, only when the strict answer was a refusal to
+    /// describe a process.
+    fn clean_and_settled(&self, g: &Gathered, wt: &Path) -> bool {
+        let ev = &g.evidence;
+        let l = &ev.local;
+        let clean = [
+            l.tracked_changes,
+            l.untracked,
+            l.ignored,
+            l.commits_at_risk,
+            l.submodules,
+            l.conflicts,
+        ]
+        .iter()
+        .all(|c| *c == Check::Clear);
+        if !clean
+            || ev.presence != Presence::Present
+            || ev.protections.main_checkout != Check::Clear
+            || ev.protections.locked != Check::Clear
+        {
+            return false;
+        }
+        match ev.idle {
+            Some(Idle::Yes) => true,
+            Some(Idle::Unknown(UnknownReason::Permission)) => {
+                (self.idle)(
+                    wt,
+                    self.settings.settle,
+                    IdlePolicy::IgnoreUnreadableOtherUid,
+                ) == Idle::Yes
+            }
+            _ => false,
+        }
     }
 
     fn gather_activity(&self, g: &mut Gathered, req: &Request<'_>, wt: &Path) {
@@ -1363,5 +1442,246 @@ mod tests {
         let out = confirm_and_remove(&r, &rq);
         assert!(matches!(out, Outcome::Removed(_)), "{out:?}");
         assert!(!wt.exists());
+    }
+
+    // ---- clean and settled: unreadable processes do not block (single removal only) ---
+
+    use std::sync::Mutex;
+    use treepool_core::clone::idle::UnknownReason;
+
+    /// What the strict policy and the lenient one answer, and every call made.
+    struct Probe {
+        strict: Idle,
+        lenient: Idle,
+        calls: Mutex<Vec<(Duration, IdlePolicy)>>,
+    }
+
+    impl Probe {
+        fn new(strict: Idle, lenient: Idle) -> Self {
+            Self {
+                strict,
+                lenient,
+                calls: Mutex::default(),
+            }
+        }
+
+        /// A stock Mac: root-owned processes cannot be described, nothing else is using it.
+        fn unreadable_only() -> Self {
+            Self::new(Idle::Unknown(UnknownReason::Permission), Idle::Yes)
+        }
+
+        fn answer(&self, settle: Duration, policy: IdlePolicy) -> Idle {
+            self.calls.lock().unwrap().push((settle, policy));
+            match policy {
+                IdlePolicy::Strict => self.strict,
+                IdlePolicy::IgnoreUnreadableOtherUid => self.lenient,
+            }
+        }
+
+        fn policies(&self) -> Vec<IdlePolicy> {
+            self.calls.lock().unwrap().iter().map(|c| c.1).collect()
+        }
+    }
+
+    /// A clean worktree on a new branch that is not merged and was active a minute ago:
+    /// not ready by any cleanup rule.
+    fn fresh(fx: &Fx) -> (PathBuf, PathBuf) {
+        let main = fx.repo("main-repo");
+        let wt = fx.linked(&main, "wt-fresh", "fresh");
+        (main, wt)
+    }
+
+    fn recent<'a>(repo: &'a Path, wt: &'a Path) -> Request<'a> {
+        Request {
+            repo_dir: repo,
+            worktree: wt,
+            last_activity: Some(T0 - 60),
+        }
+    }
+
+    fn exception<'a>(fx: &Fx, clk: &'a ManualClock, probe: &'a Probe) -> Remover<'a> {
+        Remover::scrubbed(fx.home(), clk)
+            .with_clean_settled_exception()
+            .with_idle_probe(move |_, settle, policy| probe.answer(settle, policy))
+    }
+
+    #[test]
+    fn clean_settled_worktree_with_only_unreadable_processes_is_removable_after_confirmation() {
+        let fx = Fx::new();
+        let (main, wt) = fresh(&fx);
+        let clk = clock();
+        let probe = Probe::unreadable_only();
+        let r = exception(&fx, &clk, &probe);
+        let rq = recent(&main, &wt);
+
+        let preview = r.preview(&rq).unwrap();
+        // Not ready by the cleanup rules (recent activity, never advanced), yet removable.
+        assert_ne!(preview.classification.group, Group::ReadyToRemove);
+        assert!(preview.clean_settled && preview.removable(), "{preview:?}");
+        assert!(
+            wt.exists() && registered(&fx, &main, &wt),
+            "preview is read-only"
+        );
+
+        let confirm = Confirmation::from_preview(&preview).expect("confirmable");
+        let out = r.remove(&rq, &confirm);
+        assert!(matches!(out, Outcome::Removed(_)), "{out:?}");
+        assert!(!wt.exists() && !registered(&fx, &main, &wt));
+        assert_eq!(
+            fx.git(&main, &["rev-parse", "--verify", "refs/heads/fresh"]),
+            fx.git(&main, &["rev-parse", "main"]),
+            "the branch is kept"
+        );
+        // The settle was handed to both probes, and the lenient one asked only after strict
+        // could not answer.
+        let calls = probe.calls.lock().unwrap().clone();
+        assert!(calls.iter().all(|c| c.0 == DEFAULT_SETTLE), "{calls:?}");
+        assert_eq!(
+            probe.policies()[..2],
+            [IdlePolicy::Strict, IdlePolicy::IgnoreUnreadableOtherUid]
+        );
+    }
+
+    #[test]
+    fn without_the_exception_the_same_worktree_is_refused() {
+        // Bulk cleanup builds its Remover this way: nothing changes for it.
+        let fx = Fx::new();
+        let (main, wt) = fresh(&fx);
+        let clk = clock();
+        let probe = Probe::unreadable_only();
+        let r = Remover::scrubbed(fx.home(), &clk)
+            .with_idle_probe(|_, settle, policy| probe.answer(settle, policy));
+        let rq = recent(&main, &wt);
+        let preview = r.preview(&rq).unwrap();
+        assert!(!preview.clean_settled && !preview.removable());
+        assert!(Confirmation::from_preview(&preview).is_none());
+        assert_eq!(probe.policies(), [IdlePolicy::Strict], "no lenient look");
+        // A confirmation forged from an exception remover is refused too.
+        let probe2 = Probe::unreadable_only();
+        let forged =
+            Confirmation::from_preview(&exception(&fx, &clk, &probe2).preview(&rq).unwrap())
+                .unwrap();
+        assert!(matches!(
+            r.remove(&rq, &forged),
+            Outcome::Refused(Refused::NotReady(_))
+        ));
+        assert!(wt.exists() && registered(&fx, &main, &wt));
+    }
+
+    #[test]
+    fn a_readable_holder_still_blocks() {
+        let fx = Fx::new();
+        let (main, wt) = fresh(&fx);
+        let clk = clock();
+        let rq = recent(&main, &wt);
+        for lenient in [
+            Idle::No(Busy::Cwd { pid: 7 }),
+            Idle::No(Busy::OpenFile { pid: 7 }),
+            Idle::No(Busy::RecentChange),
+        ] {
+            let probe = Probe::new(Idle::Unknown(UnknownReason::Permission), lenient);
+            let r = exception(&fx, &clk, &probe);
+            let preview = r.preview(&rq).unwrap();
+            assert!(!preview.removable(), "{lenient:?}");
+            assert!(Confirmation::from_preview(&preview).is_none());
+        }
+        // Strict already saw a holder: refused, and the lenient policy is not consulted.
+        let probe = Probe::new(Idle::No(Busy::Cwd { pid: 7 }), Idle::Yes);
+        let r = exception(&fx, &clk, &probe);
+        assert!(!r.preview(&rq).unwrap().removable());
+        assert_eq!(probe.policies(), [IdlePolicy::Strict]);
+        assert!(wt.exists() && registered(&fx, &main, &wt));
+    }
+
+    #[test]
+    fn a_same_user_or_other_failure_still_blocks() {
+        // The lenient policy answers Unknown for a refused process of the caller's own
+        // uid and for any non-permission failure; the exception honors that.
+        let fx = Fx::new();
+        let (main, wt) = fresh(&fx);
+        let clk = clock();
+        let rq = recent(&main, &wt);
+        for why in [UnknownReason::Permission, UnknownReason::Other] {
+            let probe = Probe::new(Idle::Unknown(UnknownReason::Permission), Idle::Unknown(why));
+            assert!(!exception(&fx, &clk, &probe)
+                .preview(&rq)
+                .unwrap()
+                .removable());
+        }
+        let probe = Probe::new(Idle::Unknown(UnknownReason::Other), Idle::Yes);
+        assert!(!exception(&fx, &clk, &probe)
+            .preview(&rq)
+            .unwrap()
+            .removable());
+        assert_eq!(probe.policies(), [IdlePolicy::Strict]);
+    }
+
+    #[test]
+    fn dirty_or_unsafe_worktrees_keep_the_strict_behaviour() {
+        let fx = Fx::new();
+        let (main, wt) = fresh(&fx);
+        let clk = clock();
+        let rq = recent(&main, &wt);
+        let probe = Probe::unreadable_only();
+        let r = exception(&fx, &clk, &probe);
+        assert!(
+            r.preview(&rq).unwrap().removable(),
+            "premise: clean is removable"
+        );
+
+        // Untracked file.
+        fs::write(wt.join("notes.txt"), "mine\n").unwrap();
+        assert!(!r.preview(&rq).unwrap().removable());
+        fs::remove_file(wt.join("notes.txt")).unwrap();
+        // Unstaged change to a tracked file.
+        fs::write(wt.join("README"), "changed\n").unwrap();
+        assert!(!r.preview(&rq).unwrap().removable());
+        // Staged change.
+        fx.git(&wt, &["add", "README"]);
+        assert!(!r.preview(&rq).unwrap().removable());
+        fx.git(&wt, &["reset", "-q", "--hard"]);
+        assert!(r.preview(&rq).unwrap().removable());
+
+        // A detached HEAD: its commits may be on no branch.
+        fx.commit_file(&wt, "x.txt", "x\n");
+        fx.git(&wt, &["checkout", "-q", "--detach"]);
+        let p = r.preview(&rq).unwrap();
+        assert!(p.at_risk.detached_head.is_some() && !p.removable());
+        fx.git(&wt, &["checkout", "-q", "fresh"]);
+        assert!(r.preview(&rq).unwrap().removable());
+
+        // A lock, the main checkout.
+        fx.git(&main, &["worktree", "lock", wt.to_str().unwrap()]);
+        assert!(!r.preview(&rq).unwrap().removable());
+        fx.git(&main, &["worktree", "unlock", wt.to_str().unwrap()]);
+        assert!(!r.preview(&recent(&main, &main)).unwrap().removable());
+        assert!(wt.join("x.txt").exists() && registered(&fx, &main, &wt));
+    }
+
+    #[test]
+    fn dirt_after_the_preview_refuses_and_a_moved_head_withdraws() {
+        let fx = Fx::new();
+        let (main, wt) = fresh(&fx);
+        let clk = clock();
+        let rq = recent(&main, &wt);
+        let probe = Probe::unreadable_only();
+        let r = exception(&fx, &clk, &probe);
+        let confirm = Confirmation::from_preview(&r.preview(&rq).unwrap()).unwrap();
+
+        fs::write(wt.join("late.txt"), "new\n").unwrap();
+        let out = r.remove(&rq, &confirm);
+        assert!(
+            matches!(out, Outcome::Refused(Refused::NotReady(_))),
+            "{out:?}"
+        );
+        assert!(wt.join("late.txt").exists() && registered(&fx, &main, &wt));
+        fs::remove_file(wt.join("late.txt")).unwrap();
+
+        fx.commit_file(&wt, "more.txt", "more\n");
+        assert_eq!(
+            r.remove(&rq, &confirm),
+            Outcome::Withdrawn(vec![Changed::Head])
+        );
+        assert!(wt.join("more.txt").exists() && registered(&fx, &main, &wt));
     }
 }

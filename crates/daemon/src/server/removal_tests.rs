@@ -12,11 +12,12 @@ use super::*;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process::Command;
-use treepool_core::clone::idle::Idle;
+use treepool_core::clone::idle::{Idle, IdlePolicy};
 use treepool_core::types::{Capability, Support, VolumeId};
 
 use crate::enroll::Enroller;
 use crate::registry::WorktreeId;
+use crate::server::removal::IdleFn;
 
 const DAY: i64 = 86_400;
 
@@ -101,6 +102,10 @@ impl Sandbox {
     }
 
     fn server(&self) -> Server {
+        self.server_with_idle(Arc::new(|_, _, _| Idle::Yes))
+    }
+
+    fn server_with_idle(&self, idle: IdleFn) -> Server {
         let enroller = Enroller::with_probe(
             treepool_core::git::Git::new().scrubbed(self.home()),
             Box::new(|p| {
@@ -115,7 +120,7 @@ impl Sandbox {
             .with_socket_path(self.root.join("run/t.sock"))
             .with_removal_env(RemovalEnv {
                 git_home: Some(self.home()),
-                idle: Some(Arc::new(|_, _, _| Idle::Yes)),
+                idle: Some(idle),
             })
     }
 
@@ -808,4 +813,235 @@ fn cleanup_offers_and_removes_only_what_is_ready() {
         ),
         "invalid_params"
     );
+}
+
+// ---- clean, settled worktrees on a stock Mac (usability blocker B1) -----------
+
+/// The idle detector as a stock Mac gives it, with the settle clock injected: for the
+/// first `settle` seconds something changed in the worktree; after that the strict policy
+/// cannot describe some root-owned processes (unknown) and the lenient one finds nothing,
+/// unless a describable process holds the worktree.
+struct Detector {
+    elapsed: Arc<std::sync::atomic::AtomicU64>,
+    holder: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Detector {
+    fn new() -> Self {
+        Self {
+            elapsed: Arc::default(),
+            holder: Arc::default(),
+        }
+    }
+
+    fn pass_the_settle(&self) {
+        self.elapsed.store(
+            treepool_core::classify::activity::DEFAULT_SETTLE.as_secs() + 1,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    fn idle_fn(&self) -> IdleFn {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (elapsed, holder) = (self.elapsed.clone(), self.holder.clone());
+        Arc::new(move |_, settle, policy| {
+            assert_eq!(
+                settle,
+                treepool_core::classify::activity::DEFAULT_SETTLE,
+                "the five-minute settle is kept"
+            );
+            if elapsed.load(SeqCst) < settle.as_secs() {
+                return Idle::No(treepool_core::clone::idle::Busy::RecentChange);
+            }
+            match policy {
+                IdlePolicy::Strict => {
+                    Idle::Unknown(treepool_core::clone::idle::UnknownReason::Permission)
+                }
+                IdlePolicy::IgnoreUnreadableOtherUid if holder.load(SeqCst) => {
+                    Idle::No(treepool_core::clone::idle::Busy::Cwd { pid: 42 })
+                }
+                IdlePolicy::IgnoreUnreadableOtherUid => Idle::Yes,
+            }
+        })
+    }
+}
+
+/// Enrolled worktrees were quiet for 40 days; these were active a minute ago, so no
+/// cleanup rule offers them.
+fn active_just_now(server: &Server, ids: &std::collections::BTreeMap<PathBuf, String>) {
+    let mut reg = server.registry();
+    for id in ids.values() {
+        reg.set_last_activity(&WorktreeId::new(id.clone()), Some(repos::now_secs() - 60))
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_clean_settled_worktree_is_removed_after_preview_and_confirmation_like_plain_git() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let fresh = sb.root.join("wts/fresh");
+    sb.add_worktree(&main, &fresh, "fresh");
+    let twin = sb.repo("twin");
+    let twin_fresh = sb.root.join("wts/twin-fresh");
+    sb.add_worktree(&twin, &twin_fresh, "fresh");
+
+    let det = Detector::new();
+    let server = sb.server_with_idle(det.idle_fn());
+    let (repo, ids) = enroll(&server, &main);
+    active_just_now(&server, &ids);
+    let id = &ids[&fresh];
+
+    // Inside the settle period: refused, and the preview says it is changing.
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    assert_eq!(p["preview"]["blockers"], json!(["changing"]));
+    let r = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
+    assert_eq!(r["result"]["status"], "skipped");
+    assert!(fresh.is_dir());
+
+    // Past it: nothing blocks, the preview shows a clean worktree with nothing at risk.
+    det.pass_the_settle();
+    let before = sb.git_state(&main);
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    assert_eq!(p["preview"]["blockers"], json!([]), "{p}");
+    assert_eq!(
+        p["preview"]["local_data"],
+        json!({"staged_files": 0, "unstaged_files": 0, "untracked_files": 0, "ignored_files": 0})
+    );
+    assert_eq!(p["preview"]["commits_at_risk"], 0);
+    assert!(fresh.is_dir());
+    assert_eq!(sb.git_state(&main), before, "a preview changes nothing");
+
+    // Bulk cleanup keeps its rules: this worktree is not offered there.
+    let c = ok(&server, "cleanup.candidates", json!({"repo_id": repo}));
+    let row = c["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["worktree"]["id"] == *id)
+        .unwrap();
+    assert_eq!(row["selectable"], false, "{c}");
+
+    // Confirm: removed, and Git agrees with plain Git on the twin.
+    let r = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
+    assert_eq!(r["result"]["status"], "removed", "{r}");
+    assert_eq!(r["result"]["reason"], Value::Null);
+    assert!(!fresh.exists(), "directory gone");
+    sb.git(&twin, &["worktree", "remove", twin_fresh.to_str().unwrap()]);
+    assert_eq!(sb.git_state(&main), sb.git_state(&twin));
+    assert!(
+        sb.git_state(&main).1.contains(&"fresh".to_owned()),
+        "the branch is kept"
+    );
+    assert_eq!(sb.git(&main, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn the_clean_settled_path_needs_the_kept_review_and_rechecks() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let a = sb.root.join("wts/a");
+    let b = sb.root.join("wts/b");
+    sb.add_worktree(&main, &a, "a");
+    sb.add_worktree(&main, &b, "b");
+    let det = Detector::new();
+    det.pass_the_settle();
+    let server = sb.server_with_idle(det.idle_fn());
+    let (_repo, ids) = enroll(&server, &main);
+    active_just_now(&server, &ids);
+
+    // Never previewed: nothing is deleted, the user previews again.
+    assert_eq!(
+        err_kind(&server, "worktrees.remove", json!({"worktree_id": ids[&a]})),
+        "changed"
+    );
+    assert!(a.is_dir());
+
+    // Previewed, then a file appears: refused, nothing deleted.
+    ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&a], "dry_run": true}),
+    );
+    std::fs::write(a.join("late.txt"), "new\n").unwrap();
+    let r = ok(&server, "worktrees.remove", json!({"worktree_id": ids[&a]}));
+    assert_eq!(r["result"]["status"], "skipped", "{r}");
+    assert!(a.join("late.txt").is_file());
+    std::fs::remove_file(a.join("late.txt")).unwrap();
+
+    // Previewed, then the branch moves: withdrawn, nothing deleted, no retry on that review.
+    ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&a], "dry_run": true}),
+    );
+    std::fs::write(a.join("more.txt"), "more\n").unwrap();
+    sb.git(&a, &["add", "-A"]);
+    sb.git(&a, &["commit", "-q", "-m", "more"]);
+    for _ in 0..2 {
+        assert_eq!(
+            err_kind(&server, "worktrees.remove", json!({"worktree_id": ids[&a]})),
+            "changed"
+        );
+    }
+    assert!(a.join("more.txt").is_file());
+
+    // Previewed, then a process that can be described starts using it: refused.
+    ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&b], "dry_run": true}),
+    );
+    det.holder.store(true, std::sync::atomic::Ordering::SeqCst);
+    let r = ok(&server, "worktrees.remove", json!({"worktree_id": ids[&b]}));
+    assert_eq!(r["result"]["status"], "skipped");
+    assert_eq!(r["result"]["reason"], "unavailable");
+    assert!(b.is_dir());
+
+    // And the preview offers nothing: the strict check cannot say, so it is a blocker.
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&b], "dry_run": true}),
+    );
+    assert_eq!(p["preview"]["blockers"], json!(["unavailable"]));
+}
+
+#[test]
+fn dirty_or_at_risk_worktrees_with_unreadable_processes_are_still_refused() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let dirty = sb.root.join("wts/dirty");
+    let detached = sb.root.join("wts/detached");
+    sb.dirty(&main, &dirty, "dirty");
+    sb.add_worktree(&main, &detached, "detached");
+    sb.git(&detached, &["checkout", "-q", "--detach"]);
+    let det = Detector::new();
+    det.pass_the_settle();
+    let server = sb.server_with_idle(det.idle_fn());
+    let (_repo, ids) = enroll(&server, &main);
+    active_just_now(&server, &ids);
+    let before = sb.git_state(&main);
+
+    for path in [&dirty, &detached] {
+        let id = &ids[path];
+        let p = ok(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": id, "dry_run": true}),
+        );
+        assert_eq!(p["preview"]["blockers"], json!(["unavailable"]), "{p}");
+        let r = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
+        assert_eq!(r["result"]["status"], "skipped", "{r}");
+    }
+    assert!(dirty.join("notes.txt").is_file() && detached.is_dir());
+    assert_eq!(sb.git_state(&main), before);
 }
