@@ -1,0 +1,1 @@
+{"ccache_installed":false,"decision":"SKIPPED: ccache is not installed; nothing was installed, nothing was run","kind":"prerequisite","line":"C-1","searched":["/opt/homebrew/bin","/usr/local/bin","/opt/local/bin","~/.local/bin","/usr/bin"],"tools":[{"installed_at":[],"tool":"ccache"},{"installed_at":[],"tool":"sccache"}],"verdict":null}
