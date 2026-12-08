@@ -963,3 +963,95 @@ fn rebuild_from_a_real_git_fixture_matches_after_database_deletion() {
         .count();
     assert_eq!(missing, 1, "hand-deleted checkout is flagged, not dropped");
 }
+
+// ---- per-repository enrollment date (schema v2) ------------------------------------
+
+#[test]
+fn v2_adds_enrolled_at_and_keeps_every_v1_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("registry.db");
+    // A registry written by a v1 build.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        schema::configure(&conn).unwrap();
+        schema::migrate_up(&conn, &schema::MIGRATIONS, 1).unwrap();
+        assert_eq!(schema::user_version(&conn).unwrap(), 1);
+        conn.execute(
+            "INSERT INTO repository (repo_id, common_dir, primary_path, display_name,
+                volume_id, backend, management, availability)
+             VALUES ('repo_old', x'2f612f2e676974', x'2f61', 'a', 7, 'clone', 'enabled', 'available')",
+            [],
+        )
+        .unwrap();
+    }
+    // The new build opens it: migrated, the row is intact, its date is unknown (NULL).
+    let mut reg = Registry::open(&db).unwrap();
+    assert_eq!(reg.schema_version().unwrap(), schema::LATEST);
+    let repos = reg.repos().unwrap();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0].display_name, "a");
+    assert_eq!(reg.repo_enrolled_at(&repos[0].id).unwrap(), None);
+    // It can be recorded once, and not again.
+    assert!(reg.set_enrolled_at_once(&repos[0].id, 100).unwrap());
+    assert!(!reg.set_enrolled_at_once(&repos[0].id, 200).unwrap());
+    assert_eq!(reg.repo_enrolled_at(&repos[0].id).unwrap(), Some(100));
+}
+
+#[test]
+fn v2_migrates_down_to_v1_and_up_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = open(dir.path());
+    let repo = repo_record("/work/a/.git");
+    reg.upsert_repo(&repo).unwrap();
+    reg.set_enrolled_at_once(&repo.id, 5).unwrap();
+    reg.migrate_down(1).unwrap();
+    assert_eq!(reg.schema_version().unwrap(), 1);
+    assert_eq!(reg.repos().unwrap().len(), 1, "the repository row survives");
+    reg.migrate_up().unwrap();
+    assert_eq!(reg.schema_version().unwrap(), schema::LATEST);
+    assert_eq!(
+        reg.repo_enrolled_at(&repo.id).unwrap(),
+        None,
+        "the date was dropped"
+    );
+}
+
+#[test]
+fn enrolled_at_survives_upsert_pause_resume_and_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = open(dir.path());
+    let mut repo = repo_record("/work/a/.git");
+    reg.upsert_repo(&repo).unwrap();
+    assert_eq!(reg.repo_enrolled_at(&repo.id).unwrap(), None);
+    reg.set_enrolled_at_once(&repo.id, 1_000).unwrap();
+    repo.display_name = "renamed".into();
+    reg.upsert_repo(&repo).unwrap();
+    reg.set_management(&repo.id, Management::Paused).unwrap();
+    reg.set_management(&repo.id, Management::Enabled).unwrap();
+    reg.move_repo(&repo.id, Path::new("/moved/.git"), Path::new("/moved"))
+        .unwrap();
+    assert_eq!(reg.repo_enrolled_at(&repo.id).unwrap(), Some(1_000));
+}
+
+#[test]
+fn removing_a_repository_forgets_its_date_so_a_re_enrollment_starts_a_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = open(dir.path());
+    let repo = repo_record("/work/a/.git");
+    reg.upsert_repo(&repo).unwrap();
+    reg.set_enrolled_at_once(&repo.id, 1_000).unwrap();
+    reg.remove_repo(&repo.id).unwrap();
+    reg.upsert_repo(&repo).unwrap();
+    assert_eq!(reg.repo_enrolled_at(&repo.id).unwrap(), None);
+    assert!(reg.set_enrolled_at_once(&repo.id, 2_000).unwrap());
+    assert_eq!(reg.repo_enrolled_at(&repo.id).unwrap(), Some(2_000));
+}
+
+#[test]
+fn an_unknown_repository_has_no_date_and_cannot_get_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = open(dir.path());
+    let ghost = RepoId::new("repo_ghost");
+    assert_eq!(reg.repo_enrolled_at(&ghost).unwrap(), None);
+    assert!(!reg.set_enrolled_at_once(&ghost, 1).unwrap());
+}

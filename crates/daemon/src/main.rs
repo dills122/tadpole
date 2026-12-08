@@ -9,6 +9,7 @@ mod deps_report;
 #[allow(dead_code)] // confirm_move and allows_new_work are not exposed over RPC yet.
 mod enroll;
 mod force;
+mod install_epoch;
 #[allow(dead_code)] // Not wired into repos.remove yet; tests use it.
 mod leave;
 #[allow(dead_code)] // read is for tests and the shim; the daemon only writes.
@@ -102,8 +103,19 @@ fn prepare(
     {
         server::ensure_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let registry = registry::Registry::open(&config.database)
+    // Taken before the open creates the file: an upgrade from a build that recorded no
+    // install date dates it from the registry's own age, not from the upgrade.
+    let prior_birth = install_epoch::db_birth(&config.database);
+    let mut registry = registry::Registry::open(&config.database)
         .map_err(|e| format!("registry {}: {e}", config.database.display()))?;
+    // The install date is set once, at the first start ever, and never changes (item
+    // INSTALL-EPOCH). Failing to record it only means today's behavior, so it is not fatal.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    if let Err(e) = install_epoch::ensure(&config.database, &mut registry, now, prior_birth) {
+        eprintln!("treepoold: install date not recorded: {e}");
+    }
     Ok((listener, registry))
 }
 
@@ -120,7 +132,10 @@ fn run(config: Config) -> Result<(), String> {
     // backend finishes or rolls back from the journal and the disk, and keeps what it
     // cannot prove safe to remove. One line of counts is logged if anything happened.
     recovery::at_startup(&registry, &treepool_core::git::Git::new());
-    let server = server::Server::new(registry).with_socket_path(socket);
+    let server = server::Server::new(registry)
+        .with_socket_path(socket.clone())
+        .with_epochs_file(install_epoch::export_path(&socket));
+    server.export_epochs();
     // Make every repository's shim marker agree with the registry before serving.
     let failed = server.sync_markers();
     if failed > 0 {

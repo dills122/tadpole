@@ -341,6 +341,26 @@ pub struct Enroller {
     git: Git,
     probe: ProbeFn,
     backend: BackendId,
+    /// Epoch seconds "now", for the enrollment date. Replaced in tests.
+    clock: ClockFn,
+}
+
+type ClockFn = Box<dyn Fn() -> i64 + Send + Sync>;
+
+#[cfg(not(test))]
+fn system_clock() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+}
+
+/// In unit tests every enrollment is dated the epoch unless a test sets a clock
+/// ([`Enroller::with_clock`]): a fixture that makes worktrees just before it enrolls them
+/// would otherwise flip on a second boundary, because those worktrees now predate the
+/// repository's cutoff.
+#[cfg(test)]
+fn system_clock() -> i64 {
+    0
 }
 
 impl Enroller {
@@ -355,7 +375,15 @@ impl Enroller {
             git,
             probe,
             backend: BackendId::new("clone"),
+            clock: Box::new(system_clock),
         }
+    }
+
+    /// Use `clock` (epoch seconds) for the enrollment date.
+    #[cfg(test)]
+    pub fn with_clock(mut self, clock: ClockFn) -> Self {
+        self.clock = clock;
+        self
     }
 
     fn defaults(&self) -> RebuildDefaults {
@@ -463,6 +491,10 @@ impl Enroller {
         })?;
         reg.apply_facts(&GitFacts { repos: vec![facts] }, &self.defaults())?;
         reg.set_management(&id, Management::Enabled)?;
+        // "Managed since": the first enrollment of this repository. A release deletes the
+        // row, so enrolling the same repository again starts a new date; pause, resume and
+        // a repeated enroll leave it alone. Worktrees older than this are not Tadpole's.
+        reg.set_enrolled_at_once(&id, (self.clock)())?;
         let repo = reg
             .repo(&id)?
             .ok_or(EnrollError::RepoNotFound { repo: id })?;

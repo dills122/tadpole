@@ -669,6 +669,8 @@ pub struct Server {
     /// The attention list last published, to tell a change from no change (repos.rs).
     /// `None` until first looked at, which counts as an empty list.
     attention: Arc<Mutex<Option<Vec<Value>>>>,
+    /// Where the read-only dates file for the CLI goes, if anywhere (install_epoch.rs).
+    epochs_file: Option<PathBuf>,
     /// How removal and cleanup run, and the force reviews they keep (removal.rs).
     removal: removal::RemovalState,
     next_conn: Mutex<u64>,
@@ -701,6 +703,7 @@ impl Server {
             observed: Arc::default(),
             live: std::sync::OnceLock::new(),
             attention: Arc::default(),
+            epochs_file: None,
             removal: removal::RemovalState::default(),
             next_conn: Mutex::new(1),
             queue,
@@ -723,6 +726,13 @@ impl Server {
     #[allow(dead_code)] // Used by tests; the daemon binary takes the default.
     pub fn with_removal_env(mut self, env: RemovalEnv) -> Self {
         self.removal = removal::RemovalState::with_env(env);
+        self
+    }
+
+    /// Keep the read-only dates file at `path` up to date (see `install_epoch::export`).
+    #[must_use]
+    pub fn with_epochs_file(mut self, path: PathBuf) -> Self {
+        self.epochs_file = Some(path);
         self
     }
 

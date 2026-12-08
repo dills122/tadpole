@@ -16,6 +16,7 @@ use treepool_core::types::{
 };
 
 use crate::enroll::{EnrollOutcome, Enroller};
+use crate::install_epoch;
 use crate::marker::{self, Marker};
 use crate::reconcile::Reconciler;
 use crate::registry::{RepoRecord, WorktreeRecord};
@@ -329,6 +330,233 @@ fn classify_table() {
         Some(C::Missed),
         "a worktree that lost its marker is no longer evidenced as managed"
     );
+}
+
+#[test]
+fn classify_table_for_a_worktree_created_before_the_install() {
+    use Coverage as C;
+    let on = Some(Marker::Enabled);
+    let shim = Origin::Shim { op: "o".into() };
+    let c =
+        |o: &Origin, cur, m| classify_legacy(o, cur, m, Some(install_epoch::Legacy::BeforeInstall));
+    let legacy = Some((C::Unmanaged, Why::CreatedBeforeInstall));
+
+    assert_eq!(c(&Origin::FoundLater, C::Unknown, on), legacy);
+    assert_eq!(
+        c(&Origin::FoundLater, C::Unknown, None),
+        legacy,
+        "no marker needed"
+    );
+    assert_eq!(
+        c(&Origin::FoundLater, C::Missed, on),
+        legacy,
+        "an earlier miss is withdrawn"
+    );
+    assert_eq!(
+        c(&Origin::FoundLater, C::Unmanaged, on),
+        None,
+        "already unmanaged: nothing to change"
+    );
+    // Evidence still wins: a worktree the shim made is managed whatever its age.
+    assert_eq!(c(&shim, C::Unknown, on).map(|x| x.0), Some(C::Managed));
+    assert_eq!(
+        c(&Origin::Primary, C::Unknown, on).map(|x| x.1),
+        Some(Why::PrimaryCheckout)
+    );
+    assert_eq!(c(&Origin::Unknown, C::Missed, on), None);
+}
+
+// ---- the install date (owner spec 2026-12-08) --------------------------------------
+
+fn now_s() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+#[test]
+fn a_worktree_made_before_the_install_date_is_unmanaged_not_missed() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    let old = sb.bypass(&main, "wts/old", "old");
+    // Tadpole was "installed" an hour after plain Git made it.
+    reg.set_installed_at_once(now_s() + 3600).unwrap();
+
+    let changes = sb.pass(&mut reg);
+
+    assert_eq!(row_at(&reg, &repo, &old).coverage, Coverage::Unmanaged);
+    assert!(changes.iter().all(|c| c.to != Coverage::Missed));
+    assert!(changes
+        .iter()
+        .any(|c| c.why == Why::CreatedBeforeInstall && c.worktree == row_at(&reg, &repo, &old).id));
+    assert!(sb.pass(&mut reg).is_empty(), "idempotent");
+}
+
+#[test]
+fn a_worktree_made_after_the_install_date_is_missed_as_before() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    reg.set_installed_at_once(now_s() - 3600).unwrap();
+    let fresh = sb.bypass(&main, "wts/fresh", "fresh");
+    sb.pass(&mut reg);
+    assert_eq!(row_at(&reg, &repo, &fresh).coverage, Coverage::Missed);
+}
+
+#[test]
+fn with_no_install_date_nothing_changes() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    let wt = sb.bypass(&main, "wts/wt", "wt");
+    assert_eq!(reg.installed_at().unwrap(), None);
+    sb.pass(&mut reg);
+    assert_eq!(row_at(&reg, &repo, &wt).coverage, Coverage::Missed);
+}
+
+#[test]
+fn a_miss_recorded_before_the_date_was_known_is_withdrawn_for_an_old_worktree() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    let old = sb.bypass(&main, "wts/old", "old");
+    sb.pass(&mut reg);
+    assert_eq!(row_at(&reg, &repo, &old).coverage, Coverage::Missed);
+    // The upgrade records the date; the next pass clears the old miss.
+    reg.set_installed_at_once(now_s() + 3600).unwrap();
+    sb.pass(&mut reg);
+    assert_eq!(row_at(&reg, &repo, &old).coverage, Coverage::Unmanaged);
+}
+
+#[test]
+fn a_worktree_the_shim_made_is_managed_whatever_the_date_says() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    let through = sb.through_shim(&main, "wts/through", "through");
+    // A clock set far into the future at install: the date is later than everything.
+    reg.set_installed_at_once(now_s() + 10 * 365 * 86_400)
+        .unwrap();
+    sb.pass(&mut reg);
+    assert_eq!(row_at(&reg, &repo, &through).coverage, Coverage::Managed);
+}
+
+#[test]
+fn a_clock_set_back_after_install_does_not_hide_a_new_miss() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    // The date was recorded long ago; "now" on the disk is much later than it, whatever
+    // the clock reads today.
+    reg.set_installed_at_once(1_000).unwrap();
+    let wt = sb.bypass(&main, "wts/wt", "wt");
+    sb.pass(&mut reg);
+    assert_eq!(row_at(&reg, &repo, &wt).coverage, Coverage::Missed);
+}
+
+#[test]
+fn each_repository_has_its_own_cutoff_and_a_worktree_between_the_dates_is_legacy() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let (ma, mb) = (sb.repo("a"), sb.repo("b"));
+    let (ra, rb) = (sb.enroll(&mut reg, &ma), sb.enroll(&mut reg, &mb));
+    enabled(&ra);
+    enabled(&rb);
+    let (wa, wb) = (
+        sb.bypass(&ma, "wts/a1", "a1"),
+        sb.bypass(&mb, "wts/b1", "b1"),
+    );
+    // Installed an hour ago, so both worktrees are newer than the install. Repository A
+    // was added before they were made; repository B only an hour from now.
+    reg.set_installed_at_once(now_s() - 3600).unwrap();
+    set_enrolled(&mut reg, &ra, now_s() - 1800);
+    set_enrolled(&mut reg, &rb, now_s() + 3600);
+
+    let changes = sb.pass(&mut reg);
+
+    assert_eq!(row_at(&reg, &ra, &wa).coverage, Coverage::Missed);
+    assert_eq!(row_at(&reg, &rb, &wb).coverage, Coverage::Unmanaged);
+    let why = changes
+        .iter()
+        .find(|c| c.worktree == row_at(&reg, &rb, &wb).id)
+        .unwrap()
+        .why;
+    assert_eq!(why, Why::CreatedBeforeRepository, "newer than the install");
+}
+
+#[test]
+fn a_worktree_older_than_the_install_reads_before_install_whatever_the_repository_says() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("a");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    let wt = sb.bypass(&main, "wts/a1", "a1");
+    reg.set_installed_at_once(now_s() + 3600).unwrap();
+    set_enrolled(&mut reg, &repo, now_s() + 7200);
+    let changes = sb.pass(&mut reg);
+    assert_eq!(
+        changes
+            .iter()
+            .find(|c| c.worktree == row_at(&reg, &repo, &wt).id)
+            .unwrap()
+            .why,
+        Why::CreatedBeforeInstall
+    );
+}
+
+#[test]
+fn an_enrollment_date_earlier_than_the_install_changes_nothing() {
+    // A clock that was wrong when the repository was added: the install date still rules.
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("a");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    let wt = sb.bypass(&main, "wts/a1", "a1");
+    reg.set_installed_at_once(now_s() + 3600).unwrap();
+    set_enrolled(&mut reg, &repo, 10);
+    sb.pass(&mut reg);
+    assert_eq!(row_at(&reg, &repo, &wt).coverage, Coverage::Unmanaged);
+}
+
+#[test]
+fn an_unknown_enrollment_date_leaves_the_install_date_alone() {
+    let sb = Sandbox::new();
+    let mut reg = sb.registry();
+    let main = sb.repo("a");
+    let repo = sb.enroll(&mut reg, &main);
+    enabled(&repo);
+    let wt = sb.bypass(&main, "wts/a1", "a1");
+    reg.set_installed_at_once(now_s() - 3600).unwrap();
+    // The date is forgotten (a v1 or rebuilt row).
+    clear_enrolled(&mut reg, &repo);
+    sb.pass(&mut reg);
+    assert_eq!(row_at(&reg, &repo, &wt).coverage, Coverage::Missed);
+}
+
+/// The enrollment date can be recorded once; tests that need a chosen one clear it first.
+fn set_enrolled(reg: &mut Registry, repo: &RepoRecord, at: i64) {
+    clear_enrolled(reg, repo);
+    assert!(reg.set_enrolled_at_once(&repo.id, at).unwrap());
+}
+
+fn clear_enrolled(reg: &mut Registry, repo: &RepoRecord) {
+    reg.clear_enrolled_at_for_test(&repo.id);
 }
 
 // ---- the counting window ---------------------------------------------------------
