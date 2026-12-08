@@ -70,14 +70,14 @@ public struct MenuBarContentView: View {
     /// One screen at a time. A dialog replaces the list inline, so it is still there if the
     /// menu bar window closes and opens again.
     @ViewBuilder private var content: some View {
-        if model.repoDialog.isOpen {
+        if model.popoverRepoDialogOpen {
             Divider()
             // Height-bounded so a long review (coverage, alternatives) scrolls instead of
             // being clipped inside the 320-point menu bar window; the buttons stay reachable.
             BoundedScroll(maxHeight: Self.maxScrollHeight) {
                 RepoDialogView(model: model.repoDialog).frame(maxWidth: .infinity, alignment: .leading)
             }
-        } else if model.removeFlow.isOpen {
+        } else if model.popoverRemoveFlowOpen {
             Divider()
             BoundedScroll(maxHeight: Self.maxScrollHeight) {
                 RemoveFlowView(flow: model.removeFlow).frame(maxWidth: .infinity, alignment: .leading)
@@ -154,6 +154,8 @@ public struct MenuBarContentView: View {
                 }
                 Text("Tadpole").font(.title3.bold())
             }
+            // Item UI-1: the way into the main window. UI-2 rebuilds the rest of this popover.
+            OpenTadpoleButton(model: model)
             if let banner = model.banner {
                 ConnectionBannerView(banner: banner) { action in
                     switch action {
@@ -173,7 +175,7 @@ public struct MenuBarContentView: View {
                     .font(.callout)
                 if let attention = StatusSummary.attention(count: status.attention.count) {
                     // The list lives on the settings screen, so on the main screens the line opens it.
-                    if model.showingCoverage || model.repoDialog.isOpen || model.removeFlow.isOpen || model.settings != nil {
+                    if model.showingCoverage || model.popoverRepoDialogOpen || model.popoverRemoveFlowOpen || model.settings != nil {
                         Label(attention, systemImage: "bell.badge").font(.callout)
                     } else {
                         Button { Task { await model.openSettings() } } label: {
@@ -183,13 +185,13 @@ public struct MenuBarContentView: View {
                         .font(.callout)
                     }
                 }
-                if !model.showingCoverage, !model.repoDialog.isOpen, !model.removeFlow.isOpen, model.settings == nil {
+                if !model.showingCoverage, !model.popoverRepoDialogOpen, !model.popoverRemoveFlowOpen, model.settings == nil {
                     Button { model.showCoverage(true) } label: { Label("Launcher coverage", systemImage: "checkmark.shield") }
                         .buttonStyle(.link)
                 }
             }
             // Outside the status check: with the service down, settings still shows why.
-            if !model.showingCoverage, !model.repoDialog.isOpen, !model.removeFlow.isOpen, model.settings == nil {
+            if !model.showingCoverage, !model.popoverRepoDialogOpen, !model.popoverRemoveFlowOpen, model.settings == nil {
                 Button { Task { await model.openSettings() } } label: {
                     Label("Settings and attention", systemImage: "gearshape")
                 }
@@ -212,26 +214,36 @@ public struct MenuBarContentView: View {
 /// and registrar; tests build `AppModel` with fakes and never create a scene.
 public struct TreepoolMenuBarScene: Scene {
     let model: AppModel
+    let lifecycle: WindowLifecycle?
 
-    public init(model: AppModel) { self.model = model }
+    /// `lifecycle` is nil in tests that build the scene without a window; the popover then has
+    /// no "Open Tadpole" button and the first-launch rule does nothing.
+    public init(model: AppModel, lifecycle: WindowLifecycle? = nil) {
+        self.model = model
+        self.lifecycle = lifecycle
+    }
 
     public var body: some Scene {
         MenuBarExtra {
-            MenuBarContentView(model: model)
+            MenuBarContentView(model: model).environment(\.windowLifecycle, lifecycle)
         } label: {
-            switch model.connection {
-            case .connected, .connecting, .idle:
-                // Template image: the system tints it for light, dark and selected states.
-                // Falls back to the old symbol if the resource cannot be loaded.
-                if let mark = BrandImages.menuBarTemplate() {
-                    Image(nsImage: mark)
-                } else {
-                    Image(systemName: "tree")
-                }
-            case .registryUnavailable, .incompatible, .daemonDown:
-                Image(systemName: "exclamationmark.triangle")
-            }
+            FirstLaunchWindowHook(model: model, lifecycle: lifecycle) { iconLabel }
         }
         .menuBarExtraStyle(.window)
+    }
+
+    @ViewBuilder private var iconLabel: some View {
+        switch model.connection {
+        case .connected, .connecting, .idle:
+            // Template image: the system tints it for light, dark and selected states.
+            // Falls back to the old symbol if the resource cannot be loaded.
+            if let mark = BrandImages.menuBarTemplate() {
+                Image(nsImage: mark)
+            } else {
+                Image(systemName: "tree")
+            }
+        case .registryUnavailable, .incompatible, .daemonDown:
+            Image(systemName: "exclamationmark.triangle")
+        }
     }
 }

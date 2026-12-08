@@ -1,0 +1,128 @@
+import AppKit
+import SwiftUI
+
+/// The three things the app does to its own activation. The real one talks to `NSApplication`;
+/// tests use a fake, because a test must never change the Dock icon of the machine it runs on.
+@MainActor
+public protocol ActivationControlling: AnyObject {
+    /// Dock icon and menu bar of a normal app (while a Tadpole window is open).
+    func setRegular()
+    /// Menu bar icon only (no Dock icon, no app menu).
+    func setAccessory()
+    func activate()
+}
+
+@MainActor
+public final class NSAppActivation: ActivationControlling {
+    public init() {}
+    public func setRegular() { NSApplication.shared.setActivationPolicy(.regular) }
+    public func setAccessory() { NSApplication.shared.setActivationPolicy(.accessory) }
+    public func activate() { NSApplication.shared.activate() }
+}
+
+/// The main window's life as seen by the menu bar app (docs/design/app-ui.md 4.11, owner
+/// decision section 6 item 1): the Dock icon exists only while a Tadpole window is open.
+///
+/// Everything here is [unverified] on a real Mac: no worker can click or screenshot. The
+/// order of events is tested with a fake `ActivationControlling`; whether macOS 26 really
+/// shows and hides the Dock icon and opens the window is for docs/usability/ui-1-click-check.md.
+@MainActor
+public final class WindowLifecycle {
+    private let activation: ActivationControlling
+    private let launchGrace: Duration
+    private let now: @MainActor () -> ContinuousClock.Instant
+    private let startedAt: ContinuousClock.Instant
+    private var requested = false
+    private var open: Set<ObjectIdentifier> = []
+
+    public init(
+        activation: ActivationControlling, launchGrace: Duration = .seconds(2),
+        now: @escaping @MainActor () -> ContinuousClock.Instant = { .now }
+    ) {
+        self.activation = activation
+        self.launchGrace = launchGrace
+        self.now = now
+        self.startedAt = now()
+    }
+
+    public var openWindowCount: Int { open.count }
+
+    public func isTadpoleWindow(_ window: NSWindow) -> Bool { open.contains(ObjectIdentifier(window)) }
+
+    /// Something asked for the window on purpose (a button, a command or the first-launch rule).
+    public func noteOpenRequested() { requested = true }
+
+    /// Opens the window the way one author reports working on macOS 15 (docs/design/app-ui.md 4.11
+    /// item 2): the regular activation policy, a short wait, the open call, then activate.
+    public func present(delay: Duration = .milliseconds(100), open: @MainActor () -> Void) async {
+        noteOpenRequested()
+        activation.setRegular()
+        if delay > .zero { try? await Task.sleep(for: delay) }
+        open()
+        activation.activate()
+    }
+
+    /// A Tadpole window came on screen. Returns false when nobody asked for it and the app has
+    /// only just launched: macOS presents a `Window` scene at launch (and may restore one), but
+    /// the window opens at launch only when no repository is enrolled. The caller closes it.
+    public func windowAppeared(_ window: NSWindow) -> Bool {
+        if !requested && now() - startedAt < launchGrace { return false }
+        if open.insert(ObjectIdentifier(window)).inserted { activation.setRegular() }
+        return true
+    }
+
+    /// A Tadpole window closed. When it was the last one the Dock icon goes away; the app
+    /// keeps running with only its menu bar icon.
+    public func windowClosed(_ window: NSWindow) {
+        guard open.remove(ObjectIdentifier(window)) != nil else { return }
+        if open.isEmpty { activation.setAccessory() }
+    }
+}
+
+/// Closing the menu bar popover when the window opens (docs/design/app-ui.md 4.11 item 4).
+/// SwiftUI has no call for it. Best effort: hide the panel that was key when the button was
+/// clicked. [unverified] If the popover stays open on a real Mac, the planned fallback is an
+/// `NSStatusItem` plus an `NSPopover`, which can be closed from code.
+@MainActor
+public enum PopoverDismisser {
+    /// Only a panel that is not a Tadpole window: the menu bar extra window is a panel, the main
+    /// window is not, and it must never be hidden by this.
+    public static func shouldDismiss(_ window: NSWindow?, isTadpoleWindow: Bool) -> Bool {
+        guard let window, !isTadpoleWindow else { return false }
+        return window is NSPanel
+    }
+
+    public static func dismiss(_ window: NSWindow?, lifecycle: WindowLifecycle) {
+        guard let window,
+              shouldDismiss(window, isTadpoleWindow: lifecycle.isTadpoleWindow(window)) else { return }
+        window.orderOut(nil)
+    }
+}
+
+/// Opens the main window on a section. The section is chosen before the window appears, so it
+/// lands in the right place.
+@MainActor
+public enum TadpoleWindow {
+    public static func show(
+        model: AppModel, lifecycle: WindowLifecycle, section: MainSection?, popover: NSWindow?,
+        delay: Duration = .milliseconds(100), open: @MainActor () -> Void
+    ) async {
+        // Refused while a cleanup removal runs: the window then opens on the cleanup screen.
+        if let section { model.navigate(to: section) }
+        await lifecycle.present(delay: delay, open: open)
+        PopoverDismisser.dismiss(popover, lifecycle: lifecycle)
+    }
+}
+
+private struct WindowLifecycleKey: EnvironmentKey {
+    static let defaultValue: WindowLifecycle? = nil
+}
+
+extension EnvironmentValues {
+    /// Nil in tests and in a popover built without a window scene; the "Open Tadpole" button
+    /// then does not appear.
+    public var windowLifecycle: WindowLifecycle? {
+        get { self[WindowLifecycleKey.self] }
+        set { self[WindowLifecycleKey.self] = newValue }
+    }
+}
