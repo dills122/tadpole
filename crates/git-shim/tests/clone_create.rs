@@ -1122,9 +1122,29 @@ fn a_failure_after_the_work_began_is_reported_and_never_rerun_by_plain_git() {
     assert!(out.stdout.is_empty(), "{out:?}");
     assert!(out.stderr.starts_with("fatal: "), "{out:?}");
     assert!(out.stderr.contains("Tadpole"), "{out:?}");
+    // The message says what failed: the Git command, its status and its words.
+    assert!(
+        out.stderr
+            .contains("git checkout-index exited 1: fatal: injected failure"),
+        "the cause must be in the message: {out:?}"
+    );
+    assert!(out.stderr.contains("treepool doctor"), "{out:?}");
     assert!(
         !out.stderr.contains("first commit subject") && !out.stderr.contains("a.txt"),
         "no file names or contents in the message: {out:?}"
+    );
+    // The spool's `failed` event carries the same cause.
+    let failed: Vec<_> = twin
+        .shim
+        .spool()
+        .into_iter()
+        .filter(|e| e["kind"] == "failed")
+        .collect();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        str_of(&failed[0], "cause")
+            .contains("git checkout-index exited 1: fatal: injected failure"),
+        "{failed:?}"
     );
     // The unfinished worktree is kept, journaled and visibly pending; real Git
     // did not run a second time over it.
@@ -1145,6 +1165,87 @@ fn a_failure_after_the_work_began_is_reported_and_never_rerun_by_plain_git() {
         adds, 1,
         "plain `worktree add` must have run once, to register"
     );
+}
+
+/// The next creation in the repository settles what the failed one left: the
+/// unfinished worktree is completed (managed, clean), its record is gone and
+/// the new creation proceeds. Nobody runs a command.
+#[test]
+fn the_next_creation_settles_an_unfinished_one_in_the_same_repository() {
+    let twin = Twin::new();
+    twin.enable();
+    wrapper_git(&twin.shim, 0, "checkout-index");
+    let first = twin.shim.root.join("first");
+    let out = twin.shim.run(
+        SHIM,
+        &twin.shim.repo(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "one",
+            first.to_str().unwrap(),
+            &twin.shim.head,
+        ],
+        &[],
+    );
+    assert_eq!(out.code, Some(128), "{out:?}");
+    assert_eq!(twin.shim.op_records().len(), 1);
+    // The cause is kept for `doctor`.
+    let causes: Vec<_> = fs::read_dir(twin.shim.common().join("treepool/failures"))
+        .unwrap()
+        .collect();
+    assert_eq!(causes.len(), 1);
+
+    // Git works again.
+    fs::write(
+        twin.shim.root.join("shim.conf"),
+        format!("real_git = {REAL_GIT}\n"),
+    )
+    .unwrap();
+    let second = twin.shim.root.join("second");
+    let out = twin.shim.run(
+        SHIM,
+        &twin.shim.repo(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "two",
+            second.to_str().unwrap(),
+            &twin.shim.head,
+        ],
+        &[],
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert!(
+        twin.shim.op_records().is_empty(),
+        "nothing is left to settle"
+    );
+    assert!(
+        !twin
+            .shim
+            .common()
+            .join("treepool/failures")
+            .read_dir()
+            .unwrap()
+            .any(|_| true),
+        "the cause went with the operation"
+    );
+    for wt in [&first, &second] {
+        assert_eq!(
+            twin.shim.coverage(wt).unwrap(),
+            Coverage::Managed,
+            "{}",
+            wt.display()
+        );
+        assert_eq!(twin.shim.git_in(wt, &["status", "--porcelain"]).stdout, "");
+    }
+    let listed = twin
+        .shim
+        .git_in(&twin.shim.repo(), &["worktree", "list"])
+        .stdout;
+    assert_eq!(listed.lines().count(), 3, "{listed}");
 }
 
 fn run_killed_at(n: u32, signal: libc::c_int) {

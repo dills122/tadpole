@@ -693,6 +693,7 @@ pub fn doctor(
                 }
             });
             checks.push(marker_check(&repos));
+            checks.push(unfinished_check(&repos));
         }
         Err(e) => checks.push(Check {
             name: "repositories",
@@ -783,8 +784,124 @@ fn marker_check(repos: &[Value]) -> Check {
     }
 }
 
+/// Is a worktree creation stopped half-way in any available repository? Read from
+/// the repository's own records, so it works with the service in any state. Tadpole
+/// settles such a creation by itself; this says so, says what stopped it and says
+/// how to have it done now.
+fn unfinished_check(repos: &[Value]) -> Check {
+    let mut lines = Vec::new();
+    let mut checked = 0;
+    for repo in repos {
+        if str_of(repo, "availability") != "available" {
+            continue;
+        }
+        checked += 1;
+        let name = str_of(repo, "display_name");
+        for u in treepool_core::clone::recovery::unfinished_creations(Path::new(str_of(
+            repo,
+            "common_dir",
+        ))) {
+            lines.push(format!(
+                "{name}: creating {} did not finish (operation {}{}). Tadpole finishes it, \
+                 or takes it back without touching anything of yours, the next time a worktree \
+                 is created in this repository or the service starts. To have it done now run \
+                 `treepool service stop` and then `treepool service start`",
+                u.worktree.display(),
+                u.op_id,
+                u.cause
+                    .map(|c| format!("; it stopped because: {c}"))
+                    .unwrap_or_default()
+            ));
+        }
+    }
+    if lines.is_empty() {
+        Check::pass(
+            "unfinished",
+            format!("no half-made worktree in {checked} repository(ies)"),
+        )
+    } else {
+        Check::warn("unfinished", lines.join("\n        "))
+    }
+}
+
 pub fn coverage(client: &Client) -> Result<Output, CliError> {
     let result = client.call("diagnostics.status", json!({}))?;
     let text = render::coverage_report(&result);
     Ok(Output::ok(result, text))
+}
+
+#[cfg(test)]
+mod unfinished_tests {
+    use super::*;
+
+    fn repo(common: &Path) -> Value {
+        json!({"availability": "available", "display_name": "demo", "common_dir": common})
+    }
+
+    #[test]
+    fn a_creation_a_dead_process_left_is_reported_with_its_cause_and_the_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let common = tmp.path();
+        let state = common.join("treepool");
+        std::fs::create_dir_all(state.join("ops")).unwrap();
+        std::fs::create_dir_all(state.join("failures")).unwrap();
+        // The owner's process id does not exist.
+        let op = "3fffffe-18ef60addf1c93f0-0";
+        std::fs::write(
+            state.join("ops").join(op),
+            b"worktree\0/w/treepool-159\0staging\0/w/.treepool-stage-x\0kind\0create\0",
+        )
+        .unwrap();
+        std::fs::write(
+            state.join("failures").join(op),
+            "git worktree exited 255: fatal: cannot lock ref",
+        )
+        .unwrap();
+        let c = unfinished_check(&[repo(common)]);
+        assert_eq!(c.status, "warn");
+        assert!(
+            c.detail
+                .contains("demo: creating /w/treepool-159 did not finish"),
+            "{}",
+            c.detail
+        );
+        assert!(c.detail.contains(op), "{}", c.detail);
+        assert!(c.detail.contains("cannot lock ref"), "{}", c.detail);
+        assert!(
+            c.detail
+                .contains("`treepool service stop` and then `treepool service start`"),
+            "{}",
+            c.detail
+        );
+    }
+
+    #[test]
+    fn nothing_unfinished_passes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let c = unfinished_check(&[repo(tmp.path())]);
+        assert_eq!(c.status, "pass");
+    }
+
+    #[test]
+    fn a_creation_whose_process_is_alive_is_not_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ops = tmp.path().join("treepool/ops");
+        std::fs::create_dir_all(&ops).unwrap();
+        // A running process owns it (a start time in the far future cannot be
+        // "recycled").
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let live = format!("{:x}-ffffffffffffffffffff-0", child.id());
+        std::fs::write(
+            ops.join(&live),
+            b"worktree\0/w/x\0staging\0/w/.treepool-stage-y\0kind\0create\0",
+        )
+        .unwrap();
+        let c = unfinished_check(&[repo(tmp.path())]);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(c.status, "pass", "{}", c.detail);
+    }
 }

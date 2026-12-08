@@ -170,7 +170,12 @@ pub fn build_line(
             out.push_str(",\"why\":");
             string(&mut out, why);
         }
-        Outcome::Failed { path, op, no_space } => {
+        Outcome::Failed {
+            path,
+            op,
+            no_space,
+            cause,
+        } => {
             out.push_str(",\"path\":");
             string(&mut out, &path.to_string_lossy());
             if let Some(op) = op {
@@ -178,6 +183,10 @@ pub fn build_line(
                 string(&mut out, op);
             }
             out.push_str(&format!(",\"no_space\":{no_space}"));
+            if let Some(cause) = cause {
+                out.push_str(",\"cause\":");
+                string(&mut out, cause);
+            }
         }
     }
     out.push_str("}\n");
@@ -358,6 +367,7 @@ mod tests {
                 path: "/w/x".into(),
                 op: Some("op-1".into()),
                 no_space: true,
+                cause: Some("git worktree exited 255: fatal: cannot lock ref".into()),
             },
             &l,
             5000,
@@ -367,6 +377,7 @@ mod tests {
         .unwrap();
         assert!(f.contains("\"kind\":\"failed\"") && f.contains("\"op\":\"op-1\""));
         assert!(f.contains("\"no_space\":true"));
+        assert!(f.contains("\"cause\":\"git worktree exited 255: fatal: cannot lock ref\""));
         let detached = build_line(
             c,
             &Outcome::Created {

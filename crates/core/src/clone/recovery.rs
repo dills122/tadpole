@@ -100,8 +100,8 @@ use crate::clone::backend::{
     anchor_of, canon, exists, git_dir_of, is_enospc, run_git, RepoLock, RunError, RunOut, MARKER,
 };
 use crate::clone::journal::{
-    classify, ensure_state_dirs, remove_op_record, scan_op_records, state_dir, write_durable,
-    FileJournal, OpRecord, RecordState,
+    classify, ensure_state_dirs, read_failure_cause, remove_failure_cause, remove_op_record,
+    scan_op_records, state_dir, write_durable, FileJournal, OpRecord, RecordState,
 };
 use crate::clone::publish;
 use crate::clone::reshare::{self, FileId, HolderScan};
@@ -171,6 +171,38 @@ pub struct Recovered {
     /// What this run did, per operation it had to act on. A second run on a
     /// settled repository has nothing here.
     pub handled: Vec<Handled>,
+}
+
+/// A creation whose process is gone and which nobody has settled yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unfinished {
+    pub op_id: OpId,
+    /// The worktree it was making, as the caller named it.
+    pub worktree: PathBuf,
+    /// Why it stopped, when the failing process recorded it.
+    pub cause: Option<String>,
+}
+
+/// The creations of the repository at `common` that a dead process left behind,
+/// read from the operation records alone. Nothing is changed. A creation whose
+/// owner is still running is not listed: it is not unfinished, just slow.
+pub fn unfinished_creations(common: &Path) -> Vec<Unfinished> {
+    let mut found: Vec<Unfinished> = scan_op_records(common)
+        .records
+        .into_iter()
+        .filter_map(|(op, record)| match record {
+            RecordState::Known(r) if r.kind == "create" && owner_of(&op) != Owner::Alive => {
+                Some(Unfinished {
+                    cause: read_failure_cause(common, &op),
+                    op_id: op,
+                    worktree: r.worktree,
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    found.sort_by(|a, b| a.op_id.as_str().cmp(b.op_id.as_str()));
+    found
 }
 
 pub(crate) struct Env<'a> {
@@ -642,6 +674,8 @@ fn create_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Acti
 }
 
 fn remove_record(common: &Path, op: &OpId) -> Step<()> {
+    // The operation is settled: its recorded cause has nothing left to explain.
+    remove_failure_cause(common, op);
     match remove_op_record(common, op) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -1596,6 +1630,94 @@ mod tests {
                 Err(crate::types::BackendError::BranchInUse { .. })
             ));
         }
+    }
+
+    /// The live failure of 2026-12-08: the process stopped after Git registered
+    /// the worktree and before `register` was journaled `Done`. The journal's
+    /// last word is `register intent`, and a registered, empty worktree is on
+    /// disk. Recovery must finish it, not wait for a person.
+    #[test]
+    fn a_creation_killed_after_git_registered_but_before_register_was_done_is_finished() {
+        for mode in [Publication::InPlace, Publication::Hidden] {
+            for branch in [None, Some("feat/late")] {
+                let tag = format!("{} {branch:?}", mode_word(mode));
+                let fx = Fx::new("s8-registered");
+                let ctx = Ctx::of(&fx);
+                let spec = format!(
+                    "{};create;killed;registered;inside;{}{}",
+                    ctx.root.display(),
+                    mode_word(mode),
+                    branch.map(|b| format!(";{b}")).unwrap_or_default()
+                );
+                killed(spec);
+                let b = ctx.backend(mode);
+                let op = last_op(&ctx, &b);
+                assert_eq!(
+                    last_entry(&ctx, &op),
+                    ("register".to_owned(), JournalState::Intent),
+                    "{tag}"
+                );
+                assert!(
+                    ctx.listed().len() == 2,
+                    "{tag}: Git registered the worktree: {:?}",
+                    ctx.listed()
+                );
+                // `doctor` can see it without the service.
+                let seen = unfinished_creations(&ctx.common());
+                assert_eq!(seen.len(), 1, "{tag}: {seen:?}");
+                assert_eq!(seen[0].op_id, op, "{tag}");
+                assert_eq!(seen[0].worktree, ctx.wt("killed"), "{tag}");
+
+                // The next creation in this repository settles it first.
+                let settled = b
+                    .settle_unfinished(&ctx.repo())
+                    .unwrap()
+                    .expect("there was something to settle");
+                assert_eq!(
+                    settled.report.completed,
+                    vec![op.clone()],
+                    "{tag}: {settled:?}"
+                );
+                assert!(unfinished_creations(&ctx.common()).is_empty(), "{tag}");
+                assert_eq!(ctx.listed().len(), 2, "{tag}");
+                assert_eq!(
+                    ctx.g(&ctx.wt("killed"), &["status", "--porcelain"]),
+                    "",
+                    "{tag}"
+                );
+                assert_eq!(
+                    fs::read(ctx.wt("killed").join("README")).unwrap(),
+                    b"readme\n",
+                    "{tag}"
+                );
+                // Plain Git agrees the registration is sound.
+                ctx.g(&ctx.main, &["worktree", "list", "--porcelain"]);
+                ctx.g(&ctx.main, &["fsck", "--no-dangling"]);
+                // Nothing left to settle: a second call is one directory read.
+                assert!(b.settle_unfinished(&ctx.repo()).unwrap().is_none(), "{tag}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_creation_that_is_still_running_is_not_unfinished() {
+        let fx = Fx::new("s8-running");
+        let ctx = Ctx::of(&fx);
+        let b = ctx.backend(Publication::InPlace);
+        let common = ctx.common();
+        let seen = std::sync::Mutex::new(None);
+        let seen = std::sync::Arc::new(seen);
+        let (c2, s2) = (common.clone(), seen.clone());
+        b.set_step_hook(Box::new(move |step| {
+            if step == "stage" {
+                *s2.lock().unwrap() = Some(unfinished_creations(&c2));
+            }
+        }));
+        let _ = b
+            .create(&ctx.req("alive"), &CreateOptions::default())
+            .unwrap();
+        assert_eq!(*seen.lock().unwrap(), Some(Vec::new()));
+        assert!(unfinished_creations(&common).is_empty());
     }
 
     // -----------------------------------------------------------------------

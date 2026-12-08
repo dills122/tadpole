@@ -94,8 +94,9 @@ use std::time::Duration;
 use crate::backend::{JournalReader, StorageBackend};
 use crate::clone::eligibility::{decide, gather_facts, AddFlags, CloneEntry, Decision, FileMode};
 use crate::clone::journal::{
-    classify, ensure_state_dirs, in_progress_paths, new_op_id, op_record, remove_op_record,
-    scan_op_records, state_dir, write_durable, write_op_record, OpScan, RecordState,
+    classify, ensure_state_dirs, in_progress_paths, new_op_id, op_record, read_failure_cause,
+    remove_op_record, scan_op_records, state_dir, write_durable, write_failure_cause,
+    write_op_record, OpScan, RecordState,
 };
 use crate::clone::primitive::{
     clone_file_walked, BlobExpect, CloneError, CloneOpts, Dir, DirWalk, Oid,
@@ -320,6 +321,24 @@ impl CloneBackend {
         })
     }
 
+    /// [`recover_repo`](Self::recover_repo) when a dead process left a creation
+    /// unfinished in `repo`, and nothing otherwise. One directory read when
+    /// there is nothing to do, so a caller can run it before every creation.
+    /// `None` when there was nothing to settle.
+    pub fn settle_unfinished(
+        &self,
+        repo: &RepoId,
+    ) -> Result<Option<recovery::Recovered>, BackendError> {
+        let common = self.resolver.common_dir(repo)?;
+        let has_records = fs::read_dir(state_dir(&common).join("ops"))
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(false);
+        if !has_records {
+            return Ok(None);
+        }
+        self.recover_repo(repo).map(Some)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_step_hook(&self, hook: StepHook) {
         *self.step_hook.lock().unwrap() = Some(hook);
@@ -460,8 +479,15 @@ impl CloneBackend {
             opts.start_point.as_deref(),
             commit,
         );
-        if let Err(fail) = reg {
-            return Err(cx.fail_registration(&anchor, &layout.worktree, branch, fail));
+        match reg {
+            Ok(()) => {}
+            Err(Fail::StartMoved) => {
+                cx.abandon();
+                return Ok(delegate(DelegateReason::StartPointMoved));
+            }
+            Err(fail) => {
+                return Err(cx.fail_registration(&anchor, &layout.worktree, branch, fail));
+            }
         }
         cx.done("register")?;
         drop(lock);
@@ -474,10 +500,19 @@ impl CloneBackend {
                 path: req.worktree_path.clone(),
             })),
             Err(Fail::NoSpace) => Err(BackendError::NoSpace),
-            Err(Fail::Cancelled | Fail::Other(_) | Fail::Preserved(_)) => {
+            Err(fail) => {
+                cx.record_cause(&fail);
                 Err(BackendError::NeedsRecovery { op_id: op })
             }
         }
+    }
+
+    /// Why `op` stopped, in words, when it recorded a cause. The frozen
+    /// `BackendError::NeedsRecovery` carries only the operation id; this is the
+    /// side channel for the message the caller shows.
+    pub fn failure_cause(&self, repo: &RepoId, op: &OpId) -> Option<String> {
+        let common = self.resolver.common_dir(repo).ok()?;
+        read_failure_cause(&common, op)
     }
 
     /// Re-shares several files of one view in one batch: one idle gate, every
@@ -962,7 +997,64 @@ enum Fail {
     /// visible as unfinished. The names are kept for the day `BackendError`
     /// (frozen) can carry them; today the caller learns only `NeedsRecovery`.
     Preserved(#[allow(dead_code)] Vec<PathBuf>),
+    /// The start point moved between eligibility and registration: Git
+    /// registered the worktree at a commit other than the one the clone set
+    /// was planned for. `register` took its own registration back; the request
+    /// belongs to plain Git.
+    StartMoved,
 }
+
+impl Fail {
+    /// The cause in words, for the failure record. No file contents.
+    fn describe(&self) -> String {
+        match self {
+            Fail::Cancelled => "cancelled".to_owned(),
+            Fail::NoSpace => "no space left on the device".to_owned(),
+            Fail::Other(m) => m.clone(),
+            Fail::Preserved(paths) => format!(
+                "{} path(s) hold something this operation did not write; they were left untouched",
+                paths.len()
+            ),
+            Fail::StartMoved => {
+                "the start point moved while the worktree was registered".to_owned()
+            }
+        }
+    }
+}
+
+/// The first few lines of Git's stderr on one line, bounded.
+fn stderr_summary(stderr: &str) -> String {
+    let joined = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(4)
+        .collect::<Vec<_>>()
+        .join(" | ");
+    if joined.is_empty() {
+        return "Git printed nothing".to_owned();
+    }
+    let mut end = joined.len().min(500);
+    while !joined.is_char_boundary(end) {
+        end -= 1;
+    }
+    joined[..end].to_owned()
+}
+
+/// Git's own transient refusals: another process holds a lock Git wanted.
+fn is_transient_git_lock(message: &str) -> bool {
+    message.contains("Unable to create") && message.contains(".lock")
+        || message.contains("cannot lock ref")
+        || message.contains("could not lock")
+        || message.contains("another git process")
+}
+
+/// Attempts at registration, and the pause before each retry.
+const REGISTER_RETRIES: [std::time::Duration; 3] = [
+    std::time::Duration::from_millis(60),
+    std::time::Duration::from_millis(200),
+    std::time::Duration::from_millis(600),
+];
 
 impl From<publish::MoveError> for Fail {
     fn from(e: publish::MoveError) -> Self {
@@ -1053,12 +1145,13 @@ impl Cx<'_> {
             Ok(out) if out.code == Some(0) => Ok(out.stdout),
             Ok(out) if out.stderr.contains("No space left on device") => Err(Fail::NoSpace),
             Ok(out) => Err(Fail::Other(format!(
-                "git {} exited {:?}: {}",
+                "git {} exited {}: {}",
                 args.first()
                     .map(|a| a.to_string_lossy())
                     .unwrap_or_default(),
-                out.code,
-                out.stderr.lines().next().unwrap_or_default()
+                out.code
+                    .map_or_else(|| "by a signal".to_owned(), |c| c.to_string()),
+                stderr_summary(&out.stderr)
             ))),
             Err(RunError::Cancelled) => Err(Fail::Cancelled),
             Err(RunError::Io(k)) => Err(Fail::Other(format!("git io error: {k}"))),
@@ -1118,10 +1211,32 @@ impl Cx<'_> {
             None if implicit_head => "HEAD",
             None => commit.as_str(),
         }));
-        self.git(anchor, &args, None)?;
+        self.add_worktree(anchor, wt, branch, &args)?;
+        #[cfg(test)]
+        if let Some(h) = self.backend.step_hook.lock().unwrap().as_ref() {
+            h("registered");
+        }
         // Re-read the registered HEAD and verify the intended target.
-        if !matches!(self.git_head(wt), Some(h) if h == *commit) {
-            return Err(Fail::Other("registered HEAD is not the target".into()));
+        let head = self.git_head(wt);
+        if !matches!(&head, Some(h) if *h == *commit) {
+            // Git resolved the start point by name again, and it no longer names
+            // the commit eligibility read (a `git fetch` is enough, and it may
+            // move again before anything here looks). That is a lost race, not
+            // a fault: take back exactly what was just registered and let plain
+            // Git do the request. A start given as a commit id cannot move, so a
+            // mismatch there is a real fault and stays visible.
+            let by_name = start.is_some() || implicit_head;
+            return match &head {
+                Some(h) if by_name => {
+                    self.undo_registration(anchor, wt, branch, h)?;
+                    Err(Fail::StartMoved)
+                }
+                _ => Err(Fail::Other(format!(
+                    "registered HEAD {} is not the target {}",
+                    head.as_ref().map_or("(unreadable)", |h| h.as_str()),
+                    commit.as_str()
+                ))),
+            };
         }
         // Plain Git finishes `worktree add` with `git reset --hard` in the new
         // worktree. That leaves `ORIG_HEAD` and, on a branch, the reflog line
@@ -1129,16 +1244,112 @@ impl Cx<'_> {
         // written by the later steps, so make the same two records here. A soft
         // reset touches neither the index nor any file.
         self.check()?;
+        // Idempotent, so a lock another process holds for a moment (the branch
+        // ref is locked to move it) is waited out the same way.
+        let mut retries = REGISTER_RETRIES.iter();
+        loop {
+            let reset = self.git(
+                wt,
+                &[
+                    OsStr::new("reset"),
+                    OsStr::new("--soft"),
+                    OsStr::new("--quiet"),
+                    OsStr::new("HEAD"),
+                ],
+                None,
+            );
+            match (reset, retries.next()) {
+                (Ok(_), _) => return Ok(()),
+                (Err(Fail::Other(m)), Some(pause)) if is_transient_git_lock(&m) => {
+                    self.check()?;
+                    std::thread::sleep(*pause);
+                }
+                (Err(e), _) => return Err(e),
+            }
+        }
+    }
+
+    /// `git worktree add`, retried a few times when another process holds a
+    /// lock Git wanted (Git's own refusal is transient). A retry happens only
+    /// when the failed attempt left nothing behind.
+    fn add_worktree(
+        &self,
+        anchor: &Path,
+        wt: &Path,
+        branch: Option<&str>,
+        args: &[&OsStr],
+    ) -> Result<(), Fail> {
+        let mut retries = REGISTER_RETRIES.iter();
+        loop {
+            let failure = match self.git(anchor, args, None) {
+                Ok(_) => return Ok(()),
+                Err(Fail::Other(m)) if is_transient_git_lock(&m) => m,
+                Err(other) => return Err(other),
+            };
+            let left_something = exists(wt)
+                || self
+                    .git
+                    .worktree_list(anchor)
+                    .map(|l| l.iter().any(|w| canon(&w.path) == canon(wt)))
+                    .unwrap_or(true)
+                || branch.is_some_and(|b| branch_exists(self.git, anchor, b).unwrap_or(true));
+            let Some(pause) = retries.next().filter(|_| !left_something) else {
+                return Err(Fail::Other(failure));
+            };
+            self.check()?;
+            std::thread::sleep(*pause);
+        }
+    }
+
+    /// Takes back the registration `register` just made: the worktree directory
+    /// (only if it holds nothing but Git's `.git` file), its admin entry, and
+    /// the branch Git created for it (only if it still points where Git put
+    /// it). Anything else found is left as found and the failure says so.
+    fn undo_registration(
+        &self,
+        anchor: &Path,
+        wt: &Path,
+        branch: Option<&str>,
+        head: &CommitId,
+    ) -> Result<(), Fail> {
+        let only_git_file = fs::read_dir(wt)
+            .map(|d| d.flatten().all(|e| e.file_name() == ".git"))
+            .unwrap_or(false);
+        if !only_git_file {
+            return Err(Fail::Other(
+                "start point moved, but the new worktree holds more than Git's own file".into(),
+            ));
+        }
         self.git(
-            wt,
+            anchor,
             &[
-                OsStr::new("reset"),
-                OsStr::new("--soft"),
-                OsStr::new("--quiet"),
-                OsStr::new("HEAD"),
+                OsStr::new("worktree"),
+                OsStr::new("remove"),
+                OsStr::new("--force"),
+                wt.as_os_str(),
             ],
             None,
         )?;
+        if let Some(name) = branch {
+            let ours = self
+                .git
+                .rev_parse(anchor, &format!("refs/heads/{name}"))
+                .ok()
+                .flatten()
+                .is_some_and(|c| c == *head);
+            if ours {
+                self.git(
+                    anchor,
+                    &[
+                        OsStr::new("branch"),
+                        OsStr::new("-D"),
+                        OsStr::new("--quiet"),
+                        OsStr::new(name),
+                    ],
+                    None,
+                )?;
+            }
+        }
         Ok(())
     }
 
@@ -1161,30 +1372,45 @@ impl Cx<'_> {
             .map(|l| l.iter().any(|w| canon(&w.path) == canon(wt)))
             .unwrap_or(true);
         if !registered && !exists(wt) {
-            let _ = self
-                .journal
-                .append(&self.op, "register", JournalState::Undone);
-            if let Some(holder) = &self.layout.holder {
-                // Ours, empty: nothing of anyone else's is removed.
-                let _ = fs::remove_dir(holder);
-                let _ = fs::remove_dir(&self.layout.op_dir);
-            }
-            let _ = remove_op_record(&self.common, &self.op);
+            self.abandon();
             return match fail {
                 Fail::NoSpace => BackendError::NoSpace,
                 Fail::Cancelled => BackendError::Busy,
                 Fail::Other(m) => registration_error(m, branch),
-                Fail::Preserved(_) => BackendError::NeedsRecovery {
+                Fail::Preserved(_) | Fail::StartMoved => BackendError::NeedsRecovery {
                     op_id: self.op.clone(),
                 },
             };
         }
+        self.record_cause(&fail);
         match fail {
             Fail::NoSpace => BackendError::NoSpace,
-            Fail::Cancelled | Fail::Other(_) | Fail::Preserved(_) => BackendError::NeedsRecovery {
-                op_id: self.op.clone(),
-            },
+            Fail::Cancelled | Fail::Other(_) | Fail::Preserved(_) | Fail::StartMoved => {
+                BackendError::NeedsRecovery {
+                    op_id: self.op.clone(),
+                }
+            }
         }
+    }
+
+    /// Nothing was registered and nothing was built: the journal says the
+    /// registration was undone, and our empty scaffolding and record go.
+    fn abandon(&self) {
+        let _ = self
+            .journal
+            .append(&self.op, "register", JournalState::Undone);
+        if let Some(holder) = &self.layout.holder {
+            // Ours, empty: nothing of anyone else's is removed.
+            let _ = fs::remove_dir(holder);
+            let _ = fs::remove_dir(&self.layout.op_dir);
+        }
+        let _ = remove_op_record(&self.common, &self.op);
+    }
+
+    /// Writes why the operation stopped next to its journal, so the caller and
+    /// `doctor` can say it in words. Diagnostic only.
+    fn record_cause(&self, fail: &Fail) {
+        write_failure_cause(&self.common, &self.op, &fail.describe());
     }
 
     /// Steps 3 to 6. `final_path` is the caller's name; the tree is built at
@@ -1219,7 +1445,12 @@ impl Cx<'_> {
             ) {
                 Ok(o) if matches!(o.code, Some(0 | 1)) => Ok(()),
                 Ok(o) if o.stderr.contains("No space left on device") => Err(Fail::NoSpace),
-                Ok(o) => Err(Fail::Other(format!("update-index exited {:?}", o.code))),
+                Ok(o) => Err(Fail::Other(format!(
+                    "git update-index exited {}: {}",
+                    o.code
+                        .map_or_else(|| "by a signal".to_owned(), |c| c.to_string()),
+                    stderr_summary(&o.stderr)
+                ))),
                 Err(RunError::Cancelled) => Err(Fail::Cancelled),
                 Err(RunError::Io(k)) => Err(Fail::Other(format!("git io error: {k}"))),
             }
@@ -1587,9 +1818,10 @@ impl Cx<'_> {
                 Fail::NoSpace
             } else {
                 Fail::Other(format!(
-                    "checkout-index exited {:?}: {}",
-                    out.code,
-                    out.stderr.lines().next().unwrap_or_default()
+                    "git checkout-index exited {}: {}",
+                    out.code
+                        .map_or_else(|| "by a signal".to_owned(), |c| c.to_string()),
+                    stderr_summary(&out.stderr)
                 ))
             });
         }

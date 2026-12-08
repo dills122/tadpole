@@ -340,6 +340,12 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
     }))
     .with_git(git);
 
+    // A creation an earlier process left unfinished (killed, or stopped by a
+    // failure) is finished or rolled back before this one starts, so a retry
+    // meets a settled repository. Best effort and silent: it never changes what
+    // Git is told, and an operation that cannot be proven safe stays reported.
+    let _ = backend.settle_unfinished(&req.repo);
+
     let check = || leftovers(ctx, &dir, &worktree_path);
     match create(&backend, &req, &opts, &check) {
         Created::Yes => {
@@ -368,11 +374,16 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
             None
         }
         Created::NothingChanged(why) => rec.decline(why),
-        Created::Failed { op, no_space } => {
+        Created::Failed {
+            op,
+            no_space,
+            cause,
+        } => {
             rec.note(Outcome::Failed {
                 path: worktree_path.clone(),
                 op: op.clone(),
                 no_space,
+                cause: cause.clone(),
             });
             let shown = Path::new(&add.path).display();
             let what = if no_space {
@@ -381,10 +392,12 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
                 "it could not be completed"
             };
             let op = op.map(|o| format!(" (operation {o})")).unwrap_or_default();
+            let why = cause.map(|c| format!(": {c}")).unwrap_or_default();
             eprintln!(
-                "fatal: Tadpole started creating the worktree '{shown}' but {what}{op}; \
-                 the unfinished worktree was kept and recorded so it can be recovered, \
-                 and plain Git was not run over it"
+                "fatal: Tadpole started creating the worktree '{shown}' but {what}{op}{why}; \
+                 the unfinished worktree was kept and recorded so it can be recovered \
+                 (Tadpole settles it the next time the service starts or Git runs in this \
+                 repository; `treepool doctor` says how), and plain Git was not run over it"
             );
             Some(EXIT_FATAL)
         }
@@ -393,6 +406,7 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
                 path: worktree_path.clone(),
                 op: None,
                 no_space: false,
+                cause: None,
             });
             let shown = Path::new(&add.path).display();
             eprintln!(
@@ -416,6 +430,8 @@ enum Created {
     Failed {
         op: Option<String>,
         no_space: bool,
+        /// Why it stopped, from the backend's failure record.
+        cause: Option<String>,
     },
     /// An error after which the shim cannot say whether anything exists.
     Unknown,
@@ -438,6 +454,7 @@ fn create(
         Err(BackendError::VolumeOffline) => Created::NothingChanged("refused_volume_offline"),
         Err(BackendError::Busy) => Created::NothingChanged("refused_busy"),
         Err(BackendError::NeedsRecovery { op_id }) => Created::Failed {
+            cause: backend.failure_cause(&req.repo, &op_id),
             op: Some(op_id.to_string()),
             no_space: false,
         },
@@ -447,7 +464,11 @@ fn create(
             // plain Git runs only when nothing exists under the name.
             match leftovers() {
                 Some(false) => Created::NothingChanged("refused_other"),
-                Some(true) => Created::Failed { op: None, no_space },
+                Some(true) => Created::Failed {
+                    op: None,
+                    no_space,
+                    cause: (!no_space).then(|| other.to_string()),
+                },
                 None => Created::Unknown,
             }
         }

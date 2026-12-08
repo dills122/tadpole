@@ -764,6 +764,178 @@ fn a_start_point_that_moved_since_the_shim_resolved_it_delegates() {
     assert!(!req.worktree_path.exists());
 }
 
+/// The P0 found in real use (2026-12-08): a `git fetch` moved the start point
+/// after eligibility read it and before `git worktree add` resolved it. Git
+/// then registered the worktree at the newer commit, the HEAD check failed and
+/// the creation was left unfinished. Now the creation takes back exactly what
+/// it registered and hands the request to plain Git.
+#[test]
+fn a_start_point_that_moves_during_registration_is_taken_back_and_delegated() {
+    for mode in MODES {
+        let fx = Fx::new("moved-late");
+        let req = fx.branch("late", "late-branch");
+        let b = fx.backend_with(mode);
+        let main = fx.main.clone();
+        let home = fx.home.clone();
+        b.set_step_hook(Box::new(move |step| {
+            if step == "register" {
+                raw(
+                    &home,
+                    &main,
+                    &["commit", "-q", "--allow-empty", "-m", "moved"],
+                );
+            }
+        }));
+        let opts = CreateOptions {
+            start_point: Some("main".into()),
+            ..CreateOptions::default()
+        };
+        assert_eq!(
+            b.create(&req, &opts).unwrap(),
+            CreateOutcome::Delegate(DelegateReason::StartPointMoved),
+            "{mode:?}"
+        );
+        assert!(!req.worktree_path.exists(), "{mode:?}");
+        assert_eq!(fx.listed(), vec![fx.main.clone()], "{mode:?}");
+        let branches = fx.g(&fx.main, &["branch", "--list", "late-branch"]);
+        assert_eq!(branches, "", "the branch Tadpole made is gone ({mode:?})");
+        assert!(
+            fx.g(&fx.main, &["worktree", "list", "--porcelain"])
+                .lines()
+                .filter(|l| l.starts_with("worktree "))
+                .count()
+                == 1,
+            "{mode:?}"
+        );
+        let ops = fx.common_dir().join("treepool/ops");
+        assert!(
+            fs::read_dir(&ops)
+                .map(|mut d| d.next().is_none())
+                .unwrap_or(true),
+            "no operation record is left ({mode:?})"
+        );
+        assert!(
+            fx.journal_text().contains("register\tundone"),
+            "journal says the registration was undone: {}",
+            fx.journal_text()
+        );
+        // Plain Git can now do what was asked, and it sees the moved commit.
+        fx.g(
+            &fx.main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "late-branch",
+                req.worktree_path.to_str().unwrap(),
+                "main",
+            ],
+        );
+    }
+}
+
+#[test]
+fn git_stderr_is_summarised_on_one_bounded_line() {
+    assert_eq!(stderr_summary(""), "Git printed nothing");
+    assert_eq!(
+        stderr_summary("fatal: first\n\n  second line \nthird\nfourth\nfifth\n"),
+        "fatal: first | second line | third | fourth"
+    );
+    assert!(stderr_summary(&"x".repeat(5000)).len() <= 500);
+    assert!(is_transient_git_lock(
+        "fatal: Unable to create '/r/.git/packed-refs.lock': File exists."
+    ));
+    assert!(is_transient_git_lock(
+        "error: cannot lock ref 'refs/heads/a'"
+    ));
+    assert!(!is_transient_git_lock(
+        "fatal: a branch named 'a' already exists"
+    ));
+}
+
+/// The caller is told why a creation stopped: the failed Git command, its exit
+/// status and the first lines of what it printed, kept next to the journal.
+#[test]
+fn a_creation_that_stops_after_registration_records_why() {
+    let fx = Fx::new("cause");
+    let b = fx.backend();
+    let admin = fx.common_dir().join("worktrees/cause");
+    b.set_step_hook(Box::new(move |step| {
+        if step == "refresh" {
+            fs::write(admin.join("index.lock"), b"").unwrap();
+        }
+    }));
+    let req = fx.branch("cause", "cause-branch");
+    let err = b.create(&req, &CreateOptions::default()).unwrap_err();
+    let BackendError::NeedsRecovery { op_id } = err else {
+        panic!("expected NeedsRecovery, got {err:?}");
+    };
+    let cause = b.failure_cause(&fx.repo_id(), &op_id).expect("a cause");
+    // `update-index -q` exits 128 and says nothing when the index is locked.
+    assert!(cause.contains("git update-index exited 128"), "{cause}");
+    assert!(!cause.contains('\n'), "one line: {cause}");
+    // Unknown operations have no cause.
+    assert_eq!(b.failure_cause(&fx.repo_id(), &OpId::new("none-0-0")), None);
+}
+
+/// Git refuses a branch whose ref is locked by another process. That is
+/// transient: registration waits a moment and tries again, and nothing is left
+/// behind by the refused attempt.
+#[test]
+fn registration_retries_a_ref_lock_that_clears() {
+    for mode in MODES {
+        let fx = Fx::new("lock-clears");
+        let b = fx.backend_with(mode);
+        let lock = fx.common_dir().join("refs/heads/locked-branch.lock");
+        b.set_step_hook(Box::new(move |step| {
+            if step == "register" {
+                fs::write(&lock, b"").unwrap();
+                let lock = lock.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(100));
+                    let _ = fs::remove_file(lock);
+                });
+            }
+        }));
+        let req = fx.branch("locked", "locked-branch");
+        created(b.create(&req, &CreateOptions::default()).unwrap());
+        assert_eq!(
+            fx.g(&fx.main, &["rev-parse", "locked-branch"]),
+            fx.commit.as_str(),
+            "{mode:?}"
+        );
+        assert_eq!(fx.g(&req.worktree_path, &["status", "--porcelain=v1"]), "");
+    }
+}
+
+#[test]
+fn registration_gives_up_on_a_ref_lock_that_stays_and_leaves_nothing_behind() {
+    for mode in MODES {
+        let fx = Fx::new("lock-stays");
+        let b = fx.backend_with(mode);
+        let lock = fx.common_dir().join("refs/heads/stuck-branch.lock");
+        b.set_step_hook(Box::new(move |step| {
+            if step == "register" {
+                fs::write(&lock, b"").unwrap();
+            }
+        }));
+        let req = fx.branch("stuck", "stuck-branch");
+        let err = b.create(&req, &CreateOptions::default()).unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("cannot lock ref"), "{mode:?}: {text}");
+        assert!(!req.worktree_path.exists(), "{mode:?}");
+        assert_eq!(fx.listed(), vec![fx.main.clone()], "{mode:?}");
+        let ops = fx.common_dir().join("treepool/ops");
+        assert!(
+            fs::read_dir(&ops)
+                .map(|mut d| d.next().is_none())
+                .unwrap_or(true),
+            "{mode:?}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Concurrency (review focus 3)
 // ---------------------------------------------------------------------------
