@@ -1198,3 +1198,74 @@ fn doctor_shows_the_dates_as_information_not_a_warning() {
         run.stdout
     );
 }
+
+/// A linked worktree whose `.git` file points at its admin directory with a RELATIVE path,
+/// the way `git worktree add --relative-paths` writes it.
+fn relative_worktree(root: &Path) -> PathBuf {
+    let admin = root.join("main/.git/worktrees/wt1");
+    fs::create_dir_all(&admin).unwrap();
+    fs::write(admin.join("gitdir"), "../../../../wt/.git\n").unwrap();
+    let wt = root.join("wt");
+    fs::create_dir_all(&wt).unwrap();
+    fs::write(wt.join(".git"), "gitdir: ../main/.git/worktrees/wt1\n").unwrap();
+    wt
+}
+
+fn inventory_with_unmanaged_worktree(d: &Daemon, path: &Path) {
+    let mut list = golden("worktrees.list.response")["result"].clone();
+    list["worktrees"][4]["path"] = json!(path);
+    list["worktrees"][4]["coverage"] = json!({"state": "unmanaged", "reason": null});
+    d.override_result("worktrees.list", list);
+}
+
+#[test]
+fn inventory_explains_a_legacy_worktree_with_a_relative_gitdir_from_any_working_directory() {
+    let w = World::new();
+    let d = Daemon::start();
+    let wt = relative_worktree(w.root().as_path());
+    inventory_with_unmanaged_worktree(&d, &wt);
+    // Installed an hour from now: the worktree (made just now) predates it.
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    write_epochs(
+        &d,
+        &format!(
+            r#"{{"installed_at": {at}, "repos": [{{"id": "repo_a1b2c3", "name": "acme-web", "enrolled_at": null}}]}}"#
+        ),
+    );
+    // The test binary runs in the CLI crate directory, unrelated to the worktree: a
+    // pointer resolved against it would find nothing and the explanation would be missing.
+    let run = treepool(&d.socket, &["inventory", "acme-web"], None);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let line = worktree_line(&run, "wt_feat04");
+    assert!(
+        line.contains("unmanaged (created before Tadpole was installed)"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_stale_dates_file_is_not_mistaken_for_the_services() {
+    // The CLI reads beside the socket only. A file elsewhere (where a registry might be)
+    // is never read, so it cannot supply dates.
+    let w = World::new();
+    let d = Daemon::start();
+    let wt = relative_worktree(w.root().as_path());
+    inventory_with_unmanaged_worktree(&d, &wt);
+    let elsewhere = w.root().join("db");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(
+        elsewhere.join("epochs.json"),
+        r#"{"installed_at": 4102444800, "repos": []}"#,
+    )
+    .unwrap();
+    let run = treepool(&d.socket, &["inventory", "acme-web"], None);
+    assert!(
+        !worktree_line(&run, "wt_feat04").contains("created before"),
+        "{}",
+        run.stdout
+    );
+}

@@ -311,3 +311,24 @@ fn the_export_lists_the_install_date_and_each_repository() {
 fn derive(n: &str) -> treepool_core::types::RepoId {
     crate::registry::derive_repo_id(Path::new(&format!("/w/{n}/.git")))
 }
+
+#[test]
+fn the_export_beside_the_socket_replaces_a_stale_one_and_nothing_lands_beside_the_registry() {
+    let d = Dirs::new();
+    let other = tempfile::tempdir().unwrap();
+    let mut reg = d.open();
+    ensure(&d.db(), &mut reg, 1_000, None).unwrap();
+    let path = export_path(&other.path().join("treepool.sock"));
+    fs::write(&path, r#"{"installed_at": 1, "repos": []}"#).unwrap();
+    export(&reg, &path).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(v["installed_at"], 1_000, "the stale file is replaced");
+    assert!(
+        !d.dir.path().join(EXPORT_FILE).exists(),
+        "nothing beside the registry"
+    );
+    assert!(
+        sidecar_path(&d.db()).exists(),
+        "the durable date stays beside the registry"
+    );
+}
