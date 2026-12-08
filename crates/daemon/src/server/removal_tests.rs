@@ -1232,7 +1232,15 @@ fn the_list_reuses_a_recent_look_but_inspect_and_cleanup_look_again() {
     let after_enroll = looks.load(Ordering::SeqCst);
     let again = ok(&server, "worktrees.list", json!({"repo_id": repo}));
     assert_eq!(looks.load(Ordering::SeqCst), after_enroll, "no new walk");
-    assert_eq!(first, again);
+    // Space numbers come from their own background scan and may land between the two
+    // calls; this test is about looks.
+    let no_space = |mut v: Value| {
+        for row in v["worktrees"].as_array_mut().unwrap() {
+            row["space"] = Value::Null;
+        }
+        v
+    };
+    assert_eq!(no_space(first), no_space(again));
 
     // Inspect and the cleanup screen always look fresh.
     ok(

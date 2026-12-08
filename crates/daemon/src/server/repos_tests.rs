@@ -539,6 +539,294 @@ fn sync_markers_makes_the_disk_agree_with_the_registry() {
 
 // ---- worktrees ---------------------------------------------------------------
 
+/// Call `worktrees.list` until every row of the repository has space numbers (the background
+/// scan landed), for at most ten seconds.
+fn wait_for_space(server: &Server, repo_id: &str) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let list = ok(server, "worktrees.list", json!({"repo_id": repo_id}));
+        let measured = list["worktrees"].as_array().unwrap().iter().all(|w| {
+            w["space"]["private_bytes"].as_u64().unwrap() > 0
+                || w["space"]["shared_bytes"].as_u64().unwrap() > 0
+        });
+        if measured {
+            return list;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the space scan never landed: {list}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn worktrees_list_never_waits_for_a_space_scan() {
+    use crate::space_report::controlled::blocking;
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    sb.linked(&main, "wts/feature", "feature");
+    // A scan that blocks until the test lets it go, and says 42 when it does.
+    let (ctl, reporter) = blocking(crate::space_report::CACHE_TTL);
+    ctl.answer.store(42, std::sync::atomic::Ordering::SeqCst);
+    let reporter: &'static _ = Box::leak(Box::new(reporter));
+    let server = sb.server().with_space(reporter);
+    let id = ok(&server, "repos.enroll", json!({"path": s(&main)}))["repo"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (conn, rx) = server.connect();
+    let sub = server.handle_line(
+        &conn,
+        &req(1, "events.subscribe", json!({"topics": ["worktrees"]})),
+    );
+    server.activate(&sub);
+
+    // (2) First call, scan blocked: answers anyway, with the cheap fields and "not measured".
+    let first = ok(&server, "worktrees.list", json!({"repo_id": id}));
+    let rows = first["worktrees"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for w in rows {
+        assert_eq!(w["space"]["private_bytes"], 0);
+        assert_eq!(w["space"]["shared_bytes"], 0);
+        assert_eq!(w["space"]["unmeasurable"]["files"], 0);
+        assert!(w["branch"].is_string());
+        assert_eq!(w["local_changes"]["state"], "clean");
+    }
+    ctl.wait_started();
+
+    // (5) The scan is running and holds nothing the server needs: every other method, and
+    // the list again, answer at once. A scan under the registry lock would hang these.
+    let (tx, answered) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            ok(&server, "repos.list", json!({}));
+            ok(&server, "diagnostics.status", json!({}));
+            ok(&server, "settings.get", json!({}));
+            // (3) A call while the scan runs gets the stale (still unmeasured) answer.
+            let again = ok(&server, "worktrees.list", json!({"repo_id": id}));
+            let wt = again["worktrees"][0]["id"].as_str().unwrap().to_owned();
+            let one = ok(&server, "worktrees.inspect", json!({"worktree_id": wt}));
+            assert_eq!(one["worktree"]["space"]["private_bytes"], 0);
+            tx.send(()).unwrap();
+        });
+        answered
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("other calls must not wait for the space scan");
+    });
+    // (4) Those calls did not start a second scan.
+    assert_eq!(reporter.scans(), 1);
+
+    // (1) The scan finishes: the next call has numbers, and subscribers were told.
+    ctl.release();
+    let list = wait_for_space(&server, &id);
+    for w in list["worktrees"].as_array().unwrap() {
+        assert_eq!(w["space"]["private_bytes"], 42);
+    }
+    let events: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|l| serde_json::from_str::<Value>(&l).unwrap())
+        .filter(|v| v["method"] == "events.worktreeChanged")
+        .collect();
+    assert_eq!(events.len(), 2, "one per worktree: {events:?}");
+    for e in &events {
+        assert_eq!(e["params"]["change"], "updated");
+        assert_eq!(e["params"]["fields"], json!(["space"]));
+        assert_eq!(e["params"]["repo_id"], id);
+    }
+    assert_eq!(reporter.scans(), 1, "numbers are fresh: no new scan");
+}
+
+/// An idle probe that blocks until the test lets one call through, and counts and
+/// overlaps what it saw.
+struct SlowIdle {
+    entered: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+    calls: Arc<std::sync::atomic::AtomicU64>,
+    peak: Arc<std::sync::atomic::AtomicU64>,
+}
+
+fn slow_idle() -> (SlowIdle, RemovalEnv) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel::<()>();
+    let (entered_tx, release_rx) = (Mutex::new(entered_tx), Mutex::new(release_rx));
+    let (calls, running, peak) = (
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(AtomicU64::new(0)),
+    );
+    let (c, r, p) = (calls.clone(), running.clone(), peak.clone());
+    let idle =
+        move |_: &Path, _: std::time::Duration, _: treepool_core::clone::idle::IdlePolicy| {
+            c.fetch_add(1, Ordering::SeqCst);
+            let now = r.fetch_add(1, Ordering::SeqCst) + 1;
+            p.fetch_max(now, Ordering::SeqCst);
+            entered_tx.lock().unwrap().send(()).unwrap();
+            release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the test should release the look");
+            r.fetch_sub(1, Ordering::SeqCst);
+            treepool_core::clone::idle::Idle::Yes
+        };
+    let slow = SlowIdle {
+        entered,
+        release,
+        calls,
+        peak,
+    };
+    (
+        slow,
+        RemovalEnv {
+            git_home: None,
+            idle: Some(Arc::new(idle)),
+        },
+    )
+}
+
+#[test]
+fn worktrees_list_and_repos_list_never_wait_for_a_slow_look() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/feature", "feature");
+    let (slow, mut env) = slow_idle();
+    env.git_home = Some(sb.root.join("home"));
+    let server = sb
+        .server()
+        .with_removal_env(env)
+        .with_look_wait(std::time::Duration::ZERO);
+    // Enrolling asks for the repository's counts, which start the first looks.
+    let id = ok(&server, "repos.enroll", json!({"path": s(&main)}))["repo"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (conn, rx) = server.connect();
+    let sub = server.handle_line(
+        &conn,
+        &req(
+            1,
+            "events.subscribe",
+            json!({"topics": ["worktrees", "repos"]}),
+        ),
+    );
+    server.activate(&sub);
+    slow.entered
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("a look should have started");
+
+    // The look is blocked. Every call answers anyway, from what is known: the cheap fields
+    // and "not looked at yet" for the state the look decides.
+    let (tx, answered) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..3 {
+                let list = ok(&server, "worktrees.list", json!({"repo_id": id}));
+                let rows = list["worktrees"].as_array().unwrap();
+                assert_eq!(rows.len(), 2);
+                let linked = rows.iter().find(|w| w["path"] == s(&wt)).unwrap();
+                assert_eq!(linked["branch"], "feature");
+                assert_eq!(linked["cleanup"]["group"], "needs_review");
+                assert_eq!(linked["cleanup"]["reasons"], json!(["unavailable"]));
+                assert_eq!(linked["local_changes"]["state"], "unknown");
+                ok(&server, "repos.list", json!({}));
+            }
+            tx.send(()).unwrap();
+        });
+        answered
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("calls must not wait for a look");
+    });
+    // One look at a time, and none started twice by the repeated calls.
+    assert_eq!(slow.peak.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Let the looks through (one per worktree that needs the probe); the rows fill in.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let linked = loop {
+        let _ = slow.release.send(());
+        let list = ok(&server, "worktrees.list", json!({"repo_id": id}));
+        let rows = list["worktrees"].as_array().unwrap();
+        let linked = rows.iter().find(|w| w["path"] == s(&wt)).unwrap().clone();
+        // Every worktree looked at, so no look is still to come.
+        if rows.iter().all(|w| w["local_changes"]["state"] == "clean") {
+            break linked;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never filled in: {linked}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(linked["merge"]["state"], "included");
+    assert_eq!(slow.peak.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // Subscribers were told: a worktree event for the fields the look decides, and the
+    // repository row (whose counts come from the same looks).
+    let events: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|l| serde_json::from_str::<Value>(&l).unwrap())
+        .collect();
+    let wt_event = events
+        .iter()
+        .find(|e| {
+            e["method"] == "events.worktreeChanged"
+                && e["params"]["worktree_id"] == linked["id"]
+                && e["params"]["fields"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("cleanup"))
+        })
+        .unwrap_or_else(|| panic!("no worktreeChanged: {events:?}"));
+    assert_eq!(wt_event["params"]["change"], "updated");
+    assert_eq!(
+        wt_event["params"]["fields"],
+        json!(["local_changes", "merge", "cleanup"])
+    );
+    assert!(events.iter().any(|e| e["method"] == "events.repoChanged"));
+    // A look made lately is shown again: no new look for the next call.
+    let calls = slow.calls.load(std::sync::atomic::Ordering::SeqCst);
+    ok(&server, "worktrees.list", json!({"repo_id": id}));
+    assert_eq!(slow.calls.load(std::sync::atomic::Ordering::SeqCst), calls);
+}
+
+#[test]
+fn an_old_look_is_shown_while_a_new_one_is_made() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/feature", "feature");
+    // First with the fixed probe: the first list is complete (the tests' long first wait).
+    let server = sb.server();
+    ok(&server, "repos.enroll", json!({"path": s(&main)}));
+    let list = ok(&server, "worktrees.list", json!({}));
+    let linked = list["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["path"] == s(&wt))
+        .unwrap()
+        .clone();
+    assert_eq!(linked["local_changes"]["state"], "clean");
+    // The worktree's recorded activity changes, so the look no longer counts as current.
+    // The list shows the old look at once and refreshes it behind the scenes; the real
+    // probe is not blocked here, so only "answers with the old look" is asserted.
+    let id = linked["id"].as_str().unwrap().to_owned();
+    server
+        .registry()
+        .set_last_activity(
+            &crate::registry::WorktreeId::new(&id),
+            Some(repos::now_secs()),
+        )
+        .unwrap();
+    let again = ok(&server, "worktrees.list", json!({}));
+    let row = again["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(row["local_changes"]["state"], "clean");
+    assert_eq!(row["merge"]["state"], "included");
+}
+
 #[test]
 fn worktrees_list_and_inspect_show_git_facts_and_never_prune_a_missing_path() {
     let sb = Sandbox::new();
@@ -554,6 +842,9 @@ fn worktrees_list_and_inspect_show_git_facts_and_never_prune_a_missing_path() {
         .unwrap()
         .to_owned();
 
+    // The first list never waits for the space scan: it answers "not measured yet" and the
+    // numbers arrive from the background scan (a tiny tree: milliseconds).
+    wait_for_space(&server, &id);
     let all = ok(&server, "worktrees.list", json!({}));
     let one = ok(&server, "worktrees.list", json!({"repo_id": id}));
     assert_eq!(without_check_time(all), without_check_time(one.clone()));
@@ -752,9 +1043,17 @@ fn a_rebuilt_registry_gets_the_same_ids_back() {
     let r = ok(&server, "repos.enroll", json!({"path": s(&wt)}));
     assert_eq!(r["repo"]["id"], before_repo["id"]);
     assert_eq!(r["already_enrolled"], false);
+    // Space numbers arrive from a background scan, so they are not part of "the same
+    // ids": blank them on both sides.
+    let without_space = |mut rows: Value| {
+        for row in rows.as_array_mut().unwrap() {
+            row["space"] = Value::Null;
+        }
+        without_check_time(rows)
+    };
     assert_eq!(
-        without_check_time(ok(&server, "worktrees.list", json!({}))["worktrees"].clone()),
-        without_check_time(before_wts)
+        without_space(ok(&server, "worktrees.list", json!({}))["worktrees"].clone()),
+        without_space(before_wts)
     );
 }
 

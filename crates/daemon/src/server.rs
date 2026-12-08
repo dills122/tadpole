@@ -671,6 +671,9 @@ pub struct Server {
     attention: Arc<Mutex<Option<Vec<Value>>>>,
     /// How removal and cleanup run, and the force reviews they keep (removal.rs).
     removal: removal::RemovalState,
+    /// Where the space numbers of `worktrees.list` and `worktrees.inspect` come from: the
+    /// last known scan, refreshed in the background, never waited for (space_report.rs).
+    space: &'static crate::space_report::SpaceReporter,
     next_conn: Mutex<u64>,
     queue: usize,
 }
@@ -702,9 +705,19 @@ impl Server {
             live: std::sync::OnceLock::new(),
             attention: Arc::default(),
             removal: removal::RemovalState::default(),
+            space: crate::space_report::shared(),
             next_conn: Mutex::new(1),
             queue,
         }
+    }
+
+    /// Take space numbers from `space` instead of the daemon's shared reporter. Tests pass
+    /// one with a fake scanner (leaked, so it is `'static`).
+    #[must_use]
+    #[allow(dead_code)] // Used by tests; the daemon binary takes the default.
+    pub fn with_space(mut self, space: &'static crate::space_report::SpaceReporter) -> Self {
+        self.space = space;
+        self
     }
 
     /// Use `enroller` for enrollment, pause and resume instead of the default (real Git,
@@ -723,6 +736,15 @@ impl Server {
     #[allow(dead_code)] // Used by tests; the daemon binary takes the default.
     pub fn with_removal_env(mut self, env: RemovalEnv) -> Self {
         self.removal = removal::RemovalState::with_env(env);
+        self
+    }
+
+    /// How long one list call waits for looks never made before (default one second; the
+    /// tests' default is long, so small repositories answer completely on the first call).
+    #[must_use]
+    #[cfg(test)]
+    pub fn with_look_wait(mut self, wait: std::time::Duration) -> Self {
+        self.removal = std::mem::take(&mut self.removal).with_look_wait(wait);
         self
     }
 

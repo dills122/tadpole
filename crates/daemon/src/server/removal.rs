@@ -66,9 +66,9 @@
 //! it only through its existing fields: `blockers` is `[]`, `local_data` is all zero and
 //! `commits_at_risk` is `0`. The app writes the sentence from those (follow-up for the app).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
@@ -80,7 +80,9 @@ use treepool_core::git::{Git, StatusCode, StatusEntry, StatusOptions, UntrackedM
 use treepool_core::types::RepoId;
 
 use super::repos::{now_secs, rfc3339};
-use super::{id_with_prefix, lock, unknown_keys, Call, ErrorKind, Reply, RpcError, Server};
+use super::{
+    id_with_prefix, lock, unknown_keys, Call, ErrorKind, Hub, Reply, RpcError, Server, Topic,
+};
 use crate::cleanup::{Cleaner, Item, Offer, Offered, SkipReason};
 use crate::enroll::{reach, Reach};
 use crate::force::{self, ForceConfirmation, ForceRemover, ForceReview, Risk};
@@ -110,7 +112,6 @@ pub struct RemovalEnv {
 }
 
 /// What the removal handlers keep between calls.
-#[derive(Default)]
 pub(super) struct RemovalState {
     env: RemovalEnv,
     /// What each dry run showed, by worktree id. A destructive call is made only against
@@ -118,7 +119,68 @@ pub(super) struct RemovalState {
     kept: Mutex<Kept>,
     /// The classifications `worktrees.list` showed lately, by worktree path. See
     /// [`Server::classify_into`].
-    glances: Mutex<HashMap<PathBuf, Glance>>,
+    glances: Arc<Mutex<HashMap<PathBuf, Glance>>>,
+    /// What a list last showed for each worktree, so the worker announces a look only when
+    /// it changes what somebody was shown.
+    served: Arc<Mutex<HashMap<PathBuf, Value>>>,
+    /// Looks waiting for, or being made by, the background worker.
+    looks: Arc<Mutex<LookQueue>>,
+    /// Counts finished background looks; waiters sleep on it.
+    settled: Arc<(Mutex<u64>, Condvar)>,
+    /// How long one `worktrees.list` or `repos.list` call waits, in all, for looks that
+    /// have never been made. Longer than that, the rows show "not looked at yet" and the
+    /// worker's `events.worktreeChanged` fills them in.
+    wait: Duration,
+}
+
+impl Default for RemovalState {
+    fn default() -> Self {
+        Self {
+            env: RemovalEnv::default(),
+            kept: Mutex::default(),
+            glances: Arc::default(),
+            served: Arc::default(),
+            looks: Arc::default(),
+            settled: Arc::default(),
+            // Tests drive small repositories and want each first call to be complete, so
+            // they wait long; the daemon waits a second (owner bug report 2026-12-08).
+            wait: if cfg!(test) {
+                Duration::from_secs(30)
+            } else {
+                FIRST_LOOK_WAIT
+            },
+        }
+    }
+}
+
+/// Background looks: the pending jobs, the paths queued or running (one look per
+/// worktree at a time), and whether the one worker thread is alive. One worker means at
+/// most one worktree is walked at a time, however many screens ask.
+#[derive(Default)]
+struct LookQueue {
+    pending: VecDeque<LookJob>,
+    queued: HashSet<PathBuf>,
+    running: bool,
+}
+
+struct LookJob {
+    repo: RepoRecord,
+    w: WorktreeRecord,
+    settings: Settings,
+}
+
+/// How long a call with nothing looked at yet waits for the first looks, in all.
+const FIRST_LOOK_WAIT: Duration = Duration::from_secs(1);
+
+/// How a handler wants a worktree looked at.
+#[derive(Clone, Copy)]
+pub(super) enum Look {
+    /// A fresh look now, however long it takes (`worktrees.inspect`).
+    Fresh,
+    /// The last look, at once, however old; an old or missing one is refreshed in the
+    /// background. Nothing looked at yet: wait for the first look until the instant given,
+    /// then answer without it.
+    Cached { wait_until: Instant },
 }
 
 /// How long `worktrees.list` reuses a classification. The look reads Git and walks the
@@ -162,9 +224,15 @@ impl RemovalState {
     pub(super) fn with_env(env: RemovalEnv) -> Self {
         Self {
             env,
-            kept: Mutex::default(),
-            glances: Mutex::default(),
+            ..Self::default()
         }
+    }
+
+    /// How long a call waits for looks never made before (tests).
+    #[cfg(test)]
+    pub(super) fn with_look_wait(mut self, wait: Duration) -> Self {
+        self.wait = wait;
+        self
     }
 }
 
@@ -487,6 +555,157 @@ pub(super) fn apply_classification(
     value["cleanup"] = json!({ "group": cleanup_group(c.group), "reasons": cleanup_reasons(c) });
 }
 
+/// Is a stored look (already known to match `w`'s recorded activity) recent enough to show
+/// without asking for a refresh? Made in the last [`GLANCE_TTL`].
+fn is_current(g: &Glance) -> bool {
+    g.at.elapsed() < GLANCE_TTL
+}
+
+fn store_glance(glances: &Mutex<HashMap<PathBuf, Glance>>, path: &Path, glance: Glance) {
+    let mut glances = lock(glances);
+    // Keep stale looks: they are what a screen shows while the new one is made. Forget
+    // only those of worktrees long gone (a day).
+    glances.retain(|_, g| g.at.elapsed() < Duration::from_secs(24 * 60 * 60));
+    glances.insert(path.to_path_buf(), glance);
+}
+
+/// One look at a worktree through the removal engine. Runs Git and the idle check.
+fn take_look(
+    env: &RemovalEnv,
+    repo: &RepoRecord,
+    w: &WorktreeRecord,
+    settings: &Settings,
+    now: i64,
+) -> Option<Glance> {
+    let clock = SystemClock;
+    let remover = remover_with(env, &clock, settings.clone());
+    let request = Request {
+        repo_dir: &repo.primary_path,
+        worktree: &w.path,
+        last_activity: w.last_activity,
+    };
+    let p = remover.preview(&request).ok()?;
+    Some(Glance {
+        at: Instant::now(),
+        taken: now,
+        last_activity: w.last_activity,
+        classification: p.classification,
+        merge: p.merge,
+    })
+}
+
+fn remover_with<'a>(env: &RemovalEnv, clock: &'a SystemClock, settings: Settings) -> Remover<'a> {
+    let remover = match &env.git_home {
+        Some(home) => Remover::scrubbed(home.clone(), clock),
+        None => Remover::inherit(clock),
+    }
+    .with_settings(settings);
+    match env.idle.clone() {
+        Some(f) => remover.with_idle_probe(move |p, d, pol| f(p, d, pol)),
+        None => remover,
+    }
+}
+
+/// What a client sees of a look, to tell a look that changed something from one that did
+/// not (the time of the look is left out).
+fn shown(kind: &str, g: Option<&Glance>) -> Value {
+    let mut v = json!({ "kind": kind, "merge": { "target": null } });
+    match g {
+        Some(g) => apply_classification(&mut v, &g.classification, g.merge.as_ref(), 0),
+        None => apply_unchecked(&mut v),
+    }
+    v
+}
+
+/// The background thread that makes the looks `look` queued, one at a time. It holds no
+/// registry lock and ends when the queue is empty.
+struct LookWorker {
+    env: RemovalEnv,
+    glances: Arc<Mutex<HashMap<PathBuf, Glance>>>,
+    served: Arc<Mutex<HashMap<PathBuf, Value>>>,
+    looks: Arc<Mutex<LookQueue>>,
+    settled: Arc<(Mutex<u64>, Condvar)>,
+    hub: Arc<Mutex<Hub>>,
+}
+
+impl LookWorker {
+    fn run(self) {
+        let _alive = Alive(Arc::clone(&self.looks));
+        loop {
+            let job = {
+                let mut q = lock(&self.looks);
+                match q.pending.pop_front() {
+                    Some(job) => job,
+                    None => {
+                        q.running = false;
+                        return;
+                    }
+                }
+            };
+            self.one(&job);
+        }
+    }
+
+    fn one(&self, job: &LookJob) {
+        let kind = if job.w.admin_id.is_empty() {
+            "main"
+        } else {
+            "linked"
+        };
+        let after = take_look(&self.env, &job.repo, &job.w, &job.settings, now_secs());
+        let changed = {
+            let served = lock(&self.served);
+            let changed = after.as_ref().is_some_and(|g| {
+                served
+                    .get(&job.w.path)
+                    .is_some_and(|was| *was != shown(kind, Some(g)))
+            });
+            if let Some(g) = after {
+                store_glance(&self.glances, &job.w.path, g);
+            }
+            changed
+        };
+        lock(&self.looks).queued.remove(&job.w.path);
+        let (counter, wake) = &*self.settled;
+        *lock(counter) += 1;
+        wake.notify_all();
+        if changed {
+            let mut hub = lock(&self.hub);
+            hub.publish(
+                Topic::Worktrees,
+                "events.worktreeChanged",
+                &json!({
+                    "change": "updated",
+                    "repo_id": job.repo.id.as_str(),
+                    "worktree_id": job.w.id.as_str(),
+                    "fields": ["local_changes", "merge", "cleanup"],
+                }),
+            );
+            // The repository row's review counts come from the same looks.
+            hub.publish(
+                Topic::Repos,
+                "events.repoChanged",
+                &json!({ "change": "updated", "repo_id": job.repo.id.as_str() }),
+            );
+        }
+    }
+}
+
+/// If the worker thread dies by a panic, forget what it had queued so the next look starts
+/// a new worker instead of waiting for a dead one.
+struct Alive(Arc<Mutex<LookQueue>>);
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let mut q = lock(&self.0);
+            q.running = false;
+            q.pending.clear();
+            q.queued.clear();
+        }
+    }
+}
+
 /// What the list says about a worktree nobody could look at: the service does not touch a
 /// paused repository or one on an absent volume, and Git may not list the path. Never
 /// `current`, which would read as healthy; the main checkout is protected whatever Git says.
@@ -620,15 +839,7 @@ impl Server {
     }
 
     fn remover<'a>(&self, clock: &'a SystemClock, settings: Settings) -> Remover<'a> {
-        let remover = match &self.removal.env.git_home {
-            Some(home) => Remover::scrubbed(home.clone(), clock),
-            None => Remover::inherit(clock),
-        }
-        .with_settings(settings);
-        match self.removal.env.idle.clone() {
-            Some(f) => remover.with_idle_probe(move |p, d, pol| f(p, d, pol)),
-            None => remover,
-        }
+        remover_with(&self.removal.env, clock, settings)
     }
 
     fn force_remover<'a>(&self, clock: &'a SystemClock, settings: Settings) -> ForceRemover<'a> {
@@ -647,9 +858,9 @@ impl Server {
     /// `cleanup.candidates`) and fills its state fields. Runs Git and the idle check, so the
     /// registry must not be locked by the caller.
     ///
-    /// With `reuse` (the list), a look made in the last [`GLANCE_TTL`] is shown again
-    /// instead of walking the worktree once more; `checked_at` stays the time of that look.
-    /// `worktrees.inspect` asks for a fresh one.
+    /// With [`Look::Cached`] (the list) the last look is shown at once, however old, and
+    /// an old one is refreshed on the background worker; `checked_at` stays the time of
+    /// the look shown. [`Look::Fresh`] (`worktrees.inspect`) makes a new look and waits.
     pub(super) fn classify_into(
         &self,
         repo: &RepoRecord,
@@ -657,17 +868,25 @@ impl Server {
         settings: &Settings,
         value: &mut Value,
         now: i64,
-        reuse: bool,
+        how: Look,
     ) {
-        match self.look(repo, w, settings, now, reuse) {
+        match self.look(repo, w, settings, now, how) {
             Some(g) => apply_classification(value, &g.classification, g.merge.as_ref(), g.taken),
             None => apply_unchecked(value),
         }
     }
 
+    /// The deadline for the first looks of one call.
+    pub(super) fn first_look_deadline(&self) -> Look {
+        Look::Cached {
+            wait_until: Instant::now() + self.removal.wait,
+        }
+    }
+
     /// The one look at a worktree that `classify_into` and [`Server::review_counts`] both
     /// take, so the list, the repository counts and the cleanup screen cannot disagree.
-    /// `None`: nobody could look (paused or absent repository, or the engine could not).
+    /// `None`: nobody could look (paused or absent repository, the engine could not, or
+    /// the first look is not done yet).
     /// Runs Git and the idle check: the registry must not be locked by the caller.
     fn look(
         &self,
@@ -675,38 +894,97 @@ impl Server {
         w: &WorktreeRecord,
         settings: &Settings,
         now: i64,
-        reuse: bool,
+        how: Look,
     ) -> Option<Glance> {
         if Self::untouchable(repo).is_some() {
             return None;
         }
-        if reuse {
-            let glances = lock(&self.removal.glances);
-            if let Some(g) = glances.get(&w.path) {
-                if g.at.elapsed() < GLANCE_TTL && g.last_activity == w.last_activity {
-                    return Some(g.clone());
-                }
-            }
+        let Look::Cached { wait_until } = how else {
+            let glance = take_look(&self.removal.env, repo, w, settings, now)?;
+            store_glance(&self.removal.glances, &w.path, glance.clone());
+            return Some(glance);
+        };
+        let kind = if w.admin_id.is_empty() {
+            "main"
+        } else {
+            "linked"
+        };
+        // Only a look made with the recorded activity the worktree has now can be shown,
+        // however old: a changed activity changes the classification, and an out-of-date
+        // "ready to remove" must never be shown. Age alone only asks for a refresh.
+        let known = || {
+            lock(&self.removal.glances)
+                .get(&w.path)
+                .filter(|g| g.last_activity == w.last_activity)
+                .cloned()
+        };
+        // Reads the look and records what is shown as one step against the worker's
+        // store-and-compare (it holds `served` for both), so a look finished just as a
+        // call gives up waiting is either seen by the call or announced to it.
+        let serve = || {
+            let mut served = lock(&self.removal.served);
+            let g = known();
+            served.insert(w.path.clone(), shown(kind, g.as_ref()));
+            g
+        };
+        let current = known();
+        if current.as_ref().is_some_and(is_current) {
+            return serve();
         }
-        let clock = SystemClock;
-        let remover = self.remover(&clock, settings.clone());
-        let request = Request {
-            repo_dir: &repo.primary_path,
-            worktree: &w.path,
-            last_activity: w.last_activity,
+        self.queue_look(repo, w, settings);
+        if current.is_some() {
+            return serve(); // stale, and being refreshed
+        }
+        // Never looked at: give the worker until the deadline, then say so.
+        let (counter, wake) = &*self.removal.settled;
+        let mut seen = lock(counter);
+        loop {
+            if known().is_some() || !lock(&self.removal.looks).queued.contains(&w.path) {
+                return serve();
+            }
+            let left = wait_until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return serve();
+            }
+            seen = wake
+                .wait_timeout(seen, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// Ask the background worker for a fresh look at `w`, unless one is already waiting or
+    /// running for it. Starts the worker if it is not alive.
+    fn queue_look(&self, repo: &RepoRecord, w: &WorktreeRecord, settings: &Settings) {
+        let mut q = lock(&self.removal.looks);
+        if !q.queued.insert(w.path.clone()) {
+            return;
+        }
+        q.pending.push_back(LookJob {
+            repo: repo.clone(),
+            w: w.clone(),
+            settings: settings.clone(),
+        });
+        if q.running {
+            return;
+        }
+        q.running = true;
+        let worker = LookWorker {
+            env: self.removal.env.clone(),
+            glances: Arc::clone(&self.removal.glances),
+            served: Arc::clone(&self.removal.served),
+            looks: Arc::clone(&self.removal.looks),
+            settled: Arc::clone(&self.removal.settled),
+            hub: Arc::clone(&self.hub),
         };
-        let p = remover.preview(&request).ok()?;
-        let glance = Glance {
-            at: Instant::now(),
-            taken: now,
-            last_activity: w.last_activity,
-            classification: p.classification,
-            merge: p.merge,
-        };
-        let mut glances = lock(&self.removal.glances);
-        glances.retain(|_, g| g.at.elapsed() < GLANCE_TTL);
-        glances.insert(w.path.clone(), glance.clone());
-        Some(glance)
+        let spawned = std::thread::Builder::new()
+            .name("treepool-look".into())
+            .spawn(move || worker.run());
+        if spawned.is_err() {
+            q.running = false;
+            q.pending.clear();
+            q.queued.clear();
+        }
     }
 
     /// How many of a repository's worktrees `worktrees.list` shows as `needs_review` and as
@@ -726,9 +1004,11 @@ impl Server {
             (repo, settings, rows)
         };
         let now = now_secs();
+        // One budget for the whole repository, not one per worktree.
+        let how = self.first_look_deadline();
         let (mut review, mut ready) = (0, 0);
         for w in &rows {
-            let group = match self.look(&repo, w, &settings, now, true) {
+            let group = match self.look(&repo, w, &settings, now, how) {
                 Some(g) => cleanup_group(g.classification.group),
                 None if w.admin_id.is_empty() => "current",
                 None => "needs_review",
@@ -1095,7 +1375,7 @@ impl Server {
                     if w.admin_id.is_empty() {
                         continue; // the main checkout is never a candidate
                     }
-                    let value = super::repos::worktree_value(&reg, &repo, &w, now)?;
+                    let value = super::repos::worktree_value(self, &reg, &repo, &w, now)?;
                     rows.push((w, value));
                 }
                 entries.push(Entry {
