@@ -40,6 +40,8 @@ Recorded in the [brief](../../brief.md) [S87] and the tech design's [Decided 202
 "Merged" gives the PR on main (`ebb65d0`). "Open" means no merged PR. Notes mark partial work.
 
 > **Update 2026-12-06 (later, main at `37c270e`).** This table is the status as first written. Rows whose status changed carry a **Now** note; earlier cells stay and are superseded where a **Now** note says so. The status of every v2 item (E-items, 1.8r, V.1 and the tracked FLAKES item) is in [Status update 2026-12-06 (later)](#status-later) below the table.
+>
+> **Update 2026-12-08 (main at `d872ea9`).** The latest status is the [status update 2026-12-08](#status-2026-12-08), which covers PRs #55 to #152. Where its tables and this one differ, the later table wins; the cells here stay as written.
 
 | v1 item | Status | Notes |
 |---|---|---|
@@ -145,6 +147,98 @@ Checked against `gh pr list --state merged` (PRs 1 to 54, none open). "Merged" g
 | Phases 2 to 6 other than those listed in section 1 | Unchanged from section 1 |
 
 **Wave plan status (section 7 stays as written).** W1: E21, E22, E23, E0 and 1.8r merged; the flex slot ran E13 (merged) and V.1 items (merged #42 and #46); E26 is an addition found by E0, not in the wave table. W2: E20 and E24 merged; **E1, E15 and E6-lite are not merged**, so the W2 rule "E20, E1, E0 must be merged before the next wave" is **not yet met** (E1 outstanding). W3 and later: not started.
+
+<a id="status-2026-12-08"></a>
+
+### Status update 2026-12-08 (main at `d872ea9`)
+
+Written 2026-12-08, when the owner paused for the night. Checked against `gh pr list --state merged` on `origin/main` at `d872ea9` (PR #152). It covers the PRs **after the previous status update** (main at `37c270e`, PR #54), so #55 to #152. **Nothing above is rewritten**: earlier tables and **Now** notes stay as written and are superseded only where a row below says so. This is a status record, not a re-plan; the wave plan in section 7 is unchanged. Decisions behind it: [brief](../../brief.md) entries of 2026-12-07 and 2026-12-08, sources [S94 to S104](../../sources.md). "Open" means no merged PR. Four PR numbers in the range are not merged and are closed: #87, #103, #108, #136 (#136 appears superseded by #137, same title). One PR is open: **#153** (re-run of the T1c capture rows with the real idle scan, FIX-3).
+
+**Merged PRs since the last status update (#55 to #152)**
+
+| Area | PRs (merged) | What |
+|---|---|---|
+| Planning, brand and docs | #55, #57, #66, #74, #75, #80, #105, #106, #109, #111, #112, #132, #134, #137, #141, #79 | planning docs refresh; D3c approval record; Tadpole name decision; README rewrites; brand kit; node dependency spike; UX-2 alpha guide; R1b availability and answer; PLAN-1 (Gate 1 answers, Tier B scoped); R1 change request (now approved); pnpm engine note and rev 2; usability pass 1; alpha end-to-end flow and tester guide |
+| Contract and clone backend | #72, #58, #73, #88 | D3c typed `Delegate` outcome and `Unmeasurable` slot (**D3c merged**); 1.11 crash recovery; 1.6b the shim creates worktrees through the clone backend; E1b directory-move publish |
+| Gate 1 evidence | #59, #60, #61, #65, #70, #85, #90, #91, #93, #94, #95, #96, #102, #107, #115, #116, #135 | 1.12 S6; 1.7b; E1; E6-lite harness (#65) and data (#90); E17 harness (#70) and data (#91); E15; E1b evidence; test fixes #94 and #96; **G1 record (#95)**; CORPUS-1; G1b line 4; E7; E18 mapping regression (#116) and its deterministic forward check (#135) |
+| Gate 1c, 1d and Node, Rust research | #119, #138, #139, #146, #147 | G1c T0 (NO-GO), NC0/NC1 re-run (GO), NB1 (NO-GO as registered), SPIKE-RUST, G1d non-Node line 4 |
+| Track V | #62, #63, #64 | V.1 corrected-run fixes; V.1 corrected-run results (all three targets met, with caveats); V.2 durability prototype |
+| Flakes and CI | #71, #86, #89, #114, #118, #120, #77, #104, #117 | FLAKES and follow-ups, red-main fixes, scratch-directory refusal, injected clock; CI parallel jobs (#77), path gating (CI-3, #104), tiered gate (CI-5, #117) |
+| Daemon and core | #56, #69, #83, #98, #101, #110, #113, #81, #82, #121, #123, #124, #125, #126, #127, #128 | 2.4 reconcile; 2.2b RPC wiring; 2.6 coverage; 4.1 SPACE-1; DAEMON-1; 4.5 groups; 2.7r detect-and-report; 4.4; 4.3; 4.2 admission policy; 5.1 removal; 2.8 restart recovery; 5.2 bulk cleanup; 2.9 release; 5.4 collection; 5.3 force removal |
+| Wiring and fixes | #131, #133, #140, #142, #144, #145, #152 | **WIRE-1**; **APP-WIRE-2**; **SHIM-2** (form 1); **FIX-1**; **FIX-2** (B1, #144); **PERF-1**; **FIX-3** |
+| Shim and CLI | #100, #68, #99, #67, #76, #92 | SHIM-1; 2.5 CLI; UX-1; demo (#67), its review fixes (#76) and a stale-image-directory test fix (#92) |
+| App | #84, #78, #97, #122, #129, #130 | 3.4 dialogs; ALPHA-APP; APP-2; 4.6 space and cleanup screens; 5.5 removal screens; 3.5 settings and attention |
+| Tier B (dependency sharing) | #143, #148, #149, #150, #151 | **T1a** key and adapters; **T1b** seed store and rollback; **T1c** conformance; **T2a** shim hook; **T2b** accounting and `treepool deps status` |
+
+**v1 items whose status changed since the first table** (the first table and its **Now** notes are kept; read this table as the latest)
+
+| v1 item | Status at `d872ea9` | Notes |
+|---|---|---|
+| 1.6 `git-shim` | Create dispatch **wired** (1.6b #73, SHIM-1 #100) | Supersedes "create dispatch not wired". SHIM-2 form 1 #140 |
+| 1.7b S2 idle-disk return | **Merged** #60 | |
+| 1.11 Creation journal and recovery | **Merged** #58 | |
+| 1.12 Build-heavy scenario (S6) | **Merged** #59 | G1b is #107 |
+| Gate 1 | **Run, does not pass as written** (record #95, G1b #107) | Line 2 MISS, line 4 MISS; the owner accepted proceeding with both recorded ([brief](../../brief.md#2026-12-07-gate-1-owner-answers-and-tier-b-scoped-as-an-mvp-item), [S94]). Supersedes "Open". No pass line changed |
+| 2.4, 2.5, 2.6, 2.7r, 2.8, 2.9 | **Merged** #56, #68 (and #99), #83, #113, #124, #126 | 2.2b RPC wiring #69; DAEMON-1 #101 |
+| Gate 2 (VFS promotion) | **Open**, owner's | V.1 corrected run #63, V.2 prototype #64 are the inputs; no Gate 2 record |
+| 3.4, 3.5 | **Merged** #84, #130 | APP-2 #97, ALPHA-APP #78 |
+| 4.1 to 4.6 | **Merged** #98, #121, #82, #81, #110, #122 | 4.1 is SPACE-1 |
+| 5.1 to 5.5 | **Merged** #123, #125, #128, #127, #129 | 5.2 bulk, 5.3 force, 5.4 collection. Wired into the daemon by WIRE-1 #131 and into the menu bar by APP-WIRE-2 #133 |
+| Gate 5 | **Open**, owner's | The Phase 5 items are merged; there is no Gate 5 record in the repository |
+| 6.1a, 6.2 to 6.5 | **Not started** (no PR) | 6.1a waits for R1 and Gate 5 |
+| 6.1b Signing and notarization | Still human-only; **no longer blocked on the owner's answers** | Supersedes "blocked on Q4 and Q5": the owner has an Apple Developer account and the app is open source ([brief](../../brief.md#2026-12-08-license-copyright-holder-apple-developer-account-and-open-source), [S98]). The owner performs signing; no secret goes in the repository |
+| V.1 | **Corrected run done, merged** #62, #63 | Supersedes "queued" |
+| V.2 | Prototype **merged** #64 | V.3 to V.6: no merged PR |
+
+**v2 items whose status changed since the 2026-12-06 (later) update**
+
+| Item | Status | Notes |
+|---|---|---|
+| E1 | **Merged** #61 (E1b #88, evidence #93) | The W2 rule "E20, E1, E0 merged" is now met |
+| E15, E6-lite, E17 | **Merged** #85; #65 and #90; #70 and #91 | |
+| D3c | **Merged** #72 | Owner-approved 2026-12-06 [S92] |
+| G1 | **Run** #95 | See Gate 1 above |
+| E7, E18 | **Merged** #115; #116 and #135 | Re-share stays dormant |
+| FLAKES | **Merged** #71, #86, #89, #114, #118, #120 | Supersedes "Queued". One flake-fix item is an open owner question, see below |
+| V.1 corrected-run fixes | **Merged** #62 | Supersedes "Queued" |
+| E1c, E1d, E16a, E14, E19, E25, E4, E5, E8, E12, E16b | **Not started** (no PR) | E1c and E1d are post-pilot and not blocking, unchanged |
+| R1 rename to Tadpole | **Not started.** Change request **approved as written** (2026-12-07, items A to J, prefix `io.github.dills122.tadpole`) | Slot confirmed: alone, **after the usability pass and before 6.1a**. The usability pass is done (#141). The request file still says DRAFT until R1 updates it. [Brief](../../brief.md#2026-12-07-r1-change-request-approved-as-written-bundle-prefix-chosen-r1-slot-confirmed), [S97] |
+| R1b | **Answered** 2026-12-07 | Already recorded above; [S95] |
+
+**New items since the 2026-12-06 (later) update, and Tier B**
+
+| Item | PR | Status | Note |
+|---|---|---|---|
+| WIRE-1 | #131 | **Merged** | Daemon wires removal, cleanup, recovery and collection |
+| APP-WIRE-2 | #133 | **Merged** | Space, Cleanup, Remove and Force remove reachable from the menu bar; Settings and attention entry |
+| SHIM-2 | #140 | **Merged, form 1 only** | `worktree add -b <new> <path> <remote-tracking ref>`. **Form 2** (`add <path> <existing-branch>`) **skipped by the owner**: it needs the frozen `Target::ExistingBranch` ([S103]) |
+| FIX-1 | #142 | **Merged** | Usability pass 1: M2, M4, m1, m3, m4, m5 |
+| FIX-2 | #144 | **Merged** | B1: remove clean, settled worktrees (option B) |
+| FIX-3 | #152 | **Merged** | Real-Mac idle: ignore refused system agents |
+| PERF-1 | #145 | **Merged** | Skip Apple's Git launcher for the Git Tadpole spawns; [perf-1.md](../../gates/evidence/perf-1.md) |
+| M3 CLI `remove`, cleanup, space, settings | none | **Deferred** by the owner | App-only for the MVP ([S103]) |
+| T0 | #119, #138 | **Done, two records** | 2026-12-07 NO-GO ([gate-1c.md](../../gates/gate-1c.md)) **kept as written**; the 2026-12-08 re-run with NC-G1 and NC-G2 is a **GO** on the registered numbers, line 4 still not evaluable (2 census repositories qualify) |
+| T1a | #143 | **Merged** | |
+| T1b | #148 | **Merged** | |
+| T1c | #149 | **Merged**; follow-up **#153 open** | #153 re-runs the capture rows that used a test-only idle fallback, now with the real scan |
+| T2a | #150 | **Merged** | |
+| T2b | #151 | **Merged** | |
+| T2c Schema: settings and reporting | none | **Open, gated.** Not started | Frozen files. Needs the owner's **written approval of CR-DEPS-1 and CR-DEPS-2** at a gate window. Not given |
+| T3 Acceptance, line 4 re-run | none | **Open, gated** | Held with T2c on the owner's approval. Section 11 lists T3's dependencies as T0, T1b, T1c and T2a, not T2c; the hold on the approval is the current rule, not a v2 dependency. Line 4 is "not evaluable" while fewer than 3 census repositories qualify |
+| pnpm engine (NB1 and later) | #139 | **On hold.** NB1 **NO-GO as registered** | Owner chose the seed clone as the Node path [S102]. Option D (own package manager) **struck** [S100]. `tadpole node setup` (opt-in) idea kept, not scheduled |
+| SPIKE-RUST | #146 | **Done** | M1, M2, M3 NO-GO as pre-registered; M1b exploratory candidate, one run. No product item. Follow-up is an open owner question |
+| G1d | #147 | **Done** | 1 of 5 non-Node repositories at 50% |
+| License, NOTICE, brand note | none | **Decided, not written** | Apache-2.0, brand all-rights-reserved, holder "Tadpole contributors"; files land with 6.1a [S98] |
+| Dogfood trial | none | **Approved, not started** | One reversible login-shell `PATH` line, only after the shim pass-through comparison is PASS; the owner restarts Agent Orchestrator [S103] |
+
+**Superseded text, kept where it stands.** "Create dispatch not wired" (1.6 row); "Open" for Gate 1 and for 1.7b, 1.11, 1.12, 2.4 to 2.9, 3.4, 3.5, 4.1 to 4.6 and 5.1 to 5.5 in the first table; "Queued" for FLAKES and the V.1 fixes; "6.1b blocked on Q4 and Q5"; section 11's T0 line "its pre-registered go rule decides" (the rule was applied twice, see T0 above); the Tier B order "T0 first and alone" (done). The 2026-12-07 NO-GO verdict of Gate 1c stays on record.
+
+**Open owner questions (not decisions).** Full text in the [brief](../../brief.md#2026-12-08-open-owner-questions-at-the-end-of-the-2026-12-08-session).
+
+1. **T2c schema change:** approve or change CR-DEPS-1 and CR-DEPS-2. Blocks T2c and T3.
+2. **The flake-fix item:** waiting for an owner decision. The exact question is on the orchestrator's board, not in this repository.
+3. **Rust build output against Gate 1 line 4, and the M1b follow-up:** whether a Rust build output enters the line 4 claim, and whether to run the pre-registered M1b follow-up ([rust-target.md](../../gates/evidence/rust-target.md#recommendation)).
+4. **Two old unmerged branches:** `ao/clone-backend/reshare` and `ao/swarm-conformance/swarm-s3-s5`. Keep or delete.
 
 ---
 
