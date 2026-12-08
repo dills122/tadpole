@@ -837,7 +837,20 @@ fn fail_open_passes_stdin_and_exit_codes_and_dies_by_sigint_like_git() {
         .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(300));
     unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
-    let status = child.wait().unwrap();
+    // Bounded wait: a runner that starts tests with SIGINT ignored must fail
+    // this test, not hang it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("git did not end on SIGINT within 20s");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     use std::os::unix::process::ExitStatusExt as _;
     assert_eq!(status.signal(), Some(libc::SIGINT), "{status:?}");
 }
