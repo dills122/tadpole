@@ -38,6 +38,9 @@ else
     echo "stub: shell script"
 fi
 
+mkdir -p "$D/bin/Treepool_TreepoolApp.bundle"
+echo png > "$D/bin/Treepool_TreepoolApp.bundle/brand-mark-light.png"
+
 OUT="$D/out"
 LOG="$D/make.log"
 if "$MAKE" --bin "$STUB" --out "$OUT" --version 1.2.3-test >"$LOG" 2>&1; then
@@ -103,6 +106,17 @@ elif [ -d "$D/foreign/Tadpole.app/Contents" ]; then
     ok "refuses to replace a foreign Tadpole.app (and leaves it)"
 else
     bad "foreign Tadpole.app was removed"
+fi
+# A prebuilt binary without its sibling resource bundle is refused and replaces nothing.
+mkdir -p "$D/nores"
+cp "$STUB" "$D/nores/TreepoolMenuBar"
+before="$(plist CFBundleShortVersionString)"
+if "$MAKE" --bin "$D/nores/TreepoolMenuBar" --out "$OUT" >"$LOG" 2>&1; then
+    bad "refuses --bin without a resource bundle"
+elif [ "$(plist CFBundleShortVersionString)" = "$before" ] && codesign --verify --deep --strict "$APP" 2>/dev/null; then
+    ok "refuses --bin without a resource bundle (existing app untouched)"
+else
+    bad "existing app changed after a refused --bin"
 fi
 if "$MAKE" --bin "$D/nope" --out "$D/o2" >"$LOG" 2>&1; then bad "refuses a missing --bin"; else ok "refuses a missing --bin"; fi
 

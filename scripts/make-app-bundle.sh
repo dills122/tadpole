@@ -10,7 +10,7 @@
 #
 # Layout: Tadpole.app/Contents/{Info.plist, MacOS/TreepoolMenuBar, Resources/Tadpole.icns, and
 # Resources/Treepool_TreepoolApp.bundle (the SwiftPM resource bundle with the in-app images; it
-# is copied from the directory the binary was built in, and is required for a real build)}.
+# is copied from the directory the binary sits in, and is required, also with --bin)}.
 # SwiftPM's generated Bundle.module does not look in Contents/Resources (it checks the .app root,
 # where codesign allows no loose content, then the absolute build path), so BrandImages
 # (app/Sources/App/BrandImages.swift) looks in Contents/Resources first.
@@ -60,17 +60,11 @@ if [ -z "$BIN" ]; then
     (cd "$HERE/app" && swift build -c release --product "$EXE") || die "swift build failed"
     BIN_DIR="$(cd "$HERE/app" && swift build -c release --show-bin-path)" || die "cannot find the build output"
     BIN="$BIN_DIR/$EXE"
-    NEED_RES=1
-else
-    NEED_RES=0
 fi
 [ -f "$BIN" ] && [ -x "$BIN" ] || die "not an executable file: $BIN"
 BIN_DIR="$(cd "$(dirname "$BIN")" && pwd -P)"
 RES_BUNDLE="$BIN_DIR/Treepool_TreepoolApp.bundle"
-if [ ! -d "$RES_BUNDLE" ]; then
-    [ "$NEED_RES" = 0 ] || die "built binary has no resource bundle next to it: $RES_BUNDLE"
-    echo "==> Note: no $RES_BUNDLE next to --bin; the bundle gets no in-app images (fine for a stub)."
-fi
+[ -d "$RES_BUNDLE" ] || die "no resource bundle next to the binary: $RES_BUNDLE (a prebuilt --bin must stay beside its Treepool_TreepoolApp.bundle; without it the app can crash at launch)"
 
 # 2. Versions from git (describe, else short hash); build number = commit count.
 if [ -z "$VERSION" ]; then
