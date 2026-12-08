@@ -1,0 +1,11 @@
+Installed the Tadpole git shim in /Users/dsteele/.tadpole/shimbin.
+  shim:      /Users/dsteele/.tadpole/shimbin/git
+  config:    /Users/dsteele/.tadpole/shimbin/git-shim.conf  (real_git = /usr/bin/git)
+This directory is not on PATH yet.
+
+To use it in THIS terminal only, run:
+  export PATH='/Users/dsteele/.tadpole/shimbin':"$PATH"
+
+Tadpole changed nothing else: not your PATH, your shell profile or your Git configuration.
+A new terminal has no shim. To remove it: rm -r '/Users/dsteele/.tadpole/shimbin'
+Check the setup any time with `treepool doctor`.

@@ -1,0 +1,82 @@
+--- main status
+# branch.oid abaab303513821c3f3b698f9d7e4d56c50131112
+# branch.head main
+--- main worktree list
+worktree /private<R>/repo
+HEAD abaab303513821c3f3b698f9d7e4d56c50131112
+branch refs/heads/main
+
+worktree /private<R>/old/det1
+HEAD abaab303513821c3f3b698f9d7e4d56c50131112
+detached
+
+worktree /private<R>/old/det2
+HEAD abaab303513821c3f3b698f9d7e4d56c50131112
+detached
+
+worktree /private<R>/old/w1
+HEAD 8d9742cae7a7ec32b505dc116b0c6186ff1241a3
+branch refs/heads/old1
+
+worktree /private<R>/wt/ao-s1-root
+HEAD abaab303513821c3f3b698f9d7e4d56c50131112
+branch refs/heads/ao/s1/root
+
+worktree /private<R>/wt/ao-s2-root
+HEAD abaab303513821c3f3b698f9d7e4d56c50131112
+branch refs/heads/ao/s2/root
+
+worktree /private<R>/wt/f3
+HEAD abaab303513821c3f3b698f9d7e4d56c50131112
+branch refs/heads/f3
+
+worktree /private<R>/wt/f4
+HEAD abaab303513821c3f3b698f9d7e4d56c50131112
+branch refs/heads/f4
+
+worktree /private<R>/wt/f5
+HEAD abaab303513821c3f3b698f9d7e4d56c50131112
+detached
+
+worktree /private<R>/wt/f6
+HEAD abaab303513821c3f3b698f9d7e4d56c50131112
+detached
+
+worktree /private<R>/wt/f7
+HEAD abaab303513821c3f3b698f9d7e4d56c50131112
+branch refs/heads/f7
+
+worktree /private<R>/wt/f9
+HEAD abaab303513821c3f3b698f9d7e4d56c50131112
+branch refs/heads/exist1
+
+--- main branch config
+branch.ao/s1/root.merge refs/heads/main
+branch.ao/s1/root.remote origin
+branch.ao/s2/root.merge refs/heads/main
+branch.ao/s2/root.remote origin
+branch.exist1.merge refs/heads/main
+branch.exist1.remote origin
+branch.old1.merge refs/heads/ao/treepool-orchestrator
+branch.old1.remote origin
+core.repositoryformatversion 0
+extensions.worktreeconfig true
+--- refs
+29031289b1ee8f6dfff303c1d5caa9ef9345b98dd7fec694ac6f6052b27856f8  -
+--- fsck
+dangling commit a4ffb1283a9b2b7b9f1847bf8cc2cca31e2c9444
+dangling commit e1ff7583c61c2025f0bad516cbc59383fd7c0cc4
+dangling tree fc7f6af8e5da6d6b8fd122d759112955027cd488
+--- stash/ORIG
+FETCH_HEAD
+HEAD
+config
+description
+hooks
+index
+info
+logs
+objects
+packed-refs
+refs
+worktrees

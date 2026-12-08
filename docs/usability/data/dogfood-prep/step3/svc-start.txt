@@ -1,0 +1,10 @@
+Started the Tadpole service (process 17989) as a background process.
+  directory: /tmp/dfp/w/svc
+  socket:    /tmp/dfp/w/svc/treepool.sock
+  registry:  /tmp/dfp/w/svc/registry.db
+  log:       /tmp/dfp/w/svc/treepoold.log
+  pid file:  /tmp/dfp/w/svc/treepoold.pid
+It is not a login item and not a launchd job: it ends when you stop it or restart the Mac.
+In a terminal where you want to use it, run:
+  export TREEPOOL_SOCKET='/tmp/dfp/w/svc/treepool.sock'
+(or pass --socket to each command). Stop it with `treepool service stop --dir '/tmp/dfp/w/svc'`.

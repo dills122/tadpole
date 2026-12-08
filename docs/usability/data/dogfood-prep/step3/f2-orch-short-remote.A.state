@@ -1,0 +1,64 @@
+--- status
+# branch.oid abaab303513821c3f3b698f9d7e4d56c50131112
+# branch.head ao/s2/root
+# branch.upstream origin/main
+# branch.ab +0 -0
+--- HEAD
+abaab303513821c3f3b698f9d7e4d56c50131112
+refs/heads/ao/s2/root
+--- branch config
+branch.ao/s1/root.merge refs/heads/main
+branch.ao/s1/root.remote origin
+branch.ao/s2/root.merge refs/heads/main
+branch.ao/s2/root.remote origin
+branch.old1.merge refs/heads/ao/treepool-orchestrator
+branch.old1.remote origin
+--- wt config
+fatal: unable to read config file '/private<R>/repo/.git/worktrees/ao-s2-root/config.worktree': No such file or directory
+--- index (ls-files -s sha)
+751fe26450752649a6344ec15bc19c49ed255465b96497232967ceea3c0acb87  -
+--- diff-index/status clean?
+clean
+--- worktree list
+worktree /private<R>/repo
+HEAD abaab303513821c3f3b698f9d7e4d56c50131112
+branch refs/heads/main
+
+worktree /private<R>/old/det1
+HEAD abaab303513821c3f3b698f9d7e4d56c50131112
+detached
+
+worktree /private<R>/old/det2
+HEAD abaab303513821c3f3b698f9d7e4d56c50131112
+detached
+
+worktree /private<R>/old/w1
+HEAD 8d9742cae7a7ec32b505dc116b0c6186ff1241a3
+branch refs/heads/old1
+
+worktree /private<R>/wt/ao-s1-root
+HEAD abaab303513821c3f3b698f9d7e4d56c50131112
+branch refs/heads/ao/s1/root
+
+worktree /private<R>/wt/ao-s2-root
+HEAD abaab303513821c3f3b698f9d7e4d56c50131112
+branch refs/heads/ao/s2/root
+
+--- HEAD reflog
+reset: moving to HEAD
+
+--- branch reflog
+branch: Created from origin/main
+--- admin dir files
+HEAD
+ORIG_HEAD
+commondir
+gitdir
+index
+logs
+refs
+--- tree files sha
+70c30a72ae75f6a86efccd772c0cbf524e0844e51675cc5318b47ea9688ec07c  -
+--- file modes
+ 233 100644
+   1 100755
