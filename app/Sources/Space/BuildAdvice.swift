@@ -4,8 +4,9 @@ import Foundation
 //
 // Nothing here writes anything, spawns a process, or changes a setting (owner decisions
 // Q4, Q8, Q9 of 2026-12-08). The one warning that is on today reads two Cargo config keys,
-// read only. Advice for the other four ecosystems is built and tested but stays off behind
+// read only. Advice for the other ecosystems is built and tested but stays off behind
 // `BuildAdviceGate` until its BO-7 measurement passes; a later small change flips one flag.
+// Python has passed (P-1) and is on.
 
 // MARK: - The two Cargo keys
 
@@ -221,12 +222,14 @@ public enum BuildEcosystem: Sendable, Hashable, CaseIterable {
     case python, go, cpp, gradle
 }
 
-/// One constant per ecosystem. Each of the four stays `false` until its BO-7 measurement
-/// (P-1, G-1, C-1, J-1) passes; a later small PR flips one. The Cargo warning is on: it rests
-/// on SPIKE-RUST's measured result (M2, M3), not on a pending measurement.
+/// One constant per ecosystem. Each stays `false` until its BO-7 measurement (P-1, G-1, C-1,
+/// J-1) passes; a later small PR flips one. The Cargo warning is on: it rests on SPIKE-RUST's
+/// measured result (M2, M3). Python is on: P-1 passed (Gate 1e, 2.03 MiB against a 17.22 MiB
+/// line). Go stays off (G-1 failed its line), C++ stays off (C-1 skipped, no tool) and Gradle
+/// stays off (J-1 pending).
 public enum BuildAdviceGate {
     public static let cargoSharedTargetWarning = true
-    public static let python = false
+    public static let python = true
     public static let go = false
     public static let cpp = false
     public static let gradle = false
@@ -277,6 +280,9 @@ public struct BuildAdviceItem: Equatable, Sendable, Identifiable {
 public enum BuildAdvice {
     public static let docsBase = "https://github.com/dills122/tadpole/blob/main/"
     private static let design = "docs/design/build-output-adapters.md"
+    /// Python advice rests on the P-1 measurement (Gate 1e, section 2): passed 2026-12-08.
+    static let pythonText = "This Python environment is a full copy in each worktree. Using uv with its cache on the same volume measured about 2 MiB per extra worktree instead of about 115 MiB (measured, Gate 1e)."
+    static let pythonDoc = "docs/gates/gate-1e.md#2-p-1-r14-uv-sync-clone-link-mode-cache-on-the-images-volume"
 
     public static func items(evidence e: BuildEvidence, worktreeCount: Int, settings: BuildAdviceSettings) -> [BuildAdviceItem] {
         var out: [BuildAdviceItem] = []
@@ -290,8 +296,8 @@ public enum BuildAdvice {
         if settings.enabled.contains(.python), e.pythonVenv {
             out.append(BuildAdviceItem(
                 kind: .advice,
-                text: "This worktree has a Python virtual environment. A virtual environment cannot be copied to another worktree, because its scripts and editable installs point at the folder it was made in. Use uv and keep its cache on the same volume as your worktrees, so each environment links to cached packages instead of holding its own copy.",
-                docPath: design + "#42-python-virtual-environments"))
+                text: BuildAdvice.pythonText,
+                docPath: BuildAdvice.pythonDoc))
         }
         if settings.enabled.contains(.go), e.goModule {
             out.append(BuildAdviceItem(

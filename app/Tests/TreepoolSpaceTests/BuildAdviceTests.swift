@@ -142,6 +142,7 @@ final class BuildAdviceTests: XCTestCase {
         BuildAdvice.items(evidence: e, worktreeCount: count, settings: settings)
     }
 
+    static let pythonText = "This Python environment is a full copy in each worktree. Using uv with its cache on the same volume measured about 2 MiB per extra worktree instead of about 115 MiB (measured, Gate 1e)."
     static let cargoText = "Several worktrees share one Cargo target directory. A build in one can run another's code (measured, SPIKE-RUST). Use a target directory per worktree."
 
     func testTheCargoWarningIsExactAndLinksTheEvidenceFile() throws {
@@ -163,8 +164,8 @@ final class BuildAdviceTests: XCTestCase {
     func testEachOtherEcosystemHasItsExactSentenceAndDocsLinkOnlyWhenItsConditionHolds() throws {
         let cases: [(BuildEvidence, String, String)] = [
             (BuildEvidence(pythonVenv: true),
-             "This worktree has a Python virtual environment. A virtual environment cannot be copied to another worktree, because its scripts and editable installs point at the folder it was made in. Use uv and keep its cache on the same volume as your worktrees, so each environment links to cached packages instead of holding its own copy.",
-             "docs/design/build-output-adapters.md#42-python-virtual-environments"),
+             Self.pythonText,
+             "docs/gates/gate-1e.md#2-p-1-r14-uv-sync-clone-link-mode-cache-on-the-images-volume"),
             (BuildEvidence(goModule: true),
              "This is a Go module. Go keeps one build cache for all worktrees, but without -trimpath its entries depend on each worktree's folder. Build with -trimpath (for example GOFLAGS=-trimpath) so worktrees can reuse each other's compiled packages.",
              "docs/design/build-output-adapters.md#44-go"),
@@ -196,16 +197,27 @@ final class BuildAdviceTests: XCTestCase {
 
     // MARK: Switches
 
-    func testShippedSettingsHaveOnlyTheCargoWarningOn() {
+    func testShippedSettingsHaveOnlyTheCargoWarningAndPythonOn() {
         XCTAssertTrue(BuildAdviceGate.cargoSharedTargetWarning)
-        for e in BuildEcosystem.allCases {
-            XCTAssertFalse(BuildAdviceGate.enabled(e), "\(e) stays off until its BO-7 measurement passes")
+        XCTAssertTrue(BuildAdviceGate.enabled(.python), "P-1 passed (Gate 1e)")
+        XCTAssertTrue(BuildAdviceSettings.shipped.enabled.contains(.python))
+        for e in [BuildEcosystem.go, .cpp, .gradle] {
+            XCTAssertFalse(BuildAdviceGate.enabled(e), "\(e) stays off: G-1 failed, C-1 skipped, J-1 pending")
             XCTAssertFalse(BuildAdviceSettings.shipped.enabled.contains(e))
         }
+        XCTAssertEqual(BuildAdviceSettings.shipped.enabled, [.python])
         XCTAssertTrue(BuildAdviceSettings.shipped.cargoWarning)
         let everything = BuildEvidence(
             hasCargoManifest: true, cargoTargetShared: true, pythonVenv: true, goModule: true, cmakeBuildDir: true, gradleDir: true)
-        XCTAssertEqual(advice(everything, settings: .shipped).map(\.text), [Self.cargoText])
+        XCTAssertEqual(advice(everything, settings: .shipped).map(\.text), [Self.cargoText, Self.pythonText])
+    }
+
+    func testShippedPythonAdviceAppearsOnlyForAVenvAndOtherEcosystemsStayQuiet() {
+        XCTAssertEqual(advice(BuildEvidence(pythonVenv: true), settings: .shipped).map(\.text), [Self.pythonText])
+        XCTAssertEqual(advice(BuildEvidence(), settings: .shipped), [], "no venv, no Python advice")
+        for off in [BuildEvidence(goModule: true), BuildEvidence(cmakeBuildDir: true), BuildEvidence(gradleDir: true)] {
+            XCTAssertEqual(advice(off, settings: .shipped), [], "\(off)")
+        }
     }
 
     func testTheCargoWarningCanBeSwitchedOffAndAnEcosystemOnOnItsOwn() {
@@ -225,12 +237,12 @@ final class BuildAdviceTests: XCTestCase {
         return try XCTUnwrap(SpacePresentation.make(worktrees: ws, scans: [ws[0].id: .done(scan)], advice: settings).sections.first)
     }
 
-    func testTheSectionCarriesTheWarningWithoutTouchingThePackageManagerAdvice() throws {
+    func testTheSectionCarriesTheShippedBuildAdviceWithoutTouchingThePackageManagerAdvice() throws {
         let scan = IgnoredScan(
             directories: [], looseFiles: nil, packageManagers: [.bun],
             build: BuildEvidence(hasCargoManifest: true, cargoTargetShared: true, pythonVenv: true))
         let s = try presentation(scan)
-        XCTAssertEqual(s.buildAdvice.map(\.text), [Self.cargoText])
+        XCTAssertEqual(s.buildAdvice.map(\.text), [Self.cargoText, Self.pythonText])
         XCTAssertEqual(s.advice.count, 1, "bun advice is unchanged")
     }
 
