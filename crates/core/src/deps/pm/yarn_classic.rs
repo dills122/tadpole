@@ -7,11 +7,28 @@ use super::{CheckVerdict, PmOutput};
 /// How much of `yarn.lock` is read to look for the berry header.
 pub const HEADER_BYTES: usize = 4096;
 
-/// `yarn check --integrity`: reads `node_modules/.yarn-integrity` and compares it with the
-/// lockfile and manifests. The spike's second command, `yarn install --frozen-lockfile
-/// --offline`, is deliberately **not** used: an install command can write (design 4.4).
+/// `yarn --no-default-rc check --integrity`: reads `node_modules/.yarn-integrity` and compares
+/// it with the lockfile and manifests. The spike's second command, `yarn install
+/// --frozen-lockfile --offline`, is deliberately **not** used: an install command can write
+/// (design 4.4).
+///
+/// `--no-default-rc` is required, not cosmetic. Without it yarn loads the project's `.yarnrc`
+/// and `.npmrc` and every ancestor `.npmrc` (including one in the real home directory when
+/// the project is beneath it), and a `.yarnrc` with `yarn-offline-mirror "./cache"` makes yarn
+/// create that directory in the worktree before the check runs [measured on yarn 1.22.19:
+/// the directory appeared without the flag and not with it]. The project's rc files still
+/// feed the key as hashes (`CONFIG_FILES`); they just never reach the check.
 pub fn check_args() -> Vec<String> {
-    vec!["check".into(), "--integrity".into()]
+    vec![
+        "--no-default-rc".into(),
+        "check".into(),
+        "--integrity".into(),
+    ]
+}
+
+/// `yarn --no-default-rc --version`.
+pub fn version_args() -> Vec<String> {
+    vec!["--no-default-rc".into(), "--version".into()]
 }
 
 /// A berry (yarn 2 and later) lockfile starts with a `__metadata:` mapping after its

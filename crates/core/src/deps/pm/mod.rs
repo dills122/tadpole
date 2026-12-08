@@ -47,6 +47,14 @@ impl PmKind {
         }
     }
 
+    /// The arguments of the version probe.
+    pub fn version_args(self) -> Vec<String> {
+        match self {
+            PmKind::Npm => vec!["--version".into()],
+            PmKind::YarnClassic => yarn_classic::version_args(),
+        }
+    }
+
     /// The arguments of the one read-only check command.
     pub fn check_args(self) -> Vec<String> {
         match self {
@@ -426,8 +434,8 @@ pub fn resolve_versions(
     cwd: &Path,
     kind: PmKind,
 ) -> Result<ToolVersions, Refusal> {
-    let version = |program: &str, missing: Refusal, unknown: Refusal| {
-        let cmd = env.command(program, vec!["--version".into()], cwd);
+    let version = |program: &str, args: Vec<String>, missing: Refusal, unknown: Refusal| {
+        let cmd = env.command(program, args, cwd);
         match runner.run(&cmd) {
             Ok(o) if o.succeeded() => parse_version(&o.stdout).ok_or(unknown),
             Ok(_) => Err(unknown),
@@ -435,9 +443,15 @@ pub fn resolve_versions(
             Err(_) => Err(unknown),
         }
     };
-    let node = version("node", Refusal::NodeUnknown, Refusal::NodeUnknown)?;
+    let node = version(
+        "node",
+        vec!["--version".into()],
+        Refusal::NodeUnknown,
+        Refusal::NodeUnknown,
+    )?;
     let pm = version(
         kind.program(),
+        kind.version_args(),
         Refusal::PmMissingOnPath,
         Refusal::PmVersionUnknown,
     )?;

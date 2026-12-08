@@ -63,7 +63,10 @@ fn npm_runner() -> ScriptedRunner {
 fn yarn_runner() -> ScriptedRunner {
     ScriptedRunner::new()
         .reply(&["node", "--version"], PmOutput::ok("v22.1.0\n"))
-        .reply(&["yarn", "--version"], PmOutput::ok("1.22.22\n"))
+        .reply(
+            &["yarn", "--no-default-rc", "--version"],
+            PmOutput::ok("1.22.22\n"),
+        )
 }
 
 fn env(scratch: &Path) -> CleanEnv {
@@ -376,7 +379,11 @@ fn the_yarn_classic_key_uses_the_yarn_binary() {
         argv,
         vec![
             vec!["node".to_string(), "--version".to_string()],
-            vec!["yarn".to_string(), "--version".to_string()]
+            vec![
+                "yarn".to_string(),
+                "--no-default-rc".to_string(),
+                "--version".to_string()
+            ]
         ]
     );
 }
@@ -472,7 +479,10 @@ fn a_yarn_binary_newer_than_classic_is_refused() {
     let scratch = TempDir::new().unwrap();
     let r = ScriptedRunner::new()
         .reply(&["node", "--version"], PmOutput::ok("v22.1.0\n"))
-        .reply(&["yarn", "--version"], PmOutput::ok("4.5.0\n"));
+        .reply(
+            &["yarn", "--no-default-rc", "--version"],
+            PmOutput::ok("4.5.0\n"),
+        );
     assert_eq!(
         resolve_versions(
             &r,
@@ -920,12 +930,29 @@ fn lockfile_scan_applies_the_same_policy() {
 #[test]
 fn the_npm_check_is_npm_ls_and_never_an_install() {
     assert_eq!(npm::check_args(), ["ls", "--all", "--offline"]);
-    assert_eq!(yarn_classic::check_args(), ["check", "--integrity"]);
+    assert_eq!(
+        yarn_classic::check_args(),
+        ["--no-default-rc", "check", "--integrity"]
+    );
     for a in [npm::check_args(), yarn_classic::check_args()] {
         assert!(!a
             .iter()
             .any(|x| x == "install" || x == "ci" || x == "--dry-run"));
     }
+}
+
+#[test]
+fn every_yarn_command_disables_rc_file_discovery() {
+    // `.yarnrc` can make yarn create directories (`yarn-offline-mirror`) and an ancestor
+    // `.npmrc` can be the real home's; neither may be loaded (review of PR #143).
+    for a in [yarn_classic::check_args(), yarn_classic::version_args()] {
+        assert_eq!(a[0], "--no-default-rc", "{a:?}");
+    }
+    assert_eq!(PmKind::YarnClassic.check_args(), yarn_classic::check_args());
+    assert_eq!(
+        PmKind::YarnClassic.version_args(),
+        yarn_classic::version_args()
+    );
 }
 
 #[test]
@@ -961,7 +988,7 @@ fn run_check_runs_the_one_command_and_reads_a_verdict() {
     assert!(v.flags.is_empty());
 
     let yarn = ScriptedRunner::new().reply(
-        &["yarn", "check", "--integrity"],
+        &["yarn", "--no-default-rc", "check", "--integrity"],
         PmOutput {
             status: Some(1),
             stdout: String::new(),
@@ -1091,16 +1118,17 @@ fn verify_tree_treats_a_package_folder_without_a_manifest_as_missing() {
     assert!(!t.clean());
 }
 
-#[test]
-fn verify_tree_follows_workspace_links_and_members_node_modules() {
-    let lock = r#"{"lockfileVersion":3,"packages":{
-      "":{"name":"x","workspaces":["packages/*"]},
-      "node_modules/m":{"resolved":"packages/m","link":true},
-      "packages/m":{"name":"m","version":"1.0.0"},
-      "packages/m/node_modules/d":{"version":"1.0.0"},
-      "node_modules/top":{"version":"2.0.0"}}}"#;
+const WS_LOCK: &str = r#"{"lockfileVersion":3,"packages":{
+  "":{"name":"x","workspaces":["packages/*"]},
+  "node_modules/m":{"resolved":"packages/m","link":true},
+  "packages/m":{"name":"m","version":"1.0.0"},
+  "packages/m/node_modules/d":{"version":"1.0.0"},
+  "node_modules/top":{"version":"2.0.0"}}}"#;
+
+/// A tree that matches `WS_LOCK`: the member, its dependency, `top`, and the link.
+fn ws_tree() -> TempDir {
     let d = TempDir::new().unwrap();
-    write(d.path(), "package-lock.json", lock);
+    write(d.path(), "package-lock.json", WS_LOCK);
     write(
         d.path(),
         "packages/m/package.json",
@@ -1117,8 +1145,15 @@ fn verify_tree_follows_workspace_links_and_members_node_modules() {
         r#"{"name":"top","version":"2.0.0"}"#,
     );
     symlink("../packages/m", d.path().join("node_modules/m")).unwrap();
-    let t = npm::verify_tree(d.path(), lock).unwrap();
+    d
+}
+
+#[test]
+fn verify_tree_follows_workspace_links_and_members_node_modules() {
+    let d = ws_tree();
+    let t = npm::verify_tree(d.path(), WS_LOCK).unwrap();
     assert!(t.clean(), "{t:?}");
+    assert_eq!(t.bad_links, 0);
 
     // a stray package inside the member's node_modules is extra
     write(
@@ -1126,8 +1161,62 @@ fn verify_tree_follows_workspace_links_and_members_node_modules() {
         "packages/m/node_modules/stray/package.json",
         r#"{"name":"stray","version":"1.0.0"}"#,
     );
-    let t = npm::verify_tree(d.path(), lock).unwrap();
+    let t = npm::verify_tree(d.path(), WS_LOCK).unwrap();
     assert_eq!(t.extra, 1);
+}
+
+#[test]
+fn verify_tree_fails_a_missing_or_wrong_workspace_link() {
+    // Review of PR #143: a removed `node_modules/m` used to leave the tree "clean".
+    let bad = |what: &str, mutate: &dyn Fn(&Path)| {
+        let d = ws_tree();
+        mutate(d.path());
+        let t = npm::verify_tree(d.path(), WS_LOCK).unwrap();
+        assert_eq!(t.bad_links, 1, "{what}: {t:?}");
+        assert!(!t.clean(), "{what}");
+    };
+    bad("link removed", &|p| {
+        fs::remove_file(p.join("node_modules/m")).unwrap()
+    });
+    bad("link replaced by a real directory", &|p| {
+        fs::remove_file(p.join("node_modules/m")).unwrap();
+        write(
+            p,
+            "node_modules/m/package.json",
+            r#"{"name":"m","version":"1.0.0"}"#,
+        );
+    });
+    bad("link points at another member", &|p| {
+        write(p, "packages/other/package.json", r#"{"name":"o"}"#);
+        fs::remove_file(p.join("node_modules/m")).unwrap();
+        symlink("../packages/other", p.join("node_modules/m")).unwrap();
+    });
+    bad("absolute link", &|p| {
+        let abs = p.join("packages/m");
+        fs::remove_file(p.join("node_modules/m")).unwrap();
+        symlink(abs, p.join("node_modules/m")).unwrap();
+    });
+    bad("link points outside the project", &|p| {
+        fs::remove_file(p.join("node_modules/m")).unwrap();
+        symlink("../../elsewhere", p.join("node_modules/m")).unwrap();
+    });
+    bad("dangling: the member directory is gone", &|p| {
+        fs::remove_dir_all(p.join("packages/m/node_modules")).unwrap();
+        fs::remove_file(p.join("packages/m/package.json")).unwrap();
+    });
+}
+
+#[test]
+fn verify_tree_refuses_a_link_whose_resolved_path_leaves_the_project() {
+    for resolved in ["../outside", "/etc", ""] {
+        let lock = format!(
+            r#"{{"lockfileVersion":3,"packages":{{"":{{}},"node_modules/m":{{"resolved":"{resolved}","link":true}}}}}}"#
+        );
+        let d = TempDir::new().unwrap();
+        let t = npm::verify_tree(d.path(), &lock).unwrap();
+        assert_eq!(t.bad_links, 1, "{resolved:?}");
+        assert!(!t.clean());
+    }
 }
 
 #[test]

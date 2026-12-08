@@ -43,8 +43,8 @@ pub fn parse_ls(out: &PmOutput) -> CheckVerdict {
     }
 }
 
-/// Counts from [`verify_tree`]. `clean` means: nothing required is missing, no version
-/// differs and nothing is installed that the lockfile does not list. A missing **optional**
+/// Counts from [`verify_tree`]. `clean` means: nothing required is missing, every workspace
+/// link is in place, no version differs and nothing is installed that the lockfile does not list. A missing **optional**
 /// package is fine (npm skips an optional package that does not fit this platform).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TreeCheck {
@@ -55,11 +55,17 @@ pub struct TreeCheck {
     pub version_differs: u64,
     /// Installed package folders the lockfile does not list.
     pub extra: u64,
+    /// Workspace links (`"link": true`) that are absent, not a symlink, point anywhere but
+    /// the lockfile's `resolved` member directory, or whose member has no `package.json`.
+    pub bad_links: u64,
 }
 
 impl TreeCheck {
     pub fn clean(&self) -> bool {
-        self.missing_required == 0 && self.version_differs == 0 && self.extra == 0
+        self.missing_required == 0
+            && self.version_differs == 0
+            && self.extra == 0
+            && self.bad_links == 0
     }
 }
 
@@ -67,8 +73,8 @@ impl TreeCheck {
 /// nothing and runs no process. `None` if `lock_text` is not a version 2 or 3 lockfile.
 ///
 /// Walks the root `node_modules` and the `node_modules` of every workspace member the
-/// lockfile links (`"link": true`). Symlinks are never followed; a symlinked package
-/// folder (a workspace link) counts as present and is not version-checked.
+/// lockfile links (`"link": true`). Symlinks are never followed. A workspace link is checked by [`link_ok`]: it must exist, be a
+/// symlink and point at the member the lockfile names; the member is not version-checked here.
 pub fn verify_tree(project: &Path, lock_text: &str) -> Option<TreeCheck> {
     let lock: Value = serde_json::from_str(lock_text).ok()?;
     if !matches!(lock["lockfileVersion"].as_u64(), Some(2 | 3)) {
@@ -82,8 +88,14 @@ pub fn verify_tree(project: &Path, lock_text: &str) -> Option<TreeCheck> {
     for (key, v) in pk.iter().filter(|(k, _)| !k.is_empty()) {
         listed.insert(key);
         if v["link"].as_bool() == Some(true) {
-            if let Some(r) = v["resolved"].as_str() {
-                members.insert(r);
+            match v["resolved"]
+                .as_str()
+                .and_then(|r| Some((r, normalize(r)?)))
+            {
+                Some((r, want)) if link_ok(project, key, &want) => {
+                    members.insert(r);
+                }
+                _ => out.bad_links += 1,
             }
             continue;
         }
@@ -128,6 +140,46 @@ pub fn verify_tree(project: &Path, lock_text: &str) -> Option<TreeCheck> {
             .count() as u64;
     }
     Some(out)
+}
+
+/// A project-relative path as components, `.` and `..` resolved lexically. `None` if it is
+/// absolute, empty or leaves the project.
+fn normalize(path: &str) -> Option<Vec<String>> {
+    if path.starts_with('/') {
+        return None;
+    }
+    let mut out: Vec<String> = Vec::new();
+    for c in path.split('/').filter(|c| !c.is_empty() && *c != ".") {
+        if c == ".." {
+            out.pop()?;
+        } else {
+            out.push(c.to_string());
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// A workspace link is in place when `project/key` is a symlink whose relative target, read
+/// from the link's own directory, is exactly the member directory `want`, and that member
+/// has a `package.json`. Nothing is followed or written.
+fn link_ok(project: &Path, key: &str, want: &[String]) -> bool {
+    let link = project.join(key);
+    if !fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) {
+        return false;
+    }
+    let Ok(target) = fs::read_link(&link) else {
+        return false;
+    };
+    let Some(target) = target.to_str() else {
+        return false;
+    };
+    let parent = key.rsplit_once('/').map_or("", |(p, _)| p);
+    let joined = format!("{parent}/{target}");
+    if normalize(&joined).as_deref() != Some(want) {
+        return false;
+    }
+    let manifest = project.join(want.join("/")).join("package.json");
+    fs::symlink_metadata(manifest).is_ok_and(|m| m.is_file())
 }
 
 /// Keys (`node_modules/a`, `node_modules/@s/b`, `node_modules/a/node_modules/c`) of every
