@@ -64,6 +64,9 @@ public struct MenuBarContentView: View {
 
     public init(model: AppModel) { self.model = model }
 
+    /// Tallest a scroll area gets inside the menu bar window.
+    static let maxScrollHeight: CGFloat = 360
+
     /// One screen at a time. A dialog replaces the list inline, so it is still there if the
     /// menu bar window closes and opens again.
     @ViewBuilder private var content: some View {
@@ -71,26 +74,28 @@ public struct MenuBarContentView: View {
             Divider()
             // Height-bounded so a long review (coverage, alternatives) scrolls instead of
             // being clipped inside the 320-point menu bar window; the buttons stay reachable.
-            ScrollView { RepoDialogView(model: model.repoDialog).frame(maxWidth: .infinity, alignment: .leading) }
-                .frame(maxHeight: 360)
+            BoundedScroll(maxHeight: Self.maxScrollHeight) {
+                RepoDialogView(model: model.repoDialog).frame(maxWidth: .infinity, alignment: .leading)
+            }
         } else if model.removeFlow.isOpen {
             Divider()
-            ScrollView { RemoveFlowView(flow: model.removeFlow).frame(maxWidth: .infinity, alignment: .leading) }
-                .frame(maxHeight: 360)
+            BoundedScroll(maxHeight: Self.maxScrollHeight) {
+                RemoveFlowView(flow: model.removeFlow).frame(maxWidth: .infinity, alignment: .leading)
+            }
         } else if let settings = model.settings {
             Divider()
             Button { model.closeSettings() } label: { Label("Back", systemImage: "chevron.left") }
                 .buttonStyle(.link)
-            ScrollView { SettingsScreen(model: settings).frame(maxWidth: .infinity, alignment: .leading) }
-                .frame(maxHeight: 360)
+            BoundedScroll(maxHeight: Self.maxScrollHeight) {
+                SettingsScreen(model: settings).frame(maxWidth: .infinity, alignment: .leading)
+            }
         } else if model.showingCoverage {
             Divider()
             Button { model.showCoverage(false) } label: { Label("Back", systemImage: "chevron.left") }
                 .buttonStyle(.link)
-            ScrollView {
+            BoundedScroll(maxHeight: Self.maxScrollHeight) {
                 LauncherCoverageView(explanation: model.coverage).frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: 360)
         } else if let detail = model.worktrees {
             Divider()
             Button { model.closeRepo() } label: {
@@ -112,7 +117,7 @@ public struct MenuBarContentView: View {
             }
             .pickerStyle(.segmented).labelsHidden()
             .disabled(model.navigationLocked)
-            ScrollView {
+            BoundedScroll(maxHeight: Self.maxScrollHeight) {
                 Group {
                     if let space = model.space {
                         SpaceView(model: space)
@@ -127,17 +132,16 @@ public struct MenuBarContentView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: 360)
-        } else if model.repos.hasLoaded {
+        // A failed first load must say so, not leave an empty strip.
+        } else if model.repos.hasLoaded || model.repos.loadError != nil {
             Divider()
-            ScrollView {
+            BoundedScroll(maxHeight: Self.maxScrollHeight) {
                 ReposView(
                     model: model.repos, onSelect: { model.selectRepo($0) },
                     onEnroll: { model.startEnroll() },
                     onRowRequest: { kind, id in Task { await model.requestRepoAction(kind, repoId: id) } })
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: 360)
         }
     }
 
@@ -165,11 +169,19 @@ public struct MenuBarContentView: View {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
             if let status = model.status {
-                Text("\(status.counts.repos) repositories, \(status.counts.worktrees) worktrees")
+                Text(StatusSummary.counts(repos: status.counts.repos, worktrees: status.counts.worktrees))
                     .font(.callout)
-                if !status.attention.isEmpty {
-                    Label("\(status.attention.count) need attention", systemImage: "bell.badge")
+                if let attention = StatusSummary.attention(count: status.attention.count) {
+                    // The list lives on the settings screen, so on the main screens the line opens it.
+                    if model.showingCoverage || model.repoDialog.isOpen || model.removeFlow.isOpen || model.settings != nil {
+                        Label(attention, systemImage: "bell.badge").font(.callout)
+                    } else {
+                        Button { Task { await model.openSettings() } } label: {
+                            Label(attention, systemImage: "bell.badge").multilineTextAlignment(.leading)
+                        }
+                        .buttonStyle(.link)
                         .font(.callout)
+                    }
                 }
                 if !model.showingCoverage, !model.repoDialog.isOpen, !model.removeFlow.isOpen, model.settings == nil {
                     Button { model.showCoverage(true) } label: { Label("Launcher coverage", systemImage: "checkmark.shield") }
