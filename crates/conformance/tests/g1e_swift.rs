@@ -32,7 +32,7 @@
 //!
 //! ```text
 //! TREEPOOL_G1E_OUT=$PWD/docs/gates/data/g1e-swift-jvm/swift \
-//! TREEPOOL_G1E_PRIVATE=/tmp/g1e-private \
+//! TREEPOOL_G1E_PRIVATE=/outside/git/private \
 //!   cargo test --release -p treepool-conformance --test g1e_swift record_g1e_swift_preflight -- --ignored --nocapture --test-threads=1
 //! ... record_g1e_swift   (3 pairs, one run)
 //! ```

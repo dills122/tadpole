@@ -27,6 +27,8 @@
 set -eu
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=lib-safe-tmp.sh
+. "$HERE/scripts/lib-safe-tmp.sh"
 BIN=""
 OUT="$HOME/.tadpole"
 VERSION=""
@@ -85,8 +87,8 @@ if [ -e "$APP" ]; then
     ID_OLD="$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist" 2>/dev/null || true)"
     [ "$ID_OLD" = "$BUNDLE_ID" ] || die "$APP exists and is not a Tadpole bundle; not touching it"
 fi
-STAGE="$(mktemp -d "$OUT/.Tadpole.app.stage.XXXXXX")"
-trap 'rm -rf "$STAGE"' EXIT
+STAGE="$(safe_stage_dir .Tadpole.app.stage "$OUT")" || die "cannot make a staging directory in $OUT"
+trap 'safe_rm_rf "$STAGE"' EXIT
 S="$STAGE/Tadpole.app"
 mkdir -p "$S/Contents/MacOS" "$S/Contents/Resources"
 cp "$BIN" "$S/Contents/MacOS/$EXE"

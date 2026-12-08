@@ -78,7 +78,9 @@ if [ "$HOST_FREE_KIB" -lt $((SIZE_KIB * 3)) ]; then record skipped "host free sp
 SIZE_MIB=$(( (SIZE_KIB + 1023) / 1024 ))
 CAP_MIB=$(( SIZE_MIB * 40 )); [ $CAP_MIB -lt 2048 ] && CAP_MIB=2048; [ $CAP_MIB -gt 32768 ] && CAP_MIB=32768
 
-WORK=$(mktemp -d "$TMPBASE/corpus-img.XXXXXX") || exit 1
+# shellcheck source=lib-safe-tmp.sh
+. "$ROOT/scripts/lib-safe-tmp.sh"
+WORK=$(safe_tmp_dir corpus-img "$TMPBASE") || exit 1
 MNT="$WORK/mnt"
 ATTACHED=0
 cleanup() {
@@ -92,7 +94,7 @@ cleanup() {
     echo "corpus-fetch: WARNING image for $ID is still mounted: leaving $WORK in place" >&2
     return
   fi
-  rm -rf "$WORK"
+  safe_rm_rf "$WORK"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM

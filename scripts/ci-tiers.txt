@@ -168,9 +168,15 @@ override clone recovery::tests::s8_a_creation_killed_at_every_git_call_hidden_is
 
 target treepool-demo lib fast
 
+# The demo binary has no unit tests today. It is listed so that the first one added runs in a tier: check.sh `tiers` fails for a library or binary that is not in this table (#206).
+target treepool-demo bin:treepool-demo fast
+
 target treepool-demo test:demo extended
 
 target treepool-git-shim lib fast
+
+# The shim binary (cargo name: git) has no unit tests in src/main.rs today; listed for the same reason (#206).
+target treepool-git-shim bin:git fast
 
 target treepool-git-shim test:clone_create clone
 override fast a_backend_delegation_appends_a_delegated_line_with_the_typed_reason

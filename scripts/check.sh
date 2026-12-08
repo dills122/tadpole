@@ -12,7 +12,8 @@
 #                                 Tiers: fast, clone, extended; `slow` is clone + extended,
 #                                 `all` is every tier. Clippy runs when `fast` is among them.
 #   scripts/check.sh swift        swift build, then swift test (app/)
-#   scripts/check.sh tiers        check that every test runs in exactly one tier
+#   scripts/check.sh tiers        check that every test runs in exactly one tier, and that every
+#                                 library and binary is in the table (a missing one fails)
 #   scripts/check.sh pick-tiers <base> <head>
 #                                 print the tiers a pull request needs (CI uses this)
 #
@@ -27,7 +28,11 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TIERS_FILE="$ROOT/scripts/ci-tiers.txt"
+# CHECK_TIERS_FILE and CHECK_TIERS_ARTIFACTS exist for scripts/test-ci-tiers.sh: a made-up table
+# and a made-up target list (the lines artifact_map prints), so `tiers` runs without cargo.
+TIERS_FILE="${CHECK_TIERS_FILE:-$ROOT/scripts/ci-tiers.txt}"
+# shellcheck source=lib-safe-tmp.sh
+. "$ROOT/scripts/lib-safe-tmp.sh"
 CURRENT="(setup)"
 
 on_exit() {
@@ -153,6 +158,10 @@ run_tier() {
 # builds. One cargo call, so listing tests later needs no further cargo calls.
 artifact_map() {
     local kind name dir exe pkg
+    if [ -n "${CHECK_TIERS_ARTIFACTS:-}" ]; then
+        cat "$CHECK_TIERS_ARTIFACTS"
+        return 0
+    fi
     cargo test --workspace --no-run --message-format=json 2>/dev/null |
         grep '"reason":"compiler-artifact"' | grep '"test":true' | grep '"executable":"/' |
         sed -E 's/.*"manifest_path":"([^"]*)\/Cargo\.toml".*"target":\{"kind":\["([a-z-]*)".*"name":"([^"]*)","src_path".*"executable":"([^"]*)".*/\1 \2 \3 \4/' |
@@ -175,11 +184,12 @@ artifact_map() {
 # Needs the test binaries built (`cargo test --workspace --no-run`).
 check_tiers() {
     local tmp bad=0 pkg sel def n t dir exe
-    tmp="$(mktemp -d "${TMPDIR:-/tmp}/check-tiers.XXXXXX")"
-    artifact_map >"$tmp/artifacts"
+    tmp="$(safe_tmp_dir check-tiers)" || return 1
+    # cargo lists some binaries twice; one line per target is enough.
+    artifact_map | awk 'NF >= 2' | sort -u >"$tmp/artifacts"
     if [ ! -s "$tmp/artifacts" ]; then
         echo "could not read the test binaries from cargo" >&2
-        rm -rf "$tmp"
+        safe_rm_rf "$tmp"
         return 1
     fi
 
@@ -204,12 +214,24 @@ check_tiers() {
         bad=1
     fi
 
-    # A new tests/*.rs file that is not in the table is not an error: it runs in
-    # the fast tier until someone places it. Say so, so it gets placed.
-    while read -r pkg sel; do
+    # Every target cargo built must be in the table (#206). A library or a binary has no
+    # fallback: run_tier only visits the table (and unlisted tests/*.rs files), so the first
+    # test added to an unlisted one would run in no tier at all. That fails the gate.
+    # A new tests/*.rs file that is not in the table is not an error: it runs in the fast
+    # tier until someone places it. Say so, so it gets placed.
+    while read -r pkg sel dir exe; do
         [ -n "${sel:-}" ] || continue
-        echo "::warning::$pkg $sel is not in scripts/ci-tiers.txt; it runs in the fast tier until it is placed"
-    done < <(unlisted_targets)
+        if table_targets | grep -qx "$pkg $sel [a-z]*"; then continue; fi
+        case "$sel" in
+        test:*)
+            echo "::warning::$pkg $sel is not in scripts/ci-tiers.txt; it runs in the fast tier until it is placed"
+            ;;
+        *)
+            echo "$pkg $sel is built by cargo but is not in scripts/ci-tiers.txt; add a 'target $pkg $sel <tier>' line (a library or binary runs in no tier until it is listed)" >&2
+            bad=1
+            ;;
+        esac
+    done <"$tmp/artifacts"
 
     # Every override names a test that the target really has.
     while read -r pkg sel def; do
@@ -239,7 +261,7 @@ check_tiers() {
         done < <(table_overrides "$pkg" "$sel")
     done < <(table_targets)
 
-    rm -rf "$tmp"
+    safe_rm_rf "$tmp"
     if [ "$bad" -ne 0 ]; then
         return 1
     fi
@@ -354,7 +376,9 @@ fmt) step_fmt ;;
 rust) step_rust "$@" ;;
 swift) step_swift ;;
 tiers)
-    run_step "cargo test --workspace --no-run" cargo test --workspace --no-run
+    if [ -z "${CHECK_TIERS_ARTIFACTS:-}" ]; then
+        run_step "cargo test --workspace --no-run" cargo test --workspace --no-run
+    fi
     run_step "tier table (scripts/ci-tiers.txt)" check_tiers
     ;;
 pick-tiers)
