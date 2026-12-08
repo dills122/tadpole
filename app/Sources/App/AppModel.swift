@@ -184,6 +184,8 @@ public final class AppModel {
     /// A dialog is open: the window shows it as a sheet.
     public var windowRepoDialogOpen: Bool { repoDialog.isOpen }
     public var windowRemoveFlowOpen: Bool { removeFlow.isOpen }
+    /// The cleanup preview, review, removal or result is up as a sheet over the cleanup page.
+    public var cleanupSheetOpen: Bool { workspace.cleanup.map { $0.phase != .list } ?? false }
 
     /// A worktree row's remove button: asks the daemon for a dry run only.
     public func requestRemoveWorktree(worktreeId: String) async {

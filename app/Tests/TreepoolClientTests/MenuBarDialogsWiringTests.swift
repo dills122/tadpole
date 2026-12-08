@@ -139,16 +139,14 @@ final class MenuBarDialogsWiringTests: XCTestCase {
         let id = try XCTUnwrap(model.repos.presentation.groups.flatMap(\.rows).first?.id)
         await model.requestRepoAction(.remove, repoId: id)
         XCTAssertEqual(model.repoDialog.phase, .reviewing)
-        // The dialog on its own, unbounded, is taller than the sheet's 600 pt bound at the sheet's width.
-        let bare = ImageRenderer(content: RepoDialogView(model: model.repoDialog).frame(width: 480))
-        bare.scale = 1
-        let bareHeight = try XCTUnwrap(bare.cgImage).height
-        let sheet = ImageRenderer(content: DialogSheet { RepoDialogView(model: model.repoDialog) })
+        // The review is the sheet itself (title, scrolling content, fixed buttons). Its content is long
+        // enough to need the whole bound, so the sheet is as tall as the bound allows and no taller:
+        // the rest scrolls above the button row.
+        let sheet = ImageRenderer(content: RepoDialogView(model: model.repoDialog))
         sheet.scale = 1
         let sheetHeight = try XCTUnwrap(sheet.cgImage).height
-        // The sheet is the dialog capped at 600, plus its 20 pt padding on each side.
-        XCTAssertEqual(CGFloat(sheetHeight), min(CGFloat(bareHeight), 600) + 40, accuracy: 4)
-        XCTAssertLessThanOrEqual(sheetHeight, 640 + 4)
+        XCTAssertLessThanOrEqual(sheetHeight, 600 + 2)
+        XCTAssertGreaterThan(sheetHeight, 560, "a long review fills the sheet to its bound, then scrolls")
         model.repoDialog.cancel()
         await model.stop()
         daemon.stop()

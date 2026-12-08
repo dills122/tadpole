@@ -4,14 +4,63 @@ import TreepoolEnroll
 import TreepoolRepos
 import TreepoolUI
 
-/// The force dialog. The destructive button stays disabled until the exact path is typed,
+/// Title and buttons of the force sheet for each state (docs/design/app-ui.md 4.6.6). Pure. Force Remove
+/// is red, never answers Return, and stays disabled until the exact path is typed (`canConfirm` is
+/// `ForceRemoveModel.canConfirm`). There is no keyboard shortcut for it anywhere.
+public enum ForceRemoveSheet {
+    /// 560 pt wide: the path is shown in full above the field.
+    public static let width: CGFloat = 560
+
+    public static func spec(phase: ForceRemoveModel.Phase, canConfirm: Bool) -> SheetSpec {
+        switch phase {
+        case .closed:
+            return SheetSpec(title: "", buttons: [])
+        case .previewing:
+            return SheetSpec(title: "Force remove this worktree?", isWarning: true, buttons: [
+                SheetButtonSpec("cancel", "Cancel", .cancel),
+            ])
+        case .reviewing(let review):
+            return SheetSpec(title: ForceWarning.make(review).headline, isWarning: true, buttons: [
+                SheetButtonSpec("cancel", "Cancel", .cancel),
+                SheetButtonSpec("confirm", "Force Remove", .destructive, enabled: canConfirm && review.canConfirm,
+                                help: canConfirm ? nil : "Type the full path first."),
+            ])
+        case .removing:
+            return SheetSpec(title: "Force remove this worktree?", isWarning: true, buttons: [
+                SheetButtonSpec("cancel", "Cancel", .cancel, enabled: false, help: "Removal has started and cannot be cancelled."),
+            ])
+        case .finished:
+            return SheetSpec(title: "Result", buttons: [SheetButtonSpec("done", "Done", .primary, returnKey: true)])
+        }
+    }
+}
+
+/// The force dialog, as a sheet. The destructive button stays disabled until the exact path is typed,
 /// and the dialog says what it does and that it cannot be undone.
 public struct ForceRemoveView: View {
     let model: ForceRemoveModel
 
     public init(model: ForceRemoveModel) { self.model = model }
 
+    private func perform(_ id: String) {
+        switch id {
+        case "cancel": model.cancel()
+        case "confirm": Task { await model.confirm() }
+        case "done": model.close()
+        default: break
+        }
+    }
+
     public var body: some View {
+        if model.phase == .closed {
+            Color.clear.frame(width: 1, height: 1)
+        } else {
+            UISheet(ForceRemoveSheet.spec(phase: model.phase, canConfirm: model.canConfirm),
+                    width: ForceRemoveSheet.width, perform: perform) { content }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             switch model.phase {
             case .closed:
@@ -25,7 +74,6 @@ public struct ForceRemoveView: View {
             case .reviewing(let review):
                 let w = ForceWarning.make(review)
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                    UISectionHeading(w.headline)
                     ForEach(Array(w.lines.enumerated()), id: \.offset) { Text($0.element).font(UIType.font(.callout)).uiWrapping() }
                     ForEach(review.blockers, id: \.self) { Text($0).font(UIType.font(.callout)).foregroundStyle(.orange).uiWrapping() }
                 }
@@ -36,12 +84,6 @@ public struct ForceRemoveView: View {
                             .textFieldStyle(.roundedBorder).font(UIType.font(.path))
                     }
                 }
-                HStack(spacing: UISpacing.betweenRows) {
-                    Spacer()
-                    Button("Cancel") { model.cancel() }
-                    Button("Force remove", role: .destructive) { Task { await model.confirm() } }
-                        .disabled(!model.canConfirm)
-                }
             case .removing:
                 HStack(spacing: UISpacing.betweenRows) {
                     ProgressView().controlSize(.small)
@@ -49,12 +91,8 @@ public struct ForceRemoveView: View {
                 }
             case .finished(let outcome):
                 RemoveOutcomeLabel(outcome: outcome)
-                HStack { Spacer(); Button("Done") { model.close() } }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // Vertical only: the host sets the sides, so the dialog lines up with the screens around it.
-        .padding(.vertical, UISpacing.scale[0])
     }
 }
 
@@ -69,8 +107,8 @@ struct RemoveOutcomeLabel: View {
     }
 }
 
-/// The removal screen for one worktree: the normal dialog, and after it failed, a separate
-/// and clearly labelled step into the force dialog.
+/// The removal sheet for one worktree: the normal dialog, and after it failed, a separate and clearly
+/// labelled step into the force dialog.
 public struct RemoveFlowView: View {
     let flow: RemoveFlowModel
 
@@ -80,17 +118,9 @@ public struct RemoveFlowView: View {
         if flow.force.isOpen {
             ForceRemoveView(model: flow.force)
         } else {
-            VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                RemoveWorktreeView(model: flow.normal)
-                if flow.canEscalate {
-                    VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                        Text("Git refused or the removal failed. Force removal is a separate step that skips Git's safety check.")
-                            .uiExplanation()
-                        Button("Force remove…", role: .destructive) { Task { await flow.escalateToForce() } }
-                            .buttonStyle(.bordered)
-                    }
-                }
-            }
+            RemoveWorktreeView(
+                model: flow.normal, canEscalate: flow.canEscalate,
+                onEscalate: { Task { await flow.escalateToForce() } })
         }
     }
 }

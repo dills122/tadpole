@@ -88,7 +88,7 @@ struct MainSectionContent: View {
             }
         case .cleanup:
             if let cleanup = model.workspace.cleanup {
-                CleanupView(model: cleanup)
+                CleanupView(model: cleanup, hostsSheet: true)
             } else if model.workspace.worktrees == nil {
                 chooser("Choose a repository to clean up.")
             }

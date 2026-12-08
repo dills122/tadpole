@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import TreepoolApp
+import TreepoolUI
 
 /// Owner screenshot 2026-12-08 (issue #224): in the repository detail view the worktree list
 /// painted on top of the header and the tab row and its last rows over "Quit Tadpole".
