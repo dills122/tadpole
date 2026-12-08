@@ -85,4 +85,47 @@ final class WorktreesSpaceTests: XCTestCase {
         XCTAssertEqual(p.rows.map(\.spaceText).first, "2.4 GB private, 0 B shared")
         XCTAssertTrue(p.rows.map(\.spaceText).contains("48.0 MB private, 2.1 GB shared"))
     }
+
+    // MARK: One size line per row (UI-POLISH-1)
+
+    func testASizeIsNeverShownTwiceInARow() throws {
+        let p = WorktreesPresentation.make(worktrees: try worktrees(space: [
+            "shared_bytes": 127_000, "private_bytes": 3_600_000_000, "estimated_reclaimable_bytes": 3_600_000_000,
+        ], unmeasurable: (297, 1_000_000)))
+        let line = try XCTUnwrap(p.rows.first).sizeText
+        XCTAssertEqual(line, "3.6 GB reclaimable, 127.0 KB shared, 297 files not measured")
+        XCTAssertEqual(line.components(separatedBy: "3.6 GB").count - 1, 1, "the same number once: \(line)")
+    }
+
+    func testADifferingPrivateAmountIsNamedBesideTheReclaimableOne() throws {
+        let p = WorktreesPresentation.make(worktrees: try worktrees(space: [
+            "shared_bytes": 0, "private_bytes": 2_000_000_000, "estimated_reclaimable_bytes": 1_500_000_000,
+        ]))
+        XCTAssertEqual(try XCTUnwrap(p.rows.first).sizeText, "1.5 GB reclaimable, 2.0 GB private, 0 B shared")
+    }
+
+    func testNothingReclaimableKeepsTheExistingSpaceWords() throws {
+        let p = WorktreesPresentation.make(worktrees: try worktrees(space: [
+            "shared_bytes": 0, "private_bytes": 2_400_000_000, "estimated_reclaimable_bytes": 0,
+        ]))
+        let row = try XCTUnwrap(p.rows.first)
+        XCTAssertEqual(row.sizeText, row.spaceText)
+        XCTAssertEqual(row.sizeText, "2.4 GB private, 0 B shared")
+    }
+
+    func testAnUnmeasuredWorktreeStillSaysSoAndNeverShowsZeroBytes() throws {
+        let p = WorktreesPresentation.make(worktrees: try worktrees(space: [
+            "shared_bytes": 0, "private_bytes": 0, "estimated_reclaimable_bytes": 0,
+        ], unmeasurable: (3, 0)))
+        XCTAssertEqual(try XCTUnwrap(p.rows.first).sizeText, "space not measured (3 files)")
+    }
+
+    func testRowsCarryTheDaemonsValuesForTheStatusChips() throws {
+        let p = WorktreesPresentation.make(worktrees: try worktrees(space: [
+            "shared_bytes": 0, "private_bytes": 1, "estimated_reclaimable_bytes": 1,
+        ]))
+        let row = try XCTUnwrap(p.rows.first)
+        XCTAssertEqual(row.isMissed, row.coverageState == .missed)
+        XCTAssertEqual(row.coverageText.isEmpty, false, "the words are unchanged")
+    }
 }

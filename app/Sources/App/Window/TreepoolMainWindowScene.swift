@@ -86,9 +86,9 @@ struct OpenTadpoleButton: View {
                     }
                 }
             } label: {
-                Label("Open Tadpole", systemImage: "macwindow")
+                Label("Open Tadpole", systemImage: "macwindow").frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.borderedProminent).controlSize(.large)
         }
     }
 }

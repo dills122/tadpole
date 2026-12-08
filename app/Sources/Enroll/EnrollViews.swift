@@ -1,6 +1,7 @@
 import SwiftUI
 import TreepoolClient
 import TreepoolRepos
+import TreepoolUI
 #if canImport(AppKit)
 import AppKit
 #endif
@@ -14,18 +15,20 @@ public struct RepoDialogView: View {
     public init(model: RepoDialogModel) { self.model = model }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             switch model.phase {
             case .closed:
                 EmptyView()
             case .choosingPath(let error):
-                Text("Enroll a repository").font(.headline)
-                Text("Path of a Git repository").font(.caption).foregroundStyle(.secondary)
-                TextField("/Users/you/code/project", text: $path)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { Task { await model.submitPath(path) } }
-                if let error { Text(error).font(.caption).foregroundStyle(.red) }
-                HStack {
+                VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                    UISectionHeading("Enroll a repository")
+                    Text("Path of a Git repository").uiExplanation()
+                    TextField("/Users/you/code/project", text: $path)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { Task { await model.submitPath(path) } }
+                    if let error { Text(error).font(UIType.font(.callout)).foregroundStyle(.red).uiWrapping() }
+                }
+                HStack(spacing: UISpacing.betweenRows) {
                     Button("Choose folder…", action: chooseFolder)
                     Spacer()
                     Button("Cancel") { model.cancel() }
@@ -36,7 +39,7 @@ public struct RepoDialogView: View {
                 if let c = model.confirmation { ConfirmationBlock(confirmation: c) }
                 CoverageBlock(explanation: model.coverage, error: model.coverageError)
                 if !model.otherChoices.isEmpty { OtherChoicesBlock(choices: model.otherChoices) }
-                HStack {
+                HStack(spacing: UISpacing.betweenRows) {
                     Spacer()
                     Button("Cancel") { model.cancel() }.disabled(model.phase == .performing)
                     Button(model.confirmation?.confirmLabel ?? "OK") { Task { await model.confirm() } }
@@ -45,11 +48,13 @@ public struct RepoDialogView: View {
                 }
             case .finished(let outcome, let coverage):
                 OutcomeBlock(outcome: outcome)
-                ForEach(coverage, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
+                ForEach(coverage, id: \.self) { Text($0).uiExplanation() }
                 HStack { Spacer(); Button("Done") { model.close() } }
             }
         }
-        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Vertical only: the host sets the sides, so the dialog lines up with the screens around it.
+        .padding(.vertical, UISpacing.scale[0])
     }
 
     private func chooseFolder() {
@@ -72,43 +77,55 @@ public struct RemoveWorktreeView: View {
     public init(model: RemoveWorktreeModel) { self.model = model }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             switch model.phase {
             case .closed:
                 EmptyView()
             case .previewing:
-                Text("Checking what is in this worktree…").foregroundStyle(.secondary)
-            case .reviewing(let review):
-                Text("Remove this worktree?").font(.headline)
-                Text(review.path).font(.caption.monospaced())
-                Label(model.choice.files, systemImage: "trash").font(.callout).foregroundStyle(.red)
-                if review.atRisk.isEmpty {
-                    Text("The daemon found no uncommitted files or unique commits.").font(.caption)
-                } else {
-                    Text("You would lose:").font(.caption.bold())
-                    ForEach(review.atRisk, id: \.self) { Text("• \($0)").font(.caption) }
+                HStack(spacing: UISpacing.betweenRows) {
+                    ProgressView().controlSize(.small)
+                    Text("Checking what is in this worktree…").font(UIType.font(.body)).foregroundStyle(.secondary)
                 }
-                ForEach(review.nested, id: \.self) { Text("Contains another repository: \($0)").font(.caption) }
-                if let reclaim = review.reclaimText { Text(reclaim).font(.caption).foregroundStyle(.secondary) }
-                ForEach(review.blockers, id: \.self) { Text($0).font(.caption).foregroundStyle(.orange) }
-                if let note = review.processNote {
-                    Label(note, systemImage: "info.circle").font(.callout)
+            case .reviewing(let review):
+                VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                    UISectionHeading("Remove this worktree?")
+                    Text(review.path).font(UIType.font(.path)).uiPathLine()
+                    Label(model.choice.files, systemImage: "trash").font(UIType.font(.callout)).foregroundStyle(.red).uiWrapping()
+                }
+                VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                    if review.atRisk.isEmpty {
+                        Text("The daemon found no uncommitted files or unique commits.").font(UIType.font(.callout)).uiWrapping()
+                    } else {
+                        Text("You would lose:").font(UIType.font(.callout).weight(.semibold))
+                        ForEach(review.atRisk, id: \.self) { Text("• \($0)").font(UIType.font(.callout)).uiWrapping() }
+                    }
+                    ForEach(review.nested, id: \.self) { Text("Contains another repository: \($0)").font(UIType.font(.callout)).uiWrapping() }
+                    if let reclaim = review.reclaimText { Text(reclaim).uiExplanation() }
+                    ForEach(review.blockers, id: \.self) { Text($0).font(UIType.font(.callout)).foregroundStyle(.orange).uiWrapping() }
+                    if let note = review.processNote {
+                        Label(note, systemImage: "info.circle").font(UIType.font(.callout)).uiWrapping()
+                    }
                 }
                 OtherChoicesBlock(choices: model.otherChoices)
-                HStack {
+                HStack(spacing: UISpacing.betweenRows) {
                     Spacer()
                     Button("Cancel") { model.cancel() }
                     Button("Remove worktree", role: .destructive) { Task { await model.confirm() } }
                         .disabled(!review.canConfirm)
                 }
             case .removing:
-                Text("Removing…").foregroundStyle(.secondary)
+                HStack(spacing: UISpacing.betweenRows) {
+                    ProgressView().controlSize(.small)
+                    Text("Removing…").font(UIType.font(.body)).foregroundStyle(.secondary)
+                }
             case .finished(let outcome):
                 OutcomeBlock(outcome: outcome)
                 HStack { Spacer(); Button("Done") { model.close() } }
             }
         }
-        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Vertical only: the host sets the sides, so the dialog lines up with the screens around it.
+        .padding(.vertical, UISpacing.scale[0])
     }
 }
 
@@ -116,11 +133,11 @@ struct ConfirmationBlock: View {
     let confirmation: ActionConfirmation
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(confirmation.title).font(.headline)
-            ForEach(confirmation.does, id: \.self) { Label($0, systemImage: "checkmark").font(.callout) }
+        VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+            UISectionHeading(confirmation.title)
+            ForEach(confirmation.does, id: \.self) { Label($0, systemImage: "checkmark").font(UIType.font(.callout)).uiWrapping() }
             ForEach(confirmation.doesNot, id: \.self) {
-                Label($0, systemImage: "xmark").font(.callout).foregroundStyle(.secondary)
+                Label($0, systemImage: "xmark").font(UIType.font(.callout)).foregroundStyle(.secondary).uiWrapping()
             }
         }
     }
@@ -131,38 +148,50 @@ struct CoverageBlock: View {
     let error: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Coverage").font(.subheadline.bold())
+        VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             if let e = explanation {
-                Text(e.headline).font(.callout)
-                ForEach(e.repoLines, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
-                ForEach(e.launchers) { l in
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 4) {
-                            Image(systemName: l.isCovered ? "checkmark.circle" : "questionmark.circle")
-                                .foregroundStyle(l.isCovered ? .green : .orange)
-                            Text(l.launcher).font(.caption.bold())
-                            Text(l.label).font(.caption)
+                UISection("Coverage") {
+                    Text(e.headline).font(UIType.font(.body)).uiWrapping().frame(maxWidth: .infinity, alignment: .leading)
+                    ForEach(e.repoLines, id: \.self) { Text($0).uiExplanation() }
+                }
+                if !e.launchers.isEmpty {
+                    VStack(alignment: .leading, spacing: UISpacing.scale[2]) {
+                        ForEach(e.launchers) { l in
+                            VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+                                HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+                                    Image(systemName: l.isCovered ? "checkmark.circle" : "questionmark.circle")
+                                        .foregroundStyle(l.isCovered ? .green : .orange)
+                                        .frame(width: UIShape.iconColumn)
+                                        .accessibilityHidden(true)
+                                    Text(l.launcher).font(UIType.font(.body).weight(.medium))
+                                    Text(l.label).font(UIType.font(.body)).foregroundStyle(.secondary)
+                                }
+                                Text(l.detail).uiExplanation().padding(.leading, UIShape.iconColumn + UISpacing.betweenRows)
+                            }
+                            .accessibilityElement(children: .combine)
                         }
-                        Text(l.detail).font(.caption2).foregroundStyle(.secondary)
                     }
-                    .accessibilityElement(children: .combine)
                 }
                 if !e.delegations.isEmpty {
-                    Text("Handed to plain Git").font(.caption.bold())
-                    ForEach(e.delegations) { Text($0.text).font(.caption2).foregroundStyle(.secondary) }
+                    UISection("Handed to plain Git") {
+                        ForEach(e.delegations) { Text($0.text).uiExplanation() }
+                    }
                 }
                 if let m = e.missed {
-                    Text(m.title).font(.caption.bold()).foregroundStyle(.orange)
-                    Text(m.text).font(.caption2).foregroundStyle(.secondary)
+                    UISection {
+                        Text(m.title).font(UIType.font(.headline)).foregroundStyle(.orange).uiWrapping()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(m.text).uiExplanation()
+                    }
                 }
-                Text(e.footnote).font(.caption2).foregroundStyle(.secondary)
+                Text(e.footnote).uiExplanation()
             } else if let error {
-                Text(error).font(.caption).foregroundStyle(.orange)
+                Text(error).font(UIType.font(.callout)).foregroundStyle(.orange).uiWrapping()
             } else {
-                Text("Reading coverage…").font(.caption).foregroundStyle(.secondary)
+                Text("Reading coverage…").uiExplanation()
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -171,12 +200,12 @@ struct OtherChoicesBlock: View {
     let choices: [RemovalChoice]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Not what you meant?").font(.caption.bold())
+        VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+            Text("Not what you meant?").font(UIType.font(.callout).weight(.semibold))
             ForEach(choices) { c in
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(c.title).font(.caption2.bold())
-                    Text("\(c.does) \(c.files) \(c.undo)").font(.caption2).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+                    Text(c.title).font(UIType.font(.subheadline).weight(.semibold))
+                    Text("\(c.does) \(c.files) \(c.undo)").font(UIType.font(.subheadline)).foregroundStyle(.secondary).uiWrapping()
                 }
             }
         }
@@ -188,7 +217,8 @@ struct OutcomeBlock: View {
 
     var body: some View {
         Label(outcome.message, systemImage: outcome.isFailure ? "xmark.octagon" : "checkmark.circle")
-            .font(.callout)
+            .font(UIType.font(.callout))
             .foregroundStyle(outcome.isFailure ? .red : .green)
+            .uiWrapping()
     }
 }

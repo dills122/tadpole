@@ -6,6 +6,7 @@ import TreepoolRemove
 import TreepoolRepos
 import TreepoolSettings
 import TreepoolSpace
+import TreepoolUI
 import TreepoolWorktrees
 
 public struct ConnectionBannerView: View {
@@ -18,19 +19,20 @@ public struct ConnectionBannerView: View {
     }
 
     public var body: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
             Image(systemName: symbol).foregroundStyle(tint)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(banner.title).font(.headline)
-                Text(banner.message).font(.caption).foregroundStyle(.secondary)
+                .frame(width: UIShape.iconColumn).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                Text(banner.title).font(UIType.font(.headline)).uiWrapping()
+                Text(banner.message).uiExplanation()
                 if let action = banner.action {
                     Button(label(action)) { onAction(action) }
                 }
             }
-            Spacer(minLength: 0)
         }
-        .padding(10)
-        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+        .padding(UISpacing.scale[2])
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tint.opacity(UIShape.tintOpacity), in: RoundedRectangle(cornerRadius: UIShape.cardRadius))
         .accessibilityElement(children: .combine)
     }
 
@@ -65,45 +67,43 @@ public struct MenuBarContentView: View {
     public init(model: AppModel) { self.model = model }
 
     /// Tallest a scroll area gets inside the menu bar window.
-    static let maxScrollHeight: CGFloat = 360
+    static let maxScrollHeight: CGFloat = 400
+    /// Width of the menu bar window (docs/design/app-ui.md 4.2).
+    static let width: CGFloat = 360
+    /// Space above and below a divider between two groups.
+    static let groupGap: CGFloat = UISpacing.scale[2]
 
     /// One screen at a time. A dialog replaces the list inline, so it is still there if the
     /// menu bar window closes and opens again.
     @ViewBuilder private var content: some View {
         if model.popoverRepoDialogOpen {
-            Divider()
+            divider
             // Height-bounded so a long review (coverage, alternatives) scrolls instead of
-            // being clipped inside the 320-point menu bar window; the buttons stay reachable.
+            // being clipped inside the menu bar window; the buttons stay reachable.
             BoundedScroll(maxHeight: Self.maxScrollHeight) {
                 RepoDialogView(model: model.repoDialog).frame(maxWidth: .infinity, alignment: .leading)
             }
         } else if model.popoverRemoveFlowOpen {
-            Divider()
+            divider
             BoundedScroll(maxHeight: Self.maxScrollHeight) {
                 RemoveFlowView(flow: model.removeFlow).frame(maxWidth: .infinity, alignment: .leading)
             }
         } else if let settings = model.settings {
-            Divider()
-            Button { model.closeSettings() } label: { Label("Back", systemImage: "chevron.left") }
-                .buttonStyle(.link)
+            divider
+            backRow("Back") { model.closeSettings() }
             BoundedScroll(maxHeight: Self.maxScrollHeight) {
                 SettingsScreen(model: settings).frame(maxWidth: .infinity, alignment: .leading)
             }
         } else if model.showingCoverage {
-            Divider()
-            Button { model.showCoverage(false) } label: { Label("Back", systemImage: "chevron.left") }
-                .buttonStyle(.link)
+            divider
+            backRow("Back") { model.showCoverage(false) }
             BoundedScroll(maxHeight: Self.maxScrollHeight) {
                 LauncherCoverageView(explanation: model.coverage).frame(maxWidth: .infinity, alignment: .leading)
             }
         } else if let detail = model.worktrees {
-            Divider()
-            Button { model.closeRepo() } label: {
-                Label("All repositories", systemImage: "chevron.left")
-            }
-            .buttonStyle(.link)
-            .disabled(model.navigationLocked)
-            Text(model.selectedRepoName ?? "Repository").font(.headline)
+            divider
+            backRow("All repositories", disabled: model.navigationLocked) { model.closeRepo() }
+            UISectionHeading(model.selectedRepoName ?? "Repository")
             Picker("Screen", selection: Binding(get: { model.repoScreen }, set: { screen in
                 switch screen {
                 case .worktrees: model.showWorktrees()
@@ -116,6 +116,7 @@ public struct MenuBarContentView: View {
                 Text("Cleanup").tag(AppModel.RepoScreen.cleanup)
             }
             .pickerStyle(.segmented).labelsHidden()
+            .frame(maxWidth: .infinity)
             .disabled(model.navigationLocked)
             BoundedScroll(maxHeight: Self.maxScrollHeight) {
                 Group {
@@ -134,7 +135,7 @@ public struct MenuBarContentView: View {
             }
         // A failed first load must say so, not leave an empty strip.
         } else if model.repos.hasLoaded || model.repos.loadError != nil {
-            Divider()
+            divider
             BoundedScroll(maxHeight: Self.maxScrollHeight) {
                 ReposView(
                     model: model.repos, onSelect: { model.selectRepo($0) },
@@ -145,17 +146,57 @@ public struct MenuBarContentView: View {
         }
     }
 
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                // Decorative: the title next to it names the app.
-                if let mark = BrandImages.mark(for: colorScheme) {
-                    Image(nsImage: mark).accessibilityHidden(true)
-                }
-                Text("Tadpole").font(.title3.bold())
+    private var divider: some View { Divider() }
+
+    private func backRow(_ title: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        UIActionRow(title, symbol: "chevron.left", action: action).disabled(disabled)
+    }
+
+    /// A main screen shows the links; a dialog or sub-screen replaces them (the links would only
+    /// stack up above the screen that is open).
+    private var onMainScreen: Bool {
+        !model.showingCoverage && !model.popoverRepoDialogOpen && !model.popoverRemoveFlowOpen && model.settings == nil
+    }
+
+    private var header: some View {
+        HStack(spacing: UISpacing.betweenRows) {
+            // Decorative: the title next to it names the app.
+            if let mark = BrandImages.mark(for: colorScheme) {
+                Image(nsImage: mark).accessibilityHidden(true)
             }
-            // Item UI-1: the way into the main window. UI-2 rebuilds the rest of this popover.
-            OpenTadpoleButton(model: model)
+            Text("Tadpole").font(UIType.font(.title)).accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    /// The links to the other screens. A dialog or a sub-screen replaces them: they would only
+    /// stack up above the screen that is open and push its buttons out of sight.
+    @ViewBuilder private var links: some View {
+        if onMainScreen {
+            VStack(alignment: .leading, spacing: 0) {
+                if let status = model.status, let attention = StatusSummary.attention(count: status.attention.count) {
+                    // The list lives on the settings screen, so the line opens it.
+                    UIActionRow(attention, symbol: "bell.badge", chevron: true) { Task { await model.openSettings() } }
+                }
+                if model.status != nil {
+                    UIActionRow("Launcher coverage", symbol: "checkmark.shield", chevron: true) { model.showCoverage(true) }
+                }
+                // Outside the status check: with the service down, settings still shows why.
+                UIActionRow("Settings and attention", symbol: "gearshape", chevron: true) { Task { await model.openSettings() } }
+            }
+        }
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: Self.groupGap) {
+            VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                header
+                // Item UI-1: the way into the main window. UI-2 rebuilds the rest of this popover.
+                if onMainScreen { OpenTadpoleButton(model: model) }
+                if onMainScreen, let status = model.status {
+                    Text(StatusSummary.counts(repos: status.counts.repos, worktrees: status.counts.worktrees))
+                        .uiExplanation()
+                }
+            }
             if let banner = model.banner {
                 ConnectionBannerView(banner: banner) { action in
                     switch action {
@@ -168,42 +209,20 @@ public struct MenuBarContentView: View {
                 }
             }
             if let error = model.actionError {
-                Text(error).font(.caption).foregroundStyle(.red)
+                InlineBanner(tone: .critical, message: error)
             }
-            if let status = model.status {
-                Text(StatusSummary.counts(repos: status.counts.repos, worktrees: status.counts.worktrees))
-                    .font(.callout)
-                if let attention = StatusSummary.attention(count: status.attention.count) {
-                    // The list lives on the settings screen, so on the main screens the line opens it.
-                    if model.showingCoverage || model.popoverRepoDialogOpen || model.popoverRemoveFlowOpen || model.settings != nil {
-                        Label(attention, systemImage: "bell.badge").font(.callout)
-                    } else {
-                        Button { Task { await model.openSettings() } } label: {
-                            Label(attention, systemImage: "bell.badge").multilineTextAlignment(.leading)
-                        }
-                        .buttonStyle(.link)
-                        .font(.callout)
-                    }
-                }
-                if !model.showingCoverage, !model.popoverRepoDialogOpen, !model.popoverRemoveFlowOpen, model.settings == nil {
-                    Button { model.showCoverage(true) } label: { Label("Launcher coverage", systemImage: "checkmark.shield") }
-                        .buttonStyle(.link)
-                }
-            }
-            // Outside the status check: with the service down, settings still shows why.
-            if !model.showingCoverage, !model.popoverRepoDialogOpen, !model.popoverRemoveFlowOpen, model.settings == nil {
-                Button { Task { await model.openSettings() } } label: {
-                    Label("Settings and attention", systemImage: "gearshape")
-                }
-                .buttonStyle(.link)
-            }
+            links
             content
             Divider()
-            Button("Quit Tadpole") { NSApplication.shared.terminate(nil) }
-                .keyboardShortcut("q")
+            UIActionRow("Quit Tadpole", symbol: "power", tint: .secondary, hint: "⌘Q") {
+                NSApplication.shared.terminate(nil)
+            }
+            .keyboardShortcut("q")
         }
-        .padding(12)
-        .frame(width: 320)
+        .padding(UISpacing.popoverInset)
+        .frame(width: Self.width)
+        // The height is the content's own, however its sentences wrap: nothing is cut at the foot.
+        .fixedSize(horizontal: false, vertical: true)
         // A closed dialog may have changed something; read the lists again.
         .onChange(of: model.repoDialog.isOpen) { _, open in if !open { Task { await model.dialogClosed() } } }
         .onChange(of: model.removeFlow.isOpen) { _, open in if !open { Task { await model.dialogClosed() } } }

@@ -26,6 +26,8 @@ public struct ReposPresentation: Equatable, Sendable {
         public let management: Management
         /// "enabled" or "paused".
         public let managementLabel: String
+        /// The daemon's availability, for the chip that says a repository moved or is offline.
+        public let availability: Availability
         /// Set when the repo is not plainly available: "moved", "volume offline".
         public let availabilityNote: String?
         /// "5 worktrees, 2 managed".
@@ -98,7 +100,7 @@ public struct ReposPresentation: Equatable, Sendable {
         return RepoRow(
             id: r.id, name: r.displayName, path: r.primaryPath, management: r.management,
             managementLabel: r.management == .enabled ? "enabled" : "paused",
-            availabilityNote: note, worktreesText: worktrees, worktreeCount: c.worktrees,
+            availability: r.availability, availabilityNote: note, worktreesText: worktrees, worktreeCount: c.worktrees,
             coverageChips: coverage, cleanupChips: cleanup,
             hasMissed: c.missed > 0, hasAttention: hasAttention)
     }

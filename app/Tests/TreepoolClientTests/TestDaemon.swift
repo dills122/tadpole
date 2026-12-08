@@ -9,6 +9,8 @@ final class TestDaemon: @unchecked Sendable {
         /// `worktrees.list.response.json` with its worktrees repeated `count` times, each with its
         /// own id, path and a long branch name (for layout tests that need a long list).
         case manyWorktrees(count: Int)
+        /// A reply built by the test: the `result` object of a successful response.
+        case result([String: Any])
         case silence
         case drop  // close this connection without answering
     }
@@ -138,6 +140,10 @@ final class TestDaemon: @unchecked Sendable {
         switch reply {
         case .golden(let n): name = n
         case .manyWorktrees(let count): name = "worktrees.list.response.json"; repeated = count
+        case .result(let result):
+            let doc: [String: Any] = ["jsonrpc": "2.0", "id": obj["id"] as Any, "result": result]
+            if let out = try? JSONSerialization.data(withJSONObject: doc) { write(fd, out) }
+            return
         default: return
         }
         guard let data = try? Data(contentsOf: Self.goldenDir.appendingPathComponent(name)),

@@ -1,5 +1,6 @@
 import SwiftUI
 import TreepoolClient
+import TreepoolUI
 #if canImport(AppKit)
 import AppKit
 #endif
@@ -33,7 +34,7 @@ public struct ReposView: View {
     @State private var enrollPath = ""
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             if let outcome = model.outcome {
                 ActionOutcomeView(outcome: outcome, onDismiss: { model.dismissOutcome() })
             }
@@ -44,7 +45,7 @@ public struct ReposView: View {
                     onCancel: { model.cancelPending() })
             } else {
                 if model.isPerforming {
-                    Label("Working…", systemImage: "hourglass").font(.caption).foregroundStyle(.secondary)
+                    Label("Working…", systemImage: "hourglass").font(UIType.font(.callout)).foregroundStyle(.secondary)
                 }
                 enrollControls
             }
@@ -54,20 +55,20 @@ public struct ReposView: View {
                 onRowAction: model.canAct
                     ? (onRowRequest ?? { kind, id in model.request(kind, repoId: id) }) : nil)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private var enrollControls: some View {
         if model.canAct, let onEnroll {
-            Button(action: onEnroll) { Label("Enroll a repository…", systemImage: "plus") }
-                .buttonStyle(.link)
+            UIActionRow("Enroll a repository…", symbol: "plus", action: onEnroll)
         } else if model.canAct {
             if enrolling {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Path of a Git repository").font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                    Text("Path of a Git repository").font(UIType.font(.callout)).foregroundStyle(.secondary)
                     TextField("/Users/you/code/project", text: $enrollPath)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(submitEnroll)
-                    HStack {
+                    HStack(spacing: UISpacing.betweenRows) {
                         Button("Choose folder…", action: chooseFolder)
                         Spacer()
                         Button("Cancel") { enrolling = false; enrollPath = "" }
@@ -76,8 +77,7 @@ public struct ReposView: View {
                     }
                 }
             } else {
-                Button { enrolling = true } label: { Label("Enroll a repository…", systemImage: "plus") }
-                    .buttonStyle(.link)
+                UIActionRow("Enroll a repository…", symbol: "plus") { enrolling = true }
             }
         }
     }
@@ -133,19 +133,22 @@ public struct ReposListView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             if let loadError {
-                Label("Could not refresh: \(loadError)", systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(.orange)
+                InlineBanner(tone: .caution, message: "Could not refresh: \(loadError)")
             }
             if !hasLoaded {
-                Text("Loading repositories").foregroundStyle(.secondary)
+                HStack(spacing: UISpacing.betweenRows) {
+                    ProgressView().controlSize(.small)
+                    Text("Loading repositories").font(UIType.font(.body)).foregroundStyle(.secondary)
+                }
             } else if presentation.isEmpty {
-                Text("No repositories yet. Enroll one to start managing its worktrees.").foregroundStyle(.secondary)
+                Text("No repositories yet. Enroll one to start managing its worktrees.").uiExplanation()
             } else {
                 ForEach(presentation.groups) { group in VolumeGroupView(group: group, onSelect: onSelect, onRowAction: onRowAction) }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -155,16 +158,40 @@ struct VolumeGroupView: View {
     let onRowAction: ((RepoActionKind, String) -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+            HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
                 Image(systemName: group.online ? "externaldrive" : "externaldrive.badge.xmark")
-                Text(group.title).font(.subheadline.bold())
-                Text(group.freeSpace).font(.caption).foregroundStyle(.secondary)
-                if let note = group.note { Text(note).font(.caption).foregroundStyle(.orange) }
-                if group.hasAttention { AttentionDot() }
+                    .foregroundStyle(.secondary)
+                    .frame(width: UIShape.iconColumn)
+                    .accessibilityHidden(true)
+                Text(group.title).font(UIType.font(.body).weight(.semibold)).uiPathLine()
+                Text(group.freeSpace).font(UIType.font(.callout)).foregroundStyle(.secondary).fixedSize()
+                if let note = group.note { Text(note).font(UIType.font(.callout)).foregroundStyle(.orange).fixedSize() }
+                if group.hasAttention { NeedsAttentionLabel() }
+                Spacer(minLength: 0)
             }
+            .accessibilityElement(children: .combine)
             ForEach(group.rows) { row in RepoRowView(row: row, onSelect: onSelect, onRowAction: onRowAction) }
         }
+    }
+}
+
+/// What a repository row's coverage and cleanup counts look like, in the 4.4 vocabulary: a
+/// "missed" count and a "needs review" count are worth a look (orange chips), "ready to remove"
+/// is the accent chip, and everything else is plain secondary text. Red is for real errors, so
+/// none of these is red. The words are the presentation's own.
+enum RepoCountStyle {
+    static func descriptor(_ text: String) -> StatusDescriptor {
+        if text.hasSuffix("missed") {
+            return StatusDescriptor(text, symbol: "exclamationmark.triangle", tone: .caution, style: .chip)
+        }
+        if text.hasSuffix("needs review") {
+            return StatusDescriptor(text, symbol: "eye", tone: .caution, style: .chip)
+        }
+        if text.hasSuffix("ready to remove") {
+            return StatusDescriptor(text, symbol: "trash.circle", tone: .accent, style: .chip)
+        }
+        return StatusDescriptor(text)
     }
 }
 
@@ -173,23 +200,40 @@ struct RepoRowView: View {
     let onSelect: ((String) -> Void)?
     let onRowAction: ((RepoActionKind, String) -> Void)?
 
+    /// Room kept inside a selectable row, left of the chevron, for the actions menu.
+    private static let menuColumn: CGFloat = UIShape.iconColumn + UISpacing.betweenRows
+
     var body: some View {
-        HStack(alignment: .top, spacing: 4) {
-            if let onSelect {
+        if let onSelect {
+            ZStack(alignment: .topTrailing) {
                 Button { onSelect(row.id) } label: {
-                    HStack {
-                        content
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                    HStack(alignment: .center, spacing: UISpacing.betweenRows) {
+                        content.padding(.trailing, onRowAction == nil ? 0 : Self.menuColumn)
+                        Image(systemName: "chevron.right")
+                            .font(UIType.font(.subheadline).weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .frame(width: UIShape.iconColumn)
+                            .accessibilityHidden(true)
                     }
+                    .padding(UISpacing.betweenRows)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-            } else {
-                content
-                Spacer(minLength: 0)
+                .buttonStyle(UIRowButtonStyle())
+                .accessibilityLabel(row.name)
+                .accessibilityHint("Opens this repository")
+                if let onRowAction {
+                    // Top of the row, left of the chevron.
+                    actionsMenu(onRowAction)
+                        .padding(.top, UISpacing.betweenRows)
+                        .padding(.trailing, UISpacing.betweenRows + UIShape.iconColumn + UISpacing.betweenRows)
+                }
             }
-            if let onRowAction { actionsMenu(onRowAction) }
+            .uiRowOutset()
+        } else {
+            HStack(alignment: .top, spacing: UISpacing.betweenRows) {
+                content
+                if let onRowAction { actionsMenu(onRowAction) }
+            }
         }
     }
 
@@ -204,44 +248,47 @@ struct RepoRowView: View {
             Button("Remove from Tadpole…") { perform(.remove, row.id) }
         } label: {
             Image(systemName: "ellipsis.circle")
+                .font(UIType.font(.body))
+                .frame(width: UIShape.iconColumn, height: UIShape.iconColumn)
+                .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
+        .help("Pause, resume or remove this repository")
         .accessibilityLabel("Actions for \(row.name)")
+        .uiPointer()
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Text(row.name).font(.body.weight(.medium))
-                Text(row.managementLabel)
-                    .font(.caption2)
-                    .padding(.horizontal, 5)
-                    .background(row.management == .enabled ? Color.green.opacity(0.18) : Color.gray.opacity(0.25),
-                                in: Capsule())
-                if let note = row.availabilityNote { Text(note).font(.caption).foregroundStyle(.orange) }
-                if row.hasAttention { AttentionDot() }
+        VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+            HStack(spacing: UISpacing.betweenRows) {
+                Text(row.name).font(UIType.font(.body).weight(.medium)).uiPathLine()
+                ForEach(Array(StatusMapping.repository(management: row.management, availability: row.availability).enumerated()),
+                        id: \.offset) { _, d in StatusView(d) }
             }
-            Text(row.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-            Text(row.worktreesText).font(.caption)
-            if !row.coverageChips.isEmpty {
-                Text(row.coverageChips.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(row.hasMissed ? .red : .secondary)
-            }
-            if !row.cleanupChips.isEmpty {
-                Text(row.cleanupChips.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+            Text(row.path).font(UIType.font(.path)).foregroundStyle(.secondary).uiPathLine()
+            Text(row.worktreesText).font(UIType.font(.callout)).uiWrapping()
+            let counts = (row.coverageChips + row.cleanupChips).map(RepoCountStyle.descriptor)
+            if !counts.isEmpty {
+                UIFlowLayout {
+                    ForEach(Array(counts.enumerated()), id: \.offset) { _, d in StatusView(d) }
+                }
             }
         }
-        .padding(.leading, 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 }
 
-struct AttentionDot: View {
+/// An orange "needs a look" marker with words, for a volume that has an attention item. Never a
+/// bare dot: a coloured dot with no words explains nothing.
+struct NeedsAttentionLabel: View {
     var body: some View {
-        Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(.red)
-            .accessibilityLabel("Needs attention")
+        Label("Needs attention", systemImage: "exclamationmark.triangle")
+            .font(UIType.font(.callout))
+            .foregroundStyle(.orange)
+            .fixedSize()
     }
 }
 
@@ -259,20 +306,21 @@ public struct ActionConfirmationView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(confirmation.title).font(.headline)
-            ForEach(confirmation.does, id: \.self) { Text($0).font(.caption) }
+        VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+            Text(confirmation.title).font(UIType.font(.headline)).uiWrapping()
+            ForEach(confirmation.does, id: \.self) { Text($0).font(UIType.font(.callout)).uiWrapping() }
             ForEach(confirmation.doesNot, id: \.self) {
-                Label($0, systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary)
+                Label($0, systemImage: "checkmark.shield").font(UIType.font(.callout)).foregroundStyle(.secondary).uiWrapping()
             }
-            HStack {
+            HStack(spacing: UISpacing.betweenRows) {
                 Spacer()
                 Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
                 Button(confirmation.confirmLabel, action: onConfirm).keyboardShortcut(.defaultAction)
             }
         }
-        .padding(10)
-        .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        .padding(UISpacing.scale[2])
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.accentColor.opacity(UIShape.tintOpacity), in: RoundedRectangle(cornerRadius: UIShape.cardRadius))
         .accessibilityElement(children: .contain)
     }
 }
@@ -287,15 +335,20 @@ public struct ActionOutcomeView: View {
     }
 
     public var body: some View {
-        HStack(alignment: .top, spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
             Image(systemName: outcome.isFailure ? "xmark.octagon" : "checkmark.circle")
                 .foregroundStyle(outcome.isFailure ? Color.red : Color.green)
-            Text(outcome.message).font(.caption)
-            Spacer(minLength: 0)
-            Button { onDismiss() } label: { Image(systemName: "xmark") }
-                .buttonStyle(.plain).accessibilityLabel("Dismiss")
+                .frame(width: UIShape.iconColumn)
+                .accessibilityHidden(true)
+            Text(outcome.message).font(UIType.font(.callout)).uiWrapping().frame(maxWidth: .infinity, alignment: .leading)
+            Button { onDismiss() } label: {
+                Image(systemName: "xmark").frame(width: UIShape.iconColumn, height: UIShape.iconColumn).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).uiPointer().help("Dismiss").accessibilityLabel("Dismiss")
         }
-        .padding(8)
-        .background((outcome.isFailure ? Color.red : Color.green).opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        .padding(UISpacing.betweenRows)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background((outcome.isFailure ? Color.red : Color.green).opacity(UIShape.tintOpacity),
+                    in: RoundedRectangle(cornerRadius: UIShape.cardRadius))
     }
 }

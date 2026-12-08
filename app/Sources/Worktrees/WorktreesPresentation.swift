@@ -31,6 +31,18 @@ public struct WorktreesPresentation: Equatable, Sendable {
         /// Set when the directory is not plainly present: "missing", "volume offline", "presence unknown".
         public let presenceNote: String?
         public let isMissed: Bool
+        // The daemon's own values, for the status chips (docs/design/app-ui.md 4.4). Words above
+        // stay as they were; these only let a view colour and symbol them.
+        public let coverageState: CoverageState
+        public let pendingReason: PendingReason?
+        public let kind: WorktreeKind
+        public let changesState: ChangeState
+        public let cleanupGroup: CleanupGroup
+        public let presence: Presence
+        /// The one size line of a row: the reclaimable amount stands in for the private amount when
+        /// they are the same number, so no size is shown twice. "space not measured" words are the
+        /// same as `spaceText`.
+        public let sizeText: String
         /// The daemon marks it protected (main or locked).
         public let isProtected: Bool
         public let details: [Detail]
@@ -59,6 +71,9 @@ public struct WorktreesPresentation: Equatable, Sendable {
             spaceText: spaceSummary(w.space),
             presenceNote: presenceNote(w.presence),
             isMissed: w.coverage.state == .missed,
+            coverageState: w.coverage.state, pendingReason: w.coverage.reason, kind: w.kind,
+            changesState: w.localChanges.state, cleanupGroup: w.cleanup.group, presence: w.presence,
+            sizeText: sizeLine(w.space),
             isProtected: !w.protections.isEmpty,
             details: details(w))
     }
@@ -101,6 +116,22 @@ public struct WorktreesPresentation: Equatable, Sendable {
         if isUnmeasured(s) { return n > 0 ? "space not measured (\(files(n)))" : "space unknown" }
         let measured = "\(ByteFormat.string(s.privateBytes)) private, \(ByteFormat.string(s.sharedBytes)) shared"
         return n > 0 ? measured + ", \(files(n)) not measured" : measured
+    }
+
+    /// One size line for a row. Measured space with something reclaimable leads with the
+    /// reclaimable amount and names the private amount only when it differs; a worktree that was
+    /// not measured keeps the `spaceSummary` words.
+    static func sizeLine(_ s: WorktreeSpace) -> String {
+        let reclaim = s.estimatedReclaimableBytes
+        guard !isUnmeasured(s), reclaim > 0 else { return spaceSummary(s) }
+        var parts = ["\(ByteFormat.string(reclaim)) reclaimable"]
+        if ByteFormat.string(s.privateBytes) != ByteFormat.string(reclaim) {
+            parts.append("\(ByteFormat.string(s.privateBytes)) private")
+        }
+        parts.append("\(ByteFormat.string(s.sharedBytes)) shared")
+        let n = s.unmeasurable.files
+        if n > 0 { parts.append("\(files(n)) not measured") }
+        return parts.joined(separator: ", ")
     }
 
     static func spaceDetail(_ s: WorktreeSpace) -> String {

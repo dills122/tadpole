@@ -1,4 +1,5 @@
 import SwiftUI
+import TreepoolUI
 
 /// The space screen of one repository: what is estimated, then one section per worktree.
 /// Read only. The scan button walks the disk; it never changes a file.
@@ -32,23 +33,28 @@ public struct SpaceContentView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             if let loadError {
-                Label("Could not refresh: \(loadError)", systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(.orange)
+                InlineBanner(tone: .caution, message: "Could not refresh: \(loadError)")
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text("What these numbers are").font(.caption.weight(.semibold))
-                ForEach(presentation.notice, id: \.self) { Text($0).font(.caption2).foregroundStyle(.secondary) }
+            UISection("What these numbers are") {
+                ForEach(presentation.notice, id: \.self) { Text($0).uiExplanation() }
             }
             if !hasLoaded {
-                Text("Loading worktrees").foregroundStyle(.secondary)
+                HStack(spacing: UISpacing.betweenRows) {
+                    ProgressView().controlSize(.small)
+                    Text("Loading worktrees").font(UIType.font(.body)).foregroundStyle(.secondary)
+                }
             } else if presentation.sections.isEmpty {
-                Text("No worktrees").foregroundStyle(.secondary)
+                Text("No worktrees").font(UIType.font(.body)).foregroundStyle(.secondary)
             } else {
-                ForEach(presentation.sections) { SpaceSectionView(section: $0, onScan: onScan) }
+                ForEach(Array(presentation.sections.enumerated()), id: \.element.id) { index, section in
+                    if index > 0 { Divider() }
+                    SpaceSectionView(section: section, onScan: onScan)
+                }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -57,41 +63,46 @@ struct SpaceSectionView: View {
     let onScan: (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text(section.title).font(.body.weight(.medium)).lineLimit(1)
-                Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+            HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+                Text(section.title).font(UIType.font(.body).weight(.medium)).uiPathLine()
+                Spacer(minLength: UISpacing.betweenRows)
                 Button("Scan ignored folders") { onScan(section.id) }
-                    .disabled(!section.canScan).font(.caption)
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .disabled(!section.canScan)
                     .accessibilityLabel("Scan ignored folders of \(section.title)")
             }
-            Text(section.path).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-            Text(section.physicalText).font(.caption)
-            Text(section.scanText).font(.caption).foregroundStyle(.secondary)
-            if let total = section.logicalTotalText { Text(total).font(.caption) }
+            Text(section.path).font(UIType.font(.path)).foregroundStyle(.secondary).uiPathLine()
+            Text(section.physicalText).font(UIType.font(.callout)).uiWrapping()
+            Text(section.scanText).uiExplanation()
+            if let total = section.logicalTotalText { Text(total).font(UIType.font(.callout)).uiWrapping() }
             ForEach(section.directories) { d in
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(d.name).font(.caption.weight(.medium))
-                    Text(d.logicalText).font(.caption2)
-                    if !d.allocatedText.isEmpty { Text(d.allocatedText).font(.caption2).foregroundStyle(.secondary) }
-                    if !d.linksText.isEmpty { Text(d.linksText).font(.caption2).foregroundStyle(.secondary) }
+                VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+                    Text(d.name).font(UIType.font(.callout).weight(.medium)).uiWrapping()
+                    Text(d.logicalText).font(UIType.font(.subheadline)).uiWrapping()
+                    if !d.allocatedText.isEmpty { Text(d.allocatedText).font(UIType.font(.subheadline)).foregroundStyle(.secondary).uiWrapping() }
+                    if !d.linksText.isEmpty { Text(d.linksText).font(UIType.font(.subheadline)).foregroundStyle(.secondary).uiWrapping() }
                 }
-                .padding(.leading, 10)
+                .padding(.leading, UISpacing.scale[2])
             }
-            if let loose = section.looseFilesText { Text(loose).font(.caption2).padding(.leading, 10) }
+            if let loose = section.looseFilesText {
+                Text(loose).font(UIType.font(.subheadline)).uiWrapping().padding(.leading, UISpacing.scale[2])
+            }
             ForEach(section.advice, id: \.self) {
-                Label($0, systemImage: "lightbulb").font(.caption2).foregroundStyle(.secondary)
+                Label($0, systemImage: "lightbulb").font(UIType.font(.subheadline)).foregroundStyle(.secondary).uiWrapping()
             }
             ForEach(section.buildAdvice) { item in
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
                     Label(item.text, systemImage: item.kind == .warning ? "exclamationmark.triangle" : "lightbulb")
-                        .font(.caption2)
+                        .font(UIType.font(.subheadline))
                         .foregroundStyle(item.kind == .warning ? Color.orange : Color.secondary)
-                    Link("Read the evidence", destination: item.docURL).font(.caption2)
-                        .padding(.leading, 18)
+                        .uiWrapping()
+                    Link("Read the evidence", destination: item.docURL).font(UIType.font(.subheadline))
+                        .padding(.leading, UISpacing.scale[3] + UISpacing.scale[0])
+                        .uiPointer()
                 }
             }
         }
-        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

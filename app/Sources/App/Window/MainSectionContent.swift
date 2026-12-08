@@ -32,6 +32,9 @@ struct MainSectionContent: View {
         "\(model.section.rawValue) \(model.workspace.settings == nil) \(model.workspace.space == nil) \(model.workspace.cleanup == nil) \(model.workspace.worktrees?.repoId ?? "-")"
     }
 
+    /// The widest the content column gets, so a line of text stays readable in a wide window.
+    static let contentMaxWidth: CGFloat = 720
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
@@ -39,14 +42,29 @@ struct MainSectionContent: View {
                     ConnectionBannerView(banner: banner) { model.perform($0) }
                 }
                 if let error = model.actionError {
-                    Text(error).font(UIType.font(.callout)).foregroundStyle(.red)
+                    InlineBanner(tone: .critical, message: error)
                 }
+                titleBlock
                 sectionBody
             }
             .padding(UISpacing.windowInset)
+            .frame(maxWidth: Self.contentMaxWidth, alignment: .topLeading)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .task(id: neededModels) { model.navigate(to: model.section) }
+    }
+
+    /// The screen's title in its content (docs/design/app-ui.md 4.3). A repository's screens are
+    /// titled with the repository and say which part of it is open.
+    @ViewBuilder private var titleBlock: some View {
+        if model.section.needsRepository, model.workspace.worktrees != nil {
+            VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+                Text(repoName).font(UIType.font(.title)).uiPathLine().accessibilityAddTraits(.isHeader)
+                Text(model.section.title).uiExplanation()
+            }
+        } else {
+            Text(model.section.title).font(UIType.font(.title)).accessibilityAddTraits(.isHeader)
+        }
     }
 
     @ViewBuilder private var sectionBody: some View {
@@ -55,7 +73,6 @@ struct MainSectionContent: View {
             repositories
         case .worktrees:
             if let detail = model.workspace.worktrees {
-                repositoryHeader
                 WorktreesView(
                     model: detail,
                     onRemove: { id in Task { await model.requestRemoveWorktree(worktreeId: id, from: .window) } },
@@ -65,14 +82,12 @@ struct MainSectionContent: View {
             }
         case .space:
             if let space = model.workspace.space {
-                repositoryHeader
                 SpaceView(model: space)
             } else if model.workspace.worktrees == nil {
                 chooser("Choose a repository to see its disk space.")
             }
         case .cleanup:
             if let cleanup = model.workspace.cleanup {
-                repositoryHeader
                 CleanupView(model: cleanup)
             } else if model.workspace.worktrees == nil {
                 chooser("Choose a repository to clean up.")
@@ -80,12 +95,15 @@ struct MainSectionContent: View {
         case .attention:
             AttentionList(model: model)
         case .launcherCoverage:
-            LauncherCoverageView(explanation: model.coverage)
+            LauncherCoverageView(explanation: model.coverage, showsHeading: false)
         case .settings:
             if let settings = model.workspace.settings {
                 SettingsScreen(model: settings)
             } else {
-                Text("Loading settings").foregroundStyle(.secondary)
+                HStack(spacing: UISpacing.betweenRows) {
+                    ProgressView().controlSize(.small)
+                    Text("Loading settings").font(UIType.font(.body)).foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -93,10 +111,6 @@ struct MainSectionContent: View {
     private var repoName: String {
         guard let id = model.workspace.worktrees?.repoId else { return "Repository" }
         return model.repos.presentation.groups.flatMap(\.rows).first { $0.id == id }?.name ?? "Repository"
-    }
-
-    private var repositoryHeader: some View {
-        Text(repoName).font(UIType.font(.headline))
     }
 
     private var repositories: some View {
@@ -108,8 +122,8 @@ struct MainSectionContent: View {
 
     /// A repository section with no repository open: pick one, and it opens on this section.
     private func chooser(_ hint: String) -> some View {
-        VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-            Text(hint).font(UIType.font(.callout)).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
+            Text(hint).uiExplanation()
             ReposView(
                 model: model.repos, onSelect: { model.navigateToRepository($0, section: model.section) },
                 onEnroll: { model.startEnroll(from: .window) },
@@ -152,7 +166,7 @@ private struct AttentionList: View {
             VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
                 switch panel {
                 case .loading:
-                    Text("Loading").foregroundStyle(.secondary)
+                    loading
                 case .failed(let error):
                     InlineBanner(
                         tone: .caution, message: AttentionPanel.failedMessage(error),
@@ -165,11 +179,15 @@ private struct AttentionList: View {
                             tone: .caution, message: AttentionPanel.staleMessage(refreshError),
                             actionTitle: "Retry", action: { Task { await settings.refresh() } })
                     }
-                    VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                    VStack(alignment: .leading, spacing: UISpacing.scale[2]) {
                         ForEach(lines) { line in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(line.title).font(UIType.font(.body))
-                                Text(line.detail).font(UIType.font(.callout)).foregroundStyle(.secondary)
+                            HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+                                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                                    .frame(width: UIShape.iconColumn).accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+                                    Text(line.title).font(UIType.font(.body).weight(.medium)).uiWrapping()
+                                    Text(line.detail).uiExplanation()
+                                }
                             }
                             .accessibilityElement(children: .combine)
                         }
@@ -177,7 +195,14 @@ private struct AttentionList: View {
                 }
             }
         } else {
-            Text("Loading").foregroundStyle(.secondary)
+            loading
+        }
+    }
+
+    private var loading: some View {
+        HStack(spacing: UISpacing.betweenRows) {
+            ProgressView().controlSize(.small)
+            Text("Loading").font(UIType.font(.body)).foregroundStyle(.secondary)
         }
     }
 }
