@@ -89,7 +89,7 @@ What it means for the advice text (BO-6): the `uv` sentence may be shown, and ma
 
 ## 3. C-1: skipped, `ccache` is not installed
 
-[measured] `ccache` and `sccache` were looked for at their absolute locations (`/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, `~/.local/bin`, `/usr/bin`), in the Homebrew Cellar, in `/opt/local` and `/usr/local` to depth 3, and through `PATH`: **not found** ([`data/g1e/c1.jsonl`](data/g1e/c1.jsonl), written by `record_g1e_cpp_prerequisite`). Per the task and section 0.2, nothing was installed and no run was made. R13's CMake and Ninja build was **not** run for C-1 (it is G1d's, unchanged).
+[measured] `ccache` and `sccache` were looked for at their absolute locations (`/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, `~/.local/bin`, `/usr/bin`), **not found** ([`data/g1e/c1.jsonl`](data/g1e/c1.jsonl), written by `record_g1e_cpp_prerequisite`, which searches only those five directories and not `PATH`). A manual listing before the run, **not recorded in `c1.jsonl`**, also found nothing through `PATH`, in the Homebrew Cellar, or in `/opt/local`, `/usr/local` and `~/.local` to depth 3. Per the task and section 0.2, nothing was installed and no run was made. R13's CMake and Ninja build was **not** run for C-1 (it is G1d's, unchanged).
 
 `g1e_cpp.rs` therefore holds only the prerequisite check and its record, with two default tests. A measurement harness for a tool that cannot run here would be untested code, so none was written.
 
