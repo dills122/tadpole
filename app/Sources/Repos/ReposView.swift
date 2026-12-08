@@ -14,6 +14,8 @@ public struct ReposView: View {
     let onSelect: ((String) -> Void)?
     let onEnroll: (() -> Void)?
     let onRowRequest: ((RepoActionKind, String) -> Void)?
+    /// False where the window's toolbar already has the Enroll button (the Overview).
+    let showsEnrollRow: Bool
 
     /// `onSelect` receives a repository id when its row is clicked. Nil leaves rows inert.
     ///
@@ -22,12 +24,14 @@ public struct ReposView: View {
     /// target cannot import). Left nil, the view keeps its own inline confirmations.
     public init(
         model: ReposModel, onSelect: ((String) -> Void)? = nil,
-        onEnroll: (() -> Void)? = nil, onRowRequest: ((RepoActionKind, String) -> Void)? = nil
+        onEnroll: (() -> Void)? = nil, onRowRequest: ((RepoActionKind, String) -> Void)? = nil,
+        showsEnrollRow: Bool = true
     ) {
         self.model = model
         self.onSelect = onSelect
         self.onEnroll = onEnroll
         self.onRowRequest = onRowRequest
+        self.showsEnrollRow = showsEnrollRow
     }
 
     @State private var enrolling = false
@@ -51,7 +55,7 @@ public struct ReposView: View {
             }
             ReposListView(
                 presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError,
-                onSelect: onSelect,
+                onSelect: onSelect, onEnroll: model.canAct ? onEnroll : nil,
                 onRowAction: model.canAct
                     ? (onRowRequest ?? { kind, id in model.request(kind, repoId: id) }) : nil)
         }
@@ -59,7 +63,9 @@ public struct ReposView: View {
     }
 
     @ViewBuilder private var enrollControls: some View {
-        if model.canAct, let onEnroll {
+        if !showsEnrollRow {
+            EmptyView()
+        } else if model.canAct, let onEnroll {
             UIActionRow("Enroll a repository…", symbol: "plus", action: onEnroll)
         } else if model.canAct {
             if enrolling {
@@ -119,16 +125,19 @@ public struct ReposListView: View {
     let hasLoaded: Bool
     let loadError: String?
     let onSelect: ((String) -> Void)?
+    let onEnroll: (() -> Void)?
     let onRowAction: ((RepoActionKind, String) -> Void)?
 
     public init(
         presentation: ReposPresentation, hasLoaded: Bool = true, loadError: String? = nil,
-        onSelect: ((String) -> Void)? = nil, onRowAction: ((RepoActionKind, String) -> Void)? = nil
+        onSelect: ((String) -> Void)? = nil, onEnroll: (() -> Void)? = nil,
+        onRowAction: ((RepoActionKind, String) -> Void)? = nil
     ) {
         self.presentation = presentation
         self.hasLoaded = hasLoaded
         self.loadError = loadError
         self.onSelect = onSelect
+        self.onEnroll = onEnroll
         self.onRowAction = onRowAction
     }
 
@@ -143,7 +152,11 @@ public struct ReposListView: View {
                     Text("Loading repositories").font(UIType.font(.body)).foregroundStyle(.secondary)
                 }
             } else if presentation.isEmpty {
-                Text("No repositories yet. Enroll one to start managing its worktrees.").uiExplanation()
+                // docs/design/app-ui.md 4.7: the empty state, with the one button that fixes it.
+                EmptyStateView(
+                    symbol: "tray", title: "No repositories yet",
+                    message: "Enroll a repository to start managing its worktrees.",
+                    actionTitle: onEnroll == nil ? nil : "Enroll Repository…", action: onEnroll)
             } else {
                 ForEach(presentation.groups) { group in VolumeGroupView(group: group, onSelect: onSelect, onRowAction: onRowAction) }
             }
@@ -176,6 +189,23 @@ struct VolumeGroupView: View {
     }
 }
 
+/// The frames of a repository card, its actions menu and its chevron, by repository id and part, in
+/// the window's coordinates. Layout tests read it; nothing in the app does.
+struct RepoCardFramesKey: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+private extension View {
+    func reportFrame(_ key: String) -> some View {
+        background(GeometryReader { proxy in
+            Color.clear.preference(key: RepoCardFramesKey.self, value: [key: proxy.frame(in: .global)])
+        })
+    }
+}
+
 extension ReposPresentation.RepoRow {
     /// What VoiceOver reads after the name: the status chips, the path, the worktree count and the
     /// coverage and cleanup counts, in the order they are drawn.
@@ -204,15 +234,29 @@ enum RepoCountStyle {
     }
 }
 
+/// One repository as a card (docs/design/app-ui.md 4.6.2): its name and a chip if it is paused, moved
+/// or offline, its path, then the worktree count and the counts that need a look as chips. The whole
+/// card opens the repository; the `…` menu keeps Pause, Resume and Remove from Tadpole, each of which
+/// opens its review sheet. The chevron is always on the trailing edge.
 struct RepoRowView: View {
     let row: ReposPresentation.RepoRow
     let onSelect: ((String) -> Void)?
     let onRowAction: ((RepoActionKind, String) -> Void)?
 
-    /// Room kept inside a selectable row, left of the chevron, for the actions menu.
+    /// Room kept inside a selectable card, left of the chevron, for the actions menu.
     private static let menuColumn: CGFloat = UIShape.iconColumn + UISpacing.betweenRows
 
     var body: some View {
+        cardBody
+            .background(
+                RoundedRectangle(cornerRadius: UIShape.cardRadius).fill(Color.primary.opacity(0.05))
+            )
+            .overlay(RoundedRectangle(cornerRadius: UIShape.cardRadius).strokeBorder(Color.primary.opacity(0.08)))
+            .clipShape(RoundedRectangle(cornerRadius: UIShape.cardRadius))
+            .reportFrame("card:\(row.id)")
+    }
+
+    @ViewBuilder private var cardBody: some View {
         if let onSelect {
             ZStack(alignment: .topTrailing) {
                 Button { onSelect(row.id) } label: {
@@ -221,10 +265,12 @@ struct RepoRowView: View {
                         Image(systemName: "chevron.right")
                             .font(UIType.font(.subheadline).weight(.semibold))
                             .foregroundStyle(.tertiary)
-                            .frame(width: UIShape.iconColumn)
+                            .frame(width: UIShape.iconColumn, alignment: .trailing)
                             .accessibilityHidden(true)
+                            .reportFrame("chevron:\(row.id)")
                     }
-                    .padding(UISpacing.betweenRows)
+                    .padding(UISpacing.scale[2])
+                    .frame(minHeight: Self.minHeight)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(UIRowButtonStyle())
@@ -233,20 +279,24 @@ struct RepoRowView: View {
                 .accessibilityValue(row.spokenValue)
                 .accessibilityHint("Opens this repository")
                 if let onRowAction {
-                    // Top of the row, left of the chevron.
+                    // Top of the card, left of the chevron.
                     actionsMenu(onRowAction)
-                        .padding(.top, UISpacing.betweenRows)
-                        .padding(.trailing, UISpacing.betweenRows + UIShape.iconColumn + UISpacing.betweenRows)
+                        .padding(.top, UISpacing.scale[2])
+                        .padding(.trailing, UISpacing.scale[2] + UIShape.iconColumn + UISpacing.betweenRows)
                 }
             }
-            .uiRowOutset()
         } else {
             HStack(alignment: .top, spacing: UISpacing.betweenRows) {
                 content
                 if let onRowAction { actionsMenu(onRowAction) }
             }
+            .padding(UISpacing.scale[2])
+            .frame(minHeight: Self.minHeight)
         }
     }
+
+    /// 64 pt (docs/design/app-ui.md 4.6.2).
+    static let minHeight: CGFloat = 64
 
     private func actionsMenu(_ perform: @escaping (RepoActionKind, String) -> Void) -> some View {
         Menu {
@@ -269,22 +319,22 @@ struct RepoRowView: View {
         .help("Pause, resume or remove this repository")
         .accessibilityLabel("Actions for \(row.name)")
         .uiPointer()
+        .reportFrame("menu:\(row.id)")
     }
 
     private var content: some View {
         VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
             HStack(spacing: UISpacing.betweenRows) {
-                Text(row.name).font(UIType.font(.body).weight(.medium)).uiPathLine()
+                Text(row.name).font(UIType.font(.headline)).uiPathLine()
                 ForEach(Array(StatusMapping.repository(management: row.management, availability: row.availability).enumerated()),
                         id: \.offset) { _, d in StatusView(d) }
             }
             Text(row.path).font(UIType.font(.path)).foregroundStyle(.secondary).uiPathLine()
-            Text(row.worktreesText).font(UIType.font(.callout)).uiWrapping()
+            // The count and the chips that need a look share one wrapping line (4.6.2).
             let counts = (row.coverageChips + row.cleanupChips).map(RepoCountStyle.descriptor)
-            if !counts.isEmpty {
-                UIFlowLayout {
-                    ForEach(Array(counts.enumerated()), id: \.offset) { _, d in StatusView(d) }
-                }
+            UIFlowLayout {
+                Text(row.worktreesText).font(UIType.font(.callout)).fixedSize()
+                ForEach(Array(counts.enumerated()), id: \.offset) { _, d in StatusView(d) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
