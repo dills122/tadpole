@@ -2,7 +2,7 @@
 
 2026-12-08 · worker treepool-149 · **a design proposal, not a decision and not a build: no app code is changed** · ordered by the owner on 2026-12-08 after the first real look at the tray app ([issue #223](https://github.com/dills122/treepool/issues/223), [U62](app-ui-sources.md)) · sources: [app-ui-sources.md](app-ui-sources.md) (IDs `U1` to `U63`, local to these two files)
 
-**Labels.** **[documented]** a cited page says it. **[source-read]** read in cited open-source code at a pinned commit. **[inferred]** reasoned here, shown by no source. **[PROPOSED]** a design choice the owner has not decided. **[measured]** a fact about this repository or arithmetic run here. **[unverified]** not checked, or seen only in a search snippet. Nothing in this file is an owner decision; section 6 lists what the owner must decide. If the owner approves anything here, record it as a dated decision in [brief.md](../brief.md) (not done here: that file is outside this PR's owned paths).
+**Labels.** **[documented]** a cited page says it. **[source-read]** read in cited open-source code at a pinned commit. **[inferred]** reasoned here, shown by no source. **[PROPOSED]** a design choice the owner has not decided. **[measured]** a fact about this repository or arithmetic run here. **[unverified]** not checked, or seen only in a search snippet. Nothing outside section 6 is an owner decision. Section 6 lists the ten questions; on 2026-12-08 the owner approved them "as recommended", recorded in [brief.md](../brief.md#2026-12-08-app-ui-design-approved-all-ten-section-6-answers-as-recommended) ([S110](../sources.md)). Question 10 had no recommendation and is not settled (see there). Everything else, including the sizes in 4.2, stays [PROPOSED].
 
 ## Result in one paragraph
 
@@ -590,7 +590,7 @@ The app is a Swift package ([`app/Package.swift`](../../app/Package.swift), macO
 
 ## 6. Open questions for the owner
 
-Each has a recommended answer. On 2026-12-08 the owner approved all ten answers "as recommended"; each is marked **DECIDED** below with the recommended answer text kept as written.
+Each has a recommended answer. On 2026-12-08 the owner approved the answers "as recommended" in one relayed phrase ([brief.md](../brief.md#2026-12-08-app-ui-design-approved-all-ten-section-6-answers-as-recommended), [S110](../sources.md)). Items 1 to 9 are marked **DECIDED** below with the recommended answer text kept as written. Item 10 had no recommendation and stays open.
 
 1. **DECIDED (owner, 2026-12-08): as recommended.** **Dock icon while the window is open.** Recommended: show it only while a Tadpole window is open (switch to `.regular`, back to `.accessory` on close), as Stats does when opted in (U51). Alternatives: never show it (hard on macOS 26, F16, U40), or always show it (option C). Also: add a "Show Tadpole in the Dock" setting?
 2. **DECIDED (owner, 2026-12-08): as recommended.** **Settings as a sidebar item or a separate `Settings` window.** Recommended: a sidebar item now (the `Settings` scene is unreliable from a menu bar app, F16), and `⌘,` selects it. A separate window is the HIG-conventional shape (U6) and can be added once the activation work is proven.
@@ -601,7 +601,7 @@ Each has a recommended answer. On 2026-12-08 the owner approved all ten answers 
 7. **DECIDED (owner, 2026-12-08): as recommended.** **Launch behaviour.** Open the main window at first launch, or only on click? Recommended: at first launch when no repository is enrolled (it shows the empty state and the Enroll button), never again automatically.
 8. **DECIDED (owner, 2026-12-08): as recommended: count of groups needing a look.** **Attention badge meaning.** Count of items (today: 7) or of groups needing a look (4.6.7, recommended)? The daemon's number stays unchanged either way.
 9. **DECIDED (owner, 2026-12-08): as recommended: the owner, on macOS 26, with a ten-line script per stage.** **Click-checks.** No worker can click or screenshot the menu bar window (usability pass 1). Who does the click-check after UI-1 and each later stage, and on which macOS version? Recommended: the owner, on macOS 26, with a ten-line script per stage.
-10. **DECIDED (owner, 2026-12-08): as recommended. This question carried no recommendation of its own; the recommendation in 4.6.1 and item UI-2 is the attention dot "if feasible", so that is what is decided. Any new template asset still goes through [`docs/brand/`](../brand.md).** **Menu bar attention dot.** Worth a second template image? Needs an asset in [`docs/brand/`](../brand.md) and the owner's say; the kit already warns the 18 pt template is detail-limited.
+10. **OPEN, confirm (owner approved all ten "as recommended", but this question carried no recommendation).** **Menu bar attention dot.** Worth a second template image? Needs an asset in [`docs/brand/`](../brand.md) and the owner's say; the kit already warns the 18 pt template is detail-limited.
 
 ## 7. What this document does not cover
 
@@ -609,6 +609,6 @@ Each has a recommended answer. On 2026-12-08 the owner approved all ten answers 
 - **Sources not opened.** Apple Developer Forums returned a verification interstitial, so U41 to U44 rest on search snippets and are marked [unverified]. The open-source survey is five apps, read at one commit each; Ice's commit is from 2025-09-20 and may differ from its release.
 - **HIG text** was read through Apple's JSON endpoint for each page; the HIG changes (the Sidebars page lists a change on June 8, 2026).
 - **Not researched:** Swift Charts, `TableColumnCustomization`, `NSToolbar` customization specifics, notification UI (`NotificationPrefs` exists in settings), localization, Stage Manager, multiple displays, and RTL layout. The accessibility checklist is a plan, not an audit.
-- **Not decided:** everything in section 6.
+- **Not decided:** section 6 item 10 (the menu bar attention dot), and everything marked [PROPOSED]. Items 1 to 9 of section 6 are decided (2026-12-08).
 - **Not verified:** that SwiftUI's built-in text styles resolve to the HIG sizes on macOS 26 (checked in UI-0); that `Table` handles 200 rows smoothly here (F19); that the proposed popover and window sizes look right on the owner's display.
 - **No change** to [sources.md](../sources.md), [brief.md](../brief.md) or any other file; the source IDs here are local to [app-ui-sources.md](app-ui-sources.md).
