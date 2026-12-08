@@ -16,6 +16,7 @@ pub mod config;
 pub mod deps_hook;
 pub mod dispatch;
 pub mod entry;
+pub mod fallback;
 pub mod guard;
 pub mod handler;
 pub mod parse;

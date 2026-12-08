@@ -2,15 +2,15 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use treepool_core::git::launcher;
 
 use crate::config::{config_path, Config, CONFIG_ENV};
 use crate::dispatch::{decide, explain, AddHandler, Decision, Pinned};
+use crate::fallback::{self, is_runnable, is_same_file};
 use crate::guard::{Guard, MARKER_ENV};
 use crate::report::{explain_enabled, explain_line, Outcome, Report, EXPLAIN_ENV};
 use crate::signals::{self, CancelToken};
@@ -45,45 +45,23 @@ pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
         return fail(EXIT_TOO_DEEP, "treepool git shim nested too deeply");
     }
 
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(e) => {
-            return fail(
-                EXIT_CANNOT_RUN,
-                &format!("treepool git shim is not configured (cannot locate itself: {e})"),
-            )
-        }
-    };
-    let path = config_path(std::env::var_os(CONFIG_ENV), &exe);
-    let config = match std::fs::read_to_string(&path)
-        .map_err(|e| format!("cannot read {}: {}", path.display(), e.kind()))
-        .and_then(|text| Config::parse(&text).map_err(|e| format!("{}: {e}", path.display())))
+    // Without a usable pin the shim fails open: the next real Git runs, so a
+    // lost config cannot break Git for everything behind the shim on PATH.
+    let exe = std::env::current_exe().ok();
+    let real_git = match exe
+        .as_deref()
+        .ok_or_else(|| "cannot locate itself".to_string())
+        .and_then(pinned_git)
     {
-        Ok(config) => config,
-        Err(why) => {
-            return fail(
-                EXIT_CANNOT_RUN,
-                &format!(
-                "treepool git shim is not configured ({why}); refusing to guess which git to run"
-            ),
-            )
-        }
+        Ok(real_git) => real_git,
+        Err(why) => return fail_open(&args, &guard, exe.as_deref(), &why, &[]),
     };
-    if is_same_file(&config.real_git, &exe) {
-        return fail(
-            EXIT_CANNOT_RUN,
-            &format!(
-                "configured real_git {} is the shim itself; refusing to run",
-                config.real_git.display()
-            ),
-        );
-    }
 
     // Apple's /usr/bin/git launcher costs an extra process per call. When the
     // pinned Git is the launcher, run the real Git behind it (same version, see
     // `treepool_core::git::launcher`); anything uncertain keeps the pin as is.
     // Done after the self-check above, once, and used for every Git this run starts.
-    let real_git = launcher::resolve_unverified(&config.real_git);
+    let real_git = launcher::resolve_unverified(&real_git);
 
     let explain_on = explain_enabled(std::env::var_os(EXPLAIN_ENV).as_deref());
     let report = Report::default();
@@ -128,9 +106,64 @@ pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
         .args(&args)
         .env(MARKER_ENV, guard.child_marker())
         .exec();
+    // The pin passed the checks above but cannot be run (removed since, or not
+    // executable): open the same way as for a bad config.
+    fail_open(
+        &args,
+        &guard,
+        exe.as_deref(),
+        &format!("cannot run pinned git {}: {err}", real_git.display()),
+        &[real_git],
+    )
+}
+
+/// The pinned Git named by the config, or why there is none: the config is
+/// missing, unreadable or invalid, or the pin is missing, not runnable, or the
+/// shim itself.
+fn pinned_git(exe: &Path) -> Result<PathBuf, String> {
+    let path = config_path(std::env::var_os(CONFIG_ENV), exe);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read {}: {}", path.display(), e.kind()))?;
+    let config = Config::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if is_same_file(&config.real_git, exe) {
+        return Err(format!(
+            "configured real_git {} is the shim itself",
+            config.real_git.display()
+        ));
+    }
+    if !is_runnable(&config.real_git) {
+        return Err(format!(
+            "configured real_git {} is missing or not runnable",
+            config.real_git.display()
+        ));
+    }
+    Ok(config.real_git)
+}
+
+/// Runs the next `git` that is not this shim, with argv, environment and stdio
+/// unchanged and nothing printed. A candidate that cannot be started (an
+/// `exec` error, for example a script whose interpreter is gone) is skipped for
+/// the next one, and so is `failed` (a pin that already could not be started).
+/// Only when none can run: a clear refusal, exit 127. `why` is for that
+/// refusal only.
+fn fail_open(
+    args: &[OsString],
+    guard: &Guard,
+    exe: Option<&Path>,
+    why: &str,
+    failed: &[PathBuf],
+) -> ExitCode {
+    let candidates = fallback::candidates(exe, failed);
+    // `exec` returns only when it failed; on success this never comes back.
+    let failures = fallback::try_each(&candidates, |git| {
+        Command::new(git)
+            .args(args)
+            .env(MARKER_ENV, guard.child_marker())
+            .exec()
+    });
     fail(
         EXIT_CANNOT_RUN,
-        &format!("cannot run pinned git {}: {err}", real_git.display()),
+        &fallback::none_found_message(why, &failures),
     )
 }
 
@@ -140,12 +173,4 @@ fn print_explain(report: &Report) {
         .get()
         .unwrap_or(Outcome::Declined { why: "no_decision" });
     let _ = writeln!(std::io::stderr().lock(), "{}", explain_line(&outcome));
-}
-
-/// True when both paths name the same file (symlinks followed).
-fn is_same_file(a: &Path, b: &Path) -> bool {
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-        _ => false,
-    }
 }

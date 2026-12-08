@@ -37,11 +37,25 @@ fn s2_through_the_shim_equals_plain_git() {
 }
 
 #[test]
-fn a_shim_that_cannot_find_its_pin_fails_the_run_visibly() {
-    // Without a config the shim fails closed; the runner must report it, not pass.
+fn a_subject_that_cannot_run_fails_the_run_visibly() {
+    // A subject program that does not exist: the runner must report it, not pass.
     let options = RunOptions {
-        subject_git: Some(GitProgram::new(env!("CARGO_BIN_EXE_git"))),
+        subject_git: Some(GitProgram::new("/nonexistent/treepool-subject-git")),
     };
     let report = run_trace_with(&PlainGit, &Trace::s01(), &options);
     assert!(!report.passed(), "{report}");
+}
+
+#[test]
+fn a_shim_that_lost_its_config_still_equals_plain_git() {
+    // Fail open: no usable pin, the next Git runs, and the run still passes.
+    let dir = tempfile::tempdir().unwrap();
+    let options = RunOptions {
+        subject_git: Some(
+            GitProgram::new(env!("CARGO_BIN_EXE_git"))
+                .with_env("TREEPOOL_GIT_SHIM_CONFIG", dir.path().join("missing.conf")),
+        ),
+    };
+    let report = run_trace_with(&PlainGit, &Trace::s01(), &options);
+    assert!(report.passed(), "{report}");
 }
