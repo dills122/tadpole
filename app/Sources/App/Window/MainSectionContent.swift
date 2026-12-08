@@ -118,28 +118,64 @@ struct MainSectionContent: View {
     }
 }
 
+/// What the Attention section shows for a load outcome. Pure, so the failure cases are tested.
+enum AttentionPanel: Equatable {
+    case loading
+    /// The load failed and there is nothing older to show. Never the all-clear.
+    case failed(String)
+    case allClear
+    /// The lines, with the error of a later refresh that failed (they may be out of date).
+    case items(refreshError: String?)
+
+    /// `SettingsModel` sets `hasLoaded` even when the request failed, so `loadError` wins.
+    static func make(hasLoaded: Bool, loadError: String?, hasLines: Bool) -> AttentionPanel {
+        if let loadError { return hasLines ? .items(refreshError: loadError) : .failed(loadError) }
+        guard hasLoaded else { return .loading }
+        return hasLines ? .items(refreshError: nil) : .allClear
+    }
+
+    static func failedMessage(_ error: String) -> String { "Could not load what needs attention: \(error)" }
+    static func staleMessage(_ error: String) -> String {
+        "Could not refresh: \(error) What is shown may be out of date."
+    }
+}
+
 /// What needs a look, from the settings model's attention lines, until UI-8 groups them.
 private struct AttentionList: View {
     let model: AppModel
 
     var body: some View {
-        if let settings = model.workspace.settings, settings.hasLoaded {
+        if let settings = model.workspace.settings {
             let lines = settings.presentation.attention
-            if lines.isEmpty {
-                EmptyStateView(symbol: "checkmark.circle", title: "Nothing needs a look.")
-            } else {
-                VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                    ForEach(lines) { line in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(line.title).font(UIType.font(.body))
-                            Text(line.detail).font(UIType.font(.callout)).foregroundStyle(.secondary)
+            let panel = AttentionPanel.make(
+                hasLoaded: settings.hasLoaded, loadError: settings.loadError, hasLines: !lines.isEmpty)
+            VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
+                switch panel {
+                case .loading:
+                    Text("Loading").foregroundStyle(.secondary)
+                case .failed(let error):
+                    InlineBanner(
+                        tone: .caution, message: AttentionPanel.failedMessage(error),
+                        actionTitle: "Retry", action: { Task { await settings.refresh() } })
+                case .allClear:
+                    EmptyStateView(symbol: "checkmark.circle", title: "Nothing needs a look.")
+                case .items(let refreshError):
+                    if let refreshError {
+                        InlineBanner(
+                            tone: .caution, message: AttentionPanel.staleMessage(refreshError),
+                            actionTitle: "Retry", action: { Task { await settings.refresh() } })
+                    }
+                    VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                        ForEach(lines) { line in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(line.title).font(UIType.font(.body))
+                                Text(line.detail).font(UIType.font(.callout)).foregroundStyle(.secondary)
+                            }
+                            .accessibilityElement(children: .combine)
                         }
-                        .accessibilityElement(children: .combine)
                     }
                 }
             }
-        } else if let error = model.workspace.settings?.loadError {
-            Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
         } else {
             Text("Loading").foregroundStyle(.secondary)
         }
