@@ -29,17 +29,27 @@
 //!
 //! # What is handled, what passes through
 //!
-//! Handled: the two forms the parser admits (`-b <branch> <path> <commit>` and
-//! `--detach <path> <commit>`), when the clone backend's own eligibility says
+//! Handled: the forms the parser admits (`-b <branch> <path> [<commit>]`,
+//! `--detach <path> [<commit>]` and `<path>`; the commit-ish may be a
+//! remote-tracking branch, see below), when the clone backend's own eligibility says
 //! yes. Passed through, nothing changed:
 //!
 //! - no marker, `paused`, or a marker that is not exactly as above;
 //! - a bare repository, a repository Git cannot read, a commit-ish that does
 //!   not name a commit, a path with `.`/`..` components or a trailing `/`,
 //!   arguments that are not UTF-8;
-//! - a start point that names a remote-tracking branch, or a local branch while
-//!   `branch.autoSetupMerge` is set: Git would then print a "set up to track"
-//!   line whose wording this shim does not reproduce;
+//! - a start point that names a local branch while `branch.autoSetupMerge` is
+//!   set, an ambiguous name, or a remote-tracking branch in a case whose
+//!   "set up to track" line this shim does not word: `branch.autoSetupMerge`
+//!   other than unset, `true`,
+//!   `always`, `false` or `simple`, any `branch.autoSetupRebase`, tracking
+//!   settings already present for the new branch name, or a Git older than
+//!   [`MIN_TRACKING_WORDING_GIT`]. (`--track` and `--no-track` are never parsed.)
+//!   For a remote-tracking start point outside those, the clone backend gives
+//!   Git the start point as typed, so Git writes `branch.<new>.remote`,
+//!   `branch.<new>.merge` and the branch reflog itself; the shim then prints
+//!   `branch '<new>' set up to track '<origin/main>'.` on stdout, before `HEAD
+//!   is now at`, when the setting made Git track;
 //! - the backend's `Delegate` outcome (hooks, sparse checkout, transforming
 //!   attributes or config, submodules, partial clone, no checkout to share with,
 //!   a volume that cannot clone, a start point that moved);
@@ -294,10 +304,11 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
     };
     // Git resolves a symbolic `HEAD` to its branch when it sets up tracking, so the
     // implicit start point is checked like any typed one.
-    if branch.is_some() {
-        match may_set_up_tracking(ctx, &dir, typed_commit) {
-            Some(false) => {}
-            Some(true) => return rec.decline("tracking_possible"),
+    let mut tracking = Tracking::Off;
+    if let Some(name) = &branch {
+        match tracking_plan(ctx, &dir, typed_commit, name) {
+            Some(Tracking::Decline(why)) => return rec.decline(why),
+            Some(plan) => tracking = plan,
             None => return rec.decline("tracking_unknown"),
         }
     }
@@ -337,7 +348,15 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
                 branch: branch.clone(),
                 form,
             });
-            announce(ctx, &dir, &commit, branch.as_deref());
+            // Git wrote the tracking configuration itself (the backend gave it the
+            // start point as typed); say what Git says about it.
+            let tracked = match (&tracking, &branch) {
+                (Tracking::Remote { short }, Some(name)) if is_tracking(ctx, &dir, name) => {
+                    Some((name.as_str(), short.as_str()))
+                }
+                _ => None,
+            };
+            announce(ctx, &dir, &commit, branch.as_deref(), tracked);
             Some(0)
         }
         Created::Delegate(reason) => {
@@ -608,9 +627,31 @@ fn resolve_commit(ctx: &Context, dir: &Path, typed: &str) -> Option<CommitId> {
     valid.then(|| CommitId::new(id))
 }
 
-/// `Some(true)` when Git might print a "set up to track" line for a new branch
-/// started at `typed`; `None` when that could not be determined.
-fn may_set_up_tracking(ctx: &Context, dir: &Path, typed: &str) -> Option<bool> {
+/// What Git will do about tracking for a new branch started at the typed start
+/// point.
+enum Tracking {
+    /// No "set up to track" line is possible: the start point is an object id,
+    /// a tag, a detached `HEAD`, or a local branch with no tracking setting.
+    Off,
+    /// The start point is a remote-tracking branch (`short` is its name without
+    /// `refs/remotes/`, `origin/main`). Git sets up tracking, or not, by
+    /// `branch.autoSetupMerge`; the backend gives Git the start point as typed,
+    /// so Git itself writes the configuration. Only the line it prints is the
+    /// shim's: Git's words, once the worktree exists.
+    Remote { short: String },
+    /// Plain Git does this: the code is the spool's `why`.
+    Decline(&'static str),
+}
+
+/// Oldest Git whose "set up to track" wording was checked against this shim
+/// (`git version 2.50.1` in the twin tests of `clone_create.rs` [measured]; the
+/// wording alone on `2.54.0`, run by hand [measured]).
+/// Earlier versions word it differently ("... track remote branch ... from ...").
+const MIN_TRACKING_WORDING_GIT: (u32, u32) = (2, 50);
+
+/// The tracking plan for `-b <new> <path> <typed>`; `None` when it could not be
+/// determined.
+fn tracking_plan(ctx: &Context, dir: &Path, typed: &str, new: &str) -> Option<Tracking> {
     let mut cmd = git_read(ctx, dir);
     // No `--end-of-options`: this mode would echo it. The parser never hands
     // over a commit-ish that starts with `-`.
@@ -623,26 +664,98 @@ fn may_set_up_tracking(ctx: &Context, dir: &Path, typed: &str) -> Option<bool> {
     let name = name.trim_end_matches('\n');
     if name.is_empty() {
         // An object id, not a ref: nothing to track.
-        return Some(false);
+        return Some(Tracking::Off);
     }
     if name.contains('\n') {
         // Ambiguous: more than one ref answers to the name.
-        return Some(true);
+        return Some(Tracking::Decline("tracking_possible"));
     }
-    if name.starts_with("refs/remotes/") {
-        return Some(true);
+    if let Some(short) = name.strip_prefix("refs/remotes/") {
+        return remote_plan(ctx, dir, short, new);
     }
     if name.starts_with("refs/heads/") {
         let mut cmd = git_read(ctx, dir);
         cmd.args(["config", "--get", "branch.autoSetupMerge"]);
         // Exit 1 means "not set"; anything set can change what Git prints.
         return match run_read(ctx, cmd)?.0 {
-            Some(0) => Some(true),
-            Some(1) => Some(false),
+            Some(0) => Some(Tracking::Decline("tracking_possible")),
+            Some(1) => Some(Tracking::Off),
             _ => None,
         };
     }
-    Some(false)
+    Some(Tracking::Off)
+}
+
+/// A remote-tracking start point (`short` is `origin/main`; `rev-parse
+/// --symbolic-full-name` already resolved a symbolic ref such as `origin/HEAD`,
+/// and Git names the same branch). The shim words Git's line itself only for the
+/// settings it has checked against Git's output; any other is plain Git's.
+fn remote_plan(ctx: &Context, dir: &Path, short: &str, new: &str) -> Option<Tracking> {
+    // `branch.autoSetupMerge`: unset and `true`, `always`, `false`, `simple` are
+    // the checked values. `inherit` makes Git warn on stderr; anything else is
+    // Git's to judge.
+    let mut cmd = git_read(ctx, dir);
+    cmd.args(["config", "--get", "branch.autoSetupMerge"]);
+    match run_read(ctx, cmd)? {
+        (Some(1), _) => {}
+        (Some(0), value) => match value.strip_suffix(b"\n").unwrap_or(&value) {
+            b"true" | b"always" | b"false" | b"simple" => {}
+            _ => return Some(Tracking::Decline("tracking_setting")),
+        },
+        _ => return None,
+    }
+    // `branch.autoSetupRebase` adds "by rebasing" and a rebase setting.
+    let mut cmd = git_read(ctx, dir);
+    cmd.args(["config", "--get", "branch.autoSetupRebase"]);
+    match run_read(ctx, cmd)?.0 {
+        Some(1) => {}
+        Some(0) => return Some(Tracking::Decline("tracking_rebase")),
+        _ => return None,
+    }
+    // Tracking settings already present for the new name are Git's to keep or
+    // replace; and the shim reads "tracking was set up" from what Git wrote.
+    for key in ["remote", "merge"] {
+        let mut cmd = git_read(ctx, dir);
+        cmd.args(["config", "--get-all"])
+            .arg(format!("branch.{new}.{key}"));
+        match run_read(ctx, cmd)?.0 {
+            Some(1) => {}
+            Some(0) => return Some(Tracking::Decline("branch_config_present")),
+            _ => return None,
+        }
+    }
+    let mut cmd = git_read(ctx, dir);
+    cmd.arg("--version");
+    let out = stdout_of(ctx, cmd)?;
+    let version = std::str::from_utf8(&out).ok()?;
+    match git_version(version) {
+        Some(v) if v >= MIN_TRACKING_WORDING_GIT => Some(Tracking::Remote {
+            short: short.to_owned(),
+        }),
+        Some(_) => Some(Tracking::Decline("git_version_unverified")),
+        None => None,
+    }
+}
+
+/// `(major, minor)` of `git version 2.50.1 (Apple Git-155)`.
+fn git_version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.trim().strip_prefix("git version ")?.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts
+        .next()?
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()?;
+    Some((major, minor))
+}
+
+/// Whether Git set up tracking for `branch`: it writes `branch.<name>.merge`.
+fn is_tracking(ctx: &Context, dir: &Path, branch: &str) -> bool {
+    let mut cmd = git_read(ctx, dir);
+    cmd.args(["config", "--get"])
+        .arg(format!("branch.{branch}.merge"));
+    matches!(run_read(ctx, cmd), Some((Some(0), _)))
 }
 
 /// `path` as an absolute path, or `None` for a form this shim leaves to Git: a
@@ -679,7 +792,16 @@ fn absolute_path(dir: &Path, path: &OsStr) -> Option<PathBuf> {
 }
 
 /// Prints what Git prints after creating a worktree, in Git's words.
-fn announce(ctx: &Context, dir: &Path, commit: &CommitId, branch: Option<&str>) {
+///
+/// `tracked` is `(new branch, tracking branch)` when Git set up tracking: its
+/// line goes to standard output before "HEAD is now at", as Git's does.
+fn announce(
+    ctx: &Context,
+    dir: &Path,
+    commit: &CommitId,
+    branch: Option<&str>,
+    tracked: Option<(&str, &str)>,
+) {
     let (abbrev, subject) = abbrev_and_subject(ctx, dir, commit);
     let mut err = std::io::stderr().lock();
     let _ = match branch {
@@ -692,6 +814,11 @@ fn announce(ctx: &Context, dir: &Path, commit: &CommitId, branch: Option<&str>) 
     };
     let _ = err.flush();
     drop(err);
+    if let Some((name, upstream)) = tracked {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "branch '{name}' set up to track '{upstream}'.");
+        let _ = out.flush();
+    }
     if let Some(abbrev) = abbrev {
         let mut out = std::io::stdout().lock();
         let _ = match subject {
@@ -747,6 +874,23 @@ mod tests {
         ] {
             assert_eq!(parse_marker(bytes), want, "{bytes:?}");
         }
+    }
+
+    #[test]
+    fn the_git_version_is_read_from_its_banner() {
+        for (text, want) in [
+            ("git version 2.50.1 (Apple Git-155)\n", Some((2, 50))),
+            ("git version 2.54.0\n", Some((2, 54))),
+            ("git version 2.39.5.windows.1", Some((2, 39))),
+            ("git version 2.51.0-rc1", Some((2, 51))),
+            ("git version 10.3", Some((10, 3))),
+            ("git version", None),
+            ("hg version 2.50", None),
+            ("", None),
+        ] {
+            assert_eq!(git_version(text), want, "{text:?}");
+        }
+        assert!((2, 49) < MIN_TRACKING_WORDING_GIT && (2, 50) >= MIN_TRACKING_WORDING_GIT);
     }
 
     #[test]

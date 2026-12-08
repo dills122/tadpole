@@ -2192,3 +2192,457 @@ fn an_implicit_head_that_sets_up_tracking_equals_plain_git() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// SHIM-2: `add -b <new> <path> <remote-tracking ref>` and `add <path> <branch>`
+//
+// Twins with a real local remote (a bare clone fetched into `origin/*`). After
+// each run the two sides are compared on far more than the other tests do:
+// every local config entry, the worktree list, HEAD and its reflog, the new
+// branch's reflog, the worktree's admin files, the index, `git status`, the
+// hook side effects, and the output and exit status of the command itself.
+// ---------------------------------------------------------------------------
+
+/// A bare remote next to the repository, `origin` pointing at it, and the
+/// fetched `origin/main`, `origin/other` and `origin/HEAD`.
+fn with_remote(s: &Side) {
+    let remote = s.root.join("remote.git");
+    s.git_in(&s.root, &["clone", "-q", "--bare", "repo", "remote.git"]);
+    s.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    s.git(&["push", "-q", "origin", "existing:refs/heads/other"]);
+    s.git(&["fetch", "-q", "origin"]);
+    s.git(&["remote", "set-head", "origin", "main"]);
+}
+
+/// Hooks that log their name, arguments and standard input into `hook.log`.
+fn with_logging_hooks(s: &Side) {
+    for name in ["reference-transaction", "post-checkout", "post-commit"] {
+        let path = s.common().join("hooks").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\n{{ echo \"{name} $*\"; cat; }} >> '{}'\n",
+                s.root.join("hook.log").display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+impl Side {
+    /// `snapshot` plus everything SHIM-2 compares: all local config, HEAD and
+    /// its reflog, the branch's reflog, the admin files, the hook log.
+    fn deep(&self, wt: &Path, branch: Option<&str>) -> BTreeMap<String, String> {
+        let mut m = self.snapshot(wt);
+        let mut put = |k: &str, v: String| {
+            m.insert(k.to_string(), self.norm(&v));
+        };
+        put("config", self.git(&["config", "--local", "-l"]).stdout);
+        if wt.join(".git").exists() {
+            put(
+                "head-ref",
+                collect(
+                    base_command(REAL_GIT, wt, &self.home())
+                        .args(["symbolic-ref", "-q", "HEAD"])
+                        .output()
+                        .unwrap(),
+                )
+                .stdout,
+            );
+            put(
+                "reflog-head",
+                self.git_in(wt, &["reflog", "show", "--format=%H %gs", "HEAD"])
+                    .stdout,
+            );
+            let name = wt.file_name().unwrap().to_string_lossy().into_owned();
+            let admin = self.common().join("worktrees").join(&name);
+            for f in ["HEAD", "commondir", "gitdir", "locked"] {
+                put(
+                    &format!("admin-{f}"),
+                    fs::read_to_string(admin.join(f)).unwrap_or_else(|_| "<none>".into()),
+                );
+            }
+            put(
+                "dotgit",
+                fs::read_to_string(wt.join(".git")).unwrap_or_default(),
+            );
+        }
+        if let Some(b) = branch {
+            put(
+                "reflog-branch",
+                collect(
+                    base_command(REAL_GIT, &self.repo(), &self.home())
+                        .args([
+                            "reflog",
+                            "show",
+                            "--format=%H %gs",
+                            &format!("refs/heads/{b}"),
+                        ])
+                        .output()
+                        .unwrap(),
+                )
+                .stdout,
+            );
+        }
+        put(
+            "hook-log",
+            fs::read_to_string(self.root.join("hook.log")).unwrap_or_default(),
+        );
+        m
+    }
+}
+
+/// Runs `args` on a fresh twin with a remote, checks the two sides agree on
+/// everything, and that the shim did (`ours`) or did not create the worktree.
+fn remote_case(
+    label: &str,
+    cwd: &str,
+    args: &[&str],
+    branch: &str,
+    ours: bool,
+    setup: &dyn Fn(&Side),
+) -> Twin {
+    let twin = Twin::with(&|s| {
+        with_remote(s);
+        setup(s);
+    });
+    twin.enable();
+    let (shim, plain) = twin.run_both(cwd, args, &[]);
+    assert_eq!(
+        plain.code,
+        Some(0),
+        "{label}: plain Git must succeed: {plain:?}"
+    );
+    assert_eq!(
+        shim, plain,
+        "{label}: output and status must equal plain Git"
+    );
+    let a = twin.shim.deep(&twin.shim.root.join("wt"), Some(branch));
+    let b = twin.plain.deep(&twin.plain.root.join("wt"), Some(branch));
+    for (k, v) in &a {
+        let mut want = b.get(k).cloned();
+        if ours && k == "reflog-head" {
+            // KNOWN GAP, not SHIM-2's: plain Git's `git reset --hard` after the
+            // registration leaves one `reset: moving to HEAD` entry in the new
+            // worktree's HEAD reflog; the clone backend does not write it. It
+            // is the only allowed difference (and only for created worktrees).
+            want = want.map(|w| {
+                w.lines()
+                    .filter(|l| !l.ends_with(" reset: moving to HEAD"))
+                    .map(|l| format!("{l}\n"))
+                    .collect()
+            });
+        }
+        assert_eq!(
+            Some(v),
+            want.as_ref(),
+            "{label}: `{k}` differs from plain Git"
+        );
+    }
+    assert_eq!(a.len(), b.len(), "{label}: observed keys differ");
+    if ours {
+        assert_managed(&twin.shim, "wt", label);
+    } else {
+        assert_not_ours(&twin.shim, "wt", label);
+    }
+    twin
+}
+
+#[test]
+fn a_new_branch_at_a_remote_tracking_ref_is_created_by_clones_with_plain_gits_tracking() {
+    let none: &dyn Fn(&Side) = &|_| {};
+    let cases: &[(&str, &str, &[&str], &str)] = &[
+        (
+            "origin/main",
+            "repo",
+            &["worktree", "add", "-b", "feat", "{root}/wt", "origin/main"],
+            "feat",
+        ),
+        (
+            "full ref name",
+            "repo",
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat",
+                "{root}/wt",
+                "refs/remotes/origin/main",
+            ],
+            "feat",
+        ),
+        (
+            "remotes/ prefix",
+            "repo",
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat",
+                "{root}/wt",
+                "remotes/origin/main",
+            ],
+            "feat",
+        ),
+        (
+            "origin/HEAD, a symbolic ref: Git names what it points to",
+            "repo",
+            &["worktree", "add", "-b", "feat", "{root}/wt", "origin/HEAD"],
+            "feat",
+        ),
+        (
+            "a branch named like the remote branch",
+            "repo",
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "other",
+                "{root}/wt",
+                "origin/other",
+            ],
+            "other",
+        ),
+        (
+            "relative path from a subdirectory",
+            "repo/sub",
+            &["worktree", "add", "-b", "feat", "../../wt", "origin/main"],
+            "feat",
+        ),
+        (
+            "-C and options after the positionals",
+            ".",
+            &[
+                "-C",
+                "repo",
+                "worktree",
+                "add",
+                "../wt",
+                "origin/main",
+                "-b",
+                "feat",
+            ],
+            "feat",
+        ),
+    ];
+    for (label, cwd, args, branch) in cases {
+        let twin = remote_case(label, cwd, args, branch, true, none);
+        let cfg = twin.shim.branch_config();
+        assert!(
+            cfg.contains(&format!("branch.{branch}.remote origin")),
+            "{label}: tracking must be set up: {cfg}"
+        );
+    }
+}
+
+#[test]
+fn branch_auto_setup_merge_settings_give_plain_gits_config_and_words() {
+    // (setting, branch name, start point, tracking expected, ours)
+    let cases: &[(&str, &str, &str, bool, bool)] = &[
+        ("true", "feat", "origin/main", true, true),
+        ("always", "feat", "origin/main", true, true),
+        ("false", "feat", "origin/main", false, true),
+        ("simple", "feat", "origin/main", false, true),
+        ("simple", "other", "origin/other", true, true),
+        // `inherit` warns on stderr: left to Git.
+        ("inherit", "feat", "origin/main", false, false),
+    ];
+    for (i, (setting, branch, start, tracks, ours)) in cases.iter().enumerate() {
+        // Alternate how the setting arrives: `-c` or the repository's config.
+        {
+            let via_dash_c = i % 2 == 0;
+            let label = format!("autoSetupMerge={setting} -c={via_dash_c} {branch}@{start}");
+            let value = format!("branch.autoSetupMerge={setting}");
+            let mut args: Vec<&str> = Vec::new();
+            if via_dash_c {
+                args.extend(["-c", value.as_str()]);
+            }
+            args.extend(["worktree", "add", "-b", branch, "{root}/wt", start]);
+            let setup = |s: &Side| {
+                if !via_dash_c {
+                    s.git(&["config", "branch.autoSetupMerge", setting]);
+                }
+            };
+            let twin = remote_case(&label, "repo", &args, branch, *ours, &setup);
+            let cfg = twin.shim.branch_config();
+            assert_eq!(
+                cfg.contains(&format!("branch.{branch}.merge")),
+                *tracks,
+                "{label}: {cfg}"
+            );
+        }
+    }
+}
+
+#[test]
+fn tracking_forms_the_shim_cannot_word_exactly_are_left_to_plain_git() {
+    let none: &dyn Fn(&Side) = &|_| {};
+    // autoSetupRebase adds "by rebasing" and a rebase setting.
+    remote_case(
+        "autoSetupRebase=always",
+        "repo",
+        &[
+            "-c",
+            "branch.autoSetupRebase=always",
+            "worktree",
+            "add",
+            "-b",
+            "feat",
+            "{root}/wt",
+            "origin/main",
+        ],
+        "feat",
+        false,
+        none,
+    );
+    // A value Git rejects: Git's refusal, byte for byte, and nothing created.
+    let twin = Twin::with(&with_remote);
+    twin.enable();
+    let args = [
+        "-c",
+        "branch.autoSetupMerge=bogus",
+        "worktree",
+        "add",
+        "-b",
+        "feat",
+        "{root}/wt",
+        "origin/main",
+    ];
+    let (shim, plain) = twin.run_both("repo", &args, &[]);
+    assert_eq!(plain.code, Some(128), "{plain:?}");
+    assert_eq!(shim, plain);
+    assert!(!twin.shim.root.join("wt").exists());
+    assert_not_ours(&twin.shim, "wt", "bogus autoSetupMerge");
+    // Explicit --track and --no-track stay Git's.
+    for flag in ["--track", "--no-track"] {
+        remote_case(
+            flag,
+            "repo",
+            &[
+                "worktree",
+                "add",
+                flag,
+                "-b",
+                "feat",
+                "{root}/wt",
+                "origin/main",
+            ],
+            "feat",
+            false,
+            none,
+        );
+    }
+    // Leftover tracking config for the new name: Git overwrites or keeps it.
+    remote_case(
+        "stale branch.feat.merge",
+        "repo",
+        &["worktree", "add", "-b", "feat", "{root}/wt", "origin/main"],
+        "feat",
+        false,
+        &|s: &Side| {
+            s.git(&["config", "branch.feat.remote", "origin"]);
+            s.git(&["config", "branch.feat.merge", "refs/heads/other"]);
+        },
+    );
+}
+
+#[test]
+fn hooks_and_their_side_effects_are_plain_gits_for_the_tracking_form() {
+    // Any enabled hook means the clone flow delegates; the hook log, the
+    // config and the reflogs must then be exactly plain Git's.
+    let twin = remote_case(
+        "hooks",
+        "repo",
+        &["worktree", "add", "-b", "feat", "{root}/wt", "origin/main"],
+        "feat",
+        false,
+        &with_logging_hooks,
+    );
+    let log = fs::read_to_string(twin.shim.root.join("hook.log")).unwrap();
+    assert!(log.contains("reference-transaction"), "hook ran: {log}");
+}
+
+#[test]
+fn the_tracking_form_refusals_are_plain_gits() {
+    // Plain Git refuses; the shim must hand over before changing anything and
+    // print Git's words and status.
+    type Prep = &'static dyn Fn(&Side);
+    let cases: &[(&str, Prep, &[&str])] = &[
+        (
+            "path exists",
+            &|s| {
+                fs::create_dir_all(s.root.join("wt")).unwrap();
+                fs::write(s.root.join("wt/keep"), "x").unwrap();
+            },
+            &["worktree", "add", "-b", "feat", "{root}/wt", "origin/main"],
+        ),
+        (
+            "branch exists",
+            &|_| {},
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "existing",
+                "{root}/wt",
+                "origin/main",
+            ],
+        ),
+        (
+            "no such remote-tracking ref",
+            &|_| {},
+            &["worktree", "add", "-b", "feat", "{root}/wt", "origin/nope"],
+        ),
+    ];
+    for (label, prep, args) in cases {
+        let twin = Twin::with(&|s| {
+            with_remote(s);
+            prep(s);
+        });
+        twin.enable();
+        let (shim, plain) = twin.run_both("repo", args, &[]);
+        assert_ne!(plain.code, Some(0), "{label}: plain Git refuses: {plain:?}");
+        assert_eq!(shim, plain, "{label}");
+        assert_eq!(
+            twin.shim
+                .norm(&twin.shim.git(&["worktree", "list", "--porcelain"]).stdout),
+            twin.plain
+                .norm(&twin.plain.git(&["worktree", "list", "--porcelain"]).stdout),
+            "{label}: worktree list"
+        );
+        assert_eq!(
+            twin.shim.norm(&twin.shim.branch_config()),
+            twin.plain.norm(&twin.plain.branch_config()),
+            "{label}: config"
+        );
+        assert!(
+            twin.shim.op_records().is_empty() && !twin.shim.journal_text().contains("\tregister\t"),
+            "{label}: nothing journaled"
+        );
+    }
+}
+
+#[test]
+fn an_existing_local_branch_checkout_is_plain_git_and_its_refusals_too() {
+    // `add <path> <branch>` (no new branch). Handled by plain Git today: the
+    // clone backend has no existing-branch target (see docs/alpha.md).
+    let none: &dyn Fn(&Side) = &|_| {};
+    remote_case(
+        "existing branch",
+        "repo",
+        &["worktree", "add", "{root}/wt", "existing"],
+        "existing",
+        false,
+        none,
+    );
+    // The branch is checked out elsewhere: Git's refusal, byte for byte.
+    let twin = Twin::with(&with_remote);
+    twin.enable();
+    let (shim, plain) = twin.run_both("repo", &["worktree", "add", "{root}/wt", "main"], &[]);
+    assert_eq!(plain.code, Some(128), "{plain:?}");
+    assert_eq!(shim, plain);
+    assert!(!twin.shim.root.join("wt").exists());
+    assert!(twin.shim.op_records().is_empty());
+}
