@@ -788,6 +788,57 @@ fn worktrees_list_and_repos_list_never_wait_for_a_slow_look() {
 }
 
 #[test]
+fn cleanup_candidates_never_waits_for_a_slow_look() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/feature", "feature");
+    let (slow, mut env) = slow_idle();
+    env.git_home = Some(sb.root.join("home"));
+    let server = sb
+        .server()
+        .with_removal_env(env)
+        .with_look_wait(std::time::Duration::ZERO);
+    let id = ok(&server, "repos.enroll", json!({"path": s(&main)}))["repo"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    slow.entered
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("a look should have started");
+
+    // The look is blocked; the cleanup list still answers at once, with the row shown as
+    // not looked at (needs review, not selectable), as `worktrees.list` shows it.
+    let started = std::time::Instant::now();
+    let c = ok(&server, "cleanup.candidates", json!({"repo_id": id}));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "waited for the look: {:?}",
+        started.elapsed()
+    );
+    let rows = c["candidates"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{c}");
+    assert_eq!(rows[0]["worktree"]["path"], s(&wt));
+    assert_eq!(rows[0]["selectable"], false);
+    assert_eq!(rows[0]["worktree"]["cleanup"]["group"], "needs_review");
+    assert_eq!(
+        rows[0]["worktree"]["cleanup"]["reasons"],
+        json!(["unavailable"])
+    );
+
+    // Let the look through: the same call then shows what it found.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let _ = slow.release.send(());
+        let c = ok(&server, "cleanup.candidates", json!({"repo_id": id}));
+        if c["candidates"][0]["worktree"]["cleanup"]["reasons"] != json!(["unavailable"]) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never filled in: {c}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn a_look_that_fails_drops_the_old_look_and_says_so() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");

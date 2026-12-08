@@ -25,6 +25,20 @@
 //! `Unknown` whenever history is shallow or the target's freshness is stale or
 //! unknown.
 //!
+//! # Squash and rebase merges: the gone-upstream rule (opt-in)
+//!
+//! Ancestry cannot see a squash or rebase merge, which is how most hosted merges end. A
+//! request made with [`MergeRequest::with_gone_upstream_evidence`] also reports
+//! `Included` (with [`Note::IntegratedAfterUpstreamGone`]) when the answer would
+//! otherwise be `NotConfirmed` on fresh history, and both of these hold: the local
+//! branch's upstream is gone (`git branch -vv` shows `: gone]`, the remote branch was
+//! deleted and a fetch with prune saw it), and merging the branch into the target would
+//! change nothing (`git merge-tree` writes the target's own tree), or every commit has a
+//! patch-id twin in the target (`git cherry`, no merge commits). A commit that was never
+//! pushed and is not in the target fails the second test, so it stays `NotConfirmed`. Any
+//! doubt (stale or unknown freshness, shallow history, a Git failure) keeps the old
+//! answer. The caller adds the rule that the worktree is clean.
+//!
 //! # Inclusion is not completion
 //!
 //! A branch created at an old commit and never touched is an ancestor of the
@@ -88,6 +102,9 @@ pub struct MergeRequest<'a> {
     /// The clock, injected so tests and callers agree on "now".
     pub now: SystemTime,
     pub stale_after: Duration,
+    /// Accept "the branch's upstream is gone and its content is already in the target" as
+    /// integration for squash and rebase merges. See [`assess`]. Off by default.
+    pub gone_upstream_evidence: bool,
 }
 
 impl<'a> MergeRequest<'a> {
@@ -99,7 +116,14 @@ impl<'a> MergeRequest<'a> {
             target: TargetSpec::Auto,
             now: SystemTime::now(),
             stale_after: DEFAULT_STALE_AFTER,
+            gone_upstream_evidence: false,
         }
+    }
+
+    /// Turn on the gone-upstream rule (see [`assess`]).
+    pub fn with_gone_upstream_evidence(mut self, on: bool) -> Self {
+        self.gone_upstream_evidence = on;
+        self
     }
 
     pub fn with_target(mut self, target: TargetSpec) -> Self {
@@ -201,6 +225,10 @@ pub enum Note {
     LocalTarget,
     /// Ancestry is negative, but squash or rebase merges change commit ids.
     IdentityMayChange,
+    /// Counted as included without ancestry: the branch's upstream branch is gone after a
+    /// fetch with prune (the usual end of a squash or rebase merge) and merging the branch
+    /// into the target would change nothing, so its content is already there.
+    IntegratedAfterUpstreamGone,
     /// Git failed. Carries Git's own truncated message, never file contents.
     GitFailed { detail: String },
 }
@@ -236,6 +264,11 @@ impl Note {
             Self::IdentityMayChange => {
                 "A squash or rebase merge changes commit ids, so the work may be merged even \
                  though the commits are not in the target."
+                    .into()
+            }
+            Self::IntegratedAfterUpstreamGone => {
+                "The branch's remote branch was deleted and the target already holds its \
+                 changes, as after a squash or rebase merge."
                     .into()
             }
             Self::GitFailed { detail } => format!("Git could not answer: {detail}"),
@@ -323,6 +356,12 @@ pub fn assess(git: &Git, req: &MergeRequest<'_>) -> MergeAssessment {
             a.notes.push(Note::ShallowHistory);
         }
         a.notes.extend(stale_note);
+    } else if req.gone_upstream_evidence
+        && integrated_after_upstream_gone(git, req.repo, req.head, &head, &target)
+    {
+        a.verdict = MergeVerdict::Included;
+        a.branch_history = branch_history(git, req.repo, req.head, &head);
+        a.notes.push(Note::IntegratedAfterUpstreamGone);
     } else {
         a.verdict = MergeVerdict::NotConfirmed;
         a.notes.push(Note::IdentityMayChange);
@@ -331,6 +370,103 @@ pub fn assess(git: &Git, req: &MergeRequest<'_>) -> MergeAssessment {
         }
     }
     a
+}
+
+/// The squash and rebase case, where ancestry is negative because commit ids changed.
+/// All of these must hold, else the answer stays "not confirmed":
+///
+/// 1. `rev` is a local branch whose upstream branch is gone (`git branch -vv` shows
+///    `: gone]`: the remote-tracking ref is missing after a fetch with prune). A branch
+///    that was never pushed has no upstream and never qualifies.
+/// 2. Merging the head into the target changes nothing (`git merge-tree` writes the
+///    target's own tree), or every commit since the merge base has a patch-id twin in the
+///    target (`git cherry` shows no `+`, and the range has no merge commits). Either way
+///    the branch holds nothing the target lacks. A commit added after the last push is
+///    such a difference, so it keeps the branch unconfirmed.
+///
+/// The caller has already required fresh target history (a stale target never gets here).
+fn integrated_after_upstream_gone(
+    git: &Git,
+    cwd: &Path,
+    rev: &str,
+    head: &CommitId,
+    target: &TargetInfo,
+) -> bool {
+    let Some(name) = full_name(git, cwd, rev).filter(|n| n.starts_with("refs/heads/")) else {
+        return false;
+    };
+    let gone = run(
+        git,
+        cwd,
+        &[
+            "for-each-ref",
+            "--format=%(upstream)%09%(upstream:track)",
+            "--end-of-options",
+            &name,
+        ],
+    )
+    .ok()
+    .filter(|o| o.code == Some(0))
+    .is_some_and(|o| {
+        let text = String::from_utf8_lossy(&o.stdout);
+        matches!(text.trim().split_once('\t'), Some((up, "[gone]")) if !up.is_empty())
+    });
+    gone && content_already_in(git, cwd, head, &target.commit)
+}
+
+/// Whether the changes of `head` are already in `target`, though `head` is not an ancestor.
+fn content_already_in(git: &Git, cwd: &Path, head: &CommitId, target: &CommitId) -> bool {
+    let (head, target) = (head.as_str(), target.as_str());
+    // Merging changes nothing: the merged tree is the target's own tree.
+    let merged = run(
+        git,
+        cwd,
+        &["merge-tree", "--write-tree", "--no-messages", target, head],
+    )
+    .ok()
+    .filter(|o| o.code == Some(0))
+    .map(|o| {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_owned()
+    });
+    if let Some(tree) = merged.filter(|t| !t.is_empty()) {
+        let own = run(
+            git,
+            cwd,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{target}^{{tree}}"),
+            ],
+        )
+        .ok()
+        .filter(|o| o.code == Some(0))
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+        if own.as_deref() == Some(tree.as_str()) {
+            return true;
+        }
+    }
+    // Rebase merge: every commit has a patch-id twin in the target.
+    let range = format!("{target}..{head}");
+    let merges = run(git, cwd, &["rev-list", "--merges", "--count", &range])
+        .ok()
+        .filter(|o| o.code == Some(0))
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+    if merges.as_deref() != Some("0") {
+        return false;
+    }
+    run(git, cwd, &["cherry", target, head])
+        .ok()
+        .filter(|o| o.code == Some(0))
+        .is_some_and(|o| {
+            let text = String::from_utf8_lossy(&o.stdout);
+            let mut lines = text.lines().filter(|l| !l.is_empty()).peekable();
+            lines.peek().is_some() && lines.all(|l| l.starts_with('-'))
+        })
 }
 
 fn resolve_target(git: &Git, req: &MergeRequest<'_>) -> Result<TargetInfo, Note> {
@@ -972,6 +1108,168 @@ mod tests {
             other => panic!("expected Fetched from the clone's reflog, got {other:?}"),
         }
         assert_eq!(r.verdict, MergeVerdict::NotConfirmed, "{:?}", r.notes);
+    }
+
+    // ---- remote default target, and squash merges whose upstream branch is gone ----
+
+    /// A second clone of `origin` that squash-merges `branch` into main, pushes it and
+    /// deletes the remote branch, as a hosted squash merge does. `a` is left untouched
+    /// until it fetches.
+    fn squash_on_origin(sb: &Sandbox, branch: &str) {
+        let origin = sb.p("origin.git");
+        if !sb.p("b").exists() {
+            sb.g(&sb.root, &["clone", "-q", origin.to_str().unwrap(), "b"]);
+        }
+        let b = sb.p("b");
+        sb.g(&b, &["fetch", "-q", "origin"]);
+        sb.g(
+            &b,
+            &["merge", "-q", "--squash", &format!("origin/{branch}")],
+        );
+        sb.g(&b, &["commit", "-q", "-m", &format!("squash {branch}")]);
+        sb.g(&b, &["push", "-q", "origin", "main"]);
+        sb.g(&b, &["push", "-q", "origin", "--delete", branch]);
+    }
+
+    fn pushed_feature(sb: &Sandbox) -> PathBuf {
+        let a = sb.with_origin();
+        sb.g(&a, &["checkout", "-q", "-b", "feature"]);
+        sb.commit(&a, "f.txt", "feature work");
+        sb.g(&a, &["push", "-q", "-u", "origin", "feature"]);
+        a
+    }
+
+    #[test]
+    fn integration_is_decided_against_the_remote_default_not_a_stale_local_main() {
+        let sb = Sandbox::new("remote-default");
+        let a = pushed_feature(&sb);
+        // The remote merged the branch; the local `main` of `a` never moves.
+        let origin = sb.p("origin.git");
+        sb.g(&sb.root, &["clone", "-q", origin.to_str().unwrap(), "b"]);
+        let b = sb.p("b");
+        sb.g(&b, &["merge", "-q", "--ff-only", "origin/feature"]);
+        sb.g(&b, &["push", "-q", "origin", "main"]);
+        sb.g(&a, &["fetch", "-q", "origin"]);
+        assert_ne!(
+            sb.g(&a, &["rev-parse", "main"]),
+            sb.g(&a, &["rev-parse", "origin/main"]),
+            "setup: local main must lag"
+        );
+
+        let r = assess(&sb.git(), &fresh(&a, "feature"));
+        assert_eq!(r.verdict, MergeVerdict::Included, "{:?}", r.notes);
+        assert_eq!(r.target.unwrap().reference, "refs/remotes/origin/main");
+    }
+
+    #[test]
+    fn without_origin_head_the_target_falls_back_to_origin_main_then_local() {
+        let sb = Sandbox::new("no-origin-head");
+        let a = pushed_feature(&sb);
+        sb.g(&a, &["remote", "set-head", "origin", "--delete"]);
+        let r = assess(&sb.git(), &fresh(&a, "feature"));
+        assert_eq!(r.target.unwrap().reference, "refs/remotes/origin/main");
+        sb.g(&a, &["remote", "remove", "origin"]);
+        let r = assess(&sb.git(), &fresh(&a, "feature"));
+        assert_eq!(r.target.unwrap().reference, "refs/heads/main");
+    }
+
+    #[test]
+    fn a_squash_merged_branch_with_its_upstream_gone_counts_as_integrated_when_asked() {
+        let sb = Sandbox::new("gone");
+        let a = pushed_feature(&sb);
+        squash_on_origin(&sb, "feature");
+        sb.g(&a, &["fetch", "-q", "--prune", "origin"]);
+        assert!(sb.g(&a, &["branch", "-vv"]).contains(": gone]"));
+
+        // Plain ancestry cannot see a squash.
+        let plain = assess(&sb.git(), &fresh(&a, "refs/heads/feature"));
+        assert_eq!(plain.verdict, MergeVerdict::NotConfirmed);
+
+        let req = fresh(&a, "refs/heads/feature").with_gone_upstream_evidence(true);
+        let r = assess(&sb.git(), &req);
+        assert_eq!(r.verdict, MergeVerdict::Included, "{:?}", r.notes);
+        assert!(r.notes.contains(&Note::IntegratedAfterUpstreamGone));
+        assert!(!r.notes.contains(&Note::IdentityMayChange));
+        assert_eq!(r.branch_history, BranchHistory::Advanced);
+        assert_eq!(r.target.unwrap().reference, "refs/remotes/origin/main");
+    }
+
+    #[test]
+    fn a_rebase_merged_branch_with_its_upstream_gone_counts_as_integrated() {
+        let sb = Sandbox::new("gone-rebase");
+        let a = pushed_feature(&sb);
+        let b_dir = sb.p("b");
+        sb.g(
+            &sb.root,
+            &["clone", "-q", sb.p("origin.git").to_str().unwrap(), "b"],
+        );
+        // Main moves on, then the feature commit is cherry-picked (a rebase merge).
+        sb.commit(&b_dir, "other.txt", "other");
+        sb.g(&b_dir, &["fetch", "-q", "origin"]);
+        sb.g(&b_dir, &["cherry-pick", "origin/feature"]);
+        sb.g(&b_dir, &["push", "-q", "origin", "main"]);
+        sb.g(&b_dir, &["push", "-q", "origin", "--delete", "feature"]);
+        sb.g(&a, &["fetch", "-q", "--prune", "origin"]);
+
+        let req = fresh(&a, "refs/heads/feature").with_gone_upstream_evidence(true);
+        let r = assess(&sb.git(), &req);
+        assert_eq!(r.verdict, MergeVerdict::Included, "{:?}", r.notes);
+    }
+
+    #[test]
+    fn an_unpushed_commit_keeps_a_gone_upstream_branch_unconfirmed() {
+        let sb = Sandbox::new("gone-unpushed");
+        let a = pushed_feature(&sb);
+        squash_on_origin(&sb, "feature");
+        // Work that was never pushed, so the squash does not contain it.
+        sb.commit(&a, "late.txt", "late work");
+        sb.g(&a, &["fetch", "-q", "--prune", "origin"]);
+        assert!(sb.g(&a, &["branch", "-vv"]).contains(": gone]"));
+
+        let req = fresh(&a, "refs/heads/feature").with_gone_upstream_evidence(true);
+        let r = assess(&sb.git(), &req);
+        assert_eq!(r.verdict, MergeVerdict::NotConfirmed, "{:?}", r.notes);
+        assert!(!r.notes.contains(&Note::IntegratedAfterUpstreamGone));
+    }
+
+    #[test]
+    fn a_branch_whose_upstream_still_exists_is_not_integrated_by_that_rule() {
+        let sb = Sandbox::new("not-gone");
+        let a = pushed_feature(&sb);
+        // Squash merged, but the remote branch was not deleted.
+        let origin = sb.p("origin.git");
+        sb.g(&sb.root, &["clone", "-q", origin.to_str().unwrap(), "b"]);
+        let b = sb.p("b");
+        sb.g(&b, &["merge", "-q", "--squash", "origin/feature"]);
+        sb.g(&b, &["commit", "-q", "-m", "squash"]);
+        sb.g(&b, &["push", "-q", "origin", "main"]);
+        sb.g(&a, &["fetch", "-q", "--prune", "origin"]);
+
+        let req = fresh(&a, "refs/heads/feature").with_gone_upstream_evidence(true);
+        assert_eq!(assess(&sb.git(), &req).verdict, MergeVerdict::NotConfirmed);
+    }
+
+    #[test]
+    fn a_branch_that_was_never_pushed_is_not_integrated_by_that_rule() {
+        let sb = Sandbox::new("never-pushed");
+        let a = sb.with_origin();
+        sb.g(&a, &["checkout", "-q", "-b", "local-only"]);
+        sb.commit(&a, "l.txt", "local");
+        let req = fresh(&a, "refs/heads/local-only").with_gone_upstream_evidence(true);
+        assert_eq!(assess(&sb.git(), &req).verdict, MergeVerdict::NotConfirmed);
+    }
+
+    #[test]
+    fn a_stale_target_stays_unknown_even_with_a_gone_upstream() {
+        let sb = Sandbox::new("gone-stale");
+        let a = pushed_feature(&sb);
+        squash_on_origin(&sb, "feature");
+        sb.g(&a, &["fetch", "-q", "--prune", "origin"]);
+        let later = SystemTime::now() + 30 * DAY;
+        let req = fresh(&a, "refs/heads/feature")
+            .with_gone_upstream_evidence(true)
+            .with_now(later);
+        assert_eq!(assess(&sb.git(), &req).verdict, MergeVerdict::Unknown);
     }
 
     #[test]

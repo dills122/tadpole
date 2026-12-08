@@ -3,3 +3,4 @@
 pub mod activity;
 pub mod groups;
 pub mod merge;
+pub mod observed;
