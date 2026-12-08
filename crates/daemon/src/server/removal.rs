@@ -163,10 +163,10 @@ struct LookQueue {
     running: bool,
 }
 
-struct LookJob {
-    repo: RepoRecord,
-    w: WorktreeRecord,
-    settings: Settings,
+pub(super) struct LookJob {
+    pub(super) repo: RepoRecord,
+    pub(super) w: WorktreeRecord,
+    pub(super) settings: Settings,
 }
 
 /// How long a call with nothing looked at yet waits for the first looks, in all.
@@ -190,7 +190,7 @@ const GLANCE_TTL: Duration = Duration::from_secs(30);
 
 /// One look at a worktree, kept for [`GLANCE_TTL`].
 #[derive(Clone)]
-struct Glance {
+pub(super) struct Glance {
     at: Instant,
     /// Wall-clock seconds of the look, shown as `merge.checked_at`.
     taken: i64,
@@ -619,7 +619,7 @@ fn shown(kind: &str, g: Option<&Glance>) -> Value {
 
 /// The background thread that makes the looks `look` queued, one at a time. It holds no
 /// registry lock and ends when the queue is empty.
-struct LookWorker {
+pub(super) struct LookWorker {
     env: RemovalEnv,
     glances: Arc<Mutex<HashMap<PathBuf, Glance>>>,
     served: Arc<Mutex<HashMap<PathBuf, Value>>>,
@@ -647,21 +647,30 @@ impl LookWorker {
     }
 
     fn one(&self, job: &LookJob) {
+        let after = take_look(&self.env, &job.repo, &job.w, &job.settings, now_secs());
+        self.finish(job, after);
+    }
+
+    /// Record the outcome of one look. A look that could not be taken (Git failing for the
+    /// repository, say) does not leave the last good look in place: it is dropped, so lists
+    /// show the worktree as not looked at, as an expired look that failed always did, and
+    /// that change is announced like any other.
+    pub(super) fn finish(&self, job: &LookJob, after: Option<Glance>) {
         let kind = if job.w.admin_id.is_empty() {
             "main"
         } else {
             "linked"
         };
-        let after = take_look(&self.env, &job.repo, &job.w, &job.settings, now_secs());
         let changed = {
             let served = lock(&self.served);
-            let changed = after.as_ref().is_some_and(|g| {
-                served
-                    .get(&job.w.path)
-                    .is_some_and(|was| *was != shown(kind, Some(g)))
-            });
-            if let Some(g) = after {
-                store_glance(&self.glances, &job.w.path, g);
+            let changed = served
+                .get(&job.w.path)
+                .is_some_and(|was| *was != shown(kind, after.as_ref()));
+            match after {
+                Some(g) => store_glance(&self.glances, &job.w.path, g),
+                None => {
+                    lock(&self.glances).remove(&job.w.path);
+                }
             }
             changed
         };
@@ -953,6 +962,17 @@ impl Server {
         }
     }
 
+    pub(super) fn look_worker(&self) -> LookWorker {
+        LookWorker {
+            env: self.removal.env.clone(),
+            glances: Arc::clone(&self.removal.glances),
+            served: Arc::clone(&self.removal.served),
+            looks: Arc::clone(&self.removal.looks),
+            settled: Arc::clone(&self.removal.settled),
+            hub: Arc::clone(&self.hub),
+        }
+    }
+
     /// Ask the background worker for a fresh look at `w`, unless one is already waiting or
     /// running for it. Starts the worker if it is not alive.
     fn queue_look(&self, repo: &RepoRecord, w: &WorktreeRecord, settings: &Settings) {
@@ -969,14 +989,7 @@ impl Server {
             return;
         }
         q.running = true;
-        let worker = LookWorker {
-            env: self.removal.env.clone(),
-            glances: Arc::clone(&self.removal.glances),
-            served: Arc::clone(&self.removal.served),
-            looks: Arc::clone(&self.removal.looks),
-            settled: Arc::clone(&self.removal.settled),
-            hub: Arc::clone(&self.hub),
-        };
+        let worker = self.look_worker();
         let spawned = std::thread::Builder::new()
             .name("treepool-look".into())
             .spawn(move || worker.run());

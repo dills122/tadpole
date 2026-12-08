@@ -788,6 +788,94 @@ fn worktrees_list_and_repos_list_never_wait_for_a_slow_look() {
 }
 
 #[test]
+fn a_look_that_fails_drops_the_old_look_and_says_so() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.linked(&main, "wts/feature", "feature");
+    // A blocking idle probe, so the look that follows the failure stays pending and the
+    // list has to say what it knows.
+    let (slow, mut env) = slow_idle();
+    env.git_home = Some(sb.root.join("home"));
+    let server = sb
+        .server()
+        .with_removal_env(env)
+        .with_look_wait(std::time::Duration::ZERO);
+    let id = ok(&server, "repos.enroll", json!({"path": s(&main)}))["repo"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let row = |server: &Server| {
+        ok(server, "worktrees.list", json!({"repo_id": id}))["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["path"] == s(&wt))
+            .unwrap()
+            .clone()
+    };
+    // Let the first looks through.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let before = loop {
+        let _ = slow.release.send(());
+        let r = row(&server);
+        if r["local_changes"]["state"] == "clean" {
+            break r;
+        }
+        assert!(std::time::Instant::now() < deadline, "never looked: {r}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    // Settled: every worker look is done, so the next one is the failure's.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let (conn, rx) = server.connect();
+    let sub = server.handle_line(
+        &conn,
+        &req(
+            1,
+            "events.subscribe",
+            json!({"topics": ["worktrees", "repos"]}),
+        ),
+    );
+    server.activate(&sub);
+
+    // The refresh of this worktree's look fails (what the worker gets when Git cannot
+    // answer). The old "clean" look must not stay on show.
+    let job = {
+        let reg = server.registry();
+        let w = reg
+            .worktrees(&treepool_core::types::RepoId::new(id.clone()))
+            .unwrap()
+            .into_iter()
+            .find(|w| w.path == wt)
+            .unwrap();
+        let repo = reg.repo(&w.repo).unwrap().unwrap();
+        let settings = Server::removal_settings(&reg, &repo).unwrap();
+        removal::LookJob { repo, w, settings }
+    };
+    server.look_worker().finish(&job, None);
+    let after = row(&server);
+    assert_eq!(after["local_changes"]["state"], "unknown", "{after}");
+    assert_eq!(after["cleanup"]["group"], "needs_review");
+    assert_eq!(after["cleanup"]["reasons"], json!(["unavailable"]));
+    // The change was announced (worktree row and the repository's counts).
+    let events: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|l| serde_json::from_str::<Value>(&l).unwrap())
+        .collect();
+    assert!(
+        events
+            .iter()
+            .any(|e| e["method"] == "events.worktreeChanged"
+                && e["params"]["worktree_id"] == before["id"]
+                && e["params"]["fields"] == json!(["local_changes", "merge", "cleanup"])),
+        "{events:?}"
+    );
+    assert!(events.iter().any(|e| e["method"] == "events.repoChanged"));
+    // Let the pending look end so no thread waits on the probe.
+    for _ in 0..4 {
+        let _ = slow.release.send(());
+    }
+}
+
+#[test]
 fn an_old_look_is_shown_while_a_new_one_is_made() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
