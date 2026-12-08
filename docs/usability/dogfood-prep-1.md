@@ -10,7 +10,7 @@ Labels follow the [swarm charter](../swarm-charter.md): **[measured]** run on th
 - **Step 3 (disposable twin comparison): FAIL as the order first defined it ("any difference stops the run"); differences owner-accepted.** All seven worktrees the shim created in the form runs (f1 to f7) differ from their plain-Git twin in the repository's administrative files; the one form the shim passed through to Git (f9) is identical. Three of the differences are already documented (passthrough F3, F4, F5). **One is new** (D1, below). Nothing else differed: status, HEAD, branch config, `worktree list --porcelain`, file bytes, modes, `ls-files -s`, `fsck`, and stdout, stderr and exit status of every command were equal, with `extensions.worktreeConfig=true` set [measured].
 - **Step 4 (service + enrollment of the real repository): done. It stopped once under its own rule (the repository was paused), then the repository was resumed after the owner side agreed the one difference is noise.** The service runs at the default location and `/Users/dsteele/repos/treepool` is enrolled, marker `enabled`. `git status` is byte-equal before and after; `git worktree list --porcelain` and `git config --local -l` differ in **one branch name only, renamed by Orchestrator itself 3 seconds before the enrollment** (below). The registry sees 10 worktrees (main `unmanaged`, 9 `missed`, 0 managed) [measured].
 - **Steps 1 and 2 are done.** The shim, `treepool` and `treepoold` are installed under `/Users/dsteele/.tadpole/`. The shim pins `/usr/bin/git` (Apple Git 2.50.1), which is **not** the shim [measured].
-- **Next for the owner:** nothing is pending in Tadpole. The rename was agreed as noise and `treepool resume` has been run (see step 4). The fish line can go in when the owner chooses; nothing is on any `PATH` or shell config yet.
+- **Next for the owner:** nothing is pending in Tadpole, and the repository is `enabled`: once the shim is on a `PATH`, eligible `git worktree add` calls take the clone path. The rename was agreed as noise and `treepool resume` has been run (see step 4). The fish line can go in when the owner chooses; nothing is on any `PATH` or shell config yet.
 
 ## Step 1: release build [measured]
 
@@ -104,7 +104,7 @@ treepool (repo_c9b8…): enabled, available, 10 worktrees (0 managed, 0 pending,
 
 - `treepool doctor` ([`doctor.txt`](data/dogfood-prep/step4/doctor.txt)): service, protocol, registry, volumes, repositories, markers all `[ok]`. Two `[look]` lines, both expected: 9 `missed coverage` worktrees (the linked ones), and `shim installed: no Tadpole shim is on this terminal's PATH` (by design here).
 - `treepool status` ([`status-cmd.txt`](data/dogfood-prep/step4/status-cmd.txt)), a few seconds later: `Worktrees: 10 (managed 0, pending 0, missed 9, unmanaged 1, unknown 0)`. `inventory`: `main` is `unmanaged`, the 9 linked ones `missed`, none `managed` ([`inventory.txt`](data/dogfood-prep/step4/inventory.txt)). This matches the twin (main `unmanaged`, plain-Git linked worktrees `unknown` at enroll then `missed`). The earlier expectation of 8 linked is now 9: Orchestrator added one (`treepool-134`) after my first count.
-- The only thing written in the repository: `.git/treepool/enabled` (7 bytes, `enabled`) and, after `pause`, `paused`. The `.git` directory listing gained only `treepool/` ([`gitdir.before`](data/dogfood-prep/step4/gitdir.before), [`gitdir.after`](data/dogfood-prep/step4/gitdir.after)).
+- The only thing written in the repository: `.git/treepool/enabled` (7 bytes, `enabled`) and, after `pause`, `paused` (historical), then `enabled` again after `resume` (current). The `.git` directory listing gained only `treepool/` ([`gitdir.before`](data/dogfood-prep/step4/gitdir.before), [`gitdir.after`](data/dogfood-prep/step4/gitdir.after)).
 
 **AFTER, compared byte for byte with BEFORE:**
 
@@ -151,6 +151,8 @@ set -e fish_user_paths[(contains -i /Users/dsteele/.tadpole/shimbin $fish_user_p
 Anything started from the old shell (Agent Orchestrator, editors) keeps the old `PATH` until it is restarted. Take the line out before removing the directory: a broken directory (config missing) makes every `git` fail with exit 127 ([passthrough P4](passthrough-1.md)); a missing directory is skipped by `PATH` search, so plain Git is found [inferred].
 
 ### Undo enrollment (step 4 has run; the repository is enrolled and `enabled` now)
+
+Because the repository is `enabled`, nothing stands between the shim and the clone path once the fish line is in. To make the shim hand every create to plain Git again, run `treepool pause` first.
 
 ```sh
 treepool pause                       # inside the repository; next create goes to plain Git, nothing deleted
