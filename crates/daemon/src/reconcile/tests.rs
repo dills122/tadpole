@@ -7,7 +7,7 @@ use super::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use treepool_core::backend::StorageBackend;
 use treepool_core::clone::backend::{CloneBackend, PathRepoResolver};
@@ -992,19 +992,24 @@ fn the_loop_catches_a_change_with_no_hint_and_acts_on_a_hint_early() {
     );
 
     let wt = sb.linked(&main, "wts/late", "late");
-    let deadline = Instant::now() + Duration::from_secs(10);
     let seen = |reg: &Arc<Mutex<Registry>>, wt: &Path| {
         let r = reg.lock().unwrap();
         row_at(&r, &repo, wt).is_some()
     };
+    // Rendezvous on the loop's own reports, not on a timer. Every pass ends with its
+    // report, so a pass that commits the row between this check and the wait still wakes
+    // the wait; nothing here depends on how long a pass takes. The timeout only turns a
+    // loop that never runs a periodic pass into a failure instead of a hang.
     while !seen(&reg, &wt) {
-        assert!(
-            Instant::now() < deadline,
-            "periodic pass never saw the worktree"
-        );
-        std::thread::sleep(Duration::from_millis(20));
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("periodic pass never saw the worktree");
     }
-    assert!(rx.try_recv().is_ok(), "the report callback ran");
+    // The row is committed before the report goes out, so the callback for the pass that
+    // wrote it may not have run yet: wait for it. (`try_recv` here was the race.)
+    if rx.try_recv().is_err() {
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("the report callback ran");
+    }
 
     // A hint is serviced without waiting for the interval: use a long-interval loop.
     handle.stop();

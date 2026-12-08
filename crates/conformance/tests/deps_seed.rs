@@ -202,6 +202,16 @@ fn git(home: &Path, cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
+/// Turns off Git's automatic background maintenance in a fixture repository. After a commit
+/// Git spawns a detached `git maintenance run --auto`, which briefly creates and removes
+/// `.git/objects/maintenance.lock`; a before/after snapshot that straddles it sees Git's own
+/// file as a change (#161). With both switches off the fixture only changes when the test or
+/// the engine changes it, and the snapshot comparison stays strict.
+fn no_background_maintenance(home: &Path, repo: &Path) {
+    git(home, repo, &["config", "maintenance.auto", "false"]);
+    git(home, repo, &["config", "gc.auto", "0"]);
+}
+
 fn status_of(home: &Path, wt: &Path) -> String {
     git(
         home,
@@ -350,6 +360,7 @@ impl World {
         let src = mnt.join("src");
         fs::create_dir_all(&src).unwrap();
         git(&home, &src, &["init", "-q", "-b", "main"]);
+        no_background_maintenance(&home, &src);
         tracked_files(v, &src);
         git(&home, &src, &["add", "-A"]);
         git(&home, &src, &["commit", "-q", "-m", "fixture"]);
@@ -1362,6 +1373,7 @@ fn real_fixture(pm: Pm) {
     let src = mnt.join("src");
     fs::create_dir_all(&src).unwrap();
     git(&tool.home, &src, &["init", "-q", "-b", "main"]);
+    no_background_maintenance(&tool.home, &src);
     for f in ["package.json", pm.lockfile()] {
         fs::copy(pre.join(f), src.join(f)).unwrap();
     }
