@@ -427,3 +427,9 @@ Decided 2026-12-08 by the owner; relayed by the coordinating orchestrator (sessi
 - **Not decided here:** how an update flow preserves the sidecar (documented in the module header; updates are handled later), and whether to cross-check the date against a clock set far into the future.
 
 This entry changes no frozen contract and no measured number.
+
+## 2026-12-08 GitHub repository renamed to dills122/tadpole
+
+Done 2026-12-08 by the owner; relayed by the coordinating orchestrator (session treepool-1) in a brief kept outside Git. No source id assigned. The GitHub repository `dills122/treepool` is now `dills122/tadpole` ([measured]: `gh repo view` reports `dills122/tadpole` on 2026-12-08), and GitHub redirects the old name, so old issue, pull request and clone links still work. This answers the "repository name" line left open in [the R1 change request](change-requests/r1-rename-to-tadpole.md): the GitHub name is decided and done; the crates, binaries and paths keep `treepool` until R1 renames them in code. Live issue links in the app UI docs now use the new name; dated records (earlier entries here, change requests, gate evidence, data files) keep the old name as written at the time.
+
+This entry changes no frozen contract and no measured number.

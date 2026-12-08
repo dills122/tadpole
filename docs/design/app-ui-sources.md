@@ -79,5 +79,5 @@ Shallow clones taken 2026-12-08. Paths are relative to each repository root. Lin
 |---|---|---|
 | U60 | `app/Sources/App/Views.swift`, `AppModel.swift`, `Main/TreepoolMenuBarMain.swift` | current popover: one `MenuBarExtra` with `.window` style, fixed 320 pt width, 360 pt scroll bound, inline dialogs, `setActivationPolicy(.accessory)` in code |
 | U61 | `app/Sources/{Repos,Worktrees,Space,Cleanup,Remove,Enroll,Settings}` | current screens, wording and presentation types |
-| U62 | [GitHub issue #223](https://github.com/dills122/treepool/issues/223) | the owner's first look: a small popover with an empty strip where the repository list should be; the fix in flight (`BoundedScroll`, `StatusSummary`) |
+| U62 | [GitHub issue #223](https://github.com/dills122/tadpole/issues/223) | the owner's first look: a small popover with an empty strip where the repository list should be; the fix in flight (`BoundedScroll`, `StatusSummary`) |
 | U63 | [docs/first-release.md](../first-release.md), [docs/alpha.md](../alpha.md), [docs/brand.md](../brand.md), [docs/usability/pass-1.md](../usability/pass-1.md) | product scope, known gaps, palette and mark rules, and the fact that no worker could screenshot or click the menu bar window |
