@@ -123,8 +123,8 @@ pub(super) struct RemovalState {
     /// What a list last showed for each worktree, so the worker announces a look only when
     /// it changes what somebody was shown.
     served: Arc<Mutex<HashMap<PathBuf, Value>>>,
-    /// Looks waiting for, or being made by, the background worker.
-    looks: Arc<Mutex<LookQueue>>,
+    /// Looks waiting for, or being made by, the background workers.
+    looks: Arc<Mutex<Looks>>,
     /// Counts finished background looks; waiters sleep on it.
     settled: Arc<(Mutex<u64>, Condvar)>,
     /// How long one `worktrees.list` or `repos.list` call waits, in all, for looks that
@@ -153,9 +153,16 @@ impl Default for RemovalState {
     }
 }
 
-/// Background looks: the pending jobs, the paths queued or running (one look per
-/// worktree at a time), and whether the one worker thread is alive. One worker means at
-/// most one worktree is walked at a time, however many screens ask.
+/// The look queues, one per repository (by repository id).
+#[derive(Default)]
+struct Looks {
+    repos: HashMap<String, LookQueue>,
+}
+
+/// One repository's background looks: the pending jobs, the paths queued or running (one
+/// look per worktree at a time), and whether its worker thread is alive. One worker per
+/// repository means at most one worktree of a repository is walked at a time, however many
+/// screens ask, and a slow repository never holds up the looks of another.
 #[derive(Default)]
 struct LookQueue {
     pending: VecDeque<LookJob>,
@@ -620,20 +627,23 @@ fn shown(kind: &str, g: Option<&Glance>) -> Value {
 /// The background thread that makes the looks `look` queued, one at a time. It holds no
 /// registry lock and ends when the queue is empty.
 pub(super) struct LookWorker {
+    /// The repository whose queue this worker serves.
+    repo: String,
     env: RemovalEnv,
     glances: Arc<Mutex<HashMap<PathBuf, Glance>>>,
     served: Arc<Mutex<HashMap<PathBuf, Value>>>,
-    looks: Arc<Mutex<LookQueue>>,
+    looks: Arc<Mutex<Looks>>,
     settled: Arc<(Mutex<u64>, Condvar)>,
     hub: Arc<Mutex<Hub>>,
 }
 
 impl LookWorker {
     fn run(self) {
-        let _alive = Alive(Arc::clone(&self.looks));
+        let _alive = Alive(Arc::clone(&self.looks), self.repo.clone());
         loop {
             let job = {
-                let mut q = lock(&self.looks);
+                let mut looks = lock(&self.looks);
+                let q = looks.repos.entry(self.repo.clone()).or_default();
                 match q.pending.pop_front() {
                     Some(job) => job,
                     None => {
@@ -674,7 +684,9 @@ impl LookWorker {
             }
             changed
         };
-        lock(&self.looks).queued.remove(&job.w.path);
+        if let Some(q) = lock(&self.looks).repos.get_mut(&self.repo) {
+            q.queued.remove(&job.w.path);
+        }
         let (counter, wake) = &*self.settled;
         *lock(counter) += 1;
         wake.notify_all();
@@ -702,15 +714,16 @@ impl LookWorker {
 
 /// If the worker thread dies by a panic, forget what it had queued so the next look starts
 /// a new worker instead of waiting for a dead one.
-struct Alive(Arc<Mutex<LookQueue>>);
+struct Alive(Arc<Mutex<Looks>>, String);
 
 impl Drop for Alive {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            let mut q = lock(&self.0);
-            q.running = false;
-            q.pending.clear();
-            q.queued.clear();
+            if let Some(q) = lock(&self.0).repos.get_mut(&self.1) {
+                q.running = false;
+                q.pending.clear();
+                q.queued.clear();
+            }
         }
     }
 }
@@ -948,7 +961,11 @@ impl Server {
         let (counter, wake) = &*self.removal.settled;
         let mut seen = lock(counter);
         loop {
-            if known().is_some() || !lock(&self.removal.looks).queued.contains(&w.path) {
+            let pending = lock(&self.removal.looks)
+                .repos
+                .get(repo.id.as_str())
+                .is_some_and(|q| q.queued.contains(&w.path));
+            if known().is_some() || !pending {
                 return serve();
             }
             let left = wait_until.saturating_duration_since(Instant::now());
@@ -962,8 +979,9 @@ impl Server {
         }
     }
 
-    pub(super) fn look_worker(&self) -> LookWorker {
+    pub(super) fn look_worker(&self, repo: &RepoId) -> LookWorker {
         LookWorker {
+            repo: repo.as_str().to_owned(),
             env: self.removal.env.clone(),
             glances: Arc::clone(&self.removal.glances),
             served: Arc::clone(&self.removal.served),
@@ -976,7 +994,8 @@ impl Server {
     /// Ask the background worker for a fresh look at `w`, unless one is already waiting or
     /// running for it. Starts the worker if it is not alive.
     fn queue_look(&self, repo: &RepoRecord, w: &WorktreeRecord, settings: &Settings) {
-        let mut q = lock(&self.removal.looks);
+        let mut looks = lock(&self.removal.looks);
+        let q = looks.repos.entry(repo.id.as_str().to_owned()).or_default();
         if !q.queued.insert(w.path.clone()) {
             return;
         }
@@ -989,7 +1008,7 @@ impl Server {
             return;
         }
         q.running = true;
-        let worker = self.look_worker();
+        let worker = self.look_worker(&repo.id);
         let spawned = std::thread::Builder::new()
             .name("treepool-look".into())
             .spawn(move || worker.run());
@@ -1006,7 +1025,7 @@ impl Server {
     /// list agree, and the ready count is the cleanup screen's. A worktree nobody could look
     /// at counts as the list shows it (`needs_review`, except the protected main checkout):
     /// never a measured zero. The registry is locked only to read, not during any look.
-    pub(super) fn review_counts(&self, id: &RepoId) -> Result<(u64, u64), RpcError> {
+    pub(super) fn review_counts(&self, id: &RepoId, how: Look) -> Result<(u64, u64), RpcError> {
         let (repo, settings, rows, cutoff) = {
             let reg = self.registry();
             let Some(repo) = reg.repo(id)? else {
@@ -1018,8 +1037,8 @@ impl Server {
             (repo, settings, rows, cutoff)
         };
         let now = now_secs();
-        // One budget for the whole repository, not one per worktree.
-        let how = self.first_look_deadline();
+        // `how` carries one budget for the whole call (every worktree of every repository
+        // the caller counts), not one per worktree or per repository.
         let (mut review, mut ready) = (0, 0);
         for w in &rows {
             let group = match self.look(&repo, w, &settings, now, how) {

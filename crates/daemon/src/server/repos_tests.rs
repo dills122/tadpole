@@ -851,7 +851,7 @@ fn a_look_that_fails_drops_the_old_look_and_says_so() {
         let settings = Server::removal_settings(&reg, &repo).unwrap();
         removal::LookJob { repo, w, settings }
     };
-    server.look_worker().finish(&job, None);
+    server.look_worker(&job.repo.id).finish(&job, None);
     let after = row(&server);
     assert_eq!(after["local_changes"]["state"], "unknown", "{after}");
     assert_eq!(after["cleanup"]["group"], "needs_review");
@@ -869,9 +869,112 @@ fn a_look_that_fails_drops_the_old_look_and_says_so() {
         "{events:?}"
     );
     assert!(events.iter().any(|e| e["method"] == "events.repoChanged"));
-    // Let the pending look end so no thread waits on the probe.
-    for _ in 0..4 {
+    // Recovery: the look queued by that list now succeeds, and the row is back.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
         let _ = slow.release.send(());
+        let r = row(&server);
+        if r["local_changes"]["state"] == "clean" {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never recovered: {r}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// An idle probe that blocks (until released) for worktrees whose path has a component
+/// starting with `slow`, and answers at once for all others.
+fn idle_blocking_only_for_slow() -> (std::sync::mpsc::Sender<()>, RemovalEnv) {
+    let (release, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+    let idle =
+        move |p: &Path, _: std::time::Duration, _: treepool_core::clone::idle::IdlePolicy| {
+            let slow = p.components().any(|c| {
+                c.as_os_str()
+                    .to_str()
+                    .is_some_and(|c| c.starts_with("slow"))
+            });
+            if slow {
+                let _ = release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(15));
+            }
+            treepool_core::clone::idle::Idle::Yes
+        };
+    (
+        release,
+        RemovalEnv {
+            git_home: None,
+            idle: Some(Arc::new(idle)),
+        },
+    )
+}
+
+#[test]
+fn repos_list_shares_one_look_deadline_across_all_repositories() {
+    let sb = Sandbox::new();
+    let (release, mut env) = idle_blocking_only_for_slow();
+    env.git_home = Some(sb.root.join("home"));
+    // 150 ms of waiting for first looks per call.
+    let wait = std::time::Duration::from_millis(150);
+    let server = sb.server().with_removal_env(env).with_look_wait(wait);
+    for i in 0..11 {
+        let main = sb.repo(&format!("slow{i}"));
+        sb.linked(&main, &format!("wts/slow{i}-x"), &format!("b{i}"));
+        ok(&server, "repos.enroll", json!({"path": s(&main)}));
+    }
+    // Every look is blocked. One call, eleven cold repositories: one deadline in all, not
+    // eleven (which would be 1.65 s here).
+    let started = std::time::Instant::now();
+    let list = ok(&server, "repos.list", json!({}));
+    let took = started.elapsed();
+    assert_eq!(list["repos"].as_array().unwrap().len(), 11);
+    assert!(
+        took < wait * 4,
+        "repos.list took {took:?}; one deadline is {wait:?}"
+    );
+    for _ in 0..40 {
+        let _ = release.send(());
+    }
+}
+
+#[test]
+fn a_blocked_look_in_one_repository_does_not_hold_up_another() {
+    let sb = Sandbox::new();
+    let (release, mut env) = idle_blocking_only_for_slow();
+    env.git_home = Some(sb.root.join("home"));
+    // Waits long enough for a cheap look, short enough that waiting behind a blocked
+    // one would show.
+    let wait = std::time::Duration::from_secs(3);
+    let server = sb.server().with_removal_env(env).with_look_wait(wait);
+    let slow = sb.repo("slow");
+    sb.linked(&slow, "wts/slow-x", "sx");
+    let quick = sb.repo("quick");
+    let quick_wt = sb.linked(&quick, "wts/quick-x", "qx");
+    // The slow repository's looks start first and block.
+    ok(&server, "repos.enroll", json!({"path": s(&slow)}));
+    let quick_id = ok(&server, "repos.enroll", json!({"path": s(&quick)}))["repo"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The other repository's rows are complete although the slow one's look is still
+    // blocked: no queueing behind an unrelated job.
+    let started = std::time::Instant::now();
+    let list = ok(&server, "worktrees.list", json!({"repo_id": quick_id}));
+    assert!(
+        started.elapsed() < wait,
+        "waited behind the slow repository"
+    );
+    let row = list["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["path"] == s(&quick_wt))
+        .unwrap();
+    assert_eq!(row["local_changes"]["state"], "clean", "{row}");
+    for _ in 0..10 {
+        let _ = release.send(());
     }
 }
 

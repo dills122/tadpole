@@ -706,11 +706,15 @@ impl Server {
 
     /// Put the `needs_review` and `ready_to_remove` counts into a repository view, from the
     /// same look `worktrees.list` takes. Takes no registry lock while it looks.
-    fn fill_review_counts(&self, view: &mut Value) -> Result<(), RpcError> {
+    fn fill_review_counts(
+        &self,
+        view: &mut Value,
+        how: super::removal::Look,
+    ) -> Result<(), RpcError> {
         let Some(id) = view["id"].as_str() else {
             return Ok(());
         };
-        let (review, ready) = self.review_counts(&RepoId::new(id))?;
+        let (review, ready) = self.review_counts(&RepoId::new(id), how)?;
         view["counts"]["needs_review"] = json!(review);
         view["counts"]["ready_to_remove"] = json!(ready);
         Ok(())
@@ -764,8 +768,10 @@ impl Server {
             (repos, views)
         };
         // Git and the idle check run with no lock held.
+        // One deadline for the whole call, however many repositories are cold.
+        let how = self.first_look_deadline();
         for view in &mut views {
-            self.fill_review_counts(view)?;
+            self.fill_review_counts(view, how)?;
         }
         let volumes: Vec<Value> = volumes_of(&repos)
             .iter()
@@ -837,7 +843,7 @@ impl Server {
         // The counts need a look at each worktree, so they are added with no lock held.
         result
             .and_then(|mut reply| {
-                self.fill_review_counts(&mut reply["repo"])?;
+                self.fill_review_counts(&mut reply["repo"], self.first_look_deadline())?;
                 Ok(reply)
             })
             .map(Reply::ok)
@@ -859,7 +865,7 @@ impl Server {
         };
         self.publish_repo("updated", &id);
         let mut view = view;
-        self.fill_review_counts(&mut view)?;
+        self.fill_review_counts(&mut view, self.first_look_deadline())?;
         Ok(Reply::ok(json!({ "repo": view })))
     }
 
@@ -887,7 +893,7 @@ impl Server {
         };
         self.publish_repo("updated", &id);
         view.and_then(|mut reply| {
-            self.fill_review_counts(&mut reply["repo"])?;
+            self.fill_review_counts(&mut reply["repo"], self.first_look_deadline())?;
             Ok(reply)
         })
         .map(Reply::ok)
