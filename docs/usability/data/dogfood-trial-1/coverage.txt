@@ -1,0 +1,13 @@
+$ treepool coverage   (re-run after the commit and push; the step 1 run at 12:18 EST printed the same counts)
+Worktrees by coverage:
+  managed 1   pending 0   missed 7   unmanaged 1   unknown 0
+  managed: Tadpole made it. missed: made by plain Git in an enrolled repository (the shim was not in the way).
+  unmanaged: not Tadpole's to manage (the main checkout, a paused repository). unknown: not checked yet.
+
+Launchers (who ran `git worktree add`):
+  orchestrator  managed
+  claude_cli  missed
+  codex_desktop  missed
+  plain_terminal  missed
+  A launcher stays `missed` until Tadpole sees it use the shim.
+
