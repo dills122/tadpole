@@ -205,6 +205,9 @@ pub(super) struct Glance {
     last_activity: Option<i64>,
     classification: Classification,
     merge: Option<MergeAssessment>,
+    /// The worktree's own last activity, when the registry had none (a hint, see
+    /// [`apply_observed`]).
+    observed: Option<i64>,
 }
 
 /// The reviews a dry run keeps. One entry per worktree and kind; a new dry run of a
@@ -562,6 +565,19 @@ pub(super) fn apply_classification(
     value["cleanup"] = json!({ "group": cleanup_group(c.group), "reasons": cleanup_reasons(c) });
 }
 
+/// Shows what the worktree's own history and files said about its last activity, when the
+/// registry has no time: `last_observed`, and `inactive_days` where the state is `unknown`
+/// (a time only they gave is never called `active`). Never changes the state.
+pub(super) fn apply_observed(value: &mut Value, observed: Option<i64>, now: i64) {
+    let Some(at) = observed else { return };
+    if value["activity"]["last_observed"].is_null() {
+        value["activity"]["last_observed"] = json!(rfc3339(at));
+    }
+    if value["activity"]["state"] == "unknown" && value["activity"]["inactive_days"].is_null() {
+        value["activity"]["inactive_days"] = json!((now - at).max(0) / 86_400);
+    }
+}
+
 /// Is a stored look (already known to match `w`'s recorded activity) recent enough to show
 /// without asking for a refresh? Made in the last [`GLANCE_TTL`].
 fn is_current(g: &Glance) -> bool {
@@ -598,6 +614,7 @@ fn take_look(
         last_activity: w.last_activity,
         classification: p.classification,
         merge: p.merge,
+        observed: p.observed_activity,
     })
 }
 
@@ -893,7 +910,10 @@ impl Server {
         how: Look,
     ) {
         match self.look(repo, w, settings, now, how) {
-            Some(g) => apply_classification(value, &g.classification, g.merge.as_ref(), g.taken),
+            Some(g) => {
+                apply_classification(value, &g.classification, g.merge.as_ref(), g.taken);
+                apply_observed(value, g.observed, g.taken);
+            }
             None => apply_unchecked(value),
         }
     }
@@ -1080,6 +1100,11 @@ impl Server {
         Ok(Settings {
             policy,
             target,
+            // What the daemon adds to the engine's defaults: activity read from the
+            // worktree itself, and squash or rebase merges recognised by a gone upstream.
+            // Both only matter to what is offered; every removal re-reads them.
+            observe_activity: true,
+            gone_upstream_evidence: true,
             ..Settings::default()
         })
     }
@@ -1426,41 +1451,47 @@ impl Server {
             }
         }
 
-        let clock = SystemClock;
+        // The same look `worktrees.list` shows (module docs of `look`): the last one, at
+        // once, however old, refreshed in the background. One budget for the whole call, so
+        // a first call never waits on a scan for more than a moment; a worktree not looked
+        // at yet is shown as the list shows it (`needs_review`, not selectable) and the
+        // worker's `events.worktreeChanged` fills it in. Nothing is removed from what is
+        // shown here: `cleanup.remove` re-reads everything.
+        let how = self.first_look_deadline();
         let mut candidates = Vec::new();
         let mut combined = 0u64;
         for e in entries {
-            let items: Vec<Item> = e
-                .rows
-                .iter()
-                .map(|(w, _)| Item {
-                    repo_dir: e.repo.primary_path.clone(),
-                    worktree: w.path.clone(),
-                    last_activity: w.last_activity,
-                })
-                .collect();
-            let cleaner = Cleaner::new(self.remover(&clock, e.settings.clone()));
-            let offer = cleaner.offer(&items);
-            combined += cleaner.estimate(&offer.select_all()).reclaimable_bytes;
-            let mut by_path: BTreeMap<&Path, (&Classification, bool)> = BTreeMap::new();
-            for o in &offer.ready {
-                by_path.insert(&o.item.worktree, (&o.preview.classification, true));
-            }
-            for n in &offer.not_offered {
-                if let remove::Refused::NotReady(c) = &n.why {
-                    by_path.insert(&n.item.worktree, (c, false));
-                }
-            }
             for (w, mut value) in e.rows {
-                let Some((c, selectable)) = by_path.get(w.path.as_path()) else {
-                    continue; // Git does not list it: not a candidate
+                let (group, selectable) = match self.look(&e.repo, &w, &e.settings, now, how) {
+                    Some(g) => {
+                        apply_classification(
+                            &mut value,
+                            &g.classification,
+                            g.merge.as_ref(),
+                            g.taken,
+                        );
+                        apply_observed(&mut value, g.observed, g.taken);
+                        (
+                            cleanup_group(g.classification.group),
+                            g.classification.selectable(),
+                        )
+                    }
+                    None => {
+                        apply_unchecked(&mut value);
+                        ("needs_review", false)
+                    }
                 };
-                let group = cleanup_group(c.group);
                 if !wanted.contains(&group) {
                     continue;
                 }
-                apply_classification(&mut value, c, None, now);
-                candidates.push(json!({ "worktree": value, "selectable": *selectable }));
+                if selectable {
+                    // The row's own cached space figure; a worktree not measured yet
+                    // counts as zero, the documented "not measured" value.
+                    combined += value["space"]["estimated_reclaimable_bytes"]
+                        .as_u64()
+                        .unwrap_or(0);
+                }
+                candidates.push(json!({ "worktree": value, "selectable": selectable }));
             }
         }
         Ok(Reply::ok(json!({

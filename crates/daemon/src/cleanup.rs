@@ -319,7 +319,7 @@ mod tests {
     use std::fs;
     use std::process::Command;
     use std::sync::{Arc, Mutex};
-    use treepool_core::classify::activity::ManualClock;
+    use treepool_core::classify::activity::{Clock, ManualClock};
     use treepool_core::classify::groups::{Group, Protection, Reason};
     use treepool_core::clone::idle::{Busy, Idle};
 
@@ -544,6 +544,215 @@ mod tests {
             NotInOffer(vec![unmerged])
         );
         assert_eq!(offer.select(&[ready]).unwrap().len(), 1);
+    }
+
+    // ---- squash merges whose upstream is gone, and observed activity -------------
+
+    use crate::remove::Settings;
+
+    /// Real time plus `days`, so file and reflog times made by the fixture (now) are that
+    /// old to the engine's clock.
+    fn clock_in(days: i64) -> ManualClock {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        ManualClock::at(now + days * DAY)
+    }
+
+    fn evidence_cleaner<'a>(fx: &Fx, clock: &'a ManualClock) -> Cleaner<'a> {
+        Cleaner::new(
+            Remover::scrubbed(fx.home(), clock)
+                .with_settings(Settings {
+                    observe_activity: true,
+                    gone_upstream_evidence: true,
+                    ..Settings::default()
+                })
+                .with_idle_probe(|_, _, _| Idle::Yes),
+        )
+    }
+
+    /// An item the registry never saw activity for.
+    fn unobserved(repo: &Path, wt: &Path) -> Item {
+        Item {
+            last_activity: None,
+            ..item(repo, wt)
+        }
+    }
+
+    impl Fx {
+        /// Bare `origin`, a primary checkout cloned from it with one pushed commit, and
+        /// `origin/HEAD` set, as a real clone has.
+        fn with_origin(&self) -> PathBuf {
+            let origin = self.root.join("origin.git");
+            fs::create_dir_all(&origin).unwrap();
+            self.git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+            let main = self.root.join("main-repo");
+            self.git(
+                &self.root,
+                &["clone", "-q", origin.to_str().unwrap(), "main-repo"],
+            );
+            self.git(&main, &["checkout", "-q", "-b", "main"]);
+            self.commit_file(&main, "README", "hello\n");
+            self.git(&main, &["push", "-q", "-u", "origin", "main"]);
+            self.git(&main, &["remote", "set-head", "origin", "main"]);
+            main
+        }
+
+        /// A worktree on a new branch cut from `origin/main`, with one commit, pushed.
+        fn pushed(&self, main: &Path, name: &str) -> PathBuf {
+            let at = self.root.join(name);
+            self.git(
+                main,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    name,
+                    at.to_str().unwrap(),
+                    "origin/main",
+                ],
+            );
+            self.commit_file(&at, &format!("{name}.txt"), "work\n");
+            self.git(&at, &["push", "-q", "-u", "origin", name]);
+            at
+        }
+
+        /// What a hosted squash merge does: main gains one squashed commit and the
+        /// branch is deleted on the remote. The local `main` of `main` stays behind.
+        fn squash_on_origin(&self, main: &Path, name: &str) {
+            let other = self.root.join("other");
+            if !other.exists() {
+                let origin = self.root.join("origin.git");
+                self.git(
+                    &self.root,
+                    &["clone", "-q", origin.to_str().unwrap(), "other"],
+                );
+            }
+            self.git(&other, &["fetch", "-q", "origin"]);
+            self.git(
+                &other,
+                &["merge", "-q", "--squash", &format!("origin/{name}")],
+            );
+            self.git(&other, &["commit", "-q", "-m", &format!("squash {name}")]);
+            self.git(&other, &["push", "-q", "origin", "main"]);
+            self.git(&other, &["push", "-q", "origin", "--delete", name]);
+            self.git(main, &["fetch", "-q", "--prune", "origin"]);
+        }
+    }
+
+    #[test]
+    fn a_squash_merged_clean_worktree_with_its_upstream_gone_becomes_ready() {
+        let fx = Fx::new();
+        let main = fx.with_origin();
+        let done = fx.pushed(&main, "done");
+        fx.squash_on_origin(&main, "done");
+        assert!(fx.git(&main, &["branch", "-vv"]).contains(": gone]"));
+        // The primary's own `main` is behind origin: the decision cannot lean on it.
+        assert_ne!(
+            fx.git(&main, &["rev-parse", "main"]),
+            fx.git(&main, &["rev-parse", "origin/main"])
+        );
+
+        // 40 days on, with no activity ever recorded by the registry.
+        let clk = clock_in(40);
+        let offer = evidence_cleaner(&fx, &clk).offer(&[unobserved(&main, &done)]);
+        assert_eq!(offer.ready.len(), 1, "{:?}", offer.not_offered);
+        let c = &offer.ready[0].preview.classification;
+        assert!(c
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::Inactive { days, .. } if *days >= 39)));
+        assert!(c.reasons.contains(&Reason::IncludedInTarget));
+        let target = offer.ready[0]
+            .preview
+            .merge
+            .as_ref()
+            .unwrap()
+            .target
+            .clone();
+        assert_eq!(target.unwrap().reference, "refs/remotes/origin/main");
+
+        // Without the opt-in the same worktree is not offered, as before.
+        let plain = cleaner(&fx, &clk).offer(&[unobserved(&main, &done)]);
+        assert!(plain.ready.is_empty());
+    }
+
+    #[test]
+    fn an_unpushed_commit_keeps_a_gone_upstream_worktree_out_of_the_offer() {
+        let fx = Fx::new();
+        let main = fx.with_origin();
+        let late = fx.pushed(&main, "late");
+        fx.squash_on_origin(&main, "late");
+        fx.commit_file(&late, "extra.txt", "never pushed\n");
+
+        let clk = clock_in(40);
+        let offer = evidence_cleaner(&fx, &clk).offer(&[unobserved(&main, &late)]);
+        assert!(offer.ready.is_empty(), "{:?}", offer.ready);
+        let c = match &offer.not_offered[0].why {
+            Refused::NotReady(c) => c,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(c.group, Group::NeedsReview);
+        assert!(c.reasons.contains(&Reason::MergeNotConfirmed), "{c:?}");
+        assert!(late.join("extra.txt").exists());
+    }
+
+    #[test]
+    fn a_dirty_worktree_with_its_upstream_gone_stays_refused() {
+        let fx = Fx::new();
+        let main = fx.with_origin();
+        let wt = fx.pushed(&main, "wip");
+        fx.squash_on_origin(&main, "wip");
+        fs::write(wt.join("scratch.txt"), "mine\n").unwrap();
+
+        let clk = clock_in(40);
+        let offer = evidence_cleaner(&fx, &clk).offer(&[unobserved(&main, &wt)]);
+        assert!(offer.ready.is_empty());
+        let c = match &offer.not_offered[0].why {
+            Refused::NotReady(c) => c,
+            other => panic!("{other:?}"),
+        };
+        assert!(c.reasons.iter().any(|r| matches!(r, Reason::LocalData(_))));
+        // The dirty tree is not called integrated either.
+        assert!(!c.reasons.contains(&Reason::IncludedInTarget), "{c:?}");
+    }
+
+    #[test]
+    fn observed_activity_only_ever_holds_a_worktree_back() {
+        let fx = Fx::new();
+        let main = fx.with_origin();
+        let wt = fx.pushed(&main, "fresh");
+        fx.squash_on_origin(&main, "fresh");
+
+        // Worked on moments ago (the fixture just created it): not offered, and not
+        // called "active" either, because only its own files said so.
+        let clk = clock_in(1);
+        let offer = evidence_cleaner(&fx, &clk).offer(&[unobserved(&main, &wt)]);
+        assert!(offer.ready.is_empty());
+        let c = match &offer.not_offered[0].why {
+            Refused::NotReady(c) => c,
+            other => panic!("{other:?}"),
+        };
+        assert_ne!(c.group, Group::ReadyToRemove);
+        assert!(c.reasons.contains(&Reason::ActivityUnknown(Some(
+            treepool_core::classify::activity::UnknownCause::NoRecord
+        ))));
+        assert!(!c
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::RecentActivity { .. })));
+
+        // A registry time that says "recent" still wins over old files.
+        let clk = clock_in(40);
+        let recent = Item {
+            // Recorded one day before the engine's clock, whatever the files say.
+            last_activity: Some(clk.now_secs() - DAY),
+            ..item(&main, &wt)
+        };
+        let offer = evidence_cleaner(&fx, &clk).offer(&[recent]);
+        assert!(offer.ready.is_empty());
     }
 
     // ---- running ---------------------------------------------------------------

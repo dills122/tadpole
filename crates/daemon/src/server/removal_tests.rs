@@ -1212,7 +1212,7 @@ fn a_paused_repository_is_never_listed_as_current() {
 }
 
 #[test]
-fn the_list_reuses_a_recent_look_but_inspect_and_cleanup_look_again() {
+fn the_list_and_cleanup_reuse_a_recent_look_but_inspect_looks_again() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let sb = Sandbox::new();
     let main = sb.repo("proj");
@@ -1240,9 +1240,23 @@ fn the_list_reuses_a_recent_look_but_inspect_and_cleanup_look_again() {
         }
         v
     };
-    assert_eq!(no_space(first), no_space(again));
+    assert_eq!(no_space(first.clone()), no_space(again));
 
-    // Inspect and the cleanup screen always look fresh.
+    // The cleanup screen shows the same recent look (it never waits on a scan; removal
+    // re-reads everything), and says the same as the list.
+    let cleanup = ok(&server, "cleanup.candidates", json!({"repo_id": repo}));
+    assert_eq!(looks.load(Ordering::SeqCst), after_enroll, "no new walk");
+    assert_eq!(
+        cleanup["candidates"][0]["worktree"]["cleanup"],
+        first["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["path"] == done.to_str().unwrap())
+            .unwrap()["cleanup"]
+    );
+
+    // Inspect always looks fresh.
     ok(
         &server,
         "worktrees.inspect",
@@ -1250,11 +1264,6 @@ fn the_list_reuses_a_recent_look_but_inspect_and_cleanup_look_again() {
     );
     let after_inspect = looks.load(Ordering::SeqCst);
     assert!(after_inspect > after_enroll, "inspect looks again");
-    ok(&server, "cleanup.candidates", json!({"repo_id": repo}));
-    assert!(
-        looks.load(Ordering::SeqCst) > after_inspect,
-        "cleanup looks again"
-    );
 
     // A change in the recorded activity makes the kept look stale.
     let before = looks.load(Ordering::SeqCst);
@@ -1274,4 +1283,141 @@ fn the_list_reuses_a_recent_look_but_inspect_and_cleanup_look_again() {
         .find(|w| w["path"] == done.to_str().unwrap())
         .unwrap();
     assert_eq!(row["activity"]["state"], "active");
+}
+
+/// A squash merge on the remote: main gains one commit and the branch is deleted there.
+/// The repository's own `main` never moves.
+#[test]
+fn a_squash_merged_branch_with_its_upstream_deleted_is_ready_and_a_branch_with_unpushed_work_is_not(
+) {
+    let sb = Sandbox::new();
+    let origin = sb.root.join("origin.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    sb.git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+    let main = sb.repo("proj");
+    sb.git(
+        &main,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    sb.git(&main, &["push", "-q", "-u", "origin", "main"]);
+    sb.git(&main, &["remote", "set-head", "origin", "main"]);
+
+    let pushed = |name: &str| {
+        let at = sb.root.join("wts").join(name);
+        sb.git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                name,
+                at.to_str().unwrap(),
+                "origin/main",
+            ],
+        );
+        std::fs::write(at.join(format!("{name}.txt")), "work\n").unwrap();
+        sb.git(&at, &["add", "-A"]);
+        sb.git(&at, &["commit", "-q", "-m", name]);
+        sb.git(&at, &["push", "-q", "-u", "origin", name]);
+        at
+    };
+    let done = pushed("done");
+    let late = pushed("late");
+    // The hosted squash merge of both, then the deleted branches, then a prune fetch.
+    sb.git(
+        &sb.root,
+        &["clone", "-q", origin.to_str().unwrap(), "other"],
+    );
+    let other = sb.root.join("other");
+    for name in ["done", "late"] {
+        sb.git(&other, &["fetch", "-q", "origin"]);
+        sb.git(
+            &other,
+            &["merge", "-q", "--squash", &format!("origin/{name}")],
+        );
+        sb.git(&other, &["commit", "-q", "-m", &format!("squash {name}")]);
+        sb.git(&other, &["push", "-q", "origin", "main"]);
+        sb.git(&other, &["push", "-q", "origin", "--delete", name]);
+    }
+    sb.git(&main, &["fetch", "-q", "--prune", "origin"]);
+    // Work that was never pushed.
+    std::fs::write(late.join("extra.txt"), "never pushed\n").unwrap();
+    sb.git(&late, &["add", "-A"]);
+    sb.git(&late, &["commit", "-q", "-m", "extra"]);
+
+    let server = sb.server();
+    let (repo, ids) = enroll(&server, &main);
+    // Both were quiet for 40 days, as far as the registry knows.
+    for w in [&done, &late] {
+        server
+            .registry()
+            .set_last_activity(
+                &WorktreeId::new(ids[w].clone()),
+                Some(repos::now_secs() - 40 * DAY),
+            )
+            .unwrap();
+    }
+    let c = ok(&server, "cleanup.candidates", json!({"repo_id": repo}));
+    let row = |p: &Path| {
+        c["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["worktree"]["path"] == p.to_str().unwrap())
+            .unwrap_or_else(|| panic!("{p:?} missing: {c}"))
+            .clone()
+    };
+    let d = row(&done);
+    assert_eq!(d["worktree"]["cleanup"]["group"], "ready_to_remove", "{d}");
+    assert_eq!(d["selectable"], true);
+    assert_eq!(d["worktree"]["merge"]["state"], "included");
+    assert_eq!(d["worktree"]["merge"]["target"], "refs/remotes/origin/main");
+    let l = row(&late);
+    assert_eq!(l["worktree"]["cleanup"]["group"], "needs_review", "{l}");
+    assert_eq!(l["selectable"], false);
+    assert_eq!(l["worktree"]["merge"]["state"], "not_confirmed");
+    assert_eq!(l["worktree"]["merge"]["target"], "refs/remotes/origin/main");
+}
+
+#[test]
+fn a_worktree_with_no_recorded_activity_shows_what_its_own_history_says_but_is_never_active() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let done = sb.root.join("wts/done");
+    sb.merged(&main, &done, "done");
+    let server = sb.server();
+    let (repo, ids) = enroll(&server, &main);
+    server
+        .registry()
+        .set_last_activity(&WorktreeId::new(ids[&done].clone()), None)
+        .unwrap();
+
+    for method in ["cleanup.candidates", "worktrees.list"] {
+        let reply = ok(&server, method, json!({"repo_id": repo}));
+        let rows = reply
+            .get("candidates")
+            .map(|c| {
+                c.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["worktree"].clone())
+                    .collect()
+            })
+            .unwrap_or_else(|| reply["worktrees"].as_array().unwrap().clone());
+        let w: &Value = rows
+            .iter()
+            .find(|w| w["path"] == done.to_str().unwrap())
+            .unwrap();
+        // The fixture was just made, so the observation is recent: not ready, and not
+        // claimed as active either.
+        assert_eq!(w["activity"]["state"], "unknown", "{method}: {w}");
+        assert_eq!(w["activity"]["inactive_days"], 0, "{method}: {w}");
+        assert!(w["activity"]["last_observed"].is_string(), "{method}: {w}");
+        assert_eq!(w["cleanup"]["group"], "needs_review", "{method}: {w}");
+        assert!(w["cleanup"]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("activity_unknown")));
+    }
 }

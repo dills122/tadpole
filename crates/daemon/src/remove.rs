@@ -101,7 +101,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use treepool_core::classify::activity::{
-    self, Clock, InactivityPolicy, Observation, DEFAULT_SETTLE,
+    self, ActiveReason, Activity, Clock, InactivityPolicy, Observation, UnknownCause,
+    DEFAULT_SETTLE,
 };
 use treepool_core::classify::groups::{
     classify, Check, Classification, Evidence, LocalData, Presence, Protections,
@@ -140,6 +141,15 @@ pub struct Settings {
     pub settle: Duration,
     /// What an unreadable process means to the idle detector. Strict by default.
     pub idle_policy: IdlePolicy,
+    /// When the registry has no activity time for a worktree, read the worktree's own
+    /// (HEAD reflog, index, newest commit, sampled file times; `classify::observed`). Inside
+    /// the period it reads as "unknown", never "active", so it only delays readiness. Off by
+    /// default; the daemon's handlers turn it on.
+    pub observe_activity: bool,
+    /// Count a branch whose upstream is gone and whose changes the target already holds
+    /// (a squash or rebase merge) as integrated, but only for a worktree with no tracked
+    /// changes and no untracked files. Off by default; the daemon's handlers turn it on.
+    pub gone_upstream_evidence: bool,
 }
 
 impl Default for Settings {
@@ -149,6 +159,8 @@ impl Default for Settings {
             target: TargetSpec::Auto,
             settle: DEFAULT_SETTLE,
             idle_policy: IdlePolicy::Strict,
+            observe_activity: false,
+            gone_upstream_evidence: false,
         }
     }
 }
@@ -224,6 +236,9 @@ pub struct Preview {
     /// that can be described is using it ([`Remover::with_clean_settled_exception`]); the
     /// classification alone would not allow it. Always false without the exception.
     pub clean_settled: bool,
+    /// The time the worktree's own history and files gave (`classify::observed`), when the
+    /// registry had none and [`Settings::observe_activity`] is on. A review hint only.
+    pub observed_activity: Option<i64>,
     fingerprint: Fingerprint,
 }
 
@@ -312,6 +327,8 @@ struct Gathered {
     ignored_all: Vec<PathBuf>,
     /// See [`Preview::clean_settled`].
     clean_settled: bool,
+    /// See [`Preview::observed_activity`].
+    observed_activity: Option<i64>,
 }
 
 type IdleProbe<'a> = Box<dyn Fn(&Path, Duration, IdlePolicy) -> Idle + 'a>;
@@ -395,6 +412,7 @@ impl<'a> Remover<'a> {
             merge: g.evidence.merge.clone(),
             at_risk: g.at_risk.clone(),
             clean_settled: g.clean_settled,
+            observed_activity: g.observed_activity,
             fingerprint: fingerprint(worktree, g),
         }
     }
@@ -459,6 +477,7 @@ impl<'a> Remover<'a> {
             at_risk: AtRisk::default(),
             ignored_all: Vec::new(),
             clean_settled: false,
+            observed_activity: None,
         };
         let list = match self.git.worktree_list(req.repo_dir) {
             Ok(list) => list,
@@ -482,8 +501,9 @@ impl<'a> Remover<'a> {
         if g.evidence.presence == Presence::Present {
             g.evidence.live_head = self.git.rev_parse(wt, "HEAD").unwrap_or_default();
             self.gather_activity(&mut g, req, wt);
-            self.gather_merge(&mut g, &worktree);
+            // Local data first: the gone-upstream rule needs to know the worktree is clean.
             self.gather_local(&mut g, &worktree);
+            self.gather_merge(&mut g, &worktree);
             if self.clean_settled_exception {
                 g.clean_settled = self.clean_and_settled(&g, wt);
             }
@@ -531,18 +551,39 @@ impl<'a> Remover<'a> {
     fn gather_activity(&self, g: &mut Gathered, req: &Request<'_>, wt: &Path) {
         let idle = (self.idle)(wt, self.settings.settle, self.settings.idle_policy);
         g.evidence.idle = Some(idle);
+        // Only when the registry has no time of its own ("when no better source exists").
+        let observed = if self.settings.observe_activity && req.last_activity.is_none() {
+            activity_observed(&self.git, wt)
+        } else {
+            None
+        };
+        g.observed_activity = observed;
         let obs = Observation {
-            last_activity: req.last_activity,
+            last_activity: req.last_activity.or(observed),
             idle: Some(idle),
         };
-        g.evidence.activity = Some(activity::assess(&obs, &self.settings.policy, self.clock));
+        let mut verdict = activity::assess(&obs, &self.settings.policy, self.clock);
+        // A time that only the worktree's own files and history gave is never claimed as
+        // "active": inside the period it is "unknown", which is just as far from ready.
+        if observed.is_some()
+            && matches!(
+                verdict,
+                Activity::Active(ActiveReason::WithinThreshold { .. })
+            )
+        {
+            verdict = Activity::Unknown(UnknownCause::NoRecord);
+        }
+        g.evidence.activity = Some(verdict);
     }
 
     fn gather_merge(&self, g: &mut Gathered, worktree: &Worktree) {
         // The branch's full ref gives the reflog the "was it ever advanced" check needs.
         let head = branch_ref(worktree).unwrap_or_else(|| "HEAD".to_owned());
-        let req =
-            MergeRequest::new(&worktree.path, &head).with_target(self.settings.target.clone());
+        let l = &g.evidence.local;
+        let clean = l.tracked_changes == Check::Clear && l.untracked == Check::Clear;
+        let req = MergeRequest::new(&worktree.path, &head)
+            .with_target(self.settings.target.clone())
+            .with_gone_upstream_evidence(self.settings.gone_upstream_evidence && clean);
         g.evidence.merge = Some(merge::assess(&self.git, &req));
     }
 
@@ -674,6 +715,11 @@ impl<'a> Remover<'a> {
 
 /// The arguments of the one destructive Git call. There is no force flag, here or anywhere
 /// in this module.
+/// The worktree's own last activity, from Git and the disk (`classify::observed`).
+fn activity_observed(git: &Git, wt: &Path) -> Option<i64> {
+    treepool_core::classify::observed::last_observed(git, wt)
+}
+
 fn remove_args(path: &Path) -> Vec<OsString> {
     vec![
         "worktree".into(),
