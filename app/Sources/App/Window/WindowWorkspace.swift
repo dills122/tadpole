@@ -7,9 +7,8 @@ import TreepoolSpace
 import TreepoolWorktrees
 
 /// What the main window shows: its selected section and its own models for the open
-/// repository, kept apart from the menu bar popover's (`AppModel.worktrees` and friends). One
-/// surface closing, locking or rebuilding a screen can then never change the other (review of
-/// #251). UI-2 removes the popover's copies.
+/// repository. The menu bar popover is a summary with no screens of its own (item UI-2), so
+/// these are the only ones.
 @MainActor
 @Observable
 public final class WindowWorkspace {

@@ -30,12 +30,9 @@ final class LauncherCoverageViewTests: XCTestCase {
         }
         let c = try XCTUnwrap(model.coverage)
         XCTAssertEqual(c.launchers.map(\.isCovered), [true, true, false])
-        model.showCoverage(true)
-        XCTAssertTrue(model.showingCoverage)
-        let renderer = ImageRenderer(content: MenuBarContentView(model: model))
+        let renderer = ImageRenderer(content: LauncherCoverageView(explanation: c).frame(width: 600))
         renderer.scale = 1
         XCTAssertNotNil(renderer.cgImage)
-        model.showCoverage(false)
         await model.stop()
         daemon.stop()
     }

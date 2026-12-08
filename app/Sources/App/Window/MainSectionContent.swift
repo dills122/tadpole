@@ -75,8 +75,8 @@ struct MainSectionContent: View {
             if let detail = model.workspace.worktrees {
                 WorktreesView(
                     model: detail,
-                    onRemove: { id in Task { await model.requestRemoveWorktree(worktreeId: id, from: .window) } },
-                    onForceRemove: { id in Task { await model.requestForceRemove(worktreeId: id, from: .window) } })
+                    onRemove: { id in Task { await model.requestRemoveWorktree(worktreeId: id) } },
+                    onForceRemove: { id in Task { await model.requestForceRemove(worktreeId: id) } })
             } else {
                 chooser("Choose a repository to see its worktrees.")
             }
@@ -116,8 +116,8 @@ struct MainSectionContent: View {
     private var repositories: some View {
         ReposView(
             model: model.repos, onSelect: { model.navigateToRepository($0) },
-            onEnroll: { model.startEnroll(from: .window) },
-            onRowRequest: { kind, id in Task { await model.requestRepoAction(kind, repoId: id, from: .window) } })
+            onEnroll: { model.startEnroll() },
+            onRowRequest: { kind, id in Task { await model.requestRepoAction(kind, repoId: id) } })
     }
 
     /// A repository section with no repository open: pick one, and it opens on this section.
@@ -126,8 +126,8 @@ struct MainSectionContent: View {
             Text(hint).uiExplanation()
             ReposView(
                 model: model.repos, onSelect: { model.navigateToRepository($0, section: model.section) },
-                onEnroll: { model.startEnroll(from: .window) },
-                onRowRequest: { kind, id in Task { await model.requestRepoAction(kind, repoId: id, from: .window) } })
+                onEnroll: { model.startEnroll() },
+                onRowRequest: { kind, id in Task { await model.requestRepoAction(kind, repoId: id) } })
         }
     }
 }

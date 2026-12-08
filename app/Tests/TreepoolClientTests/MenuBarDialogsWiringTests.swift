@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 import XCTest
 import TreepoolClient
-import TreepoolApp
+@testable import TreepoolApp
 @testable import TreepoolRepos
 @testable import TreepoolEnroll
 
@@ -107,39 +107,48 @@ final class MenuBarDialogsWiringTests: XCTestCase {
         daemon.stop()
     }
 
-    func testWindowDrawsEachDialogInPlaceOfTheList() async throws {
+    /// Dialogs open as sheets in the window (item UI-2): the popover is a summary and never draws
+    /// one, so it is the same size whether or not a dialog is open.
+    func testDialogsOpenInTheWindowAndThePopoverIsUnchangedByThem() async throws {
         let daemon = try TestDaemon()
         let model = try await started(daemon)
         let list = try render(model)
         model.startEnroll()
-        let enroll = try render(model)
-        XCTAssertNotEqual(enroll.height, list.height, "the enroll step replaces the list")
+        XCTAssertTrue(model.windowRepoDialogOpen)
+        XCTAssertEqual(try render(model).height, list.height, "the popover does not draw the enroll step")
+        let enroll = ImageRenderer(content: RepoDialogView(model: model.repoDialog).frame(width: 480))
+        enroll.scale = 1
+        let enrollHeight = try XCTUnwrap(enroll.cgImage).height
         model.repoDialog.cancel()
         let id = try XCTUnwrap(model.repos.presentation.groups.flatMap(\.rows).first?.id)
         await model.requestRepoAction(.remove, repoId: id)
-        XCTAssertNotEqual(try render(model).height, list.height)
+        XCTAssertEqual(try render(model).height, list.height)
+        let remove = ImageRenderer(content: RepoDialogView(model: model.repoDialog).frame(width: 480))
+        remove.scale = 1
+        XCTAssertNotEqual(try XCTUnwrap(remove.cgImage).height, enrollHeight, "each step draws its own content")
         model.repoDialog.cancel()
         await model.stop()
         daemon.stop()
     }
 
     /// A long review (golden coverage: three launchers, delegations, missed text, two
-    /// alternatives) must scroll inside a bounded area, not grow the window past the screen.
-    func testALongReviewIsHeightBoundedAndScrolls() async throws {
+    /// alternatives) must scroll inside the sheet's bounded area, not grow the sheet past 600 pt.
+    func testALongReviewIsHeightBoundedAndScrollsInTheSheet() async throws {
         let daemon = try TestDaemon()
         let model = try await started(daemon)
         let id = try XCTUnwrap(model.repos.presentation.groups.flatMap(\.rows).first?.id)
         await model.requestRepoAction(.remove, repoId: id)
         XCTAssertEqual(model.repoDialog.phase, .reviewing)
-        // The dialog on its own, unbounded, is taller than the bound.
-        let bare = ImageRenderer(content: RepoDialogView(model: model.repoDialog).frame(width: 296))
+        // The dialog on its own, unbounded, is taller than the sheet's 600 pt bound at the sheet's width.
+        let bare = ImageRenderer(content: RepoDialogView(model: model.repoDialog).frame(width: 480))
         bare.scale = 1
         let bareHeight = try XCTUnwrap(bare.cgImage).height
-        XCTAssertGreaterThan(bareHeight, 360, "fixture must be long enough to need scrolling")
-        // In the window the dialog area is capped at 360, so the window is much shorter than the bare dialog.
-        let window = try render(model).height
-        // [measured, one run] bare 829 pt, window 525 pt: header and chrome plus the 360 pt scroll area.
-        XCTAssertLessThan(window, bareHeight - 200)
+        let sheet = ImageRenderer(content: DialogSheet { RepoDialogView(model: model.repoDialog) })
+        sheet.scale = 1
+        let sheetHeight = try XCTUnwrap(sheet.cgImage).height
+        // The sheet is the dialog capped at 600, plus its 20 pt padding on each side.
+        XCTAssertEqual(CGFloat(sheetHeight), min(CGFloat(bareHeight), 600) + 40, accuracy: 4)
+        XCTAssertLessThanOrEqual(sheetHeight, 640 + 4)
         model.repoDialog.cancel()
         await model.stop()
         daemon.stop()

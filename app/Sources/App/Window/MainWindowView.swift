@@ -41,7 +41,7 @@ public struct MainWindowView: View {
                 }
                 .help("Refresh")
                 .disabled(model.workspace.navigationLocked)
-                Button { model.startEnroll(from: .window) } label: {
+                Button { model.startEnroll() } label: {
                     Label("Enroll Repository…", systemImage: "plus")
                 }
                 .help("Enroll Repository…")
@@ -71,7 +71,7 @@ public struct MainWindowView: View {
 
 /// A sheet around an existing dialog view: 520 wide, scrolling above the dialog's own buttons
 /// at most 600 tall (docs/design/app-ui.md 4.2). Escape does not dismiss it.
-private struct DialogSheet<Content: View>: View {
+struct DialogSheet<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {

@@ -49,7 +49,7 @@ final class RowStyleTests: XCTestCase {
             managementLabel: "paused", availability: .moved, availabilityNote: "moved",
             worktreesText: "21 worktrees, 11 managed", worktreeCount: 21,
             coverageChips: ["4 missed", "6 unmanaged"], cleanupChips: ["4 needs review"],
-            hasMissed: true, hasAttention: false)
+            hasMissed: true, hasAttention: false, readyToRemoveCount: 0)
         let spoken = row.spokenValue
         for word in ["Moved", "Paused", "/Users/dev/repos/treepool", "21 worktrees, 11 managed",
                      "4 missed", "6 unmanaged", "4 needs review"] {

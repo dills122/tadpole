@@ -39,6 +39,8 @@ public struct ReposPresentation: Equatable, Sendable {
         public let cleanupChips: [String]
         public let hasMissed: Bool
         public let hasAttention: Bool
+        /// Worktrees the daemon calls ready to remove (the popover's "Review cleanup (N ready)").
+        public let readyToRemoveCount: Int
 
         /// What a confirmation names.
         public var ref: RepoRef { RepoRef(id: id, name: name, path: path, worktreeCount: worktreeCount) }
@@ -49,6 +51,9 @@ public struct ReposPresentation: Equatable, Sendable {
     public let attentionCount: Int
 
     public var isEmpty: Bool { groups.isEmpty }
+
+    /// Worktrees ready to remove across every repository, as the daemon counts them.
+    public var readyToRemoveTotal: Int { groups.flatMap(\.rows).reduce(0) { $0 + $1.readyToRemoveCount } }
 
     public static let empty = ReposPresentation(groups: [], attentionCount: 0)
 
@@ -102,7 +107,7 @@ public struct ReposPresentation: Equatable, Sendable {
             managementLabel: r.management == .enabled ? "enabled" : "paused",
             availability: r.availability, availabilityNote: note, worktreesText: worktrees, worktreeCount: c.worktrees,
             coverageChips: coverage, cleanupChips: cleanup,
-            hasMissed: c.missed > 0, hasAttention: hasAttention)
+            hasMissed: c.missed > 0, hasAttention: hasAttention, readyToRemoveCount: c.readyToRemove)
     }
 
     private static func plural(_ n: Int, _ noun: String) -> String {
