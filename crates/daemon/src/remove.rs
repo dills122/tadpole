@@ -74,10 +74,15 @@
 //! that is **clean**: no staged, unstaged or untracked change, no conflict, submodule,
 //! secret-looking ignored file or commit at risk (a detached HEAD is at risk), not the main
 //! checkout, not locked. It must also be **idle under the lenient policy**
-//! ([`IdlePolicy::IgnoreUnreadableOtherUidOrSystem`]): nothing changed inside it within the settle
-//! period, and no process that can be described has its working directory or a file open
-//! inside it. Processes of other users that libproc will not describe are not counted; a
-//! refused process of the caller's own uid, or any other failure, still blocks. The 30-day
+//! ([`IdlePolicy::IgnoreUnreadableOtherUidOrSystem`]): nothing changed inside it within
+//! the settle period, and no process that can be described has its working directory or a
+//! file open inside it. Processes of other users that libproc will not describe are not
+//! counted. A refused process of the caller's own uid still blocks, **unless** its
+//! executable path (`proc_pidpath`) is under the fixed system allow-list
+//! (`SYSTEM_EXE_PREFIXES` in `treepool_core::clone::idle`: `/System`, `/usr` except
+//! `/usr/local`, `/sbin`, `/bin`, `/Library/Apple`); a permission-refused path held by such
+//! a system process is ignored the same way. If that path cannot be read or is anywhere
+//! else, the refusal blocks. Any other failure also blocks. The 30-day
 //! inactivity and the merge checks are **not** required on this path. It is never taken by a
 //! remover without the exception ([`Preview::clean_settled`] is then always false), so
 //! `cleanup.*` keeps its rules. A dirty worktree, or one with commits at risk, keeps the
