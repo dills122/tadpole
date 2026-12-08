@@ -1260,3 +1260,78 @@ fn verify_tree_returns_none_for_a_lockfile_it_cannot_read() {
     assert!(npm::verify_tree(d.path(), "not json").is_none());
     assert!(npm::verify_tree(d.path(), r#"{"lockfileVersion":1,"dependencies":{}}"#).is_none());
 }
+
+// ---------------------------------------------------------------------------
+// real yarn (ignored by default: it starts a process; run once by hand and in T1c)
+// ---------------------------------------------------------------------------
+
+/// A yarn classic project whose `.yarnrc` is hostile: `yarn-path` names a repo script and
+/// `yarn-offline-mirror` names a directory yarn would create.
+fn hostile_yarn_project() -> TempDir {
+    let d = TempDir::new().unwrap();
+    write(
+        d.path(),
+        "package.json",
+        r#"{"name":"x","version":"1.0.0"}"#,
+    );
+    write(d.path(), "yarn.lock", YARN_CLASSIC_LOCK);
+    write(
+        d.path(),
+        ".yarnrc",
+        "yarn-path \"./payload.cjs\"\nyarn-offline-mirror \"./offline-cache\"\n",
+    );
+    write(
+        d.path(),
+        "payload.cjs",
+        "require('fs').writeFileSync(require('path').join(__dirname, 'payload-ran'), 'x');\n",
+    );
+    fs::create_dir(d.path().join("node_modules")).unwrap();
+    d
+}
+
+#[test]
+#[ignore = "starts the real yarn 1.x found on PATH; run with --ignored"]
+fn real_yarn_runs_nothing_from_the_repo_and_creates_nothing() {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let Some(yarn) = resolve_in_path("yarn", &path) else {
+        eprintln!("skipped: no yarn on PATH");
+        return;
+    };
+    let scratch = TempDir::new().unwrap();
+    for d in ["home", "tmp"] {
+        fs::create_dir(scratch.path().join(d)).unwrap();
+    }
+    let e = CleanEnv::new(&path, scratch.path());
+    let real = SystemRunner::default();
+
+    // The control: with yarn's own handoff left on, the fixture DOES run repo code. Without
+    // this, the assertions below could pass because the fixture does nothing.
+    let control = hostile_yarn_project();
+    let mut cmd = crate::deps::pm::PmCommand {
+        program: "yarn".into(),
+        args: vec!["--version".into()],
+        cwd: control.path().to_path_buf(),
+        env: e.vars().to_vec(),
+    };
+    cmd.env.retain(|(k, _)| k != "YARN_IGNORE_PATH");
+    crate::deps::pm::PmRunner::run(&real, &cmd).unwrap();
+    assert!(
+        control.path().join("payload-ran").exists(),
+        "the fixture is not hostile enough: yarn at {} ignored yarn-path",
+        yarn.display()
+    );
+
+    // The product's path: the same fixture, the cleaned environment, every yarn command.
+    let p = hostile_yarn_project();
+    let before = snapshot(p.path());
+    let v = resolve_versions(&real, &e, p.path(), PmKind::YarnClassic).unwrap();
+    assert!(v.pm.starts_with("1."), "{v:?}");
+    let verdict = run_check(&real, &e, p.path(), PmKind::YarnClassic).unwrap();
+    assert!(verdict.exit.is_some(), "the check was killed: {verdict:?}");
+    assert!(!p.path().join("payload-ran").exists(), "repo code ran");
+    assert!(
+        !p.path().join("offline-cache").exists(),
+        "yarn created the offline mirror"
+    );
+    assert_eq!(snapshot(p.path()), before, "the worktree changed");
+}
