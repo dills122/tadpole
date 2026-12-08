@@ -1,0 +1,158 @@
+{
+ "built_closure_registry_crates": 41,
+ "commit": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
+ "crates_fetched": 46,
+ "fetch": {
+  "cpu_s": 0.7,
+  "cpu_sys_s": 0.5,
+  "cpu_user_s": 0.2,
+  "rc": 0,
+  "tag": "fetch",
+  "wall_s": 1.5
+ },
+ "git_checkouts_fetched": 0,
+ "label": "P",
+ "rows": [
+  {
+   "crate": "anyhow-1.0.104",
+   "flagged": [
+    "https://"
+   ],
+   "in_built_closure": true,
+   "lines": 194,
+   "links": null,
+   "script": "build.rs"
+  },
+  {
+   "crate": "crossbeam-deque-0.8.8",
+   "flagged": [
+    "https://"
+   ],
+   "in_built_closure": true,
+   "lines": 17,
+   "links": null,
+   "script": "build.rs"
+  },
+  {
+   "crate": "crossbeam-epoch-0.9.21",
+   "flagged": [
+    "https://"
+   ],
+   "in_built_closure": true,
+   "lines": 17,
+   "links": null,
+   "script": "build.rs"
+  },
+  {
+   "crate": "crossbeam-utils-0.8.23",
+   "flagged": [
+    "https://"
+   ],
+   "in_built_closure": true,
+   "lines": 51,
+   "links": null,
+   "script": "build.rs"
+  },
+  {
+   "crate": "encoding_rs-0.8.44",
+   "flagged": [],
+   "in_built_closure": true,
+   "lines": 6,
+   "links": null,
+   "script": "build.rs"
+  },
+  {
+   "crate": "libc-0.2.191",
+   "flagged": [
+    "Command::new(\"freebsd-version\""
+   ],
+   "in_built_closure": true,
+   "lines": 630,
+   "links": null,
+   "script": "build.rs"
+  },
+  {
+   "crate": "pcre2-sys-0.2.10",
+   "flagged": [
+    "https://"
+   ],
+   "in_built_closure": true,
+   "lines": 141,
+   "links": null,
+   "script": "build.rs"
+  },
+  {
+   "crate": "proc-macro2-1.0.107",
+   "flagged": [
+    "https://"
+   ],
+   "in_built_closure": true,
+   "lines": 267,
+   "links": null,
+   "script": "build.rs"
+  },
+  {
+   "crate": "quote-1.0.47",
+   "flagged": [
+    "https://",
+    "std::process::Command"
+   ],
+   "in_built_closure": true,
+   "lines": 32,
+   "links": null,
+   "script": "build.rs"
+  },
+  {
+   "crate": "rustversion-1.0.23",
+   "flagged": [
+    "https://"
+   ],
+   "in_built_closure": false,
+   "lines": 119,
+   "links": null,
+   "script": "build.rs"
+  },
+  {
+   "crate": "serde-1.0.229",
+   "flagged": [
+    "https://",
+    "std::process::Command"
+   ],
+   "in_built_closure": true,
+   "lines": 69,
+   "links": null,
+   "script": "build.rs"
+  },
+  {
+   "crate": "serde_core-1.0.229",
+   "flagged": [
+    "https://",
+    "std::process::Command"
+   ],
+   "in_built_closure": true,
+   "lines": 113,
+   "links": null,
+   "script": "build.rs"
+  },
+  {
+   "crate": "serde_json-1.0.154",
+   "flagged": [],
+   "in_built_closure": true,
+   "lines": 30,
+   "links": null,
+   "script": "build.rs"
+  },
+  {
+   "crate": "zmij-1.0.23",
+   "flagged": [
+    "https://"
+   ],
+   "in_built_closure": true,
+   "lines": 45,
+   "links": null,
+   "script": "build.rs"
+  }
+ ],
+ "with_build_script": 14,
+ "with_build_script_in_closure": 13
+}
