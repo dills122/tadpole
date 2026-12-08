@@ -41,4 +41,19 @@ final class RowStyleTests: XCTestCase {
                       "'enabled' is the normal state; it is not worded or coloured")
         XCTAssertEqual(StatusMapping.repository(management: .paused, availability: .available).first?.tone, .caution)
     }
+
+    /// Review of #275: an explicit label on the row button hid its children from VoiceOver.
+    func testSpokenValueNamesTheChipsPathCountsAndCoverage() {
+        let row = ReposPresentation.RepoRow(
+            id: "r", name: "treepool", path: "/Users/dev/repos/treepool", management: .paused,
+            managementLabel: "paused", availability: .moved, availabilityNote: "moved",
+            worktreesText: "21 worktrees, 11 managed", worktreeCount: 21,
+            coverageChips: ["4 missed", "6 unmanaged"], cleanupChips: ["4 needs review"],
+            hasMissed: true, hasAttention: false)
+        let spoken = row.spokenValue
+        for word in ["Moved", "Paused", "/Users/dev/repos/treepool", "21 worktrees, 11 managed",
+                     "4 missed", "6 unmanaged", "4 needs review"] {
+            XCTAssertTrue(spoken.contains(word), "\(word) missing from: \(spoken)")
+        }
+    }
 }

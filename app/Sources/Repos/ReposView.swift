@@ -176,6 +176,15 @@ struct VolumeGroupView: View {
     }
 }
 
+extension ReposPresentation.RepoRow {
+    /// What VoiceOver reads after the name: the status chips, the path, the worktree count and the
+    /// coverage and cleanup counts, in the order they are drawn.
+    var spokenValue: String {
+        let chips = StatusMapping.repository(management: management, availability: availability).map(\.accessibilityLabel)
+        return (chips + [path, worktreesText] + coverageChips + cleanupChips).joined(separator: ", ")
+    }
+}
+
 /// What a repository row's coverage and cleanup counts look like, in the 4.4 vocabulary: a
 /// "missed" count and a "needs review" count are worth a look (orange chips), "ready to remove"
 /// is the accent chip, and everything else is plain secondary text. Red is for real errors, so
@@ -220,6 +229,8 @@ struct RepoRowView: View {
                 }
                 .buttonStyle(UIRowButtonStyle())
                 .accessibilityLabel(row.name)
+                // The path, counts and chips are children of this button; a label alone would hide them.
+                .accessibilityValue(row.spokenValue)
                 .accessibilityHint("Opens this repository")
                 if let onRowAction {
                     // Top of the row, left of the chevron.

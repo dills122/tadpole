@@ -81,7 +81,7 @@ let package = Package(
         ),
         .testTarget(
             name: "TreepoolWorktreesTests",
-            dependencies: ["TreepoolWorktrees", "TreepoolClient"],
+            dependencies: ["TreepoolWorktrees", "TreepoolClient", "TreepoolUI"],
             path: "Tests/TreepoolWorktreesTests",
             exclude: ["Snapshots"]
         ),

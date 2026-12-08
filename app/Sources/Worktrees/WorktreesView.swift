@@ -126,11 +126,18 @@ struct WorktreeRowView: View {
             }
             .buttonStyle(UIRowButtonStyle())
             .accessibilityLabel(row.title)
-            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            // The chips and the size are children of this button, so a label alone would hide them:
+            // VoiceOver reads the state words, then the size, then whether the details are open.
+            .accessibilityValue(Self.spokenValue(statuses: statuses, sizeText: row.sizeText, expanded: expanded))
             .accessibilityHint("Shows or hides the details")
             if expanded { details }
         }
         .uiRowOutset()
+    }
+
+    /// "Not covered, Clean, Needs review, 3.6 GB reclaimable, ..., Collapsed".
+    static func spokenValue(statuses: [StatusDescriptor], sizeText: String, expanded: Bool) -> String {
+        (statuses.map(\.accessibilityLabel) + [sizeText, expanded ? "Expanded" : "Collapsed"]).joined(separator: ", ")
     }
 
     private static let monospacedLabels: Set<String> = ["path", "branch", "head"]
