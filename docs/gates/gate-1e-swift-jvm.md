@@ -56,6 +56,14 @@ Labels: **[measured]** (a committed raw record), **[modeled]** (arithmetic on me
 * 3 pairs, **one run, no retries** of a measured arm. A 2-worktree plain-arm preflight per project checks that the workload runs inside the sandbox at all, as in Gate 1d; it is recorded and does not count as a measurement.
 * Raw records carry the label, the class and aggregates (counts, bytes, seconds, exit codes). Command output goes to a private directory outside Git and is not committed.
 
+### Amendments, all made before any measured arm ran
+
+Dated 2026-12-08, written while the preflights were being made. No line, arm, metric, repository or count above was changed.
+
+1. **A1, J-1 network rule (weaker than registered).** The registration says every measured command has no outbound network except loopback. Under that rule Gradle fails with "Could not connect to the Gradle daemon": the build forks a single-use daemon and its client could not reach it. Six stricter profiles were tried locally against `gradle build --offline` with no network use (loopback only by host name, TCP only, a Bazel-style set, with Unix sockets, by address, and a wildcard); each failed the same way. The J-1 measured runs therefore use `--offline` (Gradle refuses to touch a remote repository) **plus** a sandbox deny of outbound traffic to ports 22, 53, 80, 443, 3128, 8080, 8443 and 9418. That is a weaker guarantee than Gate 1d's and is recorded as weaker. S-1 keeps the strict rule (it ran under it).
+2. **A2, J-1 fetch, first attempt.** The first run of the fetch step cloned the public repository (the one network clone) and then failed to start Gradle (0.8 s, "Could not initialize native services"): the private directory was written as `/tmp/...`, a symlink, and the sandbox matches real paths, so every write was denied. No dependency was downloaded. The harness now resolves the private directory to its real path and reuses the clone; the dependency fetch then ran once and succeeded. The failed attempt's record is kept as `jvm/fetch-attempt-0-failed-to-start.jsonl`.
+3. **A3, J-1 preflight, first attempt.** The first 2-worktree preflight failed on the daemon problem of A1 (both builds exit 1, no measurement made). Its record is kept as `jvm/preflight-attempt-0-daemon-unreachable.jsonl`. It is a preflight, not a measured arm.
+
 ### What this does not do
 
 It does not change a Gate 1 line, the design note, or any frozen file, and it adds no product code.

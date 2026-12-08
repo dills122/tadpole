@@ -25,6 +25,10 @@
 //!   `~/.m2`, `~/Library/Developer`, `~/.cache`, `~/.swiftpm`), and the JVM is
 //!   given `-Duser.home` inside the image (it would otherwise take the real
 //!   home from the user database).
+//! * **Network in a measured run is blocked by `--offline` and by a sandbox deny
+//!   of the ports a build could use (not by a loopback-only rule):** Gradle's
+//!   single-use daemon is reached over loopback and every stricter rule tried
+//!   made it unreachable. This is weaker than G1d's rule and is recorded as such.
 //! * Every command has a hard timeout and its process group is killed at the
 //!   limit; no Gradle daemon is left (`--no-daemon`).
 //! * Builds run **one worktree at a time, in order**, so a later worktree can
@@ -73,6 +77,9 @@ const SETTINGS_GRADLE_BLOB: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
 /// The Gradle and the JDK already installed on this machine, by absolute path.
 const GRADLE: &str = "/opt/homebrew/bin/gradle";
 const JAVA_HOME: &str = "/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home";
+/// Remote ports denied in a measured run (DNS, HTTP, HTTPS, SSH, the common
+/// proxy and alternative web ports, the Git protocol).
+const DENIED_PORTS: [u16; 8] = [22, 53, 80, 443, 3128, 8080, 8443, 9418];
 /// Hard limit for one Gradle invocation.
 const BUILD_TIMEOUT: Duration = Duration::from_secs(900);
 
@@ -205,15 +212,26 @@ fn allowed_program(argv0: &str) -> bool {
 
 /// The per-process sandbox profile. Every command of a measured run uses it:
 ///
-/// * no outbound network except loopback (the one fetch has the network);
+/// * no outbound traffic to the ports in [`DENIED_PORTS`] (the one fetch has the network);
 /// * no file write anywhere except under `write_root` (the image, or for the
 ///   fetch the private directory), `/dev` and the per-user temporary folders;
 /// * **no file read** of the owner's real package and toolchain caches.
 fn sandbox_profile(write_root: &Path, allow_network: bool, owner_home: &Path) -> String {
     let mut p = String::from("(version 1)(allow default)");
     if !allow_network {
-        p.push_str("(deny network-outbound (remote ip))");
-        p.push_str("(allow network-outbound (remote ip \"localhost:*\"))");
+        // Gradle's single-use daemon is reached over loopback, and every stricter
+        // rule tried (allow only `localhost:*`, TCP only, Bazel style) made the
+        // client fail with "Could not connect to the Gradle daemon". So the
+        // measured runs deny outbound traffic to the ports a build could use to
+        // reach a remote service, and rely on `--offline` for the rest.
+        p.push_str(&format!(
+            "(deny network-outbound {})",
+            DENIED_PORTS
+                .iter()
+                .map(|port| format!("(remote ip \"*:{port}\")"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
     }
     p.push_str("(deny file-write*)");
     p.push_str(&format!(
@@ -384,7 +402,9 @@ fn the_sandbox_denies_writes_outside_the_image_and_reads_of_the_owners_caches() 
         false,
         Path::new("/Users/someone"),
     );
-    assert!(p.contains("(deny network-outbound (remote ip))"));
+    for port in DENIED_PORTS {
+        assert!(p.contains(&format!("(remote ip \"*:{port}\")")), "{port}");
+    }
     assert!(p.contains("(deny file-write*)"));
     assert!(p.contains("(subpath \"/Volumes/img\")"));
     assert!(p.find("(deny file-write*)") < p.find("(allow file-write*"));
@@ -1223,6 +1243,10 @@ fn setup() -> Setup {
     let private =
         PathBuf::from(std::env::var_os("TREEPOOL_G1E_PRIVATE").expect("TREEPOOL_G1E_PRIVATE"));
     fs::create_dir_all(&private).expect("private dir");
+    // The sandbox matches real paths: `/tmp` is a symlink to `/private/tmp`, and a
+    // write root spelled through the symlink would deny every write (found in the
+    // first fetch attempt, which failed before any dependency download).
+    let private = private.canonicalize().expect("canonical private dir");
     let home = std::env::temp_dir().join(format!("g1e-home-{}", std::process::id()));
     fs::create_dir_all(&home).expect("scratch HOME");
     Setup {
@@ -1277,18 +1301,21 @@ fn record_g1e_jvm_fetch() {
         record(json!({"kind": "fetch", "ok": false, "stage": "toolchain-missing"}));
         return;
     }
-    if s.seed.exists() || s.origin.exists() {
+    if alloc_of(&s.seed, false).2 > 0 {
         record(json!({"kind": "fetch", "ok": false, "stage": "already-fetched-once"}));
         return;
     }
     let t = Instant::now();
-    // The public repository is cloned once (network); only the pinned commit is used.
-    let cloned = git_run(
-        &s.home,
-        &s.private,
-        &["clone", "--quiet", ORIGIN_URL, &s.origin.to_string_lossy()],
-    )
-    .is_ok()
+    // The public repository is cloned once (network); an existing clone is reused,
+    // and only the pinned commit is used either way.
+    let cloned = s.origin.exists()
+        || git_run(
+            &s.home,
+            &s.private,
+            &["clone", "--quiet", ORIGIN_URL, &s.origin.to_string_lossy()],
+        )
+        .is_ok();
+    let cloned = cloned
         && git_run(
             &s.home,
             &s.origin,
