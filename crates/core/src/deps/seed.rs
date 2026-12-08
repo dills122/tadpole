@@ -59,13 +59,15 @@ pub trait IdleCheck {
     fn idle(&self, dir: &Path, settle: Duration) -> Idle;
 }
 
-/// The real detector with the policy design 4.2 names: `IgnoreUnreadableOtherUid`.
+/// The real detector with the policy design 4.2 names, `IgnoreUnreadableOtherUid`, widened by
+/// FIX-3 to also ignore refused system agents (`IgnoreUnreadableOtherUidOrSystem`): on a real
+/// Mac own-uid system agents refuse the query, so the narrower policy never answers Yes.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemIdle;
 
 impl IdleCheck for SystemIdle {
     fn idle(&self, dir: &Path, settle: Duration) -> Idle {
-        is_idle_with_policy(dir, settle, IdlePolicy::IgnoreUnreadableOtherUid)
+        is_idle_with_policy(dir, settle, IdlePolicy::IgnoreUnreadableOtherUidOrSystem)
     }
 }
 
@@ -950,4 +952,27 @@ pub const SUPPORTED: [PmKind; 2] = [PmKind::Npm, PmKind::YarnClassic];
 /// The set of dot-entry names this engine knows, for tests.
 pub fn known_dot_entries() -> BTreeSet<&'static str> {
     KNOWN_DOT_ENTRIES.into_iter().collect()
+}
+
+#[cfg(test)]
+mod system_idle_tests {
+    use super::*;
+
+    /// FIX-3: the real scan, no injected answer. On a Mac whose own-uid system agents refuse
+    /// the descriptor query, the narrower policy answered Unknown for every directory and no
+    /// seed was ever captured.
+    #[test]
+    fn system_idle_judges_a_quiet_directory_idle_on_this_host() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut last = SystemIdle.idle(tmp.path(), Duration::ZERO);
+        // Another test's forked child can briefly hold a descriptor; poll like the idle tests.
+        for _ in 0..200 {
+            if last == Idle::Yes {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            last = SystemIdle.idle(tmp.path(), Duration::ZERO);
+        }
+        assert_eq!(last, Idle::Yes);
+    }
 }
