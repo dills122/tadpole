@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 use treepool_core::types::{Coverage, PendingReason, RepoId};
 
 use crate::marker::{self, Marker};
+use crate::reconcile::MANAGED_MARKER;
 use crate::registry::{Registry, RegistryError, RepoRecord};
 
 /// Why a repository cannot be left right now.
@@ -173,13 +174,36 @@ fn busy_reasons(repo: &RepoRecord, worktrees: &[crate::registry::WorktreeRecord]
             Coverage::Pending {
                 reason: PendingReason::WriterActive,
             } => out.push(Busy::WriterActive(w.path.clone())),
+            // The stored row is only as new as the last reconcile pass: a pass that saw the
+            // creation mid-flight leaves `OperationInProgress` until the next one. A
+            // creation that has finished since wrote its managed marker and removed its
+            // operation record, and the record is checked above, so the marker says the
+            // row is stale. Not busy (#158).
             Coverage::Pending {
                 reason: PendingReason::OperationInProgress,
-            } => out.push(Busy::OperationInProgress(w.path.clone())),
+            } if !creation_finished(&repo.common_dir, &w.admin_id) => {
+                out.push(Busy::OperationInProgress(w.path.clone()));
+            }
             _ => {}
         }
     }
     out
+}
+
+/// Whether the worktree's admin directory holds the marker the clone backend writes as it
+/// finishes a creation. Unreadable or no admin directory (the primary checkout) is `false`:
+/// when in doubt the worktree stays busy.
+fn creation_finished(common: &Path, admin_id: &str) -> bool {
+    let mut parts = Path::new(admin_id).components();
+    match (parts.next(), parts.next()) {
+        (Some(std::path::Component::Normal(_)), None) => {}
+        _ => return false,
+    }
+    common
+        .join("worktrees")
+        .join(admin_id)
+        .join(MANAGED_MARKER)
+        .is_file()
 }
 
 fn state_dir(common: &Path) -> PathBuf {
@@ -541,6 +565,79 @@ mod tests {
             assert_eq!(marker::read(&repo.common_dir), Some(Marker::Enabled));
             assert_eq!((snapshot(&main), snapshot(&wt)), before);
         }
+    }
+
+    /// #158: the registry row says `OperationInProgress` from a pass that saw the creation
+    /// mid-flight, and stays so until the next pass. If the creation has finished since (the
+    /// managed marker is there and no operation record is left) the row is stale: release
+    /// must not call the worktree busy because of it. Red before the busy check read the
+    /// marker. [measured]
+    #[test]
+    fn a_creation_that_finished_after_the_row_was_written_does_not_block_leaving() {
+        let sb = Sandbox::new();
+        let (main, _wt) = sb.repo_with_worktree();
+        let mut reg = sb.registry();
+        let repo = sb.enroll(&mut reg, &main);
+        set_coverage(
+            &mut reg,
+            &repo.id,
+            Coverage::Pending {
+                reason: PendingReason::OperationInProgress,
+            },
+        );
+        let linked: Vec<_> = reg
+            .worktrees(&repo.id)
+            .unwrap()
+            .into_iter()
+            .filter(|w| !w.admin_id.is_empty())
+            .collect();
+        assert_eq!(linked.len(), 1);
+        fs::write(
+            repo.common_dir
+                .join("worktrees")
+                .join(&linked[0].admin_id)
+                .join(MANAGED_MARKER),
+            "backend=clone\nop=op_1\n",
+        )
+        .unwrap();
+
+        leave(&mut reg, &repo.id, false).expect("a finished creation is not busy");
+        assert!(reg.repo(&repo.id).unwrap().is_none());
+    }
+
+    /// The same stale row with an operation record still on disk is a creation that has not
+    /// finished: refused as `CreationUnfinished`, the record is the evidence.
+    #[test]
+    fn a_marker_does_not_hide_an_operation_record_that_is_still_there() {
+        let sb = Sandbox::new();
+        let (main, _wt) = sb.repo_with_worktree();
+        let mut reg = sb.registry();
+        let repo = sb.enroll(&mut reg, &main);
+        set_coverage(
+            &mut reg,
+            &repo.id,
+            Coverage::Pending {
+                reason: PendingReason::OperationInProgress,
+            },
+        );
+        for w in reg.worktrees(&repo.id).unwrap() {
+            if !w.admin_id.is_empty() {
+                fs::write(
+                    repo.common_dir
+                        .join("worktrees")
+                        .join(&w.admin_id)
+                        .join(MANAGED_MARKER),
+                    "backend=clone\nop=op_1\n",
+                )
+                .unwrap();
+            }
+        }
+        let ops = repo.common_dir.join("treepool/ops");
+        fs::create_dir_all(&ops).unwrap();
+        fs::write(ops.join("op_1"), "record").unwrap();
+
+        let err = leave(&mut reg, &repo.id, false).expect_err("busy");
+        assert!(matches!(&err, LeaveError::Busy(w) if w == &[Busy::CreationUnfinished]));
     }
 
     #[test]
