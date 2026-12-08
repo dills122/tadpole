@@ -5,6 +5,7 @@ mod adopt;
 mod cleanup;
 mod collect;
 mod coverage;
+mod deps_report;
 #[allow(dead_code)] // confirm_move and allows_new_work are not exposed over RPC yet.
 mod enroll;
 mod force;

@@ -6,6 +6,7 @@
 mod args;
 mod client;
 mod commands;
+mod deps;
 mod error;
 mod render;
 mod service;
@@ -71,6 +72,7 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
         Command::Release { repo, purge, yes } => {
             commands::release(&client, repo.as_deref(), *purge, *yes, ask)
         }
+        Command::DepsStatus { path } => deps::status(path.as_deref(), std::time::SystemTime::now()),
         Command::Status => commands::status(&client),
         Command::Inventory { repo } => commands::inventory(&client, repo.as_deref()),
         Command::Coverage => commands::coverage(&client),

@@ -21,6 +21,9 @@ commands:
                        (`conflicts/`, `swap/`) or unfinished operations are in it. Asks first; add --yes to skip the question.
                        Never deletes worktrees or the repository itself.
   coverage             Show which launchers and worktrees Tadpole saw, and what it handed to Git.
+  deps status [<path>] Show Tadpole's dependency seeds for the repository containing <path>
+                       (default: here): count, size, age, what was done or refused, and the
+                       command that removes them. Reads only; works without the service.
   doctor               Check the shim, the service and the repository markers; say what to fix.
     --shim-dir <dir>   Also check the shim installed in <dir> (default: look along PATH).
   shim install --dir <dir>
@@ -74,6 +77,9 @@ pub enum Command {
     Coverage,
     Doctor {
         shim_dir: Option<String>,
+    },
+    DepsStatus {
+        path: Option<String>,
     },
     ShimInstall {
         dir: String,
@@ -243,6 +249,18 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             Ok(make(Command::Doctor { shim_dir }))
         }
         "help" => no_args(Command::Help, &rest),
+        "deps" => {
+            only(&[])?;
+            match rest.as_slice() {
+                [sub] if sub == "status" => Ok(make(Command::DepsStatus { path: None })),
+                [sub, path] if sub == "status" => Ok(make(Command::DepsStatus {
+                    path: Some(path.clone()),
+                })),
+                _ => Err(CliError::Usage(
+                    "Use `treepool deps status [<path>]`.".into(),
+                )),
+            }
+        }
         "shim" => {
             only(&["--dir", "--shim"])?;
             match rest.as_slice() {
@@ -419,5 +437,23 @@ mod tests {
         );
         assert_eq!(p(&["coverage"]).unwrap().command, Command::Coverage);
         assert!(p(&["coverage", "x"]).is_err());
+    }
+
+    #[test]
+    fn deps_status() {
+        assert_eq!(
+            p(&["deps", "status"]).unwrap().command,
+            Command::DepsStatus { path: None }
+        );
+        assert_eq!(
+            p(&["deps", "status", "/r", "--json"]).unwrap().command,
+            Command::DepsStatus {
+                path: Some("/r".into())
+            }
+        );
+        assert!(p(&["deps"]).is_err());
+        assert!(p(&["deps", "remove"]).is_err());
+        assert!(p(&["deps", "status", "a", "b"]).is_err());
+        assert!(p(&["deps", "status", "--purge"]).is_err());
     }
 }
