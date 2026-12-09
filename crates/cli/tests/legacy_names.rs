@@ -143,3 +143,57 @@ fn the_banner_and_help_name_only_tadpole() {
         assert!(!text.to_lowercase().contains("treepool"), "{text}");
     }
 }
+
+#[test]
+fn doctor_explains_a_refused_start_without_the_service_running() {
+    // Both the new and the older data folder hold state: the daemon will not start (one line
+    // in its log) and `doctor` says the same without needing the daemon.
+    let tmp = tempfile::Builder::new()
+        .prefix("t")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let app = tmp.path().join("Library/Application Support");
+    let (old, new) = (app.join("Treepool"), app.join("Tadpole")); // legacy-name: the older data folder
+    for d in [&old, &new] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("registry.db"), "x").unwrap();
+    }
+    let socket = new.join("tadpole.sock");
+    let (code, text) = run(
+        &["--json", "--socket", socket.to_str().unwrap(), "doctor"],
+        &[],
+    );
+    assert_ne!(code, 0, "{text}");
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    let state = doc["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "state")
+        .unwrap_or_else(|| panic!("no state check: {text}"));
+    assert_eq!(state["status"], "fail");
+    assert!(
+        state["detail"].as_str().unwrap().contains("will not start"),
+        "{state}"
+    );
+    assert!(
+        !state["detail"].as_str().unwrap().contains('\n'),
+        "one line"
+    );
+
+    // Only an older folder (the service will move it itself): nothing to report.
+    std::fs::remove_file(new.join("registry.db")).unwrap();
+    let (_, text) = run(
+        &["--json", "--socket", socket.to_str().unwrap(), "doctor"],
+        &[],
+    );
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    assert!(
+        doc["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["name"] != "state"),
+        "{text}"
+    );
+}

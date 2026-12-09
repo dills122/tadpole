@@ -575,6 +575,35 @@ fn doctor_output(
     }
 }
 
+/// Both the new and the older per-user data folder hold state: the service refuses to start
+/// (it never opens a fresh registry while an old one exists) and `tadpole doctor` says why,
+/// reading only the two folders. Not a check at all when the socket is not in the default
+/// folder or when there is nothing older next to it.
+fn unmoved_service_dir_check(socket: &std::path::Path) -> Option<Check> {
+    let new = socket.parent()?;
+    if new.file_name()? != "Tadpole" {
+        return None;
+    }
+    let old = new.parent()?.join("Treepool"); // legacy-name: the data folder before the rename
+    let has_state = |d: &std::path::Path| {
+        ["registry.db", "installed_at", "epochs.json"]
+            .iter()
+            .any(|f| std::fs::symlink_metadata(d.join(f)).is_ok())
+    };
+    let old_meta = std::fs::symlink_metadata(&old).ok()?;
+    if old_meta.is_dir() && !has_state(new) {
+        return None; // the service moves it by itself at its next start
+    }
+    Some(Check::fail(
+        "state",
+        format!(
+            "the service will not start: the older data folder {} and the new one {} both exist and neither was touched. Look at both, keep the one you want and move the other aside by hand.",
+            old.display(),
+            new.display()
+        ),
+    ))
+}
+
 pub fn doctor(
     client: &Client,
     path: Option<&std::ffi::OsStr>,
@@ -608,6 +637,9 @@ pub fn doctor(
                 status: "fail",
                 detail: e.human(),
             }];
+            // Also without the service: a start refused because the old data folder was not
+            // moved (R1 change request 3, rule 6; 7.5) is explained here, in one line.
+            checks.extend(unmoved_service_dir_check(client.socket()));
             checks.extend(crate::shim::doctor_checks(path, shim_dir));
             return Ok(finish(checks, code, false));
         }

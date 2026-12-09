@@ -459,6 +459,10 @@ fn a_new_directory_that_already_holds_a_registry_is_never_merged_and_the_daemon_
         Err(e) => e,
     };
     assert!(!err.contains('\n'), "one line: {err}");
+    assert!(
+        err.contains("not starting"),
+        "the line the daemon logs: {err}"
+    );
     assert_eq!(
         (tree(&h.old()), tree(&h.new_dir())),
         (old_before, new_before)
