@@ -115,11 +115,13 @@ fn dry_run_json_lists_the_steps_in_order() {
         [
             "preflight",
             "manifest",
+            "upgrade-prep",
             "binaries",
             "shim",
             "path-line",
             "service-login",
             "service",
+            "upgrade-verify",
             "enrol",
             "selftest",
             "app",

@@ -106,7 +106,13 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
             let agents = agent_env();
             let services = setup::RealServices { env: &agents };
             let enroller = setup::RealEnroller { client: &client };
-            let mut ctx = setup::Ctx::real(&host, &services, &enroller, flags.clone());
+            let upgrader = setup::RealUpgrader {
+                client: &client,
+                home: std::env::var_os("HOME")
+                    .filter(|h| !h.is_empty())
+                    .map(PathBuf::from),
+            };
+            let mut ctx = setup::Ctx::real(&host, &services, &enroller, &upgrader, flags.clone());
             let opts = setup::Options {
                 dry_run: *dry_run,
                 yes: *yes,

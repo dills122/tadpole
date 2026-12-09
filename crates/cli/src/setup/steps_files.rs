@@ -19,18 +19,18 @@ fn problem(what: impl Into<String>, fix: impl Into<String>) -> Problem {
     }
 }
 
-fn sha_of(path: &Path) -> Option<String> {
+pub(super) fn sha_of(path: &Path) -> Option<String> {
     fs::read(path).ok().map(|b| sha256::hex(&b))
 }
 
-fn is_executable_file(path: &Path) -> bool {
+pub(super) fn is_executable_file(path: &Path) -> bool {
     fs::metadata(path)
         .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         .unwrap_or(false)
 }
 
 /// The folder the programs are copied from: `--from`, else the folder this program runs from.
-fn source_dir(ctx: &Ctx<'_>) -> Result<PathBuf, Problem> {
+pub(super) fn source_dir(ctx: &Ctx<'_>) -> Result<PathBuf, Problem> {
     match (&ctx.flags.from, &ctx.exe_dir) {
         (Some(d), _) => {
             let p = PathBuf::from(d);
@@ -82,7 +82,7 @@ fn check_target(ctx: &Ctx<'_>, path: &Path) -> Result<(), Problem> {
 }
 
 /// Record `path` with its checksum, replacing an older entry for the same path.
-fn record(ctx: &mut Ctx<'_>, path: &Path) -> Result<(), Problem> {
+pub(super) fn record(ctx: &mut Ctx<'_>, path: &Path) -> Result<(), Problem> {
     let sha = sha_of(path).ok_or_else(|| {
         problem(
             format!("Cannot read {} back.", ctx.tilde(path)),
@@ -98,7 +98,7 @@ fn record(ctx: &mut Ctx<'_>, path: &Path) -> Result<(), Problem> {
     Ok(())
 }
 
-fn recorded_sha<'a>(ctx: &'a Ctx<'_>, path: &Path) -> Option<&'a str> {
+pub(super) fn recorded_sha<'a>(ctx: &'a Ctx<'_>, path: &Path) -> Option<&'a str> {
     let key = path.display().to_string();
     ctx.manifest
         .files
@@ -108,7 +108,7 @@ fn recorded_sha<'a>(ctx: &'a Ctx<'_>, path: &Path) -> Option<&'a str> {
 }
 
 /// Copy `src` to `dst` through a temporary name next to it: write, read back, compare, rename.
-fn copy_checked(src: &Path, dst: &Path, mode: u32) -> Result<(), String> {
+pub(super) fn copy_checked(src: &Path, dst: &Path, mode: u32) -> Result<(), String> {
     let bytes = fs::read(src).map_err(|e| format!("Cannot read {}: {e}.", src.display()))?;
     let want = sha256::hex(&bytes);
     let dir = dst.parent().ok_or("no folder to copy into")?;

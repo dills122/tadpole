@@ -146,6 +146,9 @@ or is a link (it is never overwritten).
                      repository you are standing in and never searches your folders.
   --self-test        Make a throwaway repository in the temporary folder, create one worktree through the
                      shim, check it was made the fast way, delete everything. Touches none of your repositories.
+  --rollback         Put the one previous version back (kept in ~/.tadpole/previous by the last upgrade), start
+                     it, and restore the service's saved state only if the old version cannot start without it.
+                     Combine only with --yes or --dry-run.
   --from <dir>       The folder holding tadpole, tadpoled and the shim (default: where this program is).
   --app <path>       Where Tadpole.app is (default: the app this program is inside, else ~/.tadpole/Tadpole.app).
   --git <path>       The real Git for the shim to pin (default: the first real Git on PATH; kept once chosen).
@@ -385,12 +388,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             "--yes" | "-y" => yes = true,
             "--paths" => paths = true,
             "--add-path-line" | "--login-service" | "--login-app" | "--no-service"
-            | "--self-test" => {
+            | "--self-test" | "--rollback" => {
                 let (name, slot): (&'static str, &mut bool) = match arg.as_str() {
                     "--add-path-line" => ("--add-path-line", &mut setup.add_path_line),
                     "--login-service" => ("--login-service", &mut setup.login_service),
                     "--login-app" => ("--login-app", &mut setup.login_app),
                     "--self-test" => ("--self-test", &mut setup.self_test),
+                    "--rollback" => ("--rollback", &mut setup.rollback),
                     _ => ("--no-service", &mut setup.no_service),
                 };
                 *slot = true;

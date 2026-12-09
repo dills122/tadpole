@@ -1002,6 +1002,7 @@ pub fn doctor(
             // moved (R1 change request 3, rule 6; 7.5) is explained here, in one line.
             checks.extend(unmoved_service_dir_check(client.socket()));
             checks.extend(crate::shim::doctor_checks(path, shim_dir));
+            checks.extend(programs_check(probe.home.as_deref()));
             return Ok(finish(checks, code, false));
         }
         Err(e) => return Err(e),
@@ -1186,6 +1187,7 @@ pub fn doctor(
         ));
     }
     checks.extend(crate::shim::doctor_checks(path, shim_dir));
+    checks.extend(programs_check(probe.home.as_deref()));
     let code = if checks.iter().all(|c| c.status == "pass") {
         exit::OK
     } else {
@@ -1235,6 +1237,11 @@ fn marker_check(repos: &[Value]) -> Check {
 /// the repository's own records, so it works with the service in any state. Tadpole
 /// settles such a creation by itself; this says so, says what stopped it and says
 /// how to have it done now.
+/// A look-at-it line when the installed programs differ from the ones in the app (#259).
+fn programs_check(home: Option<&Path>) -> Option<Check> {
+    crate::setup::upgrade::programs_differ(home?).map(|detail| Check::warn("programs", detail))
+}
+
 fn unfinished_check(repos: &[Value]) -> Check {
     let mut lines = Vec::new();
     let mut checked = 0;
