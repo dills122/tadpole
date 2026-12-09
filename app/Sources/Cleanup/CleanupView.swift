@@ -89,7 +89,7 @@ public struct CleanupToolbarItems: View {
         // and room before the window's own buttons (issue #478).
         HStack(spacing: CleanupToolbarMetrics.gap) {
             Text(p.toolbarSummary).font(UIType.font(.callout)).foregroundStyle(.secondary)
-                .lineLimit(1).fixedSize()
+                .fixedSize()
             Button("Clear") { model.clearSelection() }
                 .disabled(!p.canReview || model.phase != .list)
             Button("Review removal…") { Task { await model.review() } }
@@ -292,7 +292,7 @@ struct CleanupRowView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             Text(row.branchText).font(UIType.font(.body)).uiPathTail()
                 .frame(width: CleanupColumns.branch, alignment: .leading).help(row.branchText)
-            Text(row.sizeText).font(UIType.font(.body)).uiNumeric().lineLimit(1)
+            Text(row.sizeText).font(UIType.font(.body)).uiNumeric()
                 .foregroundStyle(row.sizeBytes == nil ? .secondary : .primary)
                 .frame(width: CleanupColumns.size, alignment: .trailing).help(row.sizeHelp)
             Text(row.lastActiveText).font(UIType.font(.body)).uiWrapping()
