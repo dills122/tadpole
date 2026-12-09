@@ -8,7 +8,8 @@
 #   --bin-dir DIR   the folder holding tadpole, tadpoled and git (the shim), as cargo builds them
 #                   (default: build with `cargo build --release`, then target/release)
 #   --app PATH      also rehearse the programs inside this Tadpole.app (Contents/Helpers) on a
-#                   second throwaway home: setup, service, uninstall
+#                   second throwaway home: setup, service, uninstall. The bundle is COPIED into the
+#                   scratch folder first, so a real, running Tadpole app is never asked to quit.
 #   --dmg FILE      also run scripts/verify-release.sh on this image (without its smoke test)
 #   --keep          leave the scratch folder for inspection (and say where it is)
 #
@@ -104,7 +105,7 @@ cleanup() {
         done
     done
     # Anything still running from the scratch folder (the path is unique to this run).
-    pkill -f "$ROOT/" >/dev/null 2>&1 || true
+    pkill -f -- "$(printf '%s/' "$ROOT" | sed 's/[][\.*^$]/\\&/g')" >/dev/null 2>&1 || true
     if [ "$KEEP" = 1 ]; then echo "==> Kept $ROOT (remove it yourself: rm -rf '$ROOT')"; else safe_rm_rf "$ROOT"; fi
     exit "$status"
 }
@@ -211,11 +212,19 @@ fi
 
 # 9. the programs inside Tadpole.app, on a second throwaway home
 if [ -n "$APP" ]; then
+    # Work on a COPY inside the scratch folder. Setup records the bundle it finds, and uninstall
+    # then asks that bundle to quit (pgrep and osascript, which do not depend on HOME); with the
+    # owner's real app that would quit a running app of the real account.
+    APP_COPY="$ROOT/Tadpole.app"
+    ditto "$APP" "$APP_COPY" || die "cannot copy $APP"
+    APP="$APP_COPY"
     H="$APP/Contents/Helpers"
     run "$HOME_B" "$H/tadpole" setup --yes --from "$H" >"$L/app-setup.log" 2>&1; rc=$?
     IB="$HOME_B/.tadpole"
     if [ "$rc" = 0 ] && [ "$(sha "$IB/bin/tadpole")" = "$(sha "$H/tadpole")" ] && [ "$(sha "$IB/bin/tadpoled")" = "$(sha "$H/tadpoled")" ]; then pass "setup from the app's Contents/Helpers copies the programs"; else fail "setup from the app's Contents/Helpers copies the programs" "exit $rc"; fi
     [ -x "$IB/shimbin/git" ] && [ "$(sha "$IB/shimbin/git")" = "$(sha "$H/tadpole-git-shim")" ] && pass "the shim in the app (tadpole-git-shim) is installed as git in shimbin" || fail "the shim in the app (tadpole-git-shim) is installed as git in shimbin"
+    recorded="$(sed -n 's/.*"app_path": *"\([^"]*\)".*/\1/p' "$IB/install.json" 2>/dev/null | head -1)"
+    case "$recorded" in "$ROOT"/*) pass "the app was copied into the scratch folder first, and setup recorded only that copy" ;; *) fail "the app was copied into the scratch folder first, and setup recorded only that copy" "recorded: ${recorded:-nothing}" ;; esac
     running "$HOME_B" "$IB/bin/tadpole" && pass "the service started from the app's programs is running" || fail "the service started from the app's programs is running"
     if run "$HOME_B" "$IB/bin/tadpole" uninstall --help 2>&1 | grep -q '^tadpole uninstall'; then
         cp "$IB/bin/tadpole" "$ROOT/tadpole-app-uninstall"

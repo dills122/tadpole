@@ -31,18 +31,27 @@ if [ "$(uname -s)" != "Darwin" ]; then echo "SKIP: needs macOS"; exit 0; fi
 # /private/tmp, and a BSD `find /tmp` does not follow it, so such a search would always find nothing.
 scratch_of() { sed -n 's|^==> Rehearsing on \(.*\)/home .*|\1|p' "$1" | head -1; }
 
-# 1. Refusals.
-if "$REHEARSE" --scratch-root "$ROOT" --bin-dir "$D" >"$D/o1" 2>&1; then bad "a scratch root inside a Git work tree is refused"; else ok "a scratch root inside a Git work tree is refused"; fi
-if "$REHEARSE" --scratch-root "$D/none" --bin-dir "$D" >"$D/o2" 2>&1; then bad "a scratch root that does not exist is refused"; else ok "a scratch root that does not exist is refused"; fi
-if "$REHEARSE" --bin-dir "$D/none" >"$D/o3" 2>&1; then bad "a missing --bin-dir is refused"; else ok "a missing --bin-dir is refused"; fi
+# Programs that do nothing, so the "programs are there" check passes and a refusal under test is
+# the only thing that can stop the script (otherwise "missing tadpole" would stop it first and the
+# refusal would never be reached).
+mkdir -p "$D/stubs"
+for f in tadpole tadpoled git; do printf '#!/bin/sh\nexit 0\n' > "$D/stubs/$f"; chmod 755 "$D/stubs/$f"; done
+
+# 1. Refusals: exit 2 and the reason is the right one.
+refused() { # refused <description> <expected text> <args...>
+    local d="$1" want="$2"; shift 2
+    "$REHEARSE" "$@" >"$D/refuse.log" 2>&1; local rc=$?
+    if [ "$rc" = 2 ] && grep -q -- "$want" "$D/refuse.log"; then ok "$d"; else bad "$d (exit $rc, wanted 2 and '$want')"; sed 's/^/  | /' "$D/refuse.log" >&2; fi
+}
+refused "a scratch root inside a Git work tree is refused" "inside a Git work tree" --scratch-root "$ROOT" --bin-dir "$D/stubs"
+refused "a scratch root that does not exist is refused" "not a directory" --scratch-root "$D/none" --bin-dir "$D/stubs"
+refused "a missing --bin-dir is refused" "--bin-dir does not exist" --bin-dir "$D/none"
 mkdir -p "$D/empty"
-if "$REHEARSE" --bin-dir "$D/empty" >"$D/o4" 2>&1; then bad "a --bin-dir without the programs is refused"; else ok "a --bin-dir without the programs is refused"; fi
-if "$REHEARSE" --app "$D/nope.app" --bin-dir "$D/empty" >"$D/o5" 2>&1; then bad "a missing --app is refused"; else ok "a missing --app is refused"; fi
+refused "a --bin-dir without the programs is refused" "missing .*/tadpole" --bin-dir "$D/empty"
+refused "a missing --app is refused" "no Contents/Helpers" --app "$D/nope.app" --bin-dir "$D/stubs"
 
 # 1b. Programs that do nothing must make the rehearsal FAIL (exit 1, FAIL in the table), and it
 # must still clean up after itself.
-mkdir -p "$D/stubs"
-for f in tadpole tadpoled git; do printf '#!/bin/sh\nexit 0\n' > "$D/stubs/$f"; chmod 755 "$D/stubs/$f"; done
 "$REHEARSE" --bin-dir "$D/stubs" >"$D/stub.log" 2>&1; rc=$?
 if [ "$rc" = 1 ] && grep -q '^  FAIL ' "$D/stub.log"; then ok "programs that do nothing fail the rehearsal (exit 1, FAIL in the table)"; else bad "programs that do nothing fail the rehearsal (exit $rc)"; tail -15 "$D/stub.log" >&2; fi
 S="$(scratch_of "$D/stub.log")"
@@ -66,6 +75,13 @@ if [ -x "$BIN/tadpole" ] && [ -x "$BIN/tadpoled" ] && [ -x "$BIN/git" ]; then
     S="$(scratch_of "$D/full.log")"
     if [ -n "$S" ] && [ ! -e "$S" ]; then ok "the scratch folder is removed"; else bad "the scratch folder is removed (${S:-no scratch folder named in the output})"; fi
     if pgrep -f 'tadpole-rehearse\.' >/dev/null 2>&1; then bad "no program from the rehearsal is left running"; else ok "no program from the rehearsal is left running"; fi
+    # --app: the bundle is copied into the scratch folder first, so setup records, and uninstall
+    # may quit, only that copy and never a real app of the same path that is running.
+    mkdir -p "$D/Fake.app/Contents/Helpers"
+    cp "$BIN/tadpole" "$BIN/tadpoled" "$D/Fake.app/Contents/Helpers/"; cp "$BIN/git" "$D/Fake.app/Contents/Helpers/tadpole-git-shim"
+    "$REHEARSE" --bin-dir "$BIN" --app "$D/Fake.app" >"$D/app.log" 2>&1; rc=$?
+    if [ "$rc" = 0 ] && grep -q '^  *PASS  the app was copied into the scratch folder' "$D/app.log"; then ok "--app works from a copy inside the scratch folder"; else bad "--app works from a copy inside the scratch folder (exit $rc)"; tail -12 "$D/app.log" >&2; fi
+    if grep -q '^  *PASS  setup from the app' "$D/app.log"; then ok "the table shows the app steps passing"; else bad "the table shows the app steps passing"; fi
 else
     echo "SKIP: full rehearsal: no built programs in $BIN (cargo build --release -p tadpole-cli -p tadpole-daemon -p tadpole-git-shim, or set TADPOLE_BIN_DIR)"
 fi
