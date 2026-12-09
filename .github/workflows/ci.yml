@@ -33,7 +33,8 @@ concurrency:
 # its subcommands (fmt | rust <tiers> | swift), and `scripts/check.sh` with no
 # argument runs everything for local use. The rust tests are tiered (docs/ci.md,
 # "Test tiers"): a PR runs the fast tier, plus the clone-path correctness tier
-# when it touches the clone path; a push to main and the nightly run all tiers.
+# when it touches the clone path; a push to main runs every tier but `measure`, and the
+# nightly and a manual run run all of them.
 #
 # Pull requests run only the cheap ubuntu jobs (`changes` and `fmt`): GitHub's
 # free macOS pool starves, so no macOS job is required on a PR. The macOS jobs
@@ -147,6 +148,11 @@ jobs:
               tiers="fast clone"
               ;;
             esac
+          elif [ "$EVENT_NAME" = "push" ]; then
+            # Every tier except `measure`: the tests of that tier read what the runner's disk
+            # did, so a push to main must not go red from them (#459). The nightly and a manual
+            # run still run it.
+            tiers="fast clone extended"
           else
             tiers=all
           fi
@@ -215,7 +221,7 @@ jobs:
         env:
           TIERS: ${{ needs.changes.outputs.tiers }}
         run: |
-          # TIERS is "fast", "fast clone" or "all": deliberately split into words.
+          # TIERS is "fast", "fast clone", "fast clone extended" or "all": deliberately split into words.
           # shellcheck disable=SC2086
           scripts/check.sh rust $TIERS
 

@@ -9,8 +9,9 @@
 #   scripts/check.sh fmt          cargo fmt --check
 #   scripts/check.sh rust [tier...]
 #                                 the Rust gate for the named test tiers (default: all).
-#                                 Tiers: fast, clone, extended; `slow` is clone + extended,
-#                                 `all` is every tier. Clippy runs when `fast` is among them.
+#                                 Tiers: fast, clone, extended, measure; `slow` is clone + extended,
+#                                 `all` is every tier (measure included). Clippy runs when `fast`
+#                                 is among them.
 #   scripts/check.sh swift        swift build, then swift test (app/)
 #   scripts/check.sh tiers        check that every test runs in exactly one tier, and that every
 #                                 library and binary is in the table (a missing one fails)
@@ -22,6 +23,9 @@
 #   clone     clone-path correctness suites; runs on a pull request that touches the clone
 #             path, and on every push to main and nightly
 #   extended  measurement harnesses and evidence-only suites; main and nightly only
+#   measure   tests whose result depends on what the runner's disk or scheduler does (free-space
+#             deltas of a real image); nightly and manual runs only, never a push to main or a
+#             pull request, so a runner's noise cannot turn `check` on main red (#459)
 #
 # Plain `cargo test --workspace` still runs every test (nothing is ignored), so a developer
 # who never uses this script loses nothing. CI chooses the tiers per event.
@@ -196,8 +200,8 @@ check_tiers() {
     # Well-formed lines.
     if ! awk '
         /^[[:space:]]*$/ || /^#/ { next }
-        $1 == "target"   { if (NF != 4 || $4 !~ /^(fast|clone|extended)$/) { print "bad target line: " $0; bad = 1 } next }
-        $1 == "override" { if (NF != 3 || $2 !~ /^(fast|clone|extended)$/) { print "bad override line: " $0; bad = 1 } next }
+        $1 == "target"   { if (NF != 4 || $4 !~ /^(fast|clone|extended|measure)$/) { print "bad target line: " $0; bad = 1 } next }
+        $1 == "override" { if (NF != 3 || $2 !~ /^(fast|clone|extended|measure)$/) { print "bad override line: " $0; bad = 1 } next }
         { print "unrecognised line: " $0; bad = 1 }
         END { exit bad }
     ' "$TIERS_FILE" >&2; then
@@ -318,19 +322,20 @@ step_fmt() {
     run_step "cargo fmt --check" cargo fmt --check
 }
 
-# step_rust [tier...]: fast, clone, extended, slow (clone + extended), all.
+# step_rust [tier...]: fast, clone, extended, measure, slow (clone + extended), all.
 step_rust() {
-    local want_fast=0 want_clone=0 want_extended=0 t
+    local want_fast=0 want_clone=0 want_extended=0 want_measure=0 t
     if [ "$#" -eq 0 ]; then set -- all; fi
     for t in "$@"; do
         case "$t" in
         fast) want_fast=1 ;;
         clone) want_clone=1 ;;
         extended) want_extended=1 ;;
+        measure) want_measure=1 ;;
         slow) want_clone=1 want_extended=1 ;;
-        all) want_fast=1 want_clone=1 want_extended=1 ;;
+        all) want_fast=1 want_clone=1 want_extended=1 want_measure=1 ;;
         *)
-            echo "unknown test tier: $t (fast, clone, extended, slow, all)" >&2
+            echo "unknown test tier: $t (fast, clone, extended, measure, slow, all)" >&2
             exit 2
             ;;
         esac
@@ -351,6 +356,7 @@ step_rust() {
     fi
     if [ "$want_clone" = 1 ]; then run_tier clone; fi
     if [ "$want_extended" = 1 ]; then run_tier extended; fi
+    if [ "$want_measure" = 1 ]; then run_tier measure; fi
 }
 
 step_swift() {
