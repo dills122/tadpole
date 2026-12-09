@@ -290,6 +290,35 @@ final class CleanupScreenModelTests: XCTestCase {
     }
 }
 
+/// Issue #327: a screen paints at once from the last result and refreshes in the background.
+@MainActor
+final class CleanupSeedTests: XCTestCase {
+    func testASeededModelHasRowsBeforeAnythingIsAskedOfTheService() async throws {
+        let first = CleanupModel(repoId: nil, performer: try FakePerformer())
+        await first.refresh()
+        let snapshot = try XCTUnwrap(first.candidatesSnapshot)
+        let p = try FakePerformer()
+        let second = CleanupModel(repoId: nil, performer: p)
+        second.seed(snapshot)
+        XCTAssertTrue(second.hasLoaded)
+        XCTAssertEqual(second.presentation.groups.map(\.title), ["Ready to remove", "Needs review"])
+        XCTAssertEqual(p.calls, [], "painted from the last result, nothing asked yet")
+        XCTAssertTrue(second.selection.isEmpty, "a selection is never carried over")
+        await second.refresh()
+        XCTAssertEqual(p.calls, ["candidates all"], "then the background refresh")
+    }
+
+    func testAFailedRefreshKeepsTheSeededRowsAndSaysSo() async throws {
+        let first = CleanupModel(repoId: nil, performer: try FakePerformer())
+        await first.refresh()
+        let m = CleanupModel(repoId: nil, performer: try FakePerformer(candidates: .failure(ClientError.notConnected)))
+        m.seed(try XCTUnwrap(first.candidatesSnapshot))
+        await m.refresh()
+        XCTAssertNotNil(m.loadError)
+        XCTAssertFalse(m.presentation.groups.isEmpty, "the old list stays")
+    }
+}
+
 /// A size the service has not measured is asked for again, a bounded number of times, then said to be unknown.
 @MainActor
 final class CleanupSizePollTests: XCTestCase {
@@ -335,5 +364,99 @@ final class CleanupSizePollTests: XCTestCase {
         m.sortBy(.lastActive)
         XCTAssertEqual(m.sort, CleanupSort(.lastActive, ascending: true))
         XCTAssertEqual(m.selection, ["wt_feat01"])
+    }
+}
+
+/// Review of #334: a list painted from the last time is marked as such and cannot be selected or reviewed until
+/// the first refresh lands; a snapshot is dropped when it may no longer be true (a failed refresh, a removal).
+@MainActor
+final class CleanupCachedListTests: XCTestCase {
+    func snapshot() async throws -> CandidatesResult {
+        let first = CleanupModel(repoId: nil, performer: try FakePerformer())
+        await first.refresh()
+        return try XCTUnwrap(first.candidatesSnapshot)
+    }
+
+    func testASeededListIsMarkedAndNothingCanBeSelectedOrReviewedUntilItRefreshes() async throws {
+        let p = try FakePerformer()
+        let m = CleanupModel(repoId: nil, performer: p)
+        m.seed(try await snapshot())
+        XCTAssertTrue(m.isFromLastTime)
+        XCTAssertTrue(m.presentation.groups.flatMap(\.rows).allSatisfy { !$0.selectable }, "no checkbox is live yet")
+        m.toggle("wt_feat01")
+        m.selectGroup(.readyToRemove)
+        XCTAssertTrue(m.selection.isEmpty)
+        await m.review()
+        XCTAssertEqual(p.calls, [], "no preview, nothing asked, from a list that may be old")
+        XCTAssertEqual(m.phase, .list)
+        await m.refresh()
+        XCTAssertFalse(m.isFromLastTime)
+        m.toggle("wt_feat01")
+        XCTAssertEqual(m.selection, ["wt_feat01"], "live once the service has answered")
+        XCTAssertTrue(m.presentation.groups.flatMap(\.rows).contains { $0.selectable })
+    }
+
+    func testAFailedFirstRefreshLeavesTheListMarkedAndUnselectable() async throws {
+        let m = CleanupModel(repoId: nil, performer: try FakePerformer(candidates: .failure(ClientError.notConnected)))
+        m.seed(try await snapshot())
+        await m.refresh()
+        XCTAssertTrue(m.isFromLastTime)
+        XCTAssertNotNil(m.loadError)
+        m.toggle("wt_feat01")
+        XCTAssertTrue(m.selection.isEmpty)
+        XCTAssertNil(m.candidatesSnapshot, "a list that could not be refreshed is not kept for next time")
+    }
+
+    func testTheSnapshotIsOnlyAListTheServiceJustAnswered() async throws {
+        let m = CleanupModel(repoId: nil, performer: try FakePerformer())
+        XCTAssertNil(m.candidatesSnapshot, "nothing loaded")
+        await m.refresh()
+        XCTAssertNotNil(m.candidatesSnapshot)
+        let seeded = CleanupModel(repoId: nil, performer: try FakePerformer())
+        seeded.seed(try await snapshot())
+        XCTAssertNil(seeded.candidatesSnapshot, "a seed is not passed on again until it has been refreshed")
+    }
+
+    func testARemovalDropsTheSnapshotUntilTheListIsReadAgain() async throws {
+        let p = try FakePerformer()
+        let m = CleanupModel(repoId: nil, performer: p)
+        await m.refresh()
+        m.toggle("wt_feat01")
+        await m.review()
+        await m.confirm()
+        XCTAssertNil(m.candidatesSnapshot, "the list in hand is from before the removal")
+        await m.dismissOutcome()
+        XCTAssertNotNil(m.candidatesSnapshot, "read again after the removal")
+    }
+
+    func testAFailedRefreshAfterARemovalKeepsTheSnapshotDropped() async throws {
+        let p = try FakePerformer()
+        let m = CleanupModel(repoId: nil, performer: p)
+        await m.refresh()
+        m.toggle("wt_feat01")
+        await m.review()
+        await m.confirm()
+        p.candidatesResult = .failure(ClientError.notConnected)
+        await m.dismissOutcome()
+        XCTAssertNil(m.candidatesSnapshot)
+    }
+
+    func testReviewStillAsksTheServiceForAFreshPreviewAfterTheRefresh() async throws {
+        let p = try FakePerformer()
+        let m = CleanupModel(repoId: nil, performer: p)
+        m.seed(try await snapshot())
+        await m.refresh()
+        m.toggle("wt_feat01")
+        await m.review()
+        XCTAssertEqual(p.calls.last, "remove wt_feat01 dry=true", "the preview comes from the service, never from the cached list")
+    }
+
+    func testASeedNeverOverwritesAListTheServiceAlreadyAnswered() async throws {
+        let m = CleanupModel(repoId: nil, performer: try FakePerformer(candidates: .success(try golden("cleanup.candidates") { r in
+            r["candidates"] = [[String: Any]](); r["combined_estimate_bytes"] = 0 })))
+        await m.refresh()
+        m.seed(try await snapshot())  // a late call
+        XCTAssertTrue(m.presentation.groups.isEmpty)
+        XCTAssertFalse(m.isFromLastTime)
     }
 }

@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 import TadpoleClient
 import TadpoleCleanup
+import TadpoleSpace
 import TadpoleRepos
 @testable import TadpoleApp
 
@@ -92,7 +93,8 @@ final class NoLaunchd: LaunchAgentRegistrar, @unchecked Sendable {
 /// repository list and a fake cleanup performer.
 @MainActor
 func makeWindowTestModel(
-    store: FirstLaunchStore = MemoryFirstLaunchStore(), emptyRepos: Bool? = nil, cleanup: CleanupPerformer? = nil
+    store: FirstLaunchStore = MemoryFirstLaunchStore(), emptyRepos: Bool? = nil, cleanup: CleanupPerformer? = nil,
+    space: SpaceSource? = nil
 ) -> AppModel {
     let client = DaemonClient(
         socketPath: NSTemporaryDirectory() + "tp-ui1-\(UInt32.random(in: 0..<999_999))/s.sock",
@@ -100,5 +102,48 @@ func makeWindowTestModel(
     return AppModel(
         client: client, registrar: NoLaunchd(), firstLaunch: store,
         repos: emptyRepos.map { ReposModel(source: FakeReposSource(empty: $0)) },
-        cleanupPerformer: cleanup)
+        cleanupPerformer: cleanup, spaceSource: space)
+}
+
+/// A cleanup performer the test steers: which list the next read answers (or that it fails), and what a real removal
+/// does. No daemon.
+final class ScriptedCleanupPerformer: CleanupPerformer, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _lists: [CandidatesResult]
+    private var _failNext = false
+    private(set) var dryRuns = 0
+    init(lists: [CandidatesResult]) { _lists = lists }
+    var failNext: Bool {
+        get { lock.withLock { _failNext } }
+        set { lock.withLock { _failNext = newValue } }
+    }
+
+    func candidates(repoId: String?) async throws -> CandidatesResult {
+        try lock.withLock {
+            if _failNext { throw ClientError.notConnected }
+            return _lists.count > 1 ? _lists.removeFirst() : _lists[0]
+        }
+    }
+
+    func remove(worktreeIds: [String], dryRun: Bool) async throws -> CleanupRemoveResult {
+        if dryRun { lock.withLock { dryRuns += 1 } }
+        return try goldenResult("cleanup.remove") { r in
+            r["dry_run"] = dryRun
+            r["skipped"] = []
+            r["failed"] = []
+        }
+    }
+}
+
+struct ScriptedSpaceSource: SpaceSource {
+    let lists: [[Worktree]]
+    private let box = Box()
+    final class Box: @unchecked Sendable { var n = 0; let lock = NSLock() }
+    init(lists: [[Worktree]]) { self.lists = lists }
+    func load(repoId: String) async throws -> [Worktree] {
+        box.lock.withLock { () -> [Worktree] in
+            defer { box.n += 1 }
+            return lists[min(box.n, lists.count - 1)]
+        }
+    }
 }

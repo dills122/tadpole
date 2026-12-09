@@ -67,14 +67,14 @@ public final class AppModel {
     init(
         client: DaemonClient, registrar: LaunchAgentRegistrar, firstLaunch: FirstLaunchStore,
         repos: ReposModel? = nil, cleanupPerformer: CleanupPerformer? = nil,
-        loginItem: LoginItemControl = UnavailableLoginItem()
+        loginItem: LoginItemControl = UnavailableLoginItem(), spaceSource: SpaceSource? = nil
     ) {
         self.client = client
         self.registrar = registrar
         self.firstLaunch = firstLaunch
         self.firstLaunchDecided = firstLaunch.hasDecided
         self.cleanupPerformer = cleanupPerformer
-        self.workspace = WindowWorkspace(client: client, cleanupPerformer: cleanupPerformer, loginItem: loginItem)
+        self.workspace = WindowWorkspace(client: client, cleanupPerformer: cleanupPerformer, spaceSource: spaceSource, loginItem: loginItem)
         self.repos = repos ?? ReposModel(
             source: DaemonReposSource(client: client), actions: DaemonRepoActions(client: client))
         self.repoDialog = RepoDialogModel(
@@ -210,6 +210,8 @@ public final class AppModel {
 
     /// After a dialog closes the lists are read again, whether or not anything changed.
     public func dialogClosed() async {
+        // A removal, pause or unenroll may have changed what a kept list says.
+        workspace.dropSnapshots()
         await repos.refresh()
         await workspace.refresh()
         await refreshStatus()

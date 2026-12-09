@@ -2,6 +2,7 @@ import XCTest
 import TadpoleCleanup
 import TadpoleClient
 import TadpoleRepos
+import TadpoleSpace
 @testable import TadpoleApp
 
 /// `AppModel` navigation for the main window (UI-1): sections, deep links, the lock during a
@@ -277,5 +278,125 @@ final class MainWindowNavigationTests: XCTestCase {
         XCTAssertFalse(UserDefaultsFirstLaunchStore(defaults: defaults).hasDecided)
         UserDefaultsFirstLaunchStore(defaults: defaults).markDecided()
         XCTAssertTrue(UserDefaultsFirstLaunchStore(defaults: defaults).hasDecided)
+    }
+}
+
+/// Issue #327: switching screens does not start the next one empty.
+@MainActor
+final class CachedFirstPaintTests: XCTestCase {
+    func testCleanupComesBackFromTheLastResultAtOnce() async throws {
+        let model = makeWindowTestModel(cleanup: GatedCleanupPerformer())
+        await model.openRepository("repo_a", section: .cleanup)
+        let first = try XCTUnwrap(model.workspace.cleanup)
+        XCTAssertTrue(first.hasLoaded)
+        XCTAssertTrue(model.navigate(to: .worktrees))
+        XCTAssertNil(model.workspace.cleanup, "the screen is closed")
+        XCTAssertTrue(model.navigate(to: .cleanup))
+        let again = try XCTUnwrap(model.workspace.cleanup)
+        XCTAssertFalse(again === first)
+        XCTAssertTrue(again.hasLoaded, "first paint from the last result, before the refresh answers")
+        XCTAssertFalse(again.presentation.groups.isEmpty)
+        await model.stop()
+    }
+
+    func testAnotherRepositoryDoesNotInheritTheLastOnesResult() async throws {
+        let model = makeWindowTestModel(cleanup: GatedCleanupPerformer())
+        await model.openRepository("repo_a", section: .cleanup)
+        model.navigateToRepository("repo_b", section: .cleanup)
+        let other = try XCTUnwrap(model.workspace.cleanup)
+        XCTAssertEqual(other.repoId, "repo_b")
+        XCTAssertFalse(other.hasLoaded, "a different repository starts from nothing")
+        await model.stop()
+    }
+
+    // MARK: Review of #334
+
+    func twoLists() throws -> (old: CandidatesResult, fresh: CandidatesResult) {
+        let old: CandidatesResult = try goldenResult("cleanup.candidates")
+        let fresh: CandidatesResult = try goldenResult("cleanup.candidates") { r in
+            r["candidates"] = [[String: Any]](); r["combined_estimate_bytes"] = 0
+        }
+        return (old, fresh)
+    }
+
+    func testTheBackgroundRefreshReplacesTheCachedRowsAndTurnsSelectionOn() async throws {
+        let (old, fresh) = try twoLists()
+        let model = makeWindowTestModel(cleanup: ScriptedCleanupPerformer(lists: [old, fresh]))
+        await model.openRepository("repo_a", section: .cleanup)
+        XCTAssertFalse(try XCTUnwrap(model.workspace.cleanup).presentation.groups.isEmpty)
+        XCTAssertTrue(model.navigate(to: .worktrees))
+        XCTAssertTrue(model.navigate(to: .cleanup))
+        let again = try XCTUnwrap(model.workspace.cleanup)
+        XCTAssertTrue(again.isFromLastTime, "marked until the service answers")
+        let deadline = ContinuousClock.now + .seconds(5)
+        while again.isFromLastTime, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(again.isFromLastTime)
+        XCTAssertTrue(again.presentation.groups.isEmpty, "the rows were replaced by the service's answer")
+        await model.stop()
+    }
+
+    func testARemovalFollowedByAFailedReadIsNeverPaintedAgain() async throws {
+        let (old, _) = try twoLists()
+        let performer = ScriptedCleanupPerformer(lists: [old])
+        let model = makeWindowTestModel(cleanup: performer)
+        await model.openRepository("repo_a", section: .cleanup)
+        let cleanup = try XCTUnwrap(model.workspace.cleanup)
+        cleanup.toggle("wt_feat01")
+        await cleanup.review()
+        await cleanup.confirm()
+        performer.failNext = true
+        await cleanup.dismissOutcome()  // the read after the removal fails
+        XCTAssertTrue(model.navigate(to: .worktrees))
+        XCTAssertTrue(model.navigate(to: .cleanup))
+        let again = try XCTUnwrap(model.workspace.cleanup)
+        XCTAssertFalse(again.hasLoaded, "nothing is painted: the list in hand was from before the removal")
+        XCTAssertTrue(again.presentation.groups.isEmpty)
+        await model.stop()
+    }
+
+    func testAChangeMadeElsewhereDropsTheCachedLists() async throws {
+        let model = makeWindowTestModel(cleanup: GatedCleanupPerformer())
+        await model.openRepository("repo_a", section: .cleanup)
+        XCTAssertTrue(model.navigate(to: .worktrees))
+        await model.dialogClosed()  // a removal or pause closed
+        XCTAssertTrue(model.navigate(to: .cleanup))
+        XCTAssertFalse(try XCTUnwrap(model.workspace.cleanup).hasLoaded, "not painted from before the change")
+        await model.stop()
+    }
+
+    func testOnlyTheLastRepositoryIsKeptAndStopForgetsIt() async throws {
+        let model = makeWindowTestModel(cleanup: GatedCleanupPerformer())
+        await model.openRepository("repo_a", section: .cleanup)
+        await model.openRepository("repo_b", section: .cleanup)
+        model.navigateToRepository("repo_a", section: .cleanup)
+        XCTAssertFalse(try XCTUnwrap(model.workspace.cleanup).hasLoaded, "repo_a was evicted when repo_b was kept")
+        await model.openRepository("repo_b", section: .cleanup)  // waits for repo_b's own refresh: a fresh list is open
+        XCTAssertTrue(try XCTUnwrap(model.workspace.cleanup).hasLoaded)
+        XCTAssertFalse(try XCTUnwrap(model.workspace.cleanup).isFromLastTime)
+        await model.stop()
+        model.navigateToRepository("repo_b", section: .cleanup)
+        XCTAssertFalse(try XCTUnwrap(model.workspace.cleanup).hasLoaded, "stop forgets the cached paths")
+        await model.stop()
+    }
+
+    func spaceLists() throws -> (old: [Worktree], fresh: [Worktree]) {
+        let r: WorktreesListResult = try goldenResult("worktrees.list")
+        return (r.worktrees, Array(r.worktrees.prefix(1)))
+    }
+
+    func testSpaceComesBackFromTheLastListAndTheRefreshReplacesIt() async throws {
+        let (old, fresh) = try spaceLists()
+        let model = makeWindowTestModel(space: ScriptedSpaceSource(lists: [old, fresh]))
+        await model.openRepository("repo_a", section: .space)
+        await model.workspace.space?.refresh()  // the first read; then the repository's own observe may add more
+        XCTAssertTrue(model.navigate(to: .worktrees))
+        XCTAssertTrue(model.navigate(to: .space))
+        let again = try XCTUnwrap(model.workspace.space)
+        XCTAssertTrue(again.hasLoaded, "first paint from the last list")
+        XCTAssertTrue(again.isFromLastTime)
+        await again.refresh()
+        XCTAssertFalse(again.isFromLastTime)
+        XCTAssertEqual(again.presentation.sections.count, 1, "replaced by the service's newer list")
+        await model.stop()
     }
 }
