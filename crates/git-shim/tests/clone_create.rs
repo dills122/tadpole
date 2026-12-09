@@ -669,13 +669,6 @@ fn a_marker_in_another_repository_does_not_enable_this_one() {
 fn a_delegated_request_runs_plain_git_with_the_original_arguments() {
     type Setup = &'static dyn Fn(&Side);
     let cases: &[(&str, Setup)] = &[
-        ("post-checkout hook", &|s| {
-            let hooks = s.common().join("hooks");
-            fs::create_dir_all(&hooks).unwrap();
-            let hook = hooks.join("post-checkout");
-            fs::write(&hook, "#!/bin/sh\necho ran > hook-ran.txt\n").unwrap();
-            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-        }),
         ("sparse checkout", &|s| {
             s.git(&["sparse-checkout", "init", "--cone"]);
             s.git(&["sparse-checkout", "set", "sub"]);
@@ -709,12 +702,6 @@ fn a_delegated_request_runs_plain_git_with_the_original_arguments() {
         assert_eq!(shim, plain, "{label}");
         twin.assert_same_state("wt", label);
         assert_not_ours(&twin.shim, "wt", label);
-        if *label == "post-checkout hook" {
-            assert!(
-                twin.shim.root.join("wt/hook-ran.txt").exists(),
-                "plain Git must have run the hook"
-            );
-        }
     }
 }
 
@@ -2634,15 +2621,19 @@ fn tracking_forms_the_shim_cannot_word_exactly_are_left_to_plain_git() {
 
 #[test]
 fn hooks_and_their_side_effects_are_plain_gits_for_the_tracking_form() {
-    // Any enabled hook means the clone flow delegates; the hook log, the
-    // config and the reflogs must then be exactly plain Git's.
+    // A config-defined hook is a doubt (newer Git runs those too), so the clone
+    // flow delegates; the hook log, the config and the reflogs must then be
+    // exactly plain Git's.
     let twin = remote_case(
         "hooks",
         "repo",
         &["worktree", "add", "-b", "feat", "{root}/wt", "origin/main"],
         "feat",
         false,
-        &with_logging_hooks,
+        &|s| {
+            with_logging_hooks(s);
+            s.git(&["config", "hook.mine.event", "post-checkout"]);
+        },
     );
     let log = fs::read_to_string(twin.shim.root.join("hook.log")).unwrap();
     assert!(log.contains("reference-transaction"), "hook ran: {log}");
@@ -2729,4 +2720,471 @@ fn an_existing_local_branch_checkout_is_plain_git_and_its_refusals_too() {
     assert_eq!(shim, plain);
     assert!(!twin.shim.root.join("wt").exists());
     assert!(twin.shim.op_records().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// post-checkout (docs/design/git-hooks.md, D-H1 = yes)
+//
+// The shim resolves the hook with Git before creating anything, creates through
+// the clone backend, then runs the hook itself in its own process. Plain Git is
+// the oracle for the file, the arguments, the environment, the output streams
+// and the exit status.
+// ---------------------------------------------------------------------------
+
+/// Installs `script` as an executable hook `name` in `dir` (relative to the
+/// repository top, or absolute).
+fn put_hook(s: &Side, dir: &str, name: &str, script: &str) {
+    let d = s.repo().join(dir);
+    fs::create_dir_all(&d).unwrap();
+    let f = d.join(name);
+    fs::write(&f, script).unwrap();
+    fs::set_permissions(&f, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A hook that logs its working directory, arguments, standard input and
+/// sorted environment, and writes to both output streams.
+fn logging_post_checkout(s: &Side, exit: i32) -> String {
+    format!(
+        "#!/bin/sh\n\
+         printf '%s|%s|%s|%s\\n' \"$PWD\" \"$1\" \"$2\" \"$3\" >> '{root}/hook.log'\n\
+         cat >> '{root}/hook.stdin' < /dev/stdin\n\
+         env | sort > '{root}/hook.env'\n\
+         echo to-stdout\n\
+         echo to-stderr >&2\n\
+         exit {exit}\n",
+        root = s.root.display()
+    )
+}
+
+fn read(side: &Side, name: &str) -> String {
+    side.norm(&fs::read_to_string(side.root.join(name)).unwrap_or_default())
+}
+
+/// The environment lines the two sides may differ in.
+fn env_without_shim_vars(side: &Side) -> Vec<String> {
+    read(side, "hook.env")
+        .lines()
+        .filter(|l| {
+            !l.starts_with("TADPOLE_GIT_SHIM_") && !l.starts_with("TREEPOOL_GIT_SHIM_")
+                && !l.starts_with("_=")
+                // Added only on the plain-Git side, by Apple's `/usr/bin/git`
+                // launcher (xcrun); the shim starts the hook without it.
+                && !["CPATH=", "LIBRARY_PATH=", "MANPATH=", "SDKROOT=", "__CF_USER_TEXT_ENCODING="]
+                    .iter()
+                    .any(|p| l.starts_with(p))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_post_checkout_hook_is_run_by_the_shim_exactly_as_git_runs_it() {
+    let twin = Twin::with(&|s| {
+        let script = logging_post_checkout(s, 0);
+        put_hook(s, ".git/hooks", "post-checkout", &script);
+    });
+    twin.enable();
+    let args = ["worktree", "add", "-b", "feat", "{root}/wt", "{head}"];
+    let (shim, plain) = twin.run_both("repo", &args, &[]);
+    assert_eq!(plain.code, Some(0), "{plain:?}");
+    // Same exit status, and the same bytes on both streams: the hook's stdout
+    // is on stderr only, stdout is `HEAD is now at` only.
+    assert_eq!(shim, plain);
+    assert!(plain.stderr.contains("to-stdout\n"), "{plain:?}");
+    assert!(!plain.stdout.contains("to-stdout"), "{plain:?}");
+    // The shim created it with clones, not plain Git.
+    assert_managed(&twin.shim, "wt", "post-checkout");
+    twin.assert_same_state("wt", "post-checkout");
+    // Same working directory, arguments, standard input and environment.
+    let log = read(&twin.shim, "hook.log");
+    assert_eq!(log, read(&twin.plain, "hook.log"));
+    assert_eq!(
+        log,
+        format!("<ROOT>/wt|{}|{}|1\n", "0".repeat(40), twin.shim.head)
+    );
+    assert_eq!(
+        read(&twin.shim, "hook.stdin"),
+        read(&twin.plain, "hook.stdin")
+    );
+    let (a, b) = (
+        env_without_shim_vars(&twin.shim),
+        env_without_shim_vars(&twin.plain),
+    );
+    assert!(a.iter().any(|l| l.starts_with("GIT_EXEC_PATH=")), "{a:?}");
+    assert_eq!(a, b, "the hook's environment differs from plain Git's");
+}
+
+#[test]
+fn a_failing_post_checkout_hook_keeps_the_worktree_and_gives_its_status() {
+    let twin = Twin::with(&|s| {
+        let script = logging_post_checkout(s, 9);
+        put_hook(s, ".git/hooks", "post-checkout", &script);
+    });
+    twin.enable();
+    let args = ["worktree", "add", "-b", "feat", "{root}/wt", "{head}"];
+    let (shim, plain) = twin.run_both("repo", &args, &[]);
+    assert_eq!(plain.code, Some(9), "{plain:?}");
+    assert_eq!(shim, plain);
+    twin.assert_same_state("wt", "failing hook");
+    // Nothing rolled back: managed, finished, nothing left to recover.
+    assert_managed(&twin.shim, "wt", "failing hook");
+    assert!(twin.shim.op_records().is_empty());
+    assert!(twin
+        .shim
+        .git(&["branch", "--list", "feat"])
+        .stdout
+        .contains("feat"));
+    assert!(twin
+        .shim
+        .git_in(&twin.shim.root.join("wt"), &["status", "--porcelain"])
+        .stdout
+        .is_empty());
+}
+
+#[test]
+fn a_hook_killed_by_a_signal_gives_gits_status() {
+    let twin = Twin::with(&|s| {
+        put_hook(
+            s,
+            ".git/hooks",
+            "post-checkout",
+            "#!/bin/sh\nkill -TERM $$\nsleep 5\n",
+        );
+    });
+    twin.enable();
+    let args = ["worktree", "add", "--detach", "{root}/wt", "{head}"];
+    let (shim, plain) = twin.run_both("repo", &args, &[]);
+    assert_eq!(plain.code, Some(143), "{plain:?}");
+    assert_eq!(shim, plain);
+    assert_managed(&twin.shim, "wt", "killed hook");
+}
+
+#[test]
+fn the_worktree_is_complete_and_finished_when_the_hook_starts() {
+    let twin = Twin::with(&|s| {
+        let script = format!(
+            "#!/bin/sh\n\
+             git status --porcelain > '{r}/at-hook.status'\n\
+             git ls-files | sort > '{r}/at-hook.files'\n\
+             cat \"$(git rev-parse --git-common-dir)/tadpole/journal.log\" > '{r}/at-hook.journal' 2>/dev/null\n\
+             ls \"$(git rev-parse --git-common-dir)/tadpole/ops\" > '{r}/at-hook.ops' 2>/dev/null\n\
+             exit 0\n",
+            r = s.root.display()
+        );
+        put_hook(s, ".git/hooks", "post-checkout", &script);
+    });
+    twin.enable();
+    let args = ["worktree", "add", "--detach", "{root}/wt", "{head}"];
+    let (shim, plain) = twin.run_both("repo", &args, &[]);
+    assert_eq!(shim, plain);
+    assert_managed(&twin.shim, "wt", "ordering");
+    assert_eq!(read(&twin.shim, "at-hook.status"), "");
+    assert_eq!(
+        read(&twin.shim, "at-hook.files"),
+        read(&twin.plain, "at-hook.files")
+    );
+    assert!(read(&twin.shim, "at-hook.journal").contains("\tfinish\tdone"));
+    assert_eq!(read(&twin.shim, "at-hook.ops"), "");
+}
+
+#[test]
+fn the_hook_is_resolved_like_git_from_the_invoking_directory() {
+    // (label, setup, cwd, extra leading args, hook ran in plain Git?)
+    type Setup = &'static dyn Fn(&Side);
+    let marker = |s: &Side| format!("#!/bin/sh\necho ran >> '{}/ran'\n", s.root.display());
+    let _ = marker;
+    let cases: &[(&str, Setup, &str, &[&str])] = &[
+        (
+            "husky v9 stub with a user script",
+            &|s| {
+                // Ignored generated directory, as husky v9 writes it.
+                fs::create_dir_all(s.repo().join(".husky/_")).unwrap();
+                fs::write(s.repo().join(".gitignore"), ".husky/_\n").unwrap();
+                s.git(&["add", ".gitignore"]);
+                s.git(&["commit", "-q", "-m", "ignore"]);
+                let script = format!("#!/bin/sh\necho ran >> '{}/ran'\n", s.root.display());
+                put_hook(s, ".husky/_", "post-checkout", &script);
+                s.git(&["config", "core.hooksPath", ".husky/_"]);
+            },
+            "repo",
+            &[],
+        ),
+        (
+            "husky v9 from a subdirectory",
+            &|s| {
+                fs::create_dir_all(s.repo().join(".husky/_")).unwrap();
+                fs::write(s.repo().join(".gitignore"), ".husky/_\n").unwrap();
+                s.git(&["add", ".gitignore"]);
+                s.git(&["commit", "-q", "-m", "ignore"]);
+                let script = format!("#!/bin/sh\necho ran >> '{}/ran'\n", s.root.display());
+                put_hook(s, ".husky/_", "post-checkout", &script);
+                s.git(&["config", "core.hooksPath", ".husky/_"]);
+            },
+            "repo/sub",
+            &[],
+        ),
+        (
+            "tracked relative hooks path",
+            &|s| {
+                // Tracked, so the bytes must be equal on both sides: the hook
+                // runs in `<root>/wt`.
+                put_hook(
+                    s,
+                    "githooks",
+                    "post-checkout",
+                    "#!/bin/sh\necho ran >> ../ran\n",
+                );
+                s.git(&["add", "githooks"]);
+                s.git(&["commit", "-q", "-m", "hooks"]);
+                s.git(&["config", "core.hooksPath", "githooks"]);
+            },
+            "repo",
+            &[],
+        ),
+        (
+            "hooks path given with -c",
+            &|s| {
+                let script = format!("#!/bin/sh\necho ran >> '{}/ran'\n", s.root.display());
+                put_hook(s, "elsewhere", "post-checkout", &script);
+            },
+            "repo",
+            &["-c", "core.hooksPath={root}/repo/elsewhere"],
+        ),
+        (
+            "hooks directory without the hook",
+            &|s| {
+                fs::create_dir_all(s.repo().join("empty-hooks")).unwrap();
+                s.git(&["config", "core.hooksPath", "empty-hooks"]);
+            },
+            "repo",
+            &[],
+        ),
+    ];
+    for (label, setup, cwd, lead) in cases {
+        let twin = Twin::with(setup);
+        twin.enable();
+        let mut args: Vec<&str> = lead.to_vec();
+        args.extend(["worktree", "add", "--detach", "{root}/wt", "{head}"]);
+        let (shim, plain) = twin.run_both(cwd, &args, &[]);
+        assert_eq!(plain.code, Some(0), "{label}: {plain:?}");
+        assert_eq!(shim, plain, "{label}");
+        assert_eq!(
+            read(&twin.shim, "ran"),
+            read(&twin.plain, "ran"),
+            "{label}: hook runs"
+        );
+        twin.assert_same_state("wt", label);
+        assert_managed(&twin.shim, "wt", label);
+    }
+}
+
+#[test]
+fn a_hook_found_only_in_another_worktree_does_not_stop_the_clone_path() {
+    // The old scan read every registered worktree and delegated; Git reads the
+    // invoking one only (issue #294).
+    let twin = Twin::with(&|s| {
+        s.git(&["config", "core.hooksPath", ".husky/_"]);
+        s.git(&["worktree", "add", "-q", "--detach", "../other", "HEAD"]);
+        let script = format!("#!/bin/sh\necho ran >> '{}/ran'\n", s.root.display());
+        let d = s.root.join("other/.husky/_");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("post-checkout"), script).unwrap();
+        fs::set_permissions(d.join("post-checkout"), fs::Permissions::from_mode(0o755)).unwrap();
+    });
+    twin.enable();
+    let args = ["worktree", "add", "--detach", "{root}/wt", "{head}"];
+    let (shim, plain) = twin.run_both("repo", &args, &[]);
+    assert_eq!(shim, plain);
+    assert_eq!(read(&twin.shim, "ran"), "");
+    assert_eq!(read(&twin.plain, "ran"), "");
+    assert_managed(&twin.shim, "wt", "other worktree");
+}
+
+#[test]
+fn any_doubt_about_the_hook_is_plain_git_before_anything_is_created() {
+    type Setup = &'static dyn Fn(&Side);
+    let cases: &[(&str, Setup, &[&str])] = &[
+        (
+            "empty core.hooksPath",
+            &|s| {
+                let script = format!("#!/bin/sh\necho ran >> '{}/ran'\n", s.root.display());
+                put_hook(s, ".git/hooks", "post-checkout", &script);
+                s.git(&["config", "core.hooksPath", ""]);
+            },
+            &[],
+        ),
+        (
+            "a config-defined hook",
+            &|s| {
+                let script = format!("#!/bin/sh\necho ran >> '{}/ran'\n", s.root.display());
+                put_hook(s, ".git/hooks", "post-checkout", &script);
+                s.git(&["config", "hook.mine.event", "post-checkout"]);
+            },
+            &[],
+        ),
+        (
+            "a hook that is not executable (Git prints a hint)",
+            &|s| {
+                put_hook(
+                    s,
+                    ".git/hooks",
+                    "post-checkout",
+                    "#!/bin/sh\necho ran >> ran\n",
+                );
+                fs::set_permissions(
+                    s.common().join("hooks/post-checkout"),
+                    fs::Permissions::from_mode(0o644),
+                )
+                .unwrap();
+            },
+            &[],
+        ),
+        (
+            "a directory in place of the hook",
+            &|s| {
+                fs::create_dir_all(s.common().join("hooks/post-checkout")).unwrap();
+            },
+            &[],
+        ),
+        (
+            "--no-checkout",
+            &|s| {
+                let script = format!("#!/bin/sh\necho ran >> '{}/ran'\n", s.root.display());
+                put_hook(s, ".git/hooks", "post-checkout", &script);
+            },
+            &["--no-checkout"],
+        ),
+        (
+            "--force",
+            &|s| {
+                let script = format!("#!/bin/sh\necho ran >> '{}/ran'\n", s.root.display());
+                put_hook(s, ".git/hooks", "post-checkout", &script);
+            },
+            &["--force"],
+        ),
+    ];
+    for (label, setup, flags) in cases {
+        let twin = Twin::with(setup);
+        twin.enable();
+        let mut args: Vec<&str> = vec!["worktree", "add"];
+        args.extend(flags.iter());
+        args.extend(["--detach", "{root}/wt", "{head}"]);
+        let (shim, plain) = twin.run_both("repo", &args, &[]);
+        assert_eq!(shim, plain, "{label}");
+        assert_eq!(read(&twin.shim, "ran"), read(&twin.plain, "ran"), "{label}");
+        twin.assert_same_state("wt", label);
+        assert_not_ours(&twin.shim, "wt", label);
+    }
+}
+
+#[test]
+fn a_hook_that_edits_a_tracked_file_leaves_the_source_checkout_untouched() {
+    let twin = Twin::with(&|s| {
+        put_hook(
+            s,
+            ".git/hooks",
+            "post-checkout",
+            "#!/bin/sh\nprintf 'edited\\n' > a.txt\nprintf 'more\\n' >> sub/b.txt\n",
+        );
+    });
+    twin.enable();
+    let args = ["worktree", "add", "--detach", "{root}/wt", "{head}"];
+    let (shim, plain) = twin.run_both("repo", &args, &[]);
+    assert_eq!(shim, plain);
+    twin.assert_same_state("wt", "edit in place");
+    assert_managed(&twin.shim, "wt", "edit in place");
+    assert_eq!(
+        fs::read_to_string(twin.shim.repo().join("a.txt")).unwrap(),
+        "one\n"
+    );
+    assert_eq!(
+        fs::read_to_string(twin.shim.repo().join("sub/b.txt")).unwrap(),
+        "two\n"
+    );
+    assert_eq!(
+        fs::read_to_string(twin.shim.root.join("wt/a.txt")).unwrap(),
+        "edited\n"
+    );
+}
+
+#[test]
+fn dash_c_options_reach_the_hook_as_git_passes_them() {
+    let twin = Twin::with(&|s| {
+        let script = logging_post_checkout(s, 0);
+        put_hook(s, ".git/hooks", "post-checkout", &script);
+    });
+    twin.enable();
+    let args = [
+        "-c",
+        "core.abbrev=9",
+        "-c",
+        "user.name=it's me",
+        "worktree",
+        "add",
+        "--detach",
+        "{root}/wt",
+        "{head}",
+    ];
+    let (shim, plain) = twin.run_both("repo", &args, &[]);
+    assert_eq!(shim, plain);
+    let (a, b) = (
+        env_without_shim_vars(&twin.shim),
+        env_without_shim_vars(&twin.plain),
+    );
+    assert!(
+        a.iter().any(|l| l.starts_with("GIT_CONFIG_PARAMETERS=")),
+        "{a:?}"
+    );
+    assert_eq!(a, b);
+    assert_managed(&twin.shim, "wt", "-c options");
+}
+
+#[test]
+fn a_sigterm_to_the_shim_during_the_hook_stops_the_hook_and_leaves_nothing_to_recover() {
+    let twin = Twin::with(&|s| {
+        let script = format!(
+            "#!/bin/sh\necho $$ > '{r}/hook.pid.tmp' && mv '{r}/hook.pid.tmp' '{r}/hook.pid'\nexec /bin/sleep 300\n",
+            r = s.root.display()
+        );
+        put_hook(s, ".git/hooks", "post-checkout", &script);
+    });
+    twin.enable();
+    let side = &twin.shim;
+    let wt = side.root.join("wt");
+    let mut child = base_command(SHIM, &side.repo(), &side.home())
+        .args([
+            "worktree",
+            "add",
+            "--detach",
+            wt.to_str().unwrap(),
+            &side.head,
+        ])
+        .env("TADPOLE_GIT_SHIM_CONFIG", side.root.join("shim.conf"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for("the hook to start", Duration::from_secs(60), || {
+        side.root.join("hook.pid").exists()
+    });
+    let hook_pid: i32 = fs::read_to_string(side.root.join("hook.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // The worktree is already complete and finished while the hook sleeps.
+    assert_managed(side, "wt", "hook running");
+    // SAFETY: signalling our own child.
+    unsafe { libc::kill(i32::try_from(child.id()).unwrap(), libc::SIGTERM) };
+    let st = wait_exit(
+        &mut child,
+        Duration::from_secs(20),
+        "sigterm during the hook",
+    );
+    assert!(st.code().is_some() || st.signal().is_some(), "{st:?}");
+    wait_for("the hook to stop", Duration::from_secs(10), || {
+        !alive(hook_pid)
+    });
+    assert!(side.op_records().is_empty());
+    assert_managed(side, "wt", "after the signal");
 }

@@ -17,11 +17,15 @@
 //!   `core.autocrlf=true` / `core.eol=crlf`). `text=auto` with LF output is a
 //!   no-op on checkout and stays eligible. `core.filemode=false` is refused
 //!   too: Git then ignores the executable bit while the clone would keep it.
-//! - An enabled `post-checkout` hook. The clone flow registers the worktree with
-//!   `--no-checkout`, and Git skips that hook then (checked by a test), so it
-//!   could not be preserved. Other hooks either do not run on `worktree add` or
-//!   run through Git's own ref and index updates. Where the hook lives is read
-//!   from disk, not from the commit: see [`enabled_hooks`].
+//! - An enabled `post-checkout` hook, unless the caller runs it itself
+//!   ([`RepoFacts::post_checkout_by_caller`], see
+//!   [`crate::clone::post_checkout`]). The clone flow registers the worktree
+//!   with `--no-checkout`, and Git skips that hook then (checked by a test), so
+//!   the backend alone could not preserve it; by default it never starts user
+//!   code and hands such a repository to plain Git. Other hooks either do not
+//!   run on `worktree add` or run through Git's own ref and index updates.
+//!   Where the hook lives is read from disk, not from the commit: see
+//!   [`enabled_hooks`].
 //!
 //! # The clone set
 //!
@@ -106,6 +110,10 @@ pub struct RepoFacts {
     pub enabled_hooks: Vec<String>,
     /// The hooks directory could not be resolved or read, so hooks are unknown.
     pub hooks_unresolved: bool,
+    /// The caller resolved the `post-checkout` hook itself, before creating, and
+    /// runs it afterwards ([`crate::clone::post_checkout`]). Then neither a
+    /// `post-checkout` hook nor an unresolved hooks directory delegates here.
+    pub post_checkout_by_caller: bool,
 }
 
 impl RepoFacts {
@@ -122,6 +130,7 @@ impl RepoFacts {
             partial_clone: false,
             enabled_hooks: Vec::new(),
             hooks_unresolved: false,
+            post_checkout_by_caller: false,
         }
     }
 }
@@ -245,11 +254,13 @@ pub fn decide(req: &CreateRequest, repo: &RepoFacts) -> Decision {
     if let Some(c) = repo.config_transforms.first() {
         return delegate(DelegateReason::TransformingConfig(*c));
     }
-    if repo.enabled_hooks.iter().any(|h| h == POST_CHECKOUT) {
-        return delegate(DelegateReason::PostCheckoutHook);
-    }
-    if repo.hooks_unresolved {
-        return delegate(DelegateReason::HooksUnresolved);
+    if !repo.post_checkout_by_caller {
+        if repo.enabled_hooks.iter().any(|h| h == POST_CHECKOUT) {
+            return delegate(DelegateReason::PostCheckoutHook);
+        }
+        if repo.hooks_unresolved {
+            return delegate(DelegateReason::HooksUnresolved);
+        }
     }
     Decision::Eligible {
         clone_set: repo.files.clone(),
@@ -329,6 +340,7 @@ pub fn gather_facts(
         partial_clone: is_partial_clone(&config, &paths.common_dir),
         enabled_hooks,
         hooks_unresolved,
+        post_checkout_by_caller: false,
     })
 }
 
@@ -1505,5 +1517,191 @@ mod tests {
             AddFlags::default()
         )
         .is_err());
+    }
+
+    // ---- the caller runs post-checkout (docs/design/git-hooks.md) ----
+
+    #[test]
+    fn a_caller_that_runs_post_checkout_is_not_delegated_for_it() {
+        let (req, mut f) = plain_facts();
+        f.enabled_hooks = vec!["post-checkout".into()];
+        f.hooks_unresolved = true;
+        assert_eq!(decide(&req, &f), delegate(DelegateReason::PostCheckoutHook));
+        f.post_checkout_by_caller = true;
+        assert!(matches!(decide(&req, &f), Decision::Eligible { .. }));
+        // Everything else still delegates.
+        f.sparse_checkout = true;
+        assert_eq!(decide(&req, &f), delegate(DelegateReason::SparseCheckout));
+    }
+
+    use crate::clone::post_checkout::{resolve, HookLookup};
+
+    /// What `resolve` says from `from` must be `Found(<the marker hook>)`
+    /// exactly when plain Git, run from `from`, runs the hook. Returns the
+    /// lookup so a test can add its own expectations.
+    fn assert_resolver_equals_plain_git(
+        r: &Repo,
+        git: &Git,
+        from: &Path,
+        mark: &Path,
+        extra: &[&str],
+    ) -> HookLookup {
+        let lookup = resolve(git, from);
+        let _ = fs::remove_file(mark);
+        let mut args: Vec<String> = extra.iter().map(|s| (*s).to_string()).collect();
+        args.extend(["worktree", "add", "-q", "--detach"].map(String::from));
+        args.push(
+            r.s.0
+                .join(format!("oracle-wt-{}", N.fetch_add(1, Ordering::Relaxed)))
+                .to_str()
+                .unwrap()
+                .into(),
+        );
+        raw(&r.s.home(), from, &args);
+        let git_ran = mark.exists();
+        match (&lookup, git_ran) {
+            (HookLookup::Found(_), true) | (HookLookup::Absent, false) => {}
+            // Never a wrong claim: plain Git does the add.
+            (HookLookup::Unknown, _) => {}
+            _ => panic!("resolver said {lookup:?}, plain Git ran the hook: {git_ran}"),
+        }
+        lookup
+    }
+
+    #[test]
+    fn resolver_equals_plain_git_for_every_hooks_path_form() {
+        // (config value or None, directory holding the hook, executable?)
+        let cases: [(Option<&str>, &str, bool); 11] = [
+            (None, ".git/hooks", true),
+            (None, ".git/hooks", false),
+            (Some("githooks"), "githooks", true),
+            (Some("./githooks"), "githooks", true),
+            (Some("githooks/"), "githooks", true),
+            (Some("a/b/hooks"), "a/b/hooks", true),
+            (Some("githooks"), "githooks", false),
+            (Some("githooks"), "other", true),
+            (Some("no-such-dir"), "githooks", true),
+            (Some("../outside-hooks"), "../outside-hooks", true),
+            (Some(".husky/_"), ".husky/_", true),
+        ];
+        for (i, (cfg, dir, exec)) in cases.iter().enumerate() {
+            let r = Repo::new(&format!("resolve-rel-{i}"));
+            let mark = r.s.0.join("ran");
+            marking_hook(&r.dir.join(dir).join("post-checkout"), *exec, &mark);
+            if let Some(c) = cfg {
+                r.g(&["config", "core.hooksPath", c]);
+            }
+            let git = r.git();
+            for from in [r.dir.clone(), r.dir.join("src")] {
+                let l = assert_resolver_equals_plain_git(&r, &git, &from, &mark, &[]);
+                match l {
+                    HookLookup::Found(p) => assert!(p.is_absolute(), "case {i}: {p:?}"),
+                    // Only a present, non-executable file may be a doubt.
+                    HookLookup::Unknown => assert!(!exec, "case {i}"),
+                    HookLookup::Absent => {}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resolver_follows_absolute_home_and_dash_c_paths_like_plain_git() {
+        let r = Repo::new("resolve-abs");
+        let mark = r.s.0.join("ran");
+        let git = r.git();
+        // Absolute, in the config.
+        let abs = r.s.0.join("abs hooks");
+        marking_hook(&abs.join("post-checkout"), true, &mark);
+        r.g(&["config", "core.hooksPath", abs.to_str().unwrap()]);
+        assert!(matches!(
+            assert_resolver_equals_plain_git(&r, &git, &r.dir, &mark, &[]),
+            HookLookup::Found(_)
+        ));
+        // A hooks path that does not hold the hook, overridden with -c.
+        r.g(&["config", "core.hooksPath", "nowhere"]);
+        let dash_c = format!("core.hooksPath={}", abs.display());
+        let git_c = git
+            .clone()
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+            .env("GIT_CONFIG_VALUE_0", abs.to_str().unwrap());
+        assert!(matches!(
+            assert_resolver_equals_plain_git(&r, &git_c, &r.dir, &mark, &["-c", &dash_c]),
+            HookLookup::Found(_)
+        ));
+        // `~/`: the scrubbed handle and plain Git both use this HOME.
+        let home_hooks = r.s.home().join("hk");
+        marking_hook(&home_hooks.join("post-checkout"), true, &mark);
+        r.g(&["config", "core.hooksPath", "~/hk"]);
+        assert!(matches!(
+            assert_resolver_equals_plain_git(&r, &git, &r.dir, &mark, &[]),
+            HookLookup::Found(_)
+        ));
+    }
+
+    #[test]
+    fn resolver_uses_the_invoking_worktree_not_the_others() {
+        let r = Repo::new("resolve-invoker");
+        let mark = r.s.0.join("ran");
+        r.write(".husky/pre-commit", "npm test\n");
+        r.write(".husky/_/.gitignore", "*\n");
+        r.commit("husky");
+        marking_hook(&r.dir.join(".husky/_/post-checkout"), true, &mark);
+        r.g(&["config", "core.hooksPath", ".husky/_"]);
+        let linked = r.s.0.join("linked");
+        r.g(&[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+        ]);
+        let git = r.git();
+        // From the main worktree the hook is there; from the linked one it is not.
+        assert!(matches!(
+            assert_resolver_equals_plain_git(&r, &git, &r.dir, &mark, &[]),
+            HookLookup::Found(_)
+        ));
+        assert_eq!(
+            assert_resolver_equals_plain_git(&r, &git, &linked, &mark, &[]),
+            HookLookup::Absent
+        );
+        // And with the directory in the linked worktree too.
+        marking_hook(&linked.join(".husky/_/post-checkout"), true, &mark);
+        assert!(matches!(
+            assert_resolver_equals_plain_git(&r, &git, &linked, &mark, &[]),
+            HookLookup::Found(_)
+        ));
+    }
+
+    #[test]
+    fn resolver_doubts_hand_the_request_to_plain_git() {
+        let git_of = |r: &Repo| r.git();
+        // Empty core.hooksPath.
+        let r = Repo::new("resolve-empty");
+        r.g(&["config", "core.hooksPath", ""]);
+        assert_eq!(resolve(&git_of(&r), &r.dir), HookLookup::Unknown);
+        // A config-defined hook (newer Git runs these too).
+        let r = Repo::new("resolve-confighook");
+        r.g(&["config", "hook.mine.event", "post-checkout"]);
+        assert_eq!(resolve(&git_of(&r), &r.dir), HookLookup::Unknown);
+        // A directory where the file should be.
+        let r = Repo::new("resolve-dir");
+        fs::create_dir_all(r.dir.join(".git/hooks/post-checkout")).unwrap();
+        assert_eq!(resolve(&git_of(&r), &r.dir), HookLookup::Unknown);
+        // A hooks directory that cannot be listed.
+        let r = Repo::new("resolve-unreadable");
+        let hooks = r.dir.join(".git/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        fs::set_permissions(&hooks, fs::Permissions::from_mode(0o000)).unwrap();
+        let l = resolve(&git_of(&r), &r.dir);
+        fs::set_permissions(&hooks, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(l, HookLookup::Unknown);
+        // Not a repository.
+        let n = Scratch::new("resolve-none");
+        assert_eq!(
+            resolve(&Git::new().scrubbed(n.home()), n.0.as_path()),
+            HookLookup::Unknown
+        );
     }
 }

@@ -98,6 +98,7 @@ use crate::clone::journal::{
     remove_op_record, scan_op_records, state_dir, write_durable, write_failure_cause,
     write_op_record, OpScan, RecordState,
 };
+use crate::clone::post_checkout;
 use crate::clone::primitive::{
     clone_file_walked, BlobExpect, CloneError, CloneOpts, Dir, DirWalk, Oid,
 };
@@ -194,6 +195,12 @@ pub struct CreateOptions {
     pub start_point: Option<String>,
     /// Interrupt switch. See [`CancelToken`].
     pub cancel: Option<CancelToken>,
+    /// The caller resolved the repository's `post-checkout` hook with
+    /// [`CloneBackend::resolve_post_checkout`] before this call (it found no
+    /// doubt), and will run it with [`crate::clone::post_checkout::run`] once
+    /// this call returns `Created`. The default, `false`, keeps delegating on an
+    /// enabled `post-checkout` hook: the backend never starts user code.
+    pub caller_runs_post_checkout: bool,
 }
 
 /// The clone backend.
@@ -384,6 +391,8 @@ impl CloneBackend {
             Ok(f) => f,
             Err(_) => return Ok(delegate(DelegateReason::FactsUnavailable)),
         };
+        let mut facts = facts;
+        facts.post_checkout_by_caller = opts.caller_runs_post_checkout;
         let clone_set = match decide(req, &facts) {
             Decision::Eligible { clone_set } => clone_set,
             Decision::Delegate { reason } => return Ok(delegate(reason.kind())),
@@ -717,6 +726,17 @@ impl CloneBackend {
     }
 
     /// `self.git` with `-c` values passed as `GIT_CONFIG_*` variables.
+    /// Which `post-checkout` file plain `git worktree add` would run when
+    /// invoked in `invoking_dir` with the caller's `-c` options `git_config`.
+    /// Read-only. See [`crate::clone::post_checkout`].
+    pub fn resolve_post_checkout(
+        &self,
+        invoking_dir: &Path,
+        git_config: &[OsString],
+    ) -> post_checkout::HookLookup {
+        post_checkout::resolve(&self.git_with(git_config), invoking_dir)
+    }
+
     fn git_with(&self, config: &[OsString]) -> Git {
         let mut git = self.git.clone();
         if config.is_empty() {

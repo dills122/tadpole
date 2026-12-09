@@ -968,12 +968,16 @@ fn the_hook_never_runs_for_passthrough_delegate_declined_or_failed() {
     assert_eq!(out.code, Some(0));
     never_ran(&twin.on, "unsupported form");
 
-    // Delegate: a post-checkout hook, which the clone backend hands to Git.
+    // Delegate: a config-defined hook, which the shim cannot tell from Git's
+    // own and so leaves to Git.
     let twin = Twin::new(OK);
     for s in [&twin.on, &twin.off] {
-        let hooks = s.common().join("hooks");
-        fs::create_dir_all(&hooks).unwrap();
-        script(&hooks.join("post-checkout"), "exit 0\n");
+        let repo = s.repo();
+        assert_eq!(
+            s.git(&repo, &["config", "hook.mine.event", "post-checkout"])
+                .code,
+            Some(0)
+        );
     }
     let out = twin.add_equal_real(Form::Origin, "n");
     assert_eq!(out.code, Some(0));
