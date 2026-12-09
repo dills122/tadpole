@@ -45,7 +45,7 @@ fn run_in(home: &Path, line: &[&str]) -> support::Run {
     tadpole_with(
         &home.join("none.sock"),
         line,
-        None,
+        Some(home),
         &[("HOME", home.as_os_str() as &OsStr)],
         None,
     )

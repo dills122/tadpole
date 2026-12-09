@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, UNIX_EPOCH};
 
+use super::enrol::{self, RepoFacts, SelfTestService};
 use super::manifest::{rfc3339_utc, AgentEntry, FileEntry, Manifest, PathLine};
 use super::*;
 
@@ -128,6 +129,12 @@ struct Fake {
     agent: RefCell<Option<PathBuf>>,
     app_login: RefCell<Option<PathBuf>>,
     calls: RefCell<Vec<String>>,
+    // Repositories, as the enrol steps see them (the `Enroller` side of this fake).
+    repos: RefCell<Vec<RepoFacts>>,
+    enrolled: RefCell<Vec<PathBuf>>,
+    service_up: Cell<bool>,
+    selftest: RefCell<Result<String, String>>,
+    doctor: RefCell<(String, u8)>,
 }
 
 impl Fake {
@@ -145,6 +152,11 @@ impl Fake {
             agent: RefCell::new(None),
             app_login: RefCell::new(None),
             calls: RefCell::new(Vec::new()),
+            repos: RefCell::new(Vec::new()),
+            enrolled: RefCell::new(Vec::new()),
+            service_up: Cell::new(true),
+            selftest: RefCell::new(Ok("made a worktree the fast way".into())),
+            doctor: RefCell::new(("  all checks pass".into(), 0)),
         }
     }
 }
@@ -232,6 +244,75 @@ impl Services for Fake {
     }
 }
 
+impl enrol::Enroller for Fake {
+    fn inspect(&self, _git: &Path, path: &Path) -> Result<RepoFacts, String> {
+        self.repos
+            .borrow()
+            .iter()
+            .find(|r| path.starts_with(&r.root))
+            .cloned()
+            .ok_or_else(|| "not a Git repository".to_string())
+    }
+    fn is_enrolled(&self, common_dir: &Path) -> Option<bool> {
+        self.service_up
+            .get()
+            .then(|| self.enrolled.borrow().iter().any(|c| c == common_dir))
+    }
+    fn enroll(&self, root: &Path) -> Result<(), String> {
+        self.calls
+            .borrow_mut()
+            .push(format!("enroll {}", root.display()));
+        if !self.service_up.get() {
+            return Err("Tadpole is not running".into());
+        }
+        let common = self
+            .repos
+            .borrow()
+            .iter()
+            .find(|r| r.root == root)
+            .unwrap()
+            .common_dir
+            .clone();
+        self.enrolled.borrow_mut().push(common);
+        Ok(())
+    }
+    fn release(&self, root: &Path, purge: bool) -> Result<(), String> {
+        self.calls
+            .borrow_mut()
+            .push(format!("release {} purge={purge}", root.display()));
+        let common = self
+            .repos
+            .borrow()
+            .iter()
+            .find(|r| r.root == root)
+            .unwrap()
+            .common_dir
+            .clone();
+        self.enrolled.borrow_mut().retain(|c| *c != common);
+        Ok(())
+    }
+    fn selftest(&self, _git: &Path, _shim: &Path) -> Result<String, String> {
+        self.calls.borrow_mut().push("selftest".into());
+        self.selftest.borrow().clone()
+    }
+    fn doctor(&self) -> (String, u8) {
+        self.doctor.borrow().clone()
+    }
+}
+
+fn facts(root: &Path) -> RepoFacts {
+    RepoFacts {
+        root: root.to_path_buf(),
+        common_dir: root.join(".git"),
+        apfs: Ok(true),
+        free_bytes: Some(120_000_000_000),
+        worktrees: 3,
+        submodules: false,
+        filters: false,
+        hooks: vec![],
+    }
+}
+
 /// A scratch HOME, a folder holding an executable `git` to put on the fake PATH, and a folder
 /// holding stand-ins for the programs setup copies (`tadpole`, `tadpoled`, `tadpole-git-shim`).
 struct Scratch {
@@ -273,7 +354,9 @@ fn ctx<'a>(s: &Scratch, host: &'a Fake) -> Ctx<'a> {
         path_env: Some(s.bin.path().as_os_str().to_os_string()),
         host,
         services: host,
+        enroller: host,
         flags: Flags::default(),
+        cwd: None,
         exe_dir: Some(s.src.path().to_path_buf()),
         shell_env: None,
         version: "1.2.3",
@@ -1469,6 +1552,461 @@ fn a_repeat_run_from_the_installed_program_is_done_not_refused() {
     .unwrap();
     let mut c = ctx(&s, &host);
     c.exe_dir = Some(s.home.path().join(".tadpole/bin"));
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+}
+
+// ---- enrol, self-test, doctor and what-now (#338) ----------------------------------------------
+
+fn repo_dir(s: &Scratch, name: &str) -> PathBuf {
+    s.home.path().join(name)
+}
+
+#[test]
+fn the_preview_is_read_only_works_with_the_service_down_and_says_what_it_found() {
+    let s = scratch();
+    let host = Fake::good();
+    host.service_up.set(false);
+    let root = repo_dir(&s, "acme");
+    let mut f = facts(&root);
+    f.submodules = true;
+    f.filters = true;
+    f.hooks = vec!["post-checkout".into()];
+    host.repos.borrow_mut().push(f);
+    let mut c = ctx(&s, &host);
+    c.flags.repos = vec![root.display().to_string()];
+    let out = run(
+        &mut c,
+        Options {
+            dry_run: true,
+            yes: false,
+        },
+        false,
+        &mut no_questions(),
+    )
+    .unwrap();
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(status_of(&out, "enrol"), "would_do");
+    let d = detail_of(&out, "enrol");
+    for needle in [
+        "APFS, 120 GB free",
+        "3 already there",
+        "not managed by Tadpole",
+        "submodules:  yes",
+        "plain Git",
+        "post-checkout",
+    ] {
+        assert!(d.contains(needle), "{needle}: {d}");
+    }
+    assert!(
+        host.calls.borrow().is_empty(),
+        "a preview enrols nothing: {:?}",
+        host.calls.borrow()
+    );
+    assert!(!s.home.path().join(".tadpole").exists());
+}
+
+#[test]
+fn a_repository_on_a_disk_that_is_not_apfs_is_refused_before_anything_is_enrolled() {
+    let s = scratch();
+    let host = Fake::good();
+    let root = repo_dir(&s, "acme");
+    let mut f = facts(&root);
+    f.apfs = Ok(false);
+    host.repos.borrow_mut().push(f);
+    let mut c = ctx(&s, &host);
+    c.flags.repos = vec![root.display().to_string()];
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert!(
+        detail_of(&out, "enrol").contains("not on an APFS disk"),
+        "{}",
+        out.text
+    );
+    assert!(host.calls.borrow().is_empty());
+    assert!(
+        !s.home.path().join(".tadpole").exists(),
+        "refused before the first write"
+    );
+    // A folder that is not a repository at all is refused too, naming it.
+    let mut c = ctx(&s, &host);
+    c.flags.repos = vec!["/nowhere/at/all".into()];
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::REFUSED);
+    assert!(
+        detail_of(&out, "enrol").contains("/nowhere/at/all"),
+        "{}",
+        out.text
+    );
+}
+
+#[test]
+fn a_named_repository_is_enrolled_recorded_and_not_enrolled_twice() {
+    let s = scratch();
+    let host = Fake::good();
+    let root = repo_dir(&s, "acme");
+    host.repos.borrow_mut().push(facts(&root));
+    let mut c = ctx(&s, &host);
+    c.flags.repos = vec![root.display().to_string()];
+    let out = setup_run(&mut c, yes());
+    assert_eq!(status_of(&out, "enrol"), "done", "{}", out.text);
+    assert_eq!(
+        *host.calls.borrow().last().unwrap(),
+        format!("enroll {}", root.display())
+    );
+    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(m.repos, [root.display().to_string()]);
+    let before = host.calls.borrow().len();
+    let mut c = ctx(&s, &host);
+    c.flags.repos = vec![root.display().to_string()];
+    let again = setup_run(&mut c, yes());
+    assert_eq!(status_of(&again, "enrol"), "already_done");
+    assert_eq!(host.calls.borrow().len(), before, "nothing enrolled again");
+}
+
+#[test]
+fn a_repository_the_user_had_already_enrolled_is_not_claimed_by_setup() {
+    let s = scratch();
+    let host = Fake::good();
+    let root = repo_dir(&s, "acme");
+    host.repos.borrow_mut().push(facts(&root));
+    host.enrolled.borrow_mut().push(root.join(".git"));
+    let mut c = ctx(&s, &host);
+    c.flags.repos = vec![root.display().to_string()];
+    let out = setup_run(&mut c, yes());
+    assert_eq!(status_of(&out, "enrol"), "already_done");
+    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
+        .unwrap()
+        .unwrap();
+    assert!(
+        m.repos.is_empty(),
+        "uninstall must never purge what setup did not enrol"
+    );
+}
+
+#[test]
+fn the_repository_you_stand_in_is_asked_about_never_assumed_and_never_searched_for() {
+    let s = scratch();
+    let host = Fake::good();
+    let root = repo_dir(&s, "acme");
+    host.repos.borrow_mut().push(facts(&root));
+    // With `--yes` or no terminal: not enrolled, and the note says how.
+    let mut c = ctx(&s, &host);
+    c.cwd = Some(root.clone());
+    let out = setup_run(&mut c, yes());
+    assert_eq!(status_of(&out, "enrol"), "skipped");
+    assert!(detail_of(&out, "enrol").contains("--repo"));
+    assert!(host.calls.borrow().iter().all(|c| !c.starts_with("enroll")));
+    // In a terminal it shows the preview and asks; a no leaves it alone, a yes enrols.
+    let mut asked = String::new();
+    let mut c = ctx(&s, &host);
+    c.cwd = Some(root.clone());
+    run(&mut c, Options::default(), true, &mut |q| {
+        if q.contains("Put this repository under Tadpole") {
+            asked = q.to_string();
+            Ok(false)
+        } else {
+            Ok(true)
+        }
+    })
+    .unwrap();
+    assert!(
+        asked.contains("3 already there") && asked.contains(&root.display().to_string()),
+        "{asked}"
+    );
+    assert!(host.calls.borrow().iter().all(|c| !c.starts_with("enroll")));
+    let mut c = ctx(&s, &host);
+    c.cwd = Some(root.clone());
+    run(&mut c, Options::default(), true, &mut |_| Ok(true)).unwrap();
+    assert!(host.calls.borrow().iter().any(|c| c.starts_with("enroll")));
+    // Standing in a folder that is not a repository is not an error: nothing chosen.
+    let mut c = ctx(&s, &host);
+    c.cwd = Some(s.bin.path().to_path_buf());
+    let out = setup_run(&mut c, yes());
+    assert_eq!(status_of(&out, "enrol"), "skipped");
+    assert_eq!(out.code, exit::OK);
+}
+
+#[test]
+fn enrolling_with_the_service_down_stops_with_how_to_start_it() {
+    let s = scratch();
+    let host = Fake::good();
+    let root = repo_dir(&s, "acme");
+    host.repos.borrow_mut().push(facts(&root));
+    host.service_up.set(false);
+    let mut c = ctx(&s, &host);
+    c.flags.repos = vec![root.display().to_string()];
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+    assert_eq!(status_of(&out, "enrol"), "failed");
+    assert!(out.text.contains("tadpole service start"), "{}", out.text);
+    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
+        .unwrap()
+        .unwrap();
+    assert!(m.repos.is_empty(), "a failed step is not recorded");
+}
+
+#[test]
+fn undoing_the_enrol_step_releases_only_what_setup_enrolled_and_deletes_nothing() {
+    let s = scratch();
+    let host = Fake::good();
+    let root = repo_dir(&s, "acme");
+    host.repos.borrow_mut().push(facts(&root));
+    let mut c = ctx(&s, &host);
+    c.flags.repos = vec![root.display().to_string()];
+    setup_run(&mut c, yes());
+    enrol::Enrol.undo(&mut c).unwrap();
+    assert_eq!(
+        *host.calls.borrow().last().unwrap(),
+        format!("release {} purge=false", root.display())
+    );
+    assert!(host.enrolled.borrow().is_empty());
+    assert!(c.manifest.repos.is_empty());
+}
+
+#[test]
+fn the_self_test_runs_only_when_asked_for_and_a_failure_says_what_to_do() {
+    let s = scratch();
+    let host = Fake::good();
+    let mut c = ctx(&s, &host);
+    let out = setup_run(&mut c, yes());
+    assert_eq!(status_of(&out, "selftest"), "skipped");
+    assert!(detail_of(&out, "selftest").contains("--self-test"));
+    assert!(!host.calls.borrow().iter().any(|c| c == "selftest"));
+    // Asked for: it runs.
+    let mut c = ctx(&s, &host);
+    c.flags.self_test = true;
+    let out = setup_run(&mut c, yes());
+    assert_eq!(status_of(&out, "selftest"), "done", "{}", out.text);
+    assert!(host.calls.borrow().iter().any(|c| c == "selftest"));
+    // A failing self-test stops the run and points at doctor.
+    *host.selftest.borrow_mut() = Err("the shim said nothing".into());
+    let mut c = ctx(&s, &host);
+    c.flags.self_test = true;
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::FAILURE);
+    assert!(
+        out.text.contains("the shim said nothing") && out.text.contains("tadpole doctor"),
+        "{}",
+        out.text
+    );
+    // Without the service there is nothing to test.
+    let mut c = ctx(&s, &host);
+    c.flags.self_test = true;
+    c.flags.no_service = true;
+    assert_eq!(status_of(&setup_run(&mut c, yes()), "selftest"), "skipped");
+}
+
+#[test]
+fn doctor_is_shown_whatever_it_says_and_what_now_fits_one_screen() {
+    let s = scratch();
+    let host = Fake::good();
+    *host.doctor.borrow_mut() = ("  shim first on PATH: warn".into(), 5);
+    let mut c = ctx(&s, &host);
+    let out = setup_run(&mut c, yes());
+    assert!(
+        out.text.contains("Doctor:") && out.text.contains("shim first on PATH: warn"),
+        "{}",
+        out.text
+    );
+    assert!(
+        out.text.contains("found something to look at"),
+        "{}",
+        out.text
+    );
+    assert_eq!(out.json["doctor"]["exit_code"], 5);
+    assert_eq!(out.code, exit::OK, "setup's own steps went through");
+    assert!(out.text.contains("What now:"));
+    // A dry run runs no doctor.
+    let mut c = ctx(&s, &host);
+    let dry = run(
+        &mut c,
+        Options {
+            dry_run: true,
+            yes: false,
+        },
+        false,
+        &mut no_questions(),
+    )
+    .unwrap();
+    assert!(!dry.text.contains("Doctor:"));
+
+    for added in [true, false] {
+        let lines = enrol::what_now(added);
+        assert!(lines.len() <= 8, "one screen: {}", lines.len());
+        let all = lines.join("\n");
+        for needle in [
+            "tadpole inventory",
+            "tadpole pause",
+            "tadpole uninstall",
+            "tadpole doctor",
+        ] {
+            assert!(all.contains(needle), "{needle}");
+        }
+        assert!(lines.iter().all(|l| l.len() < 130), "short lines");
+    }
+}
+
+// ---- the throwaway run, with real Git and a fake service ---------------------------------------
+
+#[derive(Default)]
+struct FakeService {
+    enrolled: RefCell<Vec<PathBuf>>,
+    calls: RefCell<Vec<String>>,
+    fail_enroll: Cell<bool>,
+    fail_release: Cell<bool>,
+}
+
+impl SelfTestService for FakeService {
+    fn enroll(&self, repo: &Path) -> Result<(), String> {
+        self.calls.borrow_mut().push("enroll".into());
+        if self.fail_enroll.get() {
+            return Err("the service said no".into());
+        }
+        self.enrolled.borrow_mut().push(repo.to_path_buf());
+        Ok(())
+    }
+    fn release_purge(&self, repo: &Path) -> Result<(), String> {
+        self.calls.borrow_mut().push("release_purge".into());
+        if self.fail_release.get() {
+            return Err("busy".into());
+        }
+        self.enrolled.borrow_mut().retain(|r| r != repo);
+        Ok(())
+    }
+    fn is_enrolled(&self, repo: &Path) -> Option<bool> {
+        Some(self.enrolled.borrow().iter().any(|r| r == repo))
+    }
+}
+
+fn real_git() -> PathBuf {
+    [
+        "/usr/bin/git",
+        "/opt/homebrew/bin/git",
+        "/usr/local/bin/git",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .find(|p| p.is_file())
+    .expect("a real Git for the self-test")
+}
+
+/// A stand-in shim: makes the worktree folder and prints the explain line, or does not.
+fn stub_shim(dir: &Path, explain: bool, succeed: bool) -> PathBuf {
+    let shim = dir.join("shim");
+    let line = if explain {
+        "echo 'tadpole-shim: created through the clone backend (stub)' >&2\n"
+    } else {
+        ""
+    };
+    let code = if succeed {
+        "exit 0"
+    } else {
+        "echo 'boom' >&2; exit 1"
+    };
+    executable(&shim, &format!("#!/bin/sh\nmkdir -p ../wt\n{line}{code}\n"));
+    shim
+}
+
+fn only_entries(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn the_self_test_leaves_no_repository_worktree_or_registry_entry_behind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shim_dir = tempfile::tempdir().unwrap();
+    // Passing run.
+    let svc = FakeService::default();
+    let shim = stub_shim(shim_dir.path(), true, true);
+    let done = enrol::selftest_with(tmp.path(), &real_git(), &shim, &svc).unwrap();
+    assert!(done.contains("fast way"), "{done}");
+    assert_eq!(*svc.calls.borrow(), ["enroll", "release_purge"]);
+    assert!(svc.enrolled.borrow().is_empty(), "no registry entry left");
+    assert!(
+        only_entries(tmp.path()).is_empty(),
+        "no repository or worktree left: {:?}",
+        only_entries(tmp.path())
+    );
+
+    // The shim does not take the fast way: a failure, and still nothing left.
+    let svc = FakeService::default();
+    let shim = stub_shim(shim_dir.path(), false, true);
+    let err = enrol::selftest_with(tmp.path(), &real_git(), &shim, &svc).unwrap_err();
+    assert!(err.contains("not made the fast way"), "{err}");
+    assert_eq!(
+        *svc.calls.borrow(),
+        ["enroll", "release_purge"],
+        "released even though it failed"
+    );
+    assert!(svc.enrolled.borrow().is_empty());
+    assert!(only_entries(tmp.path()).is_empty());
+
+    // The shim itself fails.
+    let svc = FakeService::default();
+    let shim = stub_shim(shim_dir.path(), true, false);
+    let err = enrol::selftest_with(tmp.path(), &real_git(), &shim, &svc).unwrap_err();
+    assert!(err.contains("boom"), "{err}");
+    assert!(svc.enrolled.borrow().is_empty());
+    assert!(only_entries(tmp.path()).is_empty());
+
+    // Enrolling fails: nothing to release, nothing left.
+    let svc = FakeService::default();
+    svc.fail_enroll.set(true);
+    let shim = stub_shim(shim_dir.path(), true, true);
+    let err = enrol::selftest_with(tmp.path(), &real_git(), &shim, &svc).unwrap_err();
+    assert!(err.contains("could not enrol"), "{err}");
+    assert_eq!(*svc.calls.borrow(), ["enroll"]);
+    assert!(only_entries(tmp.path()).is_empty());
+
+    // Releasing fails: reported, the folder is still deleted.
+    let svc = FakeService::default();
+    svc.fail_release.set(true);
+    let err = enrol::selftest_with(tmp.path(), &real_git(), &shim, &svc).unwrap_err();
+    assert!(err.contains("could not be released"), "{err}");
+    assert!(only_entries(tmp.path()).is_empty());
+}
+
+#[test]
+fn standing_in_a_repository_on_another_kind_of_disk_does_not_block_the_install() {
+    // Review of #421: the disk refusal is for a repository the user named, not for the folder
+    // setup merely happened to be started in.
+    let s = scratch();
+    let host = Fake::good();
+    let root = repo_dir(&s, "acme");
+    let mut f = facts(&root);
+    f.apfs = Ok(false);
+    host.repos.borrow_mut().push(f);
+    let mut c = ctx(&s, &host);
+    c.cwd = Some(root.clone());
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(status_of(&out, "enrol"), "skipped");
+    assert_eq!(
+        status_of(&out, "binaries"),
+        "done",
+        "the rest of setup carried on"
+    );
+    // Same when the disk cannot be read.
+    let host = Fake::good();
+    let mut f = facts(&root);
+    f.apfs = Err("no answer".into());
+    host.repos.borrow_mut().push(f);
+    let s = scratch();
+    let mut c = ctx(&s, &host);
+    c.cwd = Some(root.clone());
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(status_of(&out, "enrol"), "skipped");
+    // Named with `--repo`, both are still refused before anything is enrolled.
+    let mut c = ctx(&s, &host);
+    c.flags.repos = vec![root.display().to_string()];
     let out = setup_run(&mut c, yes());
     assert_eq!(out.code, exit::REFUSED, "{}", out.text);
 }

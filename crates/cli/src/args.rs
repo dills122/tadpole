@@ -63,6 +63,8 @@ commands:
     --login-service    Also make the service start at every login.
     --login-app        Also open the app at every login.
     --no-service       Do not start the service.
+    --repo <path>      Enrol this repository (repeat for more), after showing what it holds. --self-test
+                       tries the whole path on a throwaway repository.
     --from <dir>, --app <path>, --git <path>, --shell zsh|bash|fish
                        Where the programs are, where Tadpole.app is, which real Git to pin, which
                        shell file gets the line. `tadpole setup --help` has the details.
@@ -139,6 +141,11 @@ or is a link (it is never overwritten).
   --login-service    Make the service start at every login (launchd agent, runs ~/.tadpole/bin/tadpoled).
   --login-app        Open the app at every login (launchd agent, opens the recorded Tadpole.app).
   --no-service       Do not start the service.
+  --repo <path>      Enrol this repository, after a read-only look at it (disk, worktrees already there,
+                     submodules, LFS and filters, hooks). Repeat for more. Without it, setup asks about the
+                     repository you are standing in and never searches your folders.
+  --self-test        Make a throwaway repository in the temporary folder, create one worktree through the
+                     shim, check it was made the fast way, delete everything. Touches none of your repositories.
   --from <dir>       The folder holding tadpole, tadpoled and the shim (default: where this program is).
   --app <path>       Where Tadpole.app is (default: the app this program is inside, else ~/.tadpole/Tadpole.app).
   --git <path>       The real Git for the shim to pin (default: the first real Git on PATH; kept once chosen).
@@ -346,6 +353,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
     let mut daemon = None;
     let mut shim_dir = None;
     let mut repo_opt = None;
+    let mut repos_all: Vec<String> = Vec::new();
     let mut purge = false;
     let mut apply = false;
     let mut dry_run = false;
@@ -376,11 +384,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             "--dry-run" => dry_run = true,
             "--yes" | "-y" => yes = true,
             "--paths" => paths = true,
-            "--add-path-line" | "--login-service" | "--login-app" | "--no-service" => {
+            "--add-path-line" | "--login-service" | "--login-app" | "--no-service"
+            | "--self-test" => {
                 let (name, slot): (&'static str, &mut bool) = match arg.as_str() {
                     "--add-path-line" => ("--add-path-line", &mut setup.add_path_line),
                     "--login-service" => ("--login-service", &mut setup.login_service),
                     "--login-app" => ("--login-app", &mut setup.login_app),
+                    "--self-test" => ("--self-test", &mut setup.self_test),
                     _ => ("--no-service", &mut setup.no_service),
                 };
                 *slot = true;
@@ -407,7 +417,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                     "--dir" => dir = Some(v),
                     "--shim" => shim = Some(v),
                     "--daemon" => daemon = Some(v),
-                    "--repo" => repo_opt = Some(v),
+                    "--repo" => {
+                        repos_all.push(v.clone());
+                        repo_opt = Some(v);
+                    }
                     _ => shim_dir = Some(v),
                 }
             }
@@ -542,10 +555,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             Ok(make(Command::Remove { target, yes }))
         }
         "setup" => {
-            only(&["--yes", "--dry-run"])?;
+            only(&["--yes", "--dry-run", "--repo"])?;
             if !rest.is_empty() {
                 return Err(CliError::Usage("`setup` takes no arguments.".into()));
             }
+            setup.repos = repos_all.clone();
             if let Some(shell) = &setup.shell {
                 if !matches!(shell.as_str(), "zsh" | "bash" | "fish") {
                     return Err(CliError::Usage(format!(

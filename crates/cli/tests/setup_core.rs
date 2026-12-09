@@ -54,7 +54,8 @@ fn setup(home: &Home, args: &[&str]) -> support::Run {
     tadpole_with(
         &socket,
         &line,
-        None,
+        // Not in a repository: setup asks about the one you stand in, and tests have none.
+        Some(home.path()),
         &[("HOME", home.path().as_os_str() as &OsStr)],
         None,
     )
@@ -119,6 +120,8 @@ fn dry_run_json_lists_the_steps_in_order() {
             "path-line",
             "service-login",
             "service",
+            "enrol",
+            "selftest",
             "app",
             "app-login"
         ]
@@ -257,7 +260,7 @@ fn setup_options_belong_to_setup() {
         let run = tadpole_with(
             &home.path().join("none.sock"),
             args,
-            None,
+            Some(home.path()),
             &[("HOME", home.path().as_os_str())],
             None,
         );

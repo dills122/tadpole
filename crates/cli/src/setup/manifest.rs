@@ -42,6 +42,8 @@ pub struct Manifest {
     pub path_line: Option<PathLine>,
     pub agents: Vec<AgentEntry>,
     pub app_path: Option<String>,
+    /// Repositories setup itself enrolled (not ones the user had already enrolled), by path.
+    pub repos: Vec<String>,
 }
 
 impl Manifest {
@@ -55,6 +57,7 @@ impl Manifest {
             path_line: None,
             agents: Vec::new(),
             app_path: None,
+            repos: Vec::new(),
         }
     }
 
@@ -73,6 +76,7 @@ impl Manifest {
                 .map(|a| json!({"label": a.label, "plist": a.plist}))
                 .collect::<Vec<_>>(),
             "app_path": self.app_path,
+            "repos": self.repos,
         })
     }
 
@@ -138,6 +142,17 @@ impl Manifest {
                 .get("app_path")
                 .and_then(Value::as_str)
                 .map(str::to_string),
+            // Absent in a manifest written before setup could enrol repositories.
+            repos: doc
+                .get("repos")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
     }
 

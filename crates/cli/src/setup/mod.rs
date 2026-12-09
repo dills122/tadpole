@@ -7,6 +7,7 @@
 //! the run and is not recorded; the next run picks up where this one stopped. Setup never
 //! downloads anything and never uses `sudo`.
 
+mod enrol;
 pub(crate) mod manifest;
 mod path_line;
 mod preflight;
@@ -25,6 +26,7 @@ use serde_json::{json, Value};
 
 use crate::commands::Output;
 use crate::error::{exit, CliError};
+pub use enrol::{Enroller, RealEnroller};
 use manifest::Manifest;
 pub use preflight::{RealHost, SetupHost};
 pub use steps_service::RealServices;
@@ -52,6 +54,10 @@ pub struct Flags {
     pub login_service: bool,
     pub login_app: bool,
     pub no_service: bool,
+    /// Repositories to enrol (`--repo`, repeatable).
+    pub repos: Vec<String>,
+    /// Run the throwaway self-test.
+    pub self_test: bool,
 }
 
 /// What is wrong, and what to do about it, in plain words.
@@ -120,7 +126,10 @@ pub struct Ctx<'a> {
     pub path_env: Option<OsString>,
     pub host: &'a dyn SetupHost,
     pub services: &'a dyn Services,
+    pub enroller: &'a dyn Enroller,
     pub flags: Flags,
+    /// The folder setup was started in.
+    pub cwd: Option<PathBuf>,
     /// The folder this program runs from (`Tadpole.app/Contents/Helpers` or `target/release`).
     pub exe_dir: Option<PathBuf>,
     /// `$SHELL`.
@@ -134,7 +143,12 @@ pub struct Ctx<'a> {
 
 impl<'a> Ctx<'a> {
     /// This account, this machine. Only `main.rs` calls it.
-    pub fn real(host: &'a RealHost, services: &'a dyn Services, flags: Flags) -> Ctx<'a> {
+    pub fn real(
+        host: &'a RealHost,
+        services: &'a dyn Services,
+        enroller: &'a dyn Enroller,
+        flags: Flags,
+    ) -> Ctx<'a> {
         let now = SystemTime::now();
         Ctx {
             home: std::env::var_os("HOME")
@@ -143,7 +157,9 @@ impl<'a> Ctx<'a> {
             path_env: std::env::var_os("PATH"),
             host,
             services,
+            enroller,
             flags,
+            cwd: std::env::current_dir().ok(),
             exe_dir: std::env::current_exe()
                 .ok()
                 .and_then(|e| e.parent().map(Path::to_path_buf)),
@@ -280,6 +296,8 @@ fn steps() -> Vec<Box<dyn Step>> {
         Box::new(path_line::PathLine),
         Box::new(steps_service::ServiceLogin),
         Box::new(steps_service::ServiceNow),
+        Box::new(enrol::Enrol),
+        Box::new(enrol::SelfTest),
         Box::new(steps_service::AppPath),
         Box::new(steps_service::AppLogin),
     ]
@@ -475,7 +493,7 @@ fn run_steps(
         ));
     }
     if todo == 0 {
-        return Ok(report(
+        let out = report(
             &heading,
             &lines,
             "nothing_to_do",
@@ -483,7 +501,8 @@ fn run_steps(
             false,
             "Nothing to do: everything is already set up.",
             exit::OK,
-        ));
+        );
+        return Ok(with_epilogue(ctx, out));
     }
 
     // 2. Consent. `--yes` answers the question; without a terminal and without it, nothing runs.
@@ -579,7 +598,7 @@ fn run_steps(
             }
         }
     }
-    Ok(report(
+    let out = report(
         &heading,
         &lines,
         "done",
@@ -587,7 +606,28 @@ fn run_steps(
         changed,
         "Setup finished.",
         exit::OK,
-    ))
+    );
+    Ok(with_epilogue(ctx, out))
+}
+
+/// After a run that went through: what `tadpole doctor` says (shown whatever it says, never
+/// hidden), and what to do now. Exit codes stay those of setup's own steps.
+fn with_epilogue(ctx: &Ctx<'_>, mut out: Output) -> Output {
+    let (doctor, code) = ctx.enroller.doctor();
+    let now = enrol::what_now(ctx.manifest.path_line.is_some());
+    out.text.push_str("\n\nDoctor:\n");
+    out.text.push_str(doctor.trim_end());
+    if code != 0 {
+        out.text
+            .push_str("\n(Doctor found something to look at; the lines above say what.)");
+    }
+    out.text.push_str("\n\nWhat now:\n");
+    for (n, line) in now.iter().enumerate() {
+        out.text.push_str(&format!("  {}. {line}\n", n + 1));
+    }
+    out.json["doctor"] = json!({"exit_code": code, "text": doctor});
+    out.json["what_now"] = json!(now);
+    out
 }
 
 fn report(
