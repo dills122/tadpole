@@ -960,6 +960,67 @@ fn idle_blocking_only_for_slow() -> (std::sync::mpsc::Sender<()>, RemovalEnv) {
     )
 }
 
+/// One connection, like the app's: a slow list is asked first, a cheap call second. The
+/// cheap one is answered while the slow one is still running (its reply carries its id).
+#[test]
+fn a_slow_list_does_not_hold_up_a_cheap_call_on_the_same_connection() {
+    use std::io::{BufRead, BufReader, Write};
+    let sb = Sandbox::new();
+    let (release, mut env) = idle_blocking_only_for_slow();
+    env.git_home = Some(sb.root.join("home"));
+    let wait = std::time::Duration::from_secs(8);
+    let server = Arc::new(sb.server().with_removal_env(env).with_look_wait(wait));
+    let slow = sb.repo("slow");
+    sb.linked(&slow, "wts/slow-x", "sx");
+    ok(&server, "repos.enroll", json!({"path": s(&slow)}));
+
+    let socket = sb.root.join("run/c.sock");
+    let listener = bind(&socket).unwrap();
+    let serving = Arc::clone(&server);
+    std::thread::spawn(move || serving.serve(listener));
+    let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+
+    let started = std::time::Instant::now();
+    for (id, method) in [
+        (1, "worktrees.list"),
+        (2, "settings.get"),
+        (3, "diagnostics.status"),
+    ] {
+        writeln!(stream, "{}", req(id, method, json!({}))).unwrap();
+    }
+    let mut order = Vec::new();
+    let mut line = String::new();
+    for _ in 0..2 {
+        line.clear();
+        reader
+            .read_line(&mut line)
+            .expect("a reply before the timeout");
+        let v: Value = serde_json::from_str(&line).unwrap();
+        order.push(v["id"].as_i64().unwrap());
+    }
+    assert!(
+        started.elapsed() < wait / 2,
+        "the cheap calls waited for the slow list"
+    );
+    order.sort_unstable();
+    assert_eq!(
+        order,
+        vec![2, 3],
+        "settings.get and diagnostics.status came first"
+    );
+    for _ in 0..40 {
+        let _ = release.send(());
+    }
+    line.clear();
+    reader.read_line(&mut line).expect("the list reply");
+    let v: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(v["id"], 1);
+}
+
 #[test]
 fn repos_list_shares_one_look_deadline_across_all_repositories() {
     let sb = Sandbox::new();
