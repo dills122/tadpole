@@ -86,6 +86,15 @@ jobs:
       - name: Check the flake report (scripts/test-ci-flake-report.sh)
         run: scripts/test-ci-flake-report.sh
 
+      # The old-name rule (crates/conformance/tests/naming.rs) reads every tracked file, but a
+      # docs-only change runs no macOS job, so a docs line with the old name used to reach `main`
+      # green and turn the next code push red. This ubuntu mirror of the rule runs on every event.
+      - name: Check the old-name pre-check (scripts/test-check-old-name.sh)
+        run: scripts/test-check-old-name.sh
+
+      - name: The old-name rule on this tree (scripts/check-old-name.sh)
+        run: scripts/check-old-name.sh
+
       - name: Classify the change (which gates it needs)
         id: classify
         env:

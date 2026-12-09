@@ -439,3 +439,12 @@ Baseline before the split (measured by the orchestrator): one macOS job running 
 Inside the warm `rust` job: clippy took about 10 s and `cargo test --workspace` about 13.5 min. The test binaries run one after another, and the largest are `tadpole-core` unit tests (207 s) and several conformance and integration binaries (30 to 130 s each). The split moves `swift` (about 1.5 min) off the critical path, but the critical path is now `cargo test`, so wall time is not much below the old single job. Cutting it further needs the test run itself to be sharded or shortened; the first `rust` run after a merge to `main` also has to save the cache under the new key.
 
 Docs-only changes skip `fmt`, `rust` and `swift` and still report `check` green.
+
+## The old-name pre-check (2026-12-09)
+
+**Why.** [measured, [ci-measurements-2026-12-09.md](ci-measurements-2026-12-09.md) on the stabilize-ci branch] 25 of the last 80 `main` runs were red from one rule: `crates/conformance/tests/naming.rs` refuses the old product name in any tracked file outside its allow-list. The test needs a macOS runner, and a docs-only change runs no macOS job, so a docs line carrying the name reached `main` green (#466, run 882, 23 s) and the next push that touched code failed. [measured] on `origin/main` after #466 the test fails on exactly one line, `docs/ci-flake-audit.md:3` (fixed in #470).
+
+**What.** `scripts/check-old-name.sh` mirrors the rule on ubuntu in about 3 s: the same allow-list (19 entries), the `legacy-name:` tag, the harness-only `TREEPOOL_*` variables, the six runtime ones refused. The `changes` job runs it on every event, so a red result fails `changes` and therefore `check` and `mac`. `scripts/test-check-old-name.sh` (20 cases on throwaway repositories, the real tree, and a drift guard that the allow-list size equals `ALLOW_LEN` in `naming.rs`) runs in the same job.
+
+**Limits.** The Rust test is still the authority and still runs on `main`; the script is the same rule, not a replacement. A change to the allow-list in `naming.rs` needs the same change in the script; the drift guard catches a changed size, not a swapped entry [unverified for swaps]. The script skips binary files with `grep -I`, the Rust test skips files that are not UTF-8: a file that is one and not the other is [unverified].
+
