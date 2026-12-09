@@ -1285,6 +1285,61 @@ fn the_list_and_cleanup_reuse_a_recent_look_but_inspect_looks_again() {
     assert_eq!(row["activity"]["state"], "active");
 }
 
+/// A daemon that has just started has looked at nothing. `prewarm_looks` makes the first
+/// looks in the background, before any screen asks, so the first list is already answered
+/// from them without waiting.
+#[test]
+fn prewarming_makes_the_first_looks_before_anyone_asks() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let done = sb.root.join("wts/done");
+    sb.merged(&main, &done, "done");
+    {
+        // An earlier run of the daemon enrolled it.
+        let first = sb.server();
+        enroll(&first, &main);
+    }
+    let looks = Arc::new(AtomicUsize::new(0));
+    let counter = looks.clone();
+    let server = sb
+        .server_with_idle(Arc::new(move |_, _, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Idle::Yes
+        }))
+        .with_look_wait(Duration::ZERO);
+    assert_eq!(looks.load(Ordering::SeqCst), 0, "nothing looked at yet");
+
+    server.prewarm_looks();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while looks.load(Ordering::SeqCst) == 0 {
+        assert!(std::time::Instant::now() < deadline, "no look was made");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Looks were made with no list call at all; a list now shows them.
+    let list = loop {
+        let list = ok(&server, "worktrees.list", json!({}));
+        let row = list["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["path"] == done.to_str().unwrap())
+            .unwrap()
+            .clone();
+        if row["cleanup"]["group"] == "ready_to_remove" {
+            break row;
+        }
+        assert!(std::time::Instant::now() < deadline, "never looked: {row}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(list["local_changes"]["state"], "clean");
+    assert_eq!(
+        looks.load(Ordering::SeqCst),
+        1,
+        "one look, not one per call"
+    );
+}
+
 /// A squash merge on the remote: main gains one commit and the branch is deleted there.
 /// The repository's own `main` never moves.
 #[test]
