@@ -289,3 +289,51 @@ final class CleanupScreenModelTests: XCTestCase {
         XCTAssertNil(m.resultLists)
     }
 }
+
+/// A size the service has not measured is asked for again, a bounded number of times, then said to be unknown.
+@MainActor
+final class CleanupSizePollTests: XCTestCase {
+    func unmeasured() throws -> CandidatesResult {
+        try golden("cleanup.candidates") { r in
+            var list = r["candidates"] as! [[String: Any]]
+            var w = list[0]["worktree"] as! [String: Any]
+            w["space"] = ["shared_bytes": 0, "private_bytes": 0, "estimated_reclaimable_bytes": 0,
+                          "unmeasurable": ["files": 0, "allocated_upper_bound_bytes": 0]]
+            list[0]["worktree"] = w
+            r["candidates"] = list
+        }
+    }
+
+    func testAnUnmeasuredSizeIsAskedForAgainThenGivenUp() async throws {
+        let p = try FakePerformer(candidates: .success(try unmeasured()))
+        let m = CleanupModel(repoId: nil, performer: p, pollInterval: .milliseconds(5), maxPolls: 3)
+        await m.refresh()
+        XCTAssertEqual(m.presentation.groups[0].rows[0].sizeText, "Measuring…")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(p.calls.filter { $0.hasPrefix("candidates") }.count, 1 + 3, "one load and three polls")
+        XCTAssertEqual(m.presentation.groups[0].rows[0].sizeText, "Unknown")
+        m.stop()
+    }
+
+    func testMeasuredRowsAreNotPolled() async throws {
+        let p = try FakePerformer()
+        let m = CleanupModel(repoId: nil, performer: p, pollInterval: .milliseconds(5), maxPolls: 3)
+        await m.refresh()
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(p.calls, ["candidates all"])
+        m.stop()
+    }
+
+    func testSortingIsRememberedAndKeepsTheSelection() async throws {
+        let m = CleanupModel(repoId: nil, performer: try FakePerformer())
+        await m.refresh()
+        m.toggle("wt_feat01")
+        m.sortBy(.size)
+        XCTAssertEqual(m.sort, CleanupSort(.size, ascending: false), "a first click on Size shows the largest first")
+        m.sortBy(.size)
+        XCTAssertEqual(m.sort, CleanupSort(.size, ascending: true))
+        m.sortBy(.lastActive)
+        XCTAssertEqual(m.sort, CleanupSort(.lastActive, ascending: true))
+        XCTAssertEqual(m.selection, ["wt_feat01"])
+    }
+}

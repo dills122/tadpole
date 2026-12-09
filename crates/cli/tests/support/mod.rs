@@ -167,6 +167,10 @@ pub fn tadpole_with(
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_tadpole"));
     cmd.arg("--socket").arg(socket).args(args);
     cmd.env_remove("TADPOLE_SOCKET");
+    // The child never reads the real home (its launchd agents, shim and state) unless a test
+    // hands it one: an empty folder per run.
+    let fake_home = tempfile::tempdir().unwrap();
+    cmd.env("HOME", fake_home.path());
     for (k, v) in env {
         cmd.env(k, v);
     }

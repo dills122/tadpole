@@ -6,6 +6,7 @@
 //!
 //! - [`SpaceState::Measured`]: numbers from the filesystem. Files with no trustworthy
 //!   physical extents are counted in `unmeasurable_files` and are in no byte field
+//!   (an empty file is not one of them: it holds no bytes, #215 and #228)
 //!   (D3c's Unmeasurable slot). A volume that gives no extents at all therefore yields
 //!   `Measured` with every file unmeasurable and zero bytes: honest, not a measured zero.
 //! - [`SpaceState::NotMeasured`]: nothing is known (the tree is missing, the budget was
@@ -21,7 +22,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
-use super::inventory::{Inventory, InventoryError, OwnerSpec, ScanOptions};
+use super::inventory::{Inventory, InventoryError, OwnerSpec, ScanOptions, UnmeasurableReason};
 
 /// One tree to measure. `id` is the caller's key in the result.
 #[derive(Debug, Clone)]
@@ -59,7 +60,7 @@ pub struct Measured {
     /// Bytes freed by removing this tree alone. A lower bound when
     /// `unmeasurable_files > 0`.
     pub reclaimable_bytes: u64,
-    /// Files in none of the byte fields (compressed, sparse, unreadable, empty, changed).
+    /// Files in none of the byte fields (compressed, sparse, unreadable, changed; not empty files).
     pub unmeasurable_files: u64,
     /// Upper bound on what those files occupy, for display only.
     pub unmeasurable_upper_bound_bytes: u64,
@@ -119,7 +120,19 @@ pub fn measure(trees: &[Tree], opts: &MeasureOptions) -> BTreeMap<String, SpaceS
         match Inventory::scan(&specs, &scan) {
             Ok(inv) => {
                 budget = budget.saturating_sub(inv.stats().files_seen);
-                for (id, rep) in inv.owner_ids().iter().zip(inv.owner_reports()) {
+                for (ix, (id, rep)) in inv.owner_ids().iter().zip(inv.owner_reports()).enumerate() {
+                    // An empty file holds no bytes: nothing about it is unknown, so it is
+                    // not "could not be measured" (#215, #228). One with blocks allocated
+                    // stays in the count, because those bytes are unaccounted for.
+                    let empty = inv
+                        .unmeasurable()
+                        .iter()
+                        .filter(|u| {
+                            u.owner == ix
+                                && u.reason == UnmeasurableReason::ZeroLength
+                                && u.allocated_bytes == 0
+                        })
+                        .count();
                     out.insert(
                         id.clone(),
                         SpaceState::Measured(Measured {
@@ -128,7 +141,7 @@ pub fn measure(trees: &[Tree], opts: &MeasureOptions) -> BTreeMap<String, SpaceS
                             // references are this tree's own bytes too.
                             private_bytes: rep.private_bytes + rep.shared_within_bytes,
                             reclaimable_bytes: rep.reclaim_bytes(),
-                            unmeasurable_files: rep.unmeasurable_files as u64,
+                            unmeasurable_files: rep.unmeasurable_files.saturating_sub(empty) as u64,
                             unmeasurable_upper_bound_bytes: rep.unmeasurable_allocated_bytes,
                         }),
                     );
@@ -400,15 +413,37 @@ mod tests {
     }
 
     #[test]
-    fn empty_files_are_counted_unmeasurable_not_as_measured_zero() {
+    fn empty_files_are_not_reported_as_unmeasurable() {
+        // #215 and #228: an empty file holds no bytes, so nothing about it is unknown.
+        // Superseded: earlier an empty file was counted unmeasurable ("not a measured
+        // zero"), which put "N files could not be measured" on every normal repository
+        // with a `.gitkeep` or an empty `__init__.py`.
         let scratch = tadpole_conformance::fixtures::ScratchDir::new("sp-empty").unwrap();
+        write_synced(&scratch.path().join("wt/empty"), b"");
+        write_synced(&scratch.path().join("wt/real.bin"), &vec![7u8; 64 * 1024]);
+        let got = measure(
+            &[tree("wt", &scratch.path().join("wt"))],
+            &MeasureOptions::default(),
+        );
+        let m = measured(&got, "wt");
+        assert_eq!(m.unmeasurable_files, 0, "{m:?}");
+        assert_eq!(m.unmeasurable_upper_bound_bytes, 0, "{m:?}");
+        assert!(
+            m.private_bytes > 0,
+            "the real file is still measured: {m:?}"
+        );
+    }
+
+    #[test]
+    fn a_tree_of_only_empty_files_has_nothing_unmeasurable_and_no_bytes() {
+        let scratch = tadpole_conformance::fixtures::ScratchDir::new("sp-empty2").unwrap();
         write_synced(&scratch.path().join("wt/empty"), b"");
         let got = measure(
             &[tree("wt", &scratch.path().join("wt"))],
             &MeasureOptions::default(),
         );
         let m = measured(&got, "wt");
-        assert_eq!(m.unmeasurable_files, 1);
+        assert_eq!(m.unmeasurable_files, 0);
         assert_eq!(
             (m.private_bytes, m.shared_bytes, m.reclaimable_bytes),
             (0, 0, 0)

@@ -15,6 +15,8 @@ commands:
   resume [<repo>]      Start again after a pause.
   status               Show the service, volumes, coverage and anything needing attention.
   inventory [<repo>]   List repositories and their worktrees.
+  space [<repo>]       Show what each worktree uses on disk and what removing it could free
+                       (an estimate). Reads only; changes nothing.
   release [<repo>]     Take a repository out of Tadpole. Deletes nothing.
     --purge            Also remove the repository's `tadpole/` state directory
                        (journal, marker). Refuses while kept copies of files
@@ -65,6 +67,90 @@ exit codes:
   4  the service refused the request and said why
   5  doctor found something that needs a look";
 
+/// Help for one command, for the commands that write or change something outside the
+/// service: what it does, what it writes, what it refuses. `None` for everything else, which
+/// keeps the general text.
+pub fn topic_help(words: &[String]) -> Option<&'static str> {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    Some(match words.as_slice() {
+        ["service", "start"] => SERVICE_START_HELP,
+        ["service", "stop"] => SERVICE_STOP_HELP,
+        ["service", "status"] => SERVICE_STATUS_HELP,
+        ["service", "install"] => SERVICE_INSTALL_HELP,
+        ["service", "uninstall"] => SERVICE_UNINSTALL_HELP,
+        ["app", "install-login"] => APP_INSTALL_LOGIN_HELP,
+        ["app", "uninstall-login"] => APP_UNINSTALL_LOGIN_HELP,
+        _ => return None,
+    })
+}
+
+const SERVICE_START_HELP: &str = "\
+tadpole service start [--dir <dir>] [--daemon <path>]
+
+Start the Tadpole service (`tadpoled`): through its launchd agent if `service install` has
+been run, otherwise as a background child process.
+Writes: the service's own socket, registry, log and pid file in --dir (default: ~/Library/Application Support/Tadpole).
+Refuses: when the --daemon program is not there, or when something else is listening on the socket.
+If the service is already running it says so and starts nothing.
+  --dir <dir>        Where the service keeps its files.
+  --daemon <path>    The `tadpoled` to run (default: the one next to this program).";
+
+const SERVICE_STOP_HELP: &str = "\
+tadpole service stop [--dir <dir>]
+
+Stop the Tadpole service. Plain Git and the shim keep working.
+Writes: nothing outside the service's own files; it removes no login item and no launchd agent.
+Refuses: nothing; it says so when the service is not running.
+  --dir <dir>        Where the service keeps its files.";
+
+const SERVICE_STATUS_HELP: &str = "\
+tadpole service status [--dir <dir>]
+
+Say whether the service is running, how (launchd agent or manual process) and since when.
+Writes: nothing.
+Refuses: nothing. Exit code 3 means it is not running (a normal state).
+  --dir <dir>        Where the service keeps its files.";
+
+const SERVICE_INSTALL_HELP: &str = "\
+tadpole service install [--dir <dir>] [--daemon <path>]
+
+Opt in: make the service start by itself at login and after a restart, as a launchd user
+agent (io.github.dills122.tadpole.service). Safe to repeat: the same agent again changes
+nothing, a different program reloads it.
+Writes: one file, ~/Library/LaunchAgents/io.github.dills122.tadpole.service.plist, and loads it for your user.
+Refuses: as root, off macOS, when the --daemon program is not there, when a manual service holds the socket,
+and when a file of that name exists that Tadpole did not write (it is left alone).
+Undo: `tadpole service uninstall`.
+  --dir <dir>        Where the service keeps its files.
+  --daemon <path>    The `tadpoled` the agent runs (default: the one next to this program).";
+
+const SERVICE_UNINSTALL_HELP: &str = "\
+tadpole service uninstall [--dir <dir>]
+
+Undo `service install`: unload the agent and delete the file it wrote.
+Writes: nothing new; it deletes only the agent file that carries Tadpole's mark. The service's
+state, logs and the shim stay in place.
+Refuses: as root and off macOS; a file of that name that Tadpole did not write is left alone.
+  --dir <dir>        Where the service keeps its files.";
+
+const APP_INSTALL_LOGIN_HELP: &str = "\
+tadpole app install-login
+
+Opt in: open ~/.tadpole/Tadpole.app at every login, as a launchd user agent
+(io.github.dills122.tadpole.app). Safe to repeat.
+Writes: one file, ~/Library/LaunchAgents/io.github.dills122.tadpole.app.plist. It loads nothing now and starts no app.
+Refuses: as root, off macOS, when there is no ~/.tadpole/Tadpole.app (build it with
+scripts/make-app-bundle.sh), and when a file of that name exists that Tadpole did not write.
+Undo: `tadpole app uninstall-login`.";
+
+const APP_UNINSTALL_LOGIN_HELP: &str = "\
+tadpole app uninstall-login
+
+Undo `app install-login`: delete the login agent file it wrote.
+Writes: nothing new; it deletes only the agent file that carries Tadpole's mark. It does not quit
+the app or delete the bundle.
+Refuses: as root and off macOS; a file of that name that Tadpole did not write is left alone.";
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Enroll {
@@ -83,6 +169,9 @@ pub enum Command {
     },
     Status,
     Inventory {
+        repo: Option<String>,
+    },
+    Space {
         repo: Option<String>,
     },
     Coverage,
@@ -116,6 +205,8 @@ pub enum Command {
     AppInstallLogin,
     AppUninstallLogin,
     Help,
+    /// `--help` after one of the commands that has its own text (see [`topic_help`]).
+    HelpTopic(&'static str),
     Version,
 }
 
@@ -179,7 +270,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
         command,
     };
     if help {
-        return Ok(make(Command::Help));
+        return Ok(make(
+            topic_help(&positional).map_or(Command::Help, Command::HelpTopic),
+        ));
     }
     if version {
         return Ok(make(Command::Version));
@@ -259,6 +352,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
         "inventory" => {
             only(&[])?;
             Ok(make(Command::Inventory {
+                repo: one_optional(&rest)?,
+            }))
+        }
+        "space" => {
+            only(&[])?;
+            Ok(make(Command::Space {
                 repo: one_optional(&rest)?,
             }))
         }
@@ -406,6 +505,33 @@ mod tests {
         for bad in [&[][..], &["nope"], &["status", "x"], &["--wat", "status"]] {
             assert!(matches!(p(bad), Err(CliError::Usage(_))), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn help_after_a_service_or_app_command_is_that_commands_own_text() {
+        // #290: these used to print the general usage.
+        for (line, needle) in [
+            (&["service", "install", "--help"][..], "Writes: "),
+            (&["--help", "service", "install"], "Writes: "),
+            (&["service", "uninstall", "-h"], "Writes: "),
+            (&["service", "status", "--help"], "Writes: "),
+            (&["service", "start", "--help"], "Writes: "),
+            (&["service", "stop", "--help"], "Writes: "),
+            (&["app", "install-login", "--help"], "Writes: "),
+            (&["app", "uninstall-login", "--help"], "Writes: "),
+        ] {
+            let Command::HelpTopic(text) = p(line).unwrap().command else {
+                panic!("{line:?} did not give a topic help");
+            };
+            assert!(text.contains(needle), "{line:?}: {text}");
+            assert!(text.starts_with("tadpole "), "{text}");
+            assert!(text.contains("Refuses: "), "{line:?}: {text}");
+            assert!(!text.contains("exit codes:"), "not the general usage");
+        }
+        // Anything else keeps the general text.
+        assert_eq!(p(&["--help"]).unwrap().command, Command::Help);
+        assert_eq!(p(&["status", "--help"]).unwrap().command, Command::Help);
+        assert_eq!(p(&["service", "--help"]).unwrap().command, Command::Help);
     }
 
     #[test]

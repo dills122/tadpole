@@ -16,6 +16,10 @@ This is the single check command: `cargo fmt --check`, `cargo clippy --workspace
 
 Work is planned in [backlog v2](docs/superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md) and run under the [swarm charter](docs/swarm-charter.md): one item per pull request, branched from `main`, touching only the paths that item owns, with no edits to the frozen contract files the charter lists. Tests come first for behaviour, and an existing test is never weakened or skipped. Plain Git is the oracle: a behaviour that differs from plain Git is a bug. Numbers carry an evidence label ([measured], [modeled], [inferred] or [unverified]) as the charter describes. A maintainer merges after review and green CI. <!-- legacy-name: the link target is a historical file whose name is kept -->
 
+## Standards
+
+How we write Swift for the app, the project's core tenets (approved by the owner 2026-12-09) and the checklist every PR is reviewed against are in [docs/standards/](docs/standards/README.md).
+
 ## Scope: MVP only
 
 Only work that moves the first release forward is in scope: real features with tests for the normal paths and the safety refusals. Benchmarks for their own sake, exotic edge cases and speculative extras are not. If you have an idea outside that, open an issue and say so; it may be parked as a follow-up.

@@ -112,7 +112,23 @@ enum PolishFixtures {
             "state": k.1, "staged": false, "unstaged": k.1 == "changes", "untracked": k.1 == "changes", "ignored": false,
         ] as [String: Any]
         template["cleanup"] = ["group": k.2, "reasons": k.2 == "ready_to_remove"
-            ? ["idle_beyond_threshold", "integration_confirmed"] : ["activity_unknown", "integration_unconfirmed"]]
+            ? ["idle_beyond_threshold", "integration_confirmed"]
+            : (i % 7 == 0 ? ["activity_unknown", "integration_unconfirmed"] : ["idle_beyond_threshold", "integration_unconfirmed"] + (k.1 == "changes" ? ["local_data"] : []))]
+        // Merge and activity that agree with the group, so a picture reads the way real data would.
+        let ready = k.2 == "ready_to_remove"
+        template["merge"] = ["state": ready ? "included" : "not_confirmed", "target": "origin/main",
+                             "checked_at": "2026-12-08T10:00:00Z", "stale": false] as [String: Any]
+        if i % 7 == 0 {
+            template["activity"] = ["state": "unknown", "last_observed": NSNull(), "inactive_days": NSNull()] as [String: Any]
+        } else {
+            let days = 2 + i * 6
+            template["activity"] = [
+                "state": "idle",
+                "last_observed": ISO8601DateFormatter().string(from: Date().addingTimeInterval(-Double(days) * 86_400)),
+                "inactive_days": days,
+            ] as [String: Any]
+        }
+        if i == 3 { template["path"] = "/Users/dev/.ao/data/worktrees/tadpole/a-very-long-folder-name-for-a-worktree-that-keeps-going-\(100 + i)" }
         template["space"] = [
             "shared_bytes": k.5, "private_bytes": k.4, "estimated_reclaimable_bytes": k.3,
             "unmeasurable": ["files": k.6, "allocated_upper_bound_bytes": k.6 * 4096],

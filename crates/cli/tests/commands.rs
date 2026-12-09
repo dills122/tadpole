@@ -308,6 +308,77 @@ fn inventory_never_shows_missing_space_as_zero() {
 }
 
 #[test]
+fn space_lists_each_worktree_with_what_removing_it_could_free() {
+    let d = Daemon::start();
+    let run = tadpole(&d.socket, &["space", "acme-web"], None);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    for want in [
+        "acme-web (repo_a1b2c3)",
+        "fix-login",
+        "spike-cache",
+        "could free",
+        // 48.0 MB + 310 MB of the two linked worktrees that share storage with another.
+        "358",
+        "an estimate",
+    ] {
+        assert!(
+            run.stdout.contains(want),
+            "missing {want:?} in:\n{}",
+            run.stdout
+        );
+    }
+    assert_eq!(
+        d.params_of("worktrees.list"),
+        json!({"repo_id": "repo_a1b2c3"})
+    );
+    assert_eq!(
+        d.seen_methods()
+            .iter()
+            .filter(|m| m.contains("remove"))
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn space_never_shows_unmeasured_as_zero_and_says_how_many_are_missing() {
+    let d = Daemon::start();
+    let mut list = golden("worktrees.list.response")["result"].clone();
+    list["worktrees"][1]["space"] = json!({
+        "shared_bytes": null, "private_bytes": null, "estimated_reclaimable_bytes": null});
+    d.override_result("worktrees.list", list);
+    let run = tadpole(&d.socket, &["space", "acme-web"], None);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let line = run
+        .stdout
+        .lines()
+        .find(|l| l.contains("wt_feat01"))
+        .unwrap();
+    assert!(line.contains("unknown"), "{line}");
+    assert!(!line.contains(" 0 B"), "{line}");
+    assert!(
+        run.stdout.contains("1 worktree could not be counted"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn space_json_is_the_repos_and_worktrees_and_extra_arguments_are_refused() {
+    let d = Daemon::start();
+    let run = tadpole(&d.socket, &["--json", "space"], None);
+    assert_eq!(run.code, 0);
+    let doc = run.json();
+    assert_eq!(doc["repos"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        doc["worktrees"],
+        golden("worktrees.list.response")["result"]["worktrees"]
+    );
+    assert!(doc["could_free_bytes"].is_u64(), "{doc}");
+    assert_eq!(tadpole(&d.socket, &["space", "a", "b"], None).code, 2);
+}
+
+#[test]
 fn inventory_with_no_repositories_says_how_to_start() {
     let d = Daemon::start();
     d.override_result("repos.list", json!({"repos": [], "volumes": []}));

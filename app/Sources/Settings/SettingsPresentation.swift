@@ -168,11 +168,13 @@ public struct SettingsPresentation: Equatable, Sendable {
     static func shimText(_ s: ShimState) -> String {
         switch s {
         case .first(let dir):
-            return "The Tadpole shim is first on this app's PATH (\(dir))."
+            return "The Tadpole shim is first on this app's PATH (\(dir)). " + shimCaveat
         case .notFirst(let dir, let first):
-            return "A Tadpole shim is in \(dir), but \(first ?? "another git") comes first on this app's PATH."
+            return "A Tadpole shim is in \(dir), but \(first ?? "another git") comes first on this app's PATH. " + shimCaveat
+        case .installed(let dir):
+            return "The Tadpole shim is installed in \(dir). Whether a program uses it depends on that program's own PATH; the Launchers list shows which ones did."
         case .notFound:
-            return "No Tadpole shim directory was found on this app's PATH."
+            return "No Tadpole shim is installed, and none is on this app's PATH. " + shimCaveat
         }
     }
 
@@ -240,7 +242,7 @@ public struct SettingsPresentation: Equatable, Sendable {
             out.append(AttentionLine(id: key, source: .daemon(item.kind), title: title, detail: detail, actions: actions))
         }
         switch shim {
-        case .first: break
+        case .first, .installed: break
         case .notFirst(let dir, let first):
             out.append(AttentionLine(
                 id: "shim", source: .shim, title: "The Tadpole shim is not first on PATH",
@@ -249,8 +251,9 @@ public struct SettingsPresentation: Equatable, Sendable {
                 actions: [.copy(title: "Copy the PATH line", text: "export PATH=\"\(dir):$PATH\"")]))
         case .notFound:
             out.append(AttentionLine(
-                id: "shim", source: .shim, title: "No Tadpole shim was found on PATH",
-                detail: "Install it with `tadpole shim install --dir <dir>` and put that directory first on PATH.",
+                id: "shim", source: .shim, title: "No Tadpole shim is installed",
+                detail: "Nothing was found in ~/.tadpole/shimbin or on this app's PATH. "
+                    + "Install it with `tadpole shim install --dir <dir>` and put that directory first on PATH.",
                 note: shimCaveat))
         }
         return out

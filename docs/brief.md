@@ -489,3 +489,37 @@ Decided 2026-12-08 (evening) by the owner; relayed by the coordinating orchestra
 **Recorded, not decided here (done work, relayed with the same brief):** the README "Why" section was rewritten in plain language ([#303](https://github.com/dills122/tadpole/pull/303), merged); the R1 rename to Tadpole is merged ([#302](https://github.com/dills122/tadpole/pull/302); see the R1 implemented entry above); the always-on service is installed on the owner's account as of 2026-12-08 (reported by the owner, [unverified] here: this repository cannot check the owner's machine); and the hooks decision D-H1 was already recorded in the entry "Owner decision D-H1" above, unchanged.
 
 This entry changes no frozen contract and no measured number.
+
+## 2026-12-08 Owner decision: alpha distribution is one signed and notarized app download
+
+Decided 2026-12-08 by the owner; relayed by the coordinating orchestrator (session treepool-1) in a message kept outside Git; no source id assigned. For the alpha, distribution is **one thing: a signed and notarized app as a download (a GitHub Release asset, DMG or zip) on this repository.** Other offerings (`.pkg`, Homebrew, an install script) are expanded later, once there are real users; no design or issue is made for them now. Signing identity stays as decided in [option A](#2026-12-08-owner-decisions-2026-12-08-cleanup-default-t2c-rust-vfs-ci-old-branches-design-record-e7-brand-signing-ui-wording) (item 10). **Not built.** The design that follows from it is the proposal below.
+
+## 2026-12-08 Design proposal (not a decision): install and setup for the alpha
+
+Proposed 2026-12-08 by worker session treepool-197 at the owner's request ("a real install, build and configuration setup all hashed out", relayed by the coordinating orchestrator in a brief kept outside Git; no source id), narrowed the same day to the distribution decision above. [`design/install-and-setup.md`](design/install-and-setup.md) describes the signed app that carries the CLI, daemon and shim, a first-run screen and a `tadpole setup` / `tadpole uninstall` pair driven by one install manifest, an upgrade order taken from the R1 cut-over, a tag-driven release workflow that signs only if the owner has added credentials (with the owner's by-hand steps and an unsigned fallback for testers), and a small build plan. **Nothing in it is decided** except the distribution choice (**superseded in part by the entry below: all eight questions are now answered**): the seven open owner questions are in its [section 11](design/install-and-setup.md#11-owner-decisions). The build plan is filed as issues [#335](https://github.com/dills122/tadpole/issues/335) to [#353](https://github.com/dills122/tadpole/issues/353) (label `release`; #344 and #346 closed as folded in). No code, frozen contract or measured number changes.
+
+## 2026-12-08 Owner decisions on the install and setup design (section 11)
+
+Decided 2026-12-08 (evening, explicit) by the owner; relayed by the coordinating orchestrator (session treepool-1) in a message kept outside Git; no source id assigned. The owner's answers to the eight questions of [`design/install-and-setup.md` section 11](design/install-and-setup.md#11-owner-decisions), as relayed:
+
+1. **Approved** (DMG, programs carried in the app, first-run screen, `tadpole setup` as one engine; `.pkg`, cask and `install.sh` deferred).
+2. **Approved** ("PATH line: yes, one reversible line, preview, default No, removal by exact line, zsh/bash/fish").
+3. **Approved** (drag to Applications; programs copied to `~/.tadpole/bin`; the login agent follows the recorded app path, [#341](https://github.com/dills122/tadpole/issues/341)).
+4. **Approved as written.** 5. **Approved** (manual updates only). 6. **Approved.** 8. **Approved** (tags `v0.1.0-alpha.N`, always a pre-release).
+7. **Differs from the recommendation. The owner chose "SIGNED FROM DAY ONE":** the release workflow `release.yml` is **allowed** (an explicit exception to the swarm rule against CI changes), and **the first alpha is NOT published until the owner has added the signing secrets and the approval gate; no unsigned public pre-release.** "Unsigned builds stay for the owner's own testing only (artifacts, not a published release)."
+
+**Supersedes** the recommendation of item 7 (and the unsigned-fallback wording) in the proposal entry above and in the first version of the design; the design is updated to match. The owner's step-by-step signing checklist is [`release/owner-signing-checklist.md`](release/owner-signing-checklist.md). **Not built.** The build order and what can start now are in the design's [section 10.4](design/install-and-setup.md#104-what-can-start-now-and-what-waits-for-the-owner). This entry changes no frozen contract and no measured number.
+
+## 2026-12-08 Standards drafted (not decided): core tenets, Swift and macOS guide, review checklist
+
+Drafted 2026-12-08 by worker session treepool-199 at the owner's request ("a good steering and guidance document for this repo on Swift macOS development ... and set a core tenet of standards for the project and apps"), relayed by the coordinating orchestrator in a brief kept outside Git; no source id assigned. [`standards/`](standards/README.md) holds sixteen proposed core tenets, a Swift and macOS guide for the `app/` package, a one-page PR review checklist and a Rust stub. **Nothing in it is decided**: each file is marked "DRAFT FOR OWNER APPROVAL", the owner edits and approves, and no tenet binds until they say so. Open for the owner: approve, edit or drop each tenet (tenet 10, no telemetry, has no recorded decision behind it yet), and whether the checklist becomes required reading in worker briefs. This entry changes no frozen contract and no measured number.
+
+## 2026-12-09 Owner approves the core tenets and the review checklist
+
+Decided 2026-12-09 (explicit) by the owner; relayed by the coordinating orchestrator (session treepool-1) in a message kept outside Git; no source id assigned. The owner's answers, as relayed, to the draft in [`standards/`](standards/README.md) (entry of 2026-12-08 above):
+
+1. **"APPROVED all 16 core tenets as the project's guideposts."** [`standards/core-tenets.md`](standards/core-tenets.md) is now APPROVED.
+2. **"CONFIRMED tenet 10 (no telemetry, no network calls without consent) as a rule."** This was the one tenet with no earlier recorded owner decision.
+3. **"The review checklist docs/standards/review-checklist.md is REQUIRED reading in worker briefs and quoted in reviewer prompts."**
+
+The Swift and macOS guide is approved as a reference; its open recommendations (toolchain pinning, sandboxing, `SMAppService` versus the plist route, a formatter config) stay open and need their own decision. `standards/rust-notes.md` stays a draft stub. The three gaps the guide listed became issues [#378](https://github.com/dills122/tadpole/issues/378) (raw error text in three models), [#379](https://github.com/dills122/tadpole/issues/379) (no `os.Logger`, no View-menu sidebar item) and [#380](https://github.com/dills122/tadpole/issues/380) (unchecked `Sendable` sites). This entry changes no code, no frozen contract and no measured number.

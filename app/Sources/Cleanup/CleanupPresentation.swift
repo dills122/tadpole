@@ -1,6 +1,23 @@
 import Foundation
 import TadpoleClient
 import TadpoleRepos
+import TadpoleUI
+
+/// A column of the cleanup table the list can be ordered by.
+public enum CleanupColumn: Equatable, Sendable {
+    case worktree, branch, size, lastActive, state
+}
+
+/// How the rows of each group are ordered. Oldest activity first by default: the worktrees most likely to be
+/// removable are on top. The groups themselves (Ready to remove, Needs review, Current) stay in their order.
+public struct CleanupSort: Equatable, Sendable {
+    public var column: CleanupColumn
+    public var ascending: Bool
+    public init(_ column: CleanupColumn = .lastActive, ascending: Bool = true) {
+        self.column = column
+        self.ascending = ascending
+    }
+}
 
 /// What the cleanup screen shows for `cleanup.candidates`. Display only: the daemon
 /// decides which group a worktree is in, whether it is selectable and what it would free.
@@ -12,13 +29,29 @@ public struct CleanupPresentation: Equatable, Sendable {
         public let id: String
         public let title: String
         public let path: String
-        /// "idle beyond threshold, integration not confirmed".
+        /// The worktree's folder name, in bold in the Worktree column.
+        public let folder: String
+        public let branchText: String
+        /// The worktree's own size, in plain words ("1.2 GB", "Measuring…", "Unknown").
+        public let sizeText: String
+        public let sizeHelp: String
+        public let sizeBytes: Int?
+        /// "3 days ago", with the date in `lastActiveHelp`.
+        public let lastActiveText: String
+        public let lastActiveHelp: String
+        public let lastActiveDate: Date?
+        /// Clean, Has changes or Can't tell: words and a symbol.
+        public let state: StatusDescriptor
+        /// One plain line: "Merged into main, clean, idle 21 days".
+        public let why: String
+        /// The raw evidence words the service gave, for the Details line only: "idle beyond threshold, integration confirmed".
         public let reasonsText: String
-        /// "about 48.0 MB (estimate)", or "space not measured".
+        /// "about 48.0 MB (estimate)", or "unknown". Shown under Details.
         public let reclaimText: String
+        public var detailsText: String { "Evidence: \(reasonsText). Removing it should free \(reclaimText)." }
         public let selectable: Bool
         public let isSelected: Bool
-        /// Set when the daemon does not allow selecting this worktree.
+        /// Set when the service does not allow selecting this worktree: a short reason in plain words.
         public let selectionNote: String?
     }
 
@@ -65,15 +98,17 @@ public struct CleanupPresentation: Equatable, Sendable {
     public static let estimateNotice =
         "Sizes here are estimates. The real amount freed is measured after removal and can differ."
 
+    /// `measuring` is true while the app is still asking the service for sizes it has not measured yet.
     public static func make(
-        _ c: CandidatesResult, selection: Set<String>, showCurrent: Bool = false
+        _ c: CandidatesResult, selection: Set<String>, showCurrent: Bool = false,
+        sort: CleanupSort = CleanupSort(), measuring: Bool = false
     ) -> CleanupPresentation {
         let order: [(CleanupGroup, String)] = [
             (.readyToRemove, "Ready to remove"), (.needsReview, "Needs review"), (.current, "Current"),
         ]
         let groups = order.compactMap { g, title -> Group? in
             if g == .current, !showCurrent { return nil }
-            let rows = c.candidates.filter { $0.worktree.cleanup.group == g }.map { row($0, selection) }
+            let rows = ordered(c.candidates.filter { $0.worktree.cleanup.group == g }.map { row($0, selection, measuring) }, sort)
             return rows.isEmpty ? nil : Group(group: g, title: title, rows: rows)
         }
         let total = c.combinedEstimateBytes > 0
@@ -89,20 +124,111 @@ public struct CleanupPresentation: Equatable, Sendable {
             canReview: !selection.isEmpty, emptyText: empty, hiddenCurrentCount: hidden)
     }
 
-    private static func row(_ c: CleanupCandidate, _ selection: Set<String>) -> Row {
+    /// Orders one group. A missing key (unknown size, unknown date) goes last whichever way the column runs, and
+    /// ties keep the service's order.
+    static func ordered(_ rows: [Row], _ sort: CleanupSort) -> [Row] {
+        func number(_ r: Row) -> Double? {
+            switch sort.column {
+            case .size: return r.sizeBytes.map(Double.init)
+            case .lastActive: return r.lastActiveDate.map { $0.timeIntervalSince1970 }
+            default: return nil
+            }
+        }
+        func text(_ r: Row) -> String? {
+            switch sort.column {
+            case .worktree: return r.folder
+            case .branch: return r.branchText
+            case .state: return r.state.words
+            default: return nil
+            }
+        }
+        return rows.enumerated().sorted { a, b in
+            if let x = number(a.element), let y = number(b.element) {
+                if x != y { return sort.ascending ? x < y : x > y }
+            } else if number(a.element) == nil, number(b.element) != nil {
+                return false
+            } else if number(a.element) != nil, number(b.element) == nil {
+                return true
+            }
+            if let x = text(a.element), let y = text(b.element), x != y {
+                let less = x.localizedStandardCompare(y) == .orderedAscending
+                return sort.ascending ? less : !less
+            }
+            return a.offset < b.offset
+        }.map(\.element)
+    }
+
+    private static func row(_ c: CleanupCandidate, _ selection: Set<String>, _ measuring: Bool) -> Row {
         let w = c.worktree
         let s = w.space
-        let unmeasured = s.sharedBytes == 0 && s.privateBytes == 0 && s.estimatedReclaimableBytes == 0
+        let size = PlainWords.size(s, measuring: measuring)
+        let last = PlainWords.lastActive(w.activity)
+        let folder = PlainWords.folderName(w.path)
         return Row(
             id: w.id,
             title: w.branch ?? "detached at \(w.head.prefix(7))",
             path: w.path,
+            folder: folder,
+            branchText: w.branch ?? "detached \(w.head.prefix(7))",
+            sizeText: size.text, sizeHelp: size.help, sizeBytes: size.bytes,
+            lastActiveText: last.text, lastActiveHelp: last.help, lastActiveDate: last.date,
+            state: StatusMapping.localChanges(w.localChanges.state),
+            why: why(w),
             reasonsText: w.cleanup.reasons.map(reasonLabel).joined(separator: ", "),
-            reclaimText: unmeasured
-                ? "space not measured" : "about \(ByteFormat.string(s.estimatedReclaimableBytes)) (estimate)",
+            reclaimText: PlainWords.isUnmeasured(s) ? "unknown" : "about \(ByteFormat.string(s.estimatedReclaimableBytes)) (estimate)",
             selectable: c.selectable,
             isSelected: c.selectable && selection.contains(w.id),
-            selectionNote: c.selectable ? nil : "Cannot be selected here")
+            selectionNote: c.selectable ? nil : blockedReason(w))
+    }
+
+    // MARK: Plain words for a row
+
+    /// "main" from "origin/main"; the service's name for the branch merges are checked against.
+    private static func target(_ w: Worktree) -> String {
+        let t = w.merge.target ?? "main"
+        return t.hasPrefix("origin/") ? String(t.dropFirst("origin/".count)) : t
+    }
+
+    /// One line from the facts: whether it is merged, whether it has uncommitted changes, how long it has been idle.
+    static func why(_ w: Worktree) -> String {
+        var parts: [String] = []
+        switch w.merge.state {
+        case .included: parts.append("Merged into \(target(w))")
+        case .notConfirmed: parts.append("Not merged into \(target(w))")
+        case .unknown: parts.append("Can't tell if it is merged")
+        }
+        switch w.localChanges.state {
+        case .clean: parts.append("clean")
+        case .changes: parts.append("has uncommitted changes")
+        case .unknown: break
+        }
+        if w.cleanup.reasons.contains(.recentlyActive) {
+            parts.append("used recently")
+        } else if let d = w.activity.inactiveDays {
+            parts.append("idle \(d) day\(d == 1 ? "" : "s")")
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    /// Why a worktree cannot be selected, in a few plain words: at most two reasons, the most important first.
+    /// What can be selected is the service's decision; this only says why it said no.
+    static func blockedReason(_ w: Worktree) -> String {
+        let r = w.cleanup.reasons
+        var out: [String] = []
+        if w.protections.contains(.main) || w.kind == .main { out.append("Main checkout") }
+        else if w.protections.contains(.locked) || r.contains(.protected) { out.append("Locked") }
+        if r.contains(.busy) { out.append("A program is using it") }
+        if r.contains(.localData) || w.localChanges.state == .changes { out.append("Has uncommitted changes") }
+        if r.contains(.commitsAtRisk) { out.append("Has commits that exist nowhere else") }
+        if r.contains(.recentlyActive) { out.append("Used recently") }
+        if r.contains(.integrationUnconfirmed) { out.append("Not merged into \(target(w))") }
+        if r.contains(.integrationUnknown) { out.append("Can't tell if it is merged") }
+        if r.contains(.activityUnknown) { out.append("Can't tell when it was last used") }
+        if r.contains(.unavailable) { out.append("Its folder cannot be reached") }
+        if r.contains(.newBranchAtOldCommit) { out.append("New branch with no work of its own yet") }
+        guard !out.isEmpty else { return "Not ready to remove" }
+        let first = out.prefix(2).map { $0 }
+        return ([first[0]] + first.dropFirst().map { $0.prefix(1).lowercased() + $0.dropFirst() }).joined(separator: ", ")
     }
 
     static func reasonLabel(_ r: CleanupReason) -> String {
