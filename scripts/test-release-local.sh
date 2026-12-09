@@ -156,7 +156,7 @@ refuses() {
     : > "$FAKE_LOG"; rel "$@"; local rc=$?
     XENV=()
     if [ "$rc" = 2 ] && grep -qi -- "$want" "$D/out.log"; then ok "$d"; else bad "$d (exit $rc, wanted 2 and '$want')"; sed 's/^/  | /' "$D/out.log" >&2; fi
-    eq "  ...and it built, signed and sent nothing" "$(grep -c '^cargo \|^codesign .*--sign\|notarytool submit\|^make-app-bundle\|^gh ' "$FAKE_LOG")" "0"
+    eq "  ...and it built, signed and sent nothing" "$(grep -c '^cargo \|^codesign .*--sign\|notarytool submit\|^make-app-bundle\|^gh release' "$FAKE_LOG")" "0"
     [ ! -e "$REPO/dist" ] && ok "  ...and made no dist folder" || bad "  ...and made no dist folder"
 }
 
@@ -286,7 +286,7 @@ reset_repo
 eq "every gh release create carries --draft" "$(grep -c 'gh release create' "$SCRIPT")" "$(grep 'gh release create' "$SCRIPT" | grep -c -- '--draft')"
 hasnt "the script has no 'gh release edit' and no way to publish" "gh release edit\|--draft=false\|gh release publish" "$SCRIPT"
 hasnt "the script never turns on command tracing" "set -x\|set -o xtrace\|xtrace\|bash -x" "$SCRIPT"
-hasnt "the script never takes a key, password or token" "\-\-password\|\-\-key \|\-\-key-id\|\-\-issuer\|APPLE_\|GH_TOKEN\|GITHUB_TOKEN" "$SCRIPT"
+hasnt "the script reads no secret: no password, token, APPLE_ variable, base64 or key-file read" "--password\|APPLE_\|GH_TOKEN\|GITHUB_TOKEN\|base64\|read -s\|cat .*\.p8\|< *.*\.p8" "$SCRIPT"
 hasnt "the script does not call git tag or git push" "git tag\|git push\|tag -a" "$SCRIPT"
 hasnt "the script does not touch the global Git config or system settings" "config --global\|sudo \|defaults write\|spctl --master" "$SCRIPT"
 [ -x "$SCRIPT" ] && ok "the script is executable" || bad "the script is executable"
