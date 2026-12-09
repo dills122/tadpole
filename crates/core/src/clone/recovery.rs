@@ -2267,6 +2267,33 @@ mod tests {
         );
     }
 
+    /// The removal journal (issue #373) creates `<common>/tadpole` in a repository that
+    /// never created a worktree through Tadpole, which defeats the "no state directory,
+    /// nothing was ever journaled" shortcut in `run`. Recovery must still find nothing to
+    /// do, and must leave the removal journal exactly as it was.
+    #[test]
+    fn a_repository_with_only_removals_recovers_to_nothing() {
+        let fx = Fx::new("s8-removals-only");
+        let ctx = Ctx::of(&fx);
+        let state = ctx.common().join("tadpole");
+        fs::create_dir_all(&state).unwrap();
+        let removals = state.join("removals.log");
+        let text = "0000000000000001-0000000000000001\tremove\tintent\n";
+        fs::write(&removals, text).unwrap();
+
+        let r = ctx
+            .backend(Publication::InPlace)
+            .recover_repo(&ctx.repo())
+            .unwrap();
+        assert_eq!(r.report, RecoveryReport::default());
+        assert!(r.handled.is_empty(), "{:?}", r.handled);
+        assert_eq!(fs::read_to_string(&removals).unwrap(), text);
+        assert!(
+            !state.join("journal.log").exists(),
+            "recovery journaled nothing"
+        );
+    }
+
     #[test]
     fn a_damaged_journal_is_an_error_and_nothing_is_touched() {
         let fx = Fx::new("s8-damaged");

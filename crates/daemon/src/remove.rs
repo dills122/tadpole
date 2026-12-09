@@ -1578,6 +1578,30 @@ mod tests {
         assert!(wt.exists() && registered(&fx, &main, &wt));
     }
 
+    #[test]
+    fn nothing_is_removed_when_the_directory_flush_fails() {
+        let fx = Fx::new();
+        let (main, wt) = fx.merged();
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+        let confirm = ready_confirmation(&r, &rq);
+        crate::removal_journal::seam::fail_next_flush();
+
+        match r.remove(&rq, &confirm) {
+            Outcome::Failed {
+                detail,
+                still_registered,
+            } => {
+                assert!(detail.contains("nothing was removed"), "{detail}");
+                assert_eq!(still_registered, None);
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+        assert!(wt.exists() && registered(&fx, &main, &wt));
+        assert!(removal_journal(&main).is_empty(), "no Intent was written");
+    }
+
     // ---- the one path that removes ---------------------------------------------
 
     #[test]

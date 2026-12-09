@@ -361,6 +361,12 @@ pub(crate) fn ensure_state_dirs(common: &Path) -> io::Result<()> {
     sync_parent(&state_dir(common), "state-dir")
 }
 
+/// Flushes the directory `dir` itself (`F_FULLFSYNC`), so a name created inside it, such as
+/// `<common>/tadpole`, survives power loss. `create_dir_all` alone does not do that.
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    full_sync(&File::open(dir)?, "state-dir")
+}
+
 /// Writes `bytes` to `path` and flushes the file and its directory entry.
 pub(crate) fn write_durable(path: &Path, bytes: &[u8], kind: &'static str) -> io::Result<()> {
     let mut f = File::create(path)?;

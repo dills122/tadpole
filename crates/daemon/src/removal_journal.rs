@@ -5,6 +5,10 @@
 //! with the same durable append the creation journal uses. If that line cannot be written,
 //! the removal does not happen: the caller reports a failure and nothing is touched.
 //!
+//! The name `tadpole` itself must survive power loss too: in a repository whose worktrees
+//! all came from plain Git, the first removal creates `<common>/tadpole`. `begin` flushes
+//! `<common>` before it writes the line, and refuses the removal if that flush fails.
+//!
 //! After Git answers, the line is closed from what Git's own listing says (Git is the
 //! oracle, not the exit code):
 //!
@@ -23,11 +27,19 @@
 //! operation id, step name and state only (no paths), like the creation journal.
 
 use std::fs;
+use std::io;
 use std::path::Path;
 
 use tadpole_core::clone::journal::{new_op_id, FileJournal};
 use tadpole_core::git::Git;
 use tadpole_core::types::{JournalState, OpId};
+
+/// Flushes `common`, so the name of `<common>/tadpole` survives power loss.
+fn flush_common(common: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    seam::before_flush(common)?;
+    tadpole_core::clone::journal::sync_dir(common)
+}
 
 /// The file name inside `<common>/tadpole/`.
 pub const FILE: &str = "removals.log";
@@ -52,6 +64,10 @@ impl Entry {
             .map_err(|e| not_removed(e.to_string()))?;
         let dir = paths.common_dir.join("tadpole");
         fs::create_dir_all(&dir).map_err(|e| not_removed(e.kind().to_string()))?;
+        // `create_dir_all` does not make the new name durable, and `append` flushes only the
+        // log file and `tadpole` itself. Flush `<common>` before the Intent, every time: an
+        // earlier attempt may have created the directory and failed here.
+        flush_common(&paths.common_dir).map_err(|e| not_removed(e.kind().to_string()))?;
         let journal = FileJournal::at(dir.join(FILE));
         let op = new_op_id();
         journal
@@ -69,6 +85,39 @@ impl Entry {
         };
         // Best effort, see the module docs.
         let _ = self.journal.append(&self.op, self.step, state);
+    }
+}
+
+/// Test seam, per thread so parallel tests do not see each other.
+#[cfg(test)]
+pub(crate) mod seam {
+    use std::cell::{Cell, RefCell};
+    use std::io;
+    use std::path::{Path, PathBuf};
+
+    thread_local! {
+        static FAIL: Cell<bool> = const { Cell::new(false) };
+        /// `(directory flushed, did removals.log already exist then)`.
+        static FLUSHES: RefCell<Vec<(PathBuf, bool)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Makes the next directory flush on this thread fail.
+    pub(crate) fn fail_next_flush() {
+        FAIL.with(|f| f.set(true));
+    }
+
+    /// Every flush on this thread so far.
+    pub(crate) fn flushes() -> Vec<(PathBuf, bool)> {
+        FLUSHES.with(|f| f.borrow().clone())
+    }
+
+    pub(super) fn before_flush(common: &Path) -> io::Result<()> {
+        let existed = common.join("tadpole").join(super::FILE).exists();
+        FLUSHES.with(|f| f.borrow_mut().push((common.to_owned(), existed)));
+        if FAIL.with(|f| f.replace(false)) {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        Ok(())
     }
 }
 
@@ -143,5 +192,35 @@ mod tests {
         let (_dir, root, git) = repo();
         Entry::begin(&git, &root, "remove").unwrap();
         assert!(!root.join(".git/tadpole/journal.log").exists());
+    }
+
+    #[test]
+    fn a_failed_directory_flush_refuses_and_writes_no_intent() {
+        let (_dir, root, git) = repo();
+        seam::fail_next_flush();
+        let err = Entry::begin(&git, &root, "remove").err().expect("refused");
+        assert!(err.contains("nothing was removed"), "{err}");
+        assert!(
+            !root.join(".git/tadpole").join(FILE).exists(),
+            "no Intent line without a durable directory"
+        );
+    }
+
+    #[test]
+    fn the_common_directory_is_flushed_before_the_intent_is_written() {
+        let (_dir, root, git) = repo();
+        let common = root.join(".git");
+        Entry::begin(&git, &root, "remove").unwrap();
+        assert_eq!(seam::flushes(), [(common, false)]);
+        assert_eq!(lines(&root), ["remove intent"]);
+    }
+
+    #[test]
+    fn the_flush_is_repeated_when_the_directory_already_exists() {
+        // An earlier attempt may have created the directory and then failed to flush it.
+        let (_dir, root, git) = repo();
+        fs::create_dir_all(root.join(".git/tadpole")).unwrap();
+        Entry::begin(&git, &root, "remove").unwrap();
+        assert_eq!(seam::flushes().len(), 1);
     }
 }

@@ -1208,6 +1208,25 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_force_removed_when_the_directory_flush_fails() {
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+        let review = r.review(&rq).unwrap();
+        crate::removal_journal::seam::fail_next_flush();
+        match r.force_remove(&rq, &typed(&review)) {
+            Outcome::Failed { detail, .. } => {
+                assert!(detail.contains("nothing was removed"), "{detail}")
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+        assert!(wt.exists() && registered(&fx, &main, &wt));
+        assert!(!main.join(".git/tadpole/removals.log").exists());
+    }
+
+    #[test]
     fn unmerged_commits_stay_on_the_kept_branch() {
         let fx = Fx::new();
         let (main, wt) = fx.unmerged();
