@@ -745,7 +745,8 @@ impl<'a> Remover<'a> {
         }
     }
 
-    fn git_command(&self, cwd: &Path) -> Command {
+    /// The one place a Git command for this remover is built; `force` reuses it.
+    pub(crate) fn git_command(&self, cwd: &Path) -> Command {
         let mut cmd = Command::new(self.git.program_path());
         cmd.current_dir(cwd).env_clear();
         match &self.git_home {
@@ -770,7 +771,7 @@ impl<'a> Remover<'a> {
     }
 
     /// Whether Git lists `path`. `None` when Git could not answer.
-    fn is_registered(&self, repo_dir: &Path, path: &Path) -> Option<bool> {
+    pub(crate) fn is_registered(&self, repo_dir: &Path, path: &Path) -> Option<bool> {
         self.git
             .worktree_list(repo_dir)
             .ok()

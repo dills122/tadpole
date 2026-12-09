@@ -53,13 +53,13 @@ use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use tadpole_core::classify::activity::Clock;
 use tadpole_core::classify::groups::{LocalItem, Reason};
 use tadpole_core::clone::idle::{Idle, IdlePolicy};
-use tadpole_core::git::{Git, REPO_ENV_VARS};
+use tadpole_core::git::Git;
 use tadpole_core::types::CommitId;
 
 use crate::removal_journal::Entry;
@@ -227,8 +227,6 @@ pub enum Outcome {
 pub struct ForceRemover<'a> {
     remover: Remover<'a>,
     git: Git,
-    /// `Some` when Git runs with a scrubbed environment and this `HOME`.
-    git_home: Option<PathBuf>,
 }
 
 impl<'a> ForceRemover<'a> {
@@ -237,7 +235,6 @@ impl<'a> ForceRemover<'a> {
         Self {
             remover: Remover::inherit(clock),
             git: Git::new(),
-            git_home: None,
         }
     }
 
@@ -246,8 +243,7 @@ impl<'a> ForceRemover<'a> {
         let home = home.into();
         Self {
             remover: Remover::scrubbed(home.clone(), clock),
-            git: Git::new().scrubbed(home.clone()),
-            git_home: Some(home),
+            git: Git::new().scrubbed(home),
         }
     }
 
@@ -316,7 +312,7 @@ impl<'a> ForceRemover<'a> {
         };
         let git_result = self.git_force_remove(req.repo_dir, &now.path);
         // Plain Git is the oracle: believe the listing, not the exit code.
-        let registered = self.is_registered(req.repo_dir, &now.path);
+        let registered = self.remover.is_registered(req.repo_dir, &now.path);
         entry.settle(registered);
         if let Err(detail) = git_result {
             return Outcome::Failed {
@@ -396,6 +392,7 @@ impl<'a> ForceRemover<'a> {
     /// Stdout of a read-only Git command run in `cwd`.
     fn git_output(&self, cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         let out = self
+            .remover
             .git_command(cwd)
             .args(args)
             .stdin(Stdio::null())
@@ -429,6 +426,7 @@ impl<'a> ForceRemover<'a> {
     /// two: a locked worktree is a hard block before this is reached.
     fn git_force_remove(&self, repo_dir: &Path, path: &Path) -> Result<(), String> {
         let out = self
+            .remover
             .git_command(repo_dir)
             .args(force_args(path))
             .stdin(Stdio::null())
@@ -440,38 +438,6 @@ impl<'a> ForceRemover<'a> {
             let text = String::from_utf8_lossy(&out.stderr);
             Err(text.trim().chars().take(DETAIL_MAX).collect())
         }
-    }
-
-    fn git_command(&self, cwd: &Path) -> Command {
-        let mut cmd = Command::new(self.git.program_path());
-        cmd.current_dir(cwd).env_clear();
-        match &self.git_home {
-            Some(home) => {
-                cmd.env("PATH", "/usr/bin:/bin")
-                    .env("HOME", home)
-                    .env("XDG_CONFIG_HOME", home.join(".config"))
-                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                    .env("GIT_CONFIG_SYSTEM", "/dev/null")
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .env("GIT_ATTR_NOSYSTEM", "1");
-            }
-            None => {
-                cmd.envs(
-                    std::env::vars_os()
-                        .filter(|(k, _)| !REPO_ENV_VARS.iter().any(|v| OsStr::new(v) == k)),
-                );
-            }
-        }
-        cmd.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
-        cmd
-    }
-
-    /// Whether Git lists `path`. `None` when Git could not answer.
-    fn is_registered(&self, repo_dir: &Path, path: &Path) -> Option<bool> {
-        self.git
-            .worktree_list(repo_dir)
-            .ok()
-            .map(|list| list.iter().any(|w| same_path(&w.path, path)))
     }
 }
 
@@ -734,14 +700,6 @@ fn differences(seen: &Preview, now: &Preview) -> Vec<Changed> {
     changed
 }
 
-/// Both paths resolved when possible (macOS `/var` is a link), else compared as given.
-fn same_path(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(x), Ok(y)) => x == y,
-        _ => a == b,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     //! Every repository and worktree lives in a temp directory; Git runs with an empty HOME
@@ -750,6 +708,7 @@ mod tests {
 
     use super::*;
     use crate::testsupport::Sandbox;
+    use std::process::Command;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tadpole_core::classify::activity::ManualClock;
     use tadpole_core::clone::idle::Busy;
