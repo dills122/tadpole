@@ -17,7 +17,7 @@ Make additional Git worktrees of one repository cost about only what differs, by
 | Test harness, oracle, fixtures, benchmarks | `crates/conformance/` | `tadpole-conformance` (library plus integration tests) |
 | Savings demo | `crates/demo/` | `tadpole-demo` (library and binary) |
 | Menu-bar app | `app/` (SwiftPM package `Tadpole`) | executable `TadpoleMenuBar`, library targets `TadpoleClient`, `TadpoleApp`, and others |
-| Wire contract | `api/schema.json`, `api/golden/*.json` | frozen, see piece 06 (next PR) |
+| Wire contract | `api/schema.json`, `api/golden/*.json` | frozen, see [piece 06](06-api-protocol.md) |
 | Scripts | `scripts/` (`check.sh`, app bundle, census, CI helpers) | shell |
 | Parked VFS prototype | `vfs/` | not part of the product path |
 
@@ -100,13 +100,13 @@ flowchart LR
   shim -- "flock" --> lock
 ```
 
-Reading the picture: the **repository folder** is the meeting point of the shim and the daemon. The shim leaves notes there (journal, spool); the daemon leaves the permission slip there (the `enabled` marker). They never talk directly. The **socket** is the meeting point of the daemon and its two front ends. Full on-disk layout, with the old names and the migration, is in piece 12 (later PR).
+Reading the picture: the **repository folder** is the meeting point of the shim and the daemon. The shim leaves notes there (journal, spool); the daemon leaves the permission slip there (the `enabled` marker). They never talk directly. The **socket** is the meeting point of the daemon and its two front ends. Full on-disk layout, with the old names and the migration, is in [piece 12](12-install-migration-and-state-layout.md).
 
 ## How the pieces connect: who calls what
 
 | Caller | Calls | By | Notes |
 |---|---|---|---|
-| Agent or person | shim | `PATH` lookup of `git` | The shim is only ahead of real Git in terminals or launchers whose `PATH` has the shim directory first. Coverage of other launchers is "Missed" (piece 07, later PR). |
+| Agent or person | shim | `PATH` lookup of `git` | The shim is only ahead of real Git in terminals or launchers whose `PATH` has the shim directory first. Coverage of other launchers is "Missed" ([piece 07](07-reconcile-coverage-and-looks.md)). |
 | shim | `tadpole-core` clone engine | in-process function calls | `CloneBackend::create`; no daemon involved (decision D2: in-process, daemon-optional). |
 | shim | real Git | `exec` (pass-through) or subprocess (inside the engine) | pinned absolute path from `git-shim.conf`; fail-open to the next `git` if the pin is lost. |
 | daemon | `tadpole-core` | in-process | reconcile, coverage, space, cleanup, removal, recovery all call core. |
@@ -123,11 +123,11 @@ Reading the picture: the **repository folder** is the meeting point of the shim 
 4. **Single writer for the registry.** Only the daemon writes `registry.db`; the CLI and app are clients.
 5. **Frozen contracts.** `api/schema.json`, the golden files, `crates/core/src/types.rs` and `crates/core/src/backend.rs` change only through an owner-approved change request ([charter](../swarm-charter.md) section 4).
 
-(Pieces 14 and 15, in later PRs, collect the safety invariants and the patterns with their reasons.)
+([Piece 14](14-safety-invariants-and-failure-modes.md) collects the safety invariants and [piece 15](15-decisions-and-patterns.md) the patterns with their reasons.)
 
 ## What is NOT built yet
 
 - **Shared storage beyond clones.** The virtual filesystem route is parked (`vfs/`, [brief](../brief.md)); no mount exists in the product.
 - **Signed, notarized distribution.** Packaging and signing are owner-gated; see the [first-release plan](../first-release.md).
-- **Dependency sharing (Tier B)** exists behind an opt-in marker and is off by default (piece 11, later PR).
+- **Dependency sharing (Tier B)** exists behind an opt-in marker and is off by default ([piece 11](11-dependency-sharing.md)).
 - **Creation-time admission by free space.** `crates/daemon/src/space_policy.rs` implements the decision (`Policy::admit`: allow, warn or decline), but nothing calls `admit` outside tests; the daemon reads the policy only to raise the `low_space` attention item (`server/repos.rs`, `attention_inputs`). Creation by the shim never asks the daemon, so a configured "decline" mode does not stop a creation today (`main.rs` carries `#[allow(dead_code)] // The admission call site lands with the create path`).

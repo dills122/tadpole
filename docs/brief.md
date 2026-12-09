@@ -489,3 +489,7 @@ Decided 2026-12-08 (evening) by the owner; relayed by the coordinating orchestra
 **Recorded, not decided here (done work, relayed with the same brief):** the README "Why" section was rewritten in plain language ([#303](https://github.com/dills122/tadpole/pull/303), merged); the R1 rename to Tadpole is merged ([#302](https://github.com/dills122/tadpole/pull/302); see the R1 implemented entry above); the always-on service is installed on the owner's account as of 2026-12-08 (reported by the owner, [unverified] here: this repository cannot check the owner's machine); and the hooks decision D-H1 was already recorded in the entry "Owner decision D-H1" above, unchanged.
 
 This entry changes no frozen contract and no measured number.
+
+## 2026-12-08 As-built architecture documentation
+
+2026-12-08, owner request relayed by the coordinating orchestrator (session treepool-1) in a brief kept outside Git (no source id assigned): "a nice detailed tech design, architecture overview; go stage by stage and piece by piece". [`docs/architecture/`](architecture/README.md) now holds the as-built architecture of Tadpole (15 pieces with diagrams), written from the code on `main`; it supersedes the pre-build [tech design](design/tech-design.md) for anything built, and both that file and [how-it-works.md](how-it-works.md) carry a banner saying so. This entry records documentation only: it changes no decision, frozen contract or measured number, and where an older document disagrees with the code the new pieces say so.
