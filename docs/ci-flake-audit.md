@@ -60,7 +60,7 @@ CI sets `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1`, so a volume that cannot be made is
 
 Pure unit tests (the classifiers, the schema and golden tests, the CLI usage and `not_running` tests, the Swift presentation tests) were not found by any of the greps and are classed deterministic [inferred]. `#[ignore]`d hand-run measurements (29) stay ignored in every tier.
 
-## Follow-ups (not done here)
+## Follow-ups (not done here; F1 to F4 are issue #465)
 
 - **F1** Route `core/src/clone/primitive.rs`, `probe.rs`, `conformance/tests/latency_cold.rs`, `conformance/src/swarm.rs` image creation through `physical::create_and_attach_image`.
 - **F2** Replace the fixed "nothing happened" sleeps in the daemon's live, attention and repos tests with an injected clock or a pass counter.
