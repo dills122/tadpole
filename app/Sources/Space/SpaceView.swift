@@ -11,6 +11,7 @@ public struct SpaceView: View {
     public var body: some View {
         SpaceContentView(
             presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError,
+            isFromLastTime: model.isFromLastTime,
             onScan: { id in Task { await model.scan(worktreeId: id) } },
             onScanAll: { Task { await model.scanAll() } })
     }
@@ -29,18 +30,20 @@ public struct SpaceContentView: View {
     let presentation: SpacePresentation
     let hasLoaded: Bool
     let loadError: String?
+    let isFromLastTime: Bool
     let onScan: (String) -> Void
     let onScanAll: () -> Void
     @State private var showsNotice = false
     @State private var expanded: Set<String> = []
 
     public init(
-        presentation: SpacePresentation, hasLoaded: Bool = true, loadError: String? = nil,
+        presentation: SpacePresentation, hasLoaded: Bool = true, loadError: String? = nil, isFromLastTime: Bool = false,
         onScan: @escaping (String) -> Void = { _ in }, onScanAll: @escaping () -> Void = {}
     ) {
         self.presentation = presentation
         self.hasLoaded = hasLoaded
         self.loadError = loadError
+        self.isFromLastTime = isFromLastTime
         self.onScan = onScan
         self.onScanAll = onScanAll
     }
@@ -49,6 +52,9 @@ public struct SpaceContentView: View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             if let loadError {
                 InlineBanner(tone: .caution, message: "Could not refresh: \(loadError)")
+            }
+            if isFromLastTime, loadError == nil {
+                InlineBanner(tone: .neutral, message: "This is the list from the last time you looked. Refreshing…")
             }
             toolbarRow
             if !hasLoaded {

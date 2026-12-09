@@ -95,20 +95,26 @@ public struct CleanupPresentation: Equatable, Sendable {
             hiddenCurrentCount: hiddenCurrentCount)
     }
 
+    /// Shown while the list is the one from the last time you looked (docs: issue #327). Selection is off.
+    public static let fromLastTimeText =
+        "This is the list from the last time you looked. Refreshing… You can select worktrees once it is up to date."
+    public static let fromLastTimeFailedText =
+        "This is the list from the last time you looked, and it could not be refreshed, so it may be out of date. Selecting is off."
+
     public static let estimateNotice =
         "Sizes here are estimates. The real amount freed is measured after removal and can differ."
 
     /// `measuring` is true while the app is still asking the service for sizes it has not measured yet.
     public static func make(
         _ c: CandidatesResult, selection: Set<String>, showCurrent: Bool = false,
-        sort: CleanupSort = CleanupSort(), measuring: Bool = false
+        sort: CleanupSort = CleanupSort(), measuring: Bool = false, selectionOff: Bool = false
     ) -> CleanupPresentation {
         let order: [(CleanupGroup, String)] = [
             (.readyToRemove, "Ready to remove"), (.needsReview, "Needs review"), (.current, "Current"),
         ]
         let groups = order.compactMap { g, title -> Group? in
             if g == .current, !showCurrent { return nil }
-            let rows = ordered(c.candidates.filter { $0.worktree.cleanup.group == g }.map { row($0, selection, measuring) }, sort)
+            let rows = ordered(c.candidates.filter { $0.worktree.cleanup.group == g }.map { row($0, selection, measuring, selectionOff) }, sort)
             return rows.isEmpty ? nil : Group(group: g, title: title, rows: rows)
         }
         let total = c.combinedEstimateBytes > 0
@@ -158,7 +164,7 @@ public struct CleanupPresentation: Equatable, Sendable {
         }.map(\.element)
     }
 
-    private static func row(_ c: CleanupCandidate, _ selection: Set<String>, _ measuring: Bool) -> Row {
+    private static func row(_ c: CleanupCandidate, _ selection: Set<String>, _ measuring: Bool, _ selectionOff: Bool) -> Row {
         let w = c.worktree
         let s = w.space
         let size = PlainWords.size(s, measuring: measuring)
@@ -176,8 +182,8 @@ public struct CleanupPresentation: Equatable, Sendable {
             why: why(w),
             reasonsText: w.cleanup.reasons.map(reasonLabel).joined(separator: ", "),
             reclaimText: PlainWords.isUnmeasured(s) ? "unknown" : "about \(ByteFormat.string(s.estimatedReclaimableBytes)) (estimate)",
-            selectable: c.selectable,
-            isSelected: c.selectable && selection.contains(w.id),
+            selectable: c.selectable && !selectionOff,
+            isSelected: c.selectable && !selectionOff && selection.contains(w.id),
             selectionNote: c.selectable ? nil : blockedReason(w))
     }
 

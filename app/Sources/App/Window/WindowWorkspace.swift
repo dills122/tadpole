@@ -133,8 +133,10 @@ public final class WindowWorkspace {
     }
 
     private func closeRepoScreens() {
-        if let space, space.hasLoaded { spaceSnapshots[space.repoId] = space.worktreesSnapshot }
-        if let cleanup, let repoId = cleanup.repoId, let last = cleanup.candidatesSnapshot { cleanupSnapshots[repoId] = last }
+        if let space { spaceSnapshots[space.repoId] = space.worktreesSnapshot }
+        // Keep only a list the service has just answered; anything else (from the cache, a failed refresh, before a
+        // removal) drops the entry so the next open does not show it as if it were current.
+        if let cleanup, let repoId = cleanup.repoId { cleanupSnapshots[repoId] = cleanup.candidatesSnapshot }
         space?.stop()
         space = nil
         cleanup?.cancel()

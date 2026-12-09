@@ -195,13 +195,23 @@ public final class CleanupModel {
         self.presentation = .empty
     }
 
-    /// The last list, kept by the window so the next open of this screen paints at once.
-    public var candidatesSnapshot: CandidatesResult? { candidates }
+    /// The list on screen is the one from the last time, painted before the service has answered (or the refresh
+    /// failed). It is marked as such, and nothing can be selected or reviewed from it.
+    public private(set) var isFromLastTime = false
+    /// The list in hand is the service's latest answer and no removal has happened since.
+    @ObservationIgnored private var listIsCurrent = false
 
-    /// First paint from an earlier result; `refresh()` then replaces it. Nothing is selected.
+    /// The last list for the window to keep for the next open, only when the service has just answered and no
+    /// removal has happened since. A list from the cache, from a failed refresh, or from before a removal is not kept.
+    public var candidatesSnapshot: CandidatesResult? { listIsCurrent && !isFromLastTime ? candidates : nil }
+
+    /// First paint from an earlier result; `refresh()` then replaces it. Marked as from the last time, with
+    /// selection and review off until the first refresh lands.
     public func seed(_ result: CandidatesResult) {
         candidates = result
         hasLoaded = true
+        isFromLastTime = true
+        listIsCurrent = false
         rebuild()
     }
 
@@ -212,10 +222,14 @@ public final class CleanupModel {
             selection.formIntersection(selectable)
             hasLoaded = true
             loadError = nil
+            isFromLastTime = false
+            listIsCurrent = true
             rebuild()
             scheduleMeasuringPoll()
         } catch {
             loadError = RepoActionWording.failure(error)
+            // What is on screen may be old now; it is not kept for next time.
+            listIsCurrent = false
         }
         await refreshIdleDays()
     }
@@ -286,14 +300,14 @@ public final class CleanupModel {
     /// Selection is the person's act; nothing is selected for them. A row the daemon
     /// does not mark selectable is ignored.
     public func toggle(_ id: String) {
-        guard phase == .list, isSelectable(id) else { return }
+        guard phase == .list, !isFromLastTime, isSelectable(id) else { return }
         if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
         rebuild()
     }
 
     /// Selects every selectable row of one group. An explicit button, never automatic.
     public func selectGroup(_ g: CleanupGroup) {
-        guard phase == .list else { return }
+        guard phase == .list, !isFromLastTime else { return }
         for c in candidates?.candidates ?? [] where c.selectable && c.worktree.cleanup.group == g {
             selection.insert(c.worktree.id)
         }
@@ -308,7 +322,7 @@ public final class CleanupModel {
 
     /// Asks the daemon for a dry run of the selection. Deletes nothing.
     public func review() async {
-        guard phase == .list, !selection.isEmpty else { return }
+        guard phase == .list, !isFromLastTime, !selection.isEmpty else { return }
         session += 1
         let mine = session
         phase = .previewing
@@ -346,6 +360,7 @@ public final class CleanupModel {
             let r = try await performer.remove(worktreeIds: ids, dryRun: false)
             guard mine == session else { return }
             selection = []
+            listIsCurrent = false  // the list in hand is from before this removal
             resultLists = .make(r)
             phase = .finished(CleanupWording.outcome(r))
         } catch {
@@ -369,7 +384,7 @@ public final class CleanupModel {
 
     private func rebuild() {
         presentation = candidates.map {
-            .make($0, selection: selection, showCurrent: showCurrent, sort: sort, measuring: polls < maxPolls)
+            .make($0, selection: selection, showCurrent: showCurrent, sort: sort, measuring: polls < maxPolls, selectionOff: isFromLastTime)
         } ?? .empty
     }
 }

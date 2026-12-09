@@ -172,11 +172,25 @@ final class SpaceSeedTests: XCTestCase {
         m.seed(ws)
         XCTAssertTrue(m.hasLoaded)
         XCTAssertEqual(m.presentation.sections.count, 1)
+        XCTAssertTrue(m.isFromLastTime, "marked until the service has answered")
+        XCTAssertNil(m.worktreesSnapshot, "a seed is not passed on again until it has been refreshed")
+        await m.refresh()
+        XCTAssertFalse(m.isFromLastTime)
         XCTAssertEqual(m.worktreesSnapshot, ws)
         let more = try worktrees(spaces: [["shared_bytes": 1, "private_bytes": 10, "estimated_reclaimable_bytes": 0], ["shared_bytes": 1, "private_bytes": 20, "estimated_reclaimable_bytes": 0]])
         let fresh = SpaceModel(repoId: "r", source: FakeSource(list: more))
         fresh.seed(ws)
         await fresh.refresh()
         XCTAssertEqual(fresh.presentation.sections.count, 2)
+    }
+
+    func testAFailedRefreshLeavesTheSeedMarkedAndNotKept() async throws {
+        let ws = try worktrees(spaces: [["shared_bytes": 1, "private_bytes": 10, "estimated_reclaimable_bytes": 0]])
+        let m = SpaceModel(repoId: "r", source: FakeSource(list: [], fail: true))
+        m.seed(ws)
+        await m.refresh()
+        XCTAssertTrue(m.isFromLastTime)
+        XCTAssertNotNil(m.loadError)
+        XCTAssertNil(m.worktreesSnapshot)
     }
 }

@@ -41,13 +41,18 @@ public final class SpaceModel {
         self.scanner = scanner
     }
 
-    /// The last list, kept by the window so the next open of this screen paints at once.
-    public var worktreesSnapshot: [Worktree] { worktrees }
+    /// The list on screen is the one from the last time (painted before the service answered, or the refresh failed).
+    public private(set) var isFromLastTime = false
 
-    /// First paint from an earlier list; `refresh()` then replaces it.
+    /// The last list for the window to keep: only one the service has just answered. A list from the cache or
+    /// from a failed refresh is not passed on again.
+    public var worktreesSnapshot: [Worktree]? { hasLoaded && !isFromLastTime ? worktrees : nil }
+
+    /// First paint from an earlier list; `refresh()` then replaces it. Marked as from the last time.
     public func seed(_ list: [Worktree]) {
         worktrees = list
         hasLoaded = true
+        isFromLastTime = true
         rebuild()
     }
 
@@ -58,6 +63,7 @@ public final class SpaceModel {
             let live = Set(worktrees.map(\.id))
             scans = scans.filter { live.contains($0.key) }
             hasLoaded = true
+            isFromLastTime = false
             loadError = nil
             rebuild()
         } catch {
