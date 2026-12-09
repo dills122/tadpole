@@ -29,7 +29,7 @@ Keep the registry true (reconcile), say honestly how far Tadpole manages each wo
 - **Evidence-only upgrades.** Reconcile never claims `Managed`; the coverage step does, and only on evidence (the `tadpole-managed` marker file the clone engine writes in the worktree's Git admin directory when creation finished).
 - **Stale-while-revalidate.** Read paths return the last known value immediately; an old or missing value is refreshed on a background worker and announced as an event when it changes.
 - **One worker per repository** for looks; **one scan at a time** for space; both run with no registry lock held.
-- **Memory-only counters.** The delegation ledger and launcher book live in memory; a restart starts an empty window. That under-counts and never over-claims.
+- **Memory-only counters.** The delegation ledger and launcher book live in memory; a restart rebuilds them: the first spool poll finds no cursor, reads `events.old.jsonl` and then `events.jsonl` from the start, and refills the 7-day window from whatever those files still hold (the current file is capped at 256 KiB and there is one rotated file, so a busy repository can lose older events). That can under-count and never over-claims. (The comment at `coverage.rs:70` still says a restart starts empty; it is stale.)
 
 ## Reconcile in steps
 
@@ -155,7 +155,7 @@ sequenceDiagram
 | Spool file torn, rotated, replaced by a symlink | torn line waits, rotation read in order, symlink refused |
 | Volume unmounted | presence and availability say so; nothing dropped or removed |
 | Clock moved back | future timestamps clamped; a future "last activity" makes activity `Unknown`, never inactive |
-| Daemon down while shim creates | spool and markers stay on disk; the first pass after start catches up (the ledger window restarts empty) |
+| Daemon down while shim creates | spool and markers stay on disk; the first pass after start catches up, and the first spool poll rebuilds the ledger and launcher book from the files still on disk |
 
 ## Not built yet
 
@@ -163,4 +163,4 @@ sequenceDiagram
 - A wire field for the adoption report, Tier B counts and the install dates.
 - A volume-kind probe for the E13 lock (removable versus internal).
 - Writing the registry's recorded `last_activity`.
-- Delegation counts that survive a daemon restart.
+- Delegation counts that do not depend on the spool files: after a restart they are rebuilt only from what the rotated spool (256 KiB current plus one old file per repository) still holds.
