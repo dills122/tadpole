@@ -1,0 +1,997 @@
+//! `tadpole trust`: the facts about this Tadpole that a person can check or paste into an issue.
+//! Read only. It never starts the service, never changes a file and makes no network call.
+//!
+//! What it prints: the version and build commit; each program's path and SHA-256 (and whether
+//! it matches `~/.tadpole/install.json`); the Git shim and the real Git it is pinned to; the
+//! app's signature checks (`codesign`, `spctl`, `xcrun stapler`, each SKIPped with a reason when
+//! the tool or the app is missing); whether the service answers; what Tadpole manages on disk;
+//! and the last few actions from the repositories' journals. **No repository path or name is
+//! printed unless `--paths` is given**, so a pasted report carries no private names. Paths under
+//! the home folder are shown as `~/...`.
+//!
+//! Exit code: 0, or 5 (needs a look) when a program does not match the install record, the app's
+//! signature fails a check, or the install record cannot be read. A service that is not running
+//! is a fact in the report, not a failure.
+//!
+//! # `--json` (layout number 1; keys are only ever added, and `schema` changes if one is removed)
+//!
+//! ```text
+//! { "schema": 1, "paths_included": bool,
+//!   "version": str, "build_commit": str|null,
+//!   "programs": [ { "name": str, "path": str, "found": bool, "sha256": str|null,
+//!                   "matches_install_record": bool|null } ],
+//!   "shim": { "installed": bool, "path": str, "real_git": str|null, "real_git_version": str|null },
+//!   "app": { "found": bool, "path": str|null,
+//!            "checks": [ { "tool": str, "status": "pass"|"fail"|"skip", "detail": str } ] },
+//!   "service": { "running": bool, "detail": str, "pid": int|null, "started_at": str|null,
+//!                "repos_enrolled": int|null },
+//!   "manages": { "service_dir": str, "install_record": "found"|"none"|"unreadable",
+//!                "install_record_note": str|null, "files": [str], "agents": [ {"label","plist"} ],
+//!                "shell_line": { "file": str, "line": str }|null },
+//!   "last_actions": [ { "time": str, "step": str, "state": str, "repo": str (only with --paths) } ],
+//!   "network": { "calls": "none by design", "check": "scripts/audit-no-network.sh" },
+//!   "needs_a_look": [str] }
+//! ```
+
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{json, Value};
+
+use crate::client::Client;
+use crate::commands::Output;
+use crate::error::{exit, CliError};
+
+// The install manifest's checksum code, included here so the trust report needs no change to the
+// setup modules (another change is editing them) and no new dependency. Follow-up: make
+// `setup::sha256` visible to the crate and delete this second copy of the module.
+#[allow(clippy::duplicate_mod)]
+#[path = "setup/sha256.rs"]
+mod sha256;
+
+/// How many recent actions to show.
+const LAST_ACTIONS: usize = 5;
+/// How much of the end of a journal file is read (a journal line is about 60 bytes).
+const JOURNAL_TAIL_BYTES: u64 = 16 * 1024;
+
+/// What running a system tool gave.
+pub enum ToolRun {
+    /// The program is not on this Mac.
+    Missing,
+    Ran {
+        ok: bool,
+        /// What it printed (standard error, then standard output), trimmed and capped.
+        text: String,
+    },
+}
+
+/// The only way the report runs another program. Tests use a fake; nothing else is run.
+pub trait Tools {
+    fn run(&self, program: &str, args: &[&str]) -> ToolRun;
+}
+
+/// The real system tools (`codesign`, `spctl`, `xcrun`) and the pinned Git's `--version`.
+pub struct RealTools;
+
+impl Tools for RealTools {
+    fn run(&self, program: &str, args: &[&str]) -> ToolRun {
+        match std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => ToolRun::Missing,
+            Err(e) => ToolRun::Ran {
+                ok: false,
+                text: format!("could not run it ({e})"),
+            },
+            Ok(out) => {
+                let both = [out.stderr.as_slice(), out.stdout.as_slice()].concat();
+                let text = String::from_utf8_lossy(&both)
+                    .trim()
+                    .chars()
+                    .take(4000)
+                    .collect();
+                ToolRun::Ran {
+                    ok: out.status.success(),
+                    text,
+                }
+            }
+        }
+    }
+}
+
+/// What the report is built from. Real values come from [`Env::real`]; tests pass their own.
+pub struct Env {
+    pub home: PathBuf,
+    /// The running `tadpole` program.
+    pub exe: PathBuf,
+    pub version: String,
+    pub build_commit: Option<String>,
+    pub show_paths: bool,
+}
+
+impl Env {
+    pub fn real(show_paths: bool) -> Result<Env, CliError> {
+        let home = std::env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                CliError::Usage("HOME is not set, so there is nowhere to look.".into())
+            })?;
+        let exe = std::env::current_exe()
+            .map_err(|e| CliError::Local(format!("cannot find this program: {e}")))?;
+        Ok(Env {
+            home,
+            exe,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            build_commit: option_env!("TADPOLE_BUILD_COMMIT")
+                .filter(|c| !c.is_empty())
+                .map(str::to_string),
+            show_paths,
+        })
+    }
+}
+
+/// `~/.tadpole/install.json`, read loosely: only what the report needs.
+struct InstallRecord {
+    files: Vec<(String, String)>,
+    agents: Vec<(String, String)>,
+    shell_line: Option<(String, String)>,
+    app_path: Option<String>,
+}
+
+enum Record {
+    Found(InstallRecord),
+    None,
+    Unreadable(String),
+}
+
+fn read_record(path: &Path) -> Record {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Record::None,
+        Err(e) => return Record::Unreadable(format!("it cannot be read ({e})")),
+        Ok(m) if m.file_type().is_symlink() => {
+            return Record::Unreadable("it is a link to another file".into())
+        }
+        Ok(m) if !m.is_file() => return Record::Unreadable("it is not a regular file".into()),
+        Ok(_) => {}
+    }
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => return Record::Unreadable(format!("it cannot be read ({e})")),
+    };
+    let Ok(doc) = serde_json::from_str::<Value>(&text) else {
+        return Record::Unreadable("it is not valid JSON".into());
+    };
+    if doc.get("schema").and_then(Value::as_u64) != Some(1) {
+        return Record::Unreadable("it has a layout this Tadpole does not know".into());
+    }
+    let pairs = |key: &str, a: &str, b: &str| -> Vec<(String, String)> {
+        doc.get(key)
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|v| {
+                        Some((
+                            v.get(a)?.as_str()?.to_string(),
+                            v.get(b)?.as_str()?.to_string(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let shell_line = doc.get("path_line").and_then(|v| {
+        Some((
+            v.get("file")?.as_str()?.to_string(),
+            v.get("line")?.as_str()?.to_string(),
+        ))
+    });
+    Record::Found(InstallRecord {
+        files: pairs("files", "path", "sha256"),
+        agents: pairs("agents", "label", "plist"),
+        shell_line,
+        app_path: doc
+            .get("app_path")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+/// `~/...` for a path under the home folder, so a pasted report does not carry the account name.
+fn shown(home: &Path, path: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
+        _ => path.display().to_string(),
+    }
+}
+
+/// `real_git` from a `git-shim.conf` text (`key = value`, `#` comments), as the shim reads it.
+fn conf_real_git(text: &str) -> Option<String> {
+    let mut found = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim() == "real_git" {
+                found = Some(v.trim().to_string());
+            }
+        }
+    }
+    found.filter(|v| !v.is_empty())
+}
+
+struct Program {
+    name: &'static str,
+    path: PathBuf,
+    found: bool,
+    sha256: Option<String>,
+    matches_record: Option<bool>,
+}
+
+fn program(name: &'static str, path: PathBuf, record: &Record) -> Program {
+    let bytes = fs::read(&path).ok();
+    let sha = bytes.as_deref().map(sha256::hex);
+    let found = path.is_file();
+    let matches_record = match (&sha, record) {
+        (Some(sha), Record::Found(r)) => same_path_entry(&path, r).map(|want| want == *sha),
+        _ => None,
+    };
+    Program {
+        name,
+        path,
+        found,
+        sha256: sha,
+        matches_record,
+    }
+}
+
+/// The checksum the install record holds for this path, if it lists it (compared by spelling,
+/// then by identity on disk).
+fn same_path_entry(path: &Path, record: &InstallRecord) -> Option<String> {
+    let id = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    record
+        .files
+        .iter()
+        .find(|(p, _)| {
+            Path::new(p) == path || (id(Path::new(p)).is_some() && id(Path::new(p)) == id(path))
+        })
+        .map(|(_, sha)| sha.clone())
+}
+
+struct Check {
+    tool: &'static str,
+    status: &'static str,
+    detail: String,
+}
+
+/// One line of what a tool printed, with the home folder shown as `~`: the first line, or the
+/// last one for `stapler` (it prints `Processing: <path>` before the result). Never a bare path.
+fn detail_line(home: &Path, text: &str, last: bool) -> String {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let line = if last {
+        lines.next_back()
+    } else {
+        lines.next()
+    }
+    .unwrap_or("");
+    let home = home.display().to_string();
+    let line = if home.len() > 1 {
+        line.replace(&home, "~")
+    } else {
+        line.to_string()
+    };
+    line.chars().take(200).collect()
+}
+
+fn check(tool: &'static str, run: ToolRun, pass_text: &str, home: &Path, last_line: bool) -> Check {
+    match run {
+        ToolRun::Missing => Check {
+            tool,
+            status: "skip",
+            detail: format!("`{tool}` is not on this Mac"),
+        },
+        ToolRun::Ran { ok, text } => {
+            let line = detail_line(home, &text, last_line);
+            Check {
+                tool,
+                status: if ok { "pass" } else { "fail" },
+                detail: match (ok, line.is_empty()) {
+                    (true, true) => pass_text.to_string(),
+                    (false, true) => "it did not accept the app".into(),
+                    (_, false) => line,
+                },
+            }
+        }
+    }
+}
+
+fn app_checks(app: Option<&Path>, tools: &dyn Tools, home: &Path) -> Vec<Check> {
+    let names = ["codesign", "spctl", "stapler"];
+    let Some(app) = app else {
+        return names
+            .iter()
+            .map(|t| Check {
+                tool: t,
+                status: "skip",
+                detail: "no Tadpole app was found to check".into(),
+            })
+            .collect();
+    };
+    let app = app.to_string_lossy();
+    vec![
+        check(
+            "codesign",
+            tools.run("codesign", &["--verify", "--strict", &app]),
+            "the signature is valid",
+            home,
+            false,
+        ),
+        check(
+            "spctl",
+            tools.run("spctl", &["--assess", "--type", "execute", &app]),
+            "macOS accepts the app",
+            home,
+            false,
+        ),
+        check(
+            "stapler",
+            tools.run("xcrun", &["stapler", "validate", &app]),
+            "the notarization ticket is attached",
+            home,
+            true,
+        ),
+    ]
+}
+
+struct Action {
+    at: SystemTime,
+    step: String,
+    state: String,
+    repo: String,
+}
+
+/// The last lines of `<common_dir>/tadpole/journal.log` (`op TAB step TAB state`), read from the
+/// end of the file. The journal has no clock, so the time is when the file was last written.
+fn journal_tail(common_dir: &Path) -> Vec<Action> {
+    let path = common_dir.join("tadpole").join("journal.log");
+    let Ok(mut file) = File::open(&path) else {
+        return Vec::new();
+    };
+    let Ok(meta) = file.metadata() else {
+        return Vec::new();
+    };
+    let at = meta.modified().unwrap_or(UNIX_EPOCH);
+    let start = meta.len().saturating_sub(JOURNAL_TAIL_BYTES);
+    let mut text = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err() || file.read_to_end(&mut text).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&text);
+    let mut lines: Vec<&str> = text.lines().collect();
+    if start > 0 && !lines.is_empty() {
+        lines.remove(0); // cut in the middle of a line
+    }
+    lines
+        .iter()
+        .rev()
+        .filter_map(|l| {
+            let mut it = l.split('\t');
+            let _op = it.next()?;
+            let step = it.next()?.to_string();
+            let state = it.next()?.to_string();
+            Some(Action {
+                at,
+                step,
+                state,
+                repo: common_dir.display().to_string(),
+            })
+        })
+        .take(LAST_ACTIONS)
+        .collect()
+}
+
+/// `2026-12-09T14:03:07Z` (UTC) for a moment in time.
+fn rfc3339(t: SystemTime) -> String {
+    let secs = t
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+struct Service {
+    running: bool,
+    detail: String,
+    pid: Option<u64>,
+    started_at: Option<String>,
+    repos_enrolled: Option<u64>,
+    actions: Vec<Action>,
+}
+
+fn service(client: &Client) -> Service {
+    match client.call("diagnostics.status", json!({})) {
+        Ok(status) => {
+            let daemon = status.get("daemon");
+            let pid = daemon.and_then(|d| d.get("pid")).and_then(Value::as_u64);
+            let started_at = daemon
+                .and_then(|d| d.get("started_at"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let repos = status.pointer("/counts/repos").and_then(Value::as_u64);
+            let mut actions: Vec<Action> = Vec::new();
+            if let Ok(listed) = client.call("repos.list", json!({})) {
+                for repo in listed
+                    .get("repos")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+                {
+                    if let Some(common) = repo.get("common_dir").and_then(Value::as_str) {
+                        actions.extend(journal_tail(Path::new(common)));
+                    }
+                }
+            }
+            // Newest journals first; each journal's own lines stay newest first.
+            actions.sort_by_key(|a| std::cmp::Reverse(a.at));
+            actions.truncate(LAST_ACTIONS);
+            Service {
+                running: true,
+                detail: "running".into(),
+                pid,
+                started_at,
+                repos_enrolled: repos,
+                actions,
+            }
+        }
+        Err(e @ (CliError::NotRunning { .. } | CliError::SocketDenied { .. })) => {
+            let _ = e;
+            Service {
+                running: false,
+                detail: "not running (plain Git keeps working)".into(),
+                pid: None,
+                started_at: None,
+                repos_enrolled: None,
+                actions: Vec::new(),
+            }
+        }
+        Err(e) => Service {
+            running: false,
+            detail: format!("did not answer as expected: {}", e.human()),
+            pid: None,
+            started_at: None,
+            repos_enrolled: None,
+            actions: Vec::new(),
+        },
+    }
+}
+
+/// Build the report. Never writes, never starts the service.
+pub fn run(client: &Client, env: &Env, tools: &dyn Tools) -> Result<Output, CliError> {
+    let home = env.home.as_path();
+    let tadpole_dir = home.join(".tadpole");
+    let record = read_record(&tadpole_dir.join("install.json"));
+    let mut needs_a_look: Vec<String> = Vec::new();
+
+    // Programs: this one and the service next to it; the shim is shown on its own below.
+    let exe_dir = env.exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut programs = vec![
+        program("tadpole", env.exe.clone(), &record),
+        program("tadpoled", exe_dir.join("tadpoled"), &record),
+    ];
+
+    // The shim: from the install record when it lists a file called `git`, else the default place.
+    let shim_path = match &record {
+        Record::Found(r) => r
+            .files
+            .iter()
+            .map(|(p, _)| PathBuf::from(p))
+            .find(|p| p.file_name().is_some_and(|n| n == "git"))
+            .unwrap_or_else(|| tadpole_dir.join("shimbin").join("git")),
+        _ => tadpole_dir.join("shimbin").join("git"),
+    };
+    let shim = program("git shim", shim_path.clone(), &record);
+    let real_git = shim_path
+        .parent()
+        .map(|d| d.join("git-shim.conf"))
+        .and_then(|c| fs::read_to_string(c).ok())
+        .and_then(|t| conf_real_git(&t));
+    let real_git_version = real_git
+        .as_deref()
+        .and_then(|g| match tools.run(g, &["--version"]) {
+            ToolRun::Ran { ok: true, text } => Some(text),
+            _ => None,
+        });
+    programs.push(shim);
+    for p in &programs {
+        if p.matches_record == Some(false) {
+            needs_a_look.push(format!(
+                "{} does not match the checksum in the install record",
+                p.name
+            ));
+        }
+    }
+
+    // The app.
+    let app_path = {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Record::Found(r) = &record {
+            candidates.extend(r.app_path.as_deref().map(PathBuf::from));
+        }
+        candidates.push(tadpole_dir.join("Tadpole.app"));
+        candidates.push(PathBuf::from("/Applications/Tadpole.app"));
+        candidates.push(home.join("Applications/Tadpole.app"));
+        candidates.into_iter().find(|p| p.is_dir())
+    };
+    let checks = app_checks(app_path.as_deref(), tools, home);
+    for c in &checks {
+        if c.status == "fail" {
+            needs_a_look.push(format!(
+                "the app failed the `{}` check: {}",
+                c.tool, c.detail
+            ));
+        }
+    }
+
+    let svc = service(client);
+
+    let service_dir = client.socket().parent().map(Path::to_path_buf);
+    if let Record::Unreadable(why) = &record {
+        needs_a_look.push(format!("the install record cannot be used: {why}"));
+    }
+
+    // ---- JSON ----------------------------------------------------------------------------
+    let sh = |p: &Path| shown(home, p);
+    let (record_state, record_note, files, agents, shell_line) = match &record {
+        Record::Found(r) => (
+            "found",
+            None,
+            r.files
+                .iter()
+                .map(|(p, _)| sh(Path::new(p)))
+                .collect::<Vec<_>>(),
+            r.agents
+                .iter()
+                .map(|(l, p)| json!({"label": l, "plist": sh(Path::new(p))}))
+                .collect::<Vec<_>>(),
+            r.shell_line
+                .as_ref()
+                .map(|(f, l)| json!({"file": sh(Path::new(f)), "line": l})),
+        ),
+        Record::None => (
+            "none",
+            Some("no install record: Tadpole was not put in place by `tadpole setup`".to_string()),
+            vec![],
+            vec![],
+            None,
+        ),
+        Record::Unreadable(why) => ("unreadable", Some(why.clone()), vec![], vec![], None),
+    };
+    let actions_json: Vec<Value> = svc
+        .actions
+        .iter()
+        .map(|a| {
+            let mut v = json!({
+                "time": rfc3339(a.at), "step": a.step, "state": a.state,
+            });
+            if env.show_paths {
+                v["repo"] = json!(a.repo);
+            }
+            v
+        })
+        .collect();
+    let doc = json!({
+        "schema": 1,
+        "paths_included": env.show_paths,
+        "version": env.version,
+        "build_commit": env.build_commit,
+        "programs": programs.iter().map(|p| json!({
+            "name": p.name, "path": sh(&p.path), "found": p.found,
+            "sha256": p.sha256, "matches_install_record": p.matches_record,
+        })).collect::<Vec<_>>(),
+        "shim": {
+            "installed": shim_path.is_file() && shim_path.with_file_name("git-shim.conf").is_file(),
+            "path": sh(&shim_path), "real_git": real_git.as_deref().map(|g| sh(Path::new(g))),
+            "real_git_version": real_git_version,
+        },
+        "app": {
+            "found": app_path.is_some(),
+            "path": app_path.as_deref().map(sh),
+            "checks": checks.iter().map(|c| json!({
+                "tool": c.tool, "status": c.status, "detail": c.detail,
+            })).collect::<Vec<_>>(),
+        },
+        "service": {
+            "running": svc.running, "detail": svc.detail, "pid": svc.pid,
+            "started_at": svc.started_at, "repos_enrolled": svc.repos_enrolled,
+        },
+        "manages": {
+            "service_dir": service_dir.as_deref().map(sh),
+            "install_record": record_state, "install_record_note": record_note,
+            "files": files, "agents": agents, "shell_line": shell_line,
+        },
+        "last_actions": actions_json,
+        "network": { "calls": "none by design", "check": "scripts/audit-no-network.sh" },
+        "needs_a_look": needs_a_look,
+    });
+
+    // ---- text ----------------------------------------------------------------------------
+    let mut t: Vec<String> = Vec::new();
+    t.push(format!(
+        "Tadpole {} (build commit {})",
+        env.version,
+        env.build_commit
+            .as_deref()
+            .unwrap_or("not recorded in this build")
+    ));
+    t.push("programs".into());
+    for p in &programs {
+        let sum = match &p.sha256 {
+            Some(s) => format!("sha256 {s}"),
+            None if p.found => "sha256 could not be read".to_string(),
+            None => "not found".to_string(),
+        };
+        let rec = match p.matches_record {
+            Some(true) => "  (matches the install record: yes)",
+            Some(false) => "  (matches the install record: NO)",
+            None => "",
+        };
+        t.push(format!("  {:<9} {}  {sum}{rec}", p.name, sh(&p.path)));
+    }
+    match (&real_git, &real_git_version) {
+        (Some(g), Some(v)) => t.push(format!(
+            "  the shim is pinned to the real Git at {} ({v})",
+            sh(Path::new(g))
+        )),
+        (Some(g), None) => t.push(format!(
+            "  the shim is pinned to the real Git at {} (version not read)",
+            sh(Path::new(g))
+        )),
+        (None, _) => {
+            t.push("  no git-shim.conf next to the shim, so no pinned Git is recorded".into())
+        }
+    }
+    t.push("app".into());
+    match &app_path {
+        Some(p) => t.push(format!("  {}", sh(p))),
+        None => {
+            t.push("  no Tadpole app found in ~/.tadpole, /Applications or ~/Applications".into())
+        }
+    }
+    for c in &checks {
+        let word = match c.status {
+            "pass" => "ok",
+            "fail" => "FAIL",
+            _ => "SKIP",
+        };
+        t.push(format!("    {word:<4} {}: {}", c.tool, c.detail));
+    }
+    t.push("service".into());
+    t.push(format!(
+        "  {}{}{}",
+        svc.detail,
+        svc.pid
+            .map(|p| format!(", process {p}"))
+            .unwrap_or_default(),
+        svc.started_at
+            .as_ref()
+            .map(|s| format!(", since {s}"))
+            .unwrap_or_default()
+    ));
+    t.push("manages".into());
+    if let Some(d) = &service_dir {
+        t.push(format!(
+            "  {}  (the service's socket, registry, log)",
+            sh(d)
+        ));
+    }
+    match &record {
+        Record::Found(_) => {
+            for f in &files {
+                t.push(format!("  {f}  (from the install record)"));
+            }
+            for a in &agents {
+                t.push(format!(
+                    "  login agent {} at {}",
+                    a["label"].as_str().unwrap_or(""),
+                    a["plist"].as_str().unwrap_or("")
+                ));
+            }
+            if let Some(l) = &shell_line {
+                t.push(format!(
+                    "  one line in {}: {}",
+                    l["file"].as_str().unwrap_or(""),
+                    l["line"].as_str().unwrap_or("")
+                ));
+            }
+        }
+        Record::None => t.push(
+            "  no install record (~/.tadpole/install.json): not set up by `tadpole setup`".into(),
+        ),
+        Record::Unreadable(why) => t.push(format!("  the install record cannot be read: {why}")),
+    }
+    t.push(match svc.repos_enrolled {
+        Some(n) => format!(
+            "  {n} repositor{} enrolled",
+            if n == 1 { "y" } else { "ies" }
+        ),
+        None => "  repositories enrolled: unknown (the service is not answering)".into(),
+    });
+    t.push(if env.show_paths {
+        "last actions (the journals have no clock: the time is when each journal was last written)"
+            .to_string()
+    } else {
+        "last actions (no repository paths; add --paths to include them)".to_string()
+    });
+    if svc.actions.is_empty() {
+        t.push(if svc.running {
+            "  none recorded".into()
+        } else {
+            "  unknown: the service is needed to find the repositories".to_string()
+        });
+    }
+    for a in &svc.actions {
+        let repo = if env.show_paths {
+            format!("  {}", a.repo)
+        } else {
+            String::new()
+        };
+        t.push(format!(
+            "  {}  {}  {}{repo}",
+            rfc3339(a.at),
+            a.step,
+            a.state
+        ));
+    }
+    t.push("network".into());
+    t.push(
+        "  none by design: this program makes no network calls. Check: scripts/audit-no-network.sh"
+            .into(),
+    );
+    if needs_a_look.is_empty() {
+        t.push("Nothing here needs a look.".into());
+    } else {
+        t.push("Needs a look:".into());
+        for n in &needs_a_look {
+            t.push(format!("  - {n}"));
+        }
+    }
+
+    Ok(Output {
+        code: if needs_a_look.is_empty() {
+            exit::OK
+        } else {
+            exit::ATTENTION
+        },
+        json: doc,
+        text: t.join("\n"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// Scripted answers by program name; records every call so a test can see what ran.
+    struct Fake {
+        answers: Vec<(&'static str, Option<(bool, &'static str)>)>,
+        calls: RefCell<Vec<String>>,
+        /// Replaces `ABSPATH` in an answer: the real tools print the app's absolute path.
+        abs: String,
+    }
+
+    impl Tools for Fake {
+        fn run(&self, program: &str, args: &[&str]) -> ToolRun {
+            self.calls
+                .borrow_mut()
+                .push(format!("{program} {}", args.join(" ")));
+            match self.answers.iter().find(|(p, _)| *p == program) {
+                Some((_, Some((ok, text)))) => ToolRun::Ran {
+                    ok: *ok,
+                    text: text.replace("ABSPATH", &self.abs),
+                },
+                _ => ToolRun::Missing,
+            }
+        }
+    }
+
+    fn env_with_app(tmp: &Path) -> Env {
+        let home = tmp.join("home");
+        fs::create_dir_all(home.join(".tadpole/Tadpole.app")).unwrap();
+        Env {
+            home,
+            exe: tmp.join("bin/tadpole"),
+            version: "9.9.9".into(),
+            build_commit: Some("abc1234".into()),
+            show_paths: false,
+        }
+    }
+
+    fn run_with(env: &Env, tools: &Fake) -> Output {
+        let client = Client::new(env.home.join("none.sock"));
+        run(&client, env, tools).unwrap()
+    }
+
+    #[test]
+    fn a_valid_app_passes_all_three_checks_and_the_commit_is_shown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = env_with_app(tmp.path());
+        let tools = Fake {
+            answers: vec![
+                ("codesign", Some((true, ""))),
+                ("spctl", Some((true, ""))),
+                ("xcrun", Some((true, "The validate action worked!"))),
+            ],
+            calls: RefCell::new(vec![]),
+            abs: String::new(),
+        };
+        let out = run_with(&env, &tools);
+        assert_eq!(out.code, 0, "{}", out.text);
+        assert!(out.text.contains("build commit abc1234"), "{}", out.text);
+        assert_eq!(out.json["build_commit"], "abc1234");
+        let statuses: Vec<&str> = out.json["app"]["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["status"].as_str().unwrap())
+            .collect();
+        assert_eq!(statuses, ["pass", "pass", "pass"]);
+        // The three checks are read-only forms of the tools.
+        let calls = tools.calls.borrow();
+        assert!(
+            calls[0].starts_with("codesign --verify --strict "),
+            "{calls:?}"
+        );
+        assert!(
+            calls[1].starts_with("spctl --assess --type execute "),
+            "{calls:?}"
+        );
+        assert!(calls[2].starts_with("xcrun stapler validate "), "{calls:?}");
+    }
+
+    #[test]
+    fn a_failed_signature_check_needs_a_look() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = env_with_app(tmp.path());
+        let tools = Fake {
+            answers: vec![
+                (
+                    "codesign",
+                    Some((false, "code object is not signed at all")),
+                ),
+                ("spctl", Some((true, ""))),
+                ("xcrun", None),
+            ],
+            calls: RefCell::new(vec![]),
+            abs: String::new(),
+        };
+        let out = run_with(&env, &tools);
+        assert_eq!(out.code, exit::ATTENTION, "{}", out.text);
+        assert!(
+            out.text
+                .contains("FAIL codesign: code object is not signed at all"),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text
+                .contains("SKIP stapler: `stapler` is not on this Mac"),
+            "{}",
+            out.text
+        );
+    }
+
+    #[test]
+    fn tool_output_keeps_the_result_line_and_never_shows_the_home_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = env_with_app(tmp.path());
+        let home = env.home.display().to_string();
+        let tools = Fake {
+            answers: vec![
+                (
+                    "codesign",
+                    Some((false, "ABSPATH: code object is not signed at all")),
+                ),
+                ("spctl", Some((false, "ABSPATH: rejected"))),
+                (
+                    "xcrun",
+                    Some((true, "Processing: ABSPATH\nThe validate action worked!")),
+                ),
+            ],
+            calls: RefCell::new(vec![]),
+            abs: format!("{home}/.tadpole/Tadpole.app"),
+        };
+        let out = run_with(&env, &tools);
+        let shown = format!("{}{}", out.text, out.json);
+        assert!(!shown.contains(&home), "home path leaked:\n{shown}");
+        assert!(
+            out.text.contains(
+                "FAIL codesign: ~/.tadpole/Tadpole.app: code object is not signed at all"
+            ),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text
+                .contains("FAIL spctl: ~/.tadpole/Tadpole.app: rejected"),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text
+                .contains("ok   stapler: The validate action worked!"),
+            "{}",
+            out.text
+        );
+    }
+
+    #[test]
+    fn without_an_app_no_tool_is_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut env = env_with_app(tmp.path());
+        fs::remove_dir_all(env.home.join(".tadpole/Tadpole.app")).unwrap();
+        env.build_commit = None;
+        let tools = Fake {
+            answers: vec![],
+            calls: RefCell::new(vec![]),
+            abs: String::new(),
+        };
+        let out = run_with(&env, &tools);
+        assert!(tools.calls.borrow().is_empty());
+        assert!(
+            out.text.contains("not recorded in this build"),
+            "{}",
+            out.text
+        );
+        assert_eq!(out.json["build_commit"], Value::Null);
+        assert_eq!(out.json["app"]["found"], false);
+    }
+
+    #[test]
+    fn times_are_utc_calendar_dates() {
+        assert_eq!(rfc3339(UNIX_EPOCH), "1970-01-01T00:00:00Z");
+        assert_eq!(
+            rfc3339(UNIX_EPOCH + std::time::Duration::from_secs(1_796_824_987)),
+            "2026-12-09T14:03:07Z"
+        );
+    }
+
+    #[test]
+    fn a_journal_tail_keeps_the_last_lines_newest_first_and_skips_bad_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".git/tadpole");
+        fs::create_dir_all(&dir).unwrap();
+        let mut text = String::new();
+        for i in 0..8 {
+            text.push_str(&format!("op{i}\tstep{i}\tDone\n"));
+        }
+        text.push_str("garbage line without tabs\n");
+        fs::write(dir.join("journal.log"), text).unwrap();
+        let got = journal_tail(&tmp.path().join(".git"));
+        let steps: Vec<&str> = got.iter().map(|a| a.step.as_str()).collect();
+        assert_eq!(steps, ["step7", "step6", "step5", "step4", "step3"]);
+        assert!(journal_tail(&tmp.path().join("missing")).is_empty());
+    }
+}
