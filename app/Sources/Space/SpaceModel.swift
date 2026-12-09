@@ -41,6 +41,16 @@ public final class SpaceModel {
         self.scanner = scanner
     }
 
+    /// The last list, kept by the window so the next open of this screen paints at once.
+    public var worktreesSnapshot: [Worktree] { worktrees }
+
+    /// First paint from an earlier list; `refresh()` then replaces it.
+    public func seed(_ list: [Worktree]) {
+        worktrees = list
+        hasLoaded = true
+        rebuild()
+    }
+
     public func refresh() async {
         do {
             worktrees = try await source.load(repoId: repoId)

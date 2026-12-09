@@ -279,3 +279,32 @@ final class MainWindowNavigationTests: XCTestCase {
         XCTAssertTrue(UserDefaultsFirstLaunchStore(defaults: defaults).hasDecided)
     }
 }
+
+/// Issue #327: switching screens does not start the next one empty.
+@MainActor
+final class CachedFirstPaintTests: XCTestCase {
+    func testCleanupComesBackFromTheLastResultAtOnce() async throws {
+        let model = makeWindowTestModel(cleanup: GatedCleanupPerformer())
+        await model.openRepository("repo_a", section: .cleanup)
+        let first = try XCTUnwrap(model.workspace.cleanup)
+        XCTAssertTrue(first.hasLoaded)
+        XCTAssertTrue(model.navigate(to: .worktrees))
+        XCTAssertNil(model.workspace.cleanup, "the screen is closed")
+        XCTAssertTrue(model.navigate(to: .cleanup))
+        let again = try XCTUnwrap(model.workspace.cleanup)
+        XCTAssertFalse(again === first)
+        XCTAssertTrue(again.hasLoaded, "first paint from the last result, before the refresh answers")
+        XCTAssertFalse(again.presentation.groups.isEmpty)
+        await model.stop()
+    }
+
+    func testAnotherRepositoryDoesNotInheritTheLastOnesResult() async throws {
+        let model = makeWindowTestModel(cleanup: GatedCleanupPerformer())
+        await model.openRepository("repo_a", section: .cleanup)
+        model.navigateToRepository("repo_b", section: .cleanup)
+        let other = try XCTUnwrap(model.workspace.cleanup)
+        XCTAssertEqual(other.repoId, "repo_b")
+        XCTAssertFalse(other.hasLoaded, "a different repository starts from nothing")
+        await model.stop()
+    }
+}

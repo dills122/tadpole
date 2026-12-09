@@ -289,3 +289,32 @@ final class CleanupScreenModelTests: XCTestCase {
         XCTAssertNil(m.resultLists)
     }
 }
+
+/// Issue #327: a screen paints at once from the last result and refreshes in the background.
+@MainActor
+final class CleanupSeedTests: XCTestCase {
+    func testASeededModelHasRowsBeforeAnythingIsAskedOfTheService() async throws {
+        let first = CleanupModel(repoId: nil, performer: try FakePerformer())
+        await first.refresh()
+        let snapshot = try XCTUnwrap(first.candidatesSnapshot)
+        let p = try FakePerformer()
+        let second = CleanupModel(repoId: nil, performer: p)
+        second.seed(snapshot)
+        XCTAssertTrue(second.hasLoaded)
+        XCTAssertEqual(second.presentation.groups.map(\.title), ["Ready to remove", "Needs review"])
+        XCTAssertEqual(p.calls, [], "painted from the last result, nothing asked yet")
+        XCTAssertTrue(second.selection.isEmpty, "a selection is never carried over")
+        await second.refresh()
+        XCTAssertEqual(p.calls, ["candidates all"], "then the background refresh")
+    }
+
+    func testAFailedRefreshKeepsTheSeededRowsAndSaysSo() async throws {
+        let first = CleanupModel(repoId: nil, performer: try FakePerformer())
+        await first.refresh()
+        let m = CleanupModel(repoId: nil, performer: try FakePerformer(candidates: .failure(ClientError.notConnected)))
+        m.seed(try XCTUnwrap(first.candidatesSnapshot))
+        await m.refresh()
+        XCTAssertNotNil(m.loadError)
+        XCTAssertFalse(m.presentation.groups.isEmpty, "the old list stays")
+    }
+}

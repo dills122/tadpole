@@ -183,6 +183,16 @@ public final class CleanupModel {
         self.presentation = .empty
     }
 
+    /// The last list, kept by the window so the next open of this screen paints at once.
+    public var candidatesSnapshot: CandidatesResult? { candidates }
+
+    /// First paint from an earlier result; `refresh()` then replaces it. Nothing is selected.
+    public func seed(_ result: CandidatesResult) {
+        candidates = result
+        hasLoaded = true
+        rebuild()
+    }
+
     public func refresh() async {
         do {
             candidates = try await performer.candidates(repoId: repoId)

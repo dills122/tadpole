@@ -24,6 +24,9 @@ public final class WindowWorkspace {
     @ObservationIgnored private let client: DaemonClient
     @ObservationIgnored private let cleanupPerformer: CleanupPerformer?
     @ObservationIgnored private let loginItem: LoginItemControl
+    /// The last result of each repository screen, so the next open paints at once and refreshes behind it.
+    @ObservationIgnored private var spaceSnapshots: [String: [Worktree]] = [:]
+    @ObservationIgnored private var cleanupSnapshots: [String: CandidatesResult] = [:]
     /// The load started by the last `navigate(to:)`, so `open(section:)` can wait for it.
     @ObservationIgnored private var pendingLoad: Task<Void, Never>?
 
@@ -65,6 +68,7 @@ public final class WindowWorkspace {
                 let model = SpaceModel(repoId: repoId, source: DaemonSpaceSource(client: client))
                 // Subscribe before the first fetch so no event between the two is missed.
                 model.observe(client.eventUpdates())
+                if let last = spaceSnapshots[repoId] { model.seed(last) }
                 space = model
             }
         case .cleanup:
@@ -72,6 +76,7 @@ public final class WindowWorkspace {
                 closeRepoScreens()
                 let model = CleanupModel(
                     repoId: repoId, performer: cleanupPerformer ?? DaemonCleanupPerformer(client: client))
+                if let last = cleanupSnapshots[repoId] { model.seed(last) }
                 cleanup = model
                 pendingLoad = Task { await model.refresh() }
             }
@@ -128,6 +133,8 @@ public final class WindowWorkspace {
     }
 
     private func closeRepoScreens() {
+        if let space, space.hasLoaded { spaceSnapshots[space.repoId] = space.worktreesSnapshot }
+        if let cleanup, let repoId = cleanup.repoId, let last = cleanup.candidatesSnapshot { cleanupSnapshots[repoId] = last }
         space?.stop()
         space = nil
         cleanup?.cancel()
