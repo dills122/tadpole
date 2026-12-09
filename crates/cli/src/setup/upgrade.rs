@@ -1,10 +1,10 @@
 //! Upgrade and rollback. When `tadpole setup` finds that the programs it would place differ from
 //! the installed ones, it follows the order of the cut-over that was measured on 2026-12-08:
-//! freeze checks, record BEFORE, stop the app and the service (BEFORE anything is replaced), keep
-//! one previous version and a copy of the service's state in `~/.tadpole/previous/`, replace the
-//! programs (the `binaries` and `shim` steps, which keep the pinned Git), start the service (the
-//! daemon alone migrates its state), then verify against BEFORE. A failed check stops with the
-//! command that goes back: `tadpole setup --rollback`.
+//! freeze checks, record BEFORE, stop the app (unless `--keep-app`) and the service (BEFORE
+//! anything is replaced), keep one previous version and a copy of the service's state in
+//! `~/.tadpole/previous/`, replace the programs (the `binaries` and `shim` steps, which keep the
+//! pinned Git), start the service (the daemon alone migrates its state), then verify against
+//! BEFORE. A failed check stops with the command that goes back: `tadpole setup --rollback`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -180,6 +180,9 @@ fn is_upgrade(ctx: &Ctx<'_>) -> Option<PathBuf> {
     differs.then_some(from)
 }
 
+/// Added to the plan and the result of `upgrade-prep` when `--keep-app` leaves the app open.
+const APP_STAYS_OPEN: &str = ". The app stays open (--keep-app); restart it when this is done";
+
 // ---- step: upgrade-prep -----------------------------------------------------------------------
 
 pub struct UpgradePrep;
@@ -199,8 +202,14 @@ impl Step for UpgradePrep {
                 "Let it finish (or settle it with the version that is installed now), then run `tadpole setup` again. Nothing was changed.",
             ));
         }
+        // #435: with --keep-app nothing asks the app to quit, so the plan says so instead.
+        let (stop, app) = if ctx.flags.keep_app {
+            ("stop the service", APP_STAYS_OPEN)
+        } else {
+            ("stop the app and the service", "")
+        };
         Check::Todo(format!(
-            "upgrade from {} to {}: stop the app and the service, keep the old programs and a copy of the service's state in ~/.tadpole/previous (one version only), then replace the programs",
+            "upgrade from {} to {}: {stop}, keep the old programs and a copy of the service's state in ~/.tadpole/previous (one version only), then replace the programs{app}",
             ctx.manifest.version, ctx.version
         ))
     }
@@ -209,7 +218,13 @@ impl Step for UpgradePrep {
             .ok_or_else(|| problem("HOME is not set.", "Run setup from a normal terminal."))?;
         let before = ctx.upgrader.snapshot();
         // Stop first: the files are replaced and the agent reloaded only with the old service gone.
-        if let Some(app) = ctx.manifest.app_path.clone() {
+        // With --keep-app the app is left running (#435): setup may have been started from it.
+        let app_to_quit = ctx
+            .manifest
+            .app_path
+            .clone()
+            .filter(|_| !ctx.flags.keep_app);
+        if let Some(app) = app_to_quit {
             ctx.services.quit_app(Path::new(&app)).map_err(|e| {
                 problem(
                     format!("Could not quit the app: {e}"),
@@ -280,8 +295,13 @@ impl Step for UpgradePrep {
             }),
         )?;
         Ok(format!(
-            "stopped the service and kept version {version} in {}",
-            ctx.tilde(&dir)
+            "stopped the service and kept version {version} in {}{}",
+            ctx.tilde(&dir),
+            if ctx.flags.keep_app {
+                APP_STAYS_OPEN
+            } else {
+                ""
+            }
         ))
     }
     fn verify(&self, ctx: &Ctx<'_>) -> Result<(), Problem> {

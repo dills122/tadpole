@@ -155,6 +155,8 @@ or is a link (it is never overwritten).
   --rollback         Put the one previous version back (kept in ~/.tadpole/previous by the last upgrade), start
                      it, and restore the service's saved state only if the old version cannot start without it.
                      Combine only with --yes or --dry-run.
+  --keep-app         When setup upgrades the programs, leave the Tadpole app that is running open instead of
+                     asking it to quit. Restart the app yourself afterwards. (--rollback still asks it to quit.)
   --from <dir>       The folder holding tadpole, tadpoled and the shim (default: where this program is).
   --app <path>       Where Tadpole.app is (default: the app this program is inside, else ~/.tadpole/Tadpole.app).
   --git <path>       The real Git for the shim to pin (default: the first real Git on PATH; kept once chosen).
