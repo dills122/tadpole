@@ -11,12 +11,6 @@ import TadpoleApp
 /// Uses a fake launch agent registrar; nothing here touches launchd.
 @MainActor
 final class AppWiringTests: XCTestCase {
-    final class NoLaunchd: LaunchAgentRegistrar, @unchecked Sendable {
-        func status() -> LaunchAgentStatus { .notFound }
-        func register() throws { XCTFail("tests must never register") }
-        func unregister() throws { XCTFail("tests must never unregister") }
-    }
-
     func height(of model: AppModel) throws -> Int {
         let renderer = ImageRenderer(content: MenuBarContentView(model: model))
         renderer.scale = 1

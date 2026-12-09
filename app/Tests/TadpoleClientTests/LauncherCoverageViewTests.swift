@@ -8,12 +8,6 @@ import TadpoleApp
 /// The launcher coverage screen is a pure function of `diagnostics.status`.
 @MainActor
 final class LauncherCoverageViewTests: XCTestCase {
-    final class NoLaunchd: LaunchAgentRegistrar, @unchecked Sendable {
-        func status() -> LaunchAgentStatus { .notFound }
-        func register() throws { XCTFail("tests must never register") }
-        func unregister() throws { XCTFail("tests must never unregister") }
-    }
-
     func testCoverageScreenIsBuiltFromTheDaemonsStatusAndOnlyManagedIsCovered() async throws {
         let daemon = try TestDaemon()
         try daemon.start()

@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import XCTest
 import TadpoleClient
+import TadpoleTestSupport
 @testable import TadpoleRepos
 
 /// Records what the model sends and answers with the real golden results. No daemon.
@@ -33,22 +34,6 @@ final class FakePerformer: RepoActionsPerformer, @unchecked Sendable {
         if let failure { throw failure }
         return try golden("repos.remove")
     }
-}
-
-func goldenURL(_ name: String, from file: String = #filePath) -> URL {
-    var root = URL(fileURLWithPath: file)
-    for _ in 0..<4 { root.deleteLastPathComponent() }
-    return root.appendingPathComponent("api/golden/\(name)")
-}
-
-func golden<R: Codable & Sendable>(_ method: String) throws -> R {
-    try TadpoleCoding.makeDecoder().decode(
-        RPCResponse<R>.self, from: Data(contentsOf: goldenURL("\(method).response.json"))).result
-}
-
-func goldenError(_ name: String) throws -> RPCError {
-    try TadpoleCoding.makeDecoder().decode(
-        ErrorResponse.self, from: Data(contentsOf: goldenURL("\(name).json"))).error
 }
 
 @MainActor

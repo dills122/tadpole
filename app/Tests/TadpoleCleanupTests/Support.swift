@@ -1,23 +1,7 @@
 import Foundation
 import TadpoleClient
+import TadpoleTestSupport
 @testable import TadpoleCleanup
-
-func goldenURL(_ name: String, from file: String = #filePath) -> URL {
-    var root = URL(fileURLWithPath: file)
-    for _ in 0..<4 { root.deleteLastPathComponent() }
-    return root.appendingPathComponent("api/golden/\(name)")
-}
-
-/// The golden JSON for `method`, optionally edited, decoded with the real client models.
-func golden<R: Codable & Sendable>(_ method: String, edit: (inout [String: Any]) -> Void = { _ in }) throws -> R {
-    let data = try Data(contentsOf: goldenURL("\(method).response.json"))
-    var root = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-    var result = root["result"] as! [String: Any]
-    edit(&result)
-    root["result"] = result
-    return try TadpoleCoding.makeDecoder().decode(
-        RPCResponse<R>.self, from: JSONSerialization.data(withJSONObject: root)).result
-}
 
 func removal(
     _ id: String, status: String, reason: String? = nil, estimated: Int = 0, measured: Int? = nil, pending: Int = 0
