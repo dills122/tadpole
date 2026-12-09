@@ -1,6 +1,6 @@
 # Swift and macOS development guide for the Tadpole app
 
-**STATUS: DRAFT FOR OWNER APPROVAL.** Written 2026-12-08 for the `app/` SwiftPM package. It describes what the code does today and recommends what to do next. Sections that propose something new say **RECOMMENDATION**; the owner decides. Rules that come from the [core tenets](core-tenets.md) are only binding once the owner approves those.
+**STATUS: APPROVED AS REFERENCE (owner, 2026-12-09); the guide's open recommendations stay open.** Written 2026-12-08 for the `app/` SwiftPM package. It describes what the code does today and recommends what to do next. Sections that propose something new say **RECOMMENDATION**; the owner decides. The [core tenets](core-tenets.md) it relies on are approved (2026-12-09); anything marked **RECOMMENDATION** is still the owner's decision.
 
 How to read it: each section starts with the plain rule, then **Do** / **Don't**, then a real example with the file it comes from. Every statement about an Apple API carries a label: **[verified: link]** (read on Apple's documentation site on 2026-12-08), **[inferred]** (reasoned from our code or from a well-known pattern, not checked against Apple's text), or **[unverified]** (do not rely on it; check before using). Statements about our own history are labelled with the issue or PR.
 
@@ -80,7 +80,7 @@ public func load() async throws -> (list: ReposListResult, attention: [Attention
 
 **Rule for new code:** an `@unchecked Sendable` or `nonisolated(unsafe)` needs a one-line comment saying what protects the state, and a reviewer must be able to check that claim. A new one without the comment is a review blocker (checklist item).
 
-**Later. RECOMMENDATION.** (a) Keep the count above from growing; list the 11 sites in an issue and replace the lock-based ones with actors where the call sites already `await`. (b) Do not adopt typed throws, `~Copyable`, or the newest isolation features (for example `nonisolated(nonsending)`, `@concurrent`) until the toolchain pinning above exists and the owner agrees; they depend on the compiler version. [unverified: exact availability by toolchain.]
+**Later. RECOMMENDATION.** (a) Keep the count above from growing; the 11 sites are listed in issue [#380](https://github.com/dills122/tadpole/issues/380);  replace the lock-based ones with actors where the call sites already `await`. (b) Do not adopt typed throws, `~Copyable`, or the newest isolation features (for example `nonisolated(nonsending)`, `@concurrent`) until the toolchain pinning above exists and the owner agrees; they depend on the compiler version. [unverified: exact availability by toolchain.]
 
 ## 4. SwiftUI patterns on macOS
 
@@ -249,7 +249,7 @@ A screen shows the previous presentation while a refresh runs and keeps it if th
 - **Do** model refusals as typed values and map them to words in one place (`StatusMapping`, `CoverageExplanation`, `SettingsPresentation`). Example of good copy: `"The Tadpole shim is first on this app's PATH (\(dir))."` and the caveat line under it, "This app checks its own PATH. A terminal or an agent program can have a different one." (`Settings/SettingsPresentation.swift`).
 - **Do** say what is unknown. `AppModel.coverage` is `nil` until the daemon has answered "so nothing is claimed without data".
 - **Do** keep the previous good data on screen when a read fails (section 8).
-- **Gap found while writing this guide [inferred: code read on 2026-12-08]:** three models store the raw error text: `loadError = "\(error)"` in `Repos/ReposModel.swift` (line 113), `Space/SpaceModel.swift` (line 54) and `Worktrees/WorktreesModel.swift` (line 67). That is `ClientError.description` ("daemon error ...: ..."), which is the text those models keep. `Cleanup/CleanupModel.swift` and `Settings/SettingsModel.swift` already use `RepoActionWording.failure(error)` (`Repos/RepoActions.swift`). **RECOMMENDATION:** file an issue to use the same mapper in the other three. Not changed in this PR (docs only); whether the screens show `loadError` text directly is not checked here.
+- **Gap found while writing this guide [inferred: code read on 2026-12-08]:** three models store the raw error text: `loadError = "\(error)"` in `Repos/ReposModel.swift` (line 113), `Space/SpaceModel.swift` (line 54) and `Worktrees/WorktreesModel.swift` (line 67). That is `ClientError.description` ("daemon error ...: ..."), which is the text those models keep. `Cleanup/CleanupModel.swift` and `Settings/SettingsModel.swift` already use `RepoActionWording.failure(error)` (`Repos/RepoActions.swift`). **RECOMMENDATION:** use the same mapper in the other three (issue [#378](https://github.com/dills122/tadpole/issues/378)). Not changed in this PR (docs only); whether the screens show `loadError` text directly is not checked here.
 
 ## 10. Logging
 

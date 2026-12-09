@@ -1,6 +1,6 @@
 # Pull request review checklist
 
-**STATUS: DRAFT FOR OWNER APPROVAL.** Whether this becomes required reading in worker briefs and native-reviewer prompts is the owner's decision (see the [map](README.md)). Until then it is a tool anyone may use.
+**STATUS: APPROVED 2026-12-09. Required reading in every worker brief, and quoted in reviewer prompts** (owner decision, recorded in [the brief](../brief.md#2026-12-09-owner-approves-the-core-tenets-and-the-review-checklist); see the [map](README.md)).
 
 One page. Run it on every PR, as the author before opening and as the reviewer before approving. Answer each line **yes**, **no** or **n/a**; a **no** needs a fix or a written reason in the PR. Reasons for each rule are in the [core tenets](core-tenets.md); how-to detail for app code is in the [Swift and macOS guide](swift-macos-guide.md).
 
