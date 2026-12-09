@@ -2,6 +2,7 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::types::CommitId;
 
@@ -40,7 +41,16 @@ pub struct Worktree {
 
 impl Git {
     /// Lists the worktrees of the repository containing `cwd`, main entry first.
+    ///
+    /// A list that fails because another process is half way through `git worktree
+    /// add` (its admin directory exists before its `commondir` file does) is read again
+    /// a few times; the read changes nothing. A directory that stays broken is still an
+    /// error, never a partial list.
     pub fn worktree_list(&self, cwd: &Path) -> Result<Vec<Worktree>, GitError> {
+        retrying(|| self.worktree_list_once(cwd), std::thread::sleep)
+    }
+
+    fn worktree_list_once(&self, cwd: &Path) -> Result<Vec<Worktree>, GitError> {
         let out = self.run_ok(
             cwd,
             &[
@@ -52,6 +62,39 @@ impl Git {
             RunOpts::default(),
         )?;
         parse_worktrees(&out)
+    }
+}
+
+/// Pauses before each re-read when a list raced a half-made sibling.
+const RACE_RETRY_PAUSES: [Duration; 3] = [
+    Duration::from_millis(20),
+    Duration::from_millis(60),
+    Duration::from_millis(200),
+];
+
+/// Git's own text when a read meets another process's `git worktree add` half way:
+/// `fatal: failed to read worktrees/<id>/commondir`. [measured: docs/gates/evidence/flakes.md
+/// sections 1 and 17]
+fn is_half_made_sibling(e: &GitError) -> bool {
+    matches!(e, GitError::Failed { stderr, .. }
+        if stderr.contains("failed to read") && stderr.contains("commondir"))
+}
+
+/// Runs `op`, and again after each pause while it fails with [`is_half_made_sibling`], at
+/// most [`RACE_RETRY_PAUSES`] more times. `pause` is injected so tests never wait.
+fn retrying<T>(
+    mut op: impl FnMut() -> Result<T, GitError>,
+    mut pause: impl FnMut(Duration),
+) -> Result<T, GitError> {
+    let mut pauses = RACE_RETRY_PAUSES.iter();
+    loop {
+        match op() {
+            Err(e) if is_half_made_sibling(&e) => match pauses.next() {
+                Some(p) => pause(*p),
+                None => return Err(e),
+            },
+            other => return other,
+        }
     }
 }
 
@@ -209,5 +252,82 @@ mod tests {
         let s = super::super::testutil::Scratch::new("wt-none");
         let err = s.git().worktree_list(s.path()).unwrap_err();
         assert!(matches!(err, GitError::Failed { ref command, .. } if command == "worktree"));
+    }
+
+    // ---- a read that races a half-made sibling (issue #209) ------------------------
+
+    fn commondir_failure() -> GitError {
+        GitError::Failed {
+            command: "worktree".into(),
+            code: Some(128),
+            stderr: "fatal: failed to read worktrees/w3/commondir: Undefined error: 0".into(),
+        }
+    }
+
+    #[test]
+    fn a_read_that_hit_a_half_made_sibling_is_tried_again() {
+        let mut calls = 0;
+        let mut pauses = 0;
+        let got = retrying(
+            || {
+                calls += 1;
+                if calls <= 2 {
+                    Err(commondir_failure())
+                } else {
+                    Ok(calls)
+                }
+            },
+            |_| pauses += 1,
+        );
+        assert_eq!(got, Ok(3));
+        assert_eq!(pauses, 2);
+    }
+
+    #[test]
+    fn any_other_failure_is_not_retried() {
+        let mut calls = 0;
+        let other = GitError::Failed {
+            command: "worktree".into(),
+            code: Some(128),
+            stderr: "fatal: not a git repository".into(),
+        };
+        let got: Result<(), _> = retrying(
+            || {
+                calls += 1;
+                Err(other.clone())
+            },
+            |_| panic!("no pause for an unrelated failure"),
+        );
+        assert_eq!(got, Err(other));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn the_retry_is_bounded_and_the_last_error_is_kept() {
+        let mut calls = 0;
+        let got: Result<(), _> = retrying(
+            || {
+                calls += 1;
+                Err(commondir_failure())
+            },
+            |_| {},
+        );
+        assert_eq!(got, Err(commondir_failure()));
+        assert_eq!(calls, 1 + RACE_RETRY_PAUSES.len());
+    }
+
+    #[test]
+    fn a_sibling_that_never_finishes_is_still_an_error_with_gits_own_words() {
+        // The predicate must match what real Git prints, and a permanently broken admin
+        // directory must stay an error (fail closed), not an empty or partial list.
+        let r = TestRepo::with_commit("wt-half-made");
+        // The state `git worktree add` passes through: the admin directory and its
+        // `commondir` file exist, the file is still empty.
+        let admin = r.dir.join(".git/worktrees/half");
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::write(admin.join("gitdir"), "/nowhere/.git\n").unwrap();
+        std::fs::write(admin.join("commondir"), "").unwrap();
+        let err = r.git().worktree_list(&r.dir).unwrap_err();
+        assert!(is_half_made_sibling(&err), "{err:?}");
     }
 }

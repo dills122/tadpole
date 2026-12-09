@@ -233,6 +233,24 @@ The probes keep `set -e` **only for setup** and switch it off with `set +e` befo
 - **Not changed, not flakes work:** `core/src/git/command.rs:818` (`took < 10 s`, E22 signals, #44) and `git-shim/tests/clone_create.rs:2043` (`< 60 s`, #100) are wall-clock bounds in tests those PRs added, with margins of 10x or more; they are not part of this audit. The grep for `elapsed()` and `took` assertions covered every crate.
 - **Not shown:** the real clock path is unchanged but, as before, only exercised by the volume tests on a real machine.
 
+## 24. Follow-up 2026-12-09 (#209 questions 1 to 3, #256): answers and one fix
+
+Worker `treepool-211` (core lane 2). Earlier sections are kept as written. Raw data: [`wide-burst-raw.txt`](../data/flakes/wide-burst-raw.txt); the probe source is [`wide-burst-probe.rs.txt`](../data/flakes/wide-burst-probe.rs.txt) (text, not compiled, in no test tier). Host: shared macOS machine, 6 busy-loop burners of mine, load1 about 12 to 19 when the runs ended [measured]. Disposable directories only.
+
+**Question 1: does the clone backend's own burst hit the Git `commondir` race?**
+
+- **Backend only: no.** 10-wide bursts through `CloneBackend::create_view`: **0 failures in 550 creates** (150 and 400) [measured]. [inferred] Why: registration (`git worktree add --no-checkout`) runs under the per-repository `flock` ([`RepoLock`](../../architecture/04-clone-engine-and-journal.md), step 3), so two backend creations never run `git worktree add` at the same time.
+- **Backend against plain Git adds that bypass the lock: yes, in a read.** With 5 of the 10 threads running plain `git worktree add`, **1 of 200** backend creates failed, and **3 of 200** plain adds failed with the known message [measured]. The backend's failure was not its own add but its read: `list worktrees: git worktree failed with exit code 128: fatal: failed to read worktrees/plain-3/commondir: Undefined error: 0`, hit while a sibling plain add was half made. [inferred] This is the real-world shape: a delegated or passthrough `git worktree add` (or the user's own `git`) running beside a managed creation. One failure in 200 is a small sample.
+- **Cause, shown.** Git creates `.git/worktrees/<id>/commondir` empty and fills it a moment later; any `git worktree list` in that window exits 128 with that message. A directory holding a `gitdir` file and an empty `commondir` reproduces the exact text with no race at all (test `a_sibling_that_never_finishes_is_still_an_error_with_gits_own_words`).
+- **Fix** (`crates/core/src/git/worktree.rs`): `Git::worktree_list` is a read, so it is read again, at most three more times with short pauses (20, 60, 200 ms), only when the failure is this exact message. Any other failure is returned at once, and a directory that stays broken is still an error (never a partial list). The pauses are injected in the unit tests, so no test waits. After the change, the same mixed run: **0 of 600** backend creates failed (3 runs of 40 rounds); plain adds still failed 5 of 600, as expected since Git itself is unchanged [measured]. Not claimed: that this removes every exit 128 a user can see; a plain `git worktree add` that loses the race still fails, as it does without Tadpole.
+- Related, unchanged: a failing `git worktree add` inside the backend is retried only for lock errors ([`is_transient_git_lock`](../../../crates/core/src/clone/backend.rs)); the `commondir` text is a *read* failure of a sibling's directory, not a lock, and `add` does not read siblings in this way in any run above.
+
+**Question 2: what frees blocks inside the free-space window?** Not found, and not pursued. No failing run was caught in the loaded runs in rows 2 and 3 of the table, and none was reported since; observing it needs a time-stamped series or `fs_usage` on a failing run. The signed-delta fix already removes the panic. Decision (worker's, owner may overrule): leave as is, and capture `fs_usage` only if one of the two tests fails again. [unverified] who frees the blocks.
+
+**Question 3: serialize the reshare module's Git spawns, or retry with a fresh fixture?** Decision (worker's, owner may overrule): neither now. The one failure seen (row 4 of the table) had a shown mechanism that was fixed in the test; no other `Shared`-asserting reshare test has a recorded failure, and serializing the module slows every run to guard against an unobserved one. Add the same fresh-fixture retry to a specific test only when that test fails with `NotIdle`.
+
+**#256, `after_a_restart_an_unlisted_row_on_an_offline_volume_is_kept`.** The test already prints the registry rows, the three devices, the mount point entries and the system mounts on failure (PR #299). **0 failures in 90 runs** (3 parallel loops of 30, under 6 burners), after 0 in 80 earlier [measured]; the cause stays unknown and no fix was made. [inferred] From `Reconciler::presence`: the row is dropped only if `parent_is_live` says the mount point is live, which needs either entries inside the mount point or the mount point's device to differ from its parent's. A failure's printout therefore tells the two candidates apart: entries listed in the mount point (something wrote into it after the detach), or `dev(mount)` not equal to `dev(mount parent)` (the volume was still, or again, mounted). Nothing more to log.
+
 ## What was and was not run
 
 - Run: the loaded rate runs above; the targeted tests listed in the PR under `nice -n 15`, `CARGO_BUILD_JOBS=2`, `--test-threads=2` after the owner's compute rule (load1 160 to 190 at the time).
@@ -242,6 +260,6 @@ The probes keep `set -e` **only for setup** and switch it off with `set +e` befo
 
 ## Open questions
 
-1. Does the clone backend's own burst hit the Git `commondir` race? (S3 evidence.)
-2. Free space on the isolated image: what frees blocks inside a window? Needs a failing run with a time-stamped series, or `fs_usage` on the image; none was caught in the loaded runs listed above.
-3. Should the remaining `Shared`-asserting reshare tests get the same fresh-fixture retry, or should the module serialize its own `git` spawns? Left out to stay inside the reported test.
+1. Does the clone backend's own burst hit the Git `commondir` race? (S3 evidence.) *Answered 2026-12-09, section 24.*
+2. Free space on the isolated image: what frees blocks inside a window? Needs a failing run with a time-stamped series, or `fs_usage` on the image; none was caught in the loaded runs listed above. *Decision 2026-12-09, section 24.*
+3. Should the remaining `Shared`-asserting reshare tests get the same fresh-fixture retry, or should the module serialize its own `git` spawns? Left out to stay inside the reported test. *Decision 2026-12-09, section 24.*
