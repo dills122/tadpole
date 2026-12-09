@@ -553,7 +553,7 @@ mod tests {
         }
     }
 
-    /// Quiet for 40 days against the 30-day default.
+    /// Quiet for 40 days against the 14-day default.
     fn inactive() -> Activity {
         let obs = Observation {
             last_activity: Some(60 * DAY),

@@ -1195,7 +1195,7 @@ fn recorded_activity_becomes_idle_after_the_threshold() {
         .clone();
     assert_eq!(
         w["activity"]["state"], "idle",
-        "46 days is past the 30 day default"
+        "46 days is past the 14 day default"
     );
     assert_eq!(w["activity"]["inactive_days"], 46);
     assert_eq!(
