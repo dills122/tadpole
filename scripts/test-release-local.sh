@@ -59,6 +59,8 @@ case "$1" in
                 echo "Successfully received submission history. $FAKE_CANARY"; exit 0 ;;
             submit)
                 [ -e "$3" ] || { echo "no such file $3" >&2; exit 1; }
+                [ -z "${FAKE_EDIT_SOURCE:-}" ] || echo "// edited during the run" >> "$FAKE_EDIT_SOURCE"
+                [ -z "${FAKE_EDIT_MANIFEST:-}" ] || echo "# edited during the run" >> "$FAKE_EDIT_MANIFEST"
                 printf '{"id":"11111111-2222-3333-4444-555555555555","status":"%s"}\n' "${FAKE_STATUS:-Accepted}" ;;
             log) echo '{"issues":[{"message":"fake issue","path":"Tadpole.app/x"}]}' ;;
         esac ;;
@@ -107,6 +109,7 @@ G init -q -b main
 printf '[workspace.package]\nversion = "0.0.0"\n' > "$REPO/Cargo.toml"
 printf '[package]\nname = "tadpole-core"\nversion.workspace = true\n' > "$REPO/crates/core/Cargo.toml"
 printf '[[package]]\nname = "tadpole-core"\nversion = "0.0.0"\n' > "$REPO/Cargo.lock"
+echo "// original" > "$REPO/crates/core/lib.rs"
 printf 'dist/\ntarget/\n' > "$REPO/.gitignore"
 for f in release-local.sh lib-safe-tmp.sh set-version.sh notarize.sh make-dmg.sh; do cp "$ROOT/scripts/$f" "$REPO/scripts/$f"; done
 cat > "$REPO/scripts/make-app-bundle.sh" <<'STUB'
@@ -240,6 +243,21 @@ XENV=(FAKE_IDENTITIES="$D/ids-two.txt" TADPOLE_SIGN_IDENTITY="Developer ID Appli
 rel; rc=$?; XENV=()
 eq "an identity from TADPOLE_SIGN_IDENTITY resolves several" "$rc" "0"
 has "  ...and that identity signed" "--identity Developer ID Application: Test Two (BBBBBBBBBB)" "$FAKE_LOG"
+
+# Edits the owner saves while the run waits for Apple are never discarded by the clean-up.
+reset_repo
+XENV=(FAKE_EDIT_SOURCE="$REPO/crates/core/lib.rs")
+rel; rc=$?; XENV=()
+eq "a run during which a source file is edited still succeeds" "$rc" "0"
+eq "  ...and those edits (one per notarization) are still there afterwards" "$(grep -c 'edited during the run' "$REPO/crates/core/lib.rs")" "2"
+eq "  ...and the version files are back to the committed text" "$(G diff --name-only | tr '\n' ' ')" "crates/core/lib.rs "
+reset_repo
+XENV=(FAKE_EDIT_MANIFEST="$REPO/Cargo.toml")
+rel; rc=$?; XENV=()
+eq "a run during which a version file is edited by hand still succeeds" "$rc" "0"
+eq "  ...and that file is left as the owner has it, not overwritten" "$(grep -c 'edited during the run' "$REPO/Cargo.toml")" "2"
+has "  ...and the output says it was left alone" "left alone" "$D/out.log"
+reset_repo
 
 # --- 4. failures stop early and say what to do --------------------------------------------------
 reset_repo
