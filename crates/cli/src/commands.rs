@@ -616,7 +616,13 @@ pub fn cleanup(
         text.push_str("\n\n");
     }
     text.push_str(&render::cleanup_result(&result));
-    Ok(Output::ok(doc(Some(&preview), Some(&result), true), text))
+    let mut out = Output::ok(doc(Some(&preview), Some(&result), true), text);
+    // A removal Git refused or failed is not a success for a script (`&&`), whatever else
+    // was removed. The details stay in the text and the JSON.
+    if !result_ids(&result, "failed").is_empty() {
+        out.code = exit::REFUSED;
+    }
+    Ok(out)
 }
 
 /// One line of the doctor report.

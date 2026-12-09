@@ -234,3 +234,30 @@ fn json_output_carries_the_preview_and_the_result() {
     assert!(doc["preview"]["removed"].is_array(), "{doc}");
     assert!(doc["result"]["removed"].is_array(), "{doc}");
 }
+
+#[test]
+fn a_removal_that_failed_exits_nonzero_even_when_another_was_removed() {
+    // The replay daemon answers the dry run and the real run alike, so the answer lists one
+    // worktree as removable and one as failed; what matters is the exit status of the run.
+    let d = Daemon::start();
+    d.override_result(
+        "cleanup.remove",
+        json!({"dry_run": false,
+            "removed": [{"worktree_id": "wt_feat01", "path": "/p", "status": "removed",
+                "reason": null, "estimated_bytes": 1, "measured_reclaimed_bytes": null,
+                "pending_free_bytes": 0}],
+            "skipped": [],
+            "failed": [{"worktree_id": "wt_feat09", "path": "/q", "status": "failed",
+                "reason": "git_refused", "estimated_bytes": 0, "measured_reclaimed_bytes": null,
+                "pending_free_bytes": 0}],
+            "combined_estimate_bytes": 1, "measured_reclaimed_bytes": 0}),
+    );
+    let run = tadpole(&d.socket, &["cleanup", "--apply", "--yes"], None);
+    assert_eq!(run.code, 4, "{}{}", run.stdout, run.stderr);
+    assert!(run.stdout.contains("Failed:"), "{}", run.stdout);
+    assert!(run.stdout.contains("wt_feat09"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("wt_feat01"),
+        "what was removed is still reported"
+    );
+}
