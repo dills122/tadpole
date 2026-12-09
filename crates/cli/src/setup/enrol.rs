@@ -141,8 +141,11 @@ impl Enrol {
                     ))
                 }
             };
+            // A disk Tadpole cannot use is a refusal for a repository the user named. The folder
+            // setup was merely started in is only an offer: if it is no good, there is no offer.
             match &facts.apfs {
                 Ok(true) => {}
+                _ if !named => continue,
                 Ok(false) => {
                     return Err(problem(
                         format!(
@@ -154,7 +157,10 @@ impl Enrol {
                 }
                 Err(why) => {
                     return Err(problem(
-                        format!("Cannot tell what kind of disk {} is on ({why}).", facts.root.display()),
+                        format!(
+                            "Cannot tell what kind of disk {} is on ({why}).",
+                            facts.root.display()
+                        ),
                         "Run `diskutil info /` to check the disk, then try again. Nothing was enrolled.",
                     ))
                 }

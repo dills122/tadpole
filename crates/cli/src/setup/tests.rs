@@ -1972,3 +1972,41 @@ fn the_self_test_leaves_no_repository_worktree_or_registry_entry_behind() {
     assert!(err.contains("could not be released"), "{err}");
     assert!(only_entries(tmp.path()).is_empty());
 }
+
+#[test]
+fn standing_in_a_repository_on_another_kind_of_disk_does_not_block_the_install() {
+    // Review of #421: the disk refusal is for a repository the user named, not for the folder
+    // setup merely happened to be started in.
+    let s = scratch();
+    let host = Fake::good();
+    let root = repo_dir(&s, "acme");
+    let mut f = facts(&root);
+    f.apfs = Ok(false);
+    host.repos.borrow_mut().push(f);
+    let mut c = ctx(&s, &host);
+    c.cwd = Some(root.clone());
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(status_of(&out, "enrol"), "skipped");
+    assert_eq!(
+        status_of(&out, "binaries"),
+        "done",
+        "the rest of setup carried on"
+    );
+    // Same when the disk cannot be read.
+    let host = Fake::good();
+    let mut f = facts(&root);
+    f.apfs = Err("no answer".into());
+    host.repos.borrow_mut().push(f);
+    let s = scratch();
+    let mut c = ctx(&s, &host);
+    c.cwd = Some(root.clone());
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(status_of(&out, "enrol"), "skipped");
+    // Named with `--repo`, both are still refused before anything is enrolled.
+    let mut c = ctx(&s, &host);
+    c.flags.repos = vec![root.display().to_string()];
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+}
