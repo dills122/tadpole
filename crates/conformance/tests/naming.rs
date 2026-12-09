@@ -470,9 +470,127 @@ const PINNED_BINARY_STRINGS: &[&str] = &[
 /// old state directory `treepool` and the old per-user directory `Treepool`), a few times.
 const MAX_BARE_NAMES_PER_BINARY: usize = 4;
 
+/// What the old-name scan of one binary's `strings` output found.
+#[derive(Debug, PartialEq, Eq)]
+struct Scan {
+    /// The pinned compatibility strings present in the text.
+    seen: BTreeSet<&'static str>,
+    /// Old-name occurrences left once the pinned strings are removed, in the two spellings.
+    bare: usize,
+    /// Old-name occurrences left, case ignored. Differs from `bare` when another case is used.
+    bare_any_case: usize,
+}
+
+/// Scans the `strings -a` text of one binary. The text is NOT cut by line: Rust string literals
+/// sit back to back in a binary, so `strings` prints a run of unrelated literals as one line, and
+/// a line that happens to start with `/` (a path separator literal next to the pinned names) or
+/// carry a path is not a path as a whole. Dropping such a line dropped the pinned names in it and
+/// let any other old-name string in it go unseen, and which literals share a line changes with
+/// the build (the cause of the intermittent CI failure of this test). Only the build machine's own directories
+/// (`build_paths`: checkout, cargo and rustup homes, target directory) are cut out of the text.
+fn scan_binary_text(text: &str, build_paths: &[String]) -> Scan {
+    let mut text = text.to_string();
+    for path in build_paths {
+        text = text.replace(path.as_str(), "");
+    }
+    let mut seen = BTreeSet::new();
+    for pinned in PINNED_BINARY_STRINGS {
+        if text.contains(pinned) {
+            seen.insert(*pinned);
+        }
+        text = text.replace(pinned, "");
+    }
+    let bare = text.matches("treepool").count() + text.matches("Treepool").count();
+    let bare_any_case = text.to_ascii_lowercase().matches("treepool").count();
+    Scan {
+        seen,
+        bare,
+        bare_any_case,
+    }
+}
+
+/// The build machine's own directories, as they can appear inside a binary: the checkout (raw and
+/// canonical, they differ under `/tmp` on macOS), the target directory, the cargo and rustup
+/// homes, the toolchain, the home directory and the temp directory. Longest first, so a path is
+/// cut out whole before any shorter path inside it.
+fn build_paths() -> Vec<String> {
+    let mut found: BTreeSet<String> = BTreeSet::new();
+    let mut add = |p: &Path| {
+        found.insert(p.to_string_lossy().into_owned());
+        if let Ok(c) = p.canonicalize() {
+            found.insert(c.to_string_lossy().into_owned());
+        }
+    };
+    add(&repo_root());
+    add(Path::new(env!("CARGO_MANIFEST_DIR")));
+    add(bin_dir());
+    add(&std::env::temp_dir());
+    if let Ok(dir) = std::env::current_dir() {
+        add(&dir);
+    }
+    for var in ["HOME", "CARGO_HOME", "RUSTUP_HOME", "CARGO_TARGET_DIR"] {
+        if let Some(v) = std::env::var_os(var) {
+            add(Path::new(&v));
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        add(&Path::new(&home).join(".cargo"));
+        add(&Path::new(&home).join(".rustup"));
+    }
+    if let Ok(out) = Command::new("rustc").args(["--print", "sysroot"]).output() {
+        if out.status.success() {
+            add(Path::new(String::from_utf8_lossy(&out.stdout).trim()));
+        }
+    }
+    let mut paths: Vec<String> = found.into_iter().filter(|p| p.len() >= 4).collect();
+    paths.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    paths
+}
+
+#[test]
+fn a_pinned_name_in_a_run_that_starts_with_a_slash_is_still_seen() {
+    // The layout that failed CI: a `/` literal, then others, then the pinned socket name.
+    let text = "/mid > lenLibrary/Application SupportTadpoletadpole.sockTadpole.pre-migratetreepool.socklocked";
+    let scan = scan_binary_text(text, &[]);
+    assert!(scan.seen.contains("treepool.sock"), "{scan:?}");
+    assert_eq!(scan.bare, 0, "{scan:?}");
+}
+
+#[test]
+fn an_unpinned_old_name_in_a_run_that_starts_with_a_slash_is_still_found() {
+    // The same shape with one more old name in it. The old line filter hid this one too.
+    let text = "/mid > lentreepool.sockand a new treepool-thing here";
+    let scan = scan_binary_text(text, &[]);
+    assert_eq!(scan.bare, 1, "{scan:?}");
+    assert_eq!(scan.bare_any_case, 1, "{scan:?}");
+}
+
+#[test]
+fn an_unpinned_old_name_in_a_run_with_a_path_is_still_found() {
+    let text = "/Users/someone/work/crates/x.rsTreepool-extra tadpole.sock";
+    let scan = scan_binary_text(text, &[]);
+    assert_eq!(scan.bare, 1, "{scan:?}");
+}
+
+#[test]
+fn only_the_build_machines_own_directories_are_cut_out() {
+    // A checkout directory that carries the old name is not an old name inside the binary ...
+    let root = "/Users/someone/repos/treepool".to_string();
+    let text =
+        "/Users/someone/repos/treepool/crates/daemon/src/lib.rstreepool-managedtreepool.sock";
+    let scan = scan_binary_text(text, std::slice::from_ref(&root));
+    assert_eq!(scan.bare, 0, "{scan:?}");
+    assert!(scan.seen.contains("treepool-managed"), "{scan:?}");
+    assert!(scan.seen.contains("treepool.sock"), "{scan:?}");
+    // ... but an old name that is not under it still is.
+    let other = "/Users/someone/repos/treepool/crates/x.rs treepool elsewhere";
+    assert_eq!(scan_binary_text(other, &[root]).bare, 1);
+}
+
 #[test]
 fn the_old_name_strings_inside_the_binaries_are_the_pinned_compatibility_names() {
     let bins = bin_dir();
+    let paths = build_paths();
     let mut seen_long = BTreeSet::new();
     for name in ["tadpole", "tadpoled", "tadpole-stub", "git"] {
         let out = Command::new("strings")
@@ -480,34 +598,17 @@ fn the_old_name_strings_inside_the_binaries_are_the_pinned_compatibility_names()
             .arg(bins.join(name))
             .output()
             .expect("strings");
-        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-        // Absolute paths are the build machine's own (checkout directory, registry).
-        text = text
-            .lines()
-            .filter(|l| !l.contains("/Users/") && !l.starts_with('/'))
-            .collect::<Vec<_>>()
-            .join("\n");
-        for pinned in PINNED_BINARY_STRINGS {
-            if text.contains(pinned) {
-                seen_long.insert(*pinned);
-            }
-            text = text.replace(pinned, "");
-        }
-        let lower = text.to_ascii_lowercase();
-        let bare: Vec<&str> = text
-            .match_indices("treepool")
-            .map(|(_, m)| m)
-            .chain(text.match_indices("Treepool").map(|(_, m)| m))
-            .collect();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let scan = scan_binary_text(&text, &paths);
+        seen_long.extend(scan.seen.iter().copied());
         assert_eq!(
-            bare.len(),
-            lower.matches("treepool").count(),
+            scan.bare, scan.bare_any_case,
             "{name}: an old-name string that is not a pinned compatibility name (or has other case)"
         );
         assert!(
-            bare.len() <= MAX_BARE_NAMES_PER_BINARY,
+            scan.bare <= MAX_BARE_NAMES_PER_BINARY,
             "{name}: {} bare old names, at most {MAX_BARE_NAMES_PER_BINARY}",
-            bare.len()
+            scan.bare
         );
     }
     let pinned: BTreeSet<&str> = PINNED_BINARY_STRINGS.iter().copied().collect();
