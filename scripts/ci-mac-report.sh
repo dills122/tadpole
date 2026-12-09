@@ -65,10 +65,32 @@ body() {
     printf '\n<!-- mac-tier-run:%s:%s -->\n' "${url##*/}" "$attempt"
 }
 
-find_issue() { # prints the number of the open issue with the exact title, or nothing
+find_issues() { # prints the numbers of ALL open issues with the exact title, lowest first
     local repo="$1"
     gh issue list --repo "$repo" --label "$LABEL" --state open --json number,title \
-        --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty" 2>/dev/null
+        --jq "[.[] | select(.title == \"$TITLE\")] | sort_by(.number) | .[].number" 2>/dev/null
+}
+
+# read_open <repo>: sets the array `open` to the numbers of the open issues (bash 3.2 has no mapfile).
+read_open() {
+    local n
+    open=()
+    while IFS= read -r n; do
+        [ -n "$n" ] && open+=("$n")
+    done < <(find_issues "$1")
+}
+
+# fold_duplicates <repo> <numbers...>: keep the lowest, close the others with a pointer. Two
+# runs that found no open issue at the same moment each open one; this makes the contract
+# (one open issue at a time) true again whichever finishes first. Prints the kept number.
+fold_duplicates() {
+    local repo="$1" keep="$2" extra
+    shift 2
+    for extra in "$@"; do
+        gh issue comment "$extra" --repo "$repo" --body "Duplicate of #$keep (two runs reported at the same moment). Closing; reports continue on #$keep." >/dev/null 2>&1 || true
+        gh issue close "$extra" --repo "$repo" >/dev/null 2>&1 || echo "::warning::could not close duplicate issue #$extra"
+    done
+    echo "$keep"
 }
 
 failed_job_tests() { # failed_job_tests <repo> <run> <attempt> <job>  -> "<job>:<test>" lines
@@ -87,7 +109,7 @@ failed_job_tests() { # failed_job_tests <repo> <run> <attempt> <job>  -> "<job>:
 
 run_report() {
     local repo="$1" run="$2" attempt="$3" sha="$4" rust="$5" swift="$6"
-    local verdict url issue job items=() text
+    local verdict url issue job items=() text created open=()
     verdict="$(decide "$rust" "$swift")"
     url="https://github.com/$repo/actions/runs/$run"
     case "$verdict" in
@@ -96,13 +118,15 @@ run_report() {
         return 0
         ;;
     passed)
-        issue="$(find_issue "$repo")" || issue=""
-        if [ -n "$issue" ]; then
-            gh issue comment "$issue" --repo "$repo" \
-                --body "The macOS tier passed on commit \`${sha:0:12}\` ([run $run]($url), attempt $attempt). Closing." >/dev/null 2>&1 ||
-                echo "::warning::could not comment on issue #$issue"
-            gh issue close "$issue" --repo "$repo" >/dev/null 2>&1 || echo "::warning::could not close issue #$issue"
-            echo "macOS tier passed: closed issue #$issue"
+        read_open "$repo"
+        if [ "${#open[@]}" -gt 0 ]; then
+            for issue in "${open[@]}"; do
+                gh issue comment "$issue" --repo "$repo" \
+                    --body "The macOS tier passed on commit \`${sha:0:12}\` ([run $run]($url), attempt $attempt). Closing." >/dev/null 2>&1 ||
+                    echo "::warning::could not comment on issue #$issue"
+                gh issue close "$issue" --repo "$repo" >/dev/null 2>&1 || echo "::warning::could not close issue #$issue"
+                echo "macOS tier passed: closed issue #$issue"
+            done
         else
             echo "macOS tier passed; no open issue."
         fi
@@ -118,15 +142,26 @@ run_report() {
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '### macOS tier failed\n\n%s\n' "$text" >>"$GITHUB_STEP_SUMMARY"; fi
     gh label create "$LABEL" --repo "$repo" --color b60205 \
         --description "a real failure of the macOS test tier on main" >/dev/null 2>&1 || true
-    issue="$(find_issue "$repo")" || issue=""
-    if [ -z "$issue" ]; then
-        if url="$(gh issue create --repo "$repo" --title "$TITLE" --label "$LABEL" --body "$text" 2>/dev/null)"; then
-            echo "opened $url"
+    read_open "$repo"
+    if [ "${#open[@]}" -eq 0 ]; then
+        if created="$(gh issue create --repo "$repo" --title "$TITLE" --label "$LABEL" --body "$text" 2>/dev/null)"; then
+            echo "opened $created"
         else
             echo "::warning::could not open the issue \"$TITLE\"; the failure is in this run's summary"
+            return 0
+        fi
+        # A concurrent run may have opened one too: look again and fold any duplicate.
+        read_open "$repo"
+        if [ "${#open[@]}" -gt 1 ]; then
+            issue="$(fold_duplicates "$repo" "${open[@]}")"
+            # Ours was the duplicate that was closed: put this run's report on the kept issue.
+            if [ "$issue" != "${created##*/}" ]; then
+                gh issue comment "$issue" --repo "$repo" --body "$text" >/dev/null 2>&1 || echo "::warning::could not comment on issue #$issue"
+            fi
         fi
         return 0
     fi
+    issue="$(fold_duplicates "$repo" "${open[@]}")"
     # One comment per run and attempt: a re-run of the same job is not written twice.
     if gh issue view "$issue" --repo "$repo" --json body,comments --jq '[.body, (.comments[].body)] | join("\n")' 2>/dev/null |
         grep -qF "<!-- mac-tier-run:$run:$attempt -->"; then

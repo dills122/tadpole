@@ -55,18 +55,21 @@ cat >"$TMP/bin/gh" <<'STUB'
 echo "$*" >>"$FAKE/log"
 case "$1 $2" in
 "label create") exit 0 ;;
-"issue list") [ -s "$FAKE/open" ] && cat "$FAKE/open"; exit 0 ;;
+"issue list") [ -s "$FAKE/open" ] && sort -n "$FAKE/open"; exit 0 ;;
 "issue create")
-    echo 41 >"$FAKE/open"
+    n=41
+    # FAKE_RACE: a concurrent run opened #40 just before this create, so both are open.
+    if [ -n "${FAKE_RACE:-}" ]; then echo 40 >>"$FAKE/open"; n=42; fi
+    echo "$n" >>"$FAKE/open"
     while [ $# -gt 0 ]; do [ "$1" = --body ] && printf '%s\n' "$2" >"$FAKE/thread"; shift; done
-    echo "https://github.com/o/r/issues/41"
+    echo "https://github.com/o/r/issues/$n"
     exit 0
     ;;
 "issue comment")
     while [ $# -gt 0 ]; do [ "$1" = --body ] && printf '%s\n' "$2" >>"$FAKE/thread"; shift; done
     exit 0
     ;;
-"issue close") : >"$FAKE/open"; exit 0 ;;
+"issue close") grep -vx "$3" "$FAKE/open" >"$FAKE/open.new"; mv "$FAKE/open.new" "$FAKE/open"; exit 0 ;;
 "issue view") cat "$FAKE/thread"; exit 0 ;;
 esac
 if [ "$1" = api ]; then
@@ -116,6 +119,26 @@ reset "no test line here"
 r 105 1 ffffffffffffffff success failure
 expect "a failure after a close opens an issue again" 1 "$(calls 'issue create')"
 expect "a failed job whose log names no test is still reported" 1 "$(grep -c 'no test named' "$TMP/thread")"
+
+# Two open issues (a race between two runs): a failure keeps the lowest and closes the other;
+# a pass closes every open one.
+reset "x"
+printf '41\n42\n' >"$TMP/open"
+r 110 1 aaaaaaaaaaaaaaaa failure success
+expect "two open issues are folded: the duplicate is closed" "41" "$(tr '\n' ' ' <"$TMP/open" | sed 's/ $//')"
+expect "the report goes on the kept issue" 1 "$(grep -c 'issue comment 41' "$TMP/log")"
+reset "x"
+printf '41\n42\n' >"$TMP/open"
+r 111 1 bbbbbbbbbbbbbbbb success success
+expect "a pass closes every open issue" 0 "$(wc -l <"$TMP/open" | tr -d ' ')"
+expect "a pass closed both" 2 "$(calls 'issue close')"
+
+# A create that races with another run (#40 is open by the time ours exists): ours is folded away
+# and its report lands on #40.
+reset "test a::b ... FAILED"
+FAKE_RACE=1 r 112 1 cccccccccccccccc failure success
+expect "a racing create leaves one open issue, the lowest" "40" "$(tr '\n' ' ' <"$TMP/open" | sed 's/ $//')"
+expect "the racing run's report is on the kept issue" 1 "$(grep -c 'issue comment 40 --repo o/r --body The macOS tier failed' "$TMP/log")"
 
 reset ""
 printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"$TMP/bin/gh"

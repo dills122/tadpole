@@ -510,6 +510,14 @@ jobs:
     name: mac-report
     needs: [changes, rust, swift, mac]
     if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    # One group for every report job of every run (push, nightly, manual): they take turns, so
+    # two runs cannot both find no open issue and each open one. cancel-in-progress is false: a
+    # report that is running finishes. GitHub keeps only the newest WAITING job of a group, so a
+    # report that has not started when a newer one arrives is dropped; the newer run reports its
+    # own state, and the script also folds a duplicate if one ever appears (scripts/ci-mac-report.sh).
+    concurrency:
+      group: ci-mac-report
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
