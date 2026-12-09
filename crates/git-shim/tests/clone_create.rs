@@ -3389,6 +3389,30 @@ fn track_where_it_changes_what_git_does_is_plain_gits() {
     assert_eq!(plain.code, Some(255), "{plain:?}");
     assert_eq!(shim, plain, "--track at a ref no remote fetches");
     assert_not_ours(&twin.shim, "wt", "--track at an unmapped ref");
+    // A fetched ref that a negative refspec then excludes: Git refuses too.
+    let twin = Twin::with(&|s| {
+        with_remote(s);
+        s.git(&[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "^refs/heads/other",
+        ]);
+    });
+    twin.enable();
+    let args = [
+        "worktree",
+        "add",
+        "--track",
+        "-b",
+        "feat",
+        "{root}/wt",
+        "origin/other",
+    ];
+    let (shim, plain) = twin.run_both("repo", &args, &[]);
+    assert_eq!(plain.code, Some(255), "{plain:?}");
+    assert_eq!(shim, plain, "--track at a ref a negative refspec excludes");
+    assert_not_ours(&twin.shim, "wt", "--track at an excluded ref");
     // The mapped ref of the same repository is still ours.
     remote_case(
         "--track at a mapped ref after set-branches",

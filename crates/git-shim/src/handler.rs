@@ -260,15 +260,26 @@ fn tracks_by_default(ctx: &Context, dir: &Path) -> bool {
 /// Git ties explicit `--track` to that: for a remote-tracking ref nothing
 /// fetches into, `--track` is a fatal error where the default just skips
 /// tracking. Any refspec this does not understand (negative, several `*`)
-/// counts as "not mapped", so plain Git decides.
+/// counts as "not mapped" (a negative refspec anywhere vetoes all), so plain Git decides.
 fn remote_maps(ctx: &Context, dir: &Path, short: &str) -> bool {
     let mut cmd = git_read(ctx, dir);
     cmd.args(["config", "--get-regexp", r"^remote\..*\.fetch$"]);
     let Some((Some(0), out)) = run_read(ctx, cmd) else {
         return false;
     };
+    let text = String::from_utf8_lossy(&out);
+    let spec_of = |line: &str| line.split_once(' ').map(|(_, spec)| spec.to_owned());
+    // A negative refspec can exclude a ref a positive one maps; Git checks them
+    // together, and so would have to this, so any one is plain Git's.
+    if text
+        .lines()
+        .filter_map(spec_of)
+        .any(|spec| spec.starts_with('^'))
+    {
+        return false;
+    }
     let full = format!("refs/remotes/{short}");
-    String::from_utf8_lossy(&out).lines().any(|line| {
+    text.lines().any(|line| {
         let Some((_, spec)) = line.split_once(' ') else {
             return false;
         };
