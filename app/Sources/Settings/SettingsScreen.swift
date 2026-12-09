@@ -6,10 +6,13 @@ import TadpoleUI
 public struct SettingsScreen: View {
     let model: SettingsModel
     let onResume: (String) -> Void
+    /// Opens About. Nil hides the button (previews, tests).
+    let onAbout: (() -> Void)?
 
-    public init(model: SettingsModel, onResume: @escaping (String) -> Void = { _ in }) {
+    public init(model: SettingsModel, onResume: @escaping (String) -> Void = { _ in }, onAbout: (() -> Void)? = nil) {
         self.model = model
         self.onResume = onResume
+        self.onAbout = onAbout
     }
 
     public var body: some View {
@@ -35,6 +38,10 @@ public struct SettingsScreen: View {
                     ProgressView().controlSize(.small)
                     Text("Loading settings").font(UIType.font(.body)).foregroundStyle(.secondary)
                 }
+            }
+            // About is always reachable, even while the service is down and the form could not load.
+            if let onAbout {
+                Button(AboutStrings.settingsButton.text, action: onAbout)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

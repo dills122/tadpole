@@ -1,0 +1,85 @@
+{
+  "changed": false,
+  "dry_run": true,
+  "outcome": "would_change",
+  "steps": [
+    {
+      "detail": "macOS 26.6.2, Apple silicon, APFS, Git 2.50.1 (Apple Git-155) at /usr/bin/git",
+      "id": "preflight",
+      "n": 1,
+      "status": "ok"
+    },
+    {
+      "detail": "~/.tadpole/install.json (set up by Tadpole 0.0.0)",
+      "id": "manifest",
+      "n": 2,
+      "status": "already_done"
+    },
+    {
+      "detail": "upgrade from 0.0.0 to 0.0.0: stop the app and the service, keep the old programs and a copy of the service's state in ~/.tadpole/previous (one version only), then replace the programs",
+      "id": "upgrade-prep",
+      "n": 3,
+      "status": "would_do"
+    },
+    {
+      "detail": "copy tadpole and tadpoled to ~/.tadpole/bin (checked by checksum before they replace anything)",
+      "id": "binaries",
+      "n": 4,
+      "status": "would_do"
+    },
+    {
+      "detail": "the shim is in ~/.tadpole/shimbin, pinning /usr/bin/git (2.50.1 (Apple Git-155))",
+      "id": "shim",
+      "n": 5,
+      "status": "already_done"
+    },
+    {
+      "detail": "add one line to ~/.zprofile: export PATH=\"$HOME/.tadpole/shimbin:$HOME/.tadpole/bin:$PATH\" # added by Tadpole",
+      "id": "path-line",
+      "n": 6,
+      "status": "would_do"
+    },
+    {
+      "detail": "make the service start at every login (a launchd agent that runs ~/.tadpole/bin/tadpoled)",
+      "id": "service-login",
+      "n": 7,
+      "status": "would_do"
+    },
+    {
+      "detail": "start the service again with the new version",
+      "id": "service",
+      "n": 8,
+      "status": "would_do"
+    },
+    {
+      "detail": "check the new version after the upgrade",
+      "id": "upgrade-verify",
+      "n": 9,
+      "status": "would_do"
+    },
+    {
+      "detail": "no repository chosen. Name one with `--repo <path>` (or run `tadpole enroll` inside it later); setup never searches your folders",
+      "id": "enrol",
+      "n": 10,
+      "status": "skipped"
+    },
+    {
+      "detail": "make a throwaway repository in the temporary folder, create one worktree through the shim, check it was made the fast way, then delete everything again",
+      "id": "selftest",
+      "n": 11,
+      "status": "would_do"
+    },
+    {
+      "detail": "the app is recorded at /Users/example/Code/Tadpole.app",
+      "id": "app",
+      "n": 12,
+      "status": "already_done"
+    },
+    {
+      "detail": "open Tadpole at every login from /Users/example/Code/Tadpole.app (takes effect at your next login; the app is not started now)",
+      "id": "app-login",
+      "n": 13,
+      "status": "would_do"
+    }
+  ]
+}

@@ -23,16 +23,26 @@ public enum SetupStrings: String, CaseIterable, Sendable {
     // MARK: Welcome
     case welcomeTitle = "Welcome to Tadpole"
     case welcomeIntro = "Tadpole makes new Git worktrees fast, by copying files the quick way. To do that it needs a few small things put in place on this Mac."
-    case welcomeUpdateIntro = "This version of Tadpole is newer than the one that was set up here. A few steps may need to run again so everything matches."
     case welcomePromise = "You choose each step. Nothing on your Mac changes until you press Set Up on the last screen, and every step says how to undo it."
     case welcomeSafety = "Nothing asks for an administrator password, and nothing is downloaded."
+
+    // MARK: Finish updating
+    case updateBannerMessage = "Tadpole was updated. Finish updating so the background service and the Git helper match this version."
+    case updateBannerButton = "Finish Updating…"
+    case finishGuideTitle = "Finish updating Tadpole"
+    case finishGuideIntro = "This copy of the app is newer than the programs it set up on this Mac, so the background service and the Git helper are still the old version. Finishing the update replaces them and keeps one copy of the old version."
+    case finishGuideStep = "Open Terminal, paste this line and press Return:"
+    case finishGuideAsks = "Setup shows every step first and asks before it changes anything. It will ask Tadpole to quit while it works; open Tadpole again afterwards."
+    case finishGuideBack = "If something goes wrong, run the same line again with --rollback added at the end. It puts the previous version back."
+    case buttonCopyCommand = "Copy Command"
+    case a11yCommand = "The line to run in Terminal"
 
     // MARK: Plan
     case planTitle = "What setup will do"
     case planIntro = "This is the whole list. The steps marked \"You choose\" are asked about on the next screens."
     case planLoading = "Looking at this Mac. Nothing is changed."
     case planYouChoose = "You choose"
-    case planUndoAll = "Every step can be undone. The command \"tadpole uninstall\" in Terminal will remove exactly what setup added. It is not available yet, so each step below says what to remove by hand."
+    case planUndoAll = "Every step can be undone. The command \"tadpole uninstall\" in Terminal removes exactly what setup added. Each step below also says what it would remove."
 
     // MARK: PATH line
     case pathTitle = "Add one line to your shell file?"
@@ -136,6 +146,12 @@ public enum SetupStrings: String, CaseIterable, Sendable {
     case stepAppLoginTitle = "Open the app at login"
     case stepAppLoginDoes = "Opens the Tadpole app every time you log in."
     case stepAppLoginUndo = "To undo: remove the file io.github.dills122.tadpole.app.plist from the LaunchAgents folder in your Library."
+    case stepUpgradePrepTitle = "Keep the old version"
+    case stepUpgradePrepDoes = "Because this app is newer than the programs on this Mac: quits the app and the service, and keeps the old programs and a copy of the service's records, so you can go back."
+    case stepUpgradePrepUndo = "To undo: run \"tadpole setup --rollback\" in Terminal. It puts the old version back."
+    case stepUpgradeVerifyTitle = "Check the new version"
+    case stepUpgradeVerifyDoes = "After the update, checks that the service answers and that your repositories and worktrees are as they were."
+    case stepUpgradeVerifyUndo = "Nothing to undo: it only checks."
     case unknownStepTitle = "Another step"
     case unknownStepDoes = "A step this version of the app has no description for. The text below comes from the setup program."
     case unknownStepUndo = "To undo: the setup program's own notes say how."
@@ -155,6 +171,7 @@ public enum SetupStrings: String, CaseIterable, Sendable {
     case problemProgramMissing = "Tadpole could not find its own setup program, so nothing was changed. Download Tadpole again, put it in your Applications folder and open it from there."
     case problemCouldNotStart = "Tadpole could not start its setup program, so nothing was changed. Try again; if it keeps happening, restart your Mac."
     case problemUnreadable = "The setup program answered in a way this app could not read. If you had pressed Set Up, open this screen again to see which steps finished."
+    case problemUpdateInTerminal = "This copy of Tadpole is newer than the programs it set up. Finishing an update has to quit this app, so it is done from Terminal for now. Use Finish Updating in the banner to see how."
     case problemCannotContinue = "Setup cannot go ahead yet. The reason and what to do are shown below."
 
     // MARK: Accessibility

@@ -106,10 +106,48 @@ final class SetupViewRenderTests: XCTestCase {
         await m.setUp()
         shoot(m, "8-result-stopped")
 
-        let refused = SetupModel(runner: FakeRunner(fixtures: ["dryrun-refused"], exit: 4), picker: FakePicker(), clipboard: FakeClipboard(), appPath: nil, need: .finishUpdating)
+        let refused = SetupModel(runner: FakeRunner(fixtures: ["dryrun-refused"], exit: 4), picker: FakePicker(), clipboard: FakeClipboard(), appPath: nil, need: .firstTime)
         refused.open()
-        shoot(refused, "1-welcome-update")
         await refused.next()
         shoot(refused, "2-plan-refused")
+    }
+
+    /// Any view, at a fixed width, light and dark, written out when the environment variable is set.
+    func shootView<V: View>(_ view: V, _ name: String, width: CGFloat, file: StaticString = #filePath, line: UInt = #line) {
+        for dark in [false, true] {
+            let backdrop = dark ? Color(white: 0.16) : Color(white: 0.93)
+            let host = NSHostingView(rootView: view.frame(width: width).background(backdrop).environment(\.colorScheme, dark ? .dark : .light))
+            let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.contentView = host
+            let size = host.fittingSize
+            XCTAssertGreaterThan(size.height, 20, name, file: file, line: line)
+            window.setContentSize(size)
+            host.frame = CGRect(origin: .zero, size: size)
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            guard let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2), bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+            else { return XCTFail("no bitmap", file: file, line: line) }
+            rep.size = size
+            host.cacheDisplay(in: host.bounds, to: rep)
+            if let dir = Self.outDir {
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
+            }
+        }
+    }
+
+    func testTheFinishUpdatingBannerAndGuideDraw() {
+        let m = SetupModel(runner: FakeRunner(), picker: FakePicker(), clipboard: FakeClipboard(), appPath: "/Applications/Tadpole.app", need: .finishUpdating)
+        shootView(FinishUpdatingBanner(model: m).padding(20), "9-update-banner", width: 720)
+        m.openFinishGuide()
+        shootView(FinishUpdatingSheetView(model: m), "9-update-guide", width: 520)
+        m.copyUpdateCommand()
+        let long = SetupModel(runner: FakeRunner(), picker: FakePicker(), clipboard: FakeClipboard(),
+                              appPath: "/Users/example/Applications With A Long Name/Tadpole Preview Build/Tadpole.app", need: .finishUpdating)
+        long.openFinishGuide()
+        shootView(FinishUpdatingSheetView(model: long), "9-update-guide-long-path", width: 520)
     }
 }

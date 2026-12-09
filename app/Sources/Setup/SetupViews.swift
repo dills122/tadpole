@@ -306,3 +306,35 @@ private struct ResultScreen: View {
         }
     }
 }
+
+
+/// The banner above the window's screens while an update waits to be finished.
+public struct FinishUpdatingBanner: View {
+    let model: SetupModel
+    public init(model: SetupModel) { self.model = model }
+
+    public var body: some View {
+        InlineBanner(
+            tone: .accent, message: SetupStrings.updateBannerMessage.text,
+            actionTitle: SetupStrings.updateBannerButton.text, action: { model.openFinishGuide() })
+    }
+}
+
+/// The guide: what finishing an update does, and the one line to run in Terminal.
+public struct FinishUpdatingSheetView: View {
+    let model: SetupModel
+    public init(model: SetupModel) { self.model = model }
+
+    public var body: some View {
+        UISheet(model.finishGuideSpec, width: 520, perform: { model.performFinishGuide($0) }) {
+            VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                Sentence(SetupStrings.finishGuideIntro.text)
+                Sentence(SetupStrings.finishGuideStep.text)
+                if let command = model.updateCommand { CodeText(command, label: SetupStrings.a11yCommand.text) }
+                if let notice = model.copyNotice { Text(notice).font(UIType.font(.callout)).foregroundStyle(.secondary) }
+                Explanation(SetupStrings.finishGuideAsks.text)
+                Explanation(SetupStrings.finishGuideBack.text)
+            }
+        }
+    }
+}

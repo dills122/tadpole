@@ -42,7 +42,9 @@ struct TadpoleMenuBarMain: App {
             loginItem: CLILoginItem(),
             // The only place the real setup runner is built. It starts the bundled `tadpole` program only after the
             // person presses a button on a setup screen; building it reads the install record and nothing else.
-            setup: SetupModel.live()
+            setup: SetupModel.live(),
+            // The only place About's real browser opener is built; it opens an address only when a button is pressed.
+            aboutSource: AboutSource.live()
         )
         model.start()
         _model = State(initialValue: model)
