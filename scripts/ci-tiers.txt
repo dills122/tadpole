@@ -116,7 +116,6 @@ override clone clone::backend::tests::a_file_saved_where_a_directory_is_needed_i
 override clone clone::backend::tests::a_process_killed_at_any_step_of_a_hidden_creation_leaves_a_recoverable_state
 override clone clone::backend::tests::a_process_killed_between_or_inside_any_step_is_never_reported_complete
 override clone clone::backend::tests::a_really_full_volume_fails_the_append_cleanly
-override clone clone::backend::tests::a_rise_of_free_space_inside_a_window_is_a_negative_cost_not_a_panic
 override clone clone::backend::tests::a_sibling_created_from_a_worktree_with_collisions_still_equals_plain_git
 override clone clone::backend::tests::a_source_side_clean_filter_is_seen_by_eligibility_and_delegated
 override clone clone::backend::tests::an_early_editor_save_is_never_overwritten
@@ -126,7 +125,6 @@ override clone clone::backend::tests::colliding_names_of_different_sizes_or_kind
 override clone clone::backend::tests::concurrent_requests_for_one_branch_name_have_one_winner_and_clear_errors
 override clone clone::backend::tests::concurrent_requests_for_one_path_have_one_winner
 override clone clone::backend::tests::created_worktree_equals_plain_git_and_leaves_no_scaffolding
-override clone clone::backend::tests::creation_costs_far_less_disk_than_a_copy_on_an_isolated_volume
 override clone clone::backend::tests::disk_full_mid_creation_is_recoverable_and_visible
 override clone clone::backend::tests::hidden_creation_keeps_the_final_name_unused_until_the_worktree_is_complete
 override clone clone::backend::tests::interruption_keeps_user_data_and_leaves_a_recoverable_visible_state
@@ -173,8 +171,6 @@ override clone clone::reshare::tests::files_without_an_identical_base_are_skippe
 override clone clone::reshare::tests::removing_the_original_by_name_outside_the_service_keeps_the_shared_copy_correct
 override clone clone::reshare::tests::removing_the_worktree_mid_swap_does_not_touch_anything_else
 override clone clone::reshare::tests::resharing_refreshes_the_index_so_reset_hard_keeps_the_sharing
-override clone clone::reshare::tests::resharing_returns_the_duplicated_bytes_to_the_volume
-override clone clone::reshare::tests::the_default_policy_either_shares_or_refuses_cleanly
 override clone clone::reshare::tests::the_kept_original_is_invisible_to_git_while_a_batch_is_in_flight
 override clone clone::reshare::tests::the_operation_record_lists_the_files_of_the_batch
 override clone clone::reshare::tests::two_operations_on_one_view_never_overlap

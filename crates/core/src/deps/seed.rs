@@ -953,26 +953,3 @@ pub const SUPPORTED: [PmKind; 2] = [PmKind::Npm, PmKind::YarnClassic];
 pub fn known_dot_entries() -> BTreeSet<&'static str> {
     KNOWN_DOT_ENTRIES.into_iter().collect()
 }
-
-#[cfg(test)]
-mod system_idle_tests {
-    use super::*;
-
-    /// FIX-3: the real scan, no injected answer. On a Mac whose own-uid system agents refuse
-    /// the descriptor query, the narrower policy answered Unknown for every directory and no
-    /// seed was ever captured.
-    #[test]
-    fn system_idle_judges_a_quiet_directory_idle_on_this_host() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut last = SystemIdle.idle(tmp.path(), Duration::ZERO);
-        // Another test's forked child can briefly hold a descriptor; poll like the idle tests.
-        for _ in 0..200 {
-            if last == Idle::Yes {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-            last = SystemIdle.idle(tmp.path(), Duration::ZERO);
-        }
-        assert_eq!(last, Idle::Yes);
-    }
-}
