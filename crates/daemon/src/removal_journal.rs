@@ -2,8 +2,9 @@
 //!
 //! Every removal that reaches the destructive Git call writes a `remove` (or
 //! `force-remove`) `Intent` line to `<common>/tadpole/removals.log` first, flushed to disk
-//! with the same durable append the creation journal uses. If that line cannot be written,
-//! the removal does not happen: the caller reports a failure and nothing is touched.
+//! with the same durable append the creation journal uses, after the directory that holds
+//! `<common>/tadpole` has itself been flushed (a new directory's name is not durable until
+//! its parent is). If either step fails, the removal does not happen: the caller reports a failure and nothing is touched.
 //!
 //! After Git answers, the line is closed from what Git's own listing says (Git is the
 //! oracle, not the exit code):
@@ -25,7 +26,7 @@
 use std::fs;
 use std::path::Path;
 
-use tadpole_core::clone::journal::{new_op_id, FileJournal};
+use tadpole_core::clone::journal::{new_op_id, sync_dir, FileJournal};
 use tadpole_core::git::Git;
 use tadpole_core::types::{JournalState, OpId};
 
@@ -44,6 +45,23 @@ impl Entry {
     /// `repo_dir`. `Err` is words for the person: nothing was removed, because the journal
     /// could not be written first.
     pub fn begin(git: &Git, repo_dir: &Path, step: &'static str) -> Result<Self, String> {
+        Self::begin_with(git, repo_dir, step, sync_dir)
+    }
+
+    /// [`Entry::begin`] with the directory flush supplied, so a test can make it fail.
+    ///
+    /// Order: create `<common>/tadpole`, **flush `<common>`** (the directory that holds the
+    /// new name; `create_dir_all` does not make it durable, and `FileJournal::append` only
+    /// flushes the log's own directory), then write the `Intent`. The flush runs every time,
+    /// not only when this call created the directory: an earlier attempt may have created
+    /// it and failed before flushing. A failed flush refuses the removal (review checklist
+    /// 2.4: journaled before it acts, and the journal must be durable).
+    pub(crate) fn begin_with(
+        git: &Git,
+        repo_dir: &Path,
+        step: &'static str,
+        flush_dir: impl FnOnce(&Path) -> std::io::Result<()>,
+    ) -> Result<Self, String> {
         let not_removed = |why: String| {
             format!("could not record the removal first ({why}), so nothing was removed")
         };
@@ -52,6 +70,7 @@ impl Entry {
             .map_err(|e| not_removed(e.to_string()))?;
         let dir = paths.common_dir.join("tadpole");
         fs::create_dir_all(&dir).map_err(|e| not_removed(e.kind().to_string()))?;
+        flush_dir(&paths.common_dir).map_err(|e| not_removed(e.kind().to_string()))?;
         let journal = FileJournal::at(dir.join(FILE));
         let op = new_op_id();
         journal
@@ -136,6 +155,56 @@ mod tests {
             .unwrap()
             .settle(Some(false));
         assert_eq!(lines(&root), ["force-remove intent", "force-remove done"]);
+    }
+
+    #[test]
+    fn the_repository_directory_is_flushed_before_the_intent_is_written() {
+        // Power loss after a removal must not lose the name `tadpole` inside the common
+        // directory, or the Intent with it. The flush of the common directory happens
+        // after the state directory exists and before the first line is written.
+        let (_dir, root, git) = repo();
+        let common = root.join(".git");
+        let flushed = std::cell::RefCell::new(Vec::new());
+        let entry = Entry::begin_with(&git, &root, "remove", |d| {
+            flushed.borrow_mut().push((
+                d.to_path_buf(),
+                d.join("tadpole").is_dir(),
+                d.join("tadpole").join(FILE).exists(),
+            ));
+            Ok(())
+        });
+        assert!(entry.is_ok());
+        assert_eq!(*flushed.borrow(), [(common, true, false)]);
+    }
+
+    #[test]
+    fn a_flush_that_fails_refuses_the_removal_and_writes_no_intent() {
+        let (_dir, root, git) = repo();
+        let err = Entry::begin_with(&git, &root, "remove", |_| {
+            Err(std::io::Error::from_raw_os_error(libc::EIO))
+        })
+        .err()
+        .expect("a failed flush must refuse");
+        assert!(err.contains("nothing was removed"), "{err}");
+        assert!(
+            !root.join(".git/tadpole").join(FILE).exists(),
+            "no line is written when the directory entry is not durable"
+        );
+    }
+
+    #[test]
+    fn the_repository_directory_is_flushed_every_time_not_only_when_it_was_just_created() {
+        // A directory left by an earlier attempt whose flush failed is not trusted.
+        let (_dir, root, git) = repo();
+        let mut flushes = 0;
+        for _ in 0..2 {
+            Entry::begin_with(&git, &root, "remove", |_| {
+                flushes += 1;
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(flushes, 2);
     }
 
     #[test]
