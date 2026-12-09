@@ -16,7 +16,7 @@ Be the scriptable front end of the daemon (`tadpole/0` client) and the installer
 | `args.rs` | hand-written parser (no dependency), `USAGE`, `Command`, `Invocation` |
 | `client.rs` | blocking `tadpole/0` client: one connection per call, 30 s reply timeout, 5 s write timeout, skips notifications and other ids |
 | `commands.rs` | the daemon-facing commands, `doctor`, `Output`, `Check`, exit codes |
-| `render.rs` | plain-language text for results (762 lines of wording) |
+| `render.rs` | plain-language text for results |
 | `error.rs` | `CliError` with exit code and human text |
 | `service.rs` | `service start|stop|status|install|uninstall` |
 | `launchd.rs` | plist text, `AgentEnv`, the `Host` seam that runs `launchctl`, `SERVICE_LABEL`, `APP_LABEL` |
@@ -82,9 +82,9 @@ The shim's own `fail_open` search and recursion guard (piece 02) are the second 
 
 ## Doctor
 
-`tadpole doctor` runs without the service (it then fails the `service` check, exit 3 or 5, and still runs the local checks). Checks (names as printed): `service`, `protocol`, `registry`, `volumes`, `repositories`, `attention`, `state` (the old and new per-user data folders both hold state: the daemon refuses to start and says why, in one line), plus the shim checks (`shim.rs::doctor_checks`: `shim installed`, whether it is first on `PATH`, and `real git`: the config has an absolute `real_git` that is an executable file and is not the shim, a copy of it or another shim). Each line is `ok`, `look` or `FAIL`; the last line is "Everything checks out." or "Something needs a look". `--json` gives `{ ok, checks[], after_restart }`.
+`tadpole doctor` runs without the service (it then fails the `service` check, exit 3 or 5, and still runs the local checks). Checks (names as printed): `service`, `protocol`, `registry`, `volumes`, `repositories`, `attention`, `markers` (each repository's marker matches the service's state; a missing or wrong marker means the shim passes creates to plain Git), `unfinished` (half-made worktrees from an interrupted creation, with the cause when recorded), `state` (the old and new per-user data folders both hold state: the daemon refuses to start and says why, in one line), plus the shim checks (`shim.rs::doctor_checks`: `shim installed`, whether it is first on `PATH`, and `real git`: the config has an absolute `real_git` that is an executable file and is not the shim, a copy of it or another shim). Each line is `ok`, `look` or `FAIL`; the last line is "Everything checks out." or "Something needs a look". `--json` gives `{ ok, checks[], after_restart }`.
 
-The **"After a restart"** section (`restart.rs`) lists, in the order to fix them, what a restart leaves undone, each as a sentence plus the exact command: start the service (`tadpole service start`), put the shim directory first on `PATH` (`export PATH=...`), open the app (`open <bundle>`), and finish an unfinished creation (`tadpole service stop && tadpole service start`, because the daemon settles it on start). Two more steps check the agent files themselves: `service_agent` (the installed launchd agent points somewhere other than the installed `tadpoled`, or carries the old name, so it will not start the installed service at login; fix: `tadpole service install`) and `app_agent` (the login item does not open the installed bundle; fix: `tadpole app install-login`). It reads only; it never edits shell config, starts anything or calls `launchctl`: the launchd agents are found by their files.
+The **"After a restart"** section (`restart.rs`) lists, in the order to fix them, what a restart leaves undone, each as a sentence plus the exact command: start the service (`tadpole service start`), put the shim directory first on `PATH` (`export PATH=...`), open the app (`open <bundle>`), and finish an unfinished creation (`tadpole service stop && tadpole service start`, because the daemon settles it on start). Two more steps check the agent files themselves: `service_agent` (the installed launchd agent points somewhere other than the installed `tadpoled`, or carries the old name, so it will not start the installed service at login; fix: `tadpole service install`) and `app_agent` (the login item does not open the installed bundle; fix: `tadpole app install-login`). Steps are listed in this order: service agent, service, shim, app, login item, unfinished creation. `doctor` exits 5 when any step is outstanding even if every check passed. (The doc comment above `steps` in `restart.rs` still lists only service, shim, tray app and unfinished creations; it is stale.) It reads only; it never edits shell config, starts anything or calls `launchctl`: the launchd agents are found by their files.
 
 ## Sequence: first-time setup by hand
 
@@ -96,7 +96,7 @@ sequenceDiagram
   participant FS as Files
   participant L as launchd
   participant D as tadpoled
-  P->>CLI: tadpole shim install --dir ~/.tadpole/shimbin
+  P->>CLI: tadpole shim install --dir ~/.tadpole/shimbin --shim target/release/git
   CLI->>FS: write git and git-shim.conf (real_git pinned)
   CLI-->>P: export PATH line, nothing else changed
   P->>CLI: tadpole service install
