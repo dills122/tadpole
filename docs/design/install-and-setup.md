@@ -246,7 +246,7 @@ The full beginner checklist, with each Apple and GitHub claim marked verified (w
 | `APPLE_NOTARY_KEY_ID` | the key's Key ID |
 | `APPLE_NOTARY_ISSUER_ID` | the team's Issuer ID |
 
-4. **Test locally first** with the same scripts and a keychain profile made by `xcrun notarytool store-credentials`, before touching CI. The by-hand route needs no GitHub secrets at all: sign with the scripts' `--identity` option, notarize and staple, upload to the draft release. `docs/release.md` ([#345](https://github.com/dills122/tadpole/issues/345)) writes both routes out with exact commands.
+4. **Test locally first** with the same scripts and a keychain profile made by `xcrun notarytool store-credentials`, before touching CI. The by-hand route needs no GitHub secrets at all: sign with the scripts' `--identity` option, notarize and staple, upload to the draft release. `docs/release.md` ([#345](https://github.com/dills122/tadpole/issues/345)) writes both routes out with exact commands. **Update 2026-12-09 (owner request, [brief](../brief.md#2026-12-09-owner-request-sign-on-your-own-mac-the-github-route-becomes-optional)): this by-hand route is now the recommended one and is one command, `scripts/release-local.sh`, which needs only the Developer ID identity in the login keychain and the `tadpole-notary` profile; see [Sign on your own Mac](../release.md#sign-on-your-own-mac). Steps 1 and 3 above (the `.p12`, the GitHub environment and the six secrets) are the optional, later route.**
 
 The temporary keychain password is generated inside the job and is not kept; no secret is printed to a log; the keychain is deleted in an always-run step. Cost: nothing beyond the existing membership ([checklist Part 9](../release/owner-signing-checklist.md#9-what-it-costs)). The Gatekeeper prompt for a Developer ID app shows the individual's name and Team ID, which follows from option A [inferred].
 
@@ -254,7 +254,7 @@ The temporary keychain password is generated inside the job and is not kept; no 
 
 ### 7.4 Where the owner clicks, release day
 
-1. (Once, before the first tag) Checklist Parts 1 to 6: certificate, `.p12`, API key, keychain profile, local rehearsal, environment `release` and the six secrets. **The first alpha is not published before this is done.**
+1. (Once, before the first tag) **Update 2026-12-09:** for the sign-on-your-own-Mac route, checklist Parts 1, 3 and 4 are enough (certificate, API key, keychain profile; then release day is `scripts/release-local.sh`, [release guide](../release.md#sign-on-your-own-mac)). The original list, kept for the GitHub route: checklist Parts 1 to 6: certificate, `.p12`, API key, keychain profile, local rehearsal, environment `release` and the six secrets. **The first alpha is not published before this is done.**
 2. Merge the release PRs; confirm `main` is green.
 3. Push the tag: `git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1`. A worker or orchestrator never pushes a release tag: publishing is a hard stop in the [charter](../swarm-charter.md).
 4. Actions → the **Release** run → **Review deployments → Approve**.

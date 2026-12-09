@@ -2,6 +2,8 @@
 
 2026-12-08 · for the owner, written for someone who has never signed a Mac app · part of the [install and setup design](../design/install-and-setup.md) (section 7.3) · decided by the owner on 2026-12-08: **signed from day one**, so the first alpha is **not published** until Parts 1 to 6 below are done ([brief](../brief.md)).
 
+**Update 2026-12-09 (owner request): sign on your own Mac.** Signing through GitHub (Part 6: an environment and six secrets) proved too painful, so the **recommended route is now your own Mac**, with one script. It needs only Parts 0, 1, 3 and 4 below: the Developer ID certificate in your login keychain and the API key stored once in your keychain as `tadpole-notary`. Parts 2 and 6 (the `.p12` export and the GitHub environment and secrets) and Part 7 (release day on GitHub) are the **optional, later** GitHub route; they are kept, not removed. The two routes are side by side in [`docs/release.md`](../release.md#sign-on-your-own-mac). This supersedes the earlier line above that Parts 1 to 6 must all be done before the first alpha: for the Mac route, Parts 0, 1, 3 and 4 are enough. See also [Sign on your own Mac](#sign-on-your-own-mac) below.
+
 **Rules that never change.** No certificate, password, key file or secret value goes into this repository, an issue, a pull request, a log or a message to a worker or to the orchestrator. Only **names** appear in the repository. If a step below asks you to paste something, you paste it into Apple's or GitHub's own page, never anywhere else.
 
 **Labels.** **[verified: URL]** means the step was checked against that page on 2026-12-08. **[unverified]** means it was not found in Apple's or GitHub's documentation, so look at the real screen and tell the orchestrator if it differs. Short forms used for the sources:
@@ -19,6 +21,32 @@
 - **G-bill** = <https://docs.github.com/en/billing/concepts/product-billing/github-actions>
 
 **Time:** about 1 to 1.5 hours the first time, mostly waiting on Apple's pages. **Cost:** see [Part 9](#9-what-it-costs).
+
+## Sign on your own Mac
+
+The short version for release day. Everything needed is in your own keychain; no GitHub secret is involved. The details, what the script checks and what it never does are in [`docs/release.md`](../release.md#sign-on-your-own-mac).
+
+**Before (once):** Part 1 is done (`security find-identity -v -p codesigning` shows one `Developer ID Application` line) and Part 3 gave you the `.p8` file, the Key ID and the Issuer ID.
+
+**The three commands**
+
+```sh
+# 1. Once: store the notary credential in your keychain (your key file path, Key ID and Issuer ID)
+xcrun notarytool store-credentials "tadpole-notary" --key /path/to/AuthKey_KEYID.p8 --key-id KEYID --issuer ISSUER-UUID
+
+# 2. Release day: first merge the release changes and check CI on main is green. Then tag main yourself
+#    (nothing else checks this on the Mac route), and build from a clean checkout of that tag
+git checkout main && git pull && git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1
+git checkout v0.1.0-alpha.1
+scripts/release-local.sh --dry-run          # optional: checks everything, changes nothing
+scripts/release-local.sh --publish-draft
+
+# 3. Check the draft (it is only a draft; nothing is public)
+gh release list --limit 3
+(cd dist && shasum -a 256 -c SHA256SUMS && xcrun stapler validate Tadpole-*.dmg)
+```
+
+Pushing the tag also starts the GitHub Release run; only its `sign` job failing with "These secrets are missing" is expected on this route. If its `verify` job fails, stop and do not publish. Then open the Releases page, read the draft and click **Publish release** yourself. If the script stops, it says what is missing and how to fix it; if Apple rejects a file, Part 8 below lists the usual causes. [Not yet run on a real Mac: unverified.]
 
 ## What you end up with
 
@@ -62,7 +90,7 @@ security find-identity -v -p codesigning
 
 You should see a line like `"Developer ID Application: Your Name (ABCDE12345)"`. The ten characters in the brackets are your **Team ID** (that bracket format is standard for these names [inferred]). Write down the whole quoted name and the Team ID. If the line is missing, the private key is not in your login keychain: redo step 1 in Xcode on this Mac.
 
-## 2. Export the certificate as a `.p12` file with a password
+## 2. Export the certificate as a `.p12` file with a password (only for the optional GitHub route)
 
 You need a copy of the certificate **with its private key** for GitHub. Choose a strong password now and save it in your password manager as "Tadpole signing p12 password".
 
@@ -127,6 +155,8 @@ security find-identity -v -p codesigning        # shows your Developer ID Applic
 xcrun notarytool history --keychain-profile "tadpole-notary"
 ```
 
+**Update 2026-12-09:** the full rehearsal is now the one script `scripts/release-local.sh` ([Sign on your own Mac](#sign-on-your-own-mac)); `--dry-run` runs the checks of 5a and more without changing anything. The by-hand shape below stays for reference.
+
 **5b. After #343 and #345 merge: a full rehearsal on a throwaway copy.** The exact flag names are written by those issues and will be in `docs/release.md`; the shape is:
 
 ```sh
@@ -148,7 +178,9 @@ What each Apple command does:
 
 Real files from a rehearsal go in `/tmp`, never in the repository.
 
-## 6. Set up GitHub: the `release` environment and the secrets
+## 6. Set up GitHub: the `release` environment and the secrets (optional, later)
+
+**You do not need this part to sign on your own Mac.** It is only for the optional route where GitHub signs for you.
 
 **Do this before the first release run.** A workflow that names an environment that does not exist *creates it with no protection rules* [verified: G-env], which would let the signing job start with no approval gate.
 
@@ -170,7 +202,9 @@ These secrets are only available to jobs that use the `release` environment, and
 
 5. Tell the orchestrator **"the `release` environment and six secrets are in place"** (names only). It cannot see them. The workflow ([#345](https://github.com/dills122/tadpole/issues/345)) uses them; nothing else needs them.
 
-## 7. Release day
+## 7. Release day on GitHub (optional, later)
+
+This is the optional GitHub route. On your own Mac, see [Sign on your own Mac](#sign-on-your-own-mac) above.
 
 1. `main` is green and the release issues are merged.
 2. In Terminal, in the repository: `git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1`. Workers and the orchestrator never push a release tag.
@@ -219,9 +253,9 @@ Everything except signing and notarizing: build, ad hoc sign, an unsigned disk i
 
 - [ ] 0. Membership active, Xcode installed, GitHub admin
 - [ ] 1. Developer ID **Application** certificate; `security find-identity` shows it; Team ID noted
-- [ ] 2. `.p12` exported with a password; base64 text ready
+- [ ] 2. (GitHub route only, optional) `.p12` exported with a password; base64 text ready
 - [ ] 3. API key: Key ID, Issuer ID, `.p8` saved (downloaded once); base64 text ready
 - [ ] 4. `store-credentials` done; `history` works
 - [ ] 5a. Certificate and credential checked · 5b. Rehearsal passed (after #343 and #345)
-- [ ] 6. Environment `release` with you as reviewer; six secrets by name; deployment limited to `v*` tags
-- [ ] 7. Tag pushed, Approve clicked, draft checked on your Mac, then **Publish release**
+- [ ] 6. (GitHub route only, optional) Environment `release` with you as reviewer; six secrets by name; deployment limited to `v*` tags
+- [ ] 7. On your Mac: tag pushed by you, `scripts/release-local.sh --publish-draft`, draft checked, then **Publish release** (GitHub route: tag pushed, Approve clicked, draft checked, then Publish release)
