@@ -51,7 +51,19 @@ impl Drop for Scratch {
 
 /// Runs raw `git` with a clean environment; panics on failure. Returns stdout.
 pub fn git_raw<S: AsRef<OsStr>>(home: &Path, cwd: &Path, args: &[S]) -> String {
-    let out = git_cmd(home, cwd, args).output().expect("spawn git");
+    checked(git_cmd(home, cwd, args), args)
+}
+
+/// Like [`git_raw`] but without the fixed author and committer dates, for tests
+/// whose commits must carry the wall clock (or set their own dates).
+pub fn git_raw_undated<S: AsRef<OsStr>>(home: &Path, cwd: &Path, args: &[S]) -> String {
+    checked(git_cmd_undated(home, cwd, args), args)
+}
+
+/// Runs `cmd` (built from `args`), panics with Git's stderr on failure, and
+/// returns stdout without trailing whitespace.
+pub fn checked<S: AsRef<OsStr>>(mut cmd: Command, args: &[S]) -> String {
+    let out = cmd.output().expect("spawn git");
     assert!(
         out.status.success(),
         "git {:?} failed: {}",
@@ -64,6 +76,14 @@ pub fn git_raw<S: AsRef<OsStr>>(home: &Path, cwd: &Path, args: &[S]) -> String {
 }
 
 pub fn git_cmd<S: AsRef<OsStr>>(home: &Path, cwd: &Path, args: &[S]) -> Command {
+    let mut c = git_cmd_undated(home, cwd, args);
+    c.env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
+        .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z");
+    c
+}
+
+/// The scrubbed raw-git command with no date variables set.
+pub fn git_cmd_undated<S: AsRef<OsStr>>(home: &Path, cwd: &Path, args: &[S]) -> Command {
     let mut c = Command::new("/usr/bin/git");
     c.current_dir(cwd)
         .env_clear()
@@ -77,8 +97,6 @@ pub fn git_cmd<S: AsRef<OsStr>>(home: &Path, cwd: &Path, args: &[S]) -> Command 
         .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
         .env("GIT_COMMITTER_NAME", "Test")
         .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-        .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
-        .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
         .env("LC_ALL", "C")
         .args(args);
     c

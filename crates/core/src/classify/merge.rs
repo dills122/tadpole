@@ -714,30 +714,10 @@ mod tests {
             self.g_env(cwd, args, &[])
         }
         fn g_env(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
-            let out = Command::new("/usr/bin/git")
-                .current_dir(cwd)
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("HOME", self.home())
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_SYSTEM", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .env("GIT_AUTHOR_NAME", "Test")
-                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-                .env("GIT_COMMITTER_NAME", "Test")
-                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-                .env("LC_ALL", "C")
-                .envs(env.iter().copied())
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {args:?} failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
+            use crate::git::testutil::{checked, git_cmd_undated};
+            let mut cmd = git_cmd_undated(&self.home(), cwd, args);
+            cmd.envs(env.iter().copied());
+            checked(cmd, args)
         }
         /// Commits a file change on the current branch of `repo`.
         fn commit(&self, repo: &Path, file: &str, msg: &str) -> String {
