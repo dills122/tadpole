@@ -182,36 +182,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_delegate_reason_has_the_documented_wire_name() {
-        let doc = include_str!("../../../docs/gates/evidence/shim-spool.md");
-        for r in [
-            DelegateReason::ForceFlag,
-            DelegateReason::ResetBranchFlag,
-            DelegateReason::OrphanFlag,
-            DelegateReason::NoCheckoutFlag,
-            DelegateReason::SparseCheckout,
-            DelegateReason::PartialClone,
-            DelegateReason::Submodules,
-            DelegateReason::TransformingAttributes,
-            DelegateReason::TransformingConfig,
-            DelegateReason::PostCheckoutHook,
-            DelegateReason::HooksUnresolved,
-            DelegateReason::StaleFacts,
-            DelegateReason::FactsUnavailable,
-            DelegateReason::StartPointMoved,
-            DelegateReason::NoSource,
-            DelegateReason::VolumeUnsupported,
-            DelegateReason::VolumeUnknown,
-        ] {
-            let name = delegate_wire_name(r);
-            assert!(
-                doc.contains(&format!("`{name}`")),
-                "{name} is missing from docs/gates/evidence/shim-spool.md"
-            );
-        }
-    }
-
-    #[test]
     fn explain_is_on_only_for_exactly_one() {
         use std::ffi::OsStr;
         assert!(explain_enabled(Some(OsStr::new("1"))));

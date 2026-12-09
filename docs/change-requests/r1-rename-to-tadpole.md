@@ -184,6 +184,8 @@ Migration fixtures (the owner's list of 2026-12-08, merged with the eight tests 
 15. **Grep test and help test** (the BRAND-R1 test), specified next.
 
 ### 3b. The grep test
+
+> **Superseded 2026-12-09 (owner order, [test-prune.md](../test-prune.md)).** `naming.rs` was deleted: a word scan of docs and built binaries is wording policy, and it failed `main` repeatedly on build layout and on docs text (#456, #459). The text below is kept as the record of what was specified. The behaviour that matters (the old names still read for migration) is covered by the `legacy_names` tests, which stay.
 A Rust integration test in `crates/conformance/tests/naming.rs` (no new script, no workflow edit, no `ci-tiers.txt` edit: an unlisted test runs in the fast tier, [ci-tiers.txt header](../../scripts/ci-tiers.txt)). It runs `git ls-files`, reads each file, and fails with the file, line and text of every hit. It cannot be satisfied by deleting it: its own path is on the allow-list, and a second assertion pins the allow-list itself (see below).
 
 Rule: no line in a tracked file matches `(?i)treepool` **unless** (a) the path is on the allow-list in section 4, or (b) the line carries the tag `legacy-name:` in a comment (`// legacy-name: <why>` or `# legacy-name: <why>`), or (c) every match on the line is a harness-only `TREEPOOL_*` variable, meaning the six runtime names are removed from the match set and the rest are allowed (`TREEPOOL_(SOCKET|GIT_SHIM_ACTIVE|GIT_SHIM_CONFIG|GIT_SHIM_EXPLAIN|LAUNCHER|STUB_SOCKET)` still fail, except `TREEPOOL_GIT_SHIM_ACTIVE` on a `legacy-name:` line).
