@@ -98,7 +98,7 @@ let package = Package(
         ),
         .testTarget(
             name: "TadpoleSpaceTests",
-            dependencies: ["TadpoleSpace", "TadpoleClient", "TadpoleTestSupport"],
+            dependencies: ["TadpoleSpace", "TadpoleRepos", "TadpoleClient", "TadpoleTestSupport"],
             path: "Tests/TadpoleSpaceTests"
         ),
         .testTarget(

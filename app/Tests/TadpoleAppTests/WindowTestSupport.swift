@@ -94,7 +94,7 @@ final class NoLaunchd: LaunchAgentRegistrar, @unchecked Sendable {
 @MainActor
 func makeWindowTestModel(
     store: FirstLaunchStore = MemoryFirstLaunchStore(), emptyRepos: Bool? = nil, cleanup: CleanupPerformer? = nil,
-    space: SpaceSource? = nil
+    space: WorktreesSource? = nil
 ) -> AppModel {
     let client = DaemonClient(
         socketPath: NSTemporaryDirectory() + "tp-ui1-\(UInt32.random(in: 0..<999_999))/s.sock",
@@ -135,7 +135,7 @@ final class ScriptedCleanupPerformer: CleanupPerformer, @unchecked Sendable {
     }
 }
 
-struct ScriptedSpaceSource: SpaceSource {
+struct ScriptedSpaceSource: WorktreesSource {
     let lists: [[Worktree]]
     private let box = Box()
     final class Box: @unchecked Sendable { var n = 0; let lock = NSLock() }

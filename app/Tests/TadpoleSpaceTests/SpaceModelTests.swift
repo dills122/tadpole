@@ -3,7 +3,7 @@ import TadpoleClient
 import TadpoleRepos
 @testable import TadpoleSpace
 
-struct FakeSource: SpaceSource {
+struct FakeSource: WorktreesSource {
     let list: [Worktree]
     var fail = false
     func load(repoId: String) async throws -> [Worktree] {
@@ -134,7 +134,7 @@ final class SpaceModelTests: XCTestCase {
     }
 }
 
-final class FlakySource: SpaceSource, @unchecked Sendable {
+final class FlakySource: WorktreesSource, @unchecked Sendable {
     private let lock = NSLock()
     private var _list: [Worktree]
     private var _failing = false
