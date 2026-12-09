@@ -107,7 +107,9 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
             };
             commands::doctor(&client, path.as_deref(), shim_dir.as_deref(), &probe)
         }
-        Command::Help | Command::Version => unreachable!("handled before run"),
+        Command::Help | Command::HelpTopic(_) | Command::Version => {
+            unreachable!("handled before run")
+        }
     }
 }
 
@@ -123,6 +125,10 @@ fn main() -> ExitCode {
     match invocation.command {
         Command::Help => {
             println!("{}", args::USAGE);
+            return ExitCode::SUCCESS;
+        }
+        Command::HelpTopic(text) => {
+            println!("{text}");
             return ExitCode::SUCCESS;
         }
         Command::Version => {
