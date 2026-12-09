@@ -14,6 +14,7 @@
 | `scripts/make-dmg.sh` | Makes `Tadpole-<version>.dmg` (the app, a link to Applications, a short Read Me); without `--identity` the file is named `-unsigned` |
 | `scripts/notarize.sh` | Sends the app or the image to Apple, waits, staples the ticket |
 | build commit | The workflow builds the programs with `TADPOLE_BUILD_COMMIT` set to the commit, so `tadpole trust` can show which commit a build came from. By hand, set it yourself: `TADPOLE_BUILD_COMMIT=$(git rev-parse HEAD) cargo build --release ...` (section 3) |
+| `scripts/make-sbom.sh` | Writes `tadpole-<version>.sbom.cdx.json`, a CycloneDX 1.5 bill of materials: the three programs and every crate they link, with the versions and SHA-256 checksums from `Cargo.lock`. Offline; fails if the Swift app ever gains a package. The workflow runs it after the build, checksums it in `SHA256SUMS` and attaches it to the release |
 | `scripts/verify-release.sh` | Checks a finished image: checksum, mount, layout, versions, signatures, Developer ID checks when signed, then the alpha smoke test on the programs inside |
 
 ## 1. Rehearse without any secret (a manual run)
@@ -85,10 +86,53 @@ Then upload by hand: `gh release create "v$V" "$OUT/Tadpole-$V.dmg" "$OUT/SHA256
 
 The two notarizations (app first, then the image) are on purpose: the app then carries its own ticket and opens offline even when it is dragged out of the image [inferred]. Pass the same `$V` to `set-version.sh` and `make-app-bundle.sh`: without `--version`, the bundle takes its text from Git, which off a tag adds `+<short hash>`.
 
-## Still to come (marked TODO in `release.yml`)
+## Turning on the build provenance attestation (#391)
 
-- **SBOM** ([#390](https://github.com/dills122/tadpole/issues/390)): the SBOM script (`make-sbom.sh` in `scripts`) is not written yet; when it is, the workflow runs it before the files are kept and attaches the file.
-- **Build provenance attestation** ([#391](https://github.com/dills122/tadpole/issues/391)): `actions/attest` on the final signed bytes, so `gh attestation verify <file> --repo <owner>/<repo>` works. It waits for the owner's yes in [#387](https://github.com/dills122/tadpole/issues/387), because it adds an action and publishes a record. Until then the release notes carry the tag, the full commit, the run link and the SHA-256 line, and nothing claims an attestation.
+The SBOM ([#390](https://github.com/dills122/tadpole/issues/390)) is in the workflow. The attestation is not: it adds an action and publishes a signed record, so it waits for the owner's yes in [#387](https://github.com/dills122/tadpole/issues/387). Until then the release notes carry the tag, the full commit, the run link and the SHA-256 lines, and nothing claims an attestation. When the owner says yes, enabling it is four pastes into `.github/workflows/release.yml`. The text below was checked against the action's README on 2026-12-09 [measured: `gh api repos/actions/attest`], but no attested run has happened, so the first real tag run is the test [unverified].
+
+**1. In the `sign` job, replace its `permissions:` block** (this job only; `contents: write` stays in `publish`):
+
+```yaml
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+```
+
+**2. After the step "Write SHA256SUMS and the release notes, then check the image" and before "Keep the signed release files", add:**
+
+```yaml
+      # Attest the final bytes: after signing, stapling and checksumming.
+      - name: Attest where these files were built (build provenance)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/signed/Tadpole-*.dmg
+            ${{ runner.temp }}/signed/SHA256SUMS
+            ${{ runner.temp }}/signed/tadpole-*.sbom.cdx.json
+```
+
+With no `predicate-type` and no `sbom-path` the action makes a SLSA build provenance attestation. Re-check the SHA before pasting: `gh api repos/actions/attest/tags -q '.[] | select(.name=="v4.2.2") | .commit.sha'` must print `1e69f48acb82d1966a394da916b4c1698aa569d6`; a newer tag needs its own SHA in the same line.
+
+**3. In the release notes step, add these lines inside the `{ ... } > RELEASE_NOTES.md` block, replacing the `TODO(#391` comment there:**
+
+```sh
+            echo "- Where it was built: gh attestation verify Tadpole-$VERSION.dmg --repo $GITHUB_REPOSITORY"
+            echo "- The same check works for SHA256SUMS and the bill of materials."
+```
+
+**4. Delete the `TODO(#391` comment in the `sign` job.** After the first attested tag run, confirm by hand: `gh attestation verify Tadpole-<version>.dmg --repo <owner>/<repo>` passes on the downloaded file, then record the output in the PR. The claim in the docs is "SLSA build level 2 at most" and only after that verification ([trust design, section 3.2](design/trust-and-provenance.md)).
+
+**Optional, a second record** [unverified]: an SBOM attestation that ties the bill of materials to the image, as a further step after step 2:
+
+```yaml
+      - name: Attest the bill of materials against the image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/signed/Tadpole-*.dmg
+          sbom-path: ${{ runner.temp }}/signed/tadpole-*.sbom.cdx.json
+```
 
 ## 4. Checking a download
 

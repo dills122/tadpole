@@ -117,6 +117,12 @@ jobs:
           TADPOLE_BUILD_COMMIT: ${{ github.sha }}
         run: cargo build --release --locked -p tadpole-cli -p tadpole-daemon -p tadpole-git-shim
 
+      # The software bill of materials (#390): the crates inside the programs, from cargo and
+      # Cargo.lock, offline (the build above fetched them). Fails if the Swift app ever gains a
+      # package, so its "no Swift packages" statement cannot go stale.
+      - name: Write the software bill of materials (scripts/make-sbom.sh)
+        run: scripts/make-sbom.sh "$RUNNER_TEMP/sbom" --version "$VERSION"
+
       - name: Make the app, ad hoc signed, and the unsigned image
         run: |
           set -eu
@@ -135,6 +141,7 @@ jobs:
           path: |
             ${{ runner.temp }}/unsigned/Tadpole-*-unsigned.dmg
             ${{ runner.temp }}/unsigned/SHA256SUMS
+            ${{ runner.temp }}/sbom/tadpole-*.sbom.cdx.json
           if-no-files-found: error
           retention-days: 14
 
@@ -143,7 +150,8 @@ jobs:
         run: |
           set -eu
           in="$RUNNER_TEMP/inputs"
-          mkdir -p "$in/helpers" "$in/appbin"
+          mkdir -p "$in/helpers" "$in/appbin" "$in/sbom"
+          cp "$RUNNER_TEMP"/sbom/tadpole-*.sbom.cdx.json "$in/sbom/"
           cp target/release/tadpole target/release/tadpoled target/release/git "$in/helpers/"
           bin_dir="$(cd app && swift build -c release --show-bin-path)"
           cp -R "$bin_dir/TadpoleMenuBar" "$bin_dir/Tadpole_TadpoleApp.bundle" "$in/appbin/"
@@ -300,14 +308,16 @@ jobs:
         run: |
           set -eu
           out="$RUNNER_TEMP/signed"
-          (cd "$out" && shasum -a 256 "Tadpole-$VERSION.dmg" > SHA256SUMS && cat SHA256SUMS)
+          cp "$RUNNER_TEMP"/inputs/sbom/tadpole-"$VERSION".sbom.cdx.json "$out/"
+          (cd "$out" && shasum -a 256 "Tadpole-$VERSION.dmg" "tadpole-$VERSION.sbom.cdx.json" > SHA256SUMS && cat SHA256SUMS)
           {
             echo "Tadpole $VERSION, an early alpha for testers."
             echo
             echo "- Download Tadpole-$VERSION.dmg, open it and drag Tadpole to Applications."
             echo "- The image is signed with a Developer ID and notarized by Apple; the checks in the"
             echo "  release workflow (scripts/verify-release.sh) passed on exactly this file."
-            echo "- Check your download: put SHA256SUMS next to it and run: shasum -a 256 -c SHA256SUMS"
+            echo "- tadpole-$VERSION.sbom.cdx.json is the software bill of materials (CycloneDX): the crates inside the programs, with versions and checksums."
+            echo "- Check your download: put SHA256SUMS next to the files and run: shasum -a 256 -c SHA256SUMS"
             echo "- Apple silicon Macs, macOS 14 or later. Nothing is installed outside your own folders;"
             echo "  every setup step asks first and can be undone."
             echo
@@ -317,7 +327,7 @@ jobs:
             echo "- Tag: ${GITHUB_REF_NAME}"
             echo "- Commit: $COMMIT"
             echo "- Built by this workflow run: $RUN_URL"
-            echo "- SHA-256 of the image (the same line is in SHA256SUMS):"
+            echo "- SHA-256 of the files (the same lines are in SHA256SUMS):"
             sed 's/^/      /' "$out/SHA256SUMS"
             # TODO(#391, waits for the owner's yes in #387): a build provenance attestation of the
             # image, SHA256SUMS and the SBOM, and its verify command, `gh attestation verify
@@ -325,12 +335,10 @@ jobs:
           } > "$out/RELEASE_NOTES.md"
           scripts/verify-release.sh "$out/Tadpole-$VERSION.dmg"
 
-      # TODO(#390): `scripts/make-sbom.sh` writes a CycloneDX SBOM here and it is attached to the
-      # release. Does not exist yet.
       # TODO(#391, waits for the owner's yes in #387): attest the final bytes here, after signing
-      # and stapling: `actions/attest` (pinned by commit SHA) with subject-path = the .dmg,
-      # SHA256SUMS and the SBOM; this job then also needs `id-token: write` and `attestations: write`
-      # (this job only; `contents: write` stays in publish).
+      # and stapling and before the files are kept. The exact text to paste (job permissions,
+      # the step, the notes lines, the verify commands) is in docs/release.md, "Turning on the
+      # build provenance attestation". `contents: write` stays in `publish` only.
       - name: Keep the signed release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -338,6 +346,7 @@ jobs:
           path: |
             ${{ runner.temp }}/signed/Tadpole-*.dmg
             ${{ runner.temp }}/signed/SHA256SUMS
+            ${{ runner.temp }}/signed/tadpole-*.sbom.cdx.json
             ${{ runner.temp }}/signed/RELEASE_NOTES.md
           if-no-files-found: error
           retention-days: 14
@@ -382,6 +391,6 @@ jobs:
           for f in release-files/*; do
             case "$f" in *unsigned*) echo "::error::$f looks like an unsigned build; refusing to attach it."; exit 1 ;; esac
           done
-          gh release create "$TAG" release-files/Tadpole-*.dmg release-files/SHA256SUMS \
+          gh release create "$TAG" release-files/Tadpole-*.dmg release-files/SHA256SUMS release-files/tadpole-*.sbom.cdx.json \
             --repo "$REPO" --verify-tag --draft --prerelease \
             --title "Tadpole $VERSION" --notes-file release-files/RELEASE_NOTES.md
