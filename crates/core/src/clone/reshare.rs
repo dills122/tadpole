@@ -35,11 +35,11 @@
 //!    | original changed | new copy changed | action |
 //!    |---|---|---|
 //!    | no, and not held | no | delete the original (after one last stat check). `Shared` |
-//!    | yes, or held | no | swap back; the new copy is deleted only if a fresh scan shows nobody holds it and it is unchanged, otherwise it is kept beside as a conflict copy |
+//!    | yes, or held | no | swap back; the new copy is deleted only if a fresh scan shows nobody holds it and it is unchanged, otherwise it is kept aside as a conflict copy under `<state>/conflicts/<op>/` |
 //!    | no, not held | yes (edited, replaced, deleted) | drop the original, which is a stale duplicate. `ChangedDuringSwap` |
-//!    | no, held | yes | keep the original beside as a conflict copy |
+//!    | no, held | yes | keep the original aside as a conflict copy under `<state>/conflicts/<op>/` |
 //!    | yes | deleted | put the original back. `ChangedDuringSwap` |
-//!    | yes | yes | **conflict**: the newer copy (by mtime) stays at the path, the other is kept beside it as `<name>.tadpole-conflict-<op>-<n>`, and `Conflict` is reported |
+//!    | yes | yes | **conflict**: the newer copy (by mtime) stays at the path, the other is kept aside as `<state>/conflicts/<op>/<idx>-<name>` (`<state>` is `<common>/tadpole`), and `Conflict` is reported |
 //!
 //!    A scan that could not see everything (a process of this user that libproc
 //!    refused to describe) counts every file as held. Processes of other users

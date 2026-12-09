@@ -108,8 +108,6 @@
 //!   A detached HEAD always counts as at risk, because this module cannot prove which refs
 //!   reach it.
 
-#![allow(dead_code)] // Not served over RPC yet; bulk (5.2) and the screens (5.5) call it.
-
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
