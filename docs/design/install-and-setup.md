@@ -1,16 +1,16 @@
 # Install and setup: a real alpha install, build and configuration path
 
-2026-12-08 · worker session treepool-197 · request: the owner's "put together a nice user friendly install and setup guide or automated process; we are more or less ready for an alpha release, we just need a real install, build and configuration setup all hashed out" (relayed by the coordinating orchestrator in a brief kept outside Git; no source id assigned) · **Status: design proposal for owner decision, narrowed on 2026-12-08 by the owner's decision that alpha distribution is ONE thing: a signed and notarized `Tadpole.app` as a GitHub Release download (see [section 2.1](#21-decided-not-re-asked)). Nothing else here is decided except the facts in [section 2](#2-facts-already-decided-and-the-starting-point).** No product code is changed by this document. The build plan ([section 10](#10-build-plan)) is filed as issues and tracked in [#353](https://github.com/dills122/tadpole/issues/353).
+2026-12-08 · worker session treepool-197 · request: the owner's "put together a nice user friendly install and setup guide or automated process; we are more or less ready for an alpha release, we just need a real install, build and configuration setup all hashed out" (relayed by the coordinating orchestrator in a brief kept outside Git; no source id assigned) · **Status: the eight questions of [section 11](#11-owner-decisions) were answered by the owner on 2026-12-08 (evening); the design is now the approved plan. Distribution is ONE thing, a signed and notarized `Tadpole.app` as a GitHub Release download, and the first alpha is signed from day one (decision 7): it is not published until the owner has added the signing secrets and the approval gate.** The owner's step-by-step signing checklist is [release/owner-signing-checklist.md](../release/owner-signing-checklist.md). No product code is changed by this document. The build plan ([section 10](#10-build-plan)) is filed as issues and tracked in [#353](https://github.com/dills122/tadpole/issues/353).
 
 Labels follow the [swarm charter](../swarm-charter.md): **[measured]** a test or a run on this host, with the evidence named; **[inferred]** reasoned, or read from the code (a claim about what the code does is [inferred] unless a test or run is cited); **[unverified]** not checked. Command names are the real ones as of `main` at `269d334` unless the text says *proposed*.
 
 ## 1. Summary
 
-**Alpha distribution is one thing (owner decision, 2026-12-08): a signed and notarized `Tadpole.app`, downloaded from a GitHub Release on this repository.** This design makes that real. The app carries the `tadpole` command, the `tadpoled` service and the Git shim inside the bundle and opens a first-run setup screen; the same steps are available to terminal users as `tadpole setup`. The screen and the command are two front ends to one engine. The engine copies the three programs to `~/.tadpole`, installs the shim with the real Git pinned, offers one reversible PATH line, starts the service (and, only if asked, at login), enrols repositories after a dry run, runs `doctor`, and records everything it did in `~/.tadpole/install.json`, so `tadpole uninstall` can undo exactly that and nothing else. The release is a disk image (DMG: drag the app to Applications) with a `SHA256SUMS` file; a zip would work the same way and is the fallback if the image gives trouble. If the owner has not yet set up signing, the same pipeline builds and ad hoc signs an unsigned image for named testers, with the Gatekeeper steps written down.
+**Alpha distribution is one thing (owner decision, 2026-12-08): a signed and notarized `Tadpole.app`, downloaded from a GitHub Release on this repository.** This design makes that real. The app carries the `tadpole` command, the `tadpoled` service and the Git shim inside the bundle and opens a first-run setup screen; the same steps are available to terminal users as `tadpole setup`. The screen and the command are two front ends to one engine. The engine copies the three programs to `~/.tadpole`, installs the shim with the real Git pinned, offers one reversible PATH line, starts the service (and, only if asked, at login), enrols repositories after a dry run, runs `doctor`, and records everything it did in `~/.tadpole/install.json`, so `tadpole uninstall` can undo exactly that and nothing else. The release is a disk image (DMG: drag the app to Applications) with a `SHA256SUMS` file; a zip would work the same way and is the fallback if the image gives trouble. **Signed from day one (owner decision 7, 2026-12-08):** the first alpha is not published until the owner has added the signing secrets and the approval gate; there is no unsigned public pre-release. Unsigned builds exist only as workflow artifacts and local builds, for the owner's own testing.
 
 **Deferred, revisit after real users:** `.pkg`, Homebrew cask or tap, `curl | sh` or any build-from-source installer, automatic update, an opt-in network version check, Intel Macs, a Mac App Store build, build provenance attestations. See [section 4](#4-distribution-for-the-alpha-one-signed-app-download).
 
-**What the owner does by hand for the first signed release** is in [section 7.3](#73-what-the-owner-does-by-hand-for-the-first-signed-release) (certificate type, notarization credentials, where each goes) and what works without any of it in [section 7.2](#72-what-works-without-signing-the-unsigned-build-and-gatekeeper). **Open owner questions** are in [section 11](#11-owner-decisions) (seven, each with a recommendation). **Size:** 17 open issues, about 20 agent-days, about 1 to 2 calendar weeks with 4 workers at once, plus roughly 3 to 4 hours of owner time [inferred; [section 10.3](#103-size-and-critical-path)].
+**What the owner does by hand for the first signed release** is in [section 7.3](#73-what-the-owner-does-by-hand-for-the-first-signed-release) and, step by step for a beginner, in the [owner signing checklist](../release/owner-signing-checklist.md); what works without any of it (for the owner's own testing) is in [section 7.2](#72-what-works-without-signing-the-unsigned-build-and-gatekeeper). **Owner questions:** all eight are answered ([section 11](#11-owner-decisions)); what can start now and what waits for the owner is in [section 10.4](#104-what-can-start-now-and-what-waits-for-the-owner). **Size:** 17 open issues, about 20 agent-days, about 1 to 2 calendar weeks with 4 workers at once, plus roughly 3 to 4 hours of owner time [inferred; [section 10.3](#103-size-and-critical-path)].
 
 ## 2. Facts already decided, and the starting point
 
@@ -61,7 +61,7 @@ Needs the same Mac and no developer tools except Git (Xcode command line tools).
 | 1 | Open the GitHub Releases page, download `Tadpole-<version>.dmg` and `SHA256SUMS` | A pre-release with release notes, known problems and the same instructions as `docs/install.md`. |
 | 2 | Optional: in Terminal, `shasum -a 256 -c SHA256SUMS` in the Downloads folder | `Tadpole-<version>.dmg: OK`. |
 | 3 | Double-click the DMG, drag **Tadpole** onto **Applications** | A window with the app and an Applications shortcut. |
-| 4 | Open Tadpole from Applications. **Signed build:** macOS says it was downloaded from the Internet; click Open. **Unsigned build:** see [section 7.2](#72-what-works-without-signing-the-unsigned-build-and-gatekeeper) | The menu bar icon (if the icon is hidden behind the notch, open Tadpole again: it opens its window, [#263](https://github.com/dills122/tadpole/issues/263)) and the **Welcome** window. |
+| 4 | Open Tadpole from Applications. macOS says it was downloaded from the Internet; click Open (only signed and notarized builds are published; an unsigned build from [section 7.2](#72-what-works-without-signing-the-unsigned-build-and-gatekeeper) is for the owner's own testing) | The menu bar icon (if the icon is hidden behind the notch, open Tadpole again: it opens its window, [#263](https://github.com/dills122/tadpole/issues/263)) and the **Welcome** window. |
 | 5 | Welcome shows the steps. Click **Preview** | The dry run: each step, what it does, what undoes it. Nothing changed yet. |
 | 6 | Click **Set up** | Steps run one by one with a check mark each. It asks, separately: add the one line to your shell file (shown, with the file name), start Tadpole at login, open the app at login. |
 | 7 | Click **Add a repository**, pick a folder | A preview (APFS or not, free space, existing worktrees stay as they are, anything that sends it to plain Git) and a confirm button. |
@@ -210,9 +210,9 @@ Proposed: `tadpole uninstall [--dry-run] [--yes] [--purge]`, driven by `install.
 |---|---|---|---|
 | `verify` | ubuntu | The tag looks like `v<number>…`; the tagged commit is on `main`; the CI workflow's `check` is **green on that exact commit** (read through the API; the suite already ran on the merge to `main`) | no |
 | `build` | `macos-latest` (the same label `ci.yml` uses; Apple silicon) | `rustup toolchain install` from `rust-toolchain.toml`; `cargo build --release` for the three crates; `swift build -c release`; set the version from the tag; `scripts/make-app-bundle.sh --helpers …`; then `scripts/verify-release.sh` and `scripts/alpha-smoke.sh` against the bundled programs | no |
-| `sign` | same | **Runs only if the signing secrets exist** and in the protected environment `release`. Creates a temporary keychain, imports the certificate, signs each nested program then the app (hardened runtime, timestamp, no `--deep`), notarizes the app, staples, builds the DMG, signs, notarizes and staples it, deletes the keychain in an always-run step | yes |
-| `package` | same | Without the secrets: ad hoc app, `Tadpole-<version>-unsigned.dmg`. Always: `SHA256SUMS`, and the release notes from a template | no |
-| `publish` | ubuntu | Creates a **draft pre-release** with the image, `SHA256SUMS` and notes (`gh release create --draft --prerelease`). `contents: write` only in this job | no |
+| `sign` | same | **Required for a tag release.** Runs in the protected environment `release`, so it waits for the owner's approval; if the secrets are missing a tag run stops here with a clear message and publishes nothing (a manual run on a branch skips it and keeps its unsigned artifact). Creates a temporary keychain, imports the certificate, signs each nested program then the app (hardened runtime, timestamp, no `--deep`), notarizes the app, staples, builds the DMG, signs, notarizes and staples it, deletes the keychain in an always-run step | yes |
+| `package` | same | `SHA256SUMS` and the release notes from a template. A manual branch run uploads the unsigned image (`Tadpole-<version>-unsigned.dmg`) as a workflow artifact only | no |
+| `publish` | ubuntu | Runs **only after `sign` succeeded**. Creates a **draft pre-release** with the signed image, `SHA256SUMS` and notes (`gh release create --draft --prerelease`). `contents: write` only in this job. There is no path that publishes an unsigned image | no |
 
 Design points: no third-party action (first-party actions pinned by SHA, as in `ci.yml`; the cache action already in use stays out of the release job); it never runs on a pull request or a fork; `timeout-minutes` set on every job, longer on `sign` because a notarization submission can wait [unverified: usually minutes, occasionally far longer]. Build time is small: about a minute of Rust per the README and about two minutes of Swift per `ci.md` [measured by those docs, not re-timed here]. Nothing here uses paid, larger or self-hosted runners. Because the repository is public, hosted macOS minutes are free [inferred; the `ci.yml` comment about billing refers to private repositories].
 
@@ -220,7 +220,7 @@ How to rehearse it without secrets: run it from the Actions page on a branch (ma
 
 ### 7.2 What works without signing: the unsigned build and Gatekeeper
 
-Without a certificate and notarization credentials the pipeline still does everything except the Apple steps: it builds, assembles the bundle, **ad hoc signs** it (`codesign --sign -`, as `make-app-bundle.sh` does today), makes `Tadpole-<version>-unsigned.dmg`, writes `SHA256SUMS`, runs the smoke check and creates the draft pre-release. Testers can use it; the owner can ship it to named testers before signing is ready. The image is not notarized. macOS blocks the first open of a file that came through a browser (it carries the quarantine flag). Steps for `docs/install.md` [unverified on the owner's macOS version: confirm by hand at [#351](https://github.com/dills122/tadpole/issues/351)]:
+Without a certificate and notarization credentials the pipeline still does everything except the Apple steps: it builds, assembles the bundle, **ad hoc signs** it (`codesign --sign -`, as `make-app-bundle.sh` does today), makes `Tadpole-<version>-unsigned.dmg`, writes `SHA256SUMS` and runs the smoke check, as a **workflow artifact or a local build for the owner's own testing. It is never published** (owner decision 7: signed from day one). The image is not notarized. macOS blocks the first open of a file that came through a browser (it carries the quarantine flag). Steps for the owner's own Mac when opening such a build [unverified on the owner's macOS version: confirm by hand at [#351](https://github.com/dills122/tadpole/issues/351)]:
 
 1. Drag Tadpole to Applications and open it. macOS says it cannot verify the app.
 2. **macOS 14:** Control-click the app, choose **Open**, then **Open** again.
@@ -231,46 +231,35 @@ A file fetched with `curl` carries no quarantine flag and opens without this dia
 
 ### 7.3 What the owner does by hand for the first signed release
 
-Everything below is done by the owner, in the owner's own Apple and GitHub accounts. No worker, orchestrator or prompt sees a certificate, a key or a password, and none goes into the repository. Needs the Apple Developer membership the owner already has (individual, option A).
+The full beginner checklist, with each Apple and GitHub claim marked verified (with its URL) or unverified, is **[release/owner-signing-checklist.md](../release/owner-signing-checklist.md)**. This section is the summary; the checklist wins if they differ. Everything is done by the owner in the owner's own Apple and GitHub accounts; no worker, orchestrator or prompt sees a certificate, a key or a password, and none goes into the repository.
 
-**A. The certificate: Developer ID Application** [inferred; Apple's current menus may be named differently].
-- It must be **Developer ID Application**. Not "Developer ID Installer" (that signs `.pkg` files, which are deferred), not "Apple Development" or "Apple Distribution" (those are for development and the App Store; Gatekeeper rejects them for a download).
-- Create it at developer.apple.com → Account → Certificates, Identifiers & Profiles → Certificates → **+** → *Developer ID Application*. It asks for a certificate signing request: in Keychain Access choose *Certificate Assistant → Request a Certificate From a Certificate Authority*, save the request to disk, upload it, download the `.cer` and double-click it. Only the account holder can create a Developer ID certificate; for an individual membership that is the owner. Xcode (Settings → Accounts → Manage Certificates → **+** → Developer ID Application) does the same in one step.
-- In Keychain Access, under *My Certificates*, select the certificate **together with its private key** and *Export* a `.p12` with a password chosen at that moment. Turn it into one line of text for GitHub: `base64 -i DeveloperID.p12 | pbcopy`.
+1. **Certificate: Developer ID Application** (not Developer ID Installer, not Apple Development or Distribution). Create it in Xcode (Settings → Accounts → Manage Certificates → **+**) or on developer.apple.com; only the Account Holder can. Export it with its private key as a password-protected `.p12` (Xcode: Control-click the certificate → Export Certificate).
+2. **Notarization credential: an App Store Connect API key** (a Team key): a `.p8` file (downloadable once), a Key ID and an Issuer ID. An app-specific password (account.apple.com → Sign-In and Security) is the fallback for signing by hand.
+3. **GitHub:** repository Settings → Environments → New environment `release`, required reviewer = the owner, deployment limited to `v*` tags, then these environment secrets (names only; values never in the repository):
 
-**B. The notarization credential: an App Store Connect API key (recommended).**
-- App Store Connect → Users and Access → Integrations → App Store Connect API → **Team Keys** → generate a key with the *Developer* role. Note the **Key ID** and the **Issuer ID** (shown above the key list), and **download the `.p8` file once**: Apple will not show it again. `base64 -i AuthKey_XXXX.p8 | pbcopy` gives the text for GitHub. [unverified for an individual membership: if Team Keys are not offered, use the alternative below.]
-- **Alternative: an app-specific password.** appleid.apple.com → Sign-In and Security → App-Specific Passwords → create one named "tadpole-notary". It is used with the Apple ID email and the Team ID. This works for signing **by hand** (see D); the release workflow supports the API key only, to keep it small.
-
-**C. Where the credentials go for the CI route.**
-1. GitHub repository → **Settings → Environments → New environment**, name `release`. Under *Required reviewers* add yourself, so the signing job waits for your click and cannot read the secrets before that.
-2. In that environment, **Add environment secret** once for each name (names only here):
-
-| Name | Value |
+| Name | What it is for |
 |---|---|
-| `APPLE_DEVELOPER_ID_CERT_P12_BASE64` | the base64 text of the `.p12` |
+| `APPLE_DEVELOPER_ID_CERT_P12_BASE64` | the certificate and private key, base64 text; imported into a temporary keychain in the signing job |
 | `APPLE_DEVELOPER_ID_CERT_PASSWORD` | the `.p12` password |
-| `APPLE_TEAM_ID` | the ten-character Team ID (Account → Membership details); changes if the owner later moves to an organisation |
-| `APPLE_NOTARY_KEY_P8_BASE64` | the base64 text of the `.p8` |
-| `APPLE_NOTARY_KEY_ID` | the Key ID |
-| `APPLE_NOTARY_ISSUER_ID` | the Issuer ID |
+| `APPLE_TEAM_ID` | the ten-character Team ID that names the signing identity |
+| `APPLE_NOTARY_KEY_P8_BASE64` | the API key file, base64 text |
+| `APPLE_NOTARY_KEY_ID` | the key's Key ID |
+| `APPLE_NOTARY_ISSUER_ID` | the team's Issuer ID |
 
-The temporary keychain password is generated inside the job and is not kept. No secret is printed to a log; the job's keychain is deleted in an always-run step. Optionally restrict who can create `v*` tags (Settings → Rules).
+4. **Test locally first** with the same scripts and a keychain profile made by `xcrun notarytool store-credentials`, before touching CI. The by-hand route needs no GitHub secrets at all: sign with the scripts' `--identity` option, notarize and staple, upload to the draft release. `docs/release.md` ([#345](https://github.com/dills122/tadpole/issues/345)) writes both routes out with exact commands.
 
-**D. The by-hand route (no GitHub secrets at all).** Download the unsigned artifact from a manual run, or build locally; sign with the scripts' `--identity "Developer ID Application: <your name> (<TEAMID>)"` option (the certificate stays in your login keychain); store notarization credentials once in the keychain with `xcrun notarytool store-credentials "tadpole-notary"` (API key: `--key AuthKey_XXXX.p8 --key-id … --issuer …`; or password: `--apple-id … --team-id … --password …`), then `xcrun notarytool submit <file> --keychain-profile tadpole-notary --wait` and `xcrun stapler staple <file>`, app first, then the image. Upload the finished image to the draft release by hand. `docs/release.md` ([#345](https://github.com/dills122/tadpole/issues/345)) writes both routes out with the exact commands.
+The temporary keychain password is generated inside the job and is not kept; no secret is printed to a log; the keychain is deleted in an always-run step. Cost: nothing beyond the existing membership ([checklist Part 9](../release/owner-signing-checklist.md#9-what-it-costs)). The Gatekeeper prompt for a Developer ID app shows the individual's name and Team ID, which follows from option A [inferred].
 
-**What can be done without A to C:** everything in [section 7.2](#72-what-works-without-signing-the-unsigned-build-and-gatekeeper): build, ad hoc sign, unsigned DMG, checksums, draft pre-release, the whole install flow on a tester's Mac (with the Open Anyway step). The owner can add A to C later without changing anything else: the same workflow signs when the secrets appear.
-
-The Gatekeeper prompt for a Developer ID app shows the individual's name and Team ID, which follows from decision option A [inferred].
+**What waits for the owner, and what does not:** the workflow and scripts are built and tested **without** any secret (a manual branch run produces an unsigned artifact; the signing job is the one part that cannot be exercised until the secrets exist). The owner can do checklist Parts 0 to 5a at any time, in parallel with the build.
 
 ### 7.4 Where the owner clicks, release day
 
-1. (Once) Do A to C above, or decide to ship the unsigned pre-release first.
+1. (Once, before the first tag) Checklist Parts 1 to 6: certificate, `.p12`, API key, keychain profile, local rehearsal, environment `release` and the six secrets. **The first alpha is not published before this is done.**
 2. Merge the release PRs; confirm `main` is green.
 3. Push the tag: `git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1`. A worker or orchestrator never pushes a release tag: publishing is a hard stop in the [charter](../swarm-charter.md).
-4. Actions → the **Release** run → **Review deployments → Approve** (signing only).
+4. Actions → the **Release** run → **Review deployments → Approve**.
 5. When it ends: **Releases → the draft → Edit**. Read the notes, check the files and `SHA256SUMS`, keep **Set as a pre-release** ticked, click **Publish release**. This is the only click that makes it public.
-6. Run the clean-account walkthrough ([#351](https://github.com/dills122/tadpole/issues/351)) on the published image before telling testers.
+6. Run the clean-account walkthrough ([#351](https://github.com/dills122/tadpole/issues/351)) on the downloaded, signed image before telling testers.
 
 ### 7.5 Versioning
 
@@ -285,7 +274,7 @@ Owned by [#349](https://github.com/dills122/tadpole/issues/349). Written for som
 1. **What Tadpole does, in two sentences** and the three things it will ask permission for (put programs in `~/.tadpole`, add one line to a shell file, start a background service).
 2. **Before you start:** macOS 14 or later, Apple silicon, APFS, Git (command line tools), 5 minutes. A box: "Your repositories are never modified by setup."
 3. **Pick a path:** download (most people), build from source, agents.
-4. **Install by download:** verify, open the DMG, drag, first open (signed and unsigned versions with the Gatekeeper steps), the Welcome window, each question and what *Yes* and *No* mean.
+4. **Install by download:** verify, open the DMG, drag, first open (the signed, notarized app; the Gatekeeper dialog), the Welcome window, each question and what *Yes* and *No* mean.
 5. **Install from source:** the commands of [section 3.1](#31-the-developer-who-builds-from-source).
 6. **Check that it works:** `tadpole doctor`, `type -a git`, a first worktree, `tadpole inventory`.
 7. **Enrol your repositories** (preview, what stays as plain Git: submodules, LFS, filters).
@@ -300,8 +289,8 @@ Owned by [#349](https://github.com/dills122/tadpole/issues/349). Written for som
 | Id | Shows | Used in |
 |---|---|---|
 | S1 | The mounted DMG window | 4 |
-| S2 | The Gatekeeper dialog (signed: "downloaded from the Internet"; unsigned: "cannot verify") | 4 |
-| S3 | System Settings → Privacy & Security → Open Anyway | 4 |
+| S2 | The Gatekeeper dialog ("downloaded from the Internet") | 4 |
+| S3 | `spctl` or Get Info showing a notarized, identified developer (optional) | 4 |
 | S4 | The Welcome window with the step list and Preview | 4 |
 | S5 | The PATH-line question with the file and the line shown | 4, 10 |
 | S6 | The repository preview and confirm | 7 |
@@ -324,7 +313,7 @@ Owned by [#349](https://github.com/dills122/tadpole/issues/349). Written for som
 | After moving or replacing `tadpoled`, the service does not come back at login | The launchd agent still names the old path ([#288](https://github.com/dills122/tadpole/issues/288)) | `tadpole service install` again. Setup always installs the agent with `~/.tadpole/bin/tadpoled`. |
 | "`tadpole`: command not found" | `~/.tadpole/bin` is not on PATH (the PATH line was declined) | Run `~/.tadpole/bin/tadpole …`, or add the line |
 | Two Tadpole icons in the menu bar | A bare tray started the old way plus the app | Quit the old one (`Quit Tadpole`), then open the app once ([alpha guide](../alpha.md#the-tray-app-as-tadpoleapp)) |
-| macOS says Tadpole "is damaged" or "cannot be opened" | The quarantine flag plus no notarization, or an interrupted download | Check `shasum -a 256 -c SHA256SUMS`; for an unsigned build follow [section 7.2](#72-what-works-without-signing-the-unsigned-build-and-gatekeeper) |
+| macOS says Tadpole "is damaged" or "cannot be opened" | The quarantine flag plus no notarization, or an interrupted download | Check `shasum -a 256 -c SHA256SUMS`; for an unsigned build you made yourself follow [section 7.2](#72-what-works-without-signing-the-unsigned-build-and-gatekeeper) |
 | "The socket path … is too long for a Unix socket" | A `--dir` far from `~/Library` | Use a shorter folder (about 100 bytes is the limit) |
 | `tadpole status` exits 3 | The service is not running (a normal state; plain Git keeps working) | `tadpole service start` |
 | `tadpole doctor` exits 5 | It found lines to look at, each with its fix | Read the `[look]` lines |
@@ -359,22 +348,22 @@ Filed on dills122/tadpole with `release` and P0 or P1. Existing issues are linke
 
 | Step | Issue | Title | Size | Pri | Owned paths | Depends on | Owner needed |
 |---|---|---|---|---|---|---|---|
-| 1 | [#342](https://github.com/dills122/tadpole/issues/342) | One version from the tag; fix the Cargo license field | S | P0 | `Cargo.toml`, `crates/*/Cargo.toml` (version, license lines), `scripts/set-version.sh` | none | version scheme (decision 8) |
+| 1 | [#342](https://github.com/dills122/tadpole/issues/342) | One version from the tag; fix the Cargo license field | S | P0 | `Cargo.toml`, `crates/*/Cargo.toml` (version, license lines), `scripts/set-version.sh` | none | no (decision 8 approved) |
 | 1 | [#343](https://github.com/dills122/tadpole/issues/343) | Bundle carries CLI, daemon, shim in `Contents/Helpers`; hardened-runtime signing option; `make-dmg.sh` (absorbs the closed #344) | M | P0 | `scripts/make-app-bundle.sh`, `scripts/make-dmg.sh`, their tests | none | no |
 | 1 | [#335](https://github.com/dills122/tadpole/issues/335) | Setup core: manifest, preflight, plan and dry run | M | P0 | `crates/cli/src/setup/`, `args.rs` | none | no |
 | 2 | [#336](https://github.com/dills122/tadpole/issues/336) | Setup steps: binaries, shim, service, login agents | M | P0 | `crates/cli/src/setup/steps_*.rs` | #335 | no |
-| 2 | [#337](https://github.com/dills122/tadpole/issues/337) | PATH line with preview, consent, exact undo | S | P0 | `crates/cli/src/setup/path_line.rs` | #335 | default file (decision 2) |
+| 2 | [#337](https://github.com/dills122/tadpole/issues/337) | PATH line with preview, consent, exact undo | S | P0 | `crates/cli/src/setup/path_line.rs` | #335 | no (decision 2 approved) |
 | 3 | [#338](https://github.com/dills122/tadpole/issues/338) | Enrol with preview, self-test, doctor, what-now | M | P1 | `crates/cli/src/setup/enrol.rs` | #335, #336 | no |
-| 3 | [#339](https://github.com/dills122/tadpole/issues/339) | `tadpole uninstall` and `--purge` | M | P0 | `crates/cli/src/uninstall.rs` | #335, #336, #337 | purge default (decision 6) |
-| 3 | [#341](https://github.com/dills122/tadpole/issues/341) | Login agent and app use the recorded app path | S | P1 | `app_login.rs`, `LoginItem.swift` | #335 | app location (decision 3) |
-| 3 | [#345](https://github.com/dills122/tadpole/issues/345) | `release.yml` with `verify-release.sh` (absorbs the closed #346) | L | P0 | `.github/workflows/release.yml`, `scripts/verify-release.sh`, `docs/release.md` | #342, #343 | **permission for a CI file** (decision 7) |
+| 3 | [#339](https://github.com/dills122/tadpole/issues/339) | `tadpole uninstall` and `--purge` | M | P0 | `crates/cli/src/uninstall.rs` | #335, #336, #337 | no (decision 6 approved) |
+| 3 | [#341](https://github.com/dills122/tadpole/issues/341) | Login agent and app use the recorded app path | S | P1 | `app_login.rs`, `LoginItem.swift` | #335 | no (decision 3 approved) |
+| 3 | [#345](https://github.com/dills122/tadpole/issues/345) | `release.yml` with `verify-release.sh` (absorbs the closed #346) | L | P0 | `.github/workflows/release.yml`, `scripts/verify-release.sh`, `docs/release.md` | #342, #343 | CI file **allowed** (decision 7, 2026-12-08); signing job needs the owner's secrets to be exercised ([#352](https://github.com/dills122/tadpole/issues/352)) |
 | 4 | [#340](https://github.com/dills122/tadpole/issues/340) | Upgrade and rollback; doctor checks for older binaries and plist path | M | P1 | `crates/cli/src/setup/upgrade.rs`, doctor lines | #336 | no |
 | 4 | [#350](https://github.com/dills122/tadpole/issues/350) | Rehearsal harness; launchd-on-runner spike | M | P1 | `scripts/rehearse-install.sh`, `docs/usability/install-rehearsal.md` | #336 | no |
 | 5 | [#347](https://github.com/dills122/tadpole/issues/347) | First-run setup screen | L | P1 | `app/Sources/Setup/` | #335 to #338, #341 | wording review |
 | 5 | [#348](https://github.com/dills122/tadpole/issues/348) | About, Check for updates link, Finish updating banner | S | P1 | `app/Sources/Settings/` (About) | #340, #342 | credit wording ([#297](https://github.com/dills122/tadpole/issues/297)) |
 | 6 | [#349](https://github.com/dills122/tadpole/issues/349) | `docs/install.md`, README quick start, screenshots | M | P1 | `docs/install.md`, `docs/install/`, README quick start | #338, #345, #347 | screenshots need a real Mac |
 | 7 | [#351](https://github.com/dills122/tadpole/issues/351) | Clean-account walkthrough of the first image | S (human, about an hour) | P1 | `docs/usability/install-click-check.md` | #345, #347 | **yes** |
-| any time after #345 | [#352](https://github.com/dills122/tadpole/issues/352) | Owner steps: environment, secrets, tag, publish click | S (owner) | P0 | none | #345 | **all** |
+| any time after #345 | [#352](https://github.com/dills122/tadpole/issues/352) | Owner steps: environment, secrets, tag, publish click | S (owner) | P0 | none | #345 (code); the checklist itself can start now | **all** ([owner checklist](../release/owner-signing-checklist.md)) |
 | tracker | [#353](https://github.com/dills122/tadpole/issues/353) | Build order tracker | n/a | P0 | none | n/a | n/a |
 
 Each item has a done check in its issue and stays inside its owned paths. No item touches a frozen contract: `install.json` is not in the daemon API, the enrol preview is read-only on the command-line side, and no schema or golden file changes [inferred; any item that finds otherwise stops and reports, per the charter].
@@ -387,22 +376,45 @@ Step 1 has three independent items. Step 2 can use up to three workers. #344 and
 
 Rough sizing [inferred]: S about half an agent-day, M about a day and a half, L about three. That is 5 S (one of them human, one owner) + 8 M + 2 L (the release workflow and the first-run screen), about **20 agent-days** in total. Critical path: #335 → #336 → #338 or #339 → #347 → #349 (about 8 agent-days in sequence) with the release pipeline (#342, #343, #344, #345) running beside it. With 4 workers at once, and reviews, about **1 to 2 calendar weeks** to a first signed or unsigned alpha image. Owner time: decisions (about 30 minutes), environment and secrets (about an hour, once), the release run and publish click (about 30 minutes), and the walkthrough (about an hour) [inferred].
 
-### 10.4 What this plan does not do
+### 10.4 What can start now, and what waits for the owner
+
+Order for the swarm (lanes run side by side; inside a lane, in this order):
+
+| Lane | Order | Starts now? |
+|---|---|---|
+| Setup engine | [#335](https://github.com/dills122/tadpole/issues/335) → [#336](https://github.com/dills122/tadpole/issues/336) with [#337](https://github.com/dills122/tadpole/issues/337) and [#341](https://github.com/dills122/tadpole/issues/341) → [#338](https://github.com/dills122/tadpole/issues/338) and [#339](https://github.com/dills122/tadpole/issues/339) → [#340](https://github.com/dills122/tadpole/issues/340) | **Yes, all of it** |
+| Signed-release path | [#342](https://github.com/dills122/tadpole/issues/342) and [#343](https://github.com/dills122/tadpole/issues/343) → [#345](https://github.com/dills122/tadpole/issues/345) (workflow, `verify-release.sh`, `docs/release.md`) | **Yes**: all written and tested without secrets (manual branch run, unsigned artifact, a fake `codesign` identity in tests); the real signing job cannot be exercised until the secrets exist |
+| App | [#347](https://github.com/dills122/tadpole/issues/347) after #335 to #338 and #341; [#348](https://github.com/dills122/tadpole/issues/348) after #340 and #342 | Yes once their inputs merge; #347 and #348 each have a wording review; #348 needs the credit wording asked in [#297](https://github.com/dills122/tadpole/issues/297) |
+| Quality | [#350](https://github.com/dills122/tadpole/issues/350) after #336 | Yes |
+| Docs | [#349](https://github.com/dills122/tadpole/issues/349) (CLI parts after #338; screenshots after #347 and a signed build) | Partly |
+
+**Blocked on the owner:**
+- [#352](https://github.com/dills122/tadpole/issues/352): certificate, `.p12`, API key, GitHub environment and six secrets ([checklist](../release/owner-signing-checklist.md)). The owner can start Parts 0 to 5a today, in parallel with the build; Part 5b waits for #343 and #345; Part 6 can be done at any time before the first tag.
+- The **first tag, the approval click and Publish**: nothing is published before #352 is done (owner decision 7).
+- [#351](https://github.com/dills122/tadpole/issues/351): the clean-account walkthrough needs the signed image, so it waits for #352 and #345.
+- Screenshots for [#349](https://github.com/dills122/tadpole/issues/349) need a real Mac.
+- Wording reviews on the first-run screen (#347) and the About credit (#348, #297).
+
+Nothing else waits: no question of section 11 is still open.
+
+### 10.5 What this plan does not do
 
 No auto-update, no Intel, no `.pkg`, cask or `install.sh`, no Mac App Store, no new daemon method or schema change, no change to the shim's behaviour, no benchmark, and no pilot (6.3). Re-share, hooks and the other known gaps are unchanged ([alpha guide](../alpha.md)).
 
 ## 11. Owner decisions
 
-Numbered, each with a recommendation. Item 1 is decided; the others are not until the owner answers in writing.
+**Answered by the owner on 2026-12-08 (evening, explicit), relayed by the coordinating orchestrator** (see the [brief entry](../brief.md#2026-12-08-owner-decisions-on-the-install-and-setup-design-section-11)). Decision 7 **differs from the recommendation** made here.
 
-1. **Distribution. DECIDED 2026-12-08 by the owner (relayed):** one thing, a signed and notarized `Tadpole.app` as a GitHub Release download; everything else deferred until real users. Left open inside that: DMG or zip. *Recommend: DMG (drag to Applications), zip as fallback.*
-2. **The PATH line.** May setup edit a shell file at all, and which? One line with both folders; zsh `~/.zprofile`, bash `~/.bash_profile`, fish `config.fish`; default answer no; removal by exact line. *Recommend: yes, as described in [5.3](#53-the-path-line).* The alternative is to print the line and never edit a file.
-3. **Where the app lives.** The user drags `Tadpole.app` to Applications; the programs are copied to `~/.tadpole/bin`; the login agent follows the recorded app path instead of the fixed `~/.tadpole/Tadpole.app` ([#341](https://github.com/dills122/tadpole/issues/341)). *Recommend: yes.*
-4. **Defaults at the questions.** Start the service now: yes; and at login: yes; open the app at login: **no**; run the self-test: yes. Each is still a visible question. *Recommend: as written.*
-5. **Updates.** Manual only: About shows the version, a button opens the Releases page, the app makes no network call. An opt-in network check can follow. *Recommend: manual only for the alpha.*
-6. **Uninstall.** `--purge` (registry and logs) is off by default and needs a second confirmation; the app in Applications and every repository and worktree are never removed by Tadpole. One previous version is kept for rollback. *Recommend: yes.*
-7. **CI and signing.** Allow one new workflow file, `release.yml` ([#345](https://github.com/dills122/tadpole/issues/345)), although the swarm rule forbids CI changes by default; sign in CI inside an environment that needs the owner's approval, or sign by hand with the same scripts (section 7.3). Notarization credential: an App Store Connect API key for CI; an app-specific password also works by hand. If neither is ready for the first alpha, publish the **unsigned** pre-release for named testers with the Gatekeeper steps and checksums. *Recommend: allow the workflow; CI signing behind the approval gate when the owner is ready; unsigned first alpha is acceptable.*
-8. **Versions.** Tags `v0.1.0-alpha.N`, always published as a pre-release, the tag as the single version everywhere ([7.5](#75-versioning)). *Recommend: yes.*
+| # | Question | Answer |
+|---|---|---|
+| 1 | Distribution | **Approved:** DMG with the programs carried in `Tadpole.app`, the first-run screen and `tadpole setup` as one engine; `.pkg`, cask and `install.sh` deferred. (Earlier the same day: one signed and notarized download only.) |
+| 2 | The PATH line | **Approved:** yes; one reversible line, preview, default No, removal by exact line, zsh, bash and fish ([5.3](#53-the-path-line)). |
+| 3 | Where the app lives | **Approved:** drag to Applications; programs copied to `~/.tadpole/bin`; the login agent follows the recorded app path ([#341](https://github.com/dills122/tadpole/issues/341)). |
+| 4 | Defaults at the questions | **Approved as written:** service now yes, at login yes, app at login **no**, self-test yes; each a visible question. |
+| 5 | Updates | **Approved:** manual only (About, a button to the Releases page, no network call from the app). |
+| 6 | Uninstall | **Approved:** `--purge` off by default with a second confirmation; one previous version kept. |
+| 7 | CI and signing | **Owner chose "SIGNED FROM DAY ONE" (differs from the recommendation, which allowed an unsigned first pre-release):** `release.yml` is **allowed** (an explicit exception to the swarm rule against CI changes), and the first alpha is **not published** until the owner has added the signing secrets and the approval gate. **No unsigned public pre-release.** Unsigned builds stay for the owner's own testing only (workflow artifacts, not a published release). |
+| 8 | Versions | **Approved:** tags `v0.1.0-alpha.N`, always a pre-release, the tag as the single version ([7.5](#75-versioning)). |
 
 ## 12. Risks and what is unverified
 
@@ -413,6 +425,7 @@ Numbered, each with a recommendation. Item 1 is decided; the others are not unti
 - **A real Mac without the command line tools:** setup must not trigger Apple's installer dialog by running `/usr/bin/git` [unverified].
 - **launchd on a hosted runner** [unverified], [#350](https://github.com/dills122/tadpole/issues/350).
 - **A registry written by a newer daemon read by an older one** after a rollback [unverified]; the rollback restores the snapshot to avoid depending on it.
+- **The owner's credential steps** are checked against Apple's and GitHub's pages in the [checklist](../release/owner-signing-checklist.md); the points it leaves [unverified] are whether an individual membership shows **Team Keys** (Apple's page and `notarytool --help` disagree on individual keys), which role the key needs, and the exact approval-button wording.
 - **Everything in the "Today" table of [section 2.2](#22-what-exists-today-inferred-code-and-docs-read-the-cut-over-runs-are-measured-where-marked) was read, not re-run**; the code was not built for this document.
 
 Related: [alpha guide](../alpha.md) · [README](../../README.md) · [app UI](app-ui.md) · [git hooks](git-hooks.md) · [swarm charter](../swarm-charter.md) · [brief](../brief.md)
