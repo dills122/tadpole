@@ -1,5 +1,6 @@
 import XCTest
 import TadpoleClient
+import TadpoleSettings
 import TadpoleSetup
 @testable import TadpoleApp
 
@@ -46,6 +47,59 @@ final class SetupWiringTests: XCTestCase {
     func testTheMenuItemHasNoKeyEquivalent() {
         XCTAssertEqual(AppShortcuts.setUpTitle, "Set Up Tadpole…")
         XCTAssertFalse(AppShortcuts.all.contains { $0.title == AppShortcuts.setUpTitle })
+    }
+
+    // MARK: About and the update banner (item #348)
+
+    func aboutModel(need: SetupNeed = .notNeeded, source: AboutSource = .none) -> AppModel {
+        let client = DaemonClient(socketPath: NSTemporaryDirectory() + "tp-about-\(UInt32.random(in: 0..<999_999))/s.sock")
+        let setup = SetupModel(runner: NeverRuns(), picker: NoFolders(), clipboard: NoClipboard(), appPath: "/Applications/Tadpole.app", need: need)
+        return AppModel(client: client, registrar: NoLaunchd(), firstLaunch: MemoryFirstLaunchStore(), setup: setup, aboutSource: source)
+    }
+
+    func testAboutIsClosedAtStartAndTheMenuItemOpensIt() {
+        let model = aboutModel()
+        XCTAssertFalse(model.windowAboutOpen)
+        XCTAssertEqual(AppShortcuts.aboutTitle, "About Tadpole")
+        XCTAssertFalse(AppShortcuts.all.contains { $0.title == AppShortcuts.aboutTitle })
+        model.about.open()
+        XCTAssertTrue(model.windowAboutOpen)
+        XCTAssertTrue(model.anySheetOpen, "other sheet menu items wait while About is up")
+    }
+
+    func testAboutReadsTheVersionsItWasGivenAndTheUpdateState() {
+        let model = aboutModel(need: .finishUpdating, source: AboutSource(appVersion: "0.2.0", installedVersion: { "0.1.0" }, opener: NoLinkOpener()))
+        let p = model.about.presentation
+        XCTAssertEqual(p.versionLine, "Version 0.2.0")
+        XCTAssertEqual(p.installedLine, AboutStrings.installedLine.filled(["version": "0.1.0"]))
+        XCTAssertTrue(p.offersFinishUpdating)
+        XCTAssertTrue(model.setup.updatePending, "the banner shows")
+    }
+
+    func testFinishUpdatingFromAboutClosesAboutThenShowsTheGuide() {
+        let model = aboutModel(need: .finishUpdating)
+        model.about.open()
+        model.about.finishUpdating()
+        XCTAssertFalse(model.windowAboutOpen, "one sheet at a time")
+        XCTAssertTrue(model.windowFinishGuideOpen)
+    }
+
+    func testNoUpdatePendingMeansNoBannerAndNoFinishButton() {
+        let model = aboutModel(need: .notNeeded)
+        XCTAssertFalse(model.setup.updatePending)
+        XCTAssertFalse(model.about.presentation.offersFinishUpdating)
+    }
+
+    func testNoTestBuildsTheRealAboutSource() throws {
+        var dir = URL(fileURLWithPath: #filePath)
+        dir.deleteLastPathComponent()
+        dir.deleteLastPathComponent()
+        let me = URL(fileURLWithPath: #filePath).lastPathComponent
+        let name = "AboutSource" + ".live" + "("
+        for case let url as URL in FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)! where url.pathExtension == "swift" {
+            if url.lastPathComponent == me { continue }
+            XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains(name), "\(url.lastPathComponent) builds the real About source")
+        }
     }
 
     func testNoTestBuildsTheRealSetupModel() throws {

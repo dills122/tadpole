@@ -2,6 +2,7 @@ import SwiftUI
 import TadpoleCleanup
 import TadpoleEnroll
 import TadpoleRemove
+import TadpoleSettings
 import TadpoleSetup
 import TadpoleUI
 
@@ -68,6 +69,13 @@ public struct MainWindowView: View {
         // The first-run setup (item #347): a sheet of its own screens; only its buttons close it.
         .sheet(isPresented: Binding(get: { model.windowSetupOpen && !model.anotherDialogOpen }, set: { _ in })) {
             SetupSheetView(model: model.setup)
+        }
+        // About and the update guide (item #348): small sheets of their own, only their buttons close them.
+        .sheet(isPresented: Binding(get: { model.windowAboutOpen && !model.anotherDialogOpen && !model.windowSetupOpen }, set: { _ in })) {
+            AboutSheetView(model: model.about)
+        }
+        .sheet(isPresented: Binding(get: { model.windowFinishGuideOpen && !model.anotherDialogOpen && !model.windowSetupOpen }, set: { _ in })) {
+            FinishUpdatingSheetView(model: model.setup)
         }
         // A closed dialog may have changed something; read the lists again.
         .onChange(of: model.repoDialog.isOpen) { _, open in if !open { Task { await model.dialogClosed() } } }

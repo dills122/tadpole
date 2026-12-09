@@ -74,6 +74,8 @@ public enum SetupPresentation {
         case "selftest": return (.stepSelfTestTitle, .stepSelfTestDoes, .stepSelfTestUndo)
         case "app": return (.stepAppTitle, .stepAppDoes, .stepAppUndo)
         case "app-login": return (.stepAppLoginTitle, .stepAppLoginDoes, .stepAppLoginUndo)
+        case "upgrade-prep": return (.stepUpgradePrepTitle, .stepUpgradePrepDoes, .stepUpgradePrepUndo)
+        case "upgrade-verify": return (.stepUpgradeVerifyTitle, .stepUpgradeVerifyDoes, .stepUpgradeVerifyUndo)
         default: return (.unknownStepTitle, .unknownStepDoes, .unknownStepUndo)
         }
     }
@@ -96,7 +98,8 @@ public enum SetupPresentation {
     }
 
     private static func rows(_ report: SetupReport, _ phase: Phase) -> [SetupRow] {
-        report.steps.map { step in
+        // The two upgrade steps say "not an upgrade" on a first install: nothing to show.
+        report.steps.filter { !($0.id.hasPrefix("upgrade-") && $0.status == .ok) }.map { step in
             let w = words(step.id)
             let known = w.title != .unknownStepTitle
             let st = state(step.status, phase)
@@ -114,6 +117,13 @@ public enum SetupPresentation {
     public static func runningRows(from report: SetupReport) -> [SetupRow] { rows(report, .running) }
     /// After a run.
     public static func resultRows(_ report: SetupReport) -> [SetupRow] { rows(report, .result) }
+
+    /// Is an update waiting to be finished? The command line decides, by comparing the programs it would place with the
+    /// installed ones: its `upgrade-prep` step would act (or is refused for a reason of the moment).
+    public static func upgradePending(_ report: SetupReport) -> Bool {
+        guard let status = report.step("upgrade-prep")?.status else { return false }
+        return status == .wouldDo || status == .refused
+    }
 
     // MARK: Chips
 

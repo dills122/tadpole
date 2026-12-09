@@ -38,6 +38,8 @@ public final class AppModel {
     /// The first-run setup sheet (item #347). It runs the bundled `tadpole setup` only after the person presses
     /// Set Up; opening it, and every screen before the last, changes nothing.
     @ObservationIgnored public let setup: SetupModel
+    /// The About sheet (item #348): version, license, credit, links, and the button that opens the Releases page.
+    @ObservationIgnored public let about: AboutModel
     /// The main window's own screens and selected section (item UI-1, docs/design/app-ui.md 4.5).
     @ObservationIgnored public let workspace: WindowWorkspace
     /// Whether the main window's sidebar is shown (the View menu item and the window share it).
@@ -65,9 +67,11 @@ public final class AppModel {
     /// available everywhere else (tests, previews).
     public convenience init(
         client: DaemonClient, registrar: LaunchAgentRegistrar, loginItem: LoginItemControl = UnavailableLoginItem(),
-        setup: SetupModel = .unavailable
+        setup: SetupModel = .unavailable, aboutSource: AboutSource = .none
     ) {
-        self.init(client: client, registrar: registrar, firstLaunch: UserDefaultsFirstLaunchStore(), loginItem: loginItem, setup: setup)
+        self.init(
+            client: client, registrar: registrar, firstLaunch: UserDefaultsFirstLaunchStore(), loginItem: loginItem, setup: setup,
+            aboutSource: aboutSource)
     }
 
     /// `repos` and `cleanupPerformer` replace the daemon-backed ones in tests.
@@ -75,9 +79,12 @@ public final class AppModel {
         client: DaemonClient, registrar: LaunchAgentRegistrar, firstLaunch: FirstLaunchStore,
         repos: ReposModel? = nil, cleanupPerformer: CleanupPerformer? = nil,
         loginItem: LoginItemControl = UnavailableLoginItem(), spaceSource: SpaceSource? = nil,
-        setup: SetupModel = .unavailable
+        setup: SetupModel = .unavailable, aboutSource: AboutSource = .none
     ) {
         self.setup = setup
+        self.about = AboutModel(
+            info: { AboutInfo(appVersion: aboutSource.appVersion, installedVersion: aboutSource.installedVersion(), updatePending: setup.updatePending) },
+            opener: aboutSource.opener)
         self.client = client
         self.registrar = registrar
         self.firstLaunch = firstLaunch
@@ -93,6 +100,8 @@ public final class AppModel {
             force: ForceRemoveModel(performer: DaemonForceRemoval(client: client)))
         self.connection = client.state
         self.launchAgent = registrar.status()
+        // One sheet at a time: About closes before the update guide opens.
+        about.onFinishUpdating = { [weak self] in self?.openFinishGuide() }
     }
 
     /// Starts the connection. Never registers anything with launchd.
@@ -205,8 +214,21 @@ public final class AppModel {
     public var windowRemoveFlowOpen: Bool { removeFlow.isOpen }
     /// The first-run setup sheet is up.
     public var windowSetupOpen: Bool { setup.isOpen }
+    /// The About sheet is up.
+    public var windowAboutOpen: Bool { about.isOpen }
+    /// The update guide is up.
+    public var windowFinishGuideOpen: Bool { setup.finishGuideOpen }
+
+    /// "Finish Updating…" from the banner or from About: shows the guide.
+    public func openFinishGuide() {
+        about.close()
+        setup.openFinishGuide()
+    }
+
     /// Another dialog is up, so the setup sheet must wait (sheets are never stacked).
     public var anotherDialogOpen: Bool { repoDialog.isOpen || removeFlow.isOpen || cleanupSheetOpen }
+    /// Any sheet at all is up: the menu items that open a sheet wait (sheets are never stacked).
+    public var anySheetOpen: Bool { anotherDialogOpen || setup.isOpen || about.isOpen || setup.finishGuideOpen }
     /// The cleanup preview, review, removal or result is up as a sheet over the cleanup page.
     public var cleanupSheetOpen: Bool { workspace.cleanup.map { $0.phase != .list } ?? false }
 

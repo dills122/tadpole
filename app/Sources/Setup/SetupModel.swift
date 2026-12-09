@@ -42,15 +42,27 @@ public final class SetupModel {
     public private(set) var problem: String?
     public private(set) var isBusy = false
     public private(set) var copyNotice: String?
+    /// The app holds newer programs than the ones set up. Known at once when the versions differ, and from a read-only
+    /// look by the command line when `checksForUpdates` is on.
+    public private(set) var updatePending: Bool
+    public private(set) var finishGuideOpen = false
 
     @ObservationIgnored private let runner: SetupRunner
     @ObservationIgnored private let picker: FolderPicking
     @ObservationIgnored private let clipboard: ClipboardWriting
     @ObservationIgnored private let appPath: String?
     @ObservationIgnored private let need: SetupNeed
+    @ObservationIgnored private let checksForUpdates: Bool
     @ObservationIgnored private var offerTaken = false
 
-    public init(runner: SetupRunner, picker: FolderPicking, clipboard: ClipboardWriting, appPath: String?, need: SetupNeed) {
+    /// `checksForUpdates`: this app is packaged with its own program and a setup record exists, so a launch may ask the
+    /// program, read-only, whether an update is waiting.
+    public init(
+        runner: SetupRunner, picker: FolderPicking, clipboard: ClipboardWriting, appPath: String?, need: SetupNeed,
+        checksForUpdates: Bool = false
+    ) {
+        self.checksForUpdates = checksForUpdates
+        self.updatePending = need == .finishUpdating
         self.runner = runner
         self.picker = picker
         self.clipboard = clipboard
@@ -80,8 +92,9 @@ public final class SetupModel {
         return true
     }
 
-    /// The app opens the screen by itself at most once per launch, and only when the record is missing or older.
-    public var launchOfferDue: Bool { need != .notNeeded && !offerTaken && !isOpen }
+    /// The app opens the screen by itself at most once per launch, and only for a first setup. An update is not offered
+    /// here: finishing one quits the app, so the banner and its guide handle it.
+    public var launchOfferDue: Bool { need == .firstTime && !offerTaken && !isOpen }
 
     @discardableResult
     public func takeLaunchOffer() -> Bool {
@@ -91,9 +104,7 @@ public final class SetupModel {
         return true
     }
 
-    public var welcomeIntro: String {
-        need == .finishUpdating ? SetupStrings.welcomeUpdateIntro.text : SetupStrings.welcomeIntro.text
-    }
+    public var welcomeIntro: String { SetupStrings.welcomeIntro.text }
 
     // MARK: Walking
 
@@ -184,6 +195,46 @@ public final class SetupModel {
     }
 
     public var summary: SetupSummary? { result.map { SetupPresentation.summary($0, pathLineAdded: pathLineAdded) } }
+
+    // MARK: Finishing an update
+
+    /// One read-only look by the command line, at launch: is an update waiting? Quiet on any failure: no banner, no error.
+    public func checkForUpdate() async {
+        guard checksForUpdates, !updatePending, let appPath else { return }
+        let arguments = ["--json", "setup", "--dry-run", "--app", appPath]
+        if case .report(let report) = await ask(arguments), SetupPresentation.upgradePending(report) { updatePending = true }
+    }
+
+    public func openFinishGuide() {
+        copyNotice = nil
+        finishGuideOpen = true
+    }
+
+    public func closeFinishGuide() { finishGuideOpen = false }
+
+    /// The line the guide shows, nil when the app is not a packaged bundle.
+    public var updateCommand: String? { appPath.map(UpdateGuide.command(appPath:)) }
+
+    public func copyUpdateCommand() {
+        guard let command = updateCommand else { return }
+        clipboard.write(command)
+        copyNotice = SetupStrings.copied.text
+    }
+
+    public var finishGuideSpec: SheetSpec {
+        SheetSpec(title: SetupStrings.finishGuideTitle.text, buttons: [
+            SheetButtonSpec("copyCommand", SetupStrings.buttonCopyCommand.text, .secondary, enabled: updateCommand != nil, leading: true),
+            SheetButtonSpec("close", SetupStrings.buttonDone.text, .cancel),
+        ])
+    }
+
+    public func performFinishGuide(_ id: String) {
+        switch id {
+        case "copyCommand": copyUpdateCommand()
+        case "close": closeFinishGuide()
+        default: break
+        }
+    }
 
     // MARK: Copying
 
@@ -284,7 +335,13 @@ public final class SetupModel {
         switch await ask(SetupChoices.planArguments(appPath: appPath)) {
         case .report(let report):
             plan = report
-            if report.outcome == .refused || report.outcome == .unknown { problem = SetupStrings.problemCannotContinue.text }
+            if SetupPresentation.upgradePending(report) {
+                // The run would quit this app: not from here.
+                updatePending = true
+                problem = SetupStrings.problemUpdateInTerminal.text
+            } else if report.outcome == .refused || report.outcome == .unknown {
+                problem = SetupStrings.problemCannotContinue.text
+            }
         case .problem(let words): problem = words
         }
         isBusy = false

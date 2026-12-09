@@ -45,6 +45,11 @@ struct TadpoleCommands: Commands {
                 .keyboardShortcut(AppShortcuts.settings.key, modifiers: AppShortcuts.settings.modifiers)
                 .disabled(model.workspace.navigationLocked)
         }
+        // The app menu's About item: the About sheet (item #348), the standard place people look for the version.
+        CommandGroup(replacing: .appInfo) {
+            Button(AppShortcuts.aboutTitle) { model.about.open() }
+                .disabled(model.anySheetOpen)
+        }
         // The View menu's sidebar item, with the title that says what it will do.
         CommandGroup(replacing: .sidebar) {
             Button(model.sidebar.menuTitle) { model.sidebar.toggle() }
@@ -56,7 +61,7 @@ struct TadpoleCommands: Commands {
                 .disabled(model.repoDialog.isOpen)
             // The first-run screens again: safe to repeat, finished steps show as already done.
             Button(AppShortcuts.setUpTitle) { model.setup.open() }
-                .disabled(model.setup.isOpen || model.anotherDialogOpen)
+                .disabled(model.anySheetOpen)
             Button(AppShortcuts.refresh.title) { Task { await model.refreshAll() } }
                 .keyboardShortcut(AppShortcuts.refresh.key, modifiers: AppShortcuts.refresh.modifiers)
                 .disabled(model.workspace.navigationLocked)
@@ -121,6 +126,8 @@ struct FirstLaunchWindowHook<Content: View>: View {
                 }
             }
             // The setup screen offers itself once per launch, only when the record is missing or older than the app.
+            // One read-only look by the bundled program, once per launch: is an update waiting to be finished?
+            .task { await model.setup.checkForUpdate() }
             .onChange(of: model.setup.launchOfferDue, initial: true) { _, due in
                 guard due, let lifecycle, model.setup.takeLaunchOffer() else { return }
                 let open = openWindow

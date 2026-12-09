@@ -31,10 +31,10 @@ final class SetupStringsTests: XCTestCase {
         XCTAssertEqual(Set(texts).count, texts.count)
     }
 
-    func testTheUndoNotesNeverPromiseACommandThatIsNotBuiltYet() {
-        // `tadpole uninstall` is item #339 and is not in this build; the notes must say so.
+    func testTheUndoCommandIsNamedOnceAndExistsInTheCommandLine() {
+        // `tadpole uninstall` was added by #339 (#424). Only the plan's one sentence names it.
         let withUninstall = SetupStrings.allCases.filter { $0.text.contains("tadpole uninstall") }
         XCTAssertEqual(withUninstall, [.planUndoAll])
-        XCTAssertTrue(SetupStrings.planUndoAll.text.contains("not available yet"))
+        XCTAssertFalse(SetupStrings.planUndoAll.text.contains("not available"))
     }
 }

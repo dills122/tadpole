@@ -5,6 +5,7 @@ import TadpoleClient
 import TadpoleEnroll
 import TadpoleRepos
 import TadpoleSettings
+import TadpoleSetup
 import TadpoleSpace
 import TadpoleUI
 import TadpoleWorktrees
@@ -81,6 +82,10 @@ struct MainSectionContent: View {
         if let error = model.actionError {
             InlineBanner(tone: .critical, message: error)
         }
+        // The app is newer than the programs it set up (item #348): the banner shows until the update is finished.
+        if model.setup.updatePending {
+            FinishUpdatingBanner(model: model.setup)
+        }
     }
 
     /// The worktrees table scrolls inside itself and fills the window, so it is not in the scroll
@@ -136,7 +141,9 @@ struct MainSectionContent: View {
             LauncherCoverageView(explanation: model.coverage, showsHeading: false)
         case .settings:
             if let settings = model.workspace.settings {
-                SettingsScreen(model: settings, onResume: { id in Task { await model.requestRepoAction(.resume, repoId: id) } })
+                SettingsScreen(
+                    model: settings, onResume: { id in Task { await model.requestRepoAction(.resume, repoId: id) } },
+                    onAbout: { model.about.open() })
             } else {
                 HStack(spacing: UISpacing.betweenRows) {
                     ProgressView().controlSize(.small)

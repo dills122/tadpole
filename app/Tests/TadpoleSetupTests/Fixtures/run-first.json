@@ -1,0 +1,97 @@
+{
+  "changed": true,
+  "doctor": {
+    "exit_code": 3,
+    "text": "[FAIL] service: Tadpole is not running (no service socket).\nNothing is wrong with your repositories: plain Git keeps working.\nStart the Tadpole background service with `tadpole service start`, then run this again.\nLooked for the service at /Users/example/Code/home/Library/Application Support/Tadpole/tadpole.sock.\n[look] shim installed: no Tadpole shim is on this terminal's PATH, so `git worktree add` runs plain Git. Fix: run `tadpole shim install --dir <a directory you choose>`, then the export line it prints.\nAfter a restart, in this order:\n  1. The Tadpole service is not running, so coverage, inventory and the app are blind (plain Git and the shim keep working).\n     Run: tadpole service start\n     To make it start by itself after a restart: `tadpole service install` (undo: `tadpole service uninstall`).\n  2. The shim is not first on this terminal's PATH, so `git worktree add` here runs plain Git and Tadpole sees nothing of it.\n     Run: export PATH='/Users/example/Code/home/.tadpole/shimbin':\"$PATH\"\n     Put that line in ~/.zshrc (zsh) or ~/.bashrc (bash) so every new terminal has it, then open a new terminal.\n     For fish, put this line in ~/.config/fish/config.fish instead: fish_add_path --global --move --prepend '/Users/example/Code/home/.tadpole/shimbin'\n     Tadpole does not edit your shell files.\n  3. The Tadpole tray app is not running, so there is no menu bar icon and no window.\n     Run: open '/Users/example/Code/Tadpole.app'\n     To open it at every login: `tadpole app install-login` (undo: `tadpole app uninstall-login`).\nAlready automatic after a restart: plain Git and the shim keep working with or without the service (they fail open); the service does not start by itself (`tadpole service install` would make it); the tray app does not open by itself (`tadpole app install-login` would).\nSomething needs a look; see the lines above."
+  },
+  "dry_run": false,
+  "outcome": "done",
+  "steps": [
+    {
+      "detail": "macOS 26.6.2, Apple silicon, APFS, Git 2.50.1 (Apple Git-155) at /usr/bin/git",
+      "id": "preflight",
+      "n": 1,
+      "status": "ok"
+    },
+    {
+      "detail": "wrote ~/.tadpole/install.json",
+      "id": "manifest",
+      "n": 2,
+      "status": "done"
+    },
+    {
+      "detail": "not an upgrade: nothing to keep",
+      "id": "upgrade-prep",
+      "n": 3,
+      "status": "ok"
+    },
+    {
+      "detail": "copied tadpole and tadpoled to ~/.tadpole/bin",
+      "id": "binaries",
+      "n": 4,
+      "status": "done"
+    },
+    {
+      "detail": "installed the shim in ~/.tadpole/shimbin, pinning /usr/bin/git",
+      "id": "shim",
+      "n": 5,
+      "status": "done"
+    },
+    {
+      "detail": "not added. Setup would add this one line to ~/.zprofile: export PATH=\"$HOME/.tadpole/shimbin:$HOME/.tadpole/bin:$PATH\" # added by Tadpole  To add it, run `tadpole setup --add-path-line`.",
+      "id": "path-line",
+      "n": 6,
+      "status": "skipped"
+    },
+    {
+      "detail": "left out by --no-service",
+      "id": "service-login",
+      "n": 7,
+      "status": "skipped"
+    },
+    {
+      "detail": "left out by --no-service",
+      "id": "service",
+      "n": 8,
+      "status": "skipped"
+    },
+    {
+      "detail": "no upgrade to check",
+      "id": "upgrade-verify",
+      "n": 9,
+      "status": "ok"
+    },
+    {
+      "detail": "no repository chosen. Name one with `--repo <path>` (or run `tadpole enroll` inside it later); setup never searches your folders",
+      "id": "enrol",
+      "n": 10,
+      "status": "skipped"
+    },
+    {
+      "detail": "left out by --no-service (it needs the service)",
+      "id": "selftest",
+      "n": 11,
+      "status": "skipped"
+    },
+    {
+      "detail": "recorded the app at /Users/example/Code/Tadpole.app",
+      "id": "app",
+      "n": 12,
+      "status": "done"
+    },
+    {
+      "detail": "not set up. To open the app at every login, run `tadpole setup --login-app`.",
+      "id": "app-login",
+      "n": 13,
+      "status": "skipped"
+    }
+  ],
+  "what_now": [
+    "Put ~/.tadpole/shimbin and ~/.tadpole/bin first on your PATH (`tadpole setup --add-path-line` does it with one line).",
+    "In an enrolled repository, run `git worktree add ../try`: it is made the fast way.",
+    "`tadpole inventory` lists your repositories and worktrees.",
+    "`tadpole pause` is the off switch: new worktrees use plain Git until `tadpole resume`.",
+    "`tadpole doctor` checks everything when in doubt.",
+    "`tadpole uninstall` takes Tadpole out again. Guide: https://github.com/dills122/tadpole"
+  ]
+}

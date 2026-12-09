@@ -295,10 +295,8 @@ final class SetupModelTests: XCTestCase {
         XCTAssertFalse(fine.isOpen)
     }
 
-    func testAnUpdateOfferUsesTheUpdateWelcome() {
-        let (m, _, _) = make(FakeRunner(), need: .finishUpdating)
-        XCTAssertTrue(m.takeLaunchOffer())
-        XCTAssertEqual(m.welcomeIntro, SetupStrings.welcomeUpdateIntro.text)
+    func testTheWelcomeIsTheFirstRunWelcome() {
+        // An update is no longer offered through this sheet (SetupUpdateTests): the update welcome is gone.
         let (first, _, _) = make(FakeRunner(), need: .firstTime)
         XCTAssertEqual(first.welcomeIntro, SetupStrings.welcomeIntro.text)
     }

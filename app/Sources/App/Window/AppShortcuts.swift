@@ -28,6 +28,8 @@ enum AppShortcuts {
     /// The menu item that opens the first-run setup again (item #347). No key equivalent: it is not something to
     /// do by a stray keypress, and the table above stays the list of shortcuts.
     static let setUpTitle = "Set Up Tadpole…"
+    /// The app menu's About item. No key equivalent: the system's own About item has none either.
+    static let aboutTitle = "About Tadpole"
 
     static func removeWorktreeEnabled(
         selectedRowRemovable: Bool, removeFlowOpen: Bool, cleanupSheetOpen: Bool, repoDialogOpen: Bool
