@@ -30,6 +30,11 @@ pub struct Inputs {
     pub app_login_installed: bool,
     pub unfinished: bool,
     pub bundle: PathBuf,
+    /// The installed service agent points somewhere that is not the installed `tadpoled`
+    /// (why, in a few words). `None`: no agent of ours, or it is right.
+    pub service_agent_stale: Option<String>,
+    /// The same for the login agent and the installed app bundle.
+    pub app_agent_stale: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -46,6 +51,14 @@ pub struct Step {
 /// What is missing, in the order to fix it: service, shim, tray app, unfinished creations.
 pub fn steps(i: &Inputs) -> Vec<Step> {
     let mut out = Vec::new();
+    if let Some(why) = &i.service_agent_stale {
+        out.push(Step {
+            id: "service_agent",
+            say: format!("The launchd agent for the Tadpole service {why}, so it will not start the installed service at login."),
+            command: "tadpole service install".into(),
+            then: vec!["It rewrites the agent file and reloads it; nothing else changes (undo: `tadpole service uninstall`).".into()],
+        });
+    }
     if !i.service_running {
         out.push(Step {
             id: "service",
@@ -83,6 +96,14 @@ pub fn steps(i: &Inputs) -> Vec<Step> {
             } else {
                 vec!["To open it at every login: `tadpole app install-login` (undo: `tadpole app uninstall-login`).".into()]
             },
+        });
+    }
+    if let Some(why) = &i.app_agent_stale {
+        out.push(Step {
+            id: "app_agent",
+            say: format!("The login item for the Tadpole app {why}, so the app will not open at login."),
+            command: "tadpole app install-login".into(),
+            then: vec!["It rewrites the login item; nothing else changes (undo: `tadpole app uninstall-login`).".into()],
         });
     }
     if i.unfinished {
@@ -149,6 +170,9 @@ pub fn to_json(i: &Inputs, steps: &[Step]) -> Value {
 pub struct Probe<'a> {
     pub home: Option<PathBuf>,
     pub app_running: &'a dyn Fn(&Path, &Path) -> bool,
+    /// The `tadpoled` next to this program, if there is one: what `service install` would
+    /// record.
+    pub installed_daemon: Option<PathBuf>,
 }
 
 /// Is the tray running? A process whose command line names the bundle's executable or the bare
@@ -195,15 +219,20 @@ pub fn gather(
     } else {
         App::NotRunning
     };
-    let service_agent_installed = have_home
-        && matches!(
-            launchd::read_ours(
-                &home
-                    .join("Library/LaunchAgents")
-                    .join(format!("{SERVICE_LABEL}.plist"))
-            ),
-            Ok(Some(_))
-        );
+    let agents = home.join("Library/LaunchAgents");
+    let service_plist = launchd::read_ours(&agents.join(format!("{SERVICE_LABEL}.plist")));
+    let service_agent_installed = have_home && matches!(service_plist, Ok(Some(_)));
+    let service_agent_stale = match &service_plist {
+        Ok(Some(text)) if have_home => {
+            service_agent_problem(text, probe.installed_daemon.as_deref())
+        }
+        _ => None,
+    };
+    let app_plist = launchd::read_ours(&agents.join(format!("{}.plist", launchd::APP_LABEL)));
+    let app_agent_stale = match &app_plist {
+        Ok(Some(text)) if have_home => app_agent_problem(text, &bundle),
+        _ => None,
+    };
     Inputs {
         service_running,
         service_agent_installed,
@@ -212,7 +241,60 @@ pub fn gather(
         app_login_installed: have_home && app_login::login_installed(&home),
         unfinished,
         bundle,
+        service_agent_stale,
+        app_agent_stale,
     }
+}
+
+/// What is wrong with our service agent file, or `None`. It must name an existing program,
+/// the installed `tadpoled` when one is known, and carry the current name.
+fn service_agent_problem(plist: &str, installed: Option<&Path>) -> Option<String> {
+    if launchd::is_legacy(plist) {
+        return Some("was written under the old name".into());
+    }
+    let args = launchd::program_arguments(plist);
+    let Some(program) = args.first().map(PathBuf::from) else {
+        return Some("names no program".into());
+    };
+    if !program.is_file() {
+        return Some(format!(
+            "points at {}, which is not there",
+            program.display()
+        ));
+    }
+    if let Some(want) = installed {
+        if !same_file(&program, want) {
+            return Some(format!(
+                "points at {}, but the installed service program is {}",
+                program.display(),
+                want.display()
+            ));
+        }
+    }
+    None
+}
+
+/// What is wrong with our login agent file, or `None`: it must open the installed bundle.
+fn app_agent_problem(plist: &str, bundle: &Path) -> Option<String> {
+    if launchd::is_legacy(plist) {
+        return Some("was written under the old name".into());
+    }
+    let args = launchd::program_arguments(plist);
+    let Some(opens) = args.get(2).map(PathBuf::from) else {
+        return Some("names no app".into());
+    };
+    if opens != bundle {
+        return Some(format!(
+            "opens {}, but the installed app is {}",
+            opens.display(),
+            bundle.display()
+        ));
+    }
+    None
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
 
 #[cfg(test)]
@@ -228,6 +310,8 @@ mod tests {
             app_login_installed: false,
             unfinished: false,
             bundle: PathBuf::from("/Users/a/.tadpole/Tadpole.app"),
+            service_agent_stale: None,
+            app_agent_stale: None,
         }
     }
 
@@ -332,6 +416,7 @@ mod tests {
         let probe = Probe {
             home: Some(home.path().to_path_buf()),
             app_running: &running,
+            installed_daemon: None,
         };
         let i = gather(&probe, true, false, None, None);
         assert_eq!(i.app, App::NoBundle);
@@ -354,5 +439,155 @@ mod tests {
             None,
         );
         assert_eq!(i.shim, ShimRestart::NotFirst { dir: shimbin });
+    }
+
+    // ---- #288: the installed launchd agents must point at what is installed ----------
+
+    fn agent_home() -> (tempfile::TempDir, PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        let agents = home.path().join("Library/LaunchAgents");
+        std::fs::create_dir_all(&agents).unwrap();
+        (home, agents)
+    }
+
+    fn write_service_agent(agents: &Path, daemon: &Path) -> PathBuf {
+        let plist = agents.join(format!("{SERVICE_LABEL}.plist"));
+        let text = launchd::service_plist(
+            daemon,
+            Path::new("/tmp/x.sock"),
+            Path::new("/tmp/x.db"),
+            Path::new("/tmp/x.log"),
+        );
+        std::fs::write(&plist, text).unwrap();
+        plist
+    }
+
+    fn gather_with(home: &Path, installed: Option<&Path>) -> Inputs {
+        let running = |_: &Path, _: &Path| true;
+        let probe = Probe {
+            home: Some(home.to_path_buf()),
+            app_running: &running,
+            installed_daemon: installed.map(Path::to_path_buf),
+        };
+        gather(&probe, true, false, None, None)
+    }
+
+    fn touch(p: &Path) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "x").unwrap();
+    }
+
+    #[test]
+    fn a_service_agent_that_points_at_the_installed_binary_is_fine() {
+        let (home, agents) = agent_home();
+        let bin = home.path().join(".tadpole/bin/tadpoled");
+        touch(&bin);
+        write_service_agent(&agents, &bin);
+        let i = gather_with(home.path(), Some(&bin));
+        assert_eq!(i.service_agent_stale, None);
+        assert!(steps(&i).is_empty(), "{:?}", steps(&i));
+    }
+
+    #[test]
+    fn a_service_agent_whose_binary_is_gone_says_so_and_how_to_fix_it() {
+        let (home, agents) = agent_home();
+        let old = home.path().join("old/tadpoled");
+        write_service_agent(&agents, &old); // never created
+        let bin = home.path().join(".tadpole/bin/tadpoled");
+        touch(&bin);
+        let i = gather_with(home.path(), Some(&bin));
+        let why = i.service_agent_stale.clone().expect("stale");
+        assert!(why.contains(&old.display().to_string()), "{why}");
+        assert!(why.contains("is not there"), "{why}");
+        let s = steps(&i);
+        assert_eq!(s[0].id, "service_agent");
+        assert_eq!(s[0].command, "tadpole service install");
+        assert!(s[0].say.contains("will not start"), "{}", s[0].say);
+    }
+
+    #[test]
+    fn a_service_agent_pointing_at_another_copy_is_stale() {
+        let (home, agents) = agent_home();
+        let other = home.path().join("other/tadpoled");
+        touch(&other);
+        write_service_agent(&agents, &other);
+        let bin = home.path().join(".tadpole/bin/tadpoled");
+        touch(&bin);
+        let i = gather_with(home.path(), Some(&bin));
+        let why = i.service_agent_stale.expect("stale");
+        assert!(why.contains(&other.display().to_string()), "{why}");
+        assert!(why.contains(&bin.display().to_string()), "{why}");
+    }
+
+    #[test]
+    fn a_service_agent_under_the_old_name_is_stale_even_if_the_file_exists() {
+        let (home, agents) = agent_home();
+        let bin = home.path().join(".tadpole/bin/treepoold");
+        touch(&bin);
+        let plist = write_service_agent(&agents, &bin);
+        let text = std::fs::read_to_string(&plist).unwrap().replace(
+            "`tadpole` (Tadpole). Remove with `tadpole",
+            "`treepool` (Tadpole). Remove with `treepool",
+        ); // legacy-name: a plist written before the rename
+        std::fs::write(&plist, text).unwrap();
+        let i = gather_with(home.path(), None);
+        let why = i.service_agent_stale.expect("stale");
+        assert!(why.contains("old name"), "{why}");
+    }
+
+    #[test]
+    fn no_agent_installed_means_nothing_to_check() {
+        let (home, _agents) = agent_home();
+        let i = gather_with(home.path(), None);
+        assert_eq!((i.service_agent_stale, i.app_agent_stale), (None, None));
+    }
+
+    #[test]
+    fn a_plist_someone_else_wrote_is_not_ours_to_judge() {
+        let (home, agents) = agent_home();
+        std::fs::write(
+            agents.join(format!("{SERVICE_LABEL}.plist")),
+            "<plist><dict><key>ProgramArguments</key><array><string>/nope</string></array></dict></plist>",
+        )
+        .unwrap();
+        let i = gather_with(home.path(), None);
+        assert_eq!(i.service_agent_stale, None);
+    }
+
+    #[test]
+    fn a_login_agent_for_a_bundle_that_moved_is_stale() {
+        let (home, agents) = agent_home();
+        let bundle = app_login::bundle_path(home.path());
+        std::fs::create_dir_all(&bundle).unwrap();
+        let elsewhere = home.path().join("Apps/Tadpole.app");
+        std::fs::write(
+            agents.join(format!("{}.plist", launchd::APP_LABEL)),
+            launchd::app_plist(&elsewhere),
+        )
+        .unwrap();
+        let i = gather_with(home.path(), None);
+        let why = i.app_agent_stale.clone().expect("stale");
+        assert!(why.contains(&elsewhere.display().to_string()), "{why}");
+        assert!(steps(&i)
+            .iter()
+            .any(|s| s.id == "app_agent" && s.command == "tadpole app install-login"));
+        // Pointing at the installed bundle is fine.
+        std::fs::write(
+            agents.join(format!("{}.plist", launchd::APP_LABEL)),
+            launchd::app_plist(&bundle),
+        )
+        .unwrap();
+        assert_eq!(gather_with(home.path(), None).app_agent_stale, None);
+    }
+
+    #[test]
+    fn a_stale_service_agent_comes_before_the_start_step() {
+        let mut i = fine();
+        i.service_running = false;
+        i.service_agent_installed = true;
+        i.service_agent_stale = Some("points at /x, which is not there".into());
+        assert_eq!(ids(&i), ["service_agent", "service"]);
+        let text = render(&i, &steps(&i));
+        assert!(text.contains("tadpole service install"), "{text}");
     }
 }
