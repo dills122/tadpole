@@ -176,54 +176,13 @@ pub fn measure(trees: &[Tree], opts: &MeasureOptions) -> BTreeMap<String, SpaceS
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::CString;
+    use crate::space::testutil::{clone_path, noise, write_synced};
     use std::fs;
-    use std::io::Write;
-    use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
-    use tadpole_conformance::physical::{
-        cohort, volume_block_size, IsolatedVolume, REQUIRE_VOLUME_ENV,
-    };
-
-    fn noise(len: usize, seed: u64) -> Vec<u8> {
-        let mut x = seed | 1;
-        (0..len)
-            .map(|_| {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                (x >> 24) as u8
-            })
-            .collect()
-    }
-
-    fn write_synced(path: &Path, bytes: &[u8]) {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut f = fs::File::create(path).unwrap();
-        f.write_all(bytes).unwrap();
-        f.sync_all().unwrap();
-    }
-
-    fn clone_path(src: &Path, dst: &Path) {
-        fs::create_dir_all(dst.parent().unwrap()).unwrap();
-        let s = CString::new(src.as_os_str().as_bytes()).unwrap();
-        let d = CString::new(dst.as_os_str().as_bytes()).unwrap();
-        // SAFETY: valid NUL-terminated paths.
-        let rc = unsafe { libc::clonefile(s.as_ptr(), d.as_ptr(), 0) };
-        assert_eq!(rc, 0, "clonefile: {}", std::io::Error::last_os_error());
-    }
+    use tadpole_conformance::physical::{cohort, volume_block_size, IsolatedVolume};
 
     fn volume_or_skip(test: &str) -> Option<IsolatedVolume> {
-        match IsolatedVolume::create(128) {
-            Ok(v) => Some(v),
-            Err(e) => {
-                if std::env::var(REQUIRE_VOLUME_ENV).as_deref() == Ok("1") {
-                    panic!("{test}: isolated APFS image required but hdiutil failed: {e}");
-                }
-                eprintln!("SKIPPED {test}: cannot create isolated APFS image ({e}).");
-                None
-            }
-        }
+        crate::space::testutil::volume_or_skip(test, 128)
     }
 
     fn tree(id: &str, root: &Path) -> Tree {
