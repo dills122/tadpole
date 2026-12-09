@@ -288,7 +288,7 @@ pub fn status(r: &Value) -> String {
     ];
     if counts.get("unmanaged").and_then(Value::as_u64).unwrap_or(0) > 0 {
         out.push(
-            "  unmanaged = not Tadpole's to manage: a main checkout, a paused repository, or a worktree made before Tadpole was installed or before its repository was added. `treepool inventory` says which."
+            "  unmanaged = not Tadpole's to manage: a main checkout, a paused repository, or a worktree made before Tadpole was installed or before its repository was added. `tadpole inventory` says which."
             .into(),
         );
     }
@@ -316,7 +316,7 @@ pub fn status(r: &Value) -> String {
     out.join("\n")
 }
 
-/// The `treepool coverage` report: which launchers Tadpole saw, how worktrees are covered,
+/// The `tadpole coverage` report: which launchers Tadpole saw, how worktrees are covered,
 /// and what it handed to plain Git and why.
 pub fn coverage_report(r: &Value) -> String {
     let counts = r.get("counts").cloned().unwrap_or(Value::Null);
@@ -384,7 +384,7 @@ pub fn coverage_report(r: &Value) -> String {
         out.push("Missed worktrees:".into());
         out.extend(missed.iter().map(|m| format!("  - {m}")));
         out.push(
-            "  Missed means plain Git made it. Either the shim directory was not first on PATH (`treepool doctor` checks),\n  or the request used a form Tadpole leaves to Git, for example -q or --lock. Run the command with\n  TREEPOOL_GIT_SHIM_EXPLAIN=1 and the shim prints which.".into(),
+            "  Missed means plain Git made it. Either the shim directory was not first on PATH (`tadpole doctor` checks),\n  or the request used a form Tadpole leaves to Git, for example -q or --lock. Run the command with\n  TADPOLE_GIT_SHIM_EXPLAIN=1 and the shim prints which.".into(),
         );
     }
     out.join("\n")
@@ -446,7 +446,7 @@ pub fn inventory(
     legacy: &HashMap<String, &'static str>,
 ) -> String {
     if repos.is_empty() {
-        return "No repositories are enrolled yet. Run `treepool enroll` inside one.".into();
+        return "No repositories are enrolled yet. Run `tadpole enroll` inside one.".into();
     }
     let mut blocks = Vec::new();
     for repo in repos {
@@ -492,7 +492,7 @@ pub fn inventory(
                 .any(|w| space_view(w.get("space")) == SpaceView::NotMeasured)
             {
                 block.push(
-                    "  \"not measured\" means Tadpole has not measured that worktree's disk use. It is not 0 bytes.\n  `treepool-demo` measures the savings on a disposable copy."
+                    "  \"not measured\" means Tadpole has not measured that worktree's disk use. It is not 0 bytes.\n  `tadpole-demo` measures the savings on a disposable copy."
                         .into(),
                 );
             }

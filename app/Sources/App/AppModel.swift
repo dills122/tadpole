@@ -1,13 +1,13 @@
 import Foundation
 import Observation
-import TreepoolCleanup
-import TreepoolClient
-import TreepoolEnroll
-import TreepoolRemove
-import TreepoolRepos
-import TreepoolSettings
-import TreepoolSpace
-import TreepoolWorktrees
+import TadpoleCleanup
+import TadpoleClient
+import TadpoleEnroll
+import TadpoleRemove
+import TadpoleRepos
+import TadpoleSettings
+import TadpoleSpace
+import TadpoleWorktrees
 
 /// Connection state for the UI. Holds no business rules: it mirrors the client and the
 /// daemon's own status.

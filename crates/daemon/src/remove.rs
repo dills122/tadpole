@@ -96,7 +96,7 @@
 //! file open inside it. Processes of other users that libproc will not describe are not
 //! counted. A refused process of the caller's own uid still blocks, **unless** its
 //! executable path (`proc_pidpath`) is under the fixed system allow-list
-//! (`SYSTEM_EXE_PREFIXES` in `treepool_core::clone::idle`: `/System`, `/usr` except
+//! (`SYSTEM_EXE_PREFIXES` in `tadpole_core::clone::idle`: `/System`, `/usr` except
 //! `/usr/local`, `/sbin`, `/bin`, `/Library/Apple`); a permission-refused path held by such
 //! a system process is ignored the same way. If that path cannot be read or is anywhere
 //! else, the refusal blocks. Any other failure also blocks. The 30-day
@@ -117,19 +117,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use treepool_core::classify::activity::{
+use tadpole_core::classify::activity::{
     self, ActiveReason, Activity, Clock, InactivityPolicy, Observation, UnknownCause,
     DEFAULT_SETTLE,
 };
-use treepool_core::classify::groups::{
+use tadpole_core::classify::groups::{
     classify, Check, Classification, Evidence, LocalData, Presence, Protections,
 };
-use treepool_core::classify::merge::{self, MergeAssessment, MergeRequest, TargetSpec};
-use treepool_core::clone::idle::{self, Idle, IdlePolicy, UnknownReason};
-use treepool_core::git::{
+use tadpole_core::classify::merge::{self, MergeAssessment, MergeRequest, TargetSpec};
+use tadpole_core::clone::idle::{self, Idle, IdlePolicy, UnknownReason};
+use tadpole_core::git::{
     Git, Status, StatusEntry, StatusOptions, UntrackedMode, Worktree, WorktreeHead, REPO_ENV_VARS,
 };
-use treepool_core::types::CommitId;
+use tadpole_core::types::CommitId;
 
 /// How many paths of each kind a preview names. The total is always exact.
 const SHOWN: usize = 50;
@@ -769,7 +769,7 @@ impl<'a> Remover<'a> {
 /// in this module.
 /// The worktree's own last activity, from Git and the disk (`classify::observed`).
 fn activity_observed(git: &Git, wt: &Path) -> Option<i64> {
-    treepool_core::classify::observed::last_observed(git, wt)
+    tadpole_core::classify::observed::last_observed(git, wt)
 }
 
 fn remove_args(path: &Path) -> Vec<OsString> {
@@ -917,9 +917,9 @@ mod tests {
 
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use treepool_core::classify::activity::ManualClock;
-    use treepool_core::classify::groups::{Group, LocalItem, Protection, Reason};
-    use treepool_core::clone::idle::Busy;
+    use tadpole_core::classify::activity::ManualClock;
+    use tadpole_core::classify::groups::{Group, LocalItem, Protection, Reason};
+    use tadpole_core::clone::idle::Busy;
 
     const T0: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
@@ -1554,7 +1554,7 @@ mod tests {
     // ---- clean and settled: unreadable processes do not block (single removal only) ---
 
     use std::sync::Mutex;
-    use treepool_core::clone::idle::UnknownReason;
+    use tadpole_core::clone::idle::UnknownReason;
 
     /// What the strict policy and the lenient one answer, and every call made.
     struct Probe {

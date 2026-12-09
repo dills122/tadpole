@@ -1,8 +1,8 @@
 import SwiftUI
-import TreepoolClient
-import TreepoolEnroll
-import TreepoolRepos
-import TreepoolUI
+import TadpoleClient
+import TadpoleEnroll
+import TadpoleRepos
+import TadpoleUI
 
 /// Title and buttons of the force sheet for each state (docs/design/app-ui.md 4.6.6). Pure. Force Remove
 /// is red, never answers Return, and stays disabled until the exact path is typed (`canConfirm` is

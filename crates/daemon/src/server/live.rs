@@ -6,7 +6,7 @@
 //! 1. **The reconcile loop** ([`crate::reconcile::Reconciler::spawn`]): a full pass over
 //!    every registered repository on a timer, plus a pass limited to the repositories a
 //!    hint names. After each pass the coverage item's [`apply_pass`] turns what reconcile
-//!    saw into coverage (the `treepool-managed` marker the clone backend writes is the
+//!    saw into coverage (the `tadpole-managed` marker the clone backend writes is the
 //!    evidence for `managed`; see `docs/gates/evidence/daemon-live.md`), and subscribers
 //!    are told what changed. So a worktree the shim made shows up in `worktrees.list` and
 //!    `diagnostics.status` without a pause and resume.
@@ -29,8 +29,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use treepool_core::git::Git;
-use treepool_core::types::{Coverage, RepoId};
+use tadpole_core::git::Git;
+use tadpole_core::types::{Coverage, RepoId};
 
 use super::repos::now_secs;
 use super::{lock, Hub, Server, Topic};
@@ -62,12 +62,12 @@ fn refresh_adoption(reg: &Registry, observed: &Mutex<Observed>) {
     match delta {
         Ok(d) if d == crate::adopt::Delta::default() => {}
         Ok(d) => eprintln!(
-            "treepoold: existing worktrees (re-share is off): {} new, {} changed, {} gone",
+            "tadpoled: existing worktrees (re-share is off): {} new, {} changed, {} gone",
             d.added.len(),
             d.changed.len(),
             d.gone.len()
         ),
-        Err(e) => eprintln!("treepoold: adoption report: {e}"),
+        Err(e) => eprintln!("tadpoled: adoption report: {e}"),
     }
 }
 
@@ -282,7 +282,7 @@ fn announce(hub: &Mutex<Hub>, report: &PassReport, events: &[WtEvent]) {
     }
 }
 
-/// Collect Treepool's own bookkeeping for worktrees that left Git (item 5.4). Runs after a
+/// Collect Tadpole's own bookkeeping for worktrees that left Git (item 5.4). Runs after a
 /// pass, for the rows that pass dropped. The collector looks again at Git and the disk and
 /// touches no directory, branch or registry row; a path that is still there, a volume that
 /// is away, or a registration Git may have pruned collects nothing.
@@ -314,9 +314,9 @@ fn collect_removed(reg: &mut Registry, report: &PassReport, collector: &Collecto
             match collector.collect(reg, &outcome.repo, &req) {
                 Ok(Collected::Collected {
                     pending_adoption: true,
-                }) => eprintln!("treepoold: collected a pending adoption for a removed worktree"),
+                }) => eprintln!("tadpoled: collected a pending adoption for a removed worktree"),
                 Ok(_) => {}
-                Err(e) => eprintln!("treepoold: collection: {e}"),
+                Err(e) => eprintln!("tadpoled: collection: {e}"),
             }
         }
     }
@@ -338,7 +338,7 @@ fn poll_spools(
             .map(|r| (r.id, r.common_dir))
             .collect(),
         Err(e) => {
-            eprintln!("treepoold: spool poll skipped: {e}");
+            eprintln!("tadpoled: spool poll skipped: {e}");
             return Vec::new();
         }
     };
@@ -348,7 +348,7 @@ fn poll_spools(
         let poll = reader.poll(&common_dir);
         if poll.skipped > 0 {
             eprintln!(
-                "treepoold: {} spool line(s) not understood in {}",
+                "tadpoled: {} spool line(s) not understood in {}",
                 poll.skipped,
                 common_dir.display()
             );
@@ -402,7 +402,7 @@ impl Server {
                 let events = {
                     let mut reg = lock(&registry);
                     if let Err(e) = apply_pass(&mut reg, report) {
-                        eprintln!("treepoold: coverage: {e}");
+                        eprintln!("tadpoled: coverage: {e}");
                     }
                     collect_removed(&mut reg, report, &collector);
                     // After coverage is applied, so the report sees what this pass settled.

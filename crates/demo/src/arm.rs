@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use treepool_conformance::clone_arm::{AddResult, CloneArm};
-use treepool_conformance::fixtures::ScratchDir;
-use treepool_conformance::oracle::{self, Snapshot};
-use treepool_conformance::physical::{self, IsolatedVolume};
-use treepool_core::clone::backend::CreateOptions;
-use treepool_core::types::{CommitId, CreateRequest, RepoId, Target};
+use tadpole_conformance::clone_arm::{AddResult, CloneArm};
+use tadpole_conformance::fixtures::ScratchDir;
+use tadpole_conformance::oracle::{self, Snapshot};
+use tadpole_conformance::physical::{self, IsolatedVolume};
+use tadpole_core::clone::backend::CreateOptions;
+use tadpole_core::types::{CommitId, CreateRequest, RepoId, Target};
 
 use crate::gitcmd::PlainGit;
 use crate::source::Source;
@@ -99,7 +99,7 @@ pub fn remove_dir_if_unmounted(mount: &Path, dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let ours = dir
         .file_name()
-        .is_some_and(|n| n.to_string_lossy().starts_with("treepool-volume-"))
+        .is_some_and(|n| n.to_string_lossy().starts_with("tadpole-volume-"))
         && mount == dir.join("mnt");
     if !ours || !dir.exists() {
         return false;

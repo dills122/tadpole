@@ -51,7 +51,7 @@ impl DepsKey {
     /// fixed order, every value JSON-escaped. Changing any component changes this text.
     pub fn canonical(&self) -> String {
         let s = |v: &str| serde_json::to_string(v).expect("a string always serializes");
-        let mut out = String::from("treepool-deps-key/1\n");
+        let mut out = String::from("treepool-deps-key/1\n"); // legacy-name: hash domain, changing it invalidates every seed on disk
         let mut line = |k: &str, v: String| {
             out.push_str(k);
             out.push('=');

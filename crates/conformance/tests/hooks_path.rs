@@ -9,8 +9,8 @@
 
 use std::path::Path;
 
-use treepool_conformance::clone_arm::CloneArm;
-use treepool_conformance::parity::{run_parity, ParityCase};
+use tadpole_conformance::clone_arm::CloneArm;
+use tadpole_conformance::parity::{run_parity, ParityCase};
 
 fn trace() -> ParityCase {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("traces/parity/hooks-path.toml");

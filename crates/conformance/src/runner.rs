@@ -34,8 +34,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use serde::Deserialize;
-use treepool_core::backend::{JournalReader, StorageBackend};
-use treepool_core::types::{
+use tadpole_core::backend::{JournalReader, StorageBackend};
+use tadpole_core::types::{
     BackendError, BackendId, Candidate, Capability, CommitId, Coverage, CreateOutcome,
     CreateRequest, Expectation, ReclaimEstimate, RecoveryReport, ReleaseReport, RepoId,
     ReshareOutcome, SkipReason, Support, Target, Unmeasurable, ViewHandle, ViewReport, VolumeId,
@@ -515,7 +515,7 @@ impl Arm {
                 let target = self.wt.join(path);
                 make_parent(&target)?;
                 let mode = mode.as_deref().and_then(parse_mode).unwrap_or(0o644);
-                let tmp = target.with_extension("treepool-save-tmp");
+                let tmp = target.with_extension("tadpole-save-tmp");
                 let write = || -> std::io::Result<()> {
                     let mut f = fs::OpenOptions::new()
                         .write(true)
@@ -800,9 +800,9 @@ fn run_git(
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true")
         .env("GIT_PAGER", "cat")
-        .env("GIT_AUTHOR_NAME", "Treepool Runner")
+        .env("GIT_AUTHOR_NAME", "Tadpole Runner")
         .env("GIT_AUTHOR_EMAIL", "runner@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Treepool Runner")
+        .env("GIT_COMMITTER_NAME", "Tadpole Runner")
         .env("GIT_COMMITTER_EMAIL", "runner@example.invalid")
         .env("GIT_AUTHOR_DATE", &stamp)
         .env("GIT_COMMITTER_DATE", &stamp)
@@ -943,8 +943,8 @@ impl StorageBackend for PlainGit {
 mod tests {
     use super::*;
     use std::path::Path;
-    use treepool_core::backend::{MockBackend, StorageBackend};
-    use treepool_core::types::{CreateRequest, ViewHandle};
+    use tadpole_core::backend::{MockBackend, StorageBackend};
+    use tadpole_core::types::{CreateRequest, ViewHandle};
 
     #[test]
     fn bundled_traces_parse() {
@@ -1048,19 +1048,19 @@ mod tests {
     struct Tampering(PlainGit);
 
     impl StorageBackend for Tampering {
-        fn id(&self) -> treepool_core::types::BackendId {
-            treepool_core::types::BackendId::new("tampering")
+        fn id(&self) -> tadpole_core::types::BackendId {
+            tadpole_core::types::BackendId::new("tampering")
         }
         fn probe(
             &self,
             v: &Path,
-        ) -> Result<treepool_core::types::Capability, treepool_core::types::BackendError> {
+        ) -> Result<tadpole_core::types::Capability, tadpole_core::types::BackendError> {
             self.0.probe(v)
         }
         fn create_view(
             &self,
             req: &CreateRequest,
-        ) -> Result<CreateOutcome, treepool_core::types::BackendError> {
+        ) -> Result<CreateOutcome, tadpole_core::types::BackendError> {
             let h = self.0.create_view(req)?;
             std::fs::write(req.worktree_path.join("stray.txt"), b"x").unwrap();
             Ok(h)
@@ -1068,42 +1068,41 @@ mod tests {
         fn inspect(
             &self,
             v: &ViewHandle,
-        ) -> Result<treepool_core::types::ViewReport, treepool_core::types::BackendError> {
+        ) -> Result<tadpole_core::types::ViewReport, tadpole_core::types::BackendError> {
             self.0.inspect(v)
         }
         fn reshare_candidates(
             &self,
             v: &ViewHandle,
-        ) -> Result<Vec<treepool_core::types::Candidate>, treepool_core::types::BackendError>
+        ) -> Result<Vec<tadpole_core::types::Candidate>, tadpole_core::types::BackendError>
         {
             self.0.reshare_candidates(v)
         }
         fn reshare(
             &self,
-            c: &treepool_core::types::Candidate,
-            e: &treepool_core::types::Expectation,
-        ) -> Result<treepool_core::types::ReshareOutcome, treepool_core::types::BackendError>
+            c: &tadpole_core::types::Candidate,
+            e: &tadpole_core::types::Expectation,
+        ) -> Result<tadpole_core::types::ReshareOutcome, tadpole_core::types::BackendError>
         {
             self.0.reshare(c, e)
         }
         fn estimate_reclaim(
             &self,
             v: &ViewHandle,
-        ) -> Result<treepool_core::types::ReclaimEstimate, treepool_core::types::BackendError>
+        ) -> Result<tadpole_core::types::ReclaimEstimate, tadpole_core::types::BackendError>
         {
             self.0.estimate_reclaim(v)
         }
         fn release(
             &self,
             v: &ViewHandle,
-        ) -> Result<treepool_core::types::ReleaseReport, treepool_core::types::BackendError>
-        {
+        ) -> Result<tadpole_core::types::ReleaseReport, tadpole_core::types::BackendError> {
             self.0.release(v)
         }
         fn recover(
             &self,
-            j: &dyn treepool_core::backend::JournalReader,
-        ) -> Result<treepool_core::types::RecoveryReport, treepool_core::types::BackendError>
+            j: &dyn tadpole_core::backend::JournalReader,
+        ) -> Result<tadpole_core::types::RecoveryReport, tadpole_core::types::BackendError>
         {
             self.0.recover(j)
         }

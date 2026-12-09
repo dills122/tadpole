@@ -1,0 +1,68 @@
+import XCTest
+import TadpoleClient
+import TadpoleUI
+@testable import TadpoleRemove
+
+/// UI-7: the force sheet. Its red button stays disabled until the exact path is typed, never answers
+/// Return, has no keyboard shortcut, and the sheet is the wide one. The model tests that say the same of
+/// `canConfirm` are unchanged; these say it of the button.
+@MainActor
+final class ForceSheetSpecTests: XCTestCase {
+    func opened() async throws -> (ForceRemoveModel, FakeForce) {
+        let p = try FakeForce()
+        let m = ForceRemoveModel(performer: p)
+        await m.open(worktreeId: "wt_feat01")
+        return (m, p)
+    }
+
+    func confirm(_ spec: SheetSpec) throws -> SheetButtonSpec {
+        try XCTUnwrap(spec.buttons.first { $0.id == "confirm" })
+    }
+
+    func testForceRemoveStaysDisabledUntilTheExactPathIsTyped() async throws {
+        let (m, _) = try await opened()
+        for wrong in ["", "yes", "force", reviewedPath + " ", reviewedPath + "/", String(reviewedPath.dropLast()), reviewedPath.uppercased()] {
+            m.typed = wrong
+            let spec = ForceRemoveSheet.spec(phase: m.phase, canConfirm: m.canConfirm)
+            XCTAssertFalse(try confirm(spec).isEnabled, "typed \(wrong.debugDescription)")
+        }
+        m.typed = reviewedPath
+        XCTAssertTrue(try confirm(ForceRemoveSheet.spec(phase: m.phase, canConfirm: m.canConfirm)).isEnabled)
+    }
+
+    func testTheForceButtonIsRedNeverReturnAndHasTheVerbForItsName() async throws {
+        let (m, _) = try await opened()
+        m.typed = reviewedPath
+        let spec = ForceRemoveSheet.spec(phase: m.phase, canConfirm: m.canConfirm)
+        let button = try confirm(spec)
+        XCTAssertEqual(button.kind, .destructive)
+        XCTAssertFalse(button.answersReturn, "even with the exact path typed, Return does not force remove")
+        XCTAssertEqual(button.title, "Force Remove")
+        XCTAssertTrue(spec.followsTheRules)
+        XCTAssertTrue(spec.isWarning, "a red header")
+        XCTAssertFalse(spec.buttons.contains { $0.answersReturn })
+        XCTAssertTrue(try XCTUnwrap(spec.buttons.first { $0.id == "cancel" }).answersEscape)
+    }
+
+    func testTheTitleNamesThePathBeingForceRemoved() async throws {
+        let (m, _) = try await opened()
+        XCTAssertTrue(ForceRemoveSheet.spec(phase: m.phase, canConfirm: false).title.contains(reviewedPath))
+    }
+
+    func testThePreviewCanBeCancelledAndTheRemovalCannot() {
+        XCTAssertEqual(ForceRemoveSheet.spec(phase: .previewing, canConfirm: false).buttons.map(\.id), ["cancel"])
+        let removing = ForceRemoveSheet.spec(phase: .removing, canConfirm: true)
+        XCTAssertFalse(try XCTUnwrap(removing.buttons.first).isEnabled)
+    }
+
+    func testEveryStateFollowsTheRulesAndThereIsNoShortcutForForceRemove() async throws {
+        let (m, _) = try await opened()
+        guard case .reviewing(let review) = m.phase else { return XCTFail("\(m.phase)") }
+        for phase in [ForceRemoveModel.Phase.closed, .previewing, .reviewing(review), .removing, .finished(.failed("no")), .finished(.done("ok"))] {
+            for can in [true, false] {
+                XCTAssertTrue(ForceRemoveSheet.spec(phase: phase, canConfirm: can).followsTheRules, "\(phase)")
+            }
+        }
+        XCTAssertEqual(ForceRemoveSheet.width, 560)
+    }
+}

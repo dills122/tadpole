@@ -775,6 +775,72 @@ dependencies = [
 ]
 
 [[package]]
+name = "tadpole-cli"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "tadpole-core",
+ "tempfile",
+]
+
+[[package]]
+name = "tadpole-conformance"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tadpole-core",
+ "toml",
+]
+
+[[package]]
+name = "tadpole-core"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "tadpole-conformance",
+ "tempfile",
+]
+
+[[package]]
+name = "tadpole-daemon"
+version = "0.0.0"
+dependencies = [
+ "jsonschema",
+ "libc",
+ "rusqlite",
+ "serde_json",
+ "tadpole-conformance",
+ "tadpole-core",
+ "tempfile",
+]
+
+[[package]]
+name = "tadpole-demo"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "tadpole-conformance",
+ "tadpole-core",
+]
+
+[[package]]
+name = "tadpole-git-shim"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "tadpole-conformance",
+ "tadpole-core",
+ "tempfile",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -847,72 +913,6 @@ name = "toml_write"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
-
-[[package]]
-name = "treepool-cli"
-version = "0.0.0"
-dependencies = [
- "serde_json",
- "tempfile",
- "treepool-core",
-]
-
-[[package]]
-name = "treepool-conformance"
-version = "0.0.0"
-dependencies = [
- "libc",
- "serde",
- "serde_json",
- "toml",
- "treepool-core",
-]
-
-[[package]]
-name = "treepool-core"
-version = "0.0.0"
-dependencies = [
- "libc",
- "serde_json",
- "sha1",
- "sha2",
- "tempfile",
- "treepool-conformance",
-]
-
-[[package]]
-name = "treepool-daemon"
-version = "0.0.0"
-dependencies = [
- "jsonschema",
- "libc",
- "rusqlite",
- "serde_json",
- "tempfile",
- "treepool-conformance",
- "treepool-core",
-]
-
-[[package]]
-name = "treepool-demo"
-version = "0.0.0"
-dependencies = [
- "libc",
- "serde_json",
- "treepool-conformance",
- "treepool-core",
-]
-
-[[package]]
-name = "treepool-git-shim"
-version = "0.0.0"
-dependencies = [
- "libc",
- "serde_json",
- "tempfile",
- "treepool-conformance",
- "treepool-core",
-]
 
 [[package]]
 name = "typenum"

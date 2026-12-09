@@ -45,16 +45,16 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use serde::Deserialize;
-use treepool_core::clone::backend::CreateOptions;
-use treepool_core::clone::eligibility::AddFlags;
-use treepool_core::types::{CommitId, CreateRequest, RepoId, Target, ViewHandle};
+use tadpole_core::clone::backend::CreateOptions;
+use tadpole_core::clone::eligibility::AddFlags;
+use tadpole_core::types::{CommitId, CreateRequest, RepoId, Target, ViewHandle};
 
 use crate::clone_arm::{AddResult, CloneArm, Decided};
 use crate::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
 use crate::oracle::{self, Snapshot};
 use crate::physical;
 use crate::runner::{FixtureName, PlainGit, ScaleName, Side, StepOutcome};
-use treepool_core::backend::StorageBackend;
+use tadpole_core::backend::StorageBackend;
 
 /// 2026-01-01T00:00:00Z, the fixture clock origin. Step `n` runs at
 /// `BASE_EPOCH + 60 * (tick base + n)`.
@@ -722,7 +722,7 @@ impl Arm {
                 let target = dir.join(path);
                 make_parent(&target)?;
                 let mode = mode.as_deref().and_then(parse_mode).unwrap_or(0o644);
-                let tmp = target.with_extension("treepool-save-tmp");
+                let tmp = target.with_extension("tadpole-save-tmp");
                 let write = || -> std::io::Result<()> {
                     let mut f = fs::OpenOptions::new()
                         .write(true)
@@ -1474,7 +1474,7 @@ fn differing(tree: &str, a: &Snapshot, b: &Snapshot) -> Vec<String> {
 /// the branch it is on. Reflog lines are compared as old id, new id and message
 /// (the identity and the time on them are the machine's, not Git's logic).
 ///
-/// Tadpole's own `treepool-managed` marker is left out: it is the one entry the
+/// Tadpole's own `tadpole-managed` marker is left out: it is the one entry the
 /// clone path adds on purpose (issue #164, F5).
 #[derive(Debug, PartialEq, Eq)]
 struct Bookkeeping {
@@ -1486,7 +1486,7 @@ struct Bookkeeping {
 }
 
 /// Tadpole's marker file in a worktree's administrative directory.
-const MANAGED_MARKER: &str = "treepool-managed";
+const MANAGED_MARKER: &str = "tadpole-managed";
 
 fn bookkeeping(wt: &Path) -> Result<Bookkeeping, String> {
     let link = fs::read_to_string(wt.join(".git")).map_err(|e| format!("read .git: {e}"))?;
@@ -1629,9 +1629,9 @@ fn run_git(cwd: &Path, home: &Path, tick: u64, args: &[String]) -> Result<Output
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true")
         .env("GIT_PAGER", "cat")
-        .env("GIT_AUTHOR_NAME", "Treepool Runner")
+        .env("GIT_AUTHOR_NAME", "Tadpole Runner")
         .env("GIT_AUTHOR_EMAIL", "runner@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Treepool Runner")
+        .env("GIT_COMMITTER_NAME", "Tadpole Runner")
         .env("GIT_COMMITTER_EMAIL", "runner@example.invalid")
         .env("GIT_AUTHOR_DATE", &stamp)
         .env("GIT_COMMITTER_DATE", &stamp)

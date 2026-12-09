@@ -13,7 +13,7 @@
 //!
 //! ```text
 //! TREEPOOL_E1_OUT=docs/gates/data/e1 \
-//!   cargo test --release -p treepool-conformance --test latency record_e1 -- --ignored --nocapture --test-threads=1
+//!   cargo test --release -p tadpole-conformance --test latency record_e1 -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! Timing rule: this machine is shared. Before every timed pair the 1-minute
@@ -31,14 +31,14 @@ use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use treepool_conformance::fixtures::ScratchDir;
-use treepool_conformance::physical::IsolatedVolume;
-use treepool_conformance::runner::PlainGit;
-use treepool_conformance::swarm::GitEnv;
-use treepool_core::backend::StorageBackend;
-use treepool_core::clone::backend::{CloneBackend, PathRepoResolver};
-use treepool_core::git::Git;
-use treepool_core::types::{CommitId, CreateOutcome, CreateRequest, RepoId, Target};
+use tadpole_conformance::fixtures::ScratchDir;
+use tadpole_conformance::physical::IsolatedVolume;
+use tadpole_conformance::runner::PlainGit;
+use tadpole_conformance::swarm::GitEnv;
+use tadpole_core::backend::StorageBackend;
+use tadpole_core::clone::backend::{CloneBackend, PathRepoResolver};
+use tadpole_core::git::Git;
+use tadpole_core::types::{CommitId, CreateOutcome, CreateRequest, RepoId, Target};
 
 // ---------------------------------------------------------------------------
 // Load gate (timing rule)
@@ -1209,7 +1209,7 @@ mod native {
 // ---------------------------------------------------------------------------
 //
 // Three views of one creation, none of which edits `backend.rs`:
-//   1. a journal timeline: the file `<repo>/.git/treepool/journal.log` gains a
+//   1. a journal timeline: the file `<repo>/.git/tadpole/journal.log` gains a
 //      line at every step boundary; a poller stamps each line when it appears;
 //   2. a git timeline: a stand-in `git` ([`GIT_WRAPPER_C`]) stamps every Git
 //      process the backend starts;
@@ -1362,7 +1362,7 @@ fn profile_once(
     }
     let backend =
         CloneBackend::new(Arc::new(PathRepoResolver::with_git(git.clone()))).with_git(git);
-    let journal = rig.root.join(".git/treepool/journal.log");
+    let journal = rig.root.join(".git/tadpole/journal.log");
     // SAFETY: sync takes no arguments.
     unsafe { libc::sync() };
     let load_before = load1();
@@ -1952,7 +1952,7 @@ fn trusted_clone_of_a_dirty_source_never_returns_dirty_bytes_as_the_committed_bl
 // It is a model of the backend, not the backend: the residual against the
 // end-to-end run is reported with it.
 
-use treepool_core::clone::primitive::{clone_file, BlobExpect, Dir, Oid};
+use tadpole_core::clone::primitive::{clone_file, BlobExpect, Dir, Oid};
 
 #[derive(Debug, Clone)]
 struct TrackedFile {

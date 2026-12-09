@@ -33,7 +33,7 @@
 //! ```text
 //! TREEPOOL_G1E_OUT=$PWD/docs/gates/data/g1e-swift-jvm/swift \
 //! TREEPOOL_G1E_PRIVATE=/outside/git/private \
-//!   cargo test --release -p treepool-conformance --test g1e_swift record_g1e_swift_preflight -- --ignored --nocapture --test-threads=1
+//!   cargo test --release -p tadpole-conformance --test g1e_swift record_g1e_swift_preflight -- --ignored --nocapture --test-threads=1
 //! ... record_g1e_swift   (3 pairs, one run)
 //! ```
 
@@ -49,13 +49,13 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use treepool_conformance::clone_arm::{AddResult, CloneArm};
-use treepool_conformance::physical::{cohort, IsolatedVolume};
-use treepool_conformance::runner::PlainGit;
-use treepool_conformance::swarm::ArmOrder;
-use treepool_core::backend::StorageBackend;
-use treepool_core::clone::backend::CreateOptions;
-use treepool_core::types::{CommitId, CreateOutcome, CreateRequest, RepoId, Target};
+use tadpole_conformance::clone_arm::{AddResult, CloneArm};
+use tadpole_conformance::physical::{cohort, IsolatedVolume};
+use tadpole_conformance::runner::PlainGit;
+use tadpole_conformance::swarm::ArmOrder;
+use tadpole_core::backend::StorageBackend;
+use tadpole_core::clone::backend::CreateOptions;
+use tadpole_core::types::{CommitId, CreateOutcome, CreateRequest, RepoId, Target};
 
 const MIB: u64 = 1024 * 1024;
 /// The pre-registered S-1 line: advice is worth showing above this many bytes
@@ -584,9 +584,9 @@ fn git_run(home: &Path, cwd: &Path, args: &[&str]) -> Result<String, String> {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true")
         .env("GIT_PAGER", "cat")
-        .env("GIT_AUTHOR_NAME", "Treepool G1d")
+        .env("GIT_AUTHOR_NAME", "Tadpole G1d")
         .env("GIT_AUTHOR_EMAIL", "g1d@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Treepool G1d")
+        .env("GIT_COMMITTER_NAME", "Tadpole G1d")
         .env("GIT_COMMITTER_EMAIL", "g1d@example.invalid")
         .stdin(Stdio::null())
         .output()

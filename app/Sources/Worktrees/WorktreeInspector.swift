@@ -1,6 +1,6 @@
 import SwiftUI
-import TreepoolClient
-import TreepoolUI
+import TadpoleClient
+import TadpoleUI
 
 /// The inspector of the selected worktree (docs/design/app-ui.md 4.6.3): its details as a labelled
 /// list with selectable text (`WorktreesPresentation.Detail`, unchanged), then Reveal in Finder,

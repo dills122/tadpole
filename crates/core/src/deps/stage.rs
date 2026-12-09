@@ -1,7 +1,7 @@
 //! The store's directories, its lock, stage directories and the sweep (design 4.1).
 //!
 //! ```text
-//! <git common dir>/treepool/deps/
+//! <git common dir>/tadpole/deps/
 //!   seeds/<key>/{tree,marker.json}   a seed; complete only when marker.json exists
 //!   seeds/<key>.partial/             a capture in progress or killed
 //!   seeds/<key>.used                 empty file; its mtime is the last use (for eviction)
@@ -37,10 +37,10 @@ pub struct Store {
 }
 
 impl Store {
-    /// The store under `<common_git_dir>/treepool/deps`. Nothing is created.
+    /// The store under `<common_git_dir>/tadpole/deps`. Nothing is created.
     pub fn new(common_git_dir: &Path) -> Self {
         Store {
-            root: common_git_dir.join("treepool").join("deps"),
+            root: common_git_dir.join("tadpole").join("deps"),
         }
     }
 
@@ -69,7 +69,7 @@ impl Store {
         self.seeds().join(format!("{key_hex}.used"))
     }
 
-    /// Creates the directories (mode `0700`). Refuses a `deps` or `treepool` directory that is
+    /// Creates the directories (mode `0700`). Refuses a `deps` or `tadpole` directory that is
     /// a symlink: the store must be the real directory inside the Git directory.
     pub fn ensure(&self) -> io::Result<()> {
         for d in [self.root.parent().expect("has a parent"), &self.root] {

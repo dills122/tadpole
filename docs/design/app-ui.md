@@ -1,3 +1,5 @@
+> **Names note (2026-12-08, R1).** Product, program, crate and file names in this document are as of its date. The product, the programs and the crates are now called Tadpole (`tadpole`, `tadpoled`, `tadpole-*`); the current names are in [naming.md](../naming.md).
+
 # Tadpole app UI: how to build it properly
 
 2026-12-08 · worker treepool-149 · **a design proposal, not a decision and not a build: no app code is changed** · ordered by the owner on 2026-12-08 after the first real look at the tray app ([issue #223](https://github.com/dills122/tadpole/issues/223), [U62](app-ui-sources.md)) · sources: [app-ui-sources.md](app-ui-sources.md) (IDs `U1` to `U63`, local to these two files)
@@ -42,7 +44,7 @@ Build **a small summary popover plus a resizable main window** (option B in sect
 | Text | `.body` and `.callout` for titles; `.caption` and `.caption2` for most facts, warnings and explanations | `ReposView.swift`, `WorktreesView.swift`, `SpaceView.swift`, `CleanupView.swift` |
 | Lists | `ForEach` in a `VStack` inside the `ScrollView`: no sorting, no search, no columns, one `DisclosureGroup` per worktree | `WorktreesView.swift` |
 | Destructive steps | rendered inline inside the popover (remove, force remove with a typed path, cleanup review) | `RemoveViews.swift`, `CleanupView.swift` |
-| Activation | `setActivationPolicy(.accessory)` in code; no Info.plist yet (SwiftPM executable), so no `LSUIElement` | [`TreepoolMenuBarMain.swift`](../../app/Sources/App/Main/TreepoolMenuBarMain.swift) |
+| Activation | `setActivationPolicy(.accessory)` in code; no Info.plist yet (SwiftPM executable), so no `LSUIElement` | [`TreepoolMenuBarMain.swift`](../../app/Sources/App/Main/TadpoleMenuBarMain.swift) |
 | Open defect | the repository list can render as an empty strip in the real window; cause [inferred], fix (`BoundedScroll`) in flight | [#223](https://github.com/dills122/tadpole/issues/223) |
 | What nobody has seen | no worker could screenshot or click the menu bar window; the screens "were built and their tests pass, but nobody has yet clicked through them" | [usability pass 1](../usability/pass-1.md), [alpha gap 6](../alpha.md) |
 

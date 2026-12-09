@@ -1,5 +1,5 @@
 import Foundation
-import TreepoolClient
+import TadpoleClient
 
 /// How strongly a status draws the eye. The colour is the system colour named in
 /// docs/design/app-ui.md 4.4; it is never the only cue (words always, a symbol for any colour).

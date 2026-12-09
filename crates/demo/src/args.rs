@@ -1,4 +1,4 @@
-//! Command line for `treepool-demo`. No dependencies: the surface is tiny.
+//! Command line for `tadpole-demo`. No dependencies: the surface is tiny.
 
 use std::ffi::OsString;
 
@@ -15,7 +15,7 @@ pub const USAGE: &str = "\
 Tadpole savings demo
 
 USAGE
-    treepool-demo <source-repo> [--worktrees N] [--keep] [--json]
+    tadpole-demo <source-repo> [--worktrees N] [--keep] [--json]
                   [--allow-dirty] [--no-image]
 
 Makes a disposable copy of <source-repo>, creates N worktrees with plain Git

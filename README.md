@@ -33,26 +33,26 @@ All numbers come from one Apple-silicon Mac and disposable copies of real reposi
 **Early alpha, macOS on Apple silicon, built from source.** The maintainers use it on this repository's own worktrees: Orchestrator's `git worktree add` goes through the shim, and the [dogfood trial](docs/usability/dogfood-trial-1.md) passed (every Git command in the normal worker flow matched plain Git). A [passthrough check](docs/usability/passthrough-1.md) compared 3,926 command pairs against plain Git: no blocking difference, and every difference is listed and accounted for.
 
 - **Git is the source of truth and plain Git is the test oracle.** Every behaviour is compared with what Git alone would do; any doubt hands the whole job to plain Git.
-- **One switch goes back.** `treepool pause` sends the next worktree to plain Git; `treepool release` lets go of a repository. Existing worktrees are ordinary files either way.
+- **One switch goes back.** `tadpole pause` sends the next worktree to plain Git; `tadpole release` lets go of a repository. Existing worktrees are ordinary files either way.
 - **Known problems:** a creation failed once in about 12 shim creations during the trial and left a half-built worktree ([#262](https://github.com/dills122/tadpole/issues/262), being diagnosed); repositories with Git hooks, submodules or filters get plain Git and no sharing ([#183](https://github.com/dills122/tadpole/issues/183)).
 - **Not there yet:** an installer or notarized app ([#177](https://github.com/dills122/tadpole/issues/177), [#230](https://github.com/dills122/tadpole/issues/230)), starting again after a reboot ([#214](https://github.com/dills122/tadpole/issues/214)), and Linux or Windows (APFS only, by design). The open items are in the [Alpha polish milestone](https://github.com/dills122/tadpole/milestone/1).
 
 ## Quick start
 
-Needs macOS on APFS, Rust (`rustup` picks the pinned version) and Xcode with Swift for the app. The programs are still named `treepool` (the product name is Tadpole). Try it on a throwaway copy first: the [10-minute guide](docs/alpha.md#try-it-in-10-minutes) does exactly that, and its last step removes everything.
+Needs macOS on APFS, Rust (`rustup` picks the pinned version) and Xcode with Swift for the app. Try it on a throwaway copy first: the [10-minute guide](docs/alpha.md#try-it-in-10-minutes) does exactly that, and its last step removes everything.
 
 ```sh
 git clone https://github.com/dills122/tadpole.git && cd tadpole
-cargo build --release -p treepool-cli -p treepool-daemon -p treepool-git-shim   # about a minute
+cargo build --release -p tadpole-cli -p tadpole-daemon -p tadpole-git-shim   # about a minute
 export TP="$PWD/target/release"
-"$TP/treepool" service start                            # background service, no launchd or login item
-"$TP/treepool" shim install --dir ~/.tadpole/shimbin    # copies the git shim there and pins the real Git
+"$TP/tadpole" service start                            # background service, no launchd or login item
+"$TP/tadpole" shim install --dir ~/.tadpole/shimbin    # copies the git shim there and pins the real Git
 export PATH="$HOME/.tadpole/shimbin:$PATH"              # this shell only; never put target/release on PATH
-"$TP/treepool" enroll /path/to/your/repo                # then, inside it: git worktree add -b try ../try
+"$TP/tadpole" enroll /path/to/your/repo                # then, inside it: git worktree add -b try ../try
 scripts/make-app-bundle.sh && open ~/.tadpole/Tadpole.app   # the menu bar app, ad hoc signed, this Mac only
 ```
 
-Check with `treepool inventory` (new worktrees show as `managed`), `treepool coverage` and `treepool doctor`. Switch off with `treepool pause`. The full steps, every gap and what to report are in the [alpha guide](docs/alpha.md). To see the saving on a disposable copy, run `treepool-demo` ([demo](docs/demo.md)).
+Check with `tadpole inventory` (new worktrees show as `managed`), `tadpole coverage` and `tadpole doctor`. Switch off with `tadpole pause`. The full steps, every gap and what to report are in the [alpha guide](docs/alpha.md). To see the saving on a disposable copy, run `tadpole-demo` ([demo](docs/demo.md)).
 
 ## How it works
 

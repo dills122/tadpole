@@ -1,7 +1,7 @@
 //! Release a repository from the app (backlog item 2.9, scenario S9, leave half).
 //!
 //! Leaving gives the repository back to plain Git. It **never touches a worktree**: no
-//! file in a worktree or in the Git directory (outside Tadpole's own `treepool/` state
+//! file in a worktree or in the Git directory (outside Tadpole's own `tadpole/` state
 //! directory) is read, written, moved or deleted, so the index, staged, unstaged, ignored
 //! and untracked content are byte-for-byte what they were. What changes:
 //!
@@ -9,7 +9,7 @@
 //!    (the marker is never left on `enabled`; a missing marker means the same);
 //! 2. the repository's registry rows go;
 //! 3. only when the owner asked to purge: Tadpole's own state directory
-//!    `<git common dir>/treepool` is removed, with the same guards as `treepool release
+//!    `<git common dir>/tadpole` is removed, with the same guards as `tadpole release
 //!    --purge` in the CLI (an unfinished operation, or kept copies of files in
 //!    `conflicts/` or `swap/`, block it).
 //!
@@ -19,7 +19,7 @@
 //! repository is released is reported, not rolled back.
 //!
 //! **Busy.** Leaving is refused, with the reason, while a worktree creation is recorded as
-//! unfinished (`treepool/ops/`, the journal recovery reads) or a worktree is pending
+//! unfinished (`tadpole/ops/`, the journal recovery reads) or a worktree is pending
 //! because a writer holds it or an operation on it has not finished. Nothing changes on a
 //! refusal; the repository stays registered and the marker stays as it was.
 
@@ -28,9 +28,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use treepool_core::types::{Coverage, PendingReason, RepoId};
+use tadpole_core::types::{Coverage, PendingReason, RepoId};
 
 use crate::marker::{self, Marker};
+#[cfg(test)]
 use crate::reconcile::MANAGED_MARKER;
 use crate::registry::{Registry, RegistryError, RepoRecord};
 
@@ -199,11 +200,8 @@ fn creation_finished(common: &Path, admin_id: &str) -> bool {
         (Some(std::path::Component::Normal(_)), None) => {}
         _ => return false,
     }
-    common
-        .join("worktrees")
-        .join(admin_id)
-        .join(MANAGED_MARKER)
-        .is_file()
+    tadpole_core::clone::backend::existing_marker(&common.join("worktrees").join(admin_id))
+        .is_some()
 }
 
 fn state_dir(common: &Path) -> PathBuf {
@@ -328,8 +326,8 @@ mod tests {
     use std::os::unix::fs::MetadataExt;
     use std::process::Command;
 
-    use treepool_core::git::Git;
-    use treepool_core::types::{Capability, Support, VolumeId};
+    use tadpole_core::git::Git;
+    use tadpole_core::types::{Capability, Support, VolumeId};
 
     use crate::enroll::{EnrollOutcome, Enroller};
 
@@ -433,7 +431,7 @@ mod tests {
                 let p = e.path();
                 let md = fs::symlink_metadata(&p).unwrap();
                 let rel = p.strip_prefix(base).unwrap().display().to_string();
-                if rel == ".git/treepool" {
+                if rel == ".git/tadpole" {
                     continue;
                 }
                 let kind = if md.file_type().is_symlink() {
@@ -444,7 +442,7 @@ mod tests {
                     format!("file:{:?}", fs::read(&p).unwrap())
                 };
                 if rel == ".git" {
-                    // Its own size and mtime move when `treepool/` is added or removed.
+                    // Its own size and mtime move when `tadpole/` is added or removed.
                     out.push(format!("{rel} {kind} mode={:o}", md.mode()));
                 } else {
                     out.push(format!(
@@ -632,7 +630,7 @@ mod tests {
                 .unwrap();
             }
         }
-        let ops = repo.common_dir.join("treepool/ops");
+        let ops = repo.common_dir.join("tadpole/ops");
         fs::create_dir_all(&ops).unwrap();
         fs::write(ops.join("op_1"), "record").unwrap();
 
@@ -663,7 +661,7 @@ mod tests {
         let (main, _wt) = sb.repo_with_worktree();
         let mut reg = sb.registry();
         let repo = sb.enroll(&mut reg, &main);
-        let ops = repo.common_dir.join("treepool/ops");
+        let ops = repo.common_dir.join("tadpole/ops");
         fs::create_dir_all(&ops).unwrap();
         fs::write(ops.join("op_1"), "record").unwrap();
 
@@ -684,8 +682,8 @@ mod tests {
         // The state directory is replaced by a symlink: the marker writer refuses it.
         let elsewhere = sb.root.join("elsewhere");
         fs::create_dir_all(&elsewhere).unwrap();
-        fs::remove_dir_all(repo.common_dir.join("treepool")).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, repo.common_dir.join("treepool")).unwrap();
+        fs::remove_dir_all(repo.common_dir.join("tadpole")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, repo.common_dir.join("tadpole")).unwrap();
 
         let err = leave(&mut reg, &repo.id, false).expect_err("marker");
 
@@ -705,7 +703,7 @@ mod tests {
         let (main, wt) = sb.repo_with_worktree();
         let mut reg = sb.registry();
         let repo = sb.enroll(&mut reg, &main);
-        let state = repo.common_dir.join("treepool");
+        let state = repo.common_dir.join("tadpole");
         fs::write(state.join("journal.log"), "entries").unwrap();
         fs::create_dir_all(state.join("conflicts/empty-dir")).unwrap();
         let (before_main, before_wt) = (snapshot(&main), snapshot(&wt));
@@ -730,7 +728,7 @@ mod tests {
         let (main, _wt) = sb.repo_with_worktree();
         let mut reg = sb.registry();
         let repo = sb.enroll(&mut reg, &main);
-        let state = repo.common_dir.join("treepool");
+        let state = repo.common_dir.join("tadpole");
         fs::create_dir_all(state.join("conflicts")).unwrap();
         fs::write(state.join("conflicts/a.txt"), "the other version").unwrap();
 
@@ -757,7 +755,7 @@ mod tests {
         let repo = sb.enroll(&mut reg, &main);
         // The registry points at a directory with no HEAD or objects.
         let bogus = sb.root.join("not-git");
-        fs::create_dir_all(bogus.join("treepool")).unwrap();
+        fs::create_dir_all(bogus.join("tadpole")).unwrap();
         let mut moved = repo.clone();
         moved.common_dir = bogus.clone();
         reg.upsert_repo(&moved).unwrap();
@@ -765,7 +763,7 @@ mod tests {
         let err = leave(&mut reg, &repo.id, true).expect_err("blocked");
 
         assert!(matches!(err, LeaveError::PurgeBlocked(_)));
-        assert!(bogus.join("treepool").is_dir());
+        assert!(bogus.join("tadpole").is_dir());
         assert!(reg.repo(&repo.id).unwrap().is_some());
     }
 }

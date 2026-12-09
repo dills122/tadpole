@@ -1,7 +1,7 @@
 //! JSON-RPC 2.0 server over a Unix socket (backlog item 2.2).
 //!
-//! Speaks `treepool/0` as pinned by `api/schema.json` and `api/golden/`. Newline-delimited
-//! JSON, one message per line. Every request carries a `treepool` member; any other value
+//! Speaks `tadpole/0` as pinned by `api/schema.json` and `api/golden/`. Newline-delimited
+//! JSON, one message per line. Every request carries a `tadpole` member; any other value
 //! is refused with a typed `unsupported_version` error.
 //!
 //! **Handlers are wired one at a time.** [`HANDLERS`] lists all 15 methods. A method with
@@ -33,14 +33,16 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use serde_json::{json, Map, Value};
-use treepool_core::git::Git;
-use treepool_core::types::RepoId;
+use tadpole_core::git::Git;
+use tadpole_core::types::RepoId;
 
 use crate::enroll::Enroller;
 use crate::registry::{Registry, RegistryError, RepoSettingsChange, SettingsChange};
 
 #[cfg(test)]
 mod attention_tests;
+#[cfg(test)]
+mod legacy_names_tests;
 mod live;
 pub use live::LiveConfig;
 mod removal;
@@ -54,7 +56,7 @@ mod repos_tests;
 mod tests;
 
 /// Wire version string. Must equal `x-version` in `api/schema.json`.
-pub const API_VERSION: &str = "treepool/0";
+pub const API_VERSION: &str = "tadpole/0";
 
 /// Longest request line accepted, in bytes.
 const MAX_LINE: u64 = 1024 * 1024;
@@ -66,7 +68,7 @@ const DEFAULT_QUEUE: usize = 256;
 // Errors
 // ---------------------------------------------------------------------------
 
-/// Error kinds of `treepool/0`, with the JSON-RPC codes `api/schema.json` assigns.
+/// Error kinds of `tadpole/0`, with the JSON-RPC codes `api/schema.json` assigns.
 /// A test compares this table with `x-errors` so the two cannot drift.
 // Not every kind is produced yet; later handlers use the rest.
 #[allow(dead_code)]
@@ -194,7 +196,7 @@ impl RpcError {
             .with_details(json!({ "repo_id": repo_id, "field": "repo_id" }))
     }
 
-    /// The method is part of `treepool/0` but has no real handler yet. A typed error,
+    /// The method is part of `tadpole/0` but has no real handler yet. A typed error,
     /// never a success, and not `method_not_found`, which would say the method does not
     /// exist.
     pub fn not_implemented(method: &str) -> Self {
@@ -206,7 +208,7 @@ impl RpcError {
 
     fn registry(e: RegistryError) -> Self {
         // The detail stays out of the reply: it can carry paths and SQL text.
-        eprintln!("treepoold: registry error: {e}");
+        eprintln!("tadpoled: registry error: {e}");
         Self::new(
             ErrorKind::RegistryUnavailable,
             "The registry is unavailable.",
@@ -389,7 +391,7 @@ struct Call<'a> {
 
 type Handler = fn(&Server, &Call<'_>) -> Result<Reply, RpcError>;
 
-/// All 15 `treepool/0` methods. Replace `None` (typed not-implemented) with a real
+/// All 15 `tadpole/0` methods. Replace `None` (typed not-implemented) with a real
 /// handler one method at a time. A test pins this list to `x-methods` in the schema.
 const HANDLERS: [(&str, Option<Handler>); 15] = [
     ("repos.list", Some(Server::repos_list)),
@@ -831,9 +833,9 @@ impl Server {
             return none(Vec::new());
         };
 
-        if msg.get("treepool") != Some(&json!(API_VERSION)) {
+        if msg.get("tadpole") != Some(&json!(API_VERSION)) {
             let requested = msg
-                .get("treepool")
+                .get("tadpole")
                 .filter(|v| v.is_string())
                 .cloned()
                 .unwrap_or(Value::Null);

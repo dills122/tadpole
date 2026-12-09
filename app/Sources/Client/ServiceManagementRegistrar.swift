@@ -3,6 +3,11 @@ import Foundation
 #if canImport(ServiceManagement)
 import ServiceManagement
 
+public enum LaunchAgentNames {
+    /// The login item's plist, the same agent `tadpole service install` writes.
+    public static let servicePlist = "io.github.dills122.tadpole.service.plist"
+}
+
 /// Real registration through SMAppService. Compiled into the app and constructed only
 /// by the app entry point. NO TEST may construct or call it: it edits the owner's
 /// login items. Tests inject a fake `LaunchAgentRegistrar` instead
@@ -13,7 +18,7 @@ import ServiceManagement
 public struct ServiceManagementLaunchAgentRegistrar: LaunchAgentRegistrar {
     public let plistName: String
 
-    public init(plistName: String = "dev.treepool.daemon.plist") {
+    public init(plistName: String = LaunchAgentNames.servicePlist) {
         self.plistName = plistName
     }
 

@@ -2,7 +2,7 @@
 //! see dependency seeds, and a coverage-style count of Tier B outcomes.
 //!
 //! Everything here **reads**: seed markers and the `events` log through
-//! `treepool_core::deps::status`, which takes no lock, follows no symlink and writes nothing.
+//! `tadpole_core::deps::status`, which takes no lock, follows no symlink and writes nothing.
 //! No process starts, no package manager runs.
 //!
 //! **The space scan.** A cloned `node_modules` shows as "shared" only if the seed it was cloned
@@ -13,14 +13,14 @@
 //! the second worktree of the repository Tier B exists for.
 //!
 //! **No wire change.** The schema is frozen: [`counts`] is not on the wire (a field for it is
-//! CR-DEPS-2, drafted, not made). `treepool deps status` prints the same numbers locally.
+//! CR-DEPS-2, drafted, not made). `tadpole deps status` prints the same numbers locally.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::SystemTime;
 
-use treepool_core::deps::status::{self as seed_status, StoreState};
-use treepool_core::space::measure::Tree;
+use tadpole_core::deps::status::{self as seed_status, StoreState};
+use tadpole_core::space::measure::Tree;
 
 /// The id of the seeds tree in a scan. Worktree ids look like `wt_...`, so it cannot collide.
 pub const SEEDS_TREE_ID: &str = "deps:seeds";
@@ -71,7 +71,7 @@ pub fn plan(common_dir: &Path, worktrees: usize) -> Option<Plan> {
     Some(Plan {
         tree: Tree {
             id: SEEDS_TREE_ID.to_owned(),
-            root: treepool_core::deps::stage::Store::new(common_dir).seeds(),
+            root: tadpole_core::deps::stage::Store::new(common_dir).seeds(),
         },
         extra_files: allowance(&entries, worktrees),
     })
@@ -89,7 +89,7 @@ pub struct DepsCounts {
     pub refusals: BTreeMap<String, u64>,
 }
 
-/// Counts from `<common>/treepool/deps/events`. All zero when there is no store or log.
+/// Counts from `<common>/tadpole/deps/events`. All zero when there is no store or log.
 // Used by T2c once CR-DEPS-2 gives it a place on the wire; tested here.
 #[allow(dead_code)]
 pub fn counts(common_dir: &Path, now: SystemTime) -> DepsCounts {
@@ -108,8 +108,8 @@ pub fn counts(common_dir: &Path, now: SystemTime) -> DepsCounts {
 mod tests {
     use super::*;
     use std::fs;
-    use treepool_core::deps::events::{self, Event, Kind};
-    use treepool_core::deps::stage::Store;
+    use tadpole_core::deps::events::{self, Event, Kind};
+    use tadpole_core::deps::stage::Store;
 
     fn seed_dir_with_marker(common: &Path, key: &str, entries: u64) {
         let s = Store::new(common);
@@ -162,7 +162,7 @@ mod tests {
         seed_dir_with_marker(d.path(), &"a".repeat(64), 150_000);
         let p = plan(d.path(), 2).expect("a plan");
         assert_eq!(p.tree.id, SEEDS_TREE_ID);
-        assert_eq!(p.tree.root, d.path().join("treepool/deps/seeds"));
+        assert_eq!(p.tree.root, d.path().join("tadpole/deps/seeds"));
         assert_eq!(p.extra_files, DEP_FILES_CAP.min(150_000 * 3));
     }
 

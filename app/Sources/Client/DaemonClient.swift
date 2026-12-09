@@ -1,6 +1,6 @@
 import Foundation
 
-/// JSON-RPC client for the Treepool daemon over its Unix socket.
+/// JSON-RPC client for the Tadpole daemon over its Unix socket.
 ///
 /// `start()` runs a connect loop: connect, handshake with diagnostics.status, subscribe
 /// to all event topics, pump messages until the connection ends, then back off and retry.
@@ -11,8 +11,8 @@ public actor DaemonClient {
     private let socketPath: String
     private let policy: ReconnectPolicy
     private let requestTimeout: Duration
-    private let decoder = TreepoolCoding.makeDecoder()
-    private let encoder = TreepoolCoding.makeEncoder()
+    private let decoder = TadpoleCoding.makeDecoder()
+    private let encoder = TadpoleCoding.makeEncoder()
 
     private let states = Broadcaster<ConnectionState>(initial: .idle, replayLatest: true)
     private let events = Broadcaster<ClientEvent>(replayLatest: false)
@@ -124,7 +124,7 @@ public actor DaemonClient {
             return .down(.handshakeFailed("\(error)"))
         }
 
-        if case .connected(let status) = connectedState, status.apiVersion != treepoolAPIVersion {
+        if case .connected(let status) = connectedState, status.apiVersion != tadpoleAPIVersion {
             conn.close()
             await reader.value
             teardown(conn)
@@ -161,7 +161,7 @@ public actor DaemonClient {
             attempt += 1
             do {
                 let status: StatusResult = try await rawCall("diagnostics.status", NoParams())
-                if status.apiVersion != treepoolAPIVersion {
+                if status.apiVersion != tadpoleAPIVersion {
                     recoveredIncompatible = [status.apiVersion]
                     conn.close()
                     return

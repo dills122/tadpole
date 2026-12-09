@@ -1,6 +1,6 @@
 import Foundation
 import Observation
-import TreepoolClient
+import TadpoleClient
 
 /// Where the model reads from. The live one wraps `DaemonClient`; tests use a fake.
 public protocol WorktreesSource: Sendable {

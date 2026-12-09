@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Treepool daemon API",
-  "description": "JSON-RPC 2.0 over a user-owned Unix socket. Encoding: UTF-8 JSON, one message per line (newline-delimited), no pretty printing on the wire. Every request carries \"treepool\": \"treepool/0\". events.subscribe turns on server notifications for that connection; closing the connection unsubscribes. Notifications are hints: they carry ids, never state. Clients refetch. Payloads hold ids, paths already visible to Git and aggregate numbers, never file contents. Each x-methods entry lists its params schema, result schema and the method-specific error kinds. Generic transport errors are listed in x-transport-errors and may follow any request.",
-  "x-version": "treepool/0",
+  "title": "Tadpole daemon API",
+  "description": "JSON-RPC 2.0 over a user-owned Unix socket. Encoding: UTF-8 JSON, one message per line (newline-delimited), no pretty printing on the wire. Every request carries \"tadpole\": \"tadpole/0\". events.subscribe turns on server notifications for that connection; closing the connection unsubscribes. Notifications are hints: they carry ids, never state. Clients refetch. Payloads hold ids, paths already visible to Git and aggregate numbers, never file contents. Each x-methods entry lists its params schema, result schema and the method-specific error kinds. Generic transport errors are listed in x-transport-errors and may follow any request.",
+  "x-version": "tadpole/0",
   "x-methods": {
     "repos.list": {
       "params": {
@@ -875,7 +875,7 @@
       "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
     },
     "ApiVersion": {
-      "const": "treepool/0"
+      "const": "tadpole/0"
     },
     "Request": {
       "type": "object",
@@ -883,8 +883,8 @@
         "jsonrpc": {
           "const": "2.0"
         },
-        "treepool": {
-          "const": "treepool/0",
+        "tadpole": {
+          "const": "tadpole/0",
           "description": "API version. Required on every request. Any other value is refused with unsupported_version."
         },
         "id": {
@@ -903,7 +903,7 @@
       },
       "required": [
         "jsonrpc",
-        "treepool",
+        "tadpole",
         "id",
         "method",
         "params"
@@ -2165,7 +2165,7 @@
         "repo_override"
       ],
       "additionalProperties": false,
-      "description": "effective is repo_override when set, otherwise app_default, otherwise the merge target the daemon detects for the repository (null with no repo_id or none detected). app_default is null because treepool/0 has no app-wide merge target. repo_override is null when the repository inherits or when no repo_id was given."
+      "description": "effective is repo_override when set, otherwise app_default, otherwise the merge target the daemon detects for the repository (null with no repo_id or none detected). app_default is null because tadpole/0 has no app-wide merge target. repo_override is null when the repository inherits or when no repo_id was given."
     },
     "ResolvedSettings": {
       "type": "object",

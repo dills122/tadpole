@@ -9,7 +9,11 @@
 use std::ffi::{OsStr, OsString};
 
 /// Environment variable marking a process started by the shim.
-pub const MARKER_ENV: &str = "TREEPOOL_GIT_SHIM_ACTIVE";
+pub const MARKER_ENV: &str = "TADPOLE_GIT_SHIM_ACTIVE";
+
+/// The name the shim before the rename used. For one release the shim sets and honours both,
+/// so an old shim and a new shim on the same `PATH` cannot recurse (R1, change request 1.6).
+pub const LEGACY_MARKER_ENV: &str = "TREEPOOL_GIT_SHIM_ACTIVE"; // legacy-name: one-release guard compatibility
 
 /// Nesting depth at which the shim refuses to continue.
 pub const MAX_DEPTH: u32 = 16;
@@ -30,6 +34,15 @@ impl Guard {
                 .max(1)
         });
         Guard { depth }
+    }
+
+    /// Both guard variables: the deeper of the two counts, so a chain through an old and a
+    /// new shim is counted once and still ends at [`MAX_DEPTH`].
+    pub fn from_markers(new: Option<&OsStr>, old: Option<&OsStr>) -> Guard {
+        let (a, b) = (Guard::from_marker(new), Guard::from_marker(old));
+        Guard {
+            depth: a.depth.max(b.depth),
+        }
     }
 
     pub fn depth(&self) -> u32 {

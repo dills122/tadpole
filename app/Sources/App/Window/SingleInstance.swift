@@ -7,7 +7,7 @@ import Foundation
 
 // MARK: Lock
 
-/// An exclusive `flock` on a file under `~/Library/Application Support/Treepool/`. The running
+/// An exclusive `flock` on a file under `~/Library/Application Support/Tadpole/`. The running
 /// app holds it; the system releases it when the process ends, so it is never stale.
 public final class InstanceLock: @unchecked Sendable {
     public enum Outcome {
@@ -26,7 +26,7 @@ public final class InstanceLock: @unchecked Sendable {
 
     public static func defaultURL() -> URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Treepool/tray.lock")
+            .appendingPathComponent("Library/Application Support/Tadpole/tray.lock")
     }
 
     public static func acquire(at url: URL = defaultURL()) -> Outcome {

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Assemble Tadpole.app around the TreepoolMenuBar tray binary, so macOS shows the Tadpole icon
+# Assemble Tadpole.app around the TadpoleMenuBar tray binary, so macOS shows the Tadpole icon
 # (Dock while a window is open, Cmd-Tab, Activity Monitor) instead of the generic terminal icon,
 # and so Spotlight, the Dock and `open -a Tadpole` can find it.
 #
 #   scripts/make-app-bundle.sh                    build the release binary, make ~/.tadpole/Tadpole.app
-#   scripts/make-app-bundle.sh --bin PATH         use this TreepoolMenuBar binary instead of building
+#   scripts/make-app-bundle.sh --bin PATH         use this TadpoleMenuBar binary instead of building
 #   scripts/make-app-bundle.sh --out DIR          put Tadpole.app inside DIR (default ~/.tadpole)
 #   scripts/make-app-bundle.sh --version TEXT     override the version taken from git
 #
-# Layout: Tadpole.app/Contents/{Info.plist, MacOS/TreepoolMenuBar, Resources/Tadpole.icns, and
-# Resources/Treepool_TreepoolApp.bundle (the SwiftPM resource bundle with the in-app images; it
+# Layout: Tadpole.app/Contents/{Info.plist, MacOS/TadpoleMenuBar, Resources/Tadpole.icns, and
+# Resources/Tadpole_TadpoleApp.bundle (the SwiftPM resource bundle with the in-app images; it
 # is copied from the directory the binary sits in, and is required, also with --bin)}.
 # SwiftPM's generated Bundle.module does not look in Contents/Resources (it checks the .app root,
 # where codesign allows no loose content, then the absolute build path), so BrandImages
@@ -51,7 +51,7 @@ done
 [ -n "$OUT" ] || die "--out needs a directory"
 
 BUNDLE_ID="io.github.dills122.tadpole"
-EXE="TreepoolMenuBar"
+EXE="TadpoleMenuBar"
 ICNS_SRC="$HERE/docs/brand/macos/Tadpole.icns"
 [ -f "$ICNS_SRC" ] || die "missing icon: $ICNS_SRC"
 
@@ -65,8 +65,8 @@ if [ -z "$BIN" ]; then
 fi
 [ -f "$BIN" ] && [ -x "$BIN" ] || die "not an executable file: $BIN"
 BIN_DIR="$(cd "$(dirname "$BIN")" && pwd -P)"
-RES_BUNDLE="$BIN_DIR/Treepool_TreepoolApp.bundle"
-[ -d "$RES_BUNDLE" ] || die "no resource bundle next to the binary: $RES_BUNDLE (a prebuilt --bin must stay beside its Treepool_TreepoolApp.bundle; without it the app can crash at launch)"
+RES_BUNDLE="$BIN_DIR/Tadpole_TadpoleApp.bundle"
+[ -d "$RES_BUNDLE" ] || die "no resource bundle next to the binary: $RES_BUNDLE (a prebuilt --bin must stay beside its Tadpole_TadpoleApp.bundle; without it the app can crash at launch)"
 
 # 2. Versions from git (describe, else short hash); build number = commit count.
 if [ -z "$VERSION" ]; then

@@ -11,9 +11,9 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use treepool_census::claims;
-use treepool_census::dup;
-use treepool_census::repo::{self, Options, RepoInput};
+use tadpole_census::claims;
+use tadpole_census::dup;
+use tadpole_census::repo::{self, Options, RepoInput};
 
 fn usage() -> ExitCode {
     eprintln!("usage: census repo|dup --id R<n> --class <label> [--samples N] <repo-dir>\n       census claims");

@@ -1,7 +1,7 @@
 import Foundation
 import Observation
-import TreepoolClient
-import TreepoolRepos
+import TadpoleClient
+import TadpoleRepos
 
 /// `settings.get`, `settings.set`, `diagnostics.status` and `repos.list`. The live one
 /// wraps `DaemonClient`; tests use a fake.
@@ -138,6 +138,6 @@ enum LowSpaceBuilder {
             "mode": mode.rawValue,
             "volume_minimums": minimums.map { ["volume_id": $0.0, "minimum_free_bytes": $0.1] },
         ]
-        return try TreepoolCoding.makeDecoder().decode(LowSpace.self, from: JSONSerialization.data(withJSONObject: wire))
+        return try TadpoleCoding.makeDecoder().decode(LowSpace.self, from: JSONSerialization.data(withJSONObject: wire))
     }
 }

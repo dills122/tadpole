@@ -1,4 +1,4 @@
-//! A small `treepool/0` JSON-RPC client over the daemon's Unix socket.
+//! A small `tadpole/0` JSON-RPC client over the daemon's Unix socket.
 //!
 //! One connection per call, one request line, read lines until the reply with our id
 //! arrives (notifications and other ids are skipped). Plain-language errors come from
@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::error::CliError;
 
 /// Wire version string. Must equal `x-version` in `api/schema.json`.
-pub const API_VERSION: &str = "treepool/0";
+pub const API_VERSION: &str = "tadpole/0";
 
 /// How long a reply may take. Enrollment scans the repository, so this is generous.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -46,7 +46,7 @@ impl Client {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let request = json!({
             "jsonrpc": "2.0",
-            "treepool": API_VERSION,
+            "tadpole": API_VERSION,
             "id": id,
             "method": method,
             "params": params,

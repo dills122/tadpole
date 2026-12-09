@@ -131,7 +131,7 @@ fn resolve_repo(client: &Client, reference: Option<&str>) -> Result<Value, CliEr
         return Ok(repo);
     }
     Err(not_found(&format!(
-        "a repository containing {}. Run `treepool inventory` to list them or `treepool enroll` to add one",
+        "a repository containing {}. Run `tadpole inventory` to list them or `tadpole enroll` to add one",
         given.display()
     )))
 }
@@ -213,7 +213,7 @@ pub fn pause(client: &Client, reference: Option<&str>) -> Result<Output, CliErro
     let result = client.call("repos.pause", json!({ "repo_id": str_of(&repo, "id") }))?;
     let name = str_of(&repo, "display_name");
     let text = format!(
-        "Paused {name}. New worktrees there use plain Git until you run `treepool resume {name}`.\nExisting worktrees are untouched."
+        "Paused {name}. New worktrees there use plain Git until you run `tadpole resume {name}`.\nExisting worktrees are untouched."
     );
     Ok(Output::ok(result, text))
 }
@@ -289,7 +289,7 @@ pub fn release(
         match purge_state(&dir) {
             Ok(()) => {
                 text.push_str(&format!(
-                    "\nRemoved {}. A later `treepool enroll` starts from a clean slate.",
+                    "\nRemoved {}. A later `tadpole enroll` starts from a clean slate.",
                     dir.display()
                 ));
                 result["purged"] = json!(dir);
@@ -317,7 +317,7 @@ pub fn release(
 }
 
 /// `release --purge` for a repository the service already let go of: remove what the earlier
-/// plain `release` left in `<git common dir>/treepool`. Nothing is released (there is nothing
+/// plain `release` left in `<git common dir>/tadpole`. Nothing is released (there is nothing
 /// to release); the same checks and the same question apply as for a purge after a release.
 fn purge_released(
     reference: Option<&str>,
@@ -331,7 +331,7 @@ fn purge_released(
     };
     let none_here = || {
         not_found(&format!(
-            "a repository containing {}, and no Git repository there has a Tadpole state directory to remove. Run `treepool inventory` to list the repositories Tadpole knows",
+            "a repository containing {}, and no Git repository there has a Tadpole state directory to remove. Run `tadpole inventory` to list the repositories Tadpole knows",
             given.display()
         ))
     };
@@ -363,7 +363,7 @@ fn purge_released(
         Ok(()) => Ok(Output::ok(
             json!({ "released": false, "purged": dir }),
             format!(
-                "Tadpole no longer managed this repository. Removed {}. A later `treepool enroll` starts from a clean slate.",
+                "Tadpole no longer managed this repository. Removed {}. A later `tadpole enroll` starts from a clean slate.",
                 dir.display()
             ),
         )),
@@ -374,7 +374,7 @@ fn purge_released(
     }
 }
 
-/// The directory `release --purge` removes: `<git common dir>/treepool`, only when the common
+/// The directory `release --purge` removes: `<git common dir>/tadpole`, only when the common
 /// directory really is a Git directory.
 fn purge_target(repo: &Value) -> Result<PathBuf, CliError> {
     let common = Path::new(str_of(repo, "common_dir"));
@@ -390,7 +390,7 @@ fn purge_target(repo: &Value) -> Result<PathBuf, CliError> {
             common.display()
         )));
     }
-    Ok(common.join("treepool"))
+    Ok(common.join("tadpole"))
 }
 
 /// Why `dir` must not be removed yet, if it must not. Unfinished operation records are how an
@@ -575,6 +575,35 @@ fn doctor_output(
     }
 }
 
+/// Both the new and the older per-user data folder hold state: the service refuses to start
+/// (it never opens a fresh registry while an old one exists) and `tadpole doctor` says why,
+/// reading only the two folders. Not a check at all when the socket is not in the default
+/// folder or when there is nothing older next to it.
+fn unmoved_service_dir_check(socket: &std::path::Path) -> Option<Check> {
+    let new = socket.parent()?;
+    if new.file_name()? != "Tadpole" {
+        return None;
+    }
+    let old = new.parent()?.join("Treepool"); // legacy-name: the data folder before the rename
+    let has_state = |d: &std::path::Path| {
+        ["registry.db", "installed_at", "epochs.json"]
+            .iter()
+            .any(|f| std::fs::symlink_metadata(d.join(f)).is_ok())
+    };
+    let old_meta = std::fs::symlink_metadata(&old).ok()?;
+    if old_meta.is_dir() && !has_state(new) {
+        return None; // the service moves it by itself at its next start
+    }
+    Some(Check::fail(
+        "state",
+        format!(
+            "the service will not start: the older data folder {} and the new one {} both exist and neither was touched. Look at both, keep the one you want and move the other aside by hand.",
+            old.display(),
+            new.display()
+        ),
+    ))
+}
+
 pub fn doctor(
     client: &Client,
     path: Option<&std::ffi::OsStr>,
@@ -608,6 +637,9 @@ pub fn doctor(
                 status: "fail",
                 detail: e.human(),
             }];
+            // Also without the service: a start refused because the old data folder was not
+            // moved (R1 change request 3, rule 6; 7.5) is explained here, in one line.
+            checks.extend(unmoved_service_dir_check(client.socket()));
             checks.extend(crate::shim::doctor_checks(path, shim_dir));
             return Ok(finish(checks, code, false));
         }
@@ -754,6 +786,37 @@ pub fn doctor(
             detail: render::attention_lines(&attention, &repos, &worktrees).join("\n        "),
         }
     });
+    // R1: the daemon could not move a repository's state from the older name (3, rule 2; 7.4).
+    // It is reported as `daemon_trouble` for that repository; this line says what it means.
+    let unmoved: Vec<String> = attention
+        .iter()
+        .filter(|a| str_of(a, "kind") == "daemon_trouble")
+        .filter_map(|a| a.get("repo_id").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
+    if !unmoved.is_empty() {
+        let names = client
+            .call("repos.list", json!({}))
+            .map(|r| repos_of(&r))
+            .unwrap_or_default();
+        let named: Vec<String> = unmoved
+            .iter()
+            .map(|id| {
+                names
+                    .iter()
+                    .find(|r| str_of(r, "id") == id)
+                    .map_or_else(|| id.clone(), |r| str_of(r, "display_name").to_owned())
+            })
+            .collect();
+        checks.push(Check {
+            name: "state",
+            status: "warn",
+            detail: format!(
+                "{}: state from an older Tadpole was not moved to its new name (both exist, or the old one is not a plain directory). Nothing was changed and plain Git is used there; the service log says which folder.",
+                named.join(", ")
+            ),
+        });
+    }
     // Read-only information, never a warning: when each date was set.
     if let Some(e) = service_epochs(client) {
         checks.push(Check::pass(
@@ -771,7 +834,7 @@ pub fn doctor(
 }
 
 /// Does each available repository's marker file say what the registry says? The shim reads
-/// only the marker, so a mismatch means the shim does not do what `treepool status` shows.
+/// only the marker, so a mismatch means the shim does not do what `tadpole status` shows.
 fn marker_check(repos: &[Value]) -> Check {
     let mut checked = 0;
     let mut problems = Vec::new();
@@ -782,18 +845,18 @@ fn marker_check(repos: &[Value]) -> Check {
         let name = str_of(repo, "display_name");
         let want = str_of(repo, "management");
         let marker = Path::new(str_of(repo, "common_dir"))
-            .join("treepool")
+            .join("tadpole")
             .join("enabled");
         checked += 1;
         match std::fs::read_to_string(&marker) {
             Ok(text) if text.trim() == want => {}
             Ok(text) => problems.push(format!(
-                "{name}: the service says {want} but the marker says `{}`. Fix: `treepool {} {name}` rewrites it",
+                "{name}: the service says {want} but the marker says `{}`. Fix: `tadpole {} {name}` rewrites it",
                 text.trim(),
                 if want == "paused" { "pause" } else { "resume" }
             )),
             Err(_) => problems.push(format!(
-                "{name}: the service says {want} but there is no marker, so the shim passes every create to plain Git. Fix: `treepool resume {name}` writes it"
+                "{name}: the service says {want} but there is no marker, so the shim passes every create to plain Git. Fix: `tadpole resume {name}` writes it"
             )),
         }
     }
@@ -820,7 +883,7 @@ fn unfinished_check(repos: &[Value]) -> Check {
         }
         checked += 1;
         let name = str_of(repo, "display_name");
-        for u in treepool_core::clone::recovery::unfinished_creations(Path::new(str_of(
+        for u in tadpole_core::clone::recovery::unfinished_creations(Path::new(str_of(
             repo,
             "common_dir",
         ))) {
@@ -828,7 +891,7 @@ fn unfinished_check(repos: &[Value]) -> Check {
                 "{name}: creating {} did not finish (operation {}{}). Tadpole finishes it, \
                  or takes it back without touching anything of yours, the next time a worktree \
                  is created in this repository or the service starts. To have it done now run \
-                 `treepool service stop` and then `treepool service start`",
+                 `tadpole service stop` and then `tadpole service start`",
                 u.worktree.display(),
                 u.op_id,
                 u.cause
@@ -865,14 +928,14 @@ mod unfinished_tests {
     fn a_creation_a_dead_process_left_is_reported_with_its_cause_and_the_command() {
         let tmp = tempfile::tempdir().unwrap();
         let common = tmp.path();
-        let state = common.join("treepool");
+        let state = common.join("tadpole");
         std::fs::create_dir_all(state.join("ops")).unwrap();
         std::fs::create_dir_all(state.join("failures")).unwrap();
         // The owner's process id does not exist.
         let op = "3fffffe-18ef60addf1c93f0-0";
         std::fs::write(
             state.join("ops").join(op),
-            b"worktree\0/w/treepool-159\0staging\0/w/.treepool-stage-x\0kind\0create\0",
+            b"worktree\0/w/tadpole-159\0staging\0/w/.tadpole-stage-x\0kind\0create\0",
         )
         .unwrap();
         std::fs::write(
@@ -884,7 +947,7 @@ mod unfinished_tests {
         assert_eq!(c.status, "warn");
         assert!(
             c.detail
-                .contains("demo: creating /w/treepool-159 did not finish"),
+                .contains("demo: creating /w/tadpole-159 did not finish"),
             "{}",
             c.detail
         );
@@ -892,7 +955,7 @@ mod unfinished_tests {
         assert!(c.detail.contains("cannot lock ref"), "{}", c.detail);
         assert!(
             c.detail
-                .contains("`treepool service stop` and then `treepool service start`"),
+                .contains("`tadpole service stop` and then `tadpole service start`"),
             "{}",
             c.detail
         );
@@ -908,7 +971,7 @@ mod unfinished_tests {
     #[test]
     fn a_creation_whose_process_is_alive_is_not_reported() {
         let tmp = tempfile::tempdir().unwrap();
-        let ops = tmp.path().join("treepool/ops");
+        let ops = tmp.path().join("tadpole/ops");
         std::fs::create_dir_all(&ops).unwrap();
         // A running process owns it (a start time in the far future cannot be
         // "recycled").
@@ -919,7 +982,7 @@ mod unfinished_tests {
         let live = format!("{:x}-ffffffffffffffffffff-0", child.id());
         std::fs::write(
             ops.join(&live),
-            b"worktree\0/w/x\0staging\0/w/.treepool-stage-y\0kind\0create\0",
+            b"worktree\0/w/x\0staging\0/w/.tadpole-stage-y\0kind\0create\0",
         )
         .unwrap();
         let c = unfinished_check(&[repo(tmp.path())]);

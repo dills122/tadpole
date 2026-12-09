@@ -1,6 +1,6 @@
 import Foundation
 import Observation
-import TreepoolClient
+import TadpoleClient
 
 /// Where the table's sort is remembered between launches ("The person's choice is remembered",
 /// docs/design/app-ui.md 4.6.3).

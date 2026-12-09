@@ -21,9 +21,9 @@
 //!
 //! ```text
 //! TREEPOOL_E7_OUT=$PWD/docs/gates/data/e7 \
-//!   cargo test --release -p treepool-conformance --test snapshots record_e7 -- --ignored --nocapture --test-threads=1
+//!   cargo test --release -p tadpole-conformance --test snapshots record_e7 -- --ignored --nocapture --test-threads=1
 //! # privileged (owner or CI with sudo; never run by the swarm):
-//! sudo TREEPOOL_E7_PRIVILEGED=1 cargo test -p treepool-conformance --test snapshots real_snapshot -- --ignored --nocapture
+//! sudo TREEPOOL_E7_PRIVILEGED=1 cargo test -p tadpole-conformance --test snapshots real_snapshot -- --ignored --nocapture
 //! ```
 
 use std::ffi::CString;
@@ -35,7 +35,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use treepool_conformance::physical::{cohort, IsolatedVolume, REQUIRE_VOLUME_ENV};
+use tadpole_conformance::physical::{cohort, IsolatedVolume, REQUIRE_VOLUME_ENV};
 
 const MIB: u64 = 1024 * 1024;
 /// 64 MiB, decided 2026-12-06 [S88].

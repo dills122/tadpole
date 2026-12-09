@@ -1,6 +1,6 @@
 # How Tadpole works, in depth
 
-2026-12-08 · long-form detail moved out of the [README](../README.md) by the owner's order of 2026-12-08 ("it is way too long"). Nothing here was deleted from the old README; links were re-pointed. The README's Status section is the current one-screen summary. The status table, the "Checked" line and the roadmap below are dated 2026-12-08 and are kept as a record, so check [backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md) for what merged later.
+2026-12-08 · long-form detail moved out of the [README](../README.md) by the owner's order of 2026-12-08 ("it is way too long"). Nothing here was deleted from the old README; links were re-pointed. The README's Status section is the current one-screen summary. The status table, the "Checked" line and the roadmap below are dated 2026-12-08 and are kept as a record, so check [backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md) for what merged later. <!-- legacy-name: the link target is a historical file whose name is kept -->
 
 ## What the numbers say today
 
@@ -16,7 +16,7 @@ Every number has a label and a source document. **[measured]** is committed raw 
 
 These numbers come from one Apple-silicon Mac and from disposable copies, not from a pilot on real daily use. Disk savings depend on how much of a repository is tracked files rather than generated ones.
 
-> **Name note.** The owner adopted the product name Tadpole on 2026-12-06. No trademark register was checked; the owner reviewed an [availability report](naming-availability.md) and accepted the remaining risk on 2026-12-07. The repository, the Rust crates, the binaries (`treepool`, `treepoold`, the `git` shim), the protocol and the docs are all still called **treepool** and will be until a single rename PR after Gate 1. Read "treepool" in the code and docs as "Tadpole". The decision, what is parked, and the product vocabulary are in [naming](naming.md) and the [brief](brief.md). The logo and brand kit are provisional: see [brand](brand.md).
+> **Name note.** The owner adopted the product name Tadpole on 2026-12-06. No trademark register was checked; the owner reviewed an [availability report](naming-availability.md) and accepted the remaining risk on 2026-12-07. The repository, the Rust crates, the binaries (`tadpole`, `tadpoled`, the `git` shim), the protocol and the docs all use the name Tadpole since the rename PR (R1). Older documents in `docs/gates`, `docs/usability` and the plans keep the old name as a record. The decision, what is parked, and the product vocabulary are in [naming](naming.md) and the [brief](brief.md). The logo and brand kit are provisional: see [brand](brand.md).
 
 ## What it is and why
 
@@ -116,7 +116,7 @@ Every step is written to a journal as started, then done. Between registration a
 
 ## Current status
 
-**Checked 2026-12-08 against `main` at `9bae9a1`. Alpha, no installer.** Testers start with the [alpha tester guide](alpha.md), which also lists the known gaps. Numbers carry a label: **[measured]** committed raw data, **[modeled]** arithmetic on stated inputs, **[inferred]** reasoning from code, **[unverified]** nobody has checked. The running record of what merged is the "Status update 2026-12-08" in [backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md); details are in the [tech design](design/tech-design.md) and the [evidence files](gates/evidence/).
+**Checked 2026-12-08 against `main` at `9bae9a1`. Alpha, no installer.** Testers start with the [alpha tester guide](alpha.md), which also lists the known gaps. Numbers carry a label: **[measured]** committed raw data, **[modeled]** arithmetic on stated inputs, **[inferred]** reasoning from code, **[unverified]** nobody has checked. The running record of what merged is the "Status update 2026-12-08" in [backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md); details are in the [tech design](design/tech-design.md) and the [evidence files](gates/evidence/). <!-- legacy-name: the link target is a historical file whose name is kept -->
 
 | Part | State |
 |---|---|
@@ -127,9 +127,9 @@ Every step is written to a journal as started, then done. Between registration a
 | Background service | Built. Registry, enrollment, reconcile, restart recovery and release. **All 15 RPC methods have a handler**, including worktree removal, forced removal and cleanup |
 | CLI | Built as a client of the service: `enroll`, `pause`, `resume`, `release`, `status`, `inventory`, `coverage`, `doctor`, `shim install`, `service start` and `stop`, `deps status`. It needs the service running. Removal, cleanup, space and settings are app-only for the MVP |
 | Menu bar app | SwiftUI package with repositories and worktrees views, enroll, pause, resume, remove-from-app, Space and Cleanup screens, removal and forced removal screens, and settings and attention. Space shows "unknown" until measured, never 0 B. **Not packaged**: it is not part of the alpha path, and no `.app` bundle or installer exists. A new UI design (summary popover plus main window) is a proposal in [app UI](design/app-ui.md) |
-| Savings demo | Merged: `treepool-demo`, see [what you can try today](#what-you-can-try-today) |
+| Savings demo | Merged: `tadpole-demo`, see [what you can try today](#what-you-can-try-today) |
 | Space accounting, cleanup, removal | Built and merged (backlog items 4.1 to 4.6 and 5.1 to 5.5). Gate 5, the owner's safety review, is still open |
-| Dependency sharing (Tier B) | In progress. The key, the seed store, the shim hook and `treepool deps status` are merged; the setting and the acceptance re-run are waiting for the owner's approval. See [Gate 1c](gates/gate-1c.md) |
+| Dependency sharing (Tier B) | In progress. The key, the seed store, the shim hook and `tadpole deps status` are merged; the setting and the acceptance re-run are waiting for the owner's approval. See [Gate 1c](gates/gate-1c.md) |
 | Packaging, signing, installer | Not started. The unsigned package comes after the rename and Gate 5, and the owner performs signing |
 | Brand kit | Provisional logo and menu bar mark merged ([brand](brand.md)) |
 | Virtual filesystem track | Research experiment, see below |
@@ -198,10 +198,10 @@ There is no installer and no supported way to use Tadpole inside your own projec
 
 - **Read how it was designed and tested.** Start with the [tech design](design/tech-design.md) and the [evidence files](gates/evidence/).
 - **Run the checks** (see [Build and test](#build-and-test)). The conformance tests create small disposable APFS disk images and compare the clone path with plain Git.
-- **The savings demo.** `treepool-demo` makes a disposable copy of a Git repository, creates worktrees both ways (plain Git, then Tadpole's clone engine) on fresh isolated disk images by default, and prints the time and disk each cost, plus a check that every worktree matches plain Git. It only reads your repository, installs nothing and cleans up after itself. From a checkout of this repository:
+- **The savings demo.** `tadpole-demo` makes a disposable copy of a Git repository, creates worktrees both ways (plain Git, then Tadpole's clone engine) on fresh isolated disk images by default, and prints the time and disk each cost, plus a check that every worktree matches plain Git. It only reads your repository, installs nothing and cleans up after itself. From a checkout of this repository:
 
   ```sh
-  cargo run -p treepool-demo --release -- <path-to-a-git-repository> --worktrees 5
+  cargo run -p tadpole-demo --release -- <path-to-a-git-repository> --worktrees 5
   ```
 
   Options, a no-repository-of-your-own recipe and how disk is measured are in [docs/demo.md](demo.md). It prints the creation-time cost every run, which today is slower than plain Git on small files. 
@@ -223,9 +223,9 @@ That is the single check command. It runs, in order, and stops at the first fail
 |---|---|
 | `crates/core` | Clone engine and storage logic: eligibility, verified clone, Git inspector, journal, idle detector, re-share |
 | `crates/git-shim` | The `git` shim binary, see its [README](../crates/git-shim/README.md). Never put it on your own PATH |
-| `crates/daemon` | `treepoold`: registry, RPC server, enrollment, reconcile |
-| `crates/cli` | `treepool` command line, a client of the service |
-| `crates/demo` | `treepool-demo`, the savings demo |
+| `crates/daemon` | `tadpoled`: registry, RPC server, enrollment, reconcile |
+| `crates/cli` | `tadpole` command line, a client of the service |
+| `crates/demo` | `tadpole-demo`, the savings demo |
 | `crates/conformance` | Test harness: fixtures, plain-Git oracle, scenarios, disk measurement |
 | `app/` | SwiftUI menu bar app (a Swift package) |
 | `api/` | The JSON-RPC schema and golden messages between the service and its clients |
@@ -242,7 +242,7 @@ That is the single check command. It runs, in order, and stops at the first fail
 | Try it, and the name | [Alpha tester guide](alpha.md), [savings demo](demo.md), [naming](naming.md), [brand](brand.md) |
 | What we judge it against | [Use cases and scenarios](use-cases.md) |
 | Measured results and gate records | [Gates](gates/README.md) and [evidence](gates/evidence/) |
-| What is left to build, item by item | [Backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md) |
+| What is left to build, item by item | [Backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md) <!-- legacy-name: the link target is a historical file whose name is kept --> |
 | How the autonomous build is run | [Swarm charter](swarm-charter.md), [AGENTS.md](../AGENTS.md) |
 | Every owner decision, dated | [Decision brief](brief.md) and the [source register](sources.md) |
 | Earlier research | [Feasibility study](study.md), [architecture options](architecture.md), [spike results](spikes/results/tables.md) |

@@ -1,4 +1,4 @@
-//! Tadpole savings demo (`treepool-demo`).
+//! Tadpole savings demo (`tadpole-demo`).
 //!
 //! Shows what shared storage does for a repository, on a disposable copy:
 //!
@@ -6,7 +6,7 @@
 //! 2. **Plain arm**: copy the repository onto a fresh isolated APFS image, then
 //!    make N worktrees with `git worktree add`.
 //! 3. **Clone arm**: the same on a second image, with every worktree created by
-//!    [`treepool_core::clone::backend::CloneBackend`] (through the
+//!    [`tadpole_core::clone::backend::CloneBackend`] (through the
 //!    conformance crate's `CloneArm`, so a delegation falls back to plain Git
 //!    exactly as a launcher would, and is counted).
 //! 4. Report creation time, logical size, physical disk used (exact free-space
@@ -28,8 +28,8 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use treepool_conformance::fixtures::ScratchDir;
-use treepool_conformance::oracle::{volume_free_bytes, Snapshot};
+use tadpole_conformance::fixtures::ScratchDir;
+use tadpole_conformance::oracle::{volume_free_bytes, Snapshot};
 
 use crate::arm::{Arena, ArmKind};
 use crate::gitcmd::PlainGit;

@@ -268,7 +268,7 @@ check "$R" "real tree: app/Package.swift" swift 'echo x >>app/Package.swift'
 check "$R" "real tree: api/schema.json" both 'echo x >>api/schema.json'
 check "$R" "real tree: crates/cli/Cargo.toml" rust 'echo x >>crates/cli/Cargo.toml'
 
-# The Swift gate must cover every crate `cargo build -p treepool-daemon` compiles:
+# The Swift gate must cover every crate `cargo build -p tadpole-daemon` compiles:
 # the daemon's [dependencies] and [build-dependencies] path crates, transitively
 # (dev-dependencies are not built). If the daemon gains a dependency on another
 # crate, this fails until ci-changes.sh puts that crate in the Swift rule.

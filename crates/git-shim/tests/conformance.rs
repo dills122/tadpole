@@ -6,7 +6,7 @@
 
 use std::fs;
 
-use treepool_conformance::runner::{run_trace_with, GitProgram, PlainGit, RunOptions, Trace};
+use tadpole_conformance::runner::{run_trace_with, GitProgram, PlainGit, RunOptions, Trace};
 
 fn subject_through_shim() -> (tempfile::TempDir, RunOptions) {
     let dir = tempfile::tempdir().unwrap();
@@ -14,7 +14,7 @@ fn subject_through_shim() -> (tempfile::TempDir, RunOptions) {
     fs::write(&config, "real_git = /usr/bin/git\n").unwrap();
     let options = RunOptions {
         subject_git: Some(
-            GitProgram::new(env!("CARGO_BIN_EXE_git")).with_env("TREEPOOL_GIT_SHIM_CONFIG", config),
+            GitProgram::new(env!("CARGO_BIN_EXE_git")).with_env("TADPOLE_GIT_SHIM_CONFIG", config),
         ),
     };
     (dir, options)
@@ -40,7 +40,7 @@ fn s2_through_the_shim_equals_plain_git() {
 fn a_subject_that_cannot_run_fails_the_run_visibly() {
     // A subject program that does not exist: the runner must report it, not pass.
     let options = RunOptions {
-        subject_git: Some(GitProgram::new("/nonexistent/treepool-subject-git")),
+        subject_git: Some(GitProgram::new("/nonexistent/tadpole-subject-git")),
     };
     let report = run_trace_with(&PlainGit, &Trace::s01(), &options);
     assert!(!report.passed(), "{report}");
@@ -53,7 +53,7 @@ fn a_shim_that_lost_its_config_still_equals_plain_git() {
     let options = RunOptions {
         subject_git: Some(
             GitProgram::new(env!("CARGO_BIN_EXE_git"))
-                .with_env("TREEPOOL_GIT_SHIM_CONFIG", dir.path().join("missing.conf")),
+                .with_env("TADPOLE_GIT_SHIM_CONFIG", dir.path().join("missing.conf")),
         ),
     };
     let report = run_trace_with(&PlainGit, &Trace::s01(), &options);

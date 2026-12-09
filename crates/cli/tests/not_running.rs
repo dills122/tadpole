@@ -4,7 +4,7 @@ mod support;
 
 use std::os::unix::net::UnixListener;
 
-use support::treepool;
+use support::tadpole;
 
 #[test]
 fn missing_socket_is_explained_for_every_command() {
@@ -19,24 +19,21 @@ fn missing_socket_is_explained_for_every_command() {
         &["release", "x"],
         &["doctor"],
     ] {
-        let run = treepool(&socket, args, None);
+        let run = tadpole(&socket, args, None);
         assert_eq!(run.code, 3, "{args:?}: {}{}", run.stdout, run.stderr);
         let text = format!("{}{}", run.stdout, run.stderr);
         assert!(text.contains("Tadpole is not running"), "{args:?}: {text}");
         assert!(text.contains("plain Git keeps working"), "{args:?}: {text}");
         // The command a person types, not the daemon's own name (usability pass 1, m3).
-        assert!(
-            text.contains("`treepool service start`"),
-            "{args:?}: {text}"
-        );
-        assert!(!text.contains("treepoold"), "{args:?}: {text}");
+        assert!(text.contains("`tadpole service start`"), "{args:?}: {text}");
+        assert!(!text.contains("tadpoled"), "{args:?}: {text}");
     }
 }
 
 #[test]
 fn doctor_reports_the_service_check_failed() {
     let dir = tempfile::tempdir().unwrap();
-    let run = treepool(&dir.path().join("none.sock"), &["--json", "doctor"], None);
+    let run = tadpole(&dir.path().join("none.sock"), &["--json", "doctor"], None);
     assert_eq!(run.code, 3);
     let doc = run.json();
     assert_eq!(doc["ok"], false);
@@ -49,7 +46,7 @@ fn stale_socket_file_counts_as_not_running() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("stale.sock");
     drop(UnixListener::bind(&socket).unwrap()); // the file stays, nobody listens
-    let run = treepool(&socket, &["status"], None);
+    let run = tadpole(&socket, &["status"], None);
     assert_eq!(run.code, 3);
     assert!(run.stderr.contains("left over from a service that stopped"));
 }
@@ -57,7 +54,7 @@ fn stale_socket_file_counts_as_not_running() {
 #[test]
 fn json_mode_reports_not_running_as_json() {
     let dir = tempfile::tempdir().unwrap();
-    let run = treepool(&dir.path().join("none.sock"), &["--json", "status"], None);
+    let run = tadpole(&dir.path().join("none.sock"), &["--json", "status"], None);
     assert_eq!(run.code, 3);
     assert!(run.stderr.is_empty());
     let doc = run.json();
@@ -70,7 +67,7 @@ fn a_regular_file_at_the_socket_path_is_not_a_hang() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("file.sock");
     std::fs::write(&path, "x").unwrap();
-    let run = treepool(&path, &["status"], None);
+    let run = tadpole(&path, &["status"], None);
     assert_ne!(run.code, 0);
     assert!(!run.stderr.is_empty());
 }

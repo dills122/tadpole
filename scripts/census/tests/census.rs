@@ -5,10 +5,10 @@ use std::fs;
 use std::path::Path;
 
 use serde_json::Value;
-use treepool_census::claims;
-use treepool_census::dup;
-use treepool_census::fixtures::{Fixture, LfsShape};
-use treepool_census::repo::{self, Options, RepoInput};
+use tadpole_census::claims;
+use tadpole_census::dup;
+use tadpole_census::fixtures::{Fixture, LfsShape};
+use tadpole_census::repo::{self, Options, RepoInput};
 
 fn input<'a>(path: &'a Path) -> RepoInput<'a> {
     RepoInput {
@@ -264,7 +264,7 @@ fn census_runs_on_a_disposable_clone() {
 
 #[test]
 fn relative_hooks_path_reports_what_the_invoking_worktree_holds() {
-    use treepool_census::fixtures::Husky;
+    use tadpole_census::fixtures::Husky;
     // v9: `.husky/_/post-checkout` exists in the main worktree only. Since E26
     // the engine reads it there and delegates; the report shows the on-disk fact.
     let fx = Fixture::husky(Husky::V9);

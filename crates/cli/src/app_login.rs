@@ -1,4 +1,4 @@
-//! `treepool app install-login` and `uninstall-login`: open `~/.tadpole/Tadpole.app` at every
+//! `tadpole app install-login` and `uninstall-login`: open `~/.tadpole/Tadpole.app` at every
 //! login through a second launchd user agent. Opt-in and reversible; nothing here starts, quits
 //! or changes the app, and nothing is loaded now: macOS loads the agent at the next login.
 
@@ -53,7 +53,7 @@ pub fn install_login(env: &AgentEnv) -> Result<Output, CliError> {
         return Ok(Output::ok(
             json_of("already_installed"),
             format!(
-                "The Tadpole app already opens at login. Nothing changed.\n  agent file: {}\nUndo: `treepool app uninstall-login`.",
+                "The Tadpole app already opens at login. Nothing changed.\n  agent file: {}\nUndo: `tadpole app uninstall-login`.",
                 plist.display()
             ),
         ));
@@ -64,7 +64,7 @@ pub fn install_login(env: &AgentEnv) -> Result<Output, CliError> {
         format!(
             "Set the Tadpole app to open at login.\n  agent file: {}\n  opens:      {}\n\
              It takes effect at your next login; the app is not started now (to open it now: `open {}`).\n\
-             If you quit the app it stays quit until the next login. Undo: `treepool app uninstall-login`.",
+             If you quit the app it stays quit until the next login. Undo: `tadpole app uninstall-login`.",
             plist.display(),
             bundle.display(),
             bundle.display()

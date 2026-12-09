@@ -69,7 +69,7 @@ The shim is the binary named `git` built from `crates/git-shim`. Put it in its o
 
 A route that does not go through `<shim-dir>` is not an error to the shim; it is a miss to the daemon. Two checks need no daemon:
 
-- After a creation from a launcher in an enabled disposable repository, `<common git dir>/worktrees/<name>/treepool-managed` exists if the shim created the worktree, and does not if plain Git did or the shim handed the request on (see the 1.6b delegation rules).
-- `git worktree list` shows the worktree either way. A listed worktree with no `treepool-managed` file in an enabled repository is what the daemon reports as `Missed`.
+- After a creation from a launcher in an enabled disposable repository, `<common git dir>/worktrees/<name>/tadpole-managed` exists if the shim created the worktree, and does not if plain Git did or the shim handed the request on (see the 1.6b delegation rules).
+- `git worktree list` shows the worktree either way. A listed worktree with no `tadpole-managed` file in an enabled repository is what the daemon reports as `Missed`.
 
 Nested agent commands are a separate route [S13]: a launcher may reach the shim for its own `git` and not for a child's. Each route gets its own check.

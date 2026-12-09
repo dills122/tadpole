@@ -4,7 +4,7 @@ use super::*;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
-use treepool_core::types::{BackendId, VolumeId};
+use tadpole_core::types::{BackendId, VolumeId};
 
 use crate::registry::{Availability, Management, RepoRecord};
 
@@ -61,7 +61,7 @@ fn seeded(dir: &Path, queue: usize) -> Server {
 }
 
 fn req(id: i64, method: &str, params: Value) -> String {
-    json!({"jsonrpc": "2.0", "treepool": API_VERSION, "id": id, "method": method, "params": params})
+    json!({"jsonrpc": "2.0", "tadpole": API_VERSION, "id": id, "method": method, "params": params})
         .to_string()
 }
 
@@ -346,7 +346,7 @@ fn wrong_version_is_refused_with_the_typed_error() {
     let (conn, _rx) = server.connect();
     let want = golden("rpc.error.unsupported_version.json");
 
-    let line = json!({"jsonrpc": "2.0", "treepool": "treepool/9", "id": 17,
+    let line = json!({"jsonrpc": "2.0", "tadpole": "tadpole/9", "id": 17,
                       "method": "repos.list", "params": {}})
     .to_string();
     let reply = call(&server, &conn, &line);
@@ -365,14 +365,14 @@ fn wrong_version_is_refused_with_the_typed_error() {
     );
 
     // The version is checked before the method, so a client learns it first.
-    let line = json!({"jsonrpc": "2.0", "treepool": 9, "id": 19,
+    let line = json!({"jsonrpc": "2.0", "tadpole": 9, "id": 19,
                       "method": "no.such", "params": {}})
     .to_string();
     let reply = call(&server, &conn, &line);
     assert_eq!(reply["error"]["data"]["kind"], "unsupported_version");
 
     // A wrong version never reaches a handler: nothing was subscribed or written.
-    let line = json!({"jsonrpc": "2.0", "treepool": "treepool/9", "id": 20,
+    let line = json!({"jsonrpc": "2.0", "tadpole": "tadpole/9", "id": 20,
                       "method": "events.subscribe", "params": {"topics": ["settings"]}})
     .to_string();
     call(&server, &conn, &line);
@@ -391,12 +391,12 @@ fn envelope_errors_match_the_goldens() {
     );
     let want = golden("rpc.error.invalid_request.json");
     for bad in [
-        json!({"treepool": API_VERSION, "id": 1, "method": "repos.list", "params": {}}),
-        json!({"jsonrpc": "2.0", "treepool": API_VERSION, "id": 1, "params": {}}),
-        json!({"jsonrpc": "2.0", "treepool": API_VERSION, "id": 1, "method": "repos.list"}),
-        json!({"jsonrpc": "2.0", "treepool": API_VERSION, "id": null,
+        json!({"tadpole": API_VERSION, "id": 1, "method": "repos.list", "params": {}}),
+        json!({"jsonrpc": "2.0", "tadpole": API_VERSION, "id": 1, "params": {}}),
+        json!({"jsonrpc": "2.0", "tadpole": API_VERSION, "id": 1, "method": "repos.list"}),
+        json!({"jsonrpc": "2.0", "tadpole": API_VERSION, "id": null,
                "method": "repos.list", "params": {}}),
-        json!({"jsonrpc": "2.0", "treepool": API_VERSION, "id": 1.5,
+        json!({"jsonrpc": "2.0", "tadpole": API_VERSION, "id": 1.5,
                "method": "repos.list", "params": {}}),
         json!([1, 2]),
     ] {
@@ -422,8 +422,8 @@ fn a_request_without_id_is_a_notification_and_gets_no_reply() {
     let server = seeded(dir.path(), 16);
     let (conn, _rx) = server.connect();
     for line in [
-        json!({"jsonrpc": "2.0", "treepool": API_VERSION, "method": "settings.get", "params": {}}),
-        json!({"jsonrpc": "2.0", "treepool": "treepool/9", "method": "settings.get", "params": {}}),
+        json!({"jsonrpc": "2.0", "tadpole": API_VERSION, "method": "settings.get", "params": {}}),
+        json!({"jsonrpc": "2.0", "tadpole": "tadpole/9", "method": "settings.get", "params": {}}),
     ] {
         assert!(server
             .handle_line(&conn, &line.to_string())
@@ -879,7 +879,7 @@ fn end_to_end_over_a_unix_socket() {
 
     // Wrong version over the wire.
     b.send(
-        &json!({"jsonrpc": "2.0", "treepool": "treepool/9", "id": 2,
+        &json!({"jsonrpc": "2.0", "tadpole": "tadpole/9", "id": 2,
                    "method": "repos.list", "params": {}})
         .to_string(),
     );
@@ -999,7 +999,7 @@ fn a_line_of_exactly_the_limit_is_accepted_and_one_more_byte_is_not() {
     let dir = tempfile::tempdir().unwrap();
     let socket = start(dir.path());
     let pad = |total: usize| {
-        let base = r#"{"jsonrpc":"2.0","treepool":"treepool/0","id":1,"method":"settings.get","params":{},"pad":""}"#;
+        let base = r#"{"jsonrpc":"2.0","tadpole":"tadpole/0","id":1,"method":"settings.get","params":{},"pad":""}"#;
         let fill = total - base.len();
         base.replace(r#""pad":"""#, &format!(r#""pad":"{}""#, "x".repeat(fill)))
     };

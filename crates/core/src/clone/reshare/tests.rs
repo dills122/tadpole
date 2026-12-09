@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use treepool_conformance::physical::physical_extents;
+use tadpole_conformance::physical::physical_extents;
 
 const A: &str = "src/a.txt"; // 70,000 bytes of noise(1, ..), also in the main checkout
 const B: &str = "src/b.txt"; // 5,000 bytes of noise(2, ..)
@@ -162,11 +162,11 @@ impl Setup {
     }
 
     fn swap_root(&self) -> PathBuf {
-        self.fx.common_dir().join("treepool/swap")
+        self.fx.common_dir().join("tadpole/swap")
     }
 
     fn conflict_root(&self) -> PathBuf {
-        self.fx.common_dir().join("treepool/conflicts")
+        self.fx.common_dir().join("tadpole/conflicts")
     }
 
     /// Files in a directory tree, not directories.
@@ -202,7 +202,7 @@ impl Setup {
                 if name == ".git" {
                     continue;
                 }
-                if name.starts_with(".treepool-") {
+                if name.starts_with(".tadpole-") {
                     out.push(name.clone());
                 }
                 if e.file_type().unwrap().is_dir() {
@@ -213,7 +213,7 @@ impl Setup {
         if !self.swapped_files().is_empty() {
             out.push("original left in the swap directory".into());
         }
-        let ops = self.fx.common_dir().join("treepool/ops");
+        let ops = self.fx.common_dir().join("tadpole/ops");
         if fs::read_dir(&ops).map_or(0, Iterator::count) != 0 {
             out.push("operation record".into());
         }
@@ -1206,7 +1206,7 @@ fn an_inconclusive_scan_before_the_swap_touches_nothing() {
     let s = setup("inconclusive", yes());
     let c = s.duplicate(A);
     let ino = fs::metadata(s.path(A)).unwrap().ino();
-    let journal = s.fx.common_dir().join("treepool/journal.log");
+    let journal = s.fx.common_dir().join("tadpole/journal.log");
     let before = fs::read_to_string(&journal).unwrap();
     // Strict: unreadable processes count as possible holders.
     let strict =
@@ -1247,7 +1247,7 @@ fn a_holder_found_before_the_swap_means_nothing_is_swapped() {
         .write(true)
         .open(s.path(A))
         .unwrap();
-    let journal = s.fx.common_dir().join("treepool/journal.log");
+    let journal = s.fx.common_dir().join("tadpole/journal.log");
     let before = fs::read_to_string(&journal).unwrap();
     assert_eq!(
         s.reshare(&c),
@@ -1303,7 +1303,7 @@ fn the_operation_record_lists_the_files_of_the_batch() {
     let s = setup("record", yes());
     let ca = s.duplicate(A);
     let cb = s.duplicate(B);
-    let ops = s.fx.common_dir().join("treepool/ops");
+    let ops = s.fx.common_dir().join("tadpole/ops");
     let seen: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
     let sink = Arc::clone(&seen);
     set_hook(&s, move |phase, _| {
@@ -2046,7 +2046,7 @@ fn sh(cmd: &str, args: &[&str]) -> String {
 
 /// Writes the raw data for docs/gates/evidence/e18.md into
 /// `$TREEPOOL_E18_OUT`. Not an assertion about the machine. Run it with:
-/// `TREEPOOL_E18_OUT=docs/gates/data/e18 cargo test -p treepool-core --lib record_e18 -- --ignored --nocapture --test-threads=1`
+/// `TREEPOOL_E18_OUT=docs/gates/data/e18 cargo test -p tadpole-core --lib record_e18 -- --ignored --nocapture --test-threads=1`
 #[test]
 #[ignore = "recorder: writes raw data for the E18 evidence"]
 fn record_e18_libproc_coverage() {
@@ -2364,10 +2364,7 @@ fn adversarial_writers_never_lose_a_write() {
     for trial in 0..total {
         // A fresh duplicate with the original bytes every time.
         for e in fs::read_dir(s.path("src")).unwrap().flatten() {
-            if e.file_name()
-                .to_string_lossy()
-                .contains("treepool-conflict")
-            {
+            if e.file_name().to_string_lossy().contains("tadpole-conflict") {
                 fs::remove_file(e.path()).unwrap();
             }
         }
@@ -2619,7 +2616,7 @@ fn disk_full_while_staging_the_copy_leaves_the_original() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     assert!(
-        names.iter().all(|n| !n.starts_with(".treepool-swap-")),
+        names.iter().all(|n| !n.starts_with(".tadpole-swap-")),
         "{names:?}"
     );
     // And once there is room again the same request works.
@@ -2934,7 +2931,7 @@ fn a_hold_that_stays_is_still_reported_after_every_attempt() {
 /// window. Four threads spawn `git --version` 400 times each (the way
 /// `Fx::g` does: own directory, cleared environment). Run on purpose, under
 /// load, and keep the output:
-/// `cargo test -p treepool-core --lib measure_fork_to_exec_window -- --ignored --nocapture`
+/// `cargo test -p tadpole-core --lib measure_fork_to_exec_window -- --ignored --nocapture`
 #[test]
 #[ignore = "measurement; run on purpose and record the load average"]
 fn measure_fork_to_exec_window() {

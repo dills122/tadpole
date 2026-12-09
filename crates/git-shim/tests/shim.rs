@@ -154,7 +154,7 @@ impl Side {
             cwd,
             args,
             "/usr/bin:/bin",
-            &[("TREEPOOL_GIT_SHIM_CONFIG", &cfg)],
+            &[("TADPOLE_GIT_SHIM_CONFIG", &cfg)],
             None,
         ))
     }
@@ -357,7 +357,7 @@ fn stdin_is_passed_through() {
         &side.repo(),
         &["hash-object", "--stdin"],
         "/usr/bin",
-        &[("TREEPOOL_GIT_SHIM_CONFIG", &cfg)],
+        &[("TADPOLE_GIT_SHIM_CONFIG", &cfg)],
         Some(input),
     );
     assert_eq!(got, real);
@@ -471,7 +471,7 @@ fn git_progress_meter_timing_cannot_make_a_comparison_differ() {
         &["worktree", "add", "--detach", &b, &shim.head],
         "/usr/bin:/bin",
         &[
-            ("TREEPOOL_GIT_SHIM_CONFIG", &cfg),
+            ("TADPOLE_GIT_SHIM_CONFIG", &cfg),
             ("GIT_PROGRESS_DELAY", &zero),
         ],
         None,
@@ -705,7 +705,7 @@ fn a_lost_or_bad_configuration_fails_open_to_the_next_git_unchanged() {
         // A failing command keeps its status, and nothing extra is printed.
         let bad = run_with(shim, &side.repo(), &["not-a-command"], &path, &[], None);
         assert_eq!(bad.code, Some(1), "{name}: {bad:?}");
-        assert!(!bad.stderr.contains("treepool"), "{name}: {bad:?}");
+        assert!(!bad.stderr.contains("tadpole"), "{name}: {bad:?}");
     }
 }
 
@@ -766,7 +766,7 @@ fn broken_git_dir(side: &Side) -> PathBuf {
     let dir = side.root.join("broken-bin");
     fs::create_dir_all(&dir).unwrap();
     let git = dir.join("git");
-    fs::write(&git, "#!/nonexistent/treepool-interpreter\n").unwrap();
+    fs::write(&git, "#!/nonexistent/tadpole-interpreter\n").unwrap();
     fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
     dir
 }
@@ -825,7 +825,7 @@ fn fail_open_exports_the_recursion_marker_to_the_git_it_runs() {
     let out = run_with(
         dir.join("git").to_str().unwrap(),
         &side.repo(),
-        &["-c", "alias.m=!echo marker=$TREEPOOL_GIT_SHIM_ACTIVE", "m"],
+        &["-c", "alias.m=!echo marker=$TADPOLE_GIT_SHIM_ACTIVE", "m"],
         &path,
         &[],
         None,
@@ -932,7 +932,7 @@ fn a_nested_git_call_through_path_does_not_recurse() {
         &side.repo(),
         &[
             "-c",
-            "alias.again=!git --version && echo marker=$TREEPOOL_GIT_SHIM_ACTIVE",
+            "alias.again=!git --version && echo marker=$TADPOLE_GIT_SHIM_ACTIVE",
             "again",
         ],
         &path,

@@ -1,6 +1,6 @@
 # CLI banner: how to use it
 
-For the CLI worker. The CLI of item 2.5 is in flight as PR #68; this document is written so that the banner is added **after #68 merges**, in a small follow-up (backlog item [BRAND-CLI](../superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#brand-and-identity-items-added-2026-12-06)). Nothing here changes `crates/cli`. Background and the kit's own suggestions: [../brand.md](../brand.md) and [README-source.md](README-source.md) (section 4).
+For the CLI worker. The CLI of item 2.5 is in flight as PR #68; this document is written so that the banner is added **after #68 merges**, in a small follow-up (backlog item [BRAND-CLI](../superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#brand-and-identity-items-added-2026-12-06)). Nothing here changes `crates/cli`. Background and the kit's own suggestions: [../brand.md](../brand.md) and [README-source.md](README-source.md) (section 4). <!-- legacy-name: the link target is a historical file whose name is kept -->
 
 The thresholds below are **recommendations for the first version**, not measured values and not owner decisions. The kit's rules (show art only on welcome or help, never in machine output, respect `NO_COLOR`, ASCII when unsure) are stated in its README and are firm.
 
@@ -31,7 +31,7 @@ Embed the files in the binary (for example with `include_str!`) so the CLI does 
 - `--version`, which stays one line.
 - Shell completion output, and anything piped or redirected.
 
-No banner is printed by the daemon, the git shim or `treepool-demo` output that the user may compare or parse.
+No banner is printed by the daemon, the git shim or `tadpole-demo` output that the user may compare or parse.
 
 ## 3. Decision order
 

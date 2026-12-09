@@ -695,7 +695,7 @@ fn git_reference_meta(dir: RawFd, executable: bool) -> Result<FileMeta, CloneErr
 fn probe_git_reference_meta(dir: RawFd, executable: bool) -> Result<FileMeta, CloneError> {
     static PROBES: AtomicU64 = AtomicU64::new(0);
     let name = CString::new(format!(
-        ".treepool-ref-{}-{}",
+        ".tadpole-ref-{}-{}",
         std::process::id(),
         PROBES.fetch_add(1, Ordering::Relaxed)
     ))
@@ -1719,7 +1719,7 @@ mod tests {
 
     /// Cost of the E23 metadata check against the whole call, for
     /// docs/gates/evidence/e23.md. Run by hand:
-    /// `cargo test -p treepool-core --lib --release measure_metadata_check -- --ignored --nocapture`
+    /// `cargo test -p tadpole-core --lib --release measure_metadata_check -- --ignored --nocapture`
     #[test]
     #[ignore = "measurement, run by hand"]
     fn measure_metadata_check_overhead() {

@@ -1,0 +1,49 @@
+import AppKit
+import SwiftUI
+import TadpoleApp
+import TadpoleClient
+
+@main
+struct TadpoleMenuBarMain: App {
+    @State private var model: AppModel
+    @State private var lifecycle: WindowLifecycle
+    // The reopen hook (a Dock, Spotlight or Finder reopen once this is a bundle).
+    @NSApplicationDelegateAdaptor(TadpoleAppDelegate.self) private var appDelegate
+    // Held for the life of the process: the single-instance lock and the listener for a second
+    // launch's "open your window" (issue #263).
+    private let instanceLock: InstanceLock?
+    private let showWindowHost: ShowWindowHost
+
+    init() {
+        // A second copy, --help and bad options end here, before anything else starts.
+        let session: StartupSession
+        switch Startup.run(arguments: Array(CommandLine.arguments.dropFirst()), environment: .real()) {
+        case .exit(let code): exit(code)
+        case .proceed(let started): session = started
+        }
+        instanceLock = session.lock
+        let requests = ShowWindowRequests.shared
+        showWindowHost = ShowWindowHost(channel: DistributedShowWindowChannel()) {
+            Task { @MainActor in requests.request(.now) }
+        }
+        if session.showWindow { requests.request(.afterFirstLoad) }
+        // Menu bar only: no Dock icon. The window switches this to .regular while it is open and
+        // back to .accessory when it closes (WindowLifecycle).
+        NSApplication.shared.setActivationPolicy(.accessory)
+        // The only place the real launchd registrar is constructed. It registers
+        // nothing until the user clicks "Start service".
+        let model = AppModel(
+            client: DaemonClient(socketPath: SocketLocator.defaultPath()),
+            registrar: ServiceManagementLaunchAgentRegistrar()
+        )
+        model.start()
+        _model = State(initialValue: model)
+        _lifecycle = State(initialValue: WindowLifecycle(activation: NSAppActivation()))
+    }
+
+    // Menu bar scene first, then the one main window (docs/design/app-ui.md 4.11 item 1).
+    var body: some Scene {
+        TadpoleMenuBarScene(model: model, lifecycle: lifecycle)
+        TadpoleMainWindowScene(model: model, lifecycle: lifecycle)
+    }
+}

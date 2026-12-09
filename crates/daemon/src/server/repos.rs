@@ -30,12 +30,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
-use treepool_core::classify::activity::{
+use tadpole_core::classify::activity::{
     self, ActiveReason, Activity, Clock, InactivityPolicy, Observation,
 };
-use treepool_core::classify::merge::{self, MergeRequest, MergeVerdict, Note, TargetSpec};
-use treepool_core::git::Git;
-use treepool_core::types::{Coverage, PendingReason, RepoId, VolumeId};
+use tadpole_core::classify::merge::{self, MergeRequest, MergeVerdict, Note, TargetSpec};
+use tadpole_core::git::Git;
+use tadpole_core::types::{Coverage, PendingReason, RepoId, VolumeId};
 
 use super::{id_with_prefix, lock, unknown_keys, Call, ErrorKind, Reply, RpcError, Server, Topic};
 use crate::enroll::{reach, EnrollError, EnrollOutcome, Reach};
@@ -318,6 +318,9 @@ impl CoverageCounts {
 struct AttentionInput {
     repo: RepoRecord,
     missed: Vec<WorktreeId>,
+    /// Old-name state is still present next to (or instead of) the new one: the daemon's
+    /// move could not be done safely and nothing was touched (R1 change request 7.4).
+    unmoved_state: bool,
 }
 
 struct AttentionInputs {
@@ -340,11 +343,16 @@ fn attention_inputs(reg: &Registry) -> Result<AttentionInputs, RpcError> {
             .filter(|w| !install_epoch::is_legacy_row(&repo.common_dir, w, cutoff))
             .map(|w| w.id)
             .collect();
-        repos.push(AttentionInput { repo, missed });
+        let unmoved_state = crate::migrate::legacy_state_present(&repo.common_dir);
+        repos.push(AttentionInput {
+            repo,
+            missed,
+            unmoved_state,
+        });
     }
     // A setting the schema does not allow cannot be read as a minimum: no volume is low.
     let policy = Policy::from_setting(reg.app_setting("low_space")?.as_ref()).unwrap_or_else(|e| {
-        eprintln!("treepoold: low space setting ignored: {}", e.0);
+        eprintln!("tadpoled: low space setting ignored: {}", e.0);
         Policy::default()
     });
     Ok(AttentionInputs { repos, policy })
@@ -360,11 +368,24 @@ fn attention_inputs(reg: &Registry) -> Result<AttentionInputs, RpcError> {
 /// `daemon_trouble`: the reconcile loop's passes keep failing ([`Attention::in_trouble`]).
 fn attention_items(inputs: &AttentionInputs, ctx: &Attention) -> Vec<Value> {
     let mut attention = Vec::new();
-    for AttentionInput { repo, missed } in &inputs.repos {
+    for AttentionInput {
+        repo,
+        missed,
+        unmoved_state,
+    } in &inputs.repos
+    {
         for id in missed {
             attention.push(json!({
                 "kind": "missed_coverage", "repo_id": repo.id.as_str(),
                 "worktree_id": id.as_str(), "volume_id": null,
+            }));
+        }
+        if *unmoved_state {
+            // `daemon_trouble` for this repository: the schema has no kind for "state
+            // directory needs attention" and this change adds none.
+            attention.push(json!({
+                "kind": "daemon_trouble", "repo_id": repo.id.as_str(),
+                "worktree_id": null, "volume_id": null,
             }));
         }
         if repo.availability == Availability::Moved {
@@ -717,7 +738,7 @@ fn map_enroll(e: EnrollError) -> RpcError {
         EnrollError::Registry(e) => RpcError::registry(e),
         other
         @ (EnrollError::Moved { .. } | EnrollError::NotMoved { .. } | EnrollError::Git(_)) => {
-            eprintln!("treepoold: enrollment error: {other}");
+            eprintln!("tadpoled: enrollment error: {other}");
             internal("The repository could not be examined.")
         }
     }
@@ -729,7 +750,7 @@ fn write_marker(common_dir: &Path, marker: Marker, then: &str) -> Result<(), Rpc
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => {
-            eprintln!("treepoold: marker for {}: {e}", common_dir.display());
+            eprintln!("tadpoled: marker for {}: {e}", common_dir.display());
             Err(internal(&format!(
                 "The repository marker could not be written. {then}"
             )))
@@ -764,7 +785,7 @@ impl Server {
             return;
         };
         if let Err(e) = install_epoch::export(&self.registry(), path) {
-            eprintln!("treepoold: dates file: {e}");
+            eprintln!("tadpoled: dates file: {e}");
         }
     }
 
@@ -836,14 +857,14 @@ impl Server {
     pub fn sync_markers(&self) -> usize {
         let reg = self.registry();
         let Ok(repos) = reg.repos() else {
-            eprintln!("treepoold: marker sync skipped: registry unavailable");
+            eprintln!("tadpoled: marker sync skipped: registry unavailable");
             return 0;
         };
         let mut failed = 0;
         for repo in repos {
             if let Err(e) = marker::write(&repo.common_dir, repo.management.into()) {
                 if e.kind() != std::io::ErrorKind::NotFound {
-                    eprintln!("treepoold: marker for {}: {e}", repo.common_dir.display());
+                    eprintln!("tadpoled: marker for {}: {e}", repo.common_dir.display());
                     failed += 1;
                 }
             }
@@ -914,7 +935,7 @@ impl Server {
                             // repository's own worktrees are managed and the main checkout
                             // is unmanaged from the first answer (#208 m2, m6).
                             if let Err(e) = self.enroller.settle(&mut reg, &repo.id) {
-                                eprintln!("treepoold: first read of {}: {e}", repo.id.as_str());
+                                eprintln!("tadpoled: first read of {}: {e}", repo.id.as_str());
                             }
                         })
                         .and_then(|()| repo_value(&reg, &repo))
@@ -1054,7 +1075,7 @@ impl Server {
                     .with_details(json!({ "repo_id": id.as_str(), "worktree_ids": ids })));
                 }
                 Err(LeaveError::Marker(e)) => {
-                    eprintln!("treepoold: marker for repository {}: {e}", id.as_str());
+                    eprintln!("tadpoled: marker for repository {}: {e}", id.as_str());
                     return Err(internal(&format!(
                         "The repository marker could not be written. {MARKER_UNCHANGED}"
                     )));
@@ -1062,7 +1083,7 @@ impl Server {
                 Err(LeaveError::Registry(e)) => return Err(e.into()),
                 // Not reachable: no purge is asked for.
                 Err(e @ LeaveError::PurgeBlocked(_)) => {
-                    eprintln!("treepoold: release: {e}");
+                    eprintln!("tadpoled: release: {e}");
                     return Err(internal("The repository could not be released."));
                 }
             }
@@ -1231,11 +1252,11 @@ pub(super) fn refresh_attention(
         // A registry that cannot be read says nothing about coverage, so no "all clear" is
         // published from it. If passes have kept failing, that is itself the news.
         Err(e) if ctx.in_trouble() => {
-            eprintln!("treepoold: attention list unavailable: {}", e.message);
+            eprintln!("tadpoled: attention list unavailable: {}", e.message);
             vec![trouble_item()]
         }
         Err(e) => {
-            eprintln!("treepoold: attention list unavailable: {}", e.message);
+            eprintln!("tadpoled: attention list unavailable: {}", e.message);
             return;
         }
     };

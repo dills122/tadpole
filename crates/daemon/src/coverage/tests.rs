@@ -8,10 +8,10 @@ use std::process::Command;
 use std::sync::Arc;
 
 use serde_json::Value;
-use treepool_core::backend::StorageBackend;
-use treepool_core::clone::backend::{CloneBackend, PathRepoResolver};
-use treepool_core::git::Git;
-use treepool_core::types::{
+use tadpole_core::backend::StorageBackend;
+use tadpole_core::clone::backend::{CloneBackend, PathRepoResolver};
+use tadpole_core::git::Git;
+use tadpole_core::types::{
     Capability, CommitId, CreateOutcome, CreateRequest, Support, Target, VolumeId,
 };
 
@@ -259,7 +259,7 @@ fn an_unfinished_creation_is_pending_not_missed() {
     enabled(&repo);
     let wt = sb.bypass(&main, "wts/half", "half");
     // The shim registered it and has not finished: an operation record, no marker.
-    let ops = repo.common_dir.join("treepool/ops");
+    let ops = repo.common_dir.join("tadpole/ops");
     std::fs::create_dir_all(&ops).unwrap();
     let mut rec = Vec::new();
     for (k, v) in [

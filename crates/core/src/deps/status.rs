@@ -1,12 +1,12 @@
 //! A read-only view of one repository's seed store (Tier B item T2b, design sections 4.1, 6.3).
 //!
 //! [`status`] answers: how many seeds, how big, how old, and what the attempts in the `events`
-//! log came to. It is what `treepool deps status` prints and what the daemon's coverage-style
+//! log came to. It is what `tadpole deps status` prints and what the daemon's coverage-style
 //! count is built from.
 //!
 //! **Strictly read-only.** It does not take the store lock (opening the lock file would create
 //! it), does not touch a `<key>.used` file, never creates a directory, never starts a process
-//! and never follows a symlink: a `treepool`, `deps`, `seeds` or `events` path that is a symlink
+//! and never follows a symlink: a `tadpole`, `deps`, `seeds` or `events` path that is a symlink
 //! makes the store [`StoreState::Unsafe`] and nothing under it is read. A seed counts only if
 //! its marker reads and parses (`verify::read_marker`); anything else is "incomplete". The log
 //! is read from its tail only ([`EVENTS_TAIL_BYTES`]) so a huge log costs bounded work.
@@ -31,7 +31,7 @@ pub const EVENTS_TAIL_BYTES: u64 = 4 << 20;
 /// Seed directories looked at (a store keeps a handful; this only bounds a damaged one).
 const MAX_SEED_DIRS: usize = 1000;
 
-/// What was found at `<git common dir>/treepool/deps`.
+/// What was found at `<git common dir>/tadpole/deps`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreState {
     /// No store: Tier B has never written here.
@@ -126,7 +126,7 @@ impl Status {
             .min()
     }
 
-    /// The document `treepool deps status --json` prints.
+    /// The document `tadpole deps status --json` prints.
     pub fn to_json(&self) -> Value {
         json!({
             "store": self.store.as_str(),
@@ -198,10 +198,10 @@ fn status_with(common_git_dir: &Path, now: SystemTime, tail_bytes: u64) -> Statu
     out
 }
 
-/// `Present` only if `treepool` and `deps` are both real directories (not symlinks).
+/// `Present` only if `tadpole` and `deps` are both real directories (not symlinks).
 fn store_state(common_git_dir: &Path, store: &Store) -> StoreState {
     let mut state = StoreState::Absent;
-    for p in [common_git_dir.join("treepool"), store.root().to_path_buf()] {
+    for p in [common_git_dir.join("tadpole"), store.root().to_path_buf()] {
         match fs::symlink_metadata(&p) {
             Ok(m) if m.is_dir() => state = StoreState::Present,
             Ok(_) => return StoreState::Unsafe,
@@ -422,10 +422,10 @@ mod tests {
             0,
             "nothing created"
         );
-        // A `treepool` directory without `deps` is absent too, and stays as it is.
-        fs::create_dir(d.path().join("treepool")).unwrap();
+        // A `tadpole` directory without `deps` is absent too, and stays as it is.
+        fs::create_dir(d.path().join("tadpole")).unwrap();
         assert_eq!(status(d.path(), at(NOW)).store, StoreState::Absent);
-        assert_eq!(fs::read_dir(d.path().join("treepool")).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(d.path().join("tadpole")).unwrap().count(), 0);
     }
 
     #[test]
@@ -548,17 +548,17 @@ mod tests {
         store(&real);
         seed(&real, &"a".repeat(64), &marker(NOW, 1, 1));
         events::append(&Store::new(&real).events_file(), &event("seeded", None), 1).unwrap();
-        // 1. `treepool/deps` is a symlink to it.
-        fs::create_dir(d.path().join("treepool")).unwrap();
-        std::os::unix::fs::symlink(real.join("treepool/deps"), d.path().join("treepool/deps"))
+        // 1. `tadpole/deps` is a symlink to it.
+        fs::create_dir(d.path().join("tadpole")).unwrap();
+        std::os::unix::fs::symlink(real.join("tadpole/deps"), d.path().join("tadpole/deps"))
             .unwrap();
         let st = status(d.path(), at(NOW));
         assert_eq!(st.store, StoreState::Unsafe);
         assert!(st.seeds.is_empty());
         assert_eq!(st.events.lines, 0);
-        // 2. `treepool` itself is a symlink.
+        // 2. `tadpole` itself is a symlink.
         let d2 = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(real.join("treepool"), d2.path().join("treepool")).unwrap();
+        std::os::unix::fs::symlink(real.join("tadpole"), d2.path().join("tadpole")).unwrap();
         assert_eq!(status(d2.path(), at(NOW)).store, StoreState::Unsafe);
         // 3. A real store whose `events` and `seeds` are symlinks.
         let d3 = tempfile::tempdir().unwrap();
@@ -585,7 +585,7 @@ mod tests {
         fs::create_dir(s.stage().join("op-1")).unwrap();
         events::append(&s.events_file(), &event("seeded", None), 1).unwrap();
         let before = snapshot(d.path());
-        assert!(before.iter().all(|e| e.0 != "treepool/deps/lock"));
+        assert!(before.iter().all(|e| e.0 != "tadpole/deps/lock"));
         let st = status(d.path(), at(NOW));
         assert_eq!(st.stage_dirs, 1);
         assert_eq!(st.incomplete_seeds, 1);

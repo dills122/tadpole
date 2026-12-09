@@ -10,7 +10,7 @@
 //! decision: signal handlers are installed only when a handler may run, and a
 //! repository's enabled marker (`handler`) is read only for a supported form.
 //! Creation in an enabled repository is `handler::CloneHandler` (item 1.6b),
-//! which calls the clone backend of `treepool-core` in-process.
+//! which calls the clone backend of `tadpole-core` in-process.
 
 pub mod config;
 pub mod deps_hook;

@@ -23,13 +23,13 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use treepool_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
-use treepool_core::backend::StorageBackend;
-use treepool_core::clone::backend::{CloneBackend, CreateOptions, CreateOutcome, PathRepoResolver};
-use treepool_core::clone::idle::Idle;
-use treepool_core::clone::reshare::ReshareConfig;
-use treepool_core::git::Git;
-use treepool_core::types::{
+use tadpole_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
+use tadpole_core::backend::StorageBackend;
+use tadpole_core::clone::backend::{CloneBackend, CreateOptions, CreateOutcome, PathRepoResolver};
+use tadpole_core::clone::idle::Idle;
+use tadpole_core::clone::reshare::ReshareConfig;
+use tadpole_core::git::Git;
+use tadpole_core::types::{
     CommitId, CreateRequest, RepoId, ReshareOutcome, SkipReason, Target, ViewHandle,
 };
 

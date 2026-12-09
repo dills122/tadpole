@@ -48,7 +48,7 @@ impl Fixture {
 
     /// Like [`Fixture::empty`], with the temp directory created inside `base`.
     pub fn empty_in(base: Option<&Path>, label: &str) -> Self {
-        let prefix = format!("treepool-census-{label}-");
+        let prefix = format!("tadpole-census-{label}-");
         let mut b = tempfile::Builder::new();
         b.prefix(&prefix);
         let tmp = match base {

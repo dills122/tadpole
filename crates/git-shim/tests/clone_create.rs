@@ -19,16 +19,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use tempfile::TempDir;
-use treepool_conformance::runner::{run_trace_with, GitProgram, PlainGit, RunOptions, Trace};
-use treepool_core::backend::{backend_contract, JournalReader, StorageBackend};
-use treepool_core::clone::backend::{CloneBackend, PathRepoResolver};
-use treepool_core::git::Git;
-use treepool_core::types::{
+use tadpole_conformance::runner::{run_trace_with, GitProgram, PlainGit, RunOptions, Trace};
+use tadpole_core::backend::{backend_contract, JournalReader, StorageBackend};
+use tadpole_core::clone::backend::{CloneBackend, PathRepoResolver};
+use tadpole_core::git::Git;
+use tadpole_core::types::{
     BackendError, Capability, CommitId, Coverage, CreateOutcome, CreateRequest, Expectation,
     JournalState, ReclaimEstimate, RecoveryReport, ReleaseReport, RepoId, ReshareOutcome, Target,
     ViewHandle, ViewReport,
 };
+use tempfile::TempDir;
 
 const REAL_GIT: &str = "/usr/bin/git";
 const SHIM: &str = env!("CARGO_BIN_EXE_git");
@@ -152,7 +152,7 @@ impl Side {
     fn run(&self, program: &str, cwd: &Path, args: &[&str], env: &[(&str, &OsString)]) -> Out {
         let mut cmd = base_command(program, cwd, &self.home());
         cmd.args(args)
-            .env("TREEPOOL_GIT_SHIM_CONFIG", self.root.join("shim.conf"));
+            .env("TADPOLE_GIT_SHIM_CONFIG", self.root.join("shim.conf"));
         for (k, v) in env {
             cmd.env(k, v);
         }
@@ -171,11 +171,11 @@ impl Side {
     }
 
     fn marker(&self) -> PathBuf {
-        self.common().join("treepool/enabled")
+        self.common().join("tadpole/enabled")
     }
 
     fn write_marker(&self, content: &[u8]) {
-        fs::create_dir_all(self.common().join("treepool")).unwrap();
+        fs::create_dir_all(self.common().join("tadpole")).unwrap();
         fs::write(self.marker(), content).unwrap();
     }
 
@@ -195,11 +195,11 @@ impl Side {
     }
 
     fn journal_text(&self) -> String {
-        fs::read_to_string(self.common().join("treepool/journal.log")).unwrap_or_default()
+        fs::read_to_string(self.common().join("tadpole/journal.log")).unwrap_or_default()
     }
 
     fn op_records(&self) -> Vec<String> {
-        fs::read_dir(self.common().join("treepool/ops"))
+        fs::read_dir(self.common().join("tadpole/ops"))
             .map(|d| {
                 d.filter_map(Result::ok)
                     .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -626,7 +626,7 @@ fn a_marker_that_is_not_a_plain_readable_file_means_off() {
             fs::create_dir_all(s.marker()).unwrap();
         }),
         ("symlink", &|s| {
-            fs::create_dir_all(s.common().join("treepool")).unwrap();
+            fs::create_dir_all(s.common().join("tadpole")).unwrap();
             let target = s.root.join("elsewhere");
             fs::write(&target, "enabled\n").unwrap();
             symlink(&target, s.marker()).unwrap();
@@ -650,8 +650,8 @@ fn a_marker_that_is_not_a_plain_readable_file_means_off() {
 fn a_marker_in_another_repository_does_not_enable_this_one() {
     let twin = Twin::new();
     // The marker sits in the wrong place: the repository root, not the common dir.
-    fs::create_dir_all(twin.shim.repo().join("treepool")).unwrap();
-    fs::write(twin.shim.repo().join("treepool/enabled"), "enabled\n").unwrap();
+    fs::create_dir_all(twin.shim.repo().join("tadpole")).unwrap();
+    fs::write(twin.shim.repo().join("tadpole/enabled"), "enabled\n").unwrap();
     let (shim, plain) = twin.run_both(
         "repo",
         &["worktree", "add", "-b", "feat", "{root}/wt", "{head}"],
@@ -825,7 +825,7 @@ fn git_children_of_the_in_process_creation_carry_the_recursion_marker() {
     fs::write(
         &hook,
         format!(
-            "#!/bin/sh\necho \"marker=${{TREEPOOL_GIT_SHIM_ACTIVE:-unset}} $1\" >> '{}'\n\
+            "#!/bin/sh\necho \"marker=${{TADPOLE_GIT_SHIM_ACTIVE:-unset}} $1\" >> '{}'\n\
              git worktree add --detach '{}/from-hook' HEAD >/dev/null 2>&1\nexit 0\n",
             log.display(),
             twin.shim.root.display()
@@ -896,15 +896,15 @@ impl ShimCreates {
 }
 
 impl StorageBackend for ShimCreates {
-    fn id(&self) -> treepool_core::types::BackendId {
-        treepool_core::types::BackendId::new("shim-clone")
+    fn id(&self) -> tadpole_core::types::BackendId {
+        tadpole_core::types::BackendId::new("shim-clone")
     }
     fn probe(&self, volume: &Path) -> Result<Capability, BackendError> {
         PlainGit.probe(volume)
     }
     fn create_view(&self, req: &CreateRequest) -> Result<CreateOutcome, BackendError> {
         let repo = Path::new(req.repo.as_str());
-        let marker_dir = repo.join(".git/treepool");
+        let marker_dir = repo.join(".git/tadpole");
         fs::create_dir_all(&marker_dir).map_err(|e| BackendError::Internal(e.to_string()))?;
         fs::write(marker_dir.join("enabled"), "enabled\n")
             .map_err(|e| BackendError::Internal(e.to_string()))?;
@@ -925,7 +925,7 @@ impl StorageBackend for ShimCreates {
         }
         let out = base_command(SHIM, repo, self.home.path())
             .args(&args)
-            .env("TREEPOOL_GIT_SHIM_CONFIG", self.config())
+            .env("TADPOLE_GIT_SHIM_CONFIG", self.config())
             .output()
             .map_err(|e| BackendError::Internal(e.to_string()))?;
         match out.status.code() {
@@ -945,12 +945,12 @@ impl StorageBackend for ShimCreates {
     fn reshare_candidates(
         &self,
         view: &ViewHandle,
-    ) -> Result<Vec<treepool_core::types::Candidate>, BackendError> {
+    ) -> Result<Vec<tadpole_core::types::Candidate>, BackendError> {
         PlainGit.reshare_candidates(view)
     }
     fn reshare(
         &self,
-        c: &treepool_core::types::Candidate,
+        c: &tadpole_core::types::Candidate,
         e: &Expectation,
     ) -> Result<ReshareOutcome, BackendError> {
         PlainGit.reshare(c, e)
@@ -970,7 +970,7 @@ fn through_the_shim(trace: &Trace) {
     let creator = ShimCreates::new();
     let options = RunOptions {
         subject_git: Some(
-            GitProgram::new(SHIM).with_env("TREEPOOL_GIT_SHIM_CONFIG", creator.config()),
+            GitProgram::new(SHIM).with_env("TADPOLE_GIT_SHIM_CONFIG", creator.config()),
         ),
     };
     let report = run_trace_with(&creator, trace, &options);
@@ -1128,7 +1128,7 @@ fn a_failure_after_the_work_began_is_reported_and_never_rerun_by_plain_git() {
             .contains("git checkout-index exited 1: fatal: injected failure"),
         "the cause must be in the message: {out:?}"
     );
-    assert!(out.stderr.contains("treepool doctor"), "{out:?}");
+    assert!(out.stderr.contains("tadpole doctor"), "{out:?}");
     assert!(
         !out.stderr.contains("first commit subject") && !out.stderr.contains("a.txt"),
         "no file names or contents in the message: {out:?}"
@@ -1152,7 +1152,7 @@ fn a_failure_after_the_work_began_is_reported_and_never_rerun_by_plain_git() {
     assert_eq!(
         twin.shim.coverage(&wt).unwrap(),
         Coverage::Pending {
-            reason: treepool_core::types::PendingReason::OperationInProgress
+            reason: tadpole_core::types::PendingReason::OperationInProgress
         }
     );
     assert!(twin.shim.journal_text().contains("\tfill\tintent"));
@@ -1192,7 +1192,7 @@ fn the_next_creation_settles_an_unfinished_one_in_the_same_repository() {
     assert_eq!(out.code, Some(128), "{out:?}");
     assert_eq!(twin.shim.op_records().len(), 1);
     // The cause is kept for `doctor`.
-    let causes: Vec<_> = fs::read_dir(twin.shim.common().join("treepool/failures"))
+    let causes: Vec<_> = fs::read_dir(twin.shim.common().join("tadpole/failures"))
         .unwrap()
         .collect();
     assert_eq!(causes.len(), 1);
@@ -1226,7 +1226,7 @@ fn the_next_creation_settles_an_unfinished_one_in_the_same_repository() {
         !twin
             .shim
             .common()
-            .join("treepool/failures")
+            .join("tadpole/failures")
             .read_dir()
             .unwrap()
             .any(|_| true),
@@ -1259,7 +1259,7 @@ fn run_killed_at(n: u32, signal: libc::c_int) {
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", side.home())
-        .env("TREEPOOL_GIT_SHIM_CONFIG", side.root.join("shim.conf"))
+        .env("TADPOLE_GIT_SHIM_CONFIG", side.root.join("shim.conf"))
         .args(["worktree", "add", "-b", "feat"])
         .arg(&wt)
         .arg(&side.head)
@@ -1659,15 +1659,15 @@ fn an_unborn_head_with_no_commit_is_plain_git() {
 }
 
 // ---------------------------------------------------------------------------
-// TREEPOOL_GIT_SHIM_EXPLAIN: one stderr line on request, nothing by default
+// TADPOLE_GIT_SHIM_EXPLAIN: one stderr line on request, nothing by default
 // ---------------------------------------------------------------------------
 
-/// Drops the explain line (the one starting `treepool-shim:`) from stderr.
+/// Drops the explain line (the one starting `tadpole-shim:`) from stderr.
 fn without_explain(out: &Out) -> (Out, Vec<String>) {
     let (mine, rest): (Vec<&str>, Vec<&str>) = out
         .stderr
         .lines()
-        .partition(|l| l.starts_with("treepool-shim:"));
+        .partition(|l| l.starts_with("tadpole-shim:"));
     let mut stderr = rest.join("\n");
     if out.stderr.ends_with('\n') && !stderr.is_empty() {
         stderr.push('\n');
@@ -1773,9 +1773,8 @@ fn explain_prints_one_line_and_changes_nothing_else() {
             without, plain,
             "{label}: default output must equal plain Git"
         );
-        assert!(!without.stderr.contains("treepool-shim:"), "{label}");
-        let (with, _) =
-            with_pair.run_both("repo", args, &[("TREEPOOL_GIT_SHIM_EXPLAIN", &explain)]);
+        assert!(!without.stderr.contains("tadpole-shim:"), "{label}");
+        let (with, _) = with_pair.run_both("repo", args, &[("TADPOLE_GIT_SHIM_EXPLAIN", &explain)]);
         let (rest, lines) = without_explain(&with);
         assert_eq!(
             lines.len(),
@@ -1803,7 +1802,7 @@ fn explain_is_off_unless_the_value_is_exactly_one() {
         let (shim, plain) = twin.run_both(
             "repo",
             &["worktree", "add", "--detach", "{root}/wt"],
-            &[("TREEPOOL_GIT_SHIM_EXPLAIN", &v)],
+            &[("TADPOLE_GIT_SHIM_EXPLAIN", &v)],
         );
         assert_eq!(shim, plain, "value {val:?} must not turn explain on");
     }
@@ -1817,7 +1816,7 @@ fn explain_output_for_a_created_worktree_is_plain_gits_plus_one_line() {
     let (shim, plain) = twin.run_both(
         "repo",
         &["worktree", "add", "-b", "feat", "{root}/wt"],
-        &[("TREEPOOL_GIT_SHIM_EXPLAIN", &one)],
+        &[("TADPOLE_GIT_SHIM_EXPLAIN", &one)],
     );
     let (rest, lines) = without_explain(&shim);
     assert_eq!(rest, plain);
@@ -1830,7 +1829,7 @@ fn explain_output_for_a_created_worktree_is_plain_gits_plus_one_line() {
 
 impl Side {
     fn spool_dir(&self) -> PathBuf {
-        self.common().join("treepool/spool")
+        self.common().join("tadpole/spool")
     }
 
     fn spool(&self) -> Vec<serde_json::Value> {
@@ -1861,7 +1860,7 @@ fn a_creation_appends_one_created_line_with_the_documented_fields() {
     let (shim, plain) = twin.run_both(
         "repo",
         &["worktree", "add", "-b", "feat", "../wt"],
-        &[("TREEPOOL_LAUNCHER", &label)],
+        &[("TADPOLE_LAUNCHER", &label)],
     );
     assert_eq!(shim, plain, "the spool must not change Git's output");
     let events = twin.shim.spool();
@@ -2059,8 +2058,8 @@ fn nothing_is_written_unless_the_repository_is_enabled() {
         assert!(!twin.shim.spool_dir().exists(), "{label}: no spool");
         if setup.is_none() {
             assert!(
-                !twin.shim.common().join("treepool").exists(),
-                "{label}: no treepool dir"
+                !twin.shim.common().join("tadpole").exists(),
+                "{label}: no tadpole dir"
             );
         }
     }
@@ -2197,7 +2196,7 @@ fn a_launcher_label_that_is_not_plain_is_not_recorded() {
         let (shim, plain) = twin.run_both(
             "repo",
             &["worktree", "add", "--detach", "{root}/wt"],
-            &[("TREEPOOL_LAUNCHER", &v)],
+            &[("TADPOLE_LAUNCHER", &v)],
         );
         assert_eq!(shim, plain);
         let events = twin.shim.spool();
@@ -2230,7 +2229,7 @@ fn two_shims_at_once_append_whole_lines() {
                 let out = base_command(SHIM, &repo, &home)
                     .args(["worktree", "add", "--detach"])
                     .arg(&wt)
-                    .env("TREEPOOL_GIT_SHIM_CONFIG", conf)
+                    .env("TADPOLE_GIT_SHIM_CONFIG", conf)
                     .output()
                     .unwrap();
                 out.status.code()

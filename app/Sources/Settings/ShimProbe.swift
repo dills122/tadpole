@@ -16,7 +16,7 @@ public protocol ShimProbe: Sendable {
 }
 
 /// Reads a PATH string and the disk. A shim directory is one with an executable `git` next
-/// to a `git-shim.conf`, the layout `treepool shim install` writes.
+/// to a `git-shim.conf`, the layout `tadpole shim install` writes.
 ///
 /// It sees the PATH of this app, which for a program started from the Dock can differ from
 /// a terminal's. The wording around it says so. [unverified in a Dock-launched session]

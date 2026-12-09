@@ -1,5 +1,5 @@
 //! Per-repository census: sizes, worktrees and eligibility decisions from the
-//! real engine (`treepool_core::clone::eligibility::{gather_facts, decide}`).
+//! real engine (`tadpole_core::clone::eligibility::{gather_facts, decide}`).
 //!
 //! Read-only. Runs against an original repository or a disposable clone; the
 //! caller decides which. The report is a JSON object with counts, bytes and
@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use serde_json::{json, Value};
-use treepool_core::clone::eligibility::{
+use tadpole_core::clone::eligibility::{
     decide, gather_facts, AddFlags, Decision, DelegateReason, RepoFacts,
 };
-use treepool_core::git::Git;
-use treepool_core::types::{CommitId, CreateRequest, RepoId, Target};
+use tadpole_core::git::Git;
+use tadpole_core::types::{CommitId, CreateRequest, RepoId, Target};
 
 use crate::gitcmd::{split_nul, Env, GitFailure};
 

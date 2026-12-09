@@ -4,7 +4,7 @@
 
 **Licence of these files (owner decision of 2026-12-07 and 2026-12-08, [brief](brief.md#2026-12-08-license-copyright-holder-apple-developer-account-and-open-source)): everything in `docs/brand/` is all rights reserved and is not under the Apache License 2.0 that covers the code.** The Tadpole name, logo and brand kit may not be reused without the owner's permission. The same note is in [NOTICE](../NOTICE). The repository is public; the files can be viewed and the README shows the mark, but viewing is not a licence to reuse them.
 
-Nothing here is a trademark or availability claim. Name availability is unchecked ([R1b](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#r1b-name-availability-check-owner-task-not-a-worker-item)), and the kit says the same.
+Nothing here is a trademark or availability claim. Name availability is unchecked ([R1b](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#r1b-name-availability-check-owner-task-not-a-worker-item)), and the kit says the same. <!-- legacy-name: the link target is a historical file whose name is kept -->
 
 The kit's README, verbatim, is kept in [brand/README-source.md](brand/README-source.md). It is the source for everything in section 1. It describes the zip layout, so file names in it (`web/…`, `macos/…`) point into the zip, not into this repository; the repository layout is in section 3.
 
@@ -97,10 +97,10 @@ Wired in this PR ([`app/Sources/App/BrandImages.swift`](../app/Sources/App/Brand
 
 #### What remains (not done here)
 
-- **The `.app` icon.** `TreepoolMenuBar` is an executable target built by SwiftPM and has no bundle. The icon appears only once packaging (item 6.1a) builds a real bundle. 6.1a should copy `docs/brand/macos/Tadpole.icns` into `Contents/Resources/`, set `CFBundleIconFile` to `Tadpole` in `Info.plist`, and use the same file for the dmg volume icon. Alternatively, an Xcode build can use `Tadpole.xcassets/AppIcon.appiconset`. Use one route, not both.
+- **The `.app` icon.** `TadpoleMenuBar` is an executable target built by SwiftPM and has no bundle. The icon appears only once packaging (item 6.1a) builds a real bundle. 6.1a should copy `docs/brand/macos/Tadpole.icns` into `Contents/Resources/`, set `CFBundleIconFile` to `Tadpole` in `Info.plist`, and use the same file for the dmg volume icon. Alternatively, an Xcode build can use `Tadpole.xcassets/AppIcon.appiconset`. Use one route, not both.
 - **Visual check.** Nobody has seen the icon in a Dock, the menu bar template on a real menu bar, or the light and dark marks in the app window. The kit says the same of its own files. The owner should look once the app runs.
 - **The `.icns`** was not re-exported natively. The kit suggests `iconutil -c icns macos/undercurrent.iconset -o Tadpole.icns` if a native re-export is preferred; the iconset folder is not committed (the catalog has the same PNGs).
-- **User-facing strings.** The app still says "Treepool" ("Treepool" title, "Quit Treepool", the service banner). That is rename item R1's job and is not changed here.
+- **User-facing strings.** The app still says "Tadpole" ("Tadpole" title, "Quit Tadpole", the service banner). That is rename item R1's job and is not changed here.
 
 ### README header
 
@@ -136,4 +136,4 @@ Kept so the owner can still choose, as SVG masters only (light, dark, black, whi
 
 ## 6. Plan items
 
-Brand and identity items are in the [backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#brand-and-identity-items-added-2026-12-06): the app icon and menu bar wiring (done in this PR, with what remains), the CLI banner (after PR #68 merges), the README header (done in this PR), packaging icons for 6.1a, and the rename PR R1 carrying the brand strings.
+Brand and identity items are in the [backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#brand-and-identity-items-added-2026-12-06): the app icon and menu bar wiring (done in this PR, with what remains), the CLI banner (after PR #68 merges), the README header (done in this PR), packaging icons for 6.1a, and the rename PR R1 carrying the brand strings. <!-- legacy-name: the link target is a historical file whose name is kept -->

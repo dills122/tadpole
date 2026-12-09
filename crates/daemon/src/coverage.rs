@@ -4,7 +4,7 @@
 //!
 //! 1. **Did a worktree go through the shim?** [`apply_pass`] turns the reconcile pass's
 //!    per-worktree [`Origin`] into the registry's [`Coverage`]. Reconcile never claims
-//!    `Managed`; this module does, and only on evidence (the `treepool-managed` marker the
+//!    `Managed`; this module does, and only on evidence (the `tadpole-managed` marker the
 //!    clone backend writes when a creation finished).
 //! 2. **Which launchers reach the shim?** [`LauncherBook`]: four known launchers, each
 //!    [`Coverage::Missed`] until a shim hit from it is observed.
@@ -82,7 +82,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use serde_json::{json, Value};
-use treepool_core::types::{Coverage, DelegateReason, PendingReason, RepoId};
+use tadpole_core::types::{Coverage, DelegateReason, PendingReason, RepoId};
 
 use crate::install_epoch;
 use crate::marker;

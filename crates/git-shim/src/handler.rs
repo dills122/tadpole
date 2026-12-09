@@ -13,7 +13,7 @@
 //!
 //! # The enabled marker
 //!
-//! `<git common dir>/treepool/enabled`, a regular file (not a symlink, in a
+//! `<git common dir>/tadpole/enabled`, a regular file (not a symlink, in a
 //! directory that is not a symlink) of at most [`MARKER_MAX_LEN`] bytes whose
 //! content, after dropping **one** trailing `\n`, is exactly one of:
 //!
@@ -74,7 +74,7 @@
 //!
 //! [`create`] is the only function that touches `CreateOutcome` and
 //! `BackendError`. D3c made the outcome the core type
-//! (`treepool_core::types::CreateOutcome`, `Delegate(DelegateReason)`); this is
+//! (`tadpole_core::types::CreateOutcome`, `Delegate(DelegateReason)`); this is
 //! the one place that reads it. Any `Delegate`, whatever its reason, means
 //! nothing was changed and plain Git runs with the original arguments.
 
@@ -85,14 +85,14 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use treepool_core::clone::backend::{CloneBackend, CreateOptions, RepoResolver};
-use treepool_core::git::Git;
-use treepool_core::types::{
+use tadpole_core::clone::backend::{CloneBackend, CreateOptions, RepoResolver};
+use tadpole_core::git::Git;
+use tadpole_core::types::{
     BackendError, CommitId, CreateOutcome, CreateRequest, DelegateReason, RepoId, Target,
 };
 
 use crate::dispatch::{AddHandler, Context, Dispatch};
-use crate::guard::MARKER_ENV;
+use crate::guard::{LEGACY_MARKER_ENV, MARKER_ENV};
 use crate::parse::{AddTarget, WorktreeAdd};
 use crate::report::{delegate_wire_name, Form, Outcome};
 use crate::spool;
@@ -112,9 +112,19 @@ pub enum Marker {
     Off,
 }
 
-/// Reads `<common>/treepool/enabled`. See the module docs for the format.
+/// The state directory name before the rename. An entry of this name, of any kind, means the
+/// repository is not migrated.
+const LEGACY_STATE_DIR: &str = "treepool"; // legacy-name: un-migrated state means plain Git
+
+/// Reads `<common>/tadpole/enabled`. See the module docs for the format.
 pub fn read_marker(common: &Path) -> Marker {
-    let dir = common.join("treepool");
+    // An old-name state entry (of any kind) means the repository is not migrated yet, or
+    // could not be: plain Git. The shim never creates against half-moved state and never
+    // migrates (R1 change request, section 3 rule 3). One extra `lstat` on the hot path.
+    if std::fs::symlink_metadata(common.join(LEGACY_STATE_DIR)).is_ok() {
+        return Marker::Off;
+    }
+    let dir = common.join("tadpole");
     let Ok(dir_meta) = std::fs::symlink_metadata(&dir) else {
         return Marker::Off;
     };
@@ -334,6 +344,7 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
     let git = Git::new()
         .program(&ctx.real_git)
         .env(MARKER_ENV, &ctx.child_marker)
+        .env(LEGACY_MARKER_ENV, &ctx.child_marker)
         .with_cancel(ctx.cancel.clone());
     let backend = CloneBackend::new(Arc::new(FixedResolver {
         common: common.clone(),
@@ -397,7 +408,7 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
                 "fatal: Tadpole started creating the worktree '{shown}' but {what}{op}{why}; \
                  the unfinished worktree was kept and recorded so it can be recovered \
                  (Tadpole settles it the next time the service starts or Git runs in this \
-                 repository; `treepool doctor` says how), and plain Git was not run over it"
+                 repository; `tadpole doctor` says how), and plain Git was not run over it"
             );
             Some(EXIT_FATAL)
         }
@@ -548,6 +559,7 @@ fn git_read(ctx: &Context, dir: &Path) -> Command {
     let mut cmd = Command::new(&ctx.real_git);
     cmd.current_dir(dir)
         .env(MARKER_ENV, &ctx.child_marker)
+        .env(LEGACY_MARKER_ENV, &ctx.child_marker)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -956,17 +968,17 @@ mod tests {
         use std::os::unix::fs::symlink;
         let tmp = std::env::temp_dir().join(format!("tp-marker-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(tmp.join("treepool")).unwrap();
+        std::fs::create_dir_all(tmp.join("tadpole")).unwrap();
         assert_eq!(read_marker(&tmp), Marker::Off, "missing file");
-        std::fs::write(tmp.join("treepool/enabled"), "enabled\n").unwrap();
+        std::fs::write(tmp.join("tadpole/enabled"), "enabled\n").unwrap();
         assert_eq!(read_marker(&tmp), Marker::Enabled);
-        std::fs::write(tmp.join("treepool/enabled"), "paused\n").unwrap();
+        std::fs::write(tmp.join("tadpole/enabled"), "paused\n").unwrap();
         assert_eq!(read_marker(&tmp), Marker::Paused);
-        std::fs::write(tmp.join("treepool/enabled"), vec![b'e'; 40]).unwrap();
+        std::fs::write(tmp.join("tadpole/enabled"), vec![b'e'; 40]).unwrap();
         assert_eq!(read_marker(&tmp), Marker::Off, "oversized");
-        std::fs::remove_file(tmp.join("treepool/enabled")).unwrap();
+        std::fs::remove_file(tmp.join("tadpole/enabled")).unwrap();
         std::fs::write(tmp.join("elsewhere"), "enabled\n").unwrap();
-        symlink(tmp.join("elsewhere"), tmp.join("treepool/enabled")).unwrap();
+        symlink(tmp.join("elsewhere"), tmp.join("tadpole/enabled")).unwrap();
         assert_eq!(read_marker(&tmp), Marker::Off, "symlinked file");
         let _ = std::fs::remove_dir_all(&tmp);
         // A symlinked state directory is not followed either.
@@ -974,7 +986,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join("real")).unwrap();
         std::fs::write(tmp.join("real/enabled"), "enabled\n").unwrap();
-        symlink(tmp.join("real"), tmp.join("treepool")).unwrap();
+        symlink(tmp.join("real"), tmp.join("tadpole")).unwrap();
         assert_eq!(read_marker(&tmp), Marker::Off, "symlinked directory");
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -148,14 +148,14 @@ impl Run {
     }
 }
 
-/// Run the `treepool` binary against `socket` with `args`, in `cwd` if given.
-pub fn treepool(socket: &Path, args: &[&str], cwd: Option<&Path>) -> Run {
-    treepool_with(socket, args, cwd, &[], None)
+/// Run the `tadpole` binary against `socket` with `args`, in `cwd` if given.
+pub fn tadpole(socket: &Path, args: &[&str], cwd: Option<&Path>) -> Run {
+    tadpole_with(socket, args, cwd, &[], None)
 }
 
-/// Like [`treepool`], with extra environment variables (the child only) and optional
+/// Like [`tadpole`], with extra environment variables (the child only) and optional
 /// standard input. Without `stdin` the child reads from /dev/null, as it would in a script.
-pub fn treepool_with(
+pub fn tadpole_with(
     socket: &Path,
     args: &[&str],
     cwd: Option<&Path>,
@@ -164,9 +164,9 @@ pub fn treepool_with(
 ) -> Run {
     use std::io::Write as _;
     use std::process::Stdio;
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_treepool"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tadpole"));
     cmd.arg("--socket").arg(socket).args(args);
-    cmd.env_remove("TREEPOOL_SOCKET");
+    cmd.env_remove("TADPOLE_SOCKET");
     for (k, v) in env {
         cmd.env(k, v);
     }

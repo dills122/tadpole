@@ -256,7 +256,7 @@ fn a_worktree_between_the_two_dates_is_legacy_for_the_repository_only() {
 
 #[test]
 fn the_export_lists_the_install_date_and_each_repository() {
-    use treepool_core::types::{BackendId, VolumeId};
+    use tadpole_core::types::{BackendId, VolumeId};
     let d = Dirs::new();
     let mut reg = d.open();
     ensure(&d.db(), &mut reg, 1_000, None).unwrap();
@@ -278,7 +278,7 @@ fn the_export_lists_the_install_date_and_each_repository() {
     // `--socket` and `--db` are independent: the export goes beside the socket, which is
     // where the CLI looks, and never beside the registry unless they share a directory.
     let other = tempfile::tempdir().unwrap();
-    let socket = other.path().join("treepool.sock");
+    let socket = other.path().join("tadpole.sock");
     let path = export_path(&socket);
     assert_eq!(path.parent(), Some(other.path()));
     assert_ne!(path.parent(), d.db().parent());
@@ -308,7 +308,7 @@ fn the_export_lists_the_install_date_and_each_repository() {
     assert_eq!(v["repos"].as_array().unwrap().len(), 1);
 }
 
-fn derive(n: &str) -> treepool_core::types::RepoId {
+fn derive(n: &str) -> tadpole_core::types::RepoId {
     crate::registry::derive_repo_id(Path::new(&format!("/w/{n}/.git")))
 }
 
@@ -318,7 +318,7 @@ fn the_export_beside_the_socket_replaces_a_stale_one_and_nothing_lands_beside_th
     let other = tempfile::tempdir().unwrap();
     let mut reg = d.open();
     ensure(&d.db(), &mut reg, 1_000, None).unwrap();
-    let path = export_path(&other.path().join("treepool.sock"));
+    let path = export_path(&other.path().join("tadpole.sock"));
     fs::write(&path, r#"{"installed_at": 1, "repos": []}"#).unwrap();
     export(&reg, &path).unwrap();
     let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();

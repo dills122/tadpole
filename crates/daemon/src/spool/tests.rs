@@ -278,7 +278,7 @@ fn a_symlinked_spool_directory_is_not_followed() {
     let d = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join(CURRENT), format!("{}\n", created("a"))).unwrap();
-    std::fs::create_dir_all(d.path().join("treepool")).unwrap();
+    std::fs::create_dir_all(d.path().join("tadpole")).unwrap();
     std::os::unix::fs::symlink(outside.path(), spool_dir(d.path())).unwrap();
     assert_eq!(SpoolReader::new().poll(d.path()), Poll::default());
 }

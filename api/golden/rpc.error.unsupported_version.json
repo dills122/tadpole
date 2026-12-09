@@ -8,9 +8,9 @@
       "kind": "unsupported_version",
       "details": {
         "supported": [
-          "treepool/0"
+          "tadpole/0"
         ],
-        "requested": "treepool/9"
+        "requested": "tadpole/9"
       }
     }
   }

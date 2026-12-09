@@ -1,6 +1,6 @@
 //! Reader for the shim's per-repository spool (backlog item DAEMON-1; feeds item 2.6).
 //!
-//! The git shim appends one JSON line per event to `<git common dir>/treepool/spool/
+//! The git shim appends one JSON line per event to `<git common dir>/tadpole/spool/
 //! events.jsonl` (and, after one rotation, `events.old.jsonl`). The format is
 //! `docs/gates/evidence/shim-spool.md` (SHIM-1); this module is the reader its "Reading
 //! rules for the daemon" ask for. The daemon never writes or deletes a spool file, and
@@ -35,7 +35,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use treepool_core::types::DelegateReason;
+use tadpole_core::types::DelegateReason;
 
 use crate::coverage::Launcher;
 
@@ -53,7 +53,7 @@ const OLD: &str = "events.old.jsonl";
 
 /// Where a repository's spool lives.
 pub fn spool_dir(common_dir: &Path) -> PathBuf {
-    common_dir.join("treepool").join("spool")
+    common_dir.join("tadpole").join("spool")
 }
 
 /// What one spool line says happened.

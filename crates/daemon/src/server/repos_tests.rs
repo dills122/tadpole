@@ -7,7 +7,7 @@ use super::*;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process::Command;
-use treepool_core::types::{BackendId, Capability, Support, VolumeId};
+use tadpole_core::types::{BackendId, Capability, Support, VolumeId};
 
 use crate::marker;
 use crate::registry::{Availability, Management, RepoRecord};
@@ -29,8 +29,8 @@ impl Sandbox {
         Sandbox { root, _dir: dir }
     }
 
-    fn git(&self) -> treepool_core::git::Git {
-        treepool_core::git::Git::new().scrubbed(self.root.join("home"))
+    fn git(&self) -> tadpole_core::git::Git {
+        tadpole_core::git::Git::new().scrubbed(self.root.join("home"))
     }
 
     fn run(&self, cwd: &Path, args: &[&str]) {
@@ -101,7 +101,7 @@ impl Sandbox {
             // fixed answer keeps the list's state fields deterministic.
             .with_removal_env(RemovalEnv {
                 git_home: Some(self.root.join("home")),
-                idle: Some(Arc::new(|_, _, _| treepool_core::clone::idle::Idle::Yes)),
+                idle: Some(Arc::new(|_, _, _| tadpole_core::clone::idle::Idle::Yes)),
             })
     }
 }
@@ -120,7 +120,7 @@ fn without_check_time(mut rows: Value) -> Value {
 }
 
 fn req(id: i64, method: &str, params: Value) -> String {
-    json!({"jsonrpc": "2.0", "treepool": API_VERSION, "id": id, "method": method, "params": params})
+    json!({"jsonrpc": "2.0", "tadpole": API_VERSION, "id": id, "method": method, "params": params})
         .to_string()
 }
 
@@ -377,7 +377,7 @@ fn enroll_errors_are_typed_and_change_nothing() {
     let main = sb.repo("proj");
     let unsupported =
         Server::new(sb.registry()).with_enroller(sb.enroller_with(|_| {
-            Support::Unsupported(treepool_core::types::UnsupportedReason::NotApfs)
+            Support::Unsupported(tadpole_core::types::UnsupportedReason::NotApfs)
         }));
     assert_eq!(
         err_kind(&unsupported, "repos.enroll", json!({"path": s(&main)})),
@@ -656,20 +656,19 @@ fn slow_idle() -> (SlowIdle, RemovalEnv) {
         Arc::new(AtomicU64::new(0)),
     );
     let (c, r, p) = (calls.clone(), running.clone(), peak.clone());
-    let idle =
-        move |_: &Path, _: std::time::Duration, _: treepool_core::clone::idle::IdlePolicy| {
-            c.fetch_add(1, Ordering::SeqCst);
-            let now = r.fetch_add(1, Ordering::SeqCst) + 1;
-            p.fetch_max(now, Ordering::SeqCst);
-            entered_tx.lock().unwrap().send(()).unwrap();
-            release_rx
-                .lock()
-                .unwrap()
-                .recv_timeout(std::time::Duration::from_secs(10))
-                .expect("the test should release the look");
-            r.fetch_sub(1, Ordering::SeqCst);
-            treepool_core::clone::idle::Idle::Yes
-        };
+    let idle = move |_: &Path, _: std::time::Duration, _: tadpole_core::clone::idle::IdlePolicy| {
+        c.fetch_add(1, Ordering::SeqCst);
+        let now = r.fetch_add(1, Ordering::SeqCst) + 1;
+        p.fetch_max(now, Ordering::SeqCst);
+        entered_tx.lock().unwrap().send(()).unwrap();
+        release_rx
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the test should release the look");
+        r.fetch_sub(1, Ordering::SeqCst);
+        tadpole_core::clone::idle::Idle::Yes
+    };
     let slow = SlowIdle {
         entered,
         release,
@@ -893,7 +892,7 @@ fn a_look_that_fails_drops_the_old_look_and_says_so() {
     let job = {
         let reg = server.registry();
         let w = reg
-            .worktrees(&treepool_core::types::RepoId::new(id.clone()))
+            .worktrees(&tadpole_core::types::RepoId::new(id.clone()))
             .unwrap()
             .into_iter()
             .find(|w| w.path == wt)
@@ -938,21 +937,20 @@ fn a_look_that_fails_drops_the_old_look_and_says_so() {
 fn idle_blocking_only_for_slow() -> (std::sync::mpsc::Sender<()>, RemovalEnv) {
     let (release, release_rx) = std::sync::mpsc::channel::<()>();
     let release_rx = Mutex::new(release_rx);
-    let idle =
-        move |p: &Path, _: std::time::Duration, _: treepool_core::clone::idle::IdlePolicy| {
-            let slow = p.components().any(|c| {
-                c.as_os_str()
-                    .to_str()
-                    .is_some_and(|c| c.starts_with("slow"))
-            });
-            if slow {
-                let _ = release_rx
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(std::time::Duration::from_secs(15));
-            }
-            treepool_core::clone::idle::Idle::Yes
-        };
+    let idle = move |p: &Path, _: std::time::Duration, _: tadpole_core::clone::idle::IdlePolicy| {
+        let slow = p.components().any(|c| {
+            c.as_os_str()
+                .to_str()
+                .is_some_and(|c| c.starts_with("slow"))
+        });
+        if slow {
+            let _ = release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(15));
+        }
+        tadpole_core::clone::idle::Idle::Yes
+    };
     (
         release,
         RemovalEnv {
@@ -1364,7 +1362,7 @@ fn a_missed_worktree_and_an_offline_volume_raise_attention_items() {
         .registry()
         .set_coverage(
             &crate::registry::WorktreeId::new(&wid),
-            treepool_core::types::Coverage::Missed,
+            tadpole_core::types::Coverage::Missed,
         )
         .unwrap();
     let st = ok(&server, "diagnostics.status", json!({}));

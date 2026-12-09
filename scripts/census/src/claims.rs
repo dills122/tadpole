@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use serde_json::{json, Value};
-use treepool_core::types::CommitId;
+use tadpole_core::types::CommitId;
 
 use crate::fixtures::{Fixture, Husky, LfsShape};
 use crate::repo::{decide_at, decision_key};
@@ -35,7 +35,7 @@ struct Probe {
 
 fn probe(fx: &Fixture) -> Probe {
     let head = CommitId::new(fx.g(&["rev-parse", "HEAD"]));
-    let git = treepool_core::git::Git::new().scrubbed(fx.home());
+    let git = tadpole_core::git::Git::new().scrubbed(fx.home());
     let (facts, d) = decide_at(&git, fx.repo(), &head).expect("engine");
     let marker = fx.marker();
 

@@ -74,12 +74,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
-use treepool_core::classify::activity::{InactivityPolicy, SystemClock};
-use treepool_core::classify::groups::{Classification, Group, LocalItem, Protection, Reason};
-use treepool_core::classify::merge::{MergeAssessment, Note, TargetSpec};
-use treepool_core::clone::idle::{Busy, Idle, IdlePolicy};
-use treepool_core::git::{Git, StatusCode, StatusEntry, StatusOptions, UntrackedMode};
-use treepool_core::types::RepoId;
+use tadpole_core::classify::activity::{InactivityPolicy, SystemClock};
+use tadpole_core::classify::groups::{Classification, Group, LocalItem, Protection, Reason};
+use tadpole_core::classify::merge::{MergeAssessment, Note, TargetSpec};
+use tadpole_core::clone::idle::{Busy, Idle, IdlePolicy};
+use tadpole_core::git::{Git, StatusCode, StatusEntry, StatusOptions, UntrackedMode};
+use tadpole_core::types::RepoId;
 
 use super::repos::{now_secs, rfc3339};
 use super::{
@@ -1032,7 +1032,7 @@ impl Server {
         q.running = true;
         let worker = self.look_worker(&repo.id);
         let spawned = std::thread::Builder::new()
-            .name("treepool-look".into())
+            .name("tadpole-look".into())
             .spawn(move || worker.run());
         if spawned.is_err() {
             q.running = false;

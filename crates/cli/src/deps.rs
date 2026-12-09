@@ -1,4 +1,4 @@
-//! `treepool deps status`: what Tier B (dependency seeds for npm and yarn classic) has done in
+//! `tadpole deps status`: what Tier B (dependency seeds for npm and yarn classic) has done in
 //! one repository, read from the repository's own files (design 6.3, item T2b).
 //!
 //! Local and read-only, like `shim install`'s checks: it does not need the service, starts no
@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde_json::json;
-use treepool_core::deps::status::{self, Status, StoreState};
+use tadpole_core::deps::status::{self, Status, StoreState};
 
 use crate::commands::Output;
 use crate::error::CliError;
@@ -22,7 +22,7 @@ use crate::render;
 /// A `.git` file or `commondir` file is never larger than this when read.
 const MAX_POINTER_BYTES: u64 = 4096;
 
-/// `treepool deps status [<path>]`.
+/// `tadpole deps status [<path>]`.
 pub fn status(path: Option<&str>, now: SystemTime) -> Result<Output, CliError> {
     let start = match path {
         Some(p) => PathBuf::from(p),
@@ -120,7 +120,7 @@ fn removal_command(common: &Path, st: &Status) -> Option<String> {
     if st.store != StoreState::Present || (st.seeds.is_empty() && st.incomplete_seeds == 0) {
         return None;
     }
-    let seeds = common.join("treepool").join("deps").join("seeds");
+    let seeds = common.join("tadpole").join("deps").join("seeds");
     Some(format!("rm -rf -- {}", sh_quote(&seeds.to_string_lossy())))
 }
 
@@ -221,7 +221,7 @@ fn render(common: &Path, st: &Status) -> String {
 mod tests {
     use super::*;
     use std::time::{Duration, UNIX_EPOCH};
-    use treepool_core::deps::events::{self, Event, Kind};
+    use tadpole_core::deps::events::{self, Event, Kind};
 
     fn at(unix: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(unix)
@@ -236,9 +236,9 @@ mod tests {
     }
 
     fn seed(common: &Path, key: &str, created: u64, entries: u64, bytes: u64) {
-        let dir = common.join("treepool/deps/seeds").join(key);
+        let dir = common.join("tadpole/deps/seeds").join(key);
         fs::create_dir_all(dir.join("tree")).unwrap();
-        fs::create_dir_all(common.join("treepool/deps/stage")).unwrap();
+        fs::create_dir_all(common.join("tadpole/deps/stage")).unwrap();
         let marker = json!({
             "version": 1, "key": {}, "key_hash": key, "targets": ["node_modules"],
             "shape_hash": "s", "target_shapes": {"node_modules": "s"}, "content_hash": "c",
@@ -252,7 +252,7 @@ mod tests {
     fn event(common: &Path, outcome: &'static str, reason: Option<&str>, ts: u64) {
         let mut e = Event::new(Kind::Materialize, outcome);
         e.reason = reason.map(str::to_owned);
-        events::append(&common.join("treepool/deps/events"), &e, ts).unwrap();
+        events::append(&common.join("tadpole/deps/events"), &e, ts).unwrap();
     }
 
     #[test]
@@ -359,14 +359,14 @@ mod tests {
              refused because: key differs 1, scripts needed 2\n\
              last attempt: 5m ago\n\
              To remove every seed (nothing in your worktrees is touched):\n  \
-             rm -rf -- '{g}/treepool/deps/seeds'",
+             rm -rf -- '{g}/tadpole/deps/seeds'",
             g = git.display()
         );
         assert_eq!(out.text, want);
         assert_eq!(out.json["seed_bytes"], 612_000_000u64);
         assert_eq!(
             out.json["removal_command"],
-            format!("rm -rf -- '{}/treepool/deps/seeds'", git.display())
+            format!("rm -rf -- '{}/tadpole/deps/seeds'", git.display())
         );
         assert_eq!(out.json["git_common_dir"], git.to_string_lossy().as_ref());
     }
@@ -407,8 +407,7 @@ mod tests {
             1,
             1,
         );
-        std::os::unix::fs::symlink(elsewhere.path().join("treepool"), git.join("treepool"))
-            .unwrap();
+        std::os::unix::fs::symlink(elsewhere.path().join("tadpole"), git.join("tadpole")).unwrap();
         let out = status(Some(d.path().to_str().unwrap()), at(1000)).unwrap();
         assert!(
             out.text.contains("Nothing was read from it"),

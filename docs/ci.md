@@ -112,7 +112,7 @@ A push to `main` is classified on its own diff (`github.event.before` to the new
 
 Safety nets, all run in every `rust` job by `scripts/check.sh tiers` (about 2 s with the binaries built: it lists tests by running the built test binaries, not through `cargo test`): the table is well formed; a `tests/*.rs` target missing from the table only warns; every override names a test that exists (a rename that left a stale name fails the job instead of silently moving a test to the fast tier); no override repeats its target's default tier. Because a target runs its default tier minus its overrides and each override runs in exactly one tier, every test is in exactly one tier. The three tier runs passed 809, 157 and 118 tests on the first version of this change; tests added to `main` meanwhile (`corpus_census`, 8 in the extended tier, and 16 daemon tests in the fast tier) make it 825, 157 and 126: 1,108 in all, which is every non-ignored test in the workspace (the profile below lists 1,137 tests, 1,108 that run and 29 `#[ignore]`d). A test that is added and not listed runs in the fast tier, the safe direction. A new `tests/*.rs` file that is not in the table also runs in the fast tier and produces a `::warning::` annotation until someone places it; it does not fail the job, so it cannot block another worker's pull request.
 
-2026-12-08 (#206): `scripts/check.sh tiers` now also fails (not warns) for any library or binary that cargo builds and the table does not list, and `treepool-demo` and the shim (`bin:git`) are listed; only a missing `tests/*.rs` target still warns, because that one runs in the fast tier by default and a binary does not. `scripts/test-ci-tiers.sh` checks this with a made-up table and target list (no cargo).
+2026-12-08 (#206): `scripts/check.sh tiers` now also fails (not warns) for any library or binary that cargo builds and the table does not list, and `tadpole-demo` and the shim (`bin:git`) are listed; only a missing `tests/*.rs` target still warns, because that one runs in the fast tier by default and a binary does not. `scripts/test-ci-tiers.sh` checks this with a made-up table and target list (no cargo).
 
 The fast gate also builds every target (`cargo test --workspace --no-run`, so the slow suites still have to compile and link on every pull request), runs clippy with `-D warnings` on all targets, and runs `cargo test --doc` (no doctests today; this keeps a future one from being skipped).
 
@@ -124,12 +124,12 @@ Measured on 2026-12-07, one test per process, one at a time, `nice -n 10`, `TREE
 
 | Test binary | Tests | Serial s | CI s (brief) | Tiers: tests, serial s |
 | --- | ---: | ---: | ---: | --- |
-| `cli bin:treepool` | 30 | 0 |  | fast 30 / 0 |
+| `cli bin:tadpole` | 30 | 0 |  | fast 30 / 0 |
 | `cli test:commands` | 24 | 0 |  | fast 24 / 0 |
 | `cli test:not_running` | 5 | 0 |  | fast 5 / 0 |
 | `cli test:usage` | 3 | 0 |  | fast 3 / 0 |
 | `cli test:ux1` | 31 | 1 |  | fast 31 / 1 |
-| `conformance lib:treepool_conformance` | 82 (+1 ignored) | 172 | 63 | fast 67 / 54, clone 15 / 119 |
+| `conformance lib:tadpole_conformance` | 82 (+1 ignored) | 172 | 63 | fast 67 / 54, clone 15 / 119 |
 | `conformance test:alpha_e2e` | 4 | 14 | 10 | fast 1 / 1, clone 3 / 13 |
 | `conformance test:build` | 9 (+2 ignored) | 70 |  | extended 9 / 70 |
 | `conformance test:g1_space` | 9 (+2 ignored) | 0 | 32 | extended 9 / 0 |
@@ -143,12 +143,12 @@ Measured on 2026-12-07, one test per process, one at a time, `nice -n 10`, `TREE
 | `conformance test:prune` | 17 | 8 |  | extended 17 / 8 |
 | `conformance test:s2_idle_disk` | 4 (+1 ignored) | 103 | 82 | extended 4 / 103 |
 | `conformance test:swarm` | 6 (+2 ignored) | 93 | 26 | extended 6 / 93 |
-| `core lib:treepool_core` | 414 (+4 ignored) | 456 | 217 | fast 343 / 120, clone 71 / 336 |
-| `daemon bin:treepool-stub` | 19 | 0 |  | fast 19 / 0 |
-| `daemon bin:treepoold` | 174 | 43 | 22 | fast 174 / 43 |
-| `demo lib:treepool_demo` | 21 | 0 |  | fast 21 / 0 |
+| `core lib:tadpole_core` | 414 (+4 ignored) | 456 | 217 | fast 343 / 120, clone 71 / 336 |
+| `daemon bin:tadpole-stub` | 19 | 0 |  | fast 19 / 0 |
+| `daemon bin:tadpoled` | 174 | 43 | 22 | fast 174 / 43 |
+| `demo lib:tadpole_demo` | 21 | 0 |  | fast 21 / 0 |
 | `demo test:demo` | 14 | 33 | 37 | extended 14 / 33 |
-| `git-shim lib:treepool_git_shim` | 53 | 0 |  | fast 53 / 1 |
+| `git-shim lib:tadpole_git_shim` | 53 | 0 |  | fast 53 / 1 |
 | `git-shim test:clone_create` | 37 | 209 | 107 | fast 10 / 8, clone 27 / 201 |
 | `git-shim test:conformance` | 3 | 28 |  | clone 3 / 28 |
 | `git-shim test:shim` | 25 | 17 | 25 | fast 21 / 11, clone 4 / 5 |
@@ -160,7 +160,7 @@ The 47 tests that take 8 s or more alone:
 
 | Test | Binary | Serial s | Needs | Tier |
 | --- | --- | ---: | --- | --- |
-| `clone::reshare::tests::adversarial_writers_never_lose_a_write` | `core lib:treepool_core` | 70.5 | real Git + disk image | clone |
+| `clone::reshare::tests::adversarial_writers_never_lose_a_write` | `core lib:tadpole_core` | 70.5 | real Git + disk image | clone |
 | `lenient_experiment_reports_its_outcomes_and_keeps_every_file_intact` | `conformance test:s2_idle_disk` | 36.7 | disk image (measurement) | extended |
 | `sigterm_at_every_git_call_leaves_recoverable_state` | `git-shim test:clone_create` | 36.0 | real Git + clones (some images) | clone |
 | `idle_gate_override_is_labelled_and_keeps_every_file_intact` | `conformance test:s2_idle_disk` | 35.0 | disk image (measurement) | extended |
@@ -173,17 +173,17 @@ The 47 tests that take 8 s or more alone:
 | `s6_ten_worktrees_with_a_shared_cache_that_copies` | `conformance test:build` | 21.6 | disk image, build workload | extended |
 | `s6_ten_worktrees_with_a_shared_cache_that_clones` | `conformance test:build` | 20.8 | disk image, build workload | extended |
 | `s6_ten_worktrees_without_a_cache` | `conformance test:build` | 19.6 | disk image, build workload | extended |
-| `runner::tests::subject_git_option_routes_only_the_subject_arm_through_the_program` | `conformance lib:treepool_conformance` | 18.7 | real Git (whole scenarios) | clone |
+| `runner::tests::subject_git_option_routes_only_the_subject_arm_through_the_program` | `conformance lib:tadpole_conformance` | 18.7 | real Git (whole scenarios) | clone |
 | `s1_manual_flow_equals_plain_git_on_the_clone_arm` | `conformance test:parity` | 17.5 | real Git + disk image (clone arm) | clone |
 | `s1_through_the_shim_with_the_clone_path_active_equals_the_oracle` | `git-shim test:clone_create` | 17.5 | real Git + clones (some images) | clone |
-| `swarm::tests::s5_catches_a_backend_whose_worktrees_share_files_by_name` | `conformance lib:treepool_conformance` | 17.2 | real Git, some disk image | clone |
+| `swarm::tests::s5_catches_a_backend_whose_worktrees_share_files_by_name` | `conformance lib:tadpole_conformance` | 17.2 | real Git, some disk image | clone |
 | `s1_through_the_shim_equals_plain_git` | `git-shim test:conformance` | 16.5 | real Git + clones | clone |
-| `runner::tests::git_progress_meter_timing_cannot_make_the_arms_differ` | `conformance lib:treepool_conformance` | 16.2 | real Git (whole scenarios) | clone |
-| `clone::recovery::tests::a_reshare_batch_killed_at_each_step_recovers_twice_with_no_byte_lost` | `core lib:treepool_core` | 16.2 | real Git (kill at every step) | clone |
-| `runner::tests::plain_git_passes_s1_against_itself` | `conformance lib:treepool_conformance` | 16.1 | real Git (whole scenarios) | clone |
+| `runner::tests::git_progress_meter_timing_cannot_make_the_arms_differ` | `conformance lib:tadpole_conformance` | 16.2 | real Git (whole scenarios) | clone |
+| `clone::recovery::tests::a_reshare_batch_killed_at_each_step_recovers_twice_with_no_byte_lost` | `core lib:tadpole_core` | 16.2 | real Git (kill at every step) | clone |
+| `runner::tests::plain_git_passes_s1_against_itself` | `conformance lib:tadpole_conformance` | 16.1 | real Git (whole scenarios) | clone |
 | `lifecycle` | `conformance test:parity` | 15.4 | real Git + disk image (clone arm) | clone |
-| `clone::backend::tests::a_process_killed_at_any_step_of_a_hidden_creation_leaves_a_recoverable_state` | `core lib:treepool_core` | 14.7 | real Git + disk image | clone |
-| `clone::recovery::tests::a_creation_killed_at_every_step_recovers_hidden` | `core lib:treepool_core` | 13.7 | real Git (kill at every step) | clone |
+| `clone::backend::tests::a_process_killed_at_any_step_of_a_hidden_creation_leaves_a_recoverable_state` | `core lib:tadpole_core` | 14.7 | real Git + disk image | clone |
+| `clone::recovery::tests::a_creation_killed_at_every_step_recovers_hidden` | `core lib:tadpole_core` | 13.7 | real Git (kill at every step) | clone |
 | `creation_cost_on_an_isolated_volume_clone_arm_against_plain_git` | `conformance test:parity` | 13.6 | real Git + disk image (clone arm) | clone |
 | `sigterm_at_every_git_call_leaves_no_child_and_a_recoverable_state` | `git-shim test:signals` | 13.1 | real Git, signals | clone |
 | `s3_burst_at_ten_worktrees_is_correct_and_reports_winners_and_rejected_apart` | `conformance test:swarm` | 12.4 | real Git + disk image, parallel | extended |
@@ -193,20 +193,20 @@ The 47 tests that take 8 s or more alone:
 | `the_oracle_arm_records_every_rung_and_shares_nothing` | `conformance test:metadata_scale` | 11.6 | disk image, many files (measurement) | extended |
 | `arm_records_state_the_setup_and_the_load` | `conformance test:metadata_scale` | 11.5 | disk image, many files (measurement) | extended |
 | `no_checkout` | `conformance test:parity` | 11.2 | real Git + disk image (clone arm) | clone |
-| `clone::recovery::tests::a_creation_killed_at_every_step_recovers_in_place` | `core lib:treepool_core` | 11.2 | real Git (kill at every step) | clone |
+| `clone::recovery::tests::a_creation_killed_at_every_step_recovers_in_place` | `core lib:tadpole_core` | 11.2 | real Git (kill at every step) | clone |
 | `explain_prints_one_line_and_changes_nothing_else` | `git-shim test:clone_create` | 11.1 | real Git + clones (some images) | clone |
 | `supported_forms_in_an_enabled_repository_are_created_by_clones_and_equal_plain_git` | `git-shim test:clone_create` | 11.0 | real Git + clones (some images) | clone |
 | `commit_less_requests_plain_git_refuses_or_decides_itself_get_plain_gits_answer` | `git-shim test:clone_create` | 10.4 | real Git + clones (some images) | clone |
 | `s2_through_the_shim_with_the_clone_path_active_equals_the_oracle` | `git-shim test:clone_create` | 10.3 | real Git + clones (some images) | clone |
-| `swarm::tests::s3_catches_a_backend_that_shows_a_half_built_worktree` | `conformance lib:treepool_conformance` | 10.2 | real Git, some disk image | clone |
+| `swarm::tests::s3_catches_a_backend_that_shows_a_half_built_worktree` | `conformance lib:tadpole_conformance` | 10.2 | real Git, some disk image | clone |
 | `rival_requests_give_one_winner_and_clear_errors_for_the_rest` | `conformance test:swarm` | 10.2 | real Git + disk image, parallel | extended |
 | `s2_restore_and_rewrite_equals_plain_git_on_the_clone_arm` | `conformance test:parity` | 10.1 | real Git + disk image (clone arm) | clone |
 | `s2_through_the_shim_equals_plain_git` | `git-shim test:conformance` | 9.9 | real Git + clones | clone |
-| `clone::backend::tests::a_really_full_volume_fails_the_append_cleanly` | `core lib:treepool_core` | 9.9 | real Git + disk image | clone |
-| `runner::tests::plain_git_passes_s2_against_itself` | `conformance lib:treepool_conformance` | 9.8 | real Git (whole scenarios) | clone |
+| `clone::backend::tests::a_really_full_volume_fails_the_append_cleanly` | `core lib:tadpole_core` | 9.9 | real Git + disk image | clone |
+| `runner::tests::plain_git_passes_s2_against_itself` | `conformance lib:tadpole_conformance` | 9.8 | real Git (whole scenarios) | clone |
 | `only_the_enabled_marker_turns_the_clone_path_on` | `git-shim test:clone_create` | 9.8 | real Git + clones (some images) | clone |
 | `other` | `conformance test:parity` | 9.7 | real Git + disk image (clone arm) | clone |
-| `clone::backend::tests::a_burst_of_distinct_requests_all_succeed_and_equal_plain_git` | `core lib:treepool_core` | 8.9 | real Git + disk image | clone |
+| `clone::backend::tests::a_burst_of_distinct_requests_all_succeed_and_equal_plain_git` | `core lib:tadpole_core` | 8.9 | real Git + disk image | clone |
 
 ### Measured effect
 
@@ -253,7 +253,7 @@ Owner rule (2026-12-07): `swift` runs only when `app/`, `api/` or the daemon (`c
 | --- | --- | --- | --- |
 | `app/**` | | yes | The Swift package and its tests. Nothing in Rust reads `app/`. |
 | `crates/daemon/**` | yes | yes | Owner's rule. The Rust workspace tests it; the Swift real-daemon tests build and run it. |
-| `crates/core/**` | yes | yes | **Beyond the owner's list**: `crates/daemon/Cargo.toml` has `treepool-core` as a path dependency, so `cargo build -p treepool-daemon` (what the Swift real-daemon test runs) compiles core. |
+| `crates/core/**` | yes | yes | **Beyond the owner's list**: `crates/daemon/Cargo.toml` has `tadpole-core` as a path dependency, so `cargo build -p tadpole-daemon` (what the Swift real-daemon test runs) compiles core. |
 | `crates/{cli,conformance,demo,git-shim}/**` | yes | | Rust only. None of them is a build dependency of the daemon (`conformance` is only a dev-dependency of `core`, `git-shim` and `demo`, and `cargo build` does not build dev-dependencies). |
 | `api/**` | yes | yes | Owner's rule for swift. **Beyond the owner's list** for rust: the Rust tests read `api/golden` (`crates/cli/tests/support/mod.rs`, `crates/daemon/src/stub.rs`, `crates/daemon/src/server/tests.rs`) and `api/schema.json` (`crates/daemon/src/coverage/tests.rs` through `include_str!`, `stub.rs`, `server/repos_tests.rs`). The Swift tests read the same files (`GoldenDecodingTests`, `TestDaemon`, `RepoActionsTests` and others). |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` | yes | yes | **Beyond the owner's list** for swift: they pin the workspace, the dependency versions and the compiler that the Swift real-daemon test builds the daemon with. |
@@ -348,6 +348,6 @@ Baseline before the split (measured by the orchestrator): one macOS job running 
 | `check` (ubuntu) | 2 s | 2 s |
 | Total wall time, including macOS queue wait | 19 min 31 s | 16 min 27 s |
 
-Inside the warm `rust` job: clippy took about 10 s and `cargo test --workspace` about 13.5 min. The test binaries run one after another, and the largest are `treepool-core` unit tests (207 s) and several conformance and integration binaries (30 to 130 s each). The split moves `swift` (about 1.5 min) off the critical path, but the critical path is now `cargo test`, so wall time is not much below the old single job. Cutting it further needs the test run itself to be sharded or shortened; the first `rust` run after a merge to `main` also has to save the cache under the new key.
+Inside the warm `rust` job: clippy took about 10 s and `cargo test --workspace` about 13.5 min. The test binaries run one after another, and the largest are `tadpole-core` unit tests (207 s) and several conformance and integration binaries (30 to 130 s each). The split moves `swift` (about 1.5 min) off the critical path, but the critical path is now `cargo test`, so wall time is not much below the old single job. Cutting it further needs the test run itself to be sharded or shortened; the first `rust` run after a merge to `main` also has to save the cache under the new key.
 
 Docs-only changes skip `fmt`, `rust` and `swift` and still report `check` green.

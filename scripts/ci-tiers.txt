@@ -24,18 +24,18 @@
 # clone-path module that took 1.0 s or more, run alone, is an override into the
 # clone tier; cheaper ones stay fast. Edit by hand when tests are added or renamed.
 
-target treepool-cli bin:treepool fast
+target tadpole-cli bin:tadpole fast
 
-target treepool-cli test:commands fast
+target tadpole-cli test:commands fast
 
-target treepool-cli test:not_running fast
+target tadpole-cli test:not_running fast
 
-target treepool-cli test:usage fast
+target tadpole-cli test:usage fast
 
-target treepool-cli test:ux1 fast
+target tadpole-cli test:ux1 fast
 
 # conformance helpers. Fast by default; runner and swarm self-tests (they run whole scenarios against real Git) are overrides into clone.
-target treepool-conformance lib fast
+target tadpole-conformance lib fast
 override clone runner::tests::a_git_step_that_fails_in_both_arms_is_a_trace_bug
 override clone runner::tests::git_progress_meter_timing_cannot_make_the_arms_differ
 override clone runner::tests::plain_git_passes_s1_against_itself
@@ -52,41 +52,41 @@ override clone swarm::tests::s5_catches_a_backend_whose_worktrees_share_files_by
 override clone swarm::tests::the_leaky_double_never_overlaps_two_git_worktree_adds
 override clone swarm::tests::the_slow_fill_double_never_overlaps_two_git_worktree_adds
 
-target treepool-conformance test:alpha_e2e clone
+target tadpole-conformance test:alpha_e2e clone
 override fast without_a_running_service_git_works_and_the_cli_explains
 
-target treepool-conformance test:build extended
+target tadpole-conformance test:build extended
 
-target treepool-conformance test:corpus_census extended
+target tadpole-conformance test:corpus_census extended
 
-target treepool-conformance test:g1_space extended
+target tadpole-conformance test:g1_space extended
 
-target treepool-conformance test:g1b_space extended
+target tadpole-conformance test:g1b_space extended
 
-target treepool-conformance test:hooks_path clone
+target tadpole-conformance test:hooks_path clone
 override fast the_trace_expects_a_post_checkout_delegation
 
-target treepool-conformance test:indexer extended
+target tadpole-conformance test:indexer extended
 
-target treepool-conformance test:latency extended
+target tadpole-conformance test:latency extended
 
-target treepool-conformance test:latency_cold extended
+target tadpole-conformance test:latency_cold extended
 
-target treepool-conformance test:metadata_scale extended
+target tadpole-conformance test:metadata_scale extended
 
-target treepool-conformance test:parity clone
+target tadpole-conformance test:parity clone
 override fast an_oracle_that_exits_unexpectedly_is_a_case_bug_not_a_pass
 override fast bad_cases_are_rejected
 override fast bundled_cases_are_the_fifteen_of_the_spike_in_order
 
-target treepool-conformance test:prune extended
+target tadpole-conformance test:prune extended
 
-target treepool-conformance test:s2_idle_disk extended
+target tadpole-conformance test:s2_idle_disk extended
 
-target treepool-conformance test:swarm extended
+target tadpole-conformance test:swarm extended
 
 # core unit tests. Fast by default; the slow image and kill-at-every-step tests of clone::{backend,reshare,recovery} are overrides into clone.
-target treepool-core lib fast
+target tadpole-core lib fast
 override clone clone::backend::tests::a_burst_of_distinct_requests_all_succeed_and_equal_plain_git
 override clone clone::backend::tests::a_clean_aged_source_of_many_files_equals_plain_git
 override clone clone::backend::tests::a_clean_aged_source_with_a_normalized_file_still_gets_the_committed_bytes
@@ -159,26 +159,26 @@ override clone clone::reshare::tests::the_operation_record_lists_the_files_of_th
 override clone clone::reshare::tests::two_operations_on_one_view_never_overlap
 override clone clone::reshare::tests::when_both_copies_are_held_both_are_kept
 
-target treepool-daemon bin:treepool-stub fast
+target tadpole-daemon bin:tadpole-stub fast
 
-target treepool-daemon bin:treepoold fast
+target tadpole-daemon bin:tadpoled fast
 # Restart recovery (item 2.8, S8): each test kills creation at every Git call and restarts twice, about 10 s each. Clone-path correctness suites, so the clone tier.
 override clone recovery::tests::s8_a_creation_killed_at_every_git_call_in_place_is_settled
 override clone recovery::tests::s8_a_creation_killed_at_every_git_call_hidden_is_settled
 
-target treepool-demo lib fast
+target tadpole-demo lib fast
 
 # The demo binary has no unit tests today. It is listed so that the first one added runs in a tier: check.sh `tiers` fails for a library or binary that is not in this table (#206).
-target treepool-demo bin:treepool-demo fast
+target tadpole-demo bin:tadpole-demo fast
 
-target treepool-demo test:demo extended
+target tadpole-demo test:demo extended
 
-target treepool-git-shim lib fast
+target tadpole-git-shim lib fast
 
 # The shim binary (cargo name: git) has no unit tests in src/main.rs today; listed for the same reason (#206).
-target treepool-git-shim bin:git fast
+target tadpole-git-shim bin:git fast
 
-target treepool-git-shim test:clone_create clone
+target tadpole-git-shim test:clone_create clone
 override fast a_backend_delegation_appends_a_delegated_line_with_the_typed_reason
 override fast a_fifo_in_place_of_the_spool_file_does_not_block_the_shim
 override fast a_hooks_path_of_dev_null_is_delegated_today_and_equals_plain_git
@@ -190,9 +190,9 @@ override fast redirecting_environment_passes_through_even_when_enabled
 override fast the_spool_rotates_at_the_size_cap_and_keeps_two_files
 override fast the_start_point_that_sets_up_tracking_equals_plain_git
 
-target treepool-git-shim test:conformance clone
+target tadpole-git-shim test:conformance clone
 
-target treepool-git-shim test:shim clone
+target tadpole-git-shim test:shim clone
 override fast a_branch_that_exists_fails_exactly_like_real_git
 override fast a_chain_of_distinct_shims_ends_at_the_depth_limit
 override fast a_nested_git_call_through_path_does_not_recurse
@@ -215,7 +215,7 @@ override fast stdin_is_passed_through
 override fast the_config_next_to_the_binary_is_used
 override fast working_directory_is_preserved
 
-target treepool-git-shim test:signals clone
+target tadpole-git-shim test:signals clone
 override fast an_inherited_ignore_of_sigint_and_sigterm_survives_the_passthrough_exec
 override fast child_probe
 override fast passthrough_signal_status_and_output_equal_real_git

@@ -1107,10 +1107,8 @@ mod tests {
     impl Sandbox {
         fn new(label: &str) -> Self {
             let n = N.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!(
-                "treepool-groups-{label}-{}-{n}",
-                std::process::id()
-            ));
+            let root = std::env::temp_dir()
+                .join(format!("tadpole-groups-{label}-{}-{n}", std::process::id()));
             fs::create_dir_all(root.join("home")).unwrap();
             Self {
                 root: root.canonicalize().unwrap(),

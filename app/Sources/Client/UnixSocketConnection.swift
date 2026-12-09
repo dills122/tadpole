@@ -33,7 +33,7 @@ final class UnixSocketConnection: @unchecked Sendable {
         self.lines = stream
         self.continuation = continuation
         let thread = Thread { [self] in self.readLoop() }
-        thread.name = "treepool.socket.reader"
+        thread.name = "tadpole.socket.reader"
         thread.start()
     }
 

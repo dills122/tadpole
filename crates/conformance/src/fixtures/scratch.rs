@@ -17,7 +17,7 @@ impl ScratchDir {
             .map_or(0, |d| d.subsec_nanos());
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "treepool-{label}-{}-{n}-{nanos}",
+            "tadpole-{label}-{}-{n}-{nanos}",
             std::process::id()
         ));
         std::fs::create_dir(&path)?;

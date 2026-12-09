@@ -1,0 +1,160 @@
+import Foundation
+import XCTest
+import TadpoleClient
+@testable import TadpoleWorktrees
+
+/// UI-4: the table's state (sort remembered, selection kept, filters) and the model's bounded wait
+/// for space that is not measured yet (#260).
+@MainActor
+final class WorktreeTableStateTests: XCTestCase {
+    func golden() throws -> [Worktree] {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { url.deleteLastPathComponent() }
+        return try TadpoleCoding.makeDecoder().decode(
+            RPCResponse<WorktreesListResult>.self,
+            from: Data(contentsOf: url.appendingPathComponent("api/golden/worktrees.list.response.json"))).result.worktrees
+    }
+
+    /// The golden list with every worktree's space replaced.
+    func withSpace(_ ws: [Worktree], private p: Int, shared: Int = 0, reclaim: Int = 0, files: Int = 0) throws -> [Worktree] {
+        let space: [String: Any] = [
+            "shared_bytes": shared, "private_bytes": p, "estimated_reclaimable_bytes": reclaim,
+            "unmeasurable": ["files": files, "allocated_upper_bound_bytes": 0],
+        ]
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        return try ws.map { w in
+            var obj = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(w)) as? [String: Any])
+            obj["space"] = space
+            return try TadpoleCoding.makeDecoder().decode(Worktree.self, from: JSONSerialization.data(withJSONObject: obj))
+        }
+    }
+
+    func rows(_ ws: [Worktree]) -> [WorktreeTableRow] { ws.map { WorktreeTableRow.make($0, home: "/") } }
+
+    // MARK: Sort is remembered
+
+    func testTheDefaultOrderIsUsedUntilThePersonChoosesOne() {
+        XCTAssertEqual(WorktreeTableState(store: MemoryWorktreeSortStore()).sort, WorktreeSort.defaultOrder)
+    }
+
+    func testClickingAHeaderLeadsWithThatColumnAndAgainReversesIt() {
+        let store = MemoryWorktreeSortStore()
+        let t = WorktreeTableState(store: store)
+        t.sortBy(.space)
+        XCTAssertEqual(t.sort.first, WorktreeSort(.space, ascending: true))
+        XCTAssertEqual(t.sort.dropFirst().map(\.column), [.cleanup, .lastActive], "the old order stays as the tie-break")
+        t.sortBy(.space)
+        XCTAssertEqual(t.sort.first, WorktreeSort(.space, ascending: false))
+        t.sortBy(.cleanup)
+        XCTAssertEqual(t.sort.map(\.column), [.cleanup, .space, .lastActive])
+        XCTAssertEqual(store.load(), t.sort, "remembered")
+    }
+
+    func testTheChoiceIsRememberedByANewState() {
+        let store = MemoryWorktreeSortStore()
+        let first = WorktreeTableState(store: store)
+        first.sortBy(.branch)
+        first.sortBy(.branch)
+        let second = WorktreeTableState(store: store)
+        XCTAssertEqual(second.sort.first, WorktreeSort(.branch, ascending: false))
+    }
+
+    func testTheUserDefaultsStoreRoundTrips() throws {
+        let suite = "tp-ui4-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = UserDefaultsWorktreeSortStore(defaults: defaults)
+        XCTAssertNil(store.load())
+        store.save([WorktreeSort(.space, ascending: false), WorktreeSort(.path)])
+        XCTAssertEqual(store.load(), [WorktreeSort(.space, ascending: false), WorktreeSort(.path)])
+        defaults.set(Data("garbage".utf8), forKey: "tadpole.worktrees.sort")
+        XCTAssertNil(store.load(), "an unreadable value falls back to the default")
+    }
+
+    // MARK: Selection, filters
+
+    func testTheSelectionStaysOnItsWorktreeAndIsDroppedWhenItIsGone() throws {
+        let t = WorktreeTableState(store: MemoryWorktreeSortStore())
+        let all = rows(try golden())
+        t.setRows(all)
+        t.selection = all[1].id
+        t.setRows(Array(all.reversed()))
+        XCTAssertEqual(t.selectedRow?.id, all[1].id)
+        t.setRows(Array(all.filter { $0.id != all[1].id }))
+        XCTAssertNil(t.selection)
+        XCTAssertNil(t.selectedRow)
+    }
+
+    func testVisibleFollowsSearchAndChipsAndTheFooterSaysSo() throws {
+        let t = WorktreeTableState(store: MemoryWorktreeSortStore())
+        let all = rows(try golden())
+        t.setRows(all)
+        XCTAssertEqual(t.visible.count, all.count)
+        XCTAssertFalse(t.isFiltering)
+        t.search = "fix-login"
+        XCTAssertTrue(t.isFiltering)
+        XCTAssertEqual(t.visible.map(\.title), ["fix-login"])
+        XCTAssertEqual(t.footer, "Showing 1 of \(all.count) worktrees")
+        t.clearFilters()
+        XCTAssertEqual(t.visible.count, all.count)
+        t.toggle(.readyToRemove)
+        XCTAssertTrue(t.visible.allSatisfy { $0.cleanup == .readyToRemove })
+        t.toggle(.readyToRemove)
+        XCTAssertTrue(t.chips.isEmpty)
+    }
+
+    // MARK: "Measuring…" until the numbers arrive (#260)
+
+    func testTheModelAsksAgainWhileSpaceIsMeasuringAndStopsWhenItArrives() async throws {
+        let base = try golden()
+        let unmeasured = try withSpace(base, private: 0)
+        let measured = try withSpace(base, private: 1_000_000, reclaim: 1_000_000)
+        let source = FakeWorktreesSource([.success(unmeasured), .success(unmeasured), .success(measured)])
+        let model = WorktreesModel(
+            repoId: "r", source: source, sortStore: MemoryWorktreeSortStore(), pollInterval: .milliseconds(10), maxPolls: 10)
+        await model.refresh()
+        XCTAssertTrue(model.table.hasRowsMeasuring)
+        XCTAssertEqual(model.table.rows.map(\.space.cellText), Array(repeating: "Measuring…", count: base.count))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.table.hasRowsMeasuring, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(model.table.hasRowsMeasuring, "the numbers arrived without anyone asking")
+        XCTAssertEqual(model.table.rows.first?.space.cellText, "1.0 MB")
+        let loads = source.loads
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(source.loads, loads, "no more asking once everything is measured")
+        model.stop()
+    }
+
+    func testTheWaitIsBounded() async throws {
+        let source = FakeWorktreesSource([.success(try withSpace(try golden(), private: 0))])
+        let model = WorktreesModel(
+            repoId: "r", source: source, sortStore: MemoryWorktreeSortStore(), pollInterval: .milliseconds(5), maxPolls: 3)
+        await model.refresh()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(source.loads, 1 + 3, "one load and three polls, then it stops asking")
+        XCTAssertTrue(model.table.hasRowsMeasuring, "still says Measuring…, never 0")
+        model.stop()
+    }
+
+    func testFilesTheDaemonCouldNotMeasureAreNotWaitedFor() async throws {
+        let source = FakeWorktreesSource([.success(try withSpace(try golden(), private: 0, files: 4))])
+        let model = WorktreesModel(
+            repoId: "r", source: source, sortStore: MemoryWorktreeSortStore(), pollInterval: .milliseconds(5), maxPolls: 3)
+        await model.refresh()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(source.loads, 1)
+        XCTAssertFalse(model.table.hasRowsMeasuring)
+        model.stop()
+    }
+
+    func testStoppingCancelsThePoll() async throws {
+        let source = FakeWorktreesSource([.success(try withSpace(try golden(), private: 0))])
+        let model = WorktreesModel(
+            repoId: "r", source: source, sortStore: MemoryWorktreeSortStore(), pollInterval: .milliseconds(30), maxPolls: 10)
+        await model.refresh()
+        model.stop()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(source.loads, 1)
+    }
+}

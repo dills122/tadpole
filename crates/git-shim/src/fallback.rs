@@ -99,7 +99,7 @@ pub fn try_each(
 pub fn none_found_message(why: &str, failures: &[(PathBuf, std::io::Error)]) -> String {
     if failures.is_empty() {
         return format!(
-            "treepool git shim is not configured ({why}) and no other git was found on PATH"
+            "tadpole git shim is not configured ({why}) and no other git was found on PATH"
         );
     }
     let tried: Vec<String> = failures
@@ -107,7 +107,7 @@ pub fn none_found_message(why: &str, failures: &[(PathBuf, std::io::Error)]) -> 
         .map(|(p, e)| format!("{}: {e}", p.display()))
         .collect();
     format!(
-        "treepool git shim is not configured ({why}) and no other git could be run ({})",
+        "tadpole git shim is not configured ({why}) and no other git could be run ({})",
         tried.join("; ")
     )
 }

@@ -45,15 +45,15 @@ use std::process::Command;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use treepool_conformance::clone_arm::{AddResult, CloneArm};
-use treepool_conformance::oracle::{self, Snapshot};
-use treepool_conformance::physical::cohort;
-use treepool_conformance::runner::PlainGit;
-use treepool_core::backend::StorageBackend;
-use treepool_core::clone::backend::CreateOptions;
-use treepool_core::clone::eligibility::{decide, gather_facts, AddFlags, Decision};
-use treepool_core::git::Git;
-use treepool_core::types::{CommitId, CreateOutcome, CreateRequest, RepoId, Target};
+use tadpole_conformance::clone_arm::{AddResult, CloneArm};
+use tadpole_conformance::oracle::{self, Snapshot};
+use tadpole_conformance::physical::cohort;
+use tadpole_conformance::runner::PlainGit;
+use tadpole_core::backend::StorageBackend;
+use tadpole_core::clone::backend::CreateOptions;
+use tadpole_core::clone::eligibility::{decide, gather_facts, AddFlags, Decision};
+use tadpole_core::git::Git;
+use tadpole_core::types::{CommitId, CreateOutcome, CreateRequest, RepoId, Target};
 
 const MIB: u64 = 1024 * 1024;
 /// 64 MiB, decided 2026-12-06 [S88]: a gap between the arms below this is not
@@ -245,9 +245,9 @@ fn git_bytes(home: &Path, cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> 
         .env("GIT_EDITOR", "true")
         .env("GIT_PAGER", "cat")
         .env("GIT_LFS_SKIP_SMUDGE", "1")
-        .env("GIT_AUTHOR_NAME", "Treepool Corpus")
+        .env("GIT_AUTHOR_NAME", "Tadpole Corpus")
         .env("GIT_AUTHOR_EMAIL", "corpus@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Treepool Corpus")
+        .env("GIT_COMMITTER_NAME", "Tadpole Corpus")
         .env("GIT_COMMITTER_EMAIL", "corpus@example.invalid")
         .output()
         .map_err(|e| format!("cannot run git: {e}"))?;
@@ -818,7 +818,7 @@ fn gitignore_heavy_dirs_are_found_by_pattern_not_by_substring() {
 #[test]
 fn reasons_are_stored_as_variant_names_and_paths_are_scrubbed() {
     assert_eq!(
-        reason_key(treepool_core::types::DelegateReason::Submodules),
+        reason_key(tadpole_core::types::DelegateReason::Submodules),
         "Submodules"
     );
     assert_eq!(
@@ -889,8 +889,8 @@ fn space_reading_is_signed_and_keeps_missing_numbers_missing() {
 
 mod on_fixtures {
     use super::*;
-    use treepool_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale};
-    use treepool_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
+    use tadpole_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale};
+    use tadpole_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
 
     fn volume(test: &str) -> Option<IsolatedVolume> {
         match IsolatedVolume::create(512) {

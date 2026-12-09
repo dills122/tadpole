@@ -33,7 +33,7 @@
 //! ```text
 //! # TREEPOOL_E17_OUT must be an absolute path: cargo runs tests from the crate dir.
 //! TREEPOOL_E17_OUT=$PWD/docs/gates/data/e17 \
-//!   cargo test --release -p treepool-conformance --test latency_cold record_e17 -- --ignored --nocapture --test-threads=1
+//!   cargo test --release -p tadpole-conformance --test latency_cold record_e17 -- --ignored --nocapture --test-threads=1
 //! ```
 
 use std::collections::BTreeMap;
@@ -45,12 +45,12 @@ use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use treepool_conformance::runner::PlainGit;
-use treepool_conformance::swarm::GitEnv;
-use treepool_core::backend::StorageBackend;
-use treepool_core::clone::backend::{CloneBackend, PathRepoResolver};
-use treepool_core::git::Git;
-use treepool_core::types::{CommitId, CreateRequest, RepoId, Target};
+use tadpole_conformance::runner::PlainGit;
+use tadpole_conformance::swarm::GitEnv;
+use tadpole_core::backend::StorageBackend;
+use tadpole_core::clone::backend::{CloneBackend, PathRepoResolver};
+use tadpole_core::git::Git;
+use tadpole_core::types::{CommitId, CreateRequest, RepoId, Target};
 
 // ---------------------------------------------------------------------------
 // Load gate (timing rule), as in E1
@@ -302,7 +302,7 @@ impl ColdVolume {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let base = fs::canonicalize(std::env::temp_dir()).map_err(|e| format!("temp dir: {e}"))?;
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = base.join(format!("treepool-e17-{}-{n}", std::process::id()));
+        let dir = base.join(format!("tadpole-e17-{}-{n}", std::process::id()));
         let mount = dir.join("mnt");
         let image = dir.join("vol.sparseimage");
         fs::create_dir_all(&mount).map_err(|e| format!("{}: {e}", mount.display()))?;
@@ -320,7 +320,7 @@ impl ColdVolume {
             "-fs".as_ref(),
             "APFS".as_ref(),
             "-volname".as_ref(),
-            "treepool-e17".as_ref(),
+            "tadpole-e17".as_ref(),
             "-type".as_ref(),
             "SPARSE".as_ref(),
             vol.image.as_os_str(),
@@ -389,7 +389,7 @@ impl Drop for ColdVolume {
             let _ = fs::remove_dir_all(&self.dir);
         } else {
             eprintln!(
-                "treepool e17: could not detach {}; leaving {} for manual cleanup",
+                "tadpole e17: could not detach {}; leaving {} for manual cleanup",
                 self.mount.display(),
                 self.dir.display()
             );

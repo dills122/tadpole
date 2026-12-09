@@ -9,10 +9,10 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use treepool_core::backend::StorageBackend;
-use treepool_core::clone::backend::{CloneBackend, PathRepoResolver};
-use treepool_core::git::Git;
-use treepool_core::types::{
+use tadpole_core::backend::StorageBackend;
+use tadpole_core::clone::backend::{CloneBackend, PathRepoResolver};
+use tadpole_core::git::Git;
+use tadpole_core::types::{
     Capability, CommitId, Coverage, CreateOutcome, CreateRequest, RepoId, Support, Target, VolumeId,
 };
 
@@ -322,7 +322,7 @@ fn an_unfinished_shim_creation_is_reported_as_creating_not_found_later() {
     // A registered worktree whose operation record is still on disk and has no marker:
     // the shim registered it and has not finished.
     let wt = sb.linked(&main, "wts/half", "half");
-    let ops = main.join(".git/treepool/ops");
+    let ops = main.join(".git/tadpole/ops");
     std::fs::create_dir_all(&ops).unwrap();
     let mut rec = Vec::new();
     for (k, v) in [
@@ -657,9 +657,9 @@ impl Image {
     fn create(mount: &Path) -> Result<Image, String> {
         // Named for this process, so a run that dies with the image attached is swept by
         // the next one (see `physical::sweep_orphaned_volumes`).
-        treepool_conformance::physical::sweep_orphaned_volumes();
+        tadpole_conformance::physical::sweep_orphaned_volumes();
         let dir = tempfile::Builder::new()
-            .prefix(&treepool_conformance::physical::volume_dir_prefix(
+            .prefix(&tadpole_conformance::physical::volume_dir_prefix(
                 std::process::id(),
             ))
             .tempdir()
@@ -717,7 +717,7 @@ impl Image {
     /// longer a mount is done, CI run 47873334162) and `hdiutil info` no longer lists the
     /// image (a detach that unmounts and fails to eject leaves a device behind).
     fn detach(&mut self) -> Result<(), String> {
-        treepool_conformance::physical::detach_and_confirm(&self.mount, &self.image)?;
+        tadpole_conformance::physical::detach_and_confirm(&self.mount, &self.image)?;
         self.attached = false;
         Ok(())
     }

@@ -1,6 +1,6 @@
 [package]
-name = "treepool-daemon"
-description = "Treepool background service"
+name = "tadpole-daemon"
+description = "Tadpole background service"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,23 +8,23 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "treepoold"
+name = "tadpoled"
 path = "src/main.rs"
 
 [lints]
 workspace = true
 
 [[bin]]
-name = "treepool-stub"
+name = "tadpole-stub"
 path = "src/stub.rs"
 
 [dependencies]
 libc = "0.2.191"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde_json = "1"
-treepool-core = { version = "0.0.0", path = "../core" }
+tadpole-core = { version = "0.0.0", path = "../core" }
 
 [dev-dependencies]
 jsonschema = { version = "0.64", default-features = false }
 tempfile = "3"
-treepool-conformance = { path = "../conformance" }
+tadpole-conformance = { path = "../conformance" }

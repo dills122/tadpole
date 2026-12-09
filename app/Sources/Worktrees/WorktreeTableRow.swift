@@ -1,7 +1,7 @@
 import Foundation
-import TreepoolClient
-import TreepoolRepos
-import TreepoolUI
+import TadpoleClient
+import TadpoleRepos
+import TadpoleUI
 
 /// What a worktree's space column says. A worktree the daemon has not measured yet (the first look
 /// is capped at one second, so a cold cache returns zeros) is "Measuring…", never `0 B` and never a

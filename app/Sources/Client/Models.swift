@@ -1,9 +1,9 @@
 import Foundation
 
-// Hand-written from api/schema.json (version treepool/0). The golden-file test in
-// Tests/TreepoolAPITests decodes and re-encodes every file in api/golden with these
+// Hand-written from api/schema.json (version tadpole/0). The golden-file test in
+// Tests/TadpoleAPITests decodes and re-encodes every file in api/golden with these
 // types, so a drift from the schema fails the build. Keys are snake_case on the wire
-// and camelCase here; TreepoolCoding applies the conversion.
+// and camelCase here; TadpoleCoding applies the conversion.
 //
 // The app is thin: these are plain data carriers. Values such as settings.get
 // `resolved.*.effective` arrive already computed by the daemon.

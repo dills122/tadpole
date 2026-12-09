@@ -14,18 +14,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use treepool_conformance::clone_arm::{CloneArm, Decided};
-use treepool_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
-use treepool_conformance::parity::{run_parity, ParityCase};
-use treepool_conformance::physical::{
+use tadpole_conformance::clone_arm::{CloneArm, Decided};
+use tadpole_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
+use tadpole_conformance::parity::{run_parity, ParityCase};
+use tadpole_conformance::physical::{
     cohort, volume_block_size, IsolatedVolume, REQUIRE_VOLUME_ENV,
 };
-use treepool_conformance::runner::{run_trace, PlainGit, Side, StepOutcome, Trace};
-use treepool_core::backend::backend_contract::{self, ContractFixture, ContractOptions};
-use treepool_core::backend::StorageBackend;
-use treepool_core::clone::backend::{CloneBackend, PathRepoResolver};
-use treepool_core::git::Git;
-use treepool_core::types::{CommitId, CreateRequest, RepoId, ReshareOutcome, Target};
+use tadpole_conformance::runner::{run_trace, PlainGit, Side, StepOutcome, Trace};
+use tadpole_core::backend::backend_contract::{self, ContractFixture, ContractOptions};
+use tadpole_core::backend::StorageBackend;
+use tadpole_core::clone::backend::{CloneBackend, PathRepoResolver};
+use tadpole_core::git::Git;
+use tadpole_core::types::{CommitId, CreateRequest, RepoId, ReshareOutcome, Target};
 
 // ---------------------------------------------------------------------------
 // S1 and S2, the scenario runner on the clone arm
@@ -601,7 +601,7 @@ fn creation_cost_on_an_isolated_volume_clone_arm_against_plain_git() {
 /// idle"). Needs re-share, item 1.10, which is not merged: `reshare` declines
 /// with `SkipReason::Unsupported`. Until then this is ignored with that reason;
 /// it must not pass without 1.10. Run it with
-/// `cargo test -p treepool-conformance --test parity -- --ignored s2_disk`.
+/// `cargo test -p tadpole-conformance --test parity -- --ignored s2_disk`.
 ///
 /// Target fixed before any run: after four 8 MiB files are rewritten and
 /// restored (private copies, about 32 MiB), re-sharing every candidate brings

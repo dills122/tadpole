@@ -1,5 +1,5 @@
 [package]
-name = "treepool-demo"
+name = "tadpole-demo"
 description = "Tadpole savings demo: shows disk and time against plain Git worktrees on a disposable copy"
 version.workspace = true
 edition.workspace = true
@@ -8,11 +8,11 @@ license.workspace = true
 publish.workspace = true
 
 [lib]
-name = "treepool_demo"
+name = "tadpole_demo"
 path = "src/lib.rs"
 
 [[bin]]
-name = "treepool-demo"
+name = "tadpole-demo"
 path = "src/main.rs"
 
 [lints]
@@ -21,5 +21,5 @@ workspace = true
 [dependencies]
 libc = "0.2.191"
 serde_json = "1.0.154"
-treepool-core = { path = "../core" }
-treepool-conformance = { path = "../conformance" }
+tadpole-core = { path = "../core" }
+tadpole-conformance = { path = "../conformance" }

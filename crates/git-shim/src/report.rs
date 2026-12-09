@@ -3,7 +3,7 @@
 //! The handler (and `dispatch::decide` for forms it never hands over) records an
 //! [`Outcome`] in a shared [`Report`]. Two consumers read it after the decision:
 //!
-//! - the opt-in explain line (`TREEPOOL_GIT_SHIM_EXPLAIN=1`), [`explain_line`];
+//! - the opt-in explain line (`TADPOLE_GIT_SHIM_EXPLAIN=1`), [`explain_line`];
 //! - the spool (`crate::spool`), only for an enabled repository.
 //!
 //! Neither changes what the shim does or prints by default.
@@ -11,10 +11,10 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use treepool_core::types::DelegateReason;
+use tadpole_core::types::DelegateReason;
 
 /// Environment variable that turns the explain line on. Only the value `1`.
-pub const EXPLAIN_ENV: &str = "TREEPOOL_GIT_SHIM_EXPLAIN";
+pub const EXPLAIN_ENV: &str = "TADPOLE_GIT_SHIM_EXPLAIN";
 
 /// How the request named its start point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,19 +137,19 @@ fn why_text(why: &str) -> &str {
 }
 
 /// The one explain line, without a trailing newline. Starts with
-/// `treepool-shim:` so it is easy to find and to filter out.
+/// `tadpole-shim:` so it is easy to find and to filter out.
 pub fn explain_line(outcome: &Outcome) -> String {
     match outcome {
         Outcome::Created { form, .. } => format!(
-            "treepool-shim: created through the clone backend ({})",
+            "tadpole-shim: created through the clone backend ({})",
             form.wire_name()
         ),
         Outcome::Delegated { reason } => {
-            format!("treepool-shim: passed through to git: the backend delegated ({reason})")
+            format!("tadpole-shim: passed through to git: the backend delegated ({reason})")
         }
         Outcome::Declined { why } => {
             format!(
-                "treepool-shim: passed through to git ({why}): {}",
+                "tadpole-shim: passed through to git ({why}): {}",
                 why_text(why)
             )
         }
@@ -159,7 +159,7 @@ pub fn explain_line(outcome: &Outcome) -> String {
             cause,
             ..
         } => format!(
-            "treepool-shim: creation did not finish{}{}{}; the unfinished worktree was kept",
+            "tadpole-shim: creation did not finish{}{}{}; the unfinished worktree was kept",
             op.as_deref()
                 .map(|o| format!(" (operation {o})"))
                 .unwrap_or_default(),
@@ -244,7 +244,7 @@ mod tests {
             },
         ] {
             let line = explain_line(&o);
-            assert!(line.starts_with("treepool-shim: "), "{line}");
+            assert!(line.starts_with("tadpole-shim: "), "{line}");
             assert!(!line.contains('\n'), "{line:?}");
         }
     }

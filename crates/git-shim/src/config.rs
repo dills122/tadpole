@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// Names a config file to use instead of the one next to the binary.
-pub const CONFIG_ENV: &str = "TREEPOOL_GIT_SHIM_CONFIG";
+pub const CONFIG_ENV: &str = "TADPOLE_GIT_SHIM_CONFIG";
 
 /// File name looked up next to the shim binary.
 pub const CONFIG_FILE: &str = "git-shim.conf";

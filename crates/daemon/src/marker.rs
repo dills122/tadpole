@@ -4,7 +4,7 @@
 //! small file in the repository's Git common directory:
 //!
 //! ```text
-//! <git common dir>/treepool/enabled
+//! <git common dir>/tadpole/enabled
 //! ```
 //!
 //! The content is exactly the ASCII word `enabled` or `paused`, with no newline. A reader
@@ -16,7 +16,7 @@
 //! Writes are atomic (a temporary file in the same directory, flushed, then renamed over
 //! the marker) so a reader never sees a half-written word. This module never deletes the
 //! marker, never creates anything under a Git directory that does not exist, and never
-//! follows a symlinked `treepool` directory.
+//! follows a symlinked `tadpole` directory.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -25,8 +25,8 @@ use std::path::{Path, PathBuf};
 
 use crate::registry::Management;
 
-/// Directory under the Git common directory that holds Treepool's own files.
-pub const DIR: &str = "treepool";
+/// Directory under the Git common directory that holds Tadpole's own files.
+pub const DIR: &str = "tadpole";
 /// File name of the marker inside [`DIR`].
 pub const FILE: &str = "enabled";
 
@@ -79,7 +79,7 @@ pub fn read(common_dir: &Path) -> Option<Marker> {
 /// Write the marker atomically.
 ///
 /// Fails with `NotFound` when `common_dir` is not an existing directory (nothing is
-/// created), and with `InvalidInput` when `<common_dir>/treepool` exists but is not a real
+/// created), and with `InvalidInput` when `<common_dir>/tadpole` exists but is not a real
 /// directory (for example a symlink).
 pub fn write(common_dir: &Path, marker: Marker) -> io::Result<()> {
     if !common_dir.is_dir() {
@@ -87,6 +87,14 @@ pub fn write(common_dir: &Path, marker: Marker) -> io::Result<()> {
             io::ErrorKind::NotFound,
             "git common directory does not exist",
         ));
+    }
+    // Old-name state is moved first, by the same atomic rename the daemon does at start (a
+    // released repository is not in the registry then, so enrolling it again must not wait for
+    // a restart). Only when the move is ambiguous (both exist, or the old entry is not a plain
+    // directory) is nothing written: never create against half-moved state.
+    if let crate::migrate::RepoMove::NeedsAttention(why) = crate::migrate::migrate_repo(common_dir)
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     }
     let dir = common_dir.join(DIR);
     match fs::symlink_metadata(&dir) {

@@ -13,7 +13,7 @@
 //!
 //! # The rule
 //!
-//! **An occupied destination is a preservation failure.** Nothing a Treepool
+//! **An occupied destination is a preservation failure.** Nothing a Tadpole
 //! step writes may replace an existing name:
 //!
 //! - files are written by `checkout-index` **without** `-f`, which creates each
@@ -76,7 +76,7 @@ pub(crate) struct Layout {
 
 impl Layout {
     pub(crate) fn new(mode: Publication, final_path: &Path, parent: &Path, op: &str) -> Self {
-        let op_dir = parent.join(format!(".treepool-stage-{op}"));
+        let op_dir = parent.join(format!(".tadpole-stage-{op}"));
         match mode {
             Publication::InPlace => Self {
                 stage: op_dir.clone(),
@@ -410,7 +410,7 @@ mod tests {
             "op1",
         );
         assert_eq!(l.worktree, Path::new("/v/wts/a"));
-        assert_eq!(l.stage, Path::new("/v/wts/.treepool-stage-op1"));
+        assert_eq!(l.stage, Path::new("/v/wts/.tadpole-stage-op1"));
         assert!(l.holder.is_none());
     }
 
@@ -422,15 +422,15 @@ mod tests {
             Path::new("/v/wts"),
             "op1",
         );
-        assert_eq!(l.op_dir, Path::new("/v/wts/.treepool-stage-op1"));
-        assert_eq!(l.stage, Path::new("/v/wts/.treepool-stage-op1/stage"));
+        assert_eq!(l.op_dir, Path::new("/v/wts/.tadpole-stage-op1"));
+        assert_eq!(l.stage, Path::new("/v/wts/.tadpole-stage-op1/stage"));
         assert_eq!(
             l.worktree,
-            Path::new("/v/wts/.treepool-stage-op1/tree/my tree")
+            Path::new("/v/wts/.tadpole-stage-op1/tree/my tree")
         );
         assert_eq!(
             l.holder.as_deref(),
-            Some(Path::new("/v/wts/.treepool-stage-op1/tree"))
+            Some(Path::new("/v/wts/.tadpole-stage-op1/tree"))
         );
     }
 

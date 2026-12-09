@@ -1,7 +1,7 @@
 //! Reconcile loop (backlog item 2.4; scenario S10, review focus 4 and 5).
 //!
 //! [`Reconciler`] keeps the registry's Git-derived columns true by re-reading **Git**
-//! (`git worktree list --porcelain`, through the Git inspector in `treepool_core::git`)
+//! (`git worktree list --porcelain`, through the Git inspector in `tadpole_core::git`)
 //! and **the disk**, then handing the result to
 //! [`Registry::apply_facts`](crate::registry::Registry::apply_facts). It runs in two
 //! ways: a full pass on a timer, and a pass limited to the repositories an event named.
@@ -49,7 +49,7 @@
 //! # Where a worktree came from
 //!
 //! Each observed worktree carries an [`Origin`]: the primary checkout; created through
-//! the service (the `treepool-managed` marker the clone backend writes in the worktree's
+//! the service (the `tadpole-managed` marker the clone backend writes in the worktree's
 //! Git admin directory, naming the operation, which the file journal records); created
 //! through the service but not finished (an operation record on disk); or found later,
 //! with no such evidence. It is read from files on the repository's own volume on every
@@ -76,8 +76,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use treepool_core::git::{Git, Marker, Worktree, WorktreeHead};
-use treepool_core::types::{RepoId, VolumeId};
+use tadpole_core::git::{Git, Marker, Worktree, WorktreeHead};
+use tadpole_core::types::{RepoId, VolumeId};
 
 use crate::registry::{
     derive_worktree_id, ApplyReport, Availability, GitFacts, Head, Presence, RebuildDefaults,
@@ -89,7 +89,7 @@ mod tests;
 
 /// File the clone backend writes in a worktree's Git admin directory when creation
 /// finished. Its text is `backend=<id>\nop=<operation id>\n`.
-pub(crate) const MANAGED_MARKER: &str = "treepool-managed";
+pub(crate) const MANAGED_MARKER: &str = "tadpole-managed";
 
 // ---------------------------------------------------------------------------
 // Results
@@ -597,7 +597,7 @@ impl Reconciler {
                 match self.pass(&reg, hints.as_deref()) {
                     Ok(report) => on_pass(&report),
                     Err(e) => {
-                        eprintln!("treepoold: reconcile: {e}");
+                        eprintln!("tadpoled: reconcile: {e}");
                         on_error(&e);
                     }
                 }
@@ -823,12 +823,12 @@ fn admin_ids(common_dir: &Path) -> HashMap<PathBuf, String> {
 }
 
 /// Worktree path (raw and canonical) to operation id, for creations the service has
-/// registered and not finished: records under `<common>/treepool/ops/` of kind
+/// registered and not finished: records under `<common>/tadpole/ops/` of kind
 /// `create`. A record that does not parse is skipped here; the backend's own recovery
 /// keeps it visible.
 fn unfinished_creations(common_dir: &Path) -> HashMap<PathBuf, String> {
     let mut map = HashMap::new();
-    let Ok(dir) = fs::read_dir(common_dir.join("treepool/ops")) else {
+    let Ok(dir) = fs::read_dir(common_dir.join("tadpole/ops")) else {
         return map;
     };
     for entry in dir.flatten() {
@@ -850,7 +850,7 @@ fn unfinished_creations(common_dir: &Path) -> HashMap<PathBuf, String> {
 }
 
 /// The worktree of an operation record of kind `create`. The format is
-/// `key NUL value NUL` pairs (see `treepool_core::clone::journal`).
+/// `key NUL value NUL` pairs (see `tadpole_core::clone::journal`).
 fn create_record_worktree(bytes: &[u8]) -> Option<PathBuf> {
     let body = bytes.strip_suffix(&[0])?;
     let mut fields = body.split(|b| *b == 0);
@@ -877,10 +877,15 @@ fn origin_of(
     let Some(admin) = admin else {
         return Origin::Primary;
     };
-    let marker = common_dir
-        .join("worktrees")
-        .join(admin)
-        .join(MANAGED_MARKER);
+    // A worktree made before the rename carries the old marker name; both count (R1 7.1).
+    let marker =
+        tadpole_core::clone::backend::existing_marker(&common_dir.join("worktrees").join(admin))
+            .unwrap_or_else(|| {
+                common_dir
+                    .join("worktrees")
+                    .join(admin)
+                    .join(MANAGED_MARKER)
+            });
     if let Ok(text) = fs::read(&marker) {
         let op = String::from_utf8_lossy(&text)
             .lines()

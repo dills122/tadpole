@@ -25,10 +25,10 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use treepool_core::backend::{JournalReader, StorageBackend};
-use treepool_core::clone::backend::{CloneBackend, CreateOptions, PathRepoResolver};
-use treepool_core::git::Git;
-use treepool_core::types::{
+use tadpole_core::backend::{JournalReader, StorageBackend};
+use tadpole_core::clone::backend::{CloneBackend, CreateOptions, PathRepoResolver};
+use tadpole_core::git::Git;
+use tadpole_core::types::{
     BackendError, BackendId, Candidate, Capability, CreateOutcome, CreateRequest, DelegateReason,
     Expectation, ReclaimEstimate, RecoveryReport, ReleaseReport, ReshareOutcome, ViewHandle,
     ViewReport,

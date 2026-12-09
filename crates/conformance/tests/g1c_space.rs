@@ -19,7 +19,7 @@
 //!   installed once (the one fetch, caches in the image). Plain arm: every
 //!   added worktree installs from the lockfile. Seed arm: the installed
 //!   `node_modules` is captured with libc `clonefile` into
-//!   `<git common dir>/treepool/deps/seeds/<key>/` and cloned into each added
+//!   `<git common dir>/tadpole/deps/seeds/<key>/` and cloned into each added
 //!   worktree through a staging directory and an exclusive rename; the package
 //!   manager's own offline check runs on every clone. Bytes (free-space delta of
 //!   the image) **and** time of capture and clone are recorded with the load
@@ -46,7 +46,7 @@
 //! ```text
 //! TREEPOOL_G1C_REPOS=/outside/git/map.tsv TREEPOOL_G1C_PRIVATE=/outside/git/private \
 //!   TREEPOOL_G1C_OUT=$PWD/docs/gates/data/g1c/t0 TREEPOOL_G1C_ONLY=P1 \
-//!   nice -n 10 cargo test --release -p treepool-conformance --test g1c_space \
+//!   nice -n 10 cargo test --release -p tadpole-conformance --test g1c_space \
 //!   record_g1c_seed -- --ignored --nocapture --test-threads=1
 //! ```
 //!
@@ -65,13 +65,13 @@ use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use treepool_conformance::clone_arm::{AddResult, CloneArm};
-use treepool_conformance::physical::{cohort, IsolatedVolume};
-use treepool_conformance::runner::PlainGit;
-use treepool_conformance::swarm::ArmOrder;
-use treepool_core::backend::StorageBackend;
-use treepool_core::clone::backend::CreateOptions;
-use treepool_core::types::{CommitId, CreateOutcome, CreateRequest, RepoId, Target};
+use tadpole_conformance::clone_arm::{AddResult, CloneArm};
+use tadpole_conformance::physical::{cohort, IsolatedVolume};
+use tadpole_conformance::runner::PlainGit;
+use tadpole_conformance::swarm::ArmOrder;
+use tadpole_core::backend::StorageBackend;
+use tadpole_core::clone::backend::CreateOptions;
+use tadpole_core::types::{CommitId, CreateOutcome, CreateRequest, RepoId, Target};
 
 const MIB: u64 = 1024 * 1024;
 /// 64 MiB, decided 2026-12-06 [S88].
@@ -354,9 +354,9 @@ fn git_run(home: &Path, cwd: &Path, args: &[&str]) -> Result<String, String> {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true")
         .env("GIT_PAGER", "cat")
-        .env("GIT_AUTHOR_NAME", "Treepool G1c")
+        .env("GIT_AUTHOR_NAME", "Tadpole G1c")
         .env("GIT_AUTHOR_EMAIL", "g1c@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Treepool G1c")
+        .env("GIT_COMMITTER_NAME", "Tadpole G1c")
         .env("GIT_COMMITTER_EMAIL", "g1c@example.invalid")
         .stdin(Stdio::null())
         .output()
@@ -1958,7 +1958,7 @@ fn make_image(
 /// audit of C1c): Tadpole's own directory, Git's bookkeeping for worktrees and
 /// the `node_modules` of an added worktree.
 fn audit_excluded(rel: &str) -> bool {
-    rel.starts_with("src/.git/treepool")
+    rel.starts_with("src/.git/tadpole")
         || rel.starts_with("src/.git/worktrees")
         || rel == "src/.git/index"
         || rel.ends_with(".lock")
@@ -2292,7 +2292,7 @@ fn seed_arm(r: &SeedRun) -> Value {
         return with(rec);
     };
     let key = key_src.hex();
-    let deps_dir = src.join(".git/treepool/deps");
+    let deps_dir = src.join(".git/tadpole/deps");
     let partial = deps_dir.join("seeds").join(format!("{key}.partial"));
     let seed_final = deps_dir.join("seeds").join(&key);
     let seed_nm_rel = if sub.is_empty() {
@@ -3418,7 +3418,7 @@ fn the_go_rule_needs_two_savers_and_no_invisibility_failure() {
 
 #[test]
 fn the_audit_ignores_only_deps_dir_git_bookkeeping_and_added_targets() {
-    assert!(audit_excluded("src/.git/treepool/deps/seeds/k/marker.json"));
+    assert!(audit_excluded("src/.git/tadpole/deps/seeds/k/marker.json"));
     assert!(audit_excluded("src/.git/worktrees/w0/HEAD"));
     assert!(audit_excluded("wt/w0/node_modules/a/index.js"));
     assert!(audit_excluded("wt/w0/packages/x/node_modules"));

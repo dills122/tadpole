@@ -138,36 +138,36 @@ mod tests {
     #[test]
     fn reads_local_values_last_wins_and_multi_values() {
         let r = TestRepo::with_commit("cfg");
-        r.g(&["config", "treepool.one", "a"]);
-        r.g(&["config", "--add", "treepool.multi", "x"]);
-        r.g(&["config", "--add", "treepool.multi", "y z"]);
-        r.g(&["config", "Treepool.Sub Section.Mixed", "v"]);
+        r.g(&["config", "tadpole.one", "a"]);
+        r.g(&["config", "--add", "tadpole.multi", "x"]);
+        r.g(&["config", "--add", "tadpole.multi", "y z"]);
+        r.g(&["config", "Tadpole.Sub Section.Mixed", "v"]);
         r.g(&["config", "core.hooksPath", "/some/where"]);
         let c = r.git().effective_config(&r.dir).unwrap();
-        assert_eq!(c.get_str("treepool.one"), Some("a"));
-        assert_eq!(c.get_all("treepool.multi"), vec!["x", "y z"]);
-        assert_eq!(c.get_str("TREEPOOL.Sub Section.MIXED"), Some("v"));
+        assert_eq!(c.get_str("tadpole.one"), Some("a"));
+        assert_eq!(c.get_all("tadpole.multi"), vec!["x", "y z"]);
+        assert_eq!(c.get_str("TADPOLE.Sub Section.MIXED"), Some("v"));
         assert_eq!(c.get_str("core.hookspath"), Some("/some/where"));
-        assert_eq!(c.get("treepool.one").unwrap().scope, ConfigScope::Local);
-        assert_eq!(c.get_str("treepool.absent"), None);
+        assert_eq!(c.get("tadpole.one").unwrap().scope, ConfigScope::Local);
+        assert_eq!(c.get_str("tadpole.absent"), None);
     }
 
     #[test]
     fn booleans_and_bare_keys() {
         let r = TestRepo::with_commit("cfg-bool");
-        r.g(&["config", "treepool.t", "yes"]);
-        r.g(&["config", "treepool.f", "off"]);
-        r.g(&["config", "treepool.junk", "maybe"]);
+        r.g(&["config", "tadpole.t", "yes"]);
+        r.g(&["config", "tadpole.f", "off"]);
+        r.g(&["config", "tadpole.junk", "maybe"]);
         let mut cfg = std::fs::read_to_string(r.dir.join(".git/config")).unwrap();
-        cfg.push_str("[treepool]\n\tbare\n");
+        cfg.push_str("[tadpole]\n\tbare\n");
         std::fs::write(r.dir.join(".git/config"), cfg).unwrap();
         let c = r.git().effective_config(&r.dir).unwrap();
-        assert_eq!(c.get_bool("treepool.t"), Some(true));
-        assert_eq!(c.get_bool("treepool.f"), Some(false));
-        assert_eq!(c.get_bool("treepool.junk"), None);
-        assert_eq!(c.get_bool("treepool.bare"), Some(true));
-        assert_eq!(c.get("treepool.bare").unwrap().value, None);
-        assert_eq!(c.get_bool("treepool.nothing"), None);
+        assert_eq!(c.get_bool("tadpole.t"), Some(true));
+        assert_eq!(c.get_bool("tadpole.f"), Some(false));
+        assert_eq!(c.get_bool("tadpole.junk"), None);
+        assert_eq!(c.get_bool("tadpole.bare"), Some(true));
+        assert_eq!(c.get("tadpole.bare").unwrap().value, None);
+        assert_eq!(c.get_bool("tadpole.nothing"), None);
     }
 
     #[test]
@@ -175,32 +175,28 @@ mod tests {
         let r = TestRepo::with_commit("cfg-inc");
         std::fs::write(
             r.dir.join(".git/extra.cfg"),
-            "[treepool]\n\tincluded = yes\n",
+            "[tadpole]\n\tincluded = yes\n",
         )
         .unwrap();
         r.g(&["config", "include.path", "extra.cfg"]);
         let c = r.git().effective_config(&r.dir).unwrap();
-        assert_eq!(c.get_str("treepool.included"), Some("yes"));
+        assert_eq!(c.get_str("tadpole.included"), Some("yes"));
     }
 
     #[test]
     fn global_config_is_seen_by_default_handle_but_not_by_scrubbed_one() {
         let r = TestRepo::with_commit("cfg-global");
-        std::fs::write(
-            r.home().join(".gitconfig"),
-            "[treepool]\n\tfromglobal = 1\n",
-        )
-        .unwrap();
+        std::fs::write(r.home().join(".gitconfig"), "[tadpole]\n\tfromglobal = 1\n").unwrap();
         let global_seen = super::super::Git::new()
             .env("HOME", r.home())
             .env("GIT_CONFIG_NOSYSTEM", "1");
         let c = global_seen.effective_config(&r.dir).unwrap();
         assert_eq!(
-            c.get("treepool.fromglobal").unwrap().scope,
+            c.get("tadpole.fromglobal").unwrap().scope,
             ConfigScope::Global
         );
         let scrubbed = r.git().effective_config(&r.dir).unwrap();
-        assert_eq!(scrubbed.get("treepool.fromglobal"), None);
+        assert_eq!(scrubbed.get("tadpole.fromglobal"), None);
     }
 
     #[test]
@@ -209,14 +205,14 @@ mod tests {
         r.g(&["config", "extensions.worktreeConfig", "true"]);
         let w = r.scratch.path().join("linked");
         r.g(&["worktree", "add", "-q", "--detach", w.to_str().unwrap()]);
-        r.g_in(&w, &["config", "--worktree", "treepool.only", "here"]);
+        r.g_in(&w, &["config", "--worktree", "tadpole.only", "here"]);
         let c = r.git().effective_config(&w).unwrap();
-        assert_eq!(c.get("treepool.only").unwrap().scope, ConfigScope::Worktree);
+        assert_eq!(c.get("tadpole.only").unwrap().scope, ConfigScope::Worktree);
         assert_eq!(
             r.git()
                 .effective_config(&r.dir)
                 .unwrap()
-                .get("treepool.only"),
+                .get("tadpole.only"),
             None
         );
     }

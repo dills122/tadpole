@@ -1,7 +1,7 @@
 import SwiftUI
-import TreepoolClient
-import TreepoolRepos
-import TreepoolUI
+import TadpoleClient
+import TadpoleRepos
+import TadpoleUI
 #if canImport(AppKit)
 import AppKit
 #endif

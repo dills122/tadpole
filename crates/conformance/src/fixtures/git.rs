@@ -8,7 +8,7 @@ use super::FixtureError;
 
 /// 2026-01-01T00:00:00Z. Commit `n` is dated `BASE_EPOCH + 60 n`.
 const BASE_EPOCH: u64 = 1_767_225_600;
-pub(crate) const IDENTITY_NAME: &str = "Treepool Fixture";
+pub(crate) const IDENTITY_NAME: &str = "Tadpole Fixture";
 pub(crate) const IDENTITY_EMAIL: &str = "fixture@example.invalid";
 
 /// Runs the Git CLI with a clean environment: temporary HOME inside the

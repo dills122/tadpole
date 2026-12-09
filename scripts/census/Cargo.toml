@@ -2,7 +2,7 @@
 # the root Cargo.toml and Cargo.lock stay untouched. Build and test it with
 # `cargo test --manifest-path scripts/census/Cargo.toml`.
 [package]
-name = "treepool-census"
+name = "tadpole-census"
 description = "E0 census: eligibility decisions, tracked/ignored bytes and duplication, aggregates only"
 version = "0.0.0"
 edition = "2021"
@@ -23,7 +23,7 @@ unsafe_op_in_unsafe_fn = "warn"
 all = { level = "warn", priority = -1 }
 
 [dependencies]
-treepool-core = { path = "../../crates/core" }
+tadpole-core = { path = "../../crates/core" }
 serde_json = "1.0.154"
 sha2 = "0.10"
 libc = "0.2.191"

@@ -1,6 +1,6 @@
 //! ALPHA-E2E: the whole alpha flow with the REAL built binaries.
 //!
-//! `treepoold` (daemon), `treepool` (CLI) and the `git` shim are started as child
+//! `tadpoled` (daemon), `tadpole` (CLI) and the `git` shim are started as child
 //! processes in a disposable directory with a private HOME and a private socket. The shim
 //! reaches `PATH` only inside the child processes of this test. Nothing is installed,
 //! registered, or written outside the temp directory; the daemon is killed on every exit
@@ -24,7 +24,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use treepool_conformance::oracle::snapshot;
+use tadpole_conformance::oracle::snapshot;
 
 const REAL_GIT: &str = "/usr/bin/git";
 
@@ -32,7 +32,7 @@ const REAL_GIT: &str = "/usr/bin/git";
 // Binaries
 // ---------------------------------------------------------------------------
 
-/// Directory holding `treepool`, `treepoold` and `git` (the shim), built once.
+/// Directory holding `tadpole`, `tadpoled` and `git` (the shim), built once.
 ///
 /// `TREEPOOL_E2E_BIN_DIR` names a prebuilt directory. Otherwise the three packages are
 /// built with the same profile as this test, into the same target directory, so a plain
@@ -58,11 +58,11 @@ fn bin_dir() -> &'static Path {
             .args(["build", "--quiet"])
             .args([
                 "-p",
-                "treepool-cli",
+                "tadpole-cli",
                 "-p",
-                "treepool-daemon",
+                "tadpole-daemon",
                 "-p",
-                "treepool-git-shim",
+                "tadpole-git-shim",
             ]);
         if release {
             cmd.arg("--release");
@@ -158,7 +158,7 @@ impl World {
             .env("GIT_COMMITTER_DATE", "1767225600 +0000")
             .env("LC_ALL", "C")
             .env("TZ", "UTC")
-            .env("TREEPOOL_SOCKET", self.socket())
+            .env("TADPOLE_SOCKET", self.socket())
             .stdin(Stdio::null());
         c
     }
@@ -184,10 +184,10 @@ impl World {
             .expect("run git through the shim")
     }
 
-    /// The `treepool` CLI. Returns (exit code, stdout, stderr).
+    /// The `tadpole` CLI. Returns (exit code, stdout, stderr).
     fn tp(&self, args: &[&str]) -> (i32, String, String) {
         let out = self
-            .cmd(binary("treepool"), &self.repo)
+            .cmd(binary("tadpole"), &self.repo)
             .args(args)
             .output()
             .unwrap();
@@ -202,14 +202,14 @@ impl World {
         let (code, out, err) = self.tp(args);
         assert_eq!(
             code, 0,
-            "treepool {args:?} failed\nstdout: {out}\nstderr: {err}"
+            "tadpole {args:?} failed\nstdout: {out}\nstderr: {err}"
         );
         out
     }
 
     fn start_daemon(&self) -> Daemon {
         let child = self
-            .cmd(binary("treepoold"), &self.root.path)
+            .cmd(binary("tadpoled"), &self.root.path)
             .arg("--socket")
             .arg(self.socket())
             .arg("--db")
@@ -221,7 +221,7 @@ impl World {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .expect("start treepoold");
+            .expect("start tadpoled");
         let daemon = Daemon { child };
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
@@ -234,7 +234,7 @@ impl World {
     }
 
     fn journal(&self) -> String {
-        fs::read_to_string(self.repo.join(".git/treepool/journal.log")).unwrap_or_default()
+        fs::read_to_string(self.repo.join(".git/tadpole/journal.log")).unwrap_or_default()
     }
 
     /// How many creations the clone backend finished in this repository.
@@ -243,7 +243,7 @@ impl World {
     }
 
     fn marker(&self) -> String {
-        fs::read_to_string(self.repo.join(".git/treepool/enabled")).unwrap_or_default()
+        fs::read_to_string(self.repo.join(".git/tadpole/enabled")).unwrap_or_default()
     }
 }
 
@@ -476,7 +476,7 @@ fn the_alpha_flow_works_with_the_real_binaries() {
         w.real_git_ok(&w.repo, &["worktree", "list", "--porcelain"]),
         "release must not change Git's view"
     );
-    assert!(w.repo.join(".git/treepool/journal.log").is_file());
+    assert!(w.repo.join(".git/tadpole/journal.log").is_file());
     assert_ne!(
         w.marker().trim_end(),
         "enabled",
@@ -509,7 +509,7 @@ fn without_a_running_service_git_works_and_the_cli_explains() {
     assert!(w.root.p("wx").is_dir());
     assert_eq!(w.finished(), 0);
     assert!(
-        !w.repo.join(".git/treepool").exists(),
+        !w.repo.join(".git/tadpole").exists(),
         "nothing of ours is written"
     );
 }

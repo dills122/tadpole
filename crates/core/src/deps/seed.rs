@@ -4,7 +4,7 @@
 //! **Nothing here runs an install or an npm or yarn script.** The only processes are the ones
 //! T1a already allows: `node --version`, `<pm> --version` and the one read-only check, each
 //! through the [`PmRunner`] with the cleaned environment, `YARN_IGNORE_PATH=1` and
-//! `--no-default-rc` included. Nothing is written outside `<git common dir>/treepool/deps/`
+//! `--no-default-rc` included. Nothing is written outside `<git common dir>/tadpole/deps/`
 //! except the published `node_modules` directories themselves.
 //!
 //! **Any doubt does nothing.** Every refusal is an [`Outcome::Refused`] with a [`Reason`]; the
@@ -520,7 +520,7 @@ impl<'a> Engine<'a> {
             created_unix: stage::unix(SystemTime::now()),
             node_version: key.node_version.clone(),
             pm_version: key.pm_version.clone(),
-            tool: format!("treepool-core {}", env!("CARGO_PKG_VERSION")),
+            tool: format!("tadpole-core {}", env!("CARGO_PKG_VERSION")),
         };
         let seed = self.store.seed_dir(&key_hex);
         let finish = (|| -> Flow<()> {

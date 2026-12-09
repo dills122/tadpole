@@ -58,11 +58,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use treepool_core::classify::activity::Clock;
-use treepool_core::classify::groups::{LocalItem, Reason};
-use treepool_core::clone::idle::{Idle, IdlePolicy};
-use treepool_core::git::{Git, REPO_ENV_VARS};
-use treepool_core::types::CommitId;
+use tadpole_core::classify::activity::Clock;
+use tadpole_core::classify::groups::{LocalItem, Reason};
+use tadpole_core::clone::idle::{Idle, IdlePolicy};
+use tadpole_core::git::{Git, REPO_ENV_VARS};
+use tadpole_core::types::CommitId;
 
 use crate::remove::{self, Listing, Preview, Remover, Request, Settings};
 
@@ -736,8 +736,8 @@ mod tests {
 
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use treepool_core::classify::activity::ManualClock;
-    use treepool_core::clone::idle::Busy;
+    use tadpole_core::classify::activity::ManualClock;
+    use tadpole_core::clone::idle::Busy;
 
     const T0: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
@@ -1003,7 +1003,7 @@ mod tests {
         let clk = clock();
         // No idle answer: nothing shows the directory is not in use.
         let r = ForceRemover::scrubbed(fx.home(), &clk).with_idle_probe(|_, _, _| {
-            Idle::Unknown(treepool_core::clone::idle::UnknownReason::Permission)
+            Idle::Unknown(tadpole_core::clone::idle::UnknownReason::Permission)
         });
         let reasons = blocked(r.review(&req(&main, &wt)));
         assert!(reasons.iter().any(|x| matches!(x, Reason::IdleUnknown(_))));

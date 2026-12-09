@@ -1,13 +1,13 @@
 # Tadpole savings demo
 
-2026-12-06 · backlog item DEMO ([alpha lane](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md)) · crate [`crates/demo`](../crates/demo) · binary `treepool-demo`
+2026-12-06 · backlog item DEMO ([alpha lane](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md)) · crate [`crates/demo`](../crates/demo) · binary `tadpole-demo` <!-- legacy-name: the link target is a historical file whose name is kept -->
 
-The owner asked to see the product work. `treepool-demo` makes a disposable copy of a repository, creates worktrees two ways, and prints what each way cost in time and disk. Product name per the 2026-12-06 decision is **Tadpole**; the binary keeps the `treepool-` prefix until the single rename PR (see [brief](brief.md)).
+The owner asked to see the product work. `tadpole-demo` makes a disposable copy of a repository, creates worktrees two ways, and prints what each way cost in time and disk. Product name per the 2026-12-06 decision is **Tadpole**; the binary is `tadpole-demo` (see [brief](brief.md)).
 
 ## Run it
 
 ```sh
-cargo run -p treepool-demo --release -- <path-to-a-git-repository> --worktrees 5
+cargo run -p tadpole-demo --release -- <path-to-a-git-repository> --worktrees 5
 ```
 
 Options:
@@ -30,7 +30,7 @@ D=$(mktemp -d) && cd "$D" && git init -q -b main repo && cd repo
 git config user.email demo@example.invalid && git config user.name demo
 mkdir src && for i in $(seq 1 400); do head -c 6000 /dev/urandom | base64 > src/f$i.txt; done
 git add -A && git commit -qm init && cd - >/dev/null
-cargo run -p treepool-demo --release -- "$D/repo" --worktrees 3
+cargo run -p tadpole-demo --release -- "$D/repo" --worktrees 3
 ```
 
 ## What it does
@@ -95,9 +95,9 @@ What this shows: three shared worktrees cost 940 KiB against 10.1 MiB for plain 
 
 ## Tests
 
-[`crates/demo/tests/demo.rs`](../crates/demo/tests/demo.rs) runs on a generated fixture only, never on a real repository: an image run (clone arm used on all N, parity, strictly less disk, source listing unchanged, no leftovers), the extents fallback, a submodule fixture (every worktree declined and reported, still correct), `--keep` and its printed cleanup commands, a stop request, and each refusal (not a repository, uncommitted changes, operation in progress, no commits). Image tests skip loudly when `hdiutil` cannot make an image, unless `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1`.
+[`crates/demo/tests/demo.rs`](../crates/demo/tests/demo.rs) runs on a generated fixture only, never on a real repository: an image run (clone arm used on all N, parity, strictly less disk, source listing unchanged, no leftovers), the extents fallback, a submodule fixture (every worktree declined and reported, still correct), `--keep` and its printed cleanup commands, a stop request, and each refusal (not a repository, uncommitted changes, operation in progress, no commits). Image tests skip loudly when `hdiutil` cannot make an image, unless `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1`. <!-- legacy-name: the link target is a historical file whose name is kept -->
 
 ## Open questions
 
 - The demo uses `CloneArm` from the conformance crate as its one adapter to the backend. When D3c changes the typed create outcome, only `create_clone` in `crates/demo/src/arm.rs` and `CloneArm` itself need to follow.
-- Whether the alpha build should ship this binary or fold it into the CLI (`treepool demo`) is the owner's call; nothing here depends on it.
+- Whether the alpha build should ship this binary or fold it into the CLI (`tadpole demo`) is the owner's call; nothing here depends on it.

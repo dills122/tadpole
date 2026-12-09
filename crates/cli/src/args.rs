@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use crate::error::CliError;
 
 pub const USAGE: &str = "\
-Tadpole command line (binary: treepool)
+Tadpole command line (binary: tadpole)
 
-usage: treepool [--json] [--socket <path>] <command> [args]
+usage: tadpole [--json] [--socket <path>] <command> [args]
 
 commands:
   enroll [<path>]      Put the repository containing <path> (default: here) under Tadpole.
@@ -16,7 +16,7 @@ commands:
   status               Show the service, volumes, coverage and anything needing attention.
   inventory [<repo>]   List repositories and their worktrees.
   release [<repo>]     Take a repository out of Tadpole. Deletes nothing.
-    --purge            Also remove the repository's `treepool/` state directory
+    --purge            Also remove the repository's `tadpole/` state directory
                        (journal, marker). Refuses while kept copies of files
                        (`conflicts/`, `swap/`) or unfinished operations are in it. Asks first; add --yes to skip the question.
                        Never deletes worktrees or the repository itself.
@@ -30,7 +30,7 @@ commands:
                        Copy the Tadpole git shim into <dir> as `git`, pin the real Git, and
                        print the one `export PATH=...` line for this terminal. Never touches PATH.
     --shim <path>      The shim binary to copy (default: the `git` next to this program).
-  service start        Start the Tadpole service (runs `treepoold`): as a background child process,
+  service start        Start the Tadpole service (runs `tadpoled`): as a background child process,
                        or through its launchd agent once `service install` has been run.
   service stop         Stop it again. Never installs a login item or launchd job by itself.
   service status       Say whether the service is running, how (launchd agent or manual process)
@@ -44,16 +44,16 @@ commands:
                        io.github.dills122.tadpole.app). Needs the bundle: scripts/make-app-bundle.sh.
   app uninstall-login  Undo it. Does not quit the app or delete the bundle.
     --dir <dir>        Where the service keeps its socket, registry, log and pid file
-                       (default: ~/Library/Application Support/Treepool, where
-                       `treepool status` and the app look).
-    --daemon <path>    The `treepoold` to run (default: the one next to this program).
+                       (default: ~/Library/Application Support/Tadpole, where
+                       `tadpole status` and the app look).
+    --daemon <path>    The `tadpoled` to run (default: the one next to this program).
 
 <repo> is a repository id, its name, or a path inside it (default: here).
 
 options:
   --json               Print one JSON document instead of text. Errors too.
-  --socket <path>      Service socket (default: $TREEPOOL_SOCKET, else
-                       ~/Library/Application Support/Treepool/treepool.sock).
+  --socket <path>      Service socket (default: $TADPOLE_SOCKET, else
+                       ~/Library/Application Support/Tadpole/tadpole.sock).
   -h, --help           Show this text.
   -V, --version        Show the version.
 
@@ -280,7 +280,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                     path: Some(path.clone()),
                 })),
                 _ => Err(CliError::Usage(
-                    "Use `treepool deps status [<path>]`.".into(),
+                    "Use `tadpole deps status [<path>]`.".into(),
                 )),
             }
         }
@@ -301,7 +301,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                     }))
                 }
                 _ => Err(CliError::Usage(
-                    "Use `treepool shim install --dir <dir>`.".into(),
+                    "Use `tadpole shim install --dir <dir>`.".into(),
                 )),
             }
         }
@@ -338,7 +338,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                     Ok(make(Command::ServiceUninstall { dir: dir.clone() }))
                 }
                 _ => Err(CliError::Usage(
-                    "Use `treepool service start`, `stop`, `status`, `install` or `uninstall`."
+                    "Use `tadpole service start`, `stop`, `status`, `install` or `uninstall`."
                         .into(),
                 )),
             }
@@ -349,7 +349,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 [sub] if sub == "install-login" => Ok(make(Command::AppInstallLogin)),
                 [sub] if sub == "uninstall-login" => Ok(make(Command::AppUninstallLogin)),
                 _ => Err(CliError::Usage(
-                    "Use `treepool app install-login` or `treepool app uninstall-login`.".into(),
+                    "Use `tadpole app install-login` or `tadpole app uninstall-login`.".into(),
                 )),
             }
         }

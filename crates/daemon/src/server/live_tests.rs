@@ -51,7 +51,7 @@ fn enroll(server: &Server, main: &Path) -> String {
 }
 
 fn append_spool(common: &Path, line: &str) {
-    let dir = common.join("treepool/spool");
+    let dir = common.join("tadpole/spool");
     std::fs::create_dir_all(&dir).unwrap();
     let mut f = std::fs::OpenOptions::new()
         .create(true)
@@ -108,11 +108,7 @@ fn a_worktree_with_the_creation_marker_reports_managed() {
 
     // What the clone backend leaves when a creation finishes (reconcile.rs MANAGED_MARKER).
     let admin = main.join(".git/worktrees/made");
-    std::fs::write(
-        admin.join("treepool-managed"),
-        "backend=clone\nop=op_test\n",
-    )
-    .unwrap();
+    std::fs::write(admin.join("tadpole-managed"), "backend=clone\nop=op_test\n").unwrap();
     let row = eventually("the marker makes it managed", || {
         row_for(&server, &id, &wt).filter(|r| r["coverage"]["state"] == "managed")
     });
@@ -304,9 +300,9 @@ fn a_configured_merge_target_is_used_and_a_missing_one_is_unknown() {
 #[test]
 fn the_daemons_managed_agrees_with_the_clone_backends_inspect() {
     use std::sync::Arc;
-    use treepool_core::backend::StorageBackend;
-    use treepool_core::clone::backend::{CloneBackend, CreateOptions, PathRepoResolver};
-    use treepool_core::types::{
+    use tadpole_core::backend::StorageBackend;
+    use tadpole_core::clone::backend::{CloneBackend, CreateOptions, PathRepoResolver};
+    use tadpole_core::types::{
         BackendError, CommitId, Coverage, CreateOutcome, CreateRequest, Target,
     };
 
@@ -346,7 +342,7 @@ fn the_daemons_managed_agrees_with_the_clone_backends_inspect() {
     };
     assert_eq!(backend.inspect(&view).unwrap().coverage, Coverage::Managed);
     assert!(matches!(
-        backend.inspect(&treepool_core::types::ViewHandle {
+        backend.inspect(&tadpole_core::types::ViewHandle {
             path: plain.clone(),
             ..view.clone()
         }),

@@ -1,4 +1,4 @@
-//! Tier B, item T1c: the invisibility contract, end to end through `treepool_core::deps`
+//! Tier B, item T1c: the invisibility contract, end to end through `tadpole_core::deps`
 //! (design `docs/design/tier-b-dependency-sharing.md` section 3, rows marked T1c).
 //!
 //! Every test runs the real [`Engine`] (real `clonefile`, real `renamex_np(RENAME_EXCL)`, real
@@ -24,7 +24,7 @@
 //!   lockfile mtime, C4a the engine run with caches and home denied.
 //!
 //! ```text
-//! timeout 900 cargo test --release -p treepool-conformance --test deps_seed \
+//! timeout 900 cargo test --release -p tadpole-conformance --test deps_seed \
 //!   real_npm_fixture -- --ignored --nocapture --test-threads=1
 //! ```
 //!
@@ -41,12 +41,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use treepool_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
-use treepool_core::clone::idle::{Busy, Idle, UnknownReason};
-use treepool_core::deps::events;
-use treepool_core::deps::pm::{resolve_in_path, CleanEnv, PmCommand, PmOutput, PmRunner};
-use treepool_core::deps::seed::{Engine, IdleCheck, Outcome, SystemIdle};
-use treepool_core::deps::stage::Store;
+use tadpole_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
+use tadpole_core::clone::idle::{Busy, Idle, UnknownReason};
+use tadpole_core::deps::events;
+use tadpole_core::deps::pm::{resolve_in_path, CleanEnv, PmCommand, PmOutput, PmRunner};
+use tadpole_core::deps::seed::{Engine, IdleCheck, Outcome, SystemIdle};
+use tadpole_core::deps::stage::Store;
 
 // ---------------------------------------------------------------------------
 // files, snapshots, the audit
@@ -164,12 +164,12 @@ fn is_target_path(rel: &str, wt: &str, targets: &[&str]) -> bool {
     })
 }
 
-/// Tadpole's own files: `<git common dir>/treepool` (the directory) and everything under
-/// `treepool/deps/`.
+/// Tadpole's own files: `<git common dir>/tadpole` (the directory) and everything under
+/// `tadpole/deps/`.
 fn is_deps_path(rel: &str) -> bool {
-    rel == "src/.git/treepool"
-        || rel == "src/.git/treepool/deps"
-        || rel.starts_with("src/.git/treepool/deps/")
+    rel == "src/.git/tadpole"
+        || rel == "src/.git/tadpole/deps"
+        || rel.starts_with("src/.git/tadpole/deps/")
 }
 
 // ---------------------------------------------------------------------------
@@ -639,7 +639,7 @@ fn c1_every_new_path_is_under_the_deps_dir_or_a_target() {
         // The audit saw the things it should: the store, and the target.
         let added = diff(&run.before, &run.after);
         assert!(
-            added.iter().any(|l| l.contains("treepool/deps/seeds")),
+            added.iter().any(|l| l.contains("tadpole/deps/seeds")),
             "{added:?}"
         );
         assert!(
@@ -671,7 +671,7 @@ fn the_audit_flags_a_path_outside_the_allowed_set() {
     before.insert("wt-seed/index.js".into(), f("a"));
     let mut after = before.clone();
     after.insert("wt-seed/.npmrc".into(), f("x"));
-    after.insert("src/.git/treepool/deps/events".into(), f("e"));
+    after.insert("src/.git/tadpole/deps/events".into(), f("e"));
     after.insert("wt-seed/node_modules/a/index.js".into(), f("m"));
     after.remove("wt-seed/package.json");
     after.insert("wt-seed/index.js".into(), f("b"));

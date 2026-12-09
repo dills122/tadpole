@@ -5,7 +5,7 @@
 //!
 //! This module is best-effort and silent. [`record`] never returns an error,
 //! never panics on bad input, never waits on a lock, a FIFO or the daemon, and
-//! never writes anywhere but `<git common dir>/treepool/spool/`, which it
+//! never writes anywhere but `<git common dir>/tadpole/spool/`, which it
 //! reaches only through real directories and regular files (no symlink is
 //! followed). The caller records only for an enabled repository.
 
@@ -25,7 +25,7 @@ pub const MAX_LINE: usize = 2048;
 /// Longest string value; longer ones are cut at a character boundary.
 pub const MAX_STR: usize = 512;
 /// Environment variable a launcher may set to name itself.
-pub const LAUNCHER_ENV: &str = "TREEPOOL_LAUNCHER";
+pub const LAUNCHER_ENV: &str = "TADPOLE_LAUNCHER";
 
 const CURRENT: &str = "events.jsonl";
 const OLD: &str = "events.old.jsonl";
@@ -103,7 +103,7 @@ pub fn record(common: &Path, outcome: &Outcome, launcher: &Launcher) {
         .map_or(0, |d| d.as_millis());
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     if let Some(line) = build_line(common, outcome, launcher, now_ms, std::process::id(), seq) {
-        append(&common.join("treepool").join("spool"), line.as_bytes());
+        append(&common.join("tadpole").join("spool"), line.as_bytes());
     }
 }
 
@@ -466,11 +466,11 @@ mod tests {
     #[test]
     fn record_gives_each_event_of_a_process_a_fresh_sequence_number() {
         let tmp = tempdir("seq");
-        fs::create_dir_all(tmp.join("treepool")).unwrap();
+        fs::create_dir_all(tmp.join("tadpole")).unwrap();
         for _ in 0..5 {
             record(&tmp, &created(), &launcher());
         }
-        let text = fs::read_to_string(tmp.join("treepool/spool").join(CURRENT)).unwrap();
+        let text = fs::read_to_string(tmp.join("tadpole/spool").join(CURRENT)).unwrap();
         let ids: std::collections::HashSet<_> = text.lines().map(id_of).collect();
         assert_eq!(ids.len(), 5, "{text}");
         let _ = fs::remove_dir_all(&tmp);
@@ -500,8 +500,8 @@ mod tests {
     #[test]
     fn append_creates_the_directory_and_rotates_at_the_cap() {
         let tmp = tempdir("append");
-        let dir = tmp.join("treepool/spool");
-        fs::create_dir_all(tmp.join("treepool")).unwrap();
+        let dir = tmp.join("tadpole/spool");
+        fs::create_dir_all(tmp.join("tadpole")).unwrap();
         append(&dir, b"one\n");
         append(&dir, b"two\n");
         assert_eq!(fs::read_to_string(dir.join(CURRENT)).unwrap(), "one\ntwo\n");
@@ -533,7 +533,7 @@ mod tests {
         ];
         for (label, break_rotation) in cases {
             let tmp = tempdir("norotate");
-            let dir = tmp.join("treepool/spool");
+            let dir = tmp.join("tadpole/spool");
             fs::create_dir_all(&dir).unwrap();
             let full = vec![b'x'; FILE_CAP as usize];
             fs::write(dir.join(CURRENT), &full).unwrap();

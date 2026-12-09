@@ -13,8 +13,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
-use treepool_core::clone::idle::{Idle, IdlePolicy};
-use treepool_core::types::{Capability, Support, VolumeId};
+use tadpole_core::clone::idle::{Idle, IdlePolicy};
+use tadpole_core::types::{Capability, Support, VolumeId};
 
 use crate::enroll::Enroller;
 use crate::registry::WorktreeId;
@@ -108,7 +108,7 @@ impl Sandbox {
 
     fn server_with_idle(&self, idle: IdleFn) -> Server {
         let enroller = Enroller::with_probe(
-            treepool_core::git::Git::new().scrubbed(self.home()),
+            tadpole_core::git::Git::new().scrubbed(self.home()),
             Box::new(|p| {
                 Ok(Capability {
                     volume: VolumeId(std::fs::metadata(p).unwrap().dev()),
@@ -143,7 +143,7 @@ impl Sandbox {
 }
 
 fn req(id: i64, method: &str, params: Value) -> String {
-    json!({"jsonrpc": "2.0", "treepool": API_VERSION, "id": id, "method": method, "params": params})
+    json!({"jsonrpc": "2.0", "tadpole": API_VERSION, "id": id, "method": method, "params": params})
         .to_string()
 }
 
@@ -837,7 +837,7 @@ impl Detector {
 
     fn pass_the_settle(&self) {
         self.elapsed.store(
-            treepool_core::classify::activity::DEFAULT_SETTLE.as_secs() + 1,
+            tadpole_core::classify::activity::DEFAULT_SETTLE.as_secs() + 1,
             std::sync::atomic::Ordering::SeqCst,
         );
     }
@@ -848,21 +848,21 @@ impl Detector {
         Arc::new(move |_, settle, policy| {
             assert_eq!(
                 settle,
-                treepool_core::classify::activity::DEFAULT_SETTLE,
+                tadpole_core::classify::activity::DEFAULT_SETTLE,
                 "the five-minute settle is kept"
             );
             if elapsed.load(SeqCst) < settle.as_secs() {
-                return Idle::No(treepool_core::clone::idle::Busy::RecentChange);
+                return Idle::No(tadpole_core::clone::idle::Busy::RecentChange);
             }
             match policy {
                 IdlePolicy::Strict => {
-                    Idle::Unknown(treepool_core::clone::idle::UnknownReason::Permission)
+                    Idle::Unknown(tadpole_core::clone::idle::UnknownReason::Permission)
                 }
                 IdlePolicy::IgnoreUnreadableOtherUid
                 | IdlePolicy::IgnoreUnreadableOtherUidOrSystem
                     if holder.load(SeqCst) =>
                 {
-                    Idle::No(treepool_core::clone::idle::Busy::Cwd { pid: 42 })
+                    Idle::No(tadpole_core::clone::idle::Busy::Cwd { pid: 42 })
                 }
                 IdlePolicy::IgnoreUnreadableOtherUid
                 | IdlePolicy::IgnoreUnreadableOtherUidOrSystem => Idle::Yes,
@@ -969,7 +969,7 @@ fn a_clean_settled_worktree_is_removed_with_the_real_idle_scan() {
         } else {
             settle
         };
-        treepool_core::clone::idle::is_idle_with_policy(wt, settle, policy)
+        tadpole_core::clone::idle::is_idle_with_policy(wt, settle, policy)
     });
     let server = sb.server_with_idle(real);
     let (_repo, ids) = enroll(&server, &main);

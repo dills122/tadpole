@@ -56,10 +56,10 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::json;
-use treepool_core::backend::StorageBackend;
-use treepool_core::clone::backend::{CloneBackend, PathRepoResolver};
-use treepool_core::git::Git;
-use treepool_core::types::{
+use tadpole_core::backend::StorageBackend;
+use tadpole_core::clone::backend::{CloneBackend, PathRepoResolver};
+use tadpole_core::git::Git;
+use tadpole_core::types::{
     BackendError, CommitId, Coverage, CreateOutcome, CreateRequest, DelegateReason, RepoId, Target,
     ViewHandle,
 };
@@ -692,9 +692,9 @@ impl GitEnv {
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_EDITOR", "true")
             .env("GIT_PAGER", "cat")
-            .env("GIT_AUTHOR_NAME", "Treepool Swarm")
+            .env("GIT_AUTHOR_NAME", "Tadpole Swarm")
             .env("GIT_AUTHOR_EMAIL", "swarm@example.invalid")
-            .env("GIT_COMMITTER_NAME", "Treepool Swarm")
+            .env("GIT_COMMITTER_NAME", "Tadpole Swarm")
             .env("GIT_COMMITTER_EMAIL", "swarm@example.invalid")
             .env("GIT_AUTHOR_DATE", &stamp)
             .env("GIT_COMMITTER_DATE", &stamp)
@@ -1803,7 +1803,7 @@ fn subject_failures(arm: &Arm, run: &BurstRun, plan: &[Request], spec: &BurstSpe
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        let stray = names.iter().filter(|n| n.starts_with(".treepool")).count();
+        let stray = names.iter().filter(|n| n.starts_with(".tadpole")).count();
         if stray > 0 {
             fail.push(format!("{label}: {stray} staging directories left behind"));
         }
@@ -2933,7 +2933,7 @@ pub fn summarize(records: &[serde_json::Value]) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::fixtures::ScratchDir;
-    use treepool_core::types::{
+    use tadpole_core::types::{
         Candidate, Capability, Expectation, ReclaimEstimate, RecoveryReport, ReleaseReport,
         ReshareOutcome, ViewReport,
     };
@@ -2956,7 +2956,7 @@ mod tests {
     #[test]
     fn a_delegation_is_a_bypass_under_its_reason_and_never_a_win() {
         let handle = ViewHandle {
-            backend: treepool_core::types::BackendId::new("t"),
+            backend: tadpole_core::types::BackendId::new("t"),
             repo: RepoId::new("r"),
             path: PathBuf::from("/x/b"),
         };
@@ -3271,8 +3271,8 @@ mod tests {
     }
 
     impl StorageBackend for SlowFill {
-        fn id(&self) -> treepool_core::types::BackendId {
-            treepool_core::types::BackendId::new("slow-fill")
+        fn id(&self) -> tadpole_core::types::BackendId {
+            tadpole_core::types::BackendId::new("slow-fill")
         }
         fn probe(&self, v: &Path) -> Result<Capability, BackendError> {
             PlainGit.probe(v)
@@ -3315,7 +3315,7 @@ mod tests {
             let mut report = PlainGit.inspect(v)?;
             if self.flags_pending {
                 report.coverage = Coverage::Pending {
-                    reason: treepool_core::types::PendingReason::OperationInProgress,
+                    reason: tadpole_core::types::PendingReason::OperationInProgress,
                 };
             }
             Ok(report)
@@ -3334,7 +3334,7 @@ mod tests {
         }
         fn recover(
             &self,
-            j: &dyn treepool_core::backend::JournalReader,
+            j: &dyn tadpole_core::backend::JournalReader,
         ) -> Result<RecoveryReport, BackendError> {
             PlainGit.recover(j)
         }
@@ -3414,8 +3414,8 @@ mod tests {
     }
 
     impl StorageBackend for HardLinker {
-        fn id(&self) -> treepool_core::types::BackendId {
-            treepool_core::types::BackendId::new("hard-linker")
+        fn id(&self) -> tadpole_core::types::BackendId {
+            tadpole_core::types::BackendId::new("hard-linker")
         }
         fn probe(&self, v: &Path) -> Result<Capability, BackendError> {
             PlainGit.probe(v)
@@ -3460,7 +3460,7 @@ mod tests {
         }
         fn recover(
             &self,
-            j: &dyn treepool_core::backend::JournalReader,
+            j: &dyn tadpole_core::backend::JournalReader,
         ) -> Result<RecoveryReport, BackendError> {
             PlainGit.recover(j)
         }
@@ -3470,7 +3470,7 @@ mod tests {
     /// in the 10-wide S5 burst: Git itself. `git worktree add` lists the
     /// sibling entries in `.git/worktrees`; one that another add has created
     /// but not yet filled in makes it die with `failed to read
-    /// .git/worktrees/<id>/commondir`. Plain Git, with no Treepool code, fails
+    /// .git/worktrees/<id>/commondir`. Plain Git, with no Tadpole code, fails
     /// this way in about 1 burst in 8 under heavy host load (see
     /// docs/gates/evidence/flakes.md). The leaky double wraps plain Git and is
     /// not the backend under test in that respect, so it must never let two
