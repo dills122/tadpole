@@ -103,9 +103,14 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(p.attentionCount, p.attention.count)
     }
 
-    func testModeWordsDifferAndDeclineSaysRunningTasksAreUntouched() throws {
+    /// Refs #371 (tenet 7: say what is true). Nothing stops a new worktree on a low-space volume yet, so the screen
+    /// says it is a warning only, whichever mode is stored. The stored mode is still read and kept.
+    static let lowSpaceTruth = "Tadpole shows a warning on the Attention screen when a volume is below the minimum; "
+        + "it does not stop new worktrees yet."
+
+    func testLowSpaceTextSaysItIsAWarningOnlyForEveryStoredMode() throws {
         let warn = try present()
-        XCTAssertTrue(warn.lowSpaceText.hasPrefix("Warn only"))
+        XCTAssertTrue(warn.lowSpaceText.hasPrefix(Self.lowSpaceTruth), warn.lowSpaceText)
         let decline = try present(settings: { r in
             var a = r["app"] as! [String: Any]
             var l = a["low_space"] as! [String: Any]
@@ -113,8 +118,26 @@ final class PresentationTests: XCTestCase {
             a["low_space"] = l
             r["app"] = a
         })
-        XCTAssertEqual(decline.lowSpaceMode, .decline)
-        XCTAssertTrue(decline.lowSpaceText.contains("Running tasks and existing worktrees are untouched"))
+        XCTAssertEqual(decline.lowSpaceMode, .decline, "the stored setting is kept")
+        XCTAssertTrue(decline.lowSpaceText.hasPrefix(Self.lowSpaceTruth), decline.lowSpaceText)
+        XCTAssertTrue(decline.lowSpaceText.contains("saved choice"), "a saved 'decline' is named as having no effect yet")
+        for text in [warn.lowSpaceText, decline.lowSpaceText] {
+            XCTAssertFalse(text.contains("declines new managed worktrees"), text)
+            XCTAssertFalse(text.contains("nothing is blocked") && text.contains("Decline:"), text)
+        }
+    }
+
+    /// The control that promised protection is gone from the screen: no "Decline new worktrees" choice is offered.
+    func testNoControlOffersToDeclineNewWorktrees() throws {
+        var sources = URL(fileURLWithPath: #filePath)
+        for _ in 0..<3 { sources.deleteLastPathComponent() }
+        sources.appendPathComponent("Sources/Settings")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        for case let url as URL in files where url.pathExtension == "swift" {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            XCTAssertFalse(text.contains("Decline new worktrees"), url.lastPathComponent)
+            XCTAssertFalse(text.contains("Text(\"Warn only\")"), "\(url.lastPathComponent): the mode picker is gone")
+        }
     }
 }
 

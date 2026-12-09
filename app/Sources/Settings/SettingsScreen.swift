@@ -193,12 +193,8 @@ public struct SettingsContentView: View {
 
     private var lowSpace: some View {
         UISection("Low free space") {
-            Picker("When space is low", selection: Binding(get: { presentation.lowSpaceMode }, set: { onMode($0) })) {
-                Text("Warn only").tag(LowSpaceMode.warn)
-                Text("Decline new worktrees").tag(LowSpaceMode.decline)
-            }
-            .pickerStyle(.segmented).labelsHidden().accessibilityLabel("When space is low")
-            savedMark(.lowSpaceMode)
+            // No mode picker: its decline choice promised protection nothing gives yet (issue #371). The stored
+            // setting and `onMode` stay, so the choice returns when the shim enforces it.
             Text(presentation.lowSpaceText).uiExplanation()
             ForEach(presentation.volumes) { v in
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {

@@ -116,6 +116,15 @@ public struct SettingsPresentation: Equatable, Sendable {
 
     public static let bytesPerGB = 1_000_000_000
 
+    /// What is true today (issue #371): the minimum raises a warning on the Attention screen and nothing stops a new
+    /// worktree. A stored "decline" is kept for later and says so; the screen offers no way to choose it.
+    static func lowSpaceText(_ mode: LowSpaceMode) -> String {
+        let truth = "Tadpole shows a warning on the Attention screen when a volume is below the minimum; "
+            + "it does not stop new worktrees yet."
+        return mode == .warn ? truth
+            : truth + " Your saved choice, \"decline new worktrees\", is kept for later and has no effect yet."
+    }
+
     public static func make(
         app: AppSettings?, overrides: [RepoOverride], status: StatusResult?, repos: [Repo], shim: ShimState,
         serviceDown: Bool, login: LoginItemState = .unavailable("Start at login is not available here.")
@@ -150,10 +159,7 @@ public struct SettingsPresentation: Equatable, Sendable {
             inactivityDays: days,
             inactivityText: inactivityText,
             lowSpaceMode: mode,
-            lowSpaceText: mode == .warn
-                ? "Warn only: low free space shows a warning and nothing is blocked."
-                : "Decline: below a volume's minimum, Tadpole declines new managed worktrees on it with a clear message. "
-                    + "Running tasks and existing worktrees are untouched. A volume with no minimum set only warns.",
+            lowSpaceText: lowSpaceText(mode),
             volumes: volumes,
             pausedRepos: paused,
             pausedRows: pausedRepos.map { PausedRow(id: $0.id, name: $0.displayName) },
