@@ -320,7 +320,8 @@ expect_all "missing event" "$(cd "$M" && "$CLASSIFY" HEAD~1 HEAD 2>/dev/null)"
 expect_all "unknown event" "$(cd "$M" && "$CLASSIFY" HEAD~1 HEAD workflow_dispatch 2>/dev/null)"
 git -C "$M" reset -q --hard HEAD~1
 
-# The `check` aggregate: run the real step from ci.yml against a matrix of results.
+# The `mac` aggregate (the macOS verdict): run the real step from ci.yml against a matrix of
+# results. fmt is not part of it any more: it is the ubuntu verdict, `check`, tested further down.
 AGG="$(awk '
     /- name: Aggregate results/ { in_step = 1; next }
     in_step && !grab && /^ +run: \|/ { grab = 1; next }
@@ -337,7 +338,7 @@ aggm() {
     MAC="$3" CHANGES="$4" CODE="$5" RUST_FLAG="$6" SWIFT_FLAG="$7" FMT="$8" RUST="$9" SWIFT="${10}" \
         bash -c "$AGG" >/dev/null 2>&1 || got=fail
     [ -n "$AGG" ] || got=fail-no-script
-    report "check: $name" "$got" "$want"
+    report "mac: $name" "$got" "$want"
 }
 # agg <name> <pass|fail> <changes> <code> <rust flag> <swift flag> <fmt> <rust> <swift>
 # The macOS jobs are on (mac=true): a push to main, the nightly, a manual run or
@@ -347,20 +348,17 @@ agg() {
     shift 2
     aggm "$name" "$want" true "$@"
 }
-echo "-- the check aggregate"
+echo "-- the mac aggregate"
 agg "docs-only, all skipped" pass success false false false skipped skipped skipped
 agg "everything, all succeeded" pass success true true true success success success
 agg "rust only, swift skipped" pass success true true false success success skipped
 agg "swift only, rust skipped" pass success true false true success skipped success
 agg "swift ran though its flag is false" fail success true true false success success success
 agg "rust ran though its flag is false" fail success true false true success success success
-agg "fmt ran on a docs-only change" fail success false false false success skipped skipped
 agg "rust skipped though its flag is true" fail success true true true success skipped success
 agg "swift skipped though its flag is true" fail success true true true success success skipped
-agg "fmt skipped though code is true" fail success true true true skipped success success
 agg "rust failed" fail success true true false success failure skipped
 agg "swift failed" fail success true false true success skipped failure
-agg "fmt failed" fail success true true false failure success skipped
 agg "rust cancelled" fail success true true true success cancelled success
 agg "swift cancelled" fail success true true true success success cancelled
 agg "changes failed" fail failure true true true success success success
@@ -372,22 +370,19 @@ agg "swift flag garbage" fail success true true maybe success success success
 agg "missing job result" fail success true true true success "" success
 
 
-echo "-- the check aggregate on a plain pull request (mac=false: macOS jobs skipped)"
+echo "-- the mac aggregate on a plain pull request (mac=false: macOS jobs skipped)"
 aggm "plain PR, docs-only" pass false success false false false skipped skipped skipped
 aggm "plain PR, code needing both: only fmt ran, macOS skipped" pass false success true true true success skipped skipped
 aggm "plain PR, rust-only code: macOS skipped" pass false success true true false success skipped skipped
 aggm "plain PR, swift-only code: macOS skipped" pass false success true false true success skipped skipped
-aggm "plain PR, fmt failed" fail false success true true true failure skipped skipped
-aggm "plain PR, fmt skipped though code is true" fail false success true true true skipped skipped skipped
 aggm "plain PR, changes failed" fail false failure true true true success skipped skipped
-aggm "plain PR, fmt ran on docs-only" fail false success false false false success skipped skipped
 aggm "plain PR, rust ran though mac is false" fail false success true true true success success skipped
 aggm "plain PR, swift ran though mac is false" fail false success true true true success skipped success
 aggm "plain PR, rust cancelled" fail false success true true true success cancelled skipped
 aggm "plain PR, garbage flag still fails" fail false success true maybe true success skipped skipped
 aggm "mac output empty" fail "" success true true true success success success
 aggm "mac output garbage" fail maybe success false false false skipped skipped skipped
-echo "-- the check aggregate with the macOS jobs on (main, nightly, manual, run-mac)"
+echo "-- the mac aggregate with the macOS jobs on (main, nightly, manual, run-mac)"
 aggm "mac on, code: rust skipped though required" fail true success true true true success skipped success
 aggm "mac on, code: swift skipped though required" fail true success true true true success success skipped
 aggm "mac on, code: all green" pass true success true true true success success success
@@ -397,14 +392,14 @@ aggm "mac on, starved (cancelled) rust" fail true success true true true success
 aggm "mac on, starved (cancelled) swift" fail true success true true true success success cancelled
 aggm "mac on, rust-only code, swift skipped" pass true success true true false success success skipped
 
-# The `check` aggregate on a push to main whose macOS jobs were cancelled by the job-level
+# The `mac` aggregate on a push to main whose macOS jobs were cancelled by the job-level
 # concurrency group (docs/ci.md, "Coalescing the macOS jobs on a push to main"). A cancelled macOS
 # job is "superseded" only on positive evidence: a newer CI push run on main whose same-named job
 # was not skipped. Then the step asks GitHub to cancel its own run (so the commit shows cancelled,
-# not failed) and still never exits 0: a superseded commit must not get a successful `check`
-# (release.yml needs one on the tagged commit). GitHub is replaced by a stub `gh` on PATH that
+# not failed) and still never exits 0: a superseded commit must not get a successful `mac`
+# (release.yml refuses a commit whose rust/swift check runs are cancelled). GitHub is replaced by a stub `gh` on PATH that
 # serves canned JSON and logs every call.
-echo "-- the check aggregate on superseded pushes (stub gh)"
+echo "-- the mac aggregate on superseded pushes (stub gh)"
 STUB_DIR="$(safe_tmp_dir ci-check-stub)" || exit 2
 TMPS+=("$STUB_DIR")
 mkdir -p "$STUB_DIR/bin"
@@ -492,7 +487,6 @@ jobs_json changes:success fmt:skipped rust:skipped swift:skipped check:success >
 sup "rust cancelled, newer run was docs-only (macOS skipped): a real starvation" plain cancelled success
 jobs_json changes:success fmt:success rust:null swift:null >"$FAKE_DIR/jobs-1002.json"
 sup "rust started and failed (not a cancel)" plain failure success
-sup "rust cancelled and fmt failed too" plain cancelled success failure
 sup "all green: plain pass" pass success success
 printf '%s' "$(runs_json 1001:100:oldsha 999:99:older)" >"$FAKE_DIR/runs.json"
 sup "rust cancelled, no newer run (starved, not superseded)" plain cancelled success
@@ -506,12 +500,46 @@ SUP_EVENT=workflow_dispatch sup "manual, rust cancelled: never superseded" plain
 SUP_EVENT=pull_request sup "run-mac PR, rust cancelled: never superseded" plain cancelled success
 SUP_REF=refs/heads/other sup "push to another ref, rust cancelled" plain cancelled success
 
+# The macOS verdict on a starved job (docs/ci.md, "The two verdicts"): attempt 1 is red so ci-retry.yml
+# re-runs it once; attempt 2 or later is INFRA (exit 0 with a warning) only when the jobs API of THIS
+# attempt shows no step of the cancelled job ever started. A job cancelled after a step started (its
+# timeout, a hand cancel) is a real result: red on every attempt. No answer from GitHub: red.
+# infra <name> <pass|fail> <attempt> <steps: none|started|unreadable> [rust result] [swift result]
+echo "-- the mac aggregate on starved jobs: retry once, then INFRA (stub gh)"
+printf '%s' "$(runs_json 1001:100:oldsha 999:99:older)" >"$FAKE_DIR/runs.json"
+infra() {
+    local name="$1" want="$2" attempt="$3" steps="$4" rust="${5:-cancelled}" swift="${6:-success}" got=pass out=""
+    case "$steps" in
+    none) printf '%s' '{"jobs":[{"name":"rust","steps":[{"name":"Set up job","started_at":null}]},{"name":"swift","steps":[{"name":"Set up job","started_at":null}]}]}' >"$FAKE_DIR/jobs-1001.json" ;;
+    started) printf '%s' '{"jobs":[{"name":"rust","steps":[{"name":"Set up job","started_at":"2026-12-09T10:00:00Z"}]},{"name":"swift","steps":[{"name":"Set up job","started_at":"2026-12-09T10:00:00Z"}]}]}' >"$FAKE_DIR/jobs-1001.json" ;;
+    *) rm -f "$FAKE_DIR/jobs-1001.json" ;;
+    esac
+    out="$(PATH="$STUB_DIR/bin:$PATH" FAKE_DIR="$FAKE_DIR" EVENT_NAME="${INFRA_EVENT:-push}" REF=refs/heads/main \
+        REPO=o/r RUN_ID=1001 RUN_NUMBER=100 RUN_ATTEMPT="$attempt" SUPERSEDE_WAIT=0 GH_TOKEN=x \
+        MAC=true CHANGES=success RUST_FLAG=true SWIFT_FLAG=true RUST="$rust" SWIFT="$swift" \
+        bash -c "$AGG" 2>&1)" || got=fail
+    report "INFRA: $name" "$got" "$want"
+    case "$want:$out" in
+    pass:*"INFRA:"*"did NOT run"*) report "INFRA: $name (says the tests did not run)" ok ok ;;
+    pass:*) report "INFRA: $name (says the tests did not run)" "no warning" ok ;;
+    esac
+}
+infra "attempt 1, never started: red so it is retried" fail 1 none
+infra "attempt 2, never started: INFRA, not red" pass 2 none
+infra "attempt 3, never started: INFRA, not red" pass 3 none
+infra "attempt 2, rust started then was cancelled (timeout): a real result" fail 2 started
+infra "attempt 2, jobs API unreadable: fail closed" fail 2 unreadable
+infra "attempt 2, rust FAILED (not cancelled): never INFRA" fail 2 none failure
+infra "attempt 2, rust starved and swift failed: never INFRA" fail 2 none cancelled failure
+infra "attempt 2, both starved" pass 2 none cancelled cancelled
+INFRA_EVENT=schedule infra "nightly, attempt 2, starved: INFRA" pass 2 none
+
 # Structure of ci.yml: the job list (a PR run starts only changes, fmt and check; rust and swift
 # are skipped by their `if` unless the run-mac label is on), and the macOS coalescing groups.
 echo "-- ci.yml structure (jobs, coalescing groups)"
 CI_YML="$ROOT/.github/workflows/ci.yml"
 JOBS="$(awk '/^jobs:/ { in_jobs = 1; next } in_jobs && /^  [a-z][a-z-]*:[[:space:]]*$/ { sub(/:.*/, ""); gsub(/ /, ""); printf "%s ", $0 }' "$CI_YML")"
-report "jobs in ci.yml (no new job)" "$JOBS" "changes fmt rust swift check "
+report "jobs in ci.yml (no new job)" "$JOBS" "changes fmt rust swift check mac "
 # job_field <job> <regex>: the first line of that job's block matching the regex
 job_field() {
     awk -v job="$1" -v re="$2" '
@@ -531,6 +559,36 @@ report "changes is not coalesced" "$(job_field changes '^    concurrency:')" ""
 report "check is not coalesced" "$(job_field check '^    concurrency:')" ""
 report "rust still needs mac=true (a plain PR skips it)" "$(job_field rust '^    if:' | grep -c "outputs.mac == 'true'")" 1
 report "swift still needs mac=true (a plain PR skips it)" "$(job_field swift '^    if:' | grep -c "outputs.mac == 'true'")" 1
+
+# The `check` job is the ubuntu verdict: only changes and fmt, never a macOS job.
+UB="$(awk '
+    /- name: Ubuntu verdict/ { in_step = 1; next }
+    in_step && !grab && /^ +run: \|/ { grab = 1; next }
+    grab { if ($0 ~ /^          / || $0 == "") { sub(/^          /, ""); print } else exit }
+' "$ROOT/.github/workflows/ci.yml")"
+[ -n "$UB" ] || { echo "FAIL could not extract the 'Ubuntu verdict' step from .github/workflows/ci.yml"; FAILS=$((FAILS + 1)); }
+ub() { # ub <name> <pass|fail> <changes> <code> <fmt>
+    local got=pass
+    CHANGES="$3" CODE="$4" FMT="$5" bash -c "$UB" >/dev/null 2>&1 || got=fail
+    [ -n "$UB" ] || got=fail-no-script
+    report "check (ubuntu): $1" "$got" "$2"
+}
+echo "-- the check job (ubuntu verdict)"
+ub "docs-only, fmt skipped" pass success false skipped
+ub "code, fmt succeeded" pass success true success
+ub "code, fmt failed" fail success true failure
+ub "code, fmt cancelled" fail success true cancelled
+ub "code, fmt skipped" fail success true skipped
+ub "docs-only, fmt ran anyway" fail success false success
+ub "changes failed" fail failure true success
+ub "changes cancelled" fail cancelled false skipped
+ub "empty code flag" fail success "" skipped
+ub "garbage code flag" fail success maybe success
+CHECK_NEEDS="$(job_field check '^    needs:')"
+report "check needs only the ubuntu jobs (no macOS wait)" "$(echo "$CHECK_NEEDS" | tr -d ' ')" "needs:[changes,fmt]"
+MAC_NEEDS="$(job_field mac '^    needs:')"
+report "mac needs the macOS jobs" "$(echo "$MAC_NEEDS" | tr -d ' ')" "needs:[changes,rust,swift]"
+
 
 if [ "$FAILS" -ne 0 ]; then
     echo "$FAILS classifier check(s) failed" >&2

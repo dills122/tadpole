@@ -6,10 +6,11 @@ name: CI retry
 # be re-run while it is still in progress, so this is a separate workflow), and
 # only for the first attempt, so there is at most one retry. A macOS job that a
 # newer push to main replaced in its concurrency group (docs/ci.md, "Coalescing
-# the macOS jobs on a push to main") is NOT retried: the `check` job of that run
+# the macOS jobs on a push to main") is NOT retried: the `mac` job of that run
 # detects it and cancels the run, so its conclusion is `cancelled` and the `if`
 # below (conclusion == 'failure') skips it. A retry would only queue the old
-# commit again and evict the newer pending one. docs/ci.md,
+# commit again and evict the newer pending one. A job starved again on the retry is
+# reported as INFRA by the `mac` job (docs/ci.md, "The two verdicts"). docs/ci.md,
 # "Runner starvation retry". No third-party actions: the GitHub CLI on the
 # runner and scripts/ci-retry-decision.sh.
 on:

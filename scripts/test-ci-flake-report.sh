@@ -38,6 +38,8 @@ expect "a job that failed then passed is a flake" "rust " \
     "$(ef "$(page changes:success rust:success check:success)" "$(page changes:success rust:failure check:failure)")"
 expect "the aggregate check job is not listed, it only follows the others" "rust " \
     "$(ef "$(page rust:success check:success)" "$(page rust:failure check:failure)")"
+expect "the mac aggregate is not listed either" "rust " \
+    "$(ef "$(page rust:success mac:success)" "$(page rust:failure mac:failure)")"
 expect "a job that failed in both attempts is not" "" \
     "$(ef "$(page rust:failure check:failure)" "$(page rust:failure check:failure)")"
 expect "a cancelled or skipped job is not a flake" "" \
