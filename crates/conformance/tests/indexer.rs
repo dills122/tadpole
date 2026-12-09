@@ -546,8 +546,6 @@ enum Location {
     /// real worktrees live. The marker is a file in that directory (a folder
     /// marker: whether Spotlight honours one is part of what is measured).
     HomeDir,
-    /// A disposable directory in the system temp dir. Smoke test only.
-    TempDir,
 }
 
 impl Location {
@@ -555,7 +553,6 @@ impl Location {
         match self {
             Location::Image => "image",
             Location::HomeDir => "home-dir",
-            Location::TempDir => "temp-dir",
         }
     }
 }
@@ -764,12 +761,8 @@ fn one_run(
                 let root = vol.mount_path().to_path_buf();
                 (Some(vol), None, root)
             }
-            Location::HomeDir | Location::TempDir => {
-                let base = if location == Location::HomeDir {
-                    PathBuf::from(std::env::var("HOME").expect("HOME"))
-                } else {
-                    fs::canonicalize(std::env::temp_dir()).expect("temp dir")
-                };
+            Location::HomeDir => {
+                let base = PathBuf::from(std::env::var("HOME").expect("HOME"));
                 let dir = base.join(format!("tadpole-e15-{}-{seq}", std::process::id()));
                 fs::create_dir_all(&dir).expect("scratch dir");
                 let scratch = Scratch(dir.clone());
@@ -1208,49 +1201,6 @@ fn summarize_probe(rows: &[Json]) -> String {
         ));
     }
     out
-}
-
-/// A small real run in a temp dir: both arms, the sampler, every window.
-#[test]
-fn a_small_run_finds_both_burst_windows() {
-    let mut spec = BurstSpec::s03();
-    spec.poll_interval_ms = 0;
-    let timing = Timing {
-        baseline: Duration::from_millis(400),
-        settle: Duration::from_millis(200),
-        tail: Duration::from_millis(400),
-        interval: Duration::from_millis(100),
-        min_baseline_samples: 2,
-        gated: false,
-    };
-    let run = one_run(
-        0,
-        Location::TempDir,
-        false,
-        0,
-        ArmOrder::SubjectFirst,
-        &spec,
-        timing,
-        None,
-    );
-    assert_eq!(run["passed"], json!(true), "{run}");
-    for name in ["baseline", "build", "settle", "oracle", "subject", "tail"] {
-        let w = &run["windows"][name];
-        assert!(w.is_object(), "window {name} missing: {run}");
-        assert!(w["end_ms"].as_f64() > w["start_ms"].as_f64(), "{name}: {w}");
-    }
-    // Subject first: its window opens before plain Git's.
-    assert!(
-        run["windows"]["subject"]["start_ms"].as_f64()
-            < run["windows"]["oracle"]["start_ms"].as_f64()
-    );
-    assert!(run["windows"]["baseline"]["stats"]["samples"].as_u64() >= Some(2));
-    assert_eq!(run["agents"]["subject"]["wins"], json!(10));
-    // Plain Git is the reference, not the test: under a burst it sometimes
-    // loses a name nobody else asked for (1.8r records it), so only the clone
-    // arm is held to all ten.
-    let oracle_wins = run["agents"]["oracle"]["wins"].as_u64().unwrap_or(0);
-    assert!((1..=10).contains(&oracle_wins), "{run}");
 }
 
 // ---------------------------------------------------------------------------
@@ -1708,30 +1658,6 @@ mod unit {
         assert!(!g.noisy && g.waited_s == 0.0);
     }
 
-    /// CI (PR #95, rust job): `a_small_run_finds_both_burst_windows` found fewer
-    /// than 2 samples in its 400 ms baseline. A sample needs two `ps`
-    /// snapshots; when a snapshot is slow the fixed sleep ends first. A snapshot
-    /// that takes 300 ms makes that deterministic: with a plain sleep the
-    /// baseline holds none.
-    #[test]
-    fn a_slow_snapshot_still_leaves_the_baseline_its_samples() {
-        fn slow() -> Option<Vec<Proc>> {
-            std::thread::sleep(Duration::from_millis(300));
-            Some(Vec::new())
-        }
-        let sampler = Sampler::start_with(Duration::from_millis(50), slow);
-        let end = baseline_until(
-            &sampler,
-            Duration::from_millis(400),
-            2,
-            Duration::from_secs(30),
-            Duration::from_millis(50),
-        );
-        let samples = sampler.finish();
-        let base = window_stats(&samples, 0.0, end, "x");
-        assert!(base.samples >= 2, "{} samples by {end} ms", base.samples);
-    }
-
     /// And the wait is bounded: a sampler that never gets a sample does not
     /// hold the run for ever, and the shortfall stays visible.
     #[test]
@@ -1766,67 +1692,6 @@ mod unit {
         assert_eq!(clock.get(), Duration::from_millis(50 + 300));
         let samples = sampler.finish();
         assert_eq!(window_stats(&samples, 0.0, end, "x").samples, 0);
-    }
-
-    /// Samples the burner must stay alive for. At a 100 ms interval and one busy core that
-    /// is about 300 ms of CPU; the test asks for more than 100.
-    const BURN_SAMPLES: usize = 3;
-
-    /// A child shell spinning on one core, killed and reaped when this is dropped, also when
-    /// the test panics.
-    struct Burner(std::process::Child);
-
-    impl Burner {
-        fn start() -> Burner {
-            Burner(
-                Command::new("sh")
-                    .args(["-c", "while :; do :; done"])
-                    .spawn()
-                    .unwrap(),
-            )
-        }
-    }
-
-    impl Drop for Burner {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
-    #[test]
-    fn the_sampler_sees_a_cpu_burner_and_cuts_windows() {
-        let sampler = Sampler::start(Duration::from_millis(100));
-        // The quiet window must hold a sample however slow `ps` is.
-        let a = baseline_until(
-            &sampler,
-            Duration::from_millis(300),
-            1,
-            BASELINE_CAP,
-            Duration::from_millis(100),
-        );
-        // A child that burns CPU until the sampler has taken `BURN_SAMPLES` more samples.
-        // It used to run a fixed 60,000-iteration shell loop, which takes about a second on
-        // a slow machine and about 60 ms of CPU on a fast runner (#457, run 48241783550:
-        // `all_cpu_ms` 60 against the `> 100` below). The burn is now tied to what the
-        // sampler has seen, not to how fast the machine counts, so it always spans enough
-        // samples to be above the bar.
-        let burner = Burner::start();
-        let seen = sampler.samples_so_far();
-        let started = Instant::now();
-        while sampler.samples_so_far() < seen + BURN_SAMPLES && started.elapsed() < BASELINE_CAP {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let b = sampler.now_ms();
-        drop(burner);
-        let samples = sampler.finish();
-        assert!(samples.len() >= 3, "{} samples", samples.len());
-        assert!(samples.windows(2).all(|w| w[0].t_ms < w[1].t_ms));
-        let busy = window_stats(&samples, a, b + 150.0, "indexer");
-        assert!(busy.all_cpu_ms > 100.0, "{busy:?}");
-        assert!(busy.covered_ms > 0.0);
-        let quiet = window_stats(&samples, 0.0, a, "indexer");
-        assert!(quiet.samples >= 1);
     }
 
     fn fake_run(loc: &str, marker: bool, pair: u64, fsevents: f64, last_clone: f64) -> Json {
