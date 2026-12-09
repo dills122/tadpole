@@ -7,6 +7,7 @@ import TadpoleClient
 @testable import TadpoleRepos
 @testable import TadpoleRemove
 @testable import TadpoleCleanup
+import TadpoleUI
 @testable import TadpoleWorktrees
 
 /// UI-POLISH-1 harness: every popover screen and every window section, drawn offscreen at the
@@ -248,7 +249,15 @@ final class UIPolishRenderTests: XCTestCase {
             cleanup.toggle(ready.id)
             await cleanup.review()
             sheet("cleanup-review", CleanupSheetView(model: cleanup))
-            cleanup.cancel()
+            // The fixture daemon answers every removal as a real one, so the result is drawn from values.
+            let lists = CleanupResultLists(
+                summary: "Removed 2 worktrees, skipped 1, failed 1. Estimated before: about 358.0 MB. Measured after: 341.2 MB less disk used (change in free space).",
+                removed: [.init(id: "a", text: "/Users/dev/code/tadpole-worktrees/restage-doc-7"), .init(id: "b", text: "/Users/dev/code/tadpole-worktrees/app-wire-2-15")],
+                skipped: [.init(id: "c", text: "/Users/dev/code/tadpole-worktrees/index-refresh: skipped. A program is using it.")],
+                failed: [.init(id: "d", text: "/Users/dev/code/tadpole-worktrees/old-spike: failed. Git refused to remove it.")])
+            sheet("cleanup-result", UISheet(CleanupSheet.spec(phase: .finished(.done(lists.summary))), perform: { _ in }) {
+                CleanupResultView(lists: lists)
+            })
         }
         await model.stop()
         daemon.stop()

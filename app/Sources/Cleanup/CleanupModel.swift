@@ -7,6 +7,15 @@ import TadpoleRepos
 public protocol CleanupPerformer: Sendable {
     func candidates(repoId: String?) async throws -> CandidatesResult
     func remove(worktreeIds: [String], dryRun: Bool) async throws -> CleanupRemoveResult
+    /// The idle days the service applies to one repository (its own setting, or the app's).
+    func idleDays(repoId: String) async throws -> Int?
+    /// Sets that repository's own idle days (`settings.set` with a repository override).
+    func setIdleDays(repoId: String, days: Int) async throws
+}
+
+extension CleanupPerformer {
+    public func idleDays(repoId: String) async throws -> Int? { nil }
+    public func setIdleDays(repoId: String, days: Int) async throws {}
 }
 
 public struct DaemonCleanupPerformer: CleanupPerformer {
@@ -19,6 +28,15 @@ public struct DaemonCleanupPerformer: CleanupPerformer {
 
     public func remove(worktreeIds: [String], dryRun: Bool) async throws -> CleanupRemoveResult {
         try await client.cleanupRemove(worktreeIds: worktreeIds, dryRun: dryRun)
+    }
+
+    public func idleDays(repoId: String) async throws -> Int? {
+        try await client.settingsGet(repoId: repoId).resolved.inactivityDays.effective
+    }
+
+    public func setIdleDays(repoId: String, days: Int) async throws {
+        _ = try await client.settingsSet(SettingsSetParams(
+            repoOverride: RepoOverridePatch(repoId: repoId, inactivityDays: .set(days))))
     }
 }
 
@@ -51,6 +69,28 @@ public struct CleanupReview: Equatable, Sendable {
     }
 }
 
+/// A finished removal as three lists, so removed, skipped and failed are never one paragraph.
+public struct CleanupResultLists: Equatable, Sendable {
+    public struct Line: Equatable, Sendable, Identifiable {
+        public let id: String
+        public let text: String
+    }
+
+    public let summary: String
+    public let removed: [Line]
+    public let skipped: [Line]
+    public let failed: [Line]
+
+    static func make(_ r: CleanupRemoveResult) -> CleanupResultLists {
+        func lines(_ list: [RemovalResult], _ text: (RemovalResult) -> String) -> [Line] {
+            list.map { Line(id: $0.worktreeId, text: text($0)) }
+        }
+        return CleanupResultLists(
+            summary: CleanupWording.summary(r), removed: lines(r.removed, \.path),
+            skipped: lines(r.skipped, CleanupWording.line), failed: lines(r.failed, CleanupWording.line))
+    }
+}
+
 enum CleanupWording {
     /// 64 MiB, decided 2026-12-06 [S88]: a measured reclaim is claimed only above it.
     static let noiseFloorBytes = 64 * 1024 * 1024
@@ -76,6 +116,16 @@ enum CleanupWording {
         guard n > 0 else {
             return .failed((["Nothing was removed."] + extra).joined(separator: " "))
         }
+        return .done((summaryParts(r) + extra).joined(separator: " "))
+    }
+
+    /// The headline of a result without the per-worktree lines: how many, and what was measured.
+    static func summary(_ r: CleanupRemoveResult) -> String {
+        r.removed.isEmpty ? "Nothing was removed." : summaryParts(r).joined(separator: " ")
+    }
+
+    private static func summaryParts(_ r: CleanupRemoveResult) -> [String] {
+        let n = r.removed.count
         var head = "Removed \(n) worktree\(n == 1 ? "" : "s")"
         head += (r.skipped.isEmpty && r.failed.isEmpty) ? "." : ", skipped \(r.skipped.count), failed \(r.failed.count)."
         var parts = [head]
@@ -91,8 +141,7 @@ enum CleanupWording {
         if pending > 0 {
             parts.append("About \(ByteFormat.string(pending)) is not freed yet (still held by another process).")
         }
-        parts += extra
-        return .done(parts.joined(separator: " "))
+        return parts
     }
 }
 
@@ -116,6 +165,13 @@ public final class CleanupModel {
     /// Set when the last load failed. The previous list stays on screen.
     public private(set) var loadError: String?
     public private(set) var presentation: CleanupPresentation
+    /// Current worktrees are listed only when asked for (docs/design/app-ui.md 4.6.5).
+    public private(set) var showCurrent = false
+    /// The idle days the service applies to this repository, nil for all repositories or when unknown.
+    public private(set) var idleDays: Int?
+    public private(set) var idleError: String?
+    /// The last removal as three lists, until its result is dismissed.
+    public private(set) var resultLists: CleanupResultLists?
     @ObservationIgnored private var candidates: CandidatesResult?
     @ObservationIgnored private let performer: CleanupPerformer
     /// Bumped on every phase change away from the list; a stale answer is dropped.
@@ -138,6 +194,35 @@ public final class CleanupModel {
         } catch {
             loadError = RepoActionWording.failure(error)
         }
+        await refreshIdleDays()
+    }
+
+    private func refreshIdleDays() async {
+        guard let repoId else { return }
+        // The stepper is an extra: when the read fails it is left out and the list still works.
+        idleDays = try? await performer.idleDays(repoId: repoId)
+    }
+
+    /// Changes this repository's idle days, then reads the list again: the service decides which
+    /// worktrees are idle, so the groups can move.
+    public func setIdleDays(_ days: Int) async {
+        guard let repoId, phase == .list else { return }
+        guard days >= 1 else {
+            idleError = "Enter a whole number of days, 1 or more."
+            return
+        }
+        do {
+            try await performer.setIdleDays(repoId: repoId, days: days)
+            idleError = nil
+            await refresh()
+        } catch {
+            idleError = RepoActionWording.failure(error)
+        }
+    }
+
+    public func setShowCurrent(_ on: Bool) {
+        showCurrent = on
+        rebuild()
     }
 
     /// Selection is the person's act; nothing is selected for them. A row the daemon
@@ -203,6 +288,7 @@ public final class CleanupModel {
             let r = try await performer.remove(worktreeIds: ids, dryRun: false)
             guard mine == session else { return }
             selection = []
+            resultLists = .make(r)
             phase = .finished(CleanupWording.outcome(r))
         } catch {
             guard mine == session else { return }
@@ -214,6 +300,7 @@ public final class CleanupModel {
     public func dismissOutcome() async {
         guard case .finished = phase else { return }
         session += 1
+        resultLists = nil
         phase = .list
         await refresh()
     }
@@ -223,6 +310,6 @@ public final class CleanupModel {
     }
 
     private func rebuild() {
-        presentation = candidates.map { .make($0, selection: selection) } ?? .empty
+        presentation = candidates.map { .make($0, selection: selection, showCurrent: showCurrent) } ?? .empty
     }
 }

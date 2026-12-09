@@ -50,6 +50,9 @@ final class FakePerformer: CleanupPerformer, @unchecked Sendable {
     var candidatesResult: Result<CandidatesResult, Error>
     var dryRunResult: Result<CleanupRemoveResult, Error>
     var realResult: Result<CleanupRemoveResult, Error>
+    /// The per-repository idle days the service would answer, and the error a change would meet.
+    var idleDaysValue: Int?
+    var setIdleError: Error?
 
     init(
         candidates: Result<CandidatesResult, Error>? = nil,
@@ -72,5 +75,13 @@ final class FakePerformer: CleanupPerformer, @unchecked Sendable {
     func remove(worktreeIds: [String], dryRun: Bool) async throws -> CleanupRemoveResult {
         lock.withLock { _calls.append("remove \(worktreeIds.joined(separator: ",")) dry=\(dryRun)") }
         return try (dryRun ? dryRunResult : realResult).get()
+    }
+
+    func idleDays(repoId: String) async throws -> Int? { idleDaysValue }
+
+    func setIdleDays(repoId: String, days: Int) async throws {
+        lock.withLock { _calls.append("idle \(repoId) \(days)") }
+        if let setIdleError { throw setIdleError }
+        idleDaysValue = days
     }
 }

@@ -28,8 +28,10 @@ public struct CleanupView: View {
                 if model.hasLoaded {
                     CleanupListView(
                         presentation: readyOnly ? model.presentation.readyOnly : model.presentation,
+                        showCurrent: model.showCurrent, idleDays: model.idleDays, idleError: model.idleError,
                         onToggle: { model.toggle($0) }, onSelectGroup: { model.selectGroup($0) },
-                        onClear: { model.clearSelection() }, onReview: { Task { await model.review() } })
+                        onShowCurrent: { model.setShowCurrent($0) },
+                        onIdleDays: { days in Task { await model.setIdleDays(days) } })
                 } else if model.loadError == nil {
                     progress("Loading cleanup candidates")
                 }
@@ -58,29 +60,54 @@ public struct CleanupView: View {
     }
 }
 
+/// The toolbar of the cleanup screen: how many are selected and the one button that starts a removal.
+/// Selecting and previewing delete nothing; the button only opens the review (docs/design/app-ui.md 4.6.5).
+public struct CleanupToolbarItems: View {
+    let model: CleanupModel
+
+    public init(model: CleanupModel) { self.model = model }
+
+    public var body: some View {
+        let p = model.presentation
+        Text(p.toolbarSummary).font(UIType.font(.callout)).foregroundStyle(.secondary)
+        Button("Clear") { model.clearSelection() }
+            .disabled(!p.canReview || model.phase != .list)
+        Button("Review removal…") { Task { await model.review() } }
+            .buttonStyle(.borderedProminent)
+            .disabled(!p.canReview || model.phase != .list)
+            .help("Check what would be removed. Nothing is deleted until you confirm.")
+    }
+}
+
 /// The pure list, so a render test needs no model or daemon.
 public struct CleanupListView: View {
     let presentation: CleanupPresentation
+    let showCurrent: Bool
+    let idleDays: Int?
+    let idleError: String?
     let onToggle: (String) -> Void
     let onSelectGroup: (CleanupGroup) -> Void
-    let onClear: () -> Void
-    let onReview: () -> Void
+    let onShowCurrent: (Bool) -> Void
+    let onIdleDays: (Int) -> Void
 
     public init(
-        presentation: CleanupPresentation,
+        presentation: CleanupPresentation, showCurrent: Bool = false, idleDays: Int? = nil, idleError: String? = nil,
         onToggle: @escaping (String) -> Void = { _ in }, onSelectGroup: @escaping (CleanupGroup) -> Void = { _ in },
-        onClear: @escaping () -> Void = {}, onReview: @escaping () -> Void = {}
+        onShowCurrent: @escaping (Bool) -> Void = { _ in }, onIdleDays: @escaping (Int) -> Void = { _ in }
     ) {
         self.presentation = presentation
+        self.showCurrent = showCurrent
+        self.idleDays = idleDays
+        self.idleError = idleError
         self.onToggle = onToggle
         self.onSelectGroup = onSelectGroup
-        self.onClear = onClear
-        self.onReview = onReview
+        self.onShowCurrent = onShowCurrent
+        self.onIdleDays = onIdleDays
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
-            Text(CleanupPresentation.estimateNotice).uiExplanation()
+            controls
             if presentation.groups.isEmpty {
                 Text(presentation.emptyText).uiExplanation()
             } else {
@@ -97,19 +124,30 @@ public struct CleanupListView: View {
                         ForEach(g.rows) { CleanupRowView(row: $0, onToggle: onToggle) }
                     }
                 }
-                Divider()
-                VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                    Text(presentation.selectionText).font(UIType.font(.callout)).foregroundStyle(.secondary).uiWrapping()
-                    HStack(spacing: UISpacing.betweenRows) {
-                        Spacer(minLength: 0)
-                        Button("Clear") { onClear() }.disabled(!presentation.canReview)
-                        Button("Review removal…") { onReview() }
-                            .buttonStyle(.borderedProminent).disabled(!presentation.canReview)
-                    }
-                }
             }
+            Text(CleanupPresentation.estimateNotice).uiExplanation()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Show current, and this repository's idle days. Both are views of the list: neither deletes anything.
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+            HStack(alignment: .firstTextBaseline, spacing: UISpacing.scale[3]) {
+                Toggle(
+                    CleanupPresentation.showCurrentTitle(hidden: presentation.hiddenCurrentCount),
+                    isOn: Binding(get: { showCurrent }, set: { onShowCurrent($0) }))
+                    .toggleStyle(.checkbox)
+                Spacer(minLength: 0)
+                if let days = idleDays {
+                    Stepper(
+                        CleanupPresentation.idleText(days: days),
+                        onIncrement: { onIdleDays(days + 1) }, onDecrement: { if days > 1 { onIdleDays(days - 1) } })
+                        .accessibilityValue("\(days) days")
+                }
+            }
+            if let e = idleError { Text(e).font(UIType.font(.callout)).foregroundStyle(.orange).uiWrapping() }
+        }
     }
 }
 
@@ -262,7 +300,37 @@ public struct CleanupSheetView: View {
                 Text("Removing").font(UIType.font(.body)).foregroundStyle(.secondary)
             }
         case .finished(let outcome):
-            Text(outcome.message).font(UIType.font(.body)).uiWrapping().textSelection(.enabled)
+            if let lists = model.resultLists {
+                CleanupResultView(lists: lists)
+            } else {
+                Text(outcome.message).font(UIType.font(.body)).uiWrapping().textSelection(.enabled)
+            }
+        }
+    }
+}
+
+/// What a removal did: the summary, then removed, skipped and failed worktrees each under their own heading.
+struct CleanupResultView: View {
+    let lists: CleanupResultLists
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
+            Text(lists.summary).font(UIType.font(.body)).uiWrapping().textSelection(.enabled)
+            section("Removed", lists.removed, tint: .primary, path: true)
+            section("Skipped", lists.skipped, tint: .orange, path: false)
+            section("Failed", lists.failed, tint: .red, path: false)
+        }
+    }
+
+    @ViewBuilder private func section(_ title: String, _ lines: [CleanupResultLists.Line], tint: Color, path: Bool) -> some View {
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+                UISectionHeading("\(title) (\(lines.count))")
+                ForEach(lines) { line in
+                    Text(line.text).font(path ? UIType.font(.path) : UIType.font(.callout)).foregroundStyle(tint)
+                        .uiWrapping().textSelection(.enabled)
+                }
+            }
         }
     }
 }

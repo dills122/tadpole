@@ -34,10 +34,23 @@ public struct CleanupPresentation: Equatable, Sendable {
     public let selectionText: String
     public let canReview: Bool
     public let emptyText: String
+    /// Current worktrees the list leaves out until "Show current" is on.
+    public let hiddenCurrentCount: Int
+
+    /// The toolbar's summary beside "Review removal…": a count, never a size. What a selection would
+    /// free comes from the preview (a sum of per-row estimates is wrong), so it is not guessed here.
+    public var toolbarSummary: String { selectionText }
+
+    /// "Flag after 14 days idle": the label of the per-repository stepper.
+    public static func idleText(days: Int) -> String { "Flag after \(days) day\(days == 1 ? "" : "s") idle" }
+
+    public static func showCurrentTitle(hidden: Int) -> String {
+        hidden > 0 ? "Show current (\(hidden))" : "Show current"
+    }
 
     public static let empty = CleanupPresentation(
         groups: [], totalText: "All candidates together: no estimate", selectionText: "Nothing selected",
-        canReview: false, emptyText: "No cleanup candidates")
+        canReview: false, emptyText: "No cleanup candidates", hiddenCurrentCount: 0)
 
     /// Only the "Ready to remove" group, for the menu bar window. The service-wide total
     /// covers groups that are not shown, so it is replaced by a pointer to the preview.
@@ -45,27 +58,35 @@ public struct CleanupPresentation: Equatable, Sendable {
         CleanupPresentation(
             groups: groups.filter { $0.group == .readyToRemove },
             totalText: "Select worktrees and review for a combined estimate.",
-            selectionText: selectionText, canReview: canReview, emptyText: "No worktrees are ready to remove")
+            selectionText: selectionText, canReview: canReview, emptyText: "No worktrees are ready to remove",
+            hiddenCurrentCount: hiddenCurrentCount)
     }
 
     public static let estimateNotice =
         "Sizes here are estimates. The real amount freed is measured after removal and can differ."
 
-    public static func make(_ c: CandidatesResult, selection: Set<String>) -> CleanupPresentation {
+    public static func make(
+        _ c: CandidatesResult, selection: Set<String>, showCurrent: Bool = false
+    ) -> CleanupPresentation {
         let order: [(CleanupGroup, String)] = [
             (.readyToRemove, "Ready to remove"), (.needsReview, "Needs review"), (.current, "Current"),
         ]
         let groups = order.compactMap { g, title -> Group? in
+            if g == .current, !showCurrent { return nil }
             let rows = c.candidates.filter { $0.worktree.cleanup.group == g }.map { row($0, selection) }
             return rows.isEmpty ? nil : Group(group: g, title: title, rows: rows)
         }
         let total = c.combinedEstimateBytes > 0
             ? "All candidates together: about \(ByteFormat.string(c.combinedEstimateBytes)) (estimate from the service)"
             : "All candidates together: no estimate"
+        let hidden = showCurrent ? 0 : c.candidates.filter { $0.worktree.cleanup.group == .current }.count
+        let empty = hidden > 0
+            ? "Nothing is ready to remove or needs review. \(hidden) current worktree\(hidden == 1 ? " is" : "s are") hidden."
+            : "No cleanup candidates"
         return CleanupPresentation(
             groups: groups, totalText: total,
             selectionText: selection.isEmpty ? "Nothing selected" : "\(selection.count) selected",
-            canReview: !selection.isEmpty, emptyText: "No cleanup candidates")
+            canReview: !selection.isEmpty, emptyText: empty, hiddenCurrentCount: hidden)
     }
 
     private static func row(_ c: CleanupCandidate, _ selection: Set<String>) -> Row {
