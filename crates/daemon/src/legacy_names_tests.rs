@@ -612,3 +612,47 @@ fn a_crash_between_the_renames_followed_by_the_clis_new_files_still_finishes_and
         "no state lost"
     );
 }
+
+#[test]
+fn a_live_new_tray_lock_keeps_the_canonical_name_when_the_old_directory_has_a_stale_one() {
+    use std::os::fd::AsRawFd;
+    // The old app left `tray.lock` behind (its descriptor closes on quit). A new tray opened
+    // before the first new service start holds a lock on `Tadpole/tray.lock`.
+    let h = Home::new();
+    populate_old_registry(&h.old());
+    fs::write(h.old().join("tray.lock"), "").unwrap();
+    fs::create_dir_all(h.new_dir()).unwrap();
+    let live = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(h.new_dir().join("tray.lock"))
+        .unwrap();
+    // SAFETY: a valid descriptor owned by `live`.
+    assert_eq!(
+        unsafe { libc::flock(live.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    let live_inode = live.metadata().unwrap().ino();
+
+    let r = migrate::migrate_if_default(&h.home, &h.config().socket, &h.config().database);
+    assert_eq!(r, Ok(UserDirMove::Moved));
+
+    let canonical = h.new_dir().join("tray.lock");
+    assert_eq!(
+        fs::metadata(&canonical).unwrap().ino(),
+        live_inode,
+        "the live lock is canonical"
+    );
+    // A second new tray cannot take it.
+    let second = fs::OpenOptions::new().write(true).open(&canonical).unwrap();
+    // SAFETY: a valid descriptor owned by `second`.
+    let got = unsafe { libc::flock(second.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    assert_eq!(got, -1, "the canonical lock is still held");
+    assert!(
+        h.new_dir().join("tray.lock.previous").exists(),
+        "the stale old file is kept"
+    );
+    assert!(!h.old().exists() && !h.app().join("Tadpole.pre-migrate").exists());
+    drop(live);
+}

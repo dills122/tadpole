@@ -22,7 +22,8 @@
 //! 2. If the new directory exists and is "empty", rename it to `Tadpole.pre-migrate` (atomic).
 //! 3. Rename the old directory to the new name (atomic).
 //! 4. Move the few files the CLI and the tray made (`tadpoled.log`, `tadpoled.pid`,
-//!    `tray.lock`) from the aside directory into the new one. Same volume, same inode: a log
+//!    `tray.lock`) from the aside directory into the new one; they keep the canonical name, a
+//!    same-named file of the old directory (a stale `tray.lock`) becomes `<name>.previous`. Same volume, same inode: a log
 //!    descriptor the CLI handed the daemon keeps working.
 //! 5. Remove the aside directory if it is now empty; otherwise leave it and say so.
 //! 6. Delete the stale old socket file.
@@ -167,21 +168,31 @@ fn holds_state(dir: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Rename an existing entry out of the way to `<name>.previous` (or `.previous.<n>`), so the
+/// name is free and nothing is lost.
+fn displace(path: &Path) -> io::Result<()> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut keep = dir.join(format!("{name}.previous"));
+    let mut n = 1;
+    while lstat(&keep)?.is_some() {
+        keep = dir.join(format!("{name}.previous.{n}"));
+        n += 1;
+    }
+    fs::rename(path, keep)
+}
+
 /// Move every entry of `new` (a directory that holds no state) into `aside`, then remove `new`.
 /// An entry whose name `aside` already has takes the name; the one that was in `aside` is
-/// renamed to `<name>.previous` (or `.previous.<n>`), so no file of either set is lost.
+/// displaced to `<name>.previous`, so no file of either set is lost.
 fn merge_into_aside(new: &Path, aside: &Path) -> io::Result<()> {
     for e in fs::read_dir(new)?.flatten() {
-        let name = e.file_name();
-        let target = aside.join(&name);
+        let target = aside.join(e.file_name());
         if lstat(&target)?.is_some() {
-            let mut keep = aside.join(format!("{}.previous", name.to_string_lossy()));
-            let mut n = 1;
-            while lstat(&keep)?.is_some() {
-                keep = aside.join(format!("{}.previous.{n}", name.to_string_lossy()));
-                n += 1;
-            }
-            fs::rename(&target, &keep)?;
+            displace(&target)?;
         }
         fs::rename(e.path(), &target)?;
     }
@@ -264,15 +275,21 @@ pub fn migrate_user_dir(app_support: &Path) -> UserDirMove {
     if matches!(lstat(&aside), Ok(Some(m)) if m.is_dir()) {
         if let Ok(entries) = fs::read_dir(&aside) {
             for e in entries.flatten() {
+                // What the aside directory holds was made by the live CLI and tray (a lock
+                // another process holds, the log it was handed): it keeps the canonical name,
+                // and a same-named file of the old directory is displaced to `.previous`.
                 let (from, to) = (e.path(), new.join(e.file_name()));
-                if matches!(lstat(&to), Ok(None)) {
-                    if let Err(e) = fs::rename(&from, &to) {
-                        eprintln!(
-                            "tadpoled: cannot move {} into {}: {e}",
-                            from.display(),
-                            new.display()
-                        );
-                    }
+                let placed = match lstat(&to) {
+                    Ok(None) => Ok(()),
+                    _ => displace(&to),
+                }
+                .and_then(|()| fs::rename(&from, &to));
+                if let Err(e) = placed {
+                    eprintln!(
+                        "tadpoled: cannot move {} into {}: {e}",
+                        from.display(),
+                        new.display()
+                    );
                 }
             }
         }
