@@ -63,7 +63,7 @@ pub enum ToolRun {
     Missing,
     Ran {
         ok: bool,
-        /// First line of what it printed, trimmed.
+        /// What it printed (standard error, then standard output), trimmed and capped.
         text: String,
     },
 }
@@ -91,12 +91,9 @@ impl Tools for RealTools {
             Ok(out) => {
                 let both = [out.stderr.as_slice(), out.stdout.as_slice()].concat();
                 let text = String::from_utf8_lossy(&both)
-                    .lines()
-                    .map(str::trim)
-                    .find(|l| !l.is_empty())
-                    .unwrap_or("")
+                    .trim()
                     .chars()
-                    .take(200)
+                    .take(4000)
                     .collect();
                 ToolRun::Ran {
                     ok: out.status.success(),
@@ -274,35 +271,48 @@ struct Check {
     detail: String,
 }
 
-fn check(tool: &'static str, run: ToolRun, pass_text: &str) -> Check {
+/// One line of what a tool printed, with the home folder shown as `~`: the first line, or the
+/// last one for `stapler` (it prints `Processing: <path>` before the result). Never a bare path.
+fn detail_line(home: &Path, text: &str, last: bool) -> String {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let line = if last {
+        lines.next_back()
+    } else {
+        lines.next()
+    }
+    .unwrap_or("");
+    let home = home.display().to_string();
+    let line = if home.len() > 1 {
+        line.replace(&home, "~")
+    } else {
+        line.to_string()
+    };
+    line.chars().take(200).collect()
+}
+
+fn check(tool: &'static str, run: ToolRun, pass_text: &str, home: &Path, last_line: bool) -> Check {
     match run {
         ToolRun::Missing => Check {
             tool,
             status: "skip",
             detail: format!("`{tool}` is not on this Mac"),
         },
-        ToolRun::Ran { ok: true, text } => Check {
-            tool,
-            status: "pass",
-            detail: if text.is_empty() {
-                pass_text.to_string()
-            } else {
-                text
-            },
-        },
-        ToolRun::Ran { ok: false, text } => Check {
-            tool,
-            status: "fail",
-            detail: if text.is_empty() {
-                "it did not accept the app".into()
-            } else {
-                text
-            },
-        },
+        ToolRun::Ran { ok, text } => {
+            let line = detail_line(home, &text, last_line);
+            Check {
+                tool,
+                status: if ok { "pass" } else { "fail" },
+                detail: match (ok, line.is_empty()) {
+                    (true, true) => pass_text.to_string(),
+                    (false, true) => "it did not accept the app".into(),
+                    (_, false) => line,
+                },
+            }
+        }
     }
 }
 
-fn app_checks(app: Option<&Path>, tools: &dyn Tools) -> Vec<Check> {
+fn app_checks(app: Option<&Path>, tools: &dyn Tools, home: &Path) -> Vec<Check> {
     let names = ["codesign", "spctl", "stapler"];
     let Some(app) = app else {
         return names
@@ -320,16 +330,22 @@ fn app_checks(app: Option<&Path>, tools: &dyn Tools) -> Vec<Check> {
             "codesign",
             tools.run("codesign", &["--verify", "--strict", &app]),
             "the signature is valid",
+            home,
+            false,
         ),
         check(
             "spctl",
             tools.run("spctl", &["--assess", "--type", "execute", &app]),
             "macOS accepts the app",
+            home,
+            false,
         ),
         check(
             "stapler",
             tools.run("xcrun", &["stapler", "validate", &app]),
             "the notarization ticket is attached",
+            home,
+            true,
         ),
     ]
 }
@@ -528,7 +544,7 @@ pub fn run(client: &Client, env: &Env, tools: &dyn Tools) -> Result<Output, CliE
         candidates.push(home.join("Applications/Tadpole.app"));
         candidates.into_iter().find(|p| p.is_dir())
     };
-    let checks = app_checks(app_path.as_deref(), tools);
+    let checks = app_checks(app_path.as_deref(), tools, home);
     for c in &checks {
         if c.status == "fail" {
             needs_a_look.push(format!(
@@ -782,6 +798,8 @@ mod tests {
     struct Fake {
         answers: Vec<(&'static str, Option<(bool, &'static str)>)>,
         calls: RefCell<Vec<String>>,
+        /// Replaces `ABSPATH` in an answer: the real tools print the app's absolute path.
+        abs: String,
     }
 
     impl Tools for Fake {
@@ -792,7 +810,7 @@ mod tests {
             match self.answers.iter().find(|(p, _)| *p == program) {
                 Some((_, Some((ok, text)))) => ToolRun::Ran {
                     ok: *ok,
-                    text: (*text).to_string(),
+                    text: text.replace("ABSPATH", &self.abs),
                 },
                 _ => ToolRun::Missing,
             }
@@ -827,6 +845,7 @@ mod tests {
                 ("xcrun", Some((true, "The validate action worked!"))),
             ],
             calls: RefCell::new(vec![]),
+            abs: String::new(),
         };
         let out = run_with(&env, &tools);
         assert_eq!(out.code, 0, "{}", out.text);
@@ -866,6 +885,7 @@ mod tests {
                 ("xcrun", None),
             ],
             calls: RefCell::new(vec![]),
+            abs: String::new(),
         };
         let out = run_with(&env, &tools);
         assert_eq!(out.code, exit::ATTENTION, "{}", out.text);
@@ -884,6 +904,50 @@ mod tests {
     }
 
     #[test]
+    fn tool_output_keeps_the_result_line_and_never_shows_the_home_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = env_with_app(tmp.path());
+        let home = env.home.display().to_string();
+        let tools = Fake {
+            answers: vec![
+                (
+                    "codesign",
+                    Some((false, "ABSPATH: code object is not signed at all")),
+                ),
+                ("spctl", Some((false, "ABSPATH: rejected"))),
+                (
+                    "xcrun",
+                    Some((true, "Processing: ABSPATH\nThe validate action worked!")),
+                ),
+            ],
+            calls: RefCell::new(vec![]),
+            abs: format!("{home}/.tadpole/Tadpole.app"),
+        };
+        let out = run_with(&env, &tools);
+        let shown = format!("{}{}", out.text, out.json);
+        assert!(!shown.contains(&home), "home path leaked:\n{shown}");
+        assert!(
+            out.text.contains(
+                "FAIL codesign: ~/.tadpole/Tadpole.app: code object is not signed at all"
+            ),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text
+                .contains("FAIL spctl: ~/.tadpole/Tadpole.app: rejected"),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text
+                .contains("ok   stapler: The validate action worked!"),
+            "{}",
+            out.text
+        );
+    }
+
+    #[test]
     fn without_an_app_no_tool_is_run() {
         let tmp = tempfile::tempdir().unwrap();
         let mut env = env_with_app(tmp.path());
@@ -892,6 +956,7 @@ mod tests {
         let tools = Fake {
             answers: vec![],
             calls: RefCell::new(vec![]),
+            abs: String::new(),
         };
         let out = run_with(&env, &tools);
         assert!(tools.calls.borrow().is_empty());
