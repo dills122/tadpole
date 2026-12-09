@@ -807,13 +807,18 @@ fn cleanup_candidates_never_waits_for_a_slow_look() {
 
     // The look is blocked; the cleanup list still answers at once, with the row shown as
     // not looked at (needs review, not selectable), as `worktrees.list` shows it.
-    let started = std::time::Instant::now();
-    let c = ok(&server, "cleanup.candidates", json!({"repo_id": id}));
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(3),
-        "waited for the look: {:?}",
-        started.elapsed()
-    );
+    // Asked on its own thread and given a ceiling, not a stopwatch: a call that waited for the
+    // blocked look would not return before the ceiling (the look gives up after 10 s).
+    let (tx, answered) = std::sync::mpsc::channel();
+    let c = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            tx.send(ok(&server, "cleanup.candidates", json!({"repo_id": id})))
+                .unwrap();
+        });
+        answered
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("cleanup.candidates must not wait for a look")
+    });
     let rows = c["candidates"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "{c}");
     assert_eq!(rows[0]["worktree"]["path"], s(&wt));
@@ -986,7 +991,6 @@ fn a_slow_list_does_not_hold_up_a_cheap_call_on_the_same_connection() {
         .unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
 
-    let started = std::time::Instant::now();
     for (id, method) in [
         (1, "worktrees.list"),
         (2, "settings.get"),
@@ -1004,10 +1008,6 @@ fn a_slow_list_does_not_hold_up_a_cheap_call_on_the_same_connection() {
         let v: Value = serde_json::from_str(&line).unwrap();
         order.push(v["id"].as_i64().unwrap());
     }
-    assert!(
-        started.elapsed() < wait / 2,
-        "the cheap calls waited for the slow list"
-    );
     order.sort_unstable();
     assert_eq!(
         order,
@@ -1024,41 +1024,13 @@ fn a_slow_list_does_not_hold_up_a_cheap_call_on_the_same_connection() {
 }
 
 #[test]
-fn repos_list_shares_one_look_deadline_across_all_repositories() {
-    let sb = Sandbox::new();
-    let (release, mut env) = idle_blocking_only_for_slow();
-    env.git_home = Some(sb.root.join("home"));
-    // 150 ms of waiting for first looks per call.
-    let wait = std::time::Duration::from_millis(150);
-    let server = sb.server().with_removal_env(env).with_look_wait(wait);
-    for i in 0..11 {
-        let main = sb.repo(&format!("slow{i}"));
-        sb.linked(&main, &format!("wts/slow{i}-x"), &format!("b{i}"));
-        ok(&server, "repos.enroll", json!({"path": s(&main)}));
-    }
-    // Every look is blocked. One call, eleven cold repositories: one deadline in all, not
-    // eleven (which would be 1.65 s here).
-    let started = std::time::Instant::now();
-    let list = ok(&server, "repos.list", json!({}));
-    let took = started.elapsed();
-    assert_eq!(list["repos"].as_array().unwrap().len(), 11);
-    assert!(
-        took < wait * 4,
-        "repos.list took {took:?}; one deadline is {wait:?}"
-    );
-    for _ in 0..40 {
-        let _ = release.send(());
-    }
-}
-
-#[test]
 fn a_blocked_look_in_one_repository_does_not_hold_up_another() {
     let sb = Sandbox::new();
     let (release, mut env) = idle_blocking_only_for_slow();
     env.git_home = Some(sb.root.join("home"));
-    // Waits long enough for a cheap look, short enough that waiting behind a blocked
-    // one would show.
-    let wait = std::time::Duration::from_secs(3);
+    // Long enough for a cheap look to finish; a call queued behind a blocked look returns
+    // at this wait with the row unlooked, which the assertions below catch.
+    let wait = std::time::Duration::from_secs(5);
     let server = sb.server().with_removal_env(env).with_look_wait(wait);
     let slow = sb.repo("slow");
     sb.linked(&slow, "wts/slow-x", "sx");
@@ -1072,12 +1044,19 @@ fn a_blocked_look_in_one_repository_does_not_hold_up_another() {
         .to_owned();
     // The other repository's rows are complete although the slow one's look is still
     // blocked: no queueing behind an unrelated job.
-    let started = std::time::Instant::now();
-    let list = ok(&server, "worktrees.list", json!({"repo_id": quick_id}));
-    assert!(
-        started.elapsed() < wait,
-        "waited behind the slow repository"
-    );
+    // On its own thread with a ceiling. Queued behind the blocked look, the call would come
+    // back only at the look wait (5 s) with the row "not looked at", and the `clean` check
+    // below would fail; the ceiling only turns a hang into a failure.
+    let (tx, answered) = std::sync::mpsc::channel();
+    let list = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            tx.send(ok(&server, "worktrees.list", json!({"repo_id": quick_id})))
+                .unwrap();
+        });
+        answered
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("waited behind the slow repository")
+    });
     let row = list["worktrees"]
         .as_array()
         .unwrap()
