@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use crate::commands::{Check, Output};
+use crate::commands::{absolute, Check, Output};
 use crate::error::CliError;
 
 /// The shim's file name in its directory. It has to be `git` to be found as Git.
@@ -56,17 +56,6 @@ fn same_bytes(a: &Path, b: &Path) -> bool {
 /// Does `dir` look like a directory Tadpole installed a shim into?
 fn has_shim_conf(dir: &Path) -> bool {
     dir.join(CONF_NAME).is_file() && dir.join(SHIM_NAME).exists()
-}
-
-/// Make `path` absolute against the working directory without requiring it to exist.
-fn absolute(path: &str) -> Result<PathBuf, CliError> {
-    let p = Path::new(path);
-    if p.is_absolute() {
-        return Ok(p.to_path_buf());
-    }
-    let cwd = std::env::current_dir()
-        .map_err(|e| CliError::Local(format!("cannot read the current directory: {e}")))?;
-    Ok(cwd.join(p))
 }
 
 /// Same directory by identity when both exist, else by spelling.

@@ -39,7 +39,7 @@ fn repos_of(result: &Value) -> Vec<Value> {
 }
 
 /// Make `path` absolute against the working directory, without requiring it to exist.
-fn absolute(path: &str) -> Result<PathBuf, CliError> {
+pub(crate) fn absolute(path: &str) -> Result<PathBuf, CliError> {
     let p = Path::new(path);
     if p.is_absolute() {
         return Ok(p.to_path_buf());

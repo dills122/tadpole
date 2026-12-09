@@ -72,17 +72,19 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use tadpole_core::git::{Git, Marker, Worktree, WorktreeHead};
 use tadpole_core::types::{RepoId, VolumeId};
 
+use crate::enroll::canonical;
 use crate::registry::{
     derive_worktree_id, ApplyReport, Availability, GitFacts, Head, Presence, RebuildDefaults,
     Registry, RegistryError, RepoFacts, RepoRecord, WorktreeFacts, WorktreeId, WorktreeRecord,
 };
+use crate::server::lock;
 
 #[cfg(test)]
 mod tests;
@@ -189,10 +191,6 @@ pub struct Reconciler {
     /// from "the directory was deleted". Memory only: after a restart a worktree is
     /// expected on its repository's volume until it is seen again.
     seen_devices: Mutex<HashMap<PathBuf, u64>>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Reconciler {
@@ -807,10 +805,6 @@ fn row_facts(row: &WorktreeRecord, presence: Presence) -> WorktreeFacts {
         head: row.head.clone(),
         presence,
     }
-}
-
-fn canonical(p: &Path) -> PathBuf {
-    fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 fn head_of(w: &Worktree) -> Result<Head, String> {
