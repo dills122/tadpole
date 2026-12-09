@@ -79,7 +79,7 @@ while IFS= read -r -d '' path; do
 done < <(git -C "$ROOT" ls-files -z)
 
 if [ "$fail" -ne 0 ]; then
-    echo "old name found outside the allow-list: rename it, or tag a compatibility line with \`legacy-name:\` (crates/conformance/tests/naming.rs has the rule)" >&2
+    echo "old name found outside the allow-list: rename it, or tag a compatibility line with \`legacy-name:\` (scripts/check-old-name.sh has the rule and its allow-list)" >&2
     exit 1
 fi
 exit 0

@@ -442,6 +442,8 @@ Docs-only changes skip `fmt`, `rust` and `swift` and still report `check` green.
 
 ## The old-name pre-check (2026-12-09)
 
+> **Update 2026-12-09 (owner order, [test-prune.md](test-prune.md)):** `crates/conformance/tests/naming.rs` and the drift guard that read its `ALLOW_LEN` were deleted. `scripts/check-old-name.sh` is now the only copy of the rule, and the text below that calls the Rust test "the authority" describes the state before this change (kept as the record). Whether the pre-check stays is an owner and CI-STABLE decision, not made here.
+
 **Why.** [measured, [ci-measurements-2026-12-09.md](ci-measurements-2026-12-09.md) on the stabilize-ci branch] 25 of the last 80 `main` runs were red from one rule: `crates/conformance/tests/naming.rs` refuses the old product name in any tracked file outside its allow-list. The test needs a macOS runner, and a docs-only change runs no macOS job, so a docs line carrying the name reached `main` green (#466, run 882, 23 s) and the next push that touched code failed. [measured] on `origin/main` after #466 the test fails on exactly one line, `docs/ci-flake-audit.md:3` (fixed in #470).
 
 **What.** `scripts/check-old-name.sh` mirrors the rule on ubuntu in about 3 s: the same allow-list (19 entries), the `legacy-name:` tag, the harness-only `TREEPOOL_*` variables, the six runtime ones refused. The `changes` job runs it on every event, so a red result fails `changes` and therefore `check` and `mac`. `scripts/test-check-old-name.sh` (20 cases on throwaway repositories, the real tree, and a drift guard that the allow-list size equals `ALLOW_LEN` in `naming.rs`) runs in the same job.
