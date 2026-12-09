@@ -88,13 +88,13 @@ pub fn write(common_dir: &Path, marker: Marker) -> io::Result<()> {
             "git common directory does not exist",
         ));
     }
-    // Never create against half-moved state: while an old-name entry exists the shim treats
-    // the repository as not enabled, and the daemon's move has not (or could not) happen.
-    if crate::migrate::legacy_state_present(common_dir) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "old-name state exists next to the new directory; not writing a marker",
-        ));
+    // Old-name state is moved first, by the same atomic rename the daemon does at start (a
+    // released repository is not in the registry then, so enrolling it again must not wait for
+    // a restart). Only when the move is ambiguous (both exist, or the old entry is not a plain
+    // directory) is nothing written: never create against half-moved state.
+    if let crate::migrate::RepoMove::NeedsAttention(why) = crate::migrate::migrate_repo(common_dir)
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     }
     let dir = common_dir.join(DIR);
     match fs::symlink_metadata(&dir) {
@@ -138,15 +138,6 @@ pub fn write(common_dir: &Path, marker: Marker) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn a_marker_is_never_written_next_to_unmoved_old_state() {
-        // R1, CR 3 rule 3: never create against half-moved state.
-        let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join("treepool")).unwrap(); // legacy-name: unmoved old state
-        assert!(write(dir.path(), Marker::Enabled).is_err());
-        assert!(!dir.path().join("tadpole").exists());
-    }
 
     #[test]
     fn write_then_read_round_trips_with_the_exact_bytes() {

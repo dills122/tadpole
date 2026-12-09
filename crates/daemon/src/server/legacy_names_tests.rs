@@ -107,3 +107,67 @@ fn a_repository_whose_old_state_could_not_be_moved_is_daemon_trouble_for_that_re
         "{attention:?}"
     );
 }
+
+#[test]
+fn a_released_repository_with_old_state_can_be_enrolled_again_without_a_restart() {
+    use std::os::unix::fs::MetadataExt;
+    use std::process::Command;
+    use tadpole_core::types::{Capability, Support, VolumeId};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "commit.gpgsign", "false"],
+        &["commit", "-q", "--allow-empty", "-m", "first"],
+    ] {
+        let out = Command::new("/usr/bin/git")
+            .args(args)
+            .current_dir(&repo)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &home)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+    }
+    // What `release` (without --purge) leaves behind in a repository from before the rename.
+    let old = repo.join(".git/treepool"); // legacy-name: state kept by `release`
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("journal.log"), "kept\n").unwrap();
+
+    let enroller = crate::enroll::Enroller::with_probe(
+        tadpole_core::git::Git::new().scrubbed(&home),
+        Box::new(|p| {
+            Ok(Capability {
+                volume: VolumeId(std::fs::metadata(p).unwrap().dev()),
+                support: Support::Supported,
+            })
+        }),
+    );
+    let server =
+        Server::new(Registry::open(&root.join("registry.db")).unwrap()).with_enroller(enroller);
+    let line = json!({"jsonrpc": "2.0", "tadpole": "tadpole/0", "id": 1, "method": "repos.enroll",
+                      "params": {"path": repo.to_string_lossy()}})
+    .to_string();
+    let reply = call(&server, &line);
+    assert!(reply.get("error").is_none(), "{reply}");
+    assert_eq!(
+        std::fs::read(repo.join(".git/tadpole/enabled")).unwrap(),
+        b"enabled"
+    );
+    assert!(!old.exists(), "the old state moved");
+    assert_eq!(
+        std::fs::read(repo.join(".git/tadpole/journal.log")).unwrap(),
+        b"kept\n"
+    );
+}

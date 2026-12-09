@@ -529,3 +529,34 @@ fn an_old_lock_reason_is_still_recognised_as_ours_and_a_strangers_is_not() {
     assert!(!is_own_lock_reason("mine"));
     assert!(!is_own_lock_reason(""));
 }
+
+// ---- the marker writer next to old state (CR 3 rules 1 to 3) ---------------------------
+
+#[test]
+fn a_marker_is_never_written_when_old_and_new_state_both_exist() {
+    // R1, CR 3 rule 2: ambiguous state is left alone and nothing is written.
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("treepool")).unwrap(); // legacy-name: unmoved old state
+    fs::create_dir(dir.path().join("tadpole")).unwrap();
+    assert!(crate::marker::write(dir.path(), crate::marker::Marker::Enabled).is_err());
+    assert!(!dir.path().join("tadpole/enabled").exists());
+    assert!(dir.path().join("treepool").is_dir()); // legacy-name
+}
+
+#[test]
+fn old_state_next_to_no_new_state_is_moved_and_the_marker_written() {
+    // A released repository keeps its old-name directory; enrolling it again must work.
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("treepool")).unwrap(); // legacy-name: state kept by `release`
+    fs::write(dir.path().join("treepool/journal.log"), "kept").unwrap(); // legacy-name
+    crate::marker::write(dir.path(), crate::marker::Marker::Enabled).unwrap();
+    assert!(!dir.path().join("treepool").exists()); // legacy-name
+    assert_eq!(
+        crate::marker::read(dir.path()),
+        Some(crate::marker::Marker::Enabled)
+    );
+    assert_eq!(
+        fs::read(dir.path().join("tadpole/journal.log")).unwrap(),
+        b"kept"
+    );
+}
