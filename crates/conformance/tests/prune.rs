@@ -907,30 +907,14 @@ impl Image {
         let mount = root.join("mnt");
         fs::create_dir(&mount).map_err(|e| e.to_string())?;
         let image = dir.path().join("vol.sparseimage");
-        let out = Command::new("hdiutil")
-            .args([
-                "create",
-                "-size",
-                "32m",
-                "-fs",
-                "APFS",
-                "-volname",
-                "tadpole-e13",
-            ])
-            .args(["-type", "SPARSE"])
-            .arg(&image)
-            .output()
-            .map_err(|e| format!("hdiutil create: {e}"))?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-        }
-        let mut img = Image {
+        // Through the shared helper: one create at a time, and a busy answer is waited out.
+        tadpole_conformance::physical::create_and_attach_image(&image, &mount, 32, "tadpole-e13")
+            .map_err(|e| e.to_string())?;
+        Ok(Image {
             dir: Some(dir),
             mount,
-            attached: false,
-        };
-        img.attach()?;
-        Ok(img)
+            attached: true,
+        })
     }
 
     fn image(&self) -> PathBuf {
@@ -942,21 +926,8 @@ impl Image {
     }
 
     fn attach(&mut self) -> Result<(), String> {
-        let out = Command::new("hdiutil")
-            .args([
-                "attach",
-                "-nobrowse",
-                "-noverify",
-                "-noautoopen",
-                "-mountpoint",
-            ])
-            .arg(&self.mount)
-            .arg(self.image())
-            .output()
-            .map_err(|e| format!("hdiutil attach: {e}"))?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-        }
+        tadpole_conformance::physical::attach_image(&self.image(), &self.mount)
+            .map_err(|e| e.to_string())?;
         self.attached = true;
         Ok(())
     }
