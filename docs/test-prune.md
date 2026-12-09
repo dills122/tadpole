@@ -39,7 +39,7 @@ A test is deleted when it is one of these, and nothing in it protects behavior a
 | `tadpole-demo` | 42 | 0 | 42 |
 | `tadpole-git-shim` | 188 | 1 | 187 |
 
-The "after" full-run result is in the pull request description of the last PR to land. The Swift app tests are out of scope here (this order is about the Rust workspace); `UIPolishRenderTests` stays follow-up F3 of #465.
+[measured] "After" is a full `cargo test --workspace --no-fail-fast` run on `main` plus all five prune branches merged (a local merge, not pushed): 2021 passed, 0 failed, 59 ignored (2080 listed). Before: 2056 passed, 1 failed, 59 ignored (2116 listed). The 35 fewer passes are the 36 removed tests less the one that was failing. The Swift app tests are out of scope here (this order is about the Rust workspace); `UIPolishRenderTests` stays follow-up F3 of #465.
 
 ## 2. Deleted (36)
 
