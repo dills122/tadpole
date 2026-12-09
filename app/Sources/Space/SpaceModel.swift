@@ -33,6 +33,7 @@ public final class SpaceModel {
     @ObservationIgnored private var worktrees: [Worktree] = []
     @ObservationIgnored private var scans: [String: ScanState] = [:]
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var coalescer: RefreshCoalescer?
 
     public init(repoId: String, source: SpaceSource, scanner: IgnoredScanner = FileSystemIgnoredScanner()) {
         self.repoId = repoId
@@ -84,17 +85,20 @@ public final class SpaceModel {
     /// this repository's list. Notifications are hints, so each one triggers a refetch.
     public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
         task?.cancel()
+        coalescer?.cancel()
         let repoId = self.repoId
+        let coalescer = RefreshCoalescer { [weak self] in await self?.refresh() }
+        self.coalescer = coalescer
         task = Task { [weak self] in
             if refreshNow { await self?.refresh() }
             for await event in events {
                 switch event {
                 case .connected, .notification(.resync):
-                    await self?.refresh()
+                    coalescer.request()
                 case .notification(.repoChanged(let c)) where c.repoId == repoId:
-                    await self?.refresh()
+                    coalescer.request()
                 case .notification(.worktreeChanged(let c)) where c.repoId == repoId:
-                    await self?.refresh()
+                    coalescer.request()
                 default:
                     break
                 }
@@ -105,5 +109,7 @@ public final class SpaceModel {
     public func stop() {
         task?.cancel()
         task = nil
+        coalescer?.cancel()
+        coalescer = nil
     }
 }

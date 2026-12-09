@@ -97,6 +97,21 @@ final class ReposModelTests: XCTestCase {
         model.stop()
     }
 
+    func testABurstOfEventsIsFewRefetchesNotOnePerEvent() async throws {
+        let source = FakeReposSource([.success(try stub())])
+        let model = ReposModel(source: source)
+        let (events, continuation) = AsyncStream<ClientEvent>.makeStream()
+        model.observe(events)
+        await waitUntil("initial load") { source.loads == 1 }
+        let repoChanged = try notification(RepoChanged.self, "events.repoChanged.notification.json")
+        for _ in 0..<30 { continuation.yield(.notification(.repoChanged(repoChanged))) }
+        await waitUntil("a refetch") { source.loads >= 2 }
+        try? await Task.sleep(for: .milliseconds(500))
+        // One read per 150 ms window at most, however the test host is loaded; never one per event.
+        XCTAssertLessThanOrEqual(source.loads, 10, "30 events must not mean 30 reads")
+        model.stop()
+    }
+
     func testTheViewRendersForEveryPresentationShape() async throws {
         let (list, attention) = try stub()
         let shapes: [ReposPresentation] = [

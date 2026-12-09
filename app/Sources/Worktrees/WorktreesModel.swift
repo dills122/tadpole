@@ -31,6 +31,7 @@ public final class WorktreesModel {
 
     @ObservationIgnored private let source: WorktreesSource
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var coalescer: RefreshCoalescer?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private let pollInterval: Duration
     @ObservationIgnored private let maxPolls: Int
@@ -83,17 +84,20 @@ public final class WorktreesModel {
     /// this repository's list.
     public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
         task?.cancel()
+        coalescer?.cancel()
         let repoId = self.repoId
+        let coalescer = RefreshCoalescer { [weak self] in await self?.refresh() }
+        self.coalescer = coalescer
         task = Task { [weak self] in
             if refreshNow { await self?.refresh() }
             for await event in events {
                 switch event {
                 case .connected, .notification(.resync):
-                    await self?.refresh()
+                    coalescer.request()
                 case .notification(.repoChanged(let c)) where c.repoId == repoId:
-                    await self?.refresh()
+                    coalescer.request()
                 case .notification(.worktreeChanged(let c)) where c.repoId == repoId:
-                    await self?.refresh()
+                    coalescer.request()
                 default:
                     break
                 }
@@ -104,6 +108,8 @@ public final class WorktreesModel {
     public func stop() {
         task?.cancel()
         task = nil
+        coalescer?.cancel()
+        coalescer = nil
         pollTask?.cancel()
         pollTask = nil
     }

@@ -52,6 +52,8 @@ public final class AppModel {
     /// Overrides the real cleanup performer. Tests only.
     @ObservationIgnored private let cleanupPerformer: CleanupPerformer?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    /// Reads the status once for a burst of events instead of once per event.
+    @ObservationIgnored private var statusRefresh: RefreshCoalescer?
 
     public convenience init(client: DaemonClient, registrar: LaunchAgentRegistrar) {
         self.init(client: client, registrar: registrar, firstLaunch: UserDefaultsFirstLaunchStore())
@@ -85,6 +87,7 @@ public final class AppModel {
         let client = self.client
         // Event streams are not replayed, so subscribe before the client can connect.
         let appEvents = client.eventUpdates()
+        statusRefresh = RefreshCoalescer { [weak self] in await self?.refreshStatus() }
         repos.observe(client.eventUpdates(), refreshNow: false)
         tasks.append(Task { [weak self] in
             for await state in client.stateUpdates() { self?.apply(state) }
@@ -98,6 +101,8 @@ public final class AppModel {
     public func stop() async {
         for t in tasks { t.cancel() }
         tasks = []
+        statusRefresh?.cancel()
+        statusRefresh = nil
         repos.stop()
         repoDialog.cancel()
         removeFlow.normal.cancel()
@@ -226,7 +231,7 @@ public final class AppModel {
     private func handle(_ event: ClientEvent) async {
         switch event {
         case .connected, .notification(.attentionChanged), .notification(.resync):
-            await refreshStatus()
+            statusRefresh?.request()
         case .notification:
             break
         }
