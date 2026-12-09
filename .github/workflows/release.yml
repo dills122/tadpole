@@ -65,8 +65,9 @@ jobs:
               echo "::error::The tagged commit is not on main. Release tags are made on main only."
               exit 1
             fi
-            green="$(gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
-              --jq '[.check_runs[] | select(.name == "check" and .conclusion == "success")] | length')"
+            # Only a check run named `check` made by GitHub Actions counts (not another app's).
+            green="$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
+              --jq '.check_runs[] | select(.name == "check" and .conclusion == "success" and .app.slug == "github-actions") | .id' | wc -l | tr -d ' ')"
             if [ "$green" -lt 1 ]; then
               echo "::error::CI's check has not passed on the tagged commit. Wait for CI on main, then tag again."
               exit 1
@@ -204,6 +205,7 @@ jobs:
           TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -eu
+          umask 077
           keychain="$RUNNER_TEMP/tadpole-release.keychain-db"
           # Recorded first, so the always-run cleanup step can delete it however this step ends.
           echo "KEYCHAIN_PATH=$keychain" >> "$GITHUB_ENV"
@@ -213,7 +215,10 @@ jobs:
           security create-keychain -p "$password" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$password" "$keychain"
-          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain" >/dev/null
+          # Only codesign and security may use the key without a prompt (not -A, which allows any program).
+          # The passwords are on the command line of a one-job runner that is thrown away; `security
+          # import` has no other way to take them. They are masked in the log.
+          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security -t cert -f pkcs12 -k "$keychain" >/dev/null
           rm -f "$RUNNER_TEMP/cert.p12"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
           # codesign looks identities up through the search list: put the temporary keychain first.
@@ -251,20 +256,38 @@ jobs:
           NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
           set -eu
+          umask 077
           printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 -D > "$RUNNER_TEMP/notary-key.p8"
           chmod 600 "$RUNNER_TEMP/notary-key.p8"
           scripts/notarize.sh "$RUNNER_TEMP/signed/Tadpole.app" \
             --key "$RUNNER_TEMP/notary-key.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID"
 
-      - name: Make, sign, notarize and staple the image
+      - name: Make and sign the image
+        run: |
+          set -eu
+          out="$RUNNER_TEMP/signed"
+          scripts/make-dmg.sh --app "$out/Tadpole.app" --out "$out" --identity "$IDENTITY"
+
+      # Signing is finished. Delete the keychain (and the private key in it) BEFORE anything else
+      # runs: the checks below execute the programs, which contain third-party crate code, and
+      # notarizing needs only the notary key. The always-run step at the end stays as a backstop.
+      - name: Delete the signing keychain now that signing is done
+        run: |
+          security delete-keychain "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$HOME/Library/Keychains/login.keychain-db"
+          if security find-identity -v -p codesigning | grep -q 'Developer ID Application'; then
+            echo "::error::A Developer ID identity is still available to this job."
+            exit 1
+          fi
+          echo "Signing keychain deleted; no signing identity is left on this runner."
+
+      - name: Notarize and staple the image
         env:
           NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
           set -eu
-          out="$RUNNER_TEMP/signed"
-          scripts/make-dmg.sh --app "$out/Tadpole.app" --out "$out" --identity "$IDENTITY"
-          scripts/notarize.sh "$out/Tadpole-$VERSION.dmg" \
+          scripts/notarize.sh "$RUNNER_TEMP/signed/Tadpole-$VERSION.dmg" \
             --key "$RUNNER_TEMP/notary-key.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID"
           rm -f "$RUNNER_TEMP/notary-key.p8"
 
@@ -313,6 +336,8 @@ jobs:
   publish:
     name: publish
     needs: [verify, sign]
+    # Both conditions, so a later edit to `sign` cannot expose contents: write on a manual run.
+    if: ${{ needs.verify.outputs.release == 'true' && needs.sign.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -332,6 +357,10 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -eu
+          # An unsigned image must never get here; refuse any file named like one.
+          for f in release-files/*; do
+            case "$f" in *unsigned*) echo "::error::$f looks like an unsigned build; refusing to attach it."; exit 1 ;; esac
+          done
           gh release create "$TAG" release-files/Tadpole-*.dmg release-files/SHA256SUMS \
             --repo "$REPO" --verify-tag --draft --prerelease \
             --title "Tadpole $VERSION" --notes-file release-files/RELEASE_NOTES.md

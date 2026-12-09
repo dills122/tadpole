@@ -34,7 +34,8 @@ VER="0.1.0-alpha.1"
 # Stub programs. `tadpole --version` prints what the real one prints; the others just run.
 mkhelpers() { # mkhelpers <dir> <version printed by tadpole --version>
     mkdir -p "$1"
-    printf '#include <stdio.h>\n#include <string.h>\nint main(int c,char**v){if(c>1&&!strcmp(v[1],"--version")){puts("tadpole %s (Tadpole)");return 0;}puts("stub");return 0;}\n' "$2" > "$D/t.c"
+    # Running it leaves the file named by TP_MARKER, so a test can tell whether it was ever executed.
+    printf '#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\nint main(int c,char**v){char*m=getenv("TP_MARKER");if(m){FILE*f=fopen(m,"w");if(f)fclose(f);}if(c>1&&!strcmp(v[1],"--version")){puts("tadpole %s (Tadpole)");return 0;}puts("stub");return 0;}\n' "$2" > "$D/t.c"
     cc -o "$1/tadpole" "$D/t.c" || exit 2
     printf '#include <stdio.h>\nint main(void){puts("stub");return 0;}\n' > "$D/o.c"
     cc -o "$1/tadpoled" "$D/o.c" || exit 2
@@ -92,10 +93,17 @@ if grep -q "SKIP.*spctl.*not signed\|SKIP.*not signed.*spctl" "$D/v.out"; then o
 if grep -q "SKIP.*stapler.*not signed\|SKIP.*not signed.*stapler" "$D/v.out"; then ok "stapler is skipped with the reason"; else bad "stapler is skipped with the reason"; fi
 if grep -q "SKIP.*smoke" "$D/v.out"; then ok "smoke is skipped when asked"; else bad "smoke is skipped when asked"; fi
 eq "no image is left mounted" "$(hdiutil info 2>/dev/null | grep -c "$D")" "0"
+# The good image's programs are run to read their version.
+rm -f "$D/marker"; TP_MARKER="$D/marker" run "$D/u/Tadpole-$VER-unsigned.dmg"
+[ -e "$D/marker" ] && ok "a good image's tadpole is run for its version" || bad "a good image's tadpole is run for its version"
 
 # 2. Each break is reported.
 cp -R "$D/u" "$D/bad-sum"; echo "0000000000000000000000000000000000000000000000000000000000000000  Tadpole-$VER-unsigned.dmg" > "$D/bad-sum/SHA256SUMS"
 expect_fail "a wrong checksum fails" "$D/bad-sum/Tadpole-$VER-unsigned.dmg" "checksum"
+# A rejected image is never executed: a bad checksum, then a changed program, then a bad signature.
+rm -f "$D/marker"; echo "0000000000000000000000000000000000000000000000000000000000000000  Tadpole-$VER-unsigned.dmg" > "$D/bad-sum/SHA256SUMS"
+TP_MARKER="$D/marker" run "$D/bad-sum/Tadpole-$VER-unsigned.dmg" >/dev/null 2>&1
+[ ! -e "$D/marker" ] && ok "a bad checksum: nothing inside the image is executed" || bad "a bad checksum: nothing inside the image is executed"
 rm -f "$D/bad-sum/SHA256SUMS"
 expect_fail "a missing SHA256SUMS fails" "$D/bad-sum/Tadpole-$VER-unsigned.dmg" "checksum"
 
@@ -119,6 +127,22 @@ mkdir -p "$D/tamper"; cp -R "$D/u/Tadpole.app" "$D/tamper/Tadpole.app"; echo x >
 "$ROOT/scripts/make-dmg.sh" --app "$D/tamper/Tadpole.app" --out "$D/tamper" >/dev/null 2>&1
 (cd "$D/tamper" && shasum -a 256 Tadpole-*.dmg > SHA256SUMS)
 expect_fail "a program changed after signing fails the signature check" "$D/tamper/Tadpole-$VER-unsigned.dmg" "signature"
+
+rm -f "$D/marker"; TP_MARKER="$D/marker" run "$D/tamper/Tadpole-$VER-unsigned.dmg" >/dev/null 2>&1
+[ ! -e "$D/marker" ] && ok "a bad signature: nothing inside the image is executed" || bad "a bad signature: nothing inside the image is executed"
+if grep -q "SKIP.*version.*earlier check" "$D/v.out"; then ok "and the report says the version run was skipped, with the reason"; else bad "and the report says the version run was skipped, with the reason"; fi
+
+# A flag with no value is refused at once (it must not loop).
+refuses_fast() {
+    local d="$1" pid rc; shift
+    "$@" >/dev/null 2>&1 &
+    pid=$!
+    for _ in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; bad "$d (it hung)"; return; fi
+    wait "$pid"; rc=$?
+    if [ "$rc" = 2 ]; then ok "$d"; else bad "$d (exit $rc, want 2)"; fi
+}
+refuses_fast "--sums with no value is refused" "$VERIFY" "$D/u/Tadpole-$VER-unsigned.dmg" --sums
 
 # Not an image / not there.
 echo junk > "$D/junk.dmg"; (cd "$D" && shasum -a 256 junk.dmg > SHA256SUMS.junk)

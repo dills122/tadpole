@@ -33,8 +33,8 @@ One-time setup first: [owner signing checklist](release/owner-signing-checklist.
 2. Tag `main` and push the tag (a worker or the orchestrator never pushes a release tag; this is the owner's step):
    `git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1`
 3. The **Release** run starts and runs `verify` (the tag is a version, the commit is on `main`, CI's `check` passed on exactly that commit; the full test suite is not run again) and `build` (one release build, an unsigned image, the checks, the smoke test).
-4. The `sign` job waits for you: **Actions, the run, Review deployments, Approve**. Only then are the secrets available to it.
-5. `sign` imports the certificate into a temporary keychain, signs the programs and the app, notarizes and staples the app, makes and signs the image, notarizes and staples it, and runs `scripts/verify-release.sh` with the Developer ID checks on. The keychain is deleted in a step that always runs.
+4. The `sign` job waits for you: **Actions, the run, Review deployments, Approve**. Only then are the secrets available to it. **Before you click Approve, look at the approval screen and check two things:** the ref is the tag you just pushed, and its commit is the one you merged on `main`. The tag's own copy of `release.yml` is what runs, so approve only a tag you made.
+5. `sign` imports the certificate into a temporary keychain, signs the programs and the app, notarizes and staples the app, makes and signs the image, and then **deletes the keychain and its private key** (a step checks that no signing identity is left on the runner). Only after that does it notarize and staple the image and run `scripts/verify-release.sh` with the Developer ID checks on, because that script runs the programs inside the image and they contain code from third-party crates. A step that always runs deletes the keychain again as a backstop.
 6. `publish` (the only job with permission to write to the repository) creates a **draft pre-release** with the image, `SHA256SUMS` and the notes.
 7. **Releases, the draft, Edit.** Read the notes, check the files, keep **Set as a pre-release** ticked, click **Publish release**. That click is the only thing that makes it public.
 8. Run the clean-account walkthrough ([#351](https://github.com/dills122/tadpole/issues/351)) on the downloaded image before telling testers.
@@ -43,7 +43,7 @@ If the secrets are missing, the `sign` job stops with a message naming the missi
 
 ### The six secrets
 
-Environment `release` (repository Settings, Environments), required reviewer = the owner, deployments limited to `v*` tags. Environment secrets, exactly these names:
+Environment `release` (repository Settings, Environments), required reviewer = the owner, deployments limited to `v*` tags. They must be **environment secrets** of `release`, never repository secrets: a repository secret can be read by a workflow on any branch, which defeats the `v*` rule. Also add a **tag ruleset** (Settings, Rules, Rulesets, target tags, pattern `v*`) that lets only you create `v*` tags: the approval gate is only as good as who can push a tag [the screen wording is [unverified]]. Exactly these names:
 
 | Name | What it is |
 |---|---|
@@ -56,7 +56,7 @@ Environment `release` (repository Settings, Environments), required reviewer = t
 
 The workflow supports notarizing with an App Store Connect API key only. An app-specific password is for signing by hand (section 3).
 
-How the workflow keeps them out of logs: only the steps that need a secret receive it; decoded files live in the runner's temporary folder and are deleted in the same job; the temporary keychain password is made inside the job, masked and never kept; the signing identity is passed by its hash, so no certificate name is printed; no step turns on command tracing. [inferred from the workflow text: the first approved run is the real test of the log; look at it once.]
+How the workflow keeps them out of logs: only the steps that need a secret receive it; decoded files are made readable by the job's user only, live in the runner's temporary folder and are deleted in the same job; the temporary keychain password is made inside the job, masked and never kept; the signing identity is passed by its hash, so no certificate name is printed; no step turns on command tracing. One thing was weighed and accepted: `security import` can only take the certificate password on its command line, so for a moment another process on the same runner could read it with `ps`. The runner is a single-job virtual machine that is thrown away, and the value is masked in the log. The private key may be used without a prompt only by `codesign` and `security`, not by any program. [inferred from the workflow text: the first approved run is the real test of the log; look at it once.]
 
 ## 3. Signing and notarizing by hand
 
@@ -91,7 +91,7 @@ shasum -a 256 -c SHA256SUMS      # in the folder holding the image and SHA256SUM
 scripts/verify-release.sh Tadpole-<version>.dmg
 ```
 
-`verify-release.sh` prints PASS, FAIL or SKIP for each check. A SKIP always says why (for example, an unsigned image has no Developer ID checks to run). Any FAIL means do not publish. On a Mac where Tadpole is already set up, it leaves the live shim folder out of the smoke test's search path so the test cannot mistake it for the real Git.
+`verify-release.sh` prints PASS, FAIL or SKIP for each check. A SKIP always says why (for example, an unsigned image has no Developer ID checks to run). Any FAIL means do not publish. The script runs the programs inside the image (`tadpole --version`, then the smoke test) only after the checksum, signature and Developer ID checks have all passed; a rejected image is never executed. On a Mac where Tadpole is already set up, it leaves the live shim folder out of the smoke test's search path so the test cannot mistake it for the real Git.
 
 ## 5. If something fails
 

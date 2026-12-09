@@ -25,10 +25,16 @@ KEY_ID=""
 ISSUER=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        --keychain-profile) PROFILE="${2:-}"; shift 2 ;;
-        --key) KEY="${2:-}"; shift 2 ;;
-        --key-id) KEY_ID="${2:-}"; shift 2 ;;
-        --issuer) ISSUER="${2:-}"; shift 2 ;;
+        --keychain-profile | --key | --key-id | --issuer)
+            [ $# -ge 2 ] || { echo "notarize: $1 needs a value (try --help)" >&2; exit 2; }
+            case "$1" in
+                --keychain-profile) PROFILE="$2" ;;
+                --key) KEY="$2" ;;
+                --key-id) KEY_ID="$2" ;;
+                --issuer) ISSUER="$2" ;;
+            esac
+            shift 2
+            ;;
         -h | --help) sed -n '2,/^set -u/p' "${BASH_SOURCE[0]}" | grep '^#' | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) echo "notarize: unknown argument: $1 (try --help)" >&2; exit 2 ;;
         *) [ -z "$TARGET" ] || { echo "notarize: one file at a time" >&2; exit 2; }; TARGET="$1"; shift ;;

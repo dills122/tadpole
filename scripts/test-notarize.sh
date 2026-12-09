@@ -73,6 +73,19 @@ if run "$D/nope.dmg" --keychain-profile p; then bad "a missing file is refused";
 if run "$D/Tadpole-1.dmg"; then bad "no credentials is refused"; else ok "no credentials is refused"; fi
 if run "$D/Tadpole-1.dmg" --key "$D/key.p8" --key-id K; then bad "an API key without an issuer is refused"; else ok "an API key without an issuer is refused"; fi
 if run "$D/Tadpole-1.dmg" --keychain-profile p --key "$D/key.p8" --key-id K --issuer I; then bad "two credential kinds are refused"; else ok "two credential kinds are refused"; fi
+refuses_fast() {
+    local d="$1" pid rc; shift
+    PATH="$FAKEBIN:$PATH" "$@" >/dev/null 2>&1 &
+    pid=$!
+    for _ in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; bad "$d (it hung)"; return; fi
+    wait "$pid"; rc=$?
+    if [ "$rc" = 2 ]; then ok "$d"; else bad "$d (exit $rc, want 2)"; fi
+}
+refuses_fast "--keychain-profile with no value is refused" "$NOTARIZE" "$D/Tadpole-1.dmg" --keychain-profile
+refuses_fast "--key with no value is refused" "$NOTARIZE" "$D/Tadpole-1.dmg" --key
+refuses_fast "--key-id with no value is refused" "$NOTARIZE" "$D/Tadpole-1.dmg" --key-id
+refuses_fast "--issuer with no value is refused" "$NOTARIZE" "$D/Tadpole-1.dmg" --issuer
 echo hi > "$D/a.txt"; if run "$D/a.txt" --keychain-profile p; then bad "a file that is not an app or image is refused"; else ok "a file that is not an app or image is refused"; fi
 
 if [ "$FAILS" -gt 0 ]; then echo "$FAILS check(s) failed" >&2; exit 1; fi

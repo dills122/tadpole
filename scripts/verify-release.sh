@@ -9,15 +9,18 @@
 #   2 mount      the image mounts read-only at a private mount point (never under /Volumes)
 #   3 layout     Tadpole.app, a link to /Applications, Read Me.txt, and Contents/Helpers with
 #                tadpole, tadpoled and tadpole-git-shim, every program executable
-#   4 version    the file name, the bundle's CFBundleShortVersionString and `tadpole --version`
-#                say the same thing; `-unsigned` in the name matches an ad hoc signature
+#   4 version    the file name and the bundle's CFBundleShortVersionString say the same thing
+#                (read from the files; nothing is run)
 #   5 signature  `codesign --verify --strict` on every Mach-O inside and on the app
 #   6 Developer ID, only when the app is signed: the Authority is Developer ID Application, the
 #                hardened runtime is on, `spctl --assess` accepts the app and the image, and
 #                `stapler validate` accepts both (a ticket is stapled). When the app is not
 #                signed (an ad hoc build) these are SKIP with that reason.
-#   7 smoke      scripts/alpha-smoke.sh against the programs inside the image (copied to a
-#                scratch folder first; the shim is passed under the name `git`). --no-smoke skips it.
+#   7 run        only if every check above passed (a rejected image is never executed):
+#                `tadpole --version` says the same version, then scripts/alpha-smoke.sh against
+#                the programs inside the image (copied to a scratch folder first; the shim is
+#                passed under the name `git`). --no-smoke skips the smoke test. `-unsigned` in the
+#                name must match an ad hoc signature (checked in step 6).
 #
 # Exit status: 0 nothing failed (SKIPs are not failures), 1 something failed, 2 usage.
 # Needs macOS. No network, no installs, no sudo. The image is detached on every exit path.
@@ -31,7 +34,7 @@ SUMS=""
 SMOKE=1
 while [ $# -gt 0 ]; do
     case "$1" in
-        --sums) SUMS="${2:-}"; shift 2 ;;
+        --sums) [ $# -ge 2 ] || { echo "verify-release: --sums needs a file" >&2; exit 2; }; SUMS="$2"; shift 2 ;;
         --no-smoke) SMOKE=0; shift ;;
         -h | --help) sed -n '2,/^set -u/p' "${BASH_SOURCE[0]}" | grep '^#' | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) echo "verify-release: unknown argument: $1 (try --help)" >&2; exit 2 ;;
@@ -102,7 +105,7 @@ done
 [ "$LAYOUT_OK" = 1 ] && pass "layout: app, Applications link, Read Me.txt, three programs in Contents/Helpers"
 if [ ! -d "$APP" ]; then echo "==> $FAILS check(s) failed"; exit 1; fi
 
-# 4. version
+# 4. version (read from the files only; nothing inside the image is run yet)
 PV="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist" 2>/dev/null || true)"
 NV="${NAME#Tadpole-}"; NV="${NV%.dmg}"; NV="${NV%-unsigned}"
 if [ -z "$PV" ]; then
@@ -110,12 +113,7 @@ if [ -z "$PV" ]; then
 elif [ "$PV" != "$NV" ]; then
     fail "version: the file name says $NV but the bundle says $PV"
 else
-    CV="$("$HELP/tadpole" --version 2>/dev/null | head -1 || true)"
-    if [ "$CV" = "tadpole $PV (Tadpole)" ]; then
-        pass "version: name, bundle and tadpole --version all say $PV"
-    else
-        fail "version: the bundle says $PV but tadpole --version says '$CV'"
-    fi
+    pass "version: the file name and the bundle both say $PV"
 fi
 
 # 5. signature on every Mach-O and on the app
@@ -164,22 +162,33 @@ else
     fail "Developer ID: the app is signed, but not by a Developer ID Application certificate"
 fi
 
-# 7. smoke test of the programs inside the image
-if [ "$SMOKE" = 0 ]; then
-    skip "smoke: alpha-smoke.sh skipped (--no-smoke)"
-elif [ "$LAYOUT_OK" = 0 ]; then
-    skip "smoke: skipped, the layout check failed"
+# 7. Run the programs, only when nothing above failed: a rejected image is never executed.
+if [ "$FAILS" -gt 0 ]; then
+    skip "version: tadpole --version was not run: an earlier check failed, so nothing inside the image is executed"
+    skip "smoke: skipped for the same reason"
 else
-    mkdir -p "$D/bin"
-    cp "$HELP/tadpole" "$HELP/tadpoled" "$D/bin/" && cp "$HELP/tadpole-git-shim" "$D/bin/git"
-    # A hand run on a Mac that has Tadpole set up has the live shim folder (~/.tadpole/...) on
-    # PATH; the smoke test would take that shim for the real Git. Leave those entries out.
-    CLEAN_PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v "^${HOME:-/nonexistent}/\.tadpole/" | paste -sd: -)"
-    if PATH="$CLEAN_PATH" "$HERE/scripts/alpha-smoke.sh" --bin-dir "$D/bin" >"$D/smoke.log" 2>&1; then
-        pass "smoke: alpha-smoke.sh passes against the programs in the image"
+    CV="$("$HELP/tadpole" --version 2>/dev/null | head -1 || true)"
+    if [ "$CV" = "tadpole $PV (Tadpole)" ]; then
+        pass "version: tadpole --version says $PV too"
     else
-        fail "smoke: alpha-smoke.sh failed against the programs in the image"
-        tail -15 "$D/smoke.log" | sed 's/^/      /'
+        fail "version: the bundle says $PV but tadpole --version says '$CV'"
+    fi
+    if [ "$SMOKE" = 0 ]; then
+        skip "smoke: alpha-smoke.sh skipped (--no-smoke)"
+    elif [ "$FAILS" -gt 0 ]; then
+        skip "smoke: skipped, tadpole --version did not match"
+    else
+        mkdir -p "$D/bin"
+        cp "$HELP/tadpole" "$HELP/tadpoled" "$D/bin/" && cp "$HELP/tadpole-git-shim" "$D/bin/git"
+        # A hand run on a Mac that has Tadpole set up has the live shim folder (~/.tadpole/...) on
+        # PATH; the smoke test would take that shim for the real Git. Leave those entries out.
+        CLEAN_PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v "^${HOME:-/nonexistent}/\.tadpole/" | paste -sd: -)"
+        if PATH="$CLEAN_PATH" "$HERE/scripts/alpha-smoke.sh" --bin-dir "$D/bin" >"$D/smoke.log" 2>&1; then
+            pass "smoke: alpha-smoke.sh passes against the programs in the image"
+        else
+            fail "smoke: alpha-smoke.sh failed against the programs in the image"
+            tail -15 "$D/smoke.log" | sed 's/^/      /'
+        fi
     fi
 fi
 
