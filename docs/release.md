@@ -210,6 +210,9 @@ With no `predicate-type` and no `sbom-path` the action makes a SLSA build proven
 
 ## 4. Checking a download
 
+How the app itself would find, check and install a new release, and what it needs from the release files (a proposal, nothing here changes): [design/updates.md](design/updates.md).
+
+
 ```sh
 shasum -a 256 -c SHA256SUMS      # in the folder holding the image and SHA256SUMS
 scripts/verify-release.sh Tadpole-<version>.dmg

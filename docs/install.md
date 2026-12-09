@@ -220,6 +220,8 @@ Existing worktrees are untouched.
   9 upgrade-verify done          version 0.0.0 runs, and what was there before is still there
 ```
 
+**Updating from inside the app** is a design proposal, not built: [design/updates.md](design/updates.md) (check, verify, guided install, automatic rollback). Until the owner decides, the steps here are the way.
+
 **Roll back** [measured]:
 
 ```sh
