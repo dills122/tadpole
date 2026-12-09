@@ -28,8 +28,10 @@
 //! 6. Delete the stale old socket file.
 //!
 //! A crash between 2 and 3 leaves the old directory intact and the aside directory in place;
-//! the next start finds the aside directory, treats it as the pre-created target and repeats
-//! from 3. Four invariants hold at every point: state moves atomically; the directories are
+//! the next start finds the aside directory and repeats from 3. If `tadpole service start` has
+//! made the target again in the meantime, its files are folded into the aside directory first
+//! (the live file keeps its name, the earlier one becomes `<name>.previous`): no file of either
+//! set is lost. Four invariants hold at every point: state moves atomically; the directories are
 //! never both populated; a daemon never opens a new empty registry while a non-empty old one
 //! exists; no data is lost.
 
@@ -51,8 +53,6 @@ const ASIDE_DIR: &str = "Tadpole.pre-migrate";
 
 /// Files whose presence means the new per-user directory already holds state.
 const STATE_FILES: [&str; 4] = ["registry.db", "installed_at", "epochs.json", "tadpole.sock"];
-/// Files the CLI and the tray create in the new directory before the daemon runs.
-const PRE_CREATED: [&str; 3] = ["tadpoled.log", "tadpoled.pid", "tray.lock"];
 
 /// Result of looking at one repository's state directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,6 +167,27 @@ fn holds_state(dir: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Move every entry of `new` (a directory that holds no state) into `aside`, then remove `new`.
+/// An entry whose name `aside` already has takes the name; the one that was in `aside` is
+/// renamed to `<name>.previous` (or `.previous.<n>`), so no file of either set is lost.
+fn merge_into_aside(new: &Path, aside: &Path) -> io::Result<()> {
+    for e in fs::read_dir(new)?.flatten() {
+        let name = e.file_name();
+        let target = aside.join(&name);
+        if lstat(&target)?.is_some() {
+            let mut keep = aside.join(format!("{}.previous", name.to_string_lossy()));
+            let mut n = 1;
+            while lstat(&keep)?.is_some() {
+                keep = aside.join(format!("{}.previous.{n}", name.to_string_lossy()));
+                n += 1;
+            }
+            fs::rename(&target, &keep)?;
+        }
+        fs::rename(e.path(), &target)?;
+    }
+    fs::remove_dir(new)
+}
+
 /// Move the old per-user directory to `<app_support>/Tadpole` (see the module docs).
 pub fn migrate_user_dir(app_support: &Path) -> UserDirMove {
     let io_err = |what: &str, e: io::Error| UserDirMove::NeedsAttention(format!("{what}: {e}"));
@@ -211,17 +232,17 @@ pub fn migrate_user_dir(app_support: &Path) -> UserDirMove {
                 }
                 Err(e) => return io_err(&new.display().to_string(), e),
             }
-            // Step 2. Only when there is no aside directory yet: with both, a crashed earlier
-            // attempt left files in the aside one and the new directory is a later arrival.
-            if aside_present {
-                return UserDirMove::NeedsAttention(format!(
-                    "{} and {} both exist next to {}, so nothing was touched",
-                    new.display(),
-                    aside.display(),
-                    old.display()
-                ));
-            }
-            if let Err(e) = fs::rename(&new, &aside) {
+            // Step 2. With an aside directory already there, an earlier attempt died between
+            // steps 2 and 3 and `tadpole service start` has since made the target again: fold
+            // the new files into the aside directory (a file of the same name that the live
+            // process holds open wins, the earlier one is kept as `<name>.previous`), then go on
+            // as if the target were absent.
+            let set_aside = if aside_present {
+                merge_into_aside(&new, &aside)
+            } else {
+                fs::rename(&new, &aside)
+            };
+            if let Err(e) = set_aside {
                 return io_err(&format!("cannot set {} aside", new.display()), e);
             }
         }
@@ -238,17 +259,20 @@ pub fn migrate_user_dir(app_support: &Path) -> UserDirMove {
     }
     // The old daemon is gone (step 1); its socket file is stale.
     let _ = fs::remove_file(new.join(OLD_SOCKET));
-    // Steps 4 and 5.
+    // Steps 4 and 5: everything left in the aside directory moves into the new one unless the
+    // new one already has that name; the aside directory goes only when it is empty.
     if matches!(lstat(&aside), Ok(Some(m)) if m.is_dir()) {
-        for f in PRE_CREATED {
-            let (from, to) = (aside.join(f), new.join(f));
-            if matches!(lstat(&from), Ok(Some(_))) && matches!(lstat(&to), Ok(None)) {
-                if let Err(e) = fs::rename(&from, &to) {
-                    eprintln!(
-                        "tadpoled: cannot move {} into {}: {e}",
-                        from.display(),
-                        new.display()
-                    );
+        if let Ok(entries) = fs::read_dir(&aside) {
+            for e in entries.flatten() {
+                let (from, to) = (e.path(), new.join(e.file_name()));
+                if matches!(lstat(&to), Ok(None)) {
+                    if let Err(e) = fs::rename(&from, &to) {
+                        eprintln!(
+                            "tadpoled: cannot move {} into {}: {e}",
+                            from.display(),
+                            new.display()
+                        );
+                    }
                 }
             }
         }

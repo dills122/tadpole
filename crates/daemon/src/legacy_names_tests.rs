@@ -560,3 +560,55 @@ fn old_state_next_to_no_new_state_is_moved_and_the_marker_written() {
         b"kept"
     );
 }
+
+#[test]
+fn a_crash_between_the_renames_followed_by_the_clis_new_files_still_finishes_and_loses_nothing() {
+    // The real startup path after an interrupted move: the aside directory holds what the
+    // first attempt set aside, `Treepool/` is intact, and `tadpole service start` has made
+    // `Tadpole/` again with a new log, pid file and lock (CR 7.5).
+    let h = Home::new();
+    populate_old_registry(&h.old());
+    let aside = h.app().join("Tadpole.pre-migrate");
+    fs::create_dir_all(&aside).unwrap();
+    fs::write(aside.join("tadpoled.log"), "first attempt").unwrap();
+    fs::write(aside.join("tray.lock"), "").unwrap();
+    fs::create_dir_all(h.new_dir()).unwrap();
+    fs::write(h.new_dir().join("tadpoled.log"), "second attempt").unwrap();
+    fs::write(h.new_dir().join("tadpoled.pid"), "123").unwrap();
+    let live_log = fs::metadata(h.new_dir().join("tadpoled.log"))
+        .unwrap()
+        .ino();
+    let before = registry_dump(&h.old().join("registry.db"));
+
+    // Through the daemon's own start, as `main` runs it.
+    let (listener, _reg) = start(&h.config(), Some(&h.home)).expect("the retry must start");
+    drop(listener);
+
+    assert!(!h.old().exists() && !aside.exists());
+    let log = h.new_dir().join("tadpoled.log");
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "second attempt",
+        "the live file keeps its name"
+    );
+    assert_eq!(
+        fs::metadata(&log).unwrap().ino(),
+        live_log,
+        "same inode: the open descriptor stays valid"
+    );
+    assert_eq!(
+        fs::read_to_string(h.new_dir().join("tadpoled.log.previous")).unwrap(),
+        "first attempt",
+        "the earlier log is kept"
+    );
+    assert_eq!(
+        fs::read_to_string(h.new_dir().join("tadpoled.pid")).unwrap(),
+        "123"
+    );
+    assert!(h.new_dir().join("tray.lock").exists());
+    assert_eq!(
+        registry_dump(&h.new_dir().join("registry.db")),
+        before,
+        "no state lost"
+    );
+}
