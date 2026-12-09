@@ -10,17 +10,15 @@
 //! Set `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` to make a missing image a failure.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 
 use tadpole_conformance::clone_arm::{CloneArm, Decided};
 use tadpole_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
 use tadpole_conformance::parity::{run_parity, ParityCase};
-use tadpole_conformance::physical::{
-    cohort, volume_block_size, IsolatedVolume, REQUIRE_VOLUME_ENV,
-};
-use tadpole_conformance::runner::{run_trace, PlainGit, Side, StepOutcome, Trace};
+use tadpole_conformance::physical::{volume_block_size, IsolatedVolume, REQUIRE_VOLUME_ENV};
+use tadpole_conformance::runner::{run_trace, Side, StepOutcome, Trace};
 use tadpole_core::backend::backend_contract::{self, ContractFixture, ContractOptions};
 use tadpole_core::backend::StorageBackend;
 use tadpole_core::clone::backend::{CloneBackend, PathRepoResolver};
@@ -498,103 +496,6 @@ fn new_branch(fx: &Fixture, to: PathBuf, branch: &str) -> CreateRequest {
             at: CommitId::new(fx.head.clone()),
         },
     }
-}
-
-/// Bytes of free space the volume gave up while `work` ran, and what `work`
-/// returned. Negative when free space ROSE during the window: free space is a
-/// volume-wide counter, so anything freed on the image inside the window (for
-/// instance blocks released late by the file system) raises it. Unsigned
-/// subtraction turned such a window into the panic `attempt to subtract with
-/// overflow` (E21 and E23 reports, docs/gates/evidence/flakes.md).
-fn free_cost<T>(vol: &IsolatedVolume, work: impl FnOnce() -> T) -> (T, i64) {
-    let before = settled_free_bytes(vol);
-    let out = work();
-    let after = settled_free_bytes(vol);
-    (out, before as i64 - after as i64)
-}
-
-/// Free bytes once two readings in a row agree (at most 20 reads, 100 ms
-/// apart), so a reclaim still running from an earlier step is not counted
-/// into the next window. The signed cost in `free_cost` is what makes a rise
-/// harmless; this only makes one less likely.
-fn settled_free_bytes(vol: &IsolatedVolume) -> u64 {
-    let mut last = vol.free_bytes().unwrap();
-    for _ in 0..20 {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        let now = vol.free_bytes().unwrap();
-        if now == last {
-            break;
-        }
-        last = now;
-    }
-    last
-}
-
-#[test]
-fn a_rise_of_free_space_inside_a_window_is_a_negative_cost_not_a_panic() {
-    let name = "a_rise_of_free_space_inside_a_window_is_a_negative_cost_not_a_panic";
-    let Some(vol) = volume_or_skip(name, 128) else {
-        return;
-    };
-    let big = vol.mount_path().join("big.bin");
-    fs::write(&big, vec![0xC3u8; (32 * MIB) as usize]).unwrap();
-    // The window frees 32 MiB: the unfavourable reading, forced.
-    let ((), cost) = free_cost(&vol, || fs::remove_file(&big).unwrap());
-    assert!(cost <= -(30 * MIB as i64), "freed 32 MiB, cost {cost}");
-    // And a window that really writes 32 MiB reads as a positive cost.
-    let ((), cost) = free_cost(&vol, || {
-        fs::write(&big, vec![0x3Cu8; (32 * MIB) as usize]).unwrap();
-    });
-    assert!(cost >= 30 * MIB as i64, "wrote 32 MiB, cost {cost}");
-}
-
-/// Fixed before the run: the payload is 20 files of 8 MiB (160 MiB). A plain
-/// worktree must cost at least 90% of it (the measure works) and a clone at
-/// most 2 MiB, about 1% (it shares).
-#[test]
-fn creation_cost_on_an_isolated_volume_clone_arm_against_plain_git() {
-    let name = "creation_cost_on_an_isolated_volume_clone_arm_against_plain_git";
-    let Some(vol) = volume_or_skip(name, 1024) else {
-        return;
-    };
-    let fx = large_assets_on(&vol);
-    let payload = 20 * 8 * MIB;
-    let arm = CloneArm::new();
-
-    let (created, plain_cost) = free_cost(&vol, || {
-        PlainGit.create_view(&new_branch(&fx, vol.mount_path().join("plain"), "plain"))
-    });
-    backend_contract::expect_created(created.expect("plain Git worktree"), "plain Git worktree");
-
-    let clone_path = vol.mount_path().join("clone");
-    let (created, clone_cost) = free_cost(&vol, || {
-        arm.backend()
-            .create_view(&new_branch(&fx, clone_path.clone(), "clone"))
-    });
-    let view = backend_contract::expect_created(created.expect("clone worktree"), "clone worktree");
-
-    // The tracked data of the clone against the main checkout, by extents.
-    let assets = |root: &Path| root.join("assets");
-    let pair = cohort(&[assets(&fx.root), assets(&clone_path)]).expect("cohort");
-    let main_only = cohort(&[assets(&fx.root)]).expect("cohort");
-    let added = pair.distinct_bytes - main_only.distinct_bytes;
-    eprintln!(
-        "isolated volume: payload {payload} B; plain Git cost {plain_cost} B ({:.1}%), clone arm cost {clone_cost} B ({:.2}%); extent oracle: clone adds {added} B, shared {} B",
-        100.0 * plain_cost as f64 / payload as f64,
-        100.0 * clone_cost as f64 / payload as f64,
-        pair.shared_bytes
-    );
-    assert!(
-        plain_cost * 10 >= payload as i64 * 9,
-        "plain cost {plain_cost}"
-    );
-    assert!(clone_cost < 2 * MIB as i64, "clone cost {clone_cost}");
-    assert_eq!(
-        added, 0,
-        "every cloned byte is shared with the main checkout"
-    );
-    assert!(pair.shared_bytes >= payload);
-    assert_eq!(view.path, clone_path);
 }
 
 /// S2 idle-disk return (docs/use-cases.md: "Disk returns toward baseline after

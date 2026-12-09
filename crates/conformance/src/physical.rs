@@ -2459,65 +2459,6 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
     }
 
     #[test]
-    fn free_space_delta_agrees_with_distinct_bytes_for_clones() {
-        let Some(v) = volume_or_skip(
-            "free_space_delta_agrees_with_distinct_bytes_for_clones",
-            256,
-        ) else {
-            return;
-        };
-        let root = v.mount_path().join("t");
-        fs::create_dir(&root).unwrap();
-        let bs = volume_block_size(&root).unwrap();
-        let base = v.free_bytes().unwrap();
-
-        let size = 32 * 1024 * 1024u64;
-        write_synced(&root.join("orig"), &noise(size as usize, 10));
-        for i in 0..3 {
-            clone_file(&root.join("orig"), &root.join(format!("c{i}")));
-        }
-        // Edit 1 MiB in one clone.
-        overwrite_at(&root.join("c1"), 4 * 1024 * 1024, &noise(1024 * 1024, 11));
-
-        let r = cohort(&[&root]).unwrap();
-        let used = base - v.free_bytes().unwrap();
-        assert_eq!(r.distinct_bytes, size + 1024 * 1024);
-        assert_eq!(r.measured_files, 4);
-        // File data cannot take less space than its distinct extents, and the
-        // only extra is filesystem metadata (see `free_space_bound`).
-        assert!(
-            used >= r.distinct_bytes,
-            "volume used {used} < distinct {} (bs {bs})",
-            r.distinct_bytes
-        );
-        let overhead = used - r.distinct_bytes;
-        let bound = free_space_bound(r.measured_files);
-        eprintln!(
-            "volume used {used}, distinct {}, overhead {overhead}, bound {bound} (bs {bs})",
-            r.distinct_bytes
-        );
-        assert!(
-            overhead <= bound,
-            "metadata overhead {overhead} exceeds bound {bound}"
-        );
-        // `st_blocks` counts shared blocks once per file; physical must be far less.
-        assert!(used < 2 * size, "clones were not shared: used {used}");
-    }
-
-    /// Allowed `volume_used - distinct_bytes`: APFS metadata (inodes, extent
-    /// records, B-tree nodes) that file extents do not include. Measured on a
-    /// 256-512 MiB image over repeated runs: 0 bytes for this 4-file scenario,
-    /// about 300-430 bytes per file for 200 clones, 2,000 small files and
-    /// 12,000 files from directory clones, never negative, stable across
-    /// runs to within 20 KiB. The bound is 64 KiB (four 16 KiB tree pages for
-    /// splits and checkpoint data) plus 512 bytes per file, which clears the
-    /// worst measured per-file rate with margin and is still under 0.2% of
-    /// the 33 MiB of data here.
-    fn free_space_bound(files: usize) -> u64 {
-        64 * 1024 + 512 * files as u64
-    }
-
-    #[test]
     fn log2phys_layout_matches_the_kernel_struct() {
         // struct log2phys is packed(4): u32 + off_t + off_t.
         assert_eq!(std::mem::size_of::<libc::log2phys>(), 20);

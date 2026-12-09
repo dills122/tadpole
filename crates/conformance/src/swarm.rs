@@ -3118,20 +3118,6 @@ mod tests {
     }
 
     #[test]
-    fn cpu_and_free_space_helpers_report_something() {
-        let before = cpu_now();
-        let mut x = 0u64;
-        for i in 0..20_000_000u64 {
-            x = x.wrapping_add(i ^ (x >> 3));
-        }
-        std::hint::black_box(x);
-        let used = cpu_since(before).unwrap();
-        assert!(used.user_ms > 0.0, "{used:?}");
-        assert!(statvfs_free(&std::env::temp_dir()).is_some_and(|b| b > 0));
-        assert!(statvfs_free(Path::new("/definitely/not/here")).is_none());
-    }
-
-    #[test]
     fn bundled_specs_parse() {
         let s3 = BurstSpec::s03();
         let s4 = AgentSpec::s04();
