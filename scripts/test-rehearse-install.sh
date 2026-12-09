@@ -26,6 +26,11 @@ if [ "$(uname -s)" != "Darwin" ]; then echo "SKIP: needs macOS"; exit 0; fi
 
 [ -x "$REHEARSE" ] && ok "the script exists and is executable" || bad "the script exists and is executable"
 
+# The scratch folder a run used, read from its own output ("Rehearsing on <folder>/home ...").
+# Checked with `[ -e path ]` on that exact path, not with a search of /tmp: /tmp is a symlink to
+# /private/tmp, and a BSD `find /tmp` does not follow it, so such a search would always find nothing.
+scratch_of() { sed -n 's|^==> Rehearsing on \(.*\)/home .*|\1|p' "$1" | head -1; }
+
 # 1. Refusals.
 if "$REHEARSE" --scratch-root "$ROOT" --bin-dir "$D" >"$D/o1" 2>&1; then bad "a scratch root inside a Git work tree is refused"; else ok "a scratch root inside a Git work tree is refused"; fi
 if "$REHEARSE" --scratch-root "$D/none" --bin-dir "$D" >"$D/o2" 2>&1; then bad "a scratch root that does not exist is refused"; else ok "a scratch root that does not exist is refused"; fi
@@ -40,7 +45,13 @@ mkdir -p "$D/stubs"
 for f in tadpole tadpoled git; do printf '#!/bin/sh\nexit 0\n' > "$D/stubs/$f"; chmod 755 "$D/stubs/$f"; done
 "$REHEARSE" --bin-dir "$D/stubs" >"$D/stub.log" 2>&1; rc=$?
 if [ "$rc" = 1 ] && grep -q '^  FAIL ' "$D/stub.log"; then ok "programs that do nothing fail the rehearsal (exit 1, FAIL in the table)"; else bad "programs that do nothing fail the rehearsal (exit $rc)"; tail -15 "$D/stub.log" >&2; fi
-if [ "$(find /tmp -maxdepth 1 -name 'tadpole-rehearse.*' 2>/dev/null | wc -l | tr -d ' ')" = 0 ]; then ok "and the scratch folder is removed after a failure"; else bad "and the scratch folder is removed after a failure"; fi
+S="$(scratch_of "$D/stub.log")"
+if [ -n "$S" ] && [ ! -e "$S" ]; then ok "and the scratch folder is removed after a failure"; else bad "and the scratch folder is removed after a failure (${S:-no scratch folder named in the output})"; fi
+# The check above must be able to fail: with --keep the folder stays, and the same test sees it.
+"$REHEARSE" --bin-dir "$D/stubs" --keep >"$D/keep.log" 2>&1
+K="$(scratch_of "$D/keep.log")"
+if [ -n "$K" ] && [ -d "$K" ]; then ok "with --keep the folder stays, so the removal check can see a leftover"; else bad "with --keep the folder stays, so the removal check can see a leftover"; fi
+[ -n "$K" ] && safe_rm_rf "$K"
 
 # 2. The text of the script never reaches launchd.
 if grep -nE -- '--login-service|--login-app|install-login|service install' "$REHEARSE" | grep -v '^[0-9]*:#' | grep -q .; then bad "the script never starts a login agent"; else ok "the script never starts a login agent"; fi
@@ -52,8 +63,8 @@ if [ -x "$BIN/tadpole" ] && [ -x "$BIN/tadpoled" ] && [ -x "$BIN/git" ]; then
     if "$REHEARSE" --bin-dir "$BIN" >"$D/full.log" 2>&1; then ok "a full rehearsal exits 0"; else bad "a full rehearsal exits 0"; tail -40 "$D/full.log" >&2; fi
     if grep -q '^  *FAIL ' "$D/full.log"; then bad "the table has no FAIL"; grep '^  *FAIL ' "$D/full.log" >&2; else ok "the table has no FAIL"; fi
     if grep -q '^  *PASS ' "$D/full.log"; then ok "the table lists PASS steps"; else bad "the table lists PASS steps"; fi
-    left="$(find /tmp -maxdepth 1 -name 'tadpole-rehearse.*' 2>/dev/null | wc -l | tr -d ' ')"
-    if [ "$left" = 0 ]; then ok "the scratch folder is removed"; else bad "the scratch folder is removed ($left left in /tmp)"; fi
+    S="$(scratch_of "$D/full.log")"
+    if [ -n "$S" ] && [ ! -e "$S" ]; then ok "the scratch folder is removed"; else bad "the scratch folder is removed (${S:-no scratch folder named in the output})"; fi
     if pgrep -f 'tadpole-rehearse\.' >/dev/null 2>&1; then bad "no program from the rehearsal is left running"; else ok "no program from the rehearsal is left running"; fi
 else
     echo "SKIP: full rehearsal: no built programs in $BIN (cargo build --release -p tadpole-cli -p tadpole-daemon -p tadpole-git-shim, or set TADPOLE_BIN_DIR)"
