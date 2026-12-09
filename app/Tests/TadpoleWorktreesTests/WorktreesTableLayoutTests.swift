@@ -59,6 +59,21 @@ final class WorktreesTableLayoutTests: XCTestCase {
                                  "columns \(tableView.frame.width) pt wider than the pane \(scroll.contentView.bounds.width)")
     }
 
+    /// Review of #329: the search-focus mirror is rewritten when the view appears and cleared when it goes, so it
+    /// cannot stay true after the field was left without a focus change.
+    func testTheSearchFocusMirrorFollowsTheView() throws {
+        let rows = try golden().map { WorktreeTableRow.make($0) }
+        let stale = state(rows)
+        stale.searchFieldFocused = true  // left over from an earlier visit
+        let h = host(stale, width: 880)
+        XCTAssertFalse(stale.searchFieldFocused, "the field is not focused in the new view")
+        stale.searchFieldFocused = true
+        h.removeFromSuperview()
+        (h.window)?.contentView = NSView()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertFalse(stale.searchFieldFocused, "cleared when the view goes away")
+    }
+
     func testTheTableIsOneScrollAreaOfItsOwnAndItsHeaderNamesEveryColumn() throws {
         let h = host(state(try golden().map { WorktreeTableRow.make($0) }), width: 880)
         let tableView = try XCTUnwrap(all(NSTableView.self, in: h).first)
