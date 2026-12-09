@@ -281,11 +281,6 @@ fn conf_pin(text: &str) -> Option<String> {
 impl Shim {
     fn plan(ctx: &Ctx<'_>) -> Result<ShimPlan, Problem> {
         let from = source_dir(ctx)?;
-        let source = SHIM_SOURCES
-            .iter()
-            .map(|n| from.join(n))
-            .find(|p| is_executable_file(p))
-            .ok_or_else(|| missing_source(&from, "Git shim (`tadpole-git-shim`)"))?;
         let dir = ctx
             .install_dir()
             .ok_or_else(|| {
@@ -295,6 +290,18 @@ impl Shim {
                 )
             })?
             .join("shimbin");
+        // The shim next to the programs, else (a repeat run from `~/.tadpole/bin`, which holds
+        // no shim) the one setup itself placed: recorded, and still byte for byte as recorded.
+        let installed = dir.join("git");
+        let placed_by_setup = is_executable_file(&installed)
+            && sha_of(&installed).is_some()
+            && recorded_sha(ctx, &installed) == sha_of(&installed).as_deref();
+        let source = SHIM_SOURCES
+            .iter()
+            .map(|n| from.join(n))
+            .find(|p| is_executable_file(p))
+            .or_else(|| placed_by_setup.then(|| installed.clone()))
+            .ok_or_else(|| missing_source(&from, "Git shim (`tadpole-git-shim`)"))?;
         let shim = dir.join("git");
         check_target(ctx, &shim)?;
         let conf = dir.join("git-shim.conf");

@@ -1438,3 +1438,37 @@ fn the_real_wiring_writes_an_agent_that_runs_the_installed_copy_not_the_bundle()
     services.uninstall_agent().unwrap();
     assert!(!services.agent_runs(&installed));
 }
+
+#[test]
+fn a_repeat_run_from_the_installed_program_is_done_not_refused() {
+    // Review of #408: after the first run, a plain `tadpole setup` runs from ~/.tadpole/bin,
+    // which holds `tadpole` and `tadpoled` but no shim. The shim already installed is the source.
+    let s = scratch();
+    let host = Fake::good();
+    let mut c = ctx(&s, &host);
+    assert_eq!(setup_run(&mut c, yes()).code, exit::OK);
+    let mut c = ctx(&s, &host);
+    c.exe_dir = Some(s.home.path().join(".tadpole/bin"));
+    let again = setup_run(&mut c, yes());
+    assert_eq!(again.code, exit::OK, "{}", again.text);
+    assert_eq!(status_of(&again, "binaries"), "already_done");
+    assert_eq!(status_of(&again, "shim"), "already_done");
+    assert!(again.text.contains("Nothing to do"), "{}", again.text);
+    // Adding something later from the installed program works too.
+    let mut c = ctx(&s, &host);
+    c.exe_dir = Some(s.home.path().join(".tadpole/bin"));
+    c.flags.login_service = true;
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(status_of(&out, "service-login"), "done");
+    // A shim that setup did not place (no matching record) is never used as the source.
+    std::fs::write(
+        s.home.path().join(".tadpole/shimbin/git"),
+        "#!/bin/sh\n# changed by hand\n",
+    )
+    .unwrap();
+    let mut c = ctx(&s, &host);
+    c.exe_dir = Some(s.home.path().join(".tadpole/bin"));
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+}
