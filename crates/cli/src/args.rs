@@ -415,13 +415,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             "--yes" | "-y" => yes = true,
             "--paths" => paths = true,
             "--add-path-line" | "--login-service" | "--login-app" | "--no-service"
-            | "--self-test" | "--rollback" => {
+            | "--self-test" | "--rollback" | "--keep-app" => {
                 let (name, slot): (&'static str, &mut bool) = match arg.as_str() {
                     "--add-path-line" => ("--add-path-line", &mut setup.add_path_line),
                     "--login-service" => ("--login-service", &mut setup.login_service),
                     "--login-app" => ("--login-app", &mut setup.login_app),
                     "--self-test" => ("--self-test", &mut setup.self_test),
                     "--rollback" => ("--rollback", &mut setup.rollback),
+                    "--keep-app" => ("--keep-app", &mut setup.keep_app),
                     _ => ("--no-service", &mut setup.no_service),
                 };
                 *slot = true;
@@ -952,6 +953,24 @@ mod tests {
         );
         assert_eq!(p(&["coverage"]).unwrap().command, Command::Coverage);
         assert!(p(&["coverage", "x"]).is_err());
+    }
+
+    #[test]
+    fn keep_app_is_a_setup_flag_and_is_refused_on_any_other_command() {
+        // #435: the app that starts setup itself must not be asked to quit.
+        let Command::Setup { flags, .. } = p(&["setup", "--keep-app"]).unwrap().command else {
+            panic!("not `setup`");
+        };
+        assert!(flags.keep_app);
+        let Command::Setup { flags, .. } = p(&["setup"]).unwrap().command else {
+            panic!("not `setup`");
+        };
+        assert!(!flags.keep_app, "off unless it is given");
+        let err = p(&["status", "--keep-app"]).unwrap_err().human();
+        assert!(
+            err.contains("`--keep-app` does not apply to `status`"),
+            "{err}"
+        );
     }
 
     #[test]
