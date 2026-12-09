@@ -35,7 +35,8 @@ The short version for release day. Everything needed is in your own keychain; no
 xcrun notarytool store-credentials "tadpole-notary" --key /path/to/AuthKey_KEYID.p8 --key-id KEYID --issuer ISSUER-UUID
 
 # 2. Release day: first merge the release changes and check CI on main is green. Then tag main yourself
-#    (nothing else checks this on the Mac route), and build from a clean checkout of that tag
+#    (check first so you do not push a bad tag; --publish-draft refuses one that is not on main or has no green CI),
+#    and build from a clean checkout of that tag
 git checkout main && git pull && git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1
 git checkout v0.1.0-alpha.1
 scripts/release-local.sh --dry-run          # optional: checks everything, changes nothing
