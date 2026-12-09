@@ -159,6 +159,7 @@ It is the only edit to a file the user owns outside `~/.tadpole`, so it is the m
 - **Preview and consent.** The file path, the exact line and "this is the only change to your shell files; `tadpole uninstall` removes exactly this line" are shown before the question. The default answer is no.
 - **Exact removal.** The manifest stores the file and the full line. Uninstall removes only a line that is still identical; if the user edited it, uninstall says where it is and leaves it. A file that is a symbolic link is edited only after its target is shown and confirmed.
 - **What the line cannot do:** it does not reach apps started from the Dock or by launchd, which do not read shell files. That is why [section 3.3](#33-the-agent-heavy-power-user) and the troubleshooting list say so, and why doctor reports per-launcher coverage.
+- **Per-program wiring (proposal, 2026-12-09):** [launcher-setup.md](launcher-setup.md) designs how Tadpole detects each agent program and wires, tests and undoes it, reusing this one line. Measured there: Orchestrator's daemon already has the shim folder first on its PATH, although the app itself has a system-only PATH; the cause is inferred, not confirmed.
 
 ### 5.4 The first-run screen in the app
 
