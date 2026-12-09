@@ -72,8 +72,8 @@
 //! [`IdlePolicy::IgnoreUnreadableOtherUidOrSystem`] (the system-executable allow-list
 //! only), **only for a worktree that otherwise passes every gate**: merge included and the
 //! branch advanced (ancestry against the repository's remote default, or the upstream-gone
-//! evidence), quiet for at least the configured `inactivity_days` (the 30-day default is
-//! unchanged), local state clean, not locked, not the primary worktree. A readable process
+//! evidence), quiet for at least the configured `inactivity_days` (the 14-day default since
+//! 2026-12-08, #166), local state clean, not locked, not the primary worktree. A readable process
 //! with its working directory or an open file inside still blocks, and so does an
 //! unreadable process of the caller's own uid that is not under the allow-list (still
 //! Unknown). A worktree failing any gate keeps the strict result and the relaxed question
@@ -99,7 +99,7 @@
 //! (`SYSTEM_EXE_PREFIXES` in `tadpole_core::clone::idle`: `/System`, `/usr` except
 //! `/usr/local`, `/sbin`, `/bin`, `/Library/Apple`); a permission-refused path held by such
 //! a system process is ignored the same way. If that path cannot be read or is anywhere
-//! else, the refusal blocks. Any other failure also blocks. The 30-day
+//! else, the refusal blocks. Any other failure also blocks. The 14-day
 //! inactivity and the merge checks are **not** required on this path. It is never taken by a
 //! remover without the exception ([`Preview::clean_settled`] is then always false), so
 //! `cleanup.*` keeps its rules. A dirty worktree, or one with commits at risk, keeps the
@@ -923,7 +923,7 @@ mod tests {
 
     const T0: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
-    /// Long enough ago to pass the 30-day default.
+    /// Long enough ago to pass the 14-day default.
     const QUIET: Option<i64> = Some(T0 - 40 * DAY);
 
     struct Fx {

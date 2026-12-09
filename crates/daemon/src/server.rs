@@ -611,12 +611,12 @@ fn validate_repo_patch(v: &Value) -> Result<RepoPatch, RpcError> {
 // Settings defaults
 // ---------------------------------------------------------------------------
 
-/// App settings and their defaults. Inactivity 30 days [S49] and low-space `warn` [S43]
+/// App settings and their defaults. Inactivity 14 days (was 30 [S49]; owner decision 2026-12-08, #166) and low-space `warn` [S43]
 /// are owner decisions. `launch_at_login` defaults to off so the daemon never creates a
 /// login item on its own. Notification defaults follow the golden files.
 fn app_defaults() -> [(&'static str, Value); 4] {
     [
-        ("inactivity_days", json!(30)),
+        ("inactivity_days", json!(14)),
         ("launch_at_login", json!(false)),
         (
             "notifications",
