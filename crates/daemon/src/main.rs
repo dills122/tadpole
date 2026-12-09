@@ -170,6 +170,8 @@ fn run(config: Config, home: Option<PathBuf>) -> Result<(), String> {
     // The reconcile loop and the spool watcher: worktrees the shim makes show up without
     // a pause and resume, and coverage is settled.
     server.start_live(config.live, tadpole_core::git::Git::new());
+    // Make the first look of every worktree now, so the first screen finds them done.
+    server.prewarm_looks();
     Arc::new(server).serve(listener);
     Ok(())
 }

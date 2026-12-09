@@ -1086,6 +1086,31 @@ impl Server {
         }
     }
 
+    /// Queue the first look of every worktree of every repository, in the background. Run
+    /// once when the daemon starts serving, so the first screen to ask finds the looks done
+    /// or under way instead of waiting for them. Takes the registry only to read, and makes
+    /// no look itself.
+    pub fn prewarm_looks(&self) {
+        let work: Vec<_> = {
+            let reg = self.registry();
+            let Ok(repos) = reg.repos() else { return };
+            repos
+                .into_iter()
+                .filter(|r| Self::untouchable(r).is_none())
+                .filter_map(|r| {
+                    let settings = Self::removal_settings(&reg, &r).ok()?;
+                    let rows = reg.worktrees(&r.id).ok()?;
+                    Some((r, settings, rows))
+                })
+                .collect()
+        };
+        for (repo, settings, rows) in &work {
+            for w in rows {
+                self.queue_look(repo, w, settings);
+            }
+        }
+    }
+
     /// How many of a repository's worktrees `worktrees.list` shows as `needs_review` and as
     /// `ready_to_remove` (the `repos.list` counts, issue #202). Each worktree gets the
     /// list's own look, through the same short-lived cache, so a repository row and the
