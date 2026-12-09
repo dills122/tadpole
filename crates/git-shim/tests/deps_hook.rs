@@ -491,7 +491,7 @@ impl Side {
             Form::Origin => args.extend(v(&["-b", &n, &wt, "origin/main"])),
             Form::Detached => args.extend(v(&["--detach", &wt, "HEAD"])),
             Form::Auto => args.push(wt),
-            Form::Locked => args.extend(v(&["--lock", "--detach", &wt, "HEAD"])),
+            Form::Unsupported => args.extend(v(&["--guess-remote", "--detach", &wt, "HEAD"])),
         }
         args
     }
@@ -643,8 +643,8 @@ enum Form {
     Origin,
     Detached,
     Auto,
-    /// `--lock`: a form the shim leaves to plain Git.
-    Locked,
+    /// `--guess-remote`: a flag the shim leaves to plain Git.
+    Unsupported,
 }
 
 /// The twin: `on` has the `deps-share` marker, `off` does not. Both are enabled.
@@ -964,7 +964,7 @@ fn the_hook_never_runs_for_passthrough_delegate_declined_or_failed() {
 
     // Passthrough: a form the parser leaves to Git.
     let twin = Twin::new(OK);
-    let out = twin.add_equal_real(Form::Locked, "locked");
+    let out = twin.add_equal_real(Form::Unsupported, "locked");
     assert_eq!(out.code, Some(0));
     never_ran(&twin.on, "unsupported form");
 

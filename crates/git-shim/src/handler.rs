@@ -29,7 +29,8 @@
 //!
 //! # What is handled, what passes through
 //!
-//! Handled: the forms the parser admits (`-b <branch> <path> [<commit>]`,
+//! Handled: the forms the parser admits, with `-q`, `--lock [--reason]` and
+//! `--track` (`-b <branch> <path> [<commit>]`,
 //! `--detach <path> [<commit>]` and `<path>`; the commit-ish may be a
 //! remote-tracking branch, see below), when the clone backend's own eligibility says
 //! yes. Passed through, nothing changed:
@@ -44,7 +45,7 @@
 //!   other than unset, `true`,
 //!   `always`, `false` or `simple`, any `branch.autoSetupRebase`, tracking
 //!   settings already present for the new branch name, or a Git older than
-//!   [`MIN_TRACKING_WORDING_GIT`]. (`--track` and `--no-track` are never parsed.)
+//!   [`MIN_TRACKING_WORDING_GIT`]. (`--track` is taken only where Git already tracks, see [`tracks_by_default`]; `--no-track` is never parsed.)
 //!   For a remote-tracking start point outside those, the clone backend gives
 //!   Git the start point as typed, so Git writes `branch.<new>.remote`,
 //!   `branch.<new>.merge` and the branch reflog itself; the shim then prints
@@ -240,6 +241,74 @@ impl<'a> Rec<'a> {
     }
 }
 
+/// Whether `branch.autoSetupMerge` leaves Git tracking a remote-tracking start
+/// point without `--track`: unset, `true` or `always`.
+fn tracks_by_default(ctx: &Context, dir: &Path) -> bool {
+    let mut cmd = git_read(ctx, dir);
+    cmd.args(["config", "--get", "branch.autoSetupMerge"]);
+    match run_read(ctx, cmd) {
+        Some((Some(1), _)) => true,
+        Some((Some(0), value)) => matches!(
+            value.strip_suffix(b"\n").unwrap_or(&value),
+            b"true" | b"always"
+        ),
+        _ => false,
+    }
+}
+
+/// Whether a configured remote's fetch refspec maps `refs/remotes/<short>`.
+/// Git ties explicit `--track` to that: for a remote-tracking ref nothing
+/// fetches into, `--track` is a fatal error where the default just skips
+/// tracking. Any refspec this does not understand (negative, several `*`)
+/// counts as "not mapped" (a negative refspec anywhere vetoes all), so plain Git decides.
+fn remote_maps(ctx: &Context, dir: &Path, short: &str) -> bool {
+    let mut cmd = git_read(ctx, dir);
+    cmd.args(["config", "--get-regexp", r"^remote\..*\.fetch$"]);
+    let Some((Some(0), out)) = run_read(ctx, cmd) else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&out);
+    let spec_of = |line: &str| line.split_once(' ').map(|(_, spec)| spec.to_owned());
+    // A negative refspec can exclude a ref a positive one maps; Git checks them
+    // together, and so would have to this, so any one is plain Git's.
+    if text
+        .lines()
+        .filter_map(spec_of)
+        .any(|spec| spec.starts_with('^'))
+    {
+        return false;
+    }
+    let full = format!("refs/remotes/{short}");
+    text.lines().any(|line| {
+        let Some((_, spec)) = line.split_once(' ') else {
+            return false;
+        };
+        let spec = spec.strip_prefix('+').unwrap_or(spec);
+        let Some((_, dst)) = spec.split_once(':') else {
+            return false;
+        };
+        match dst.matches('*').count() {
+            0 => dst == full,
+            1 => {
+                let (pre, post) = dst.split_once('*').unwrap_or((dst, ""));
+                full.len() >= pre.len() + post.len()
+                    && full.starts_with(pre)
+                    && full.ends_with(post)
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Locks `path` with the reason Git uses for `--lock` when none is given.
+fn lock_worktree(ctx: &Context, dir: &Path, path: &Path, reason: Option<&OsStr>) -> bool {
+    let mut cmd = git_read(ctx, dir);
+    cmd.args(["worktree", "lock", "--reason"])
+        .arg(reason.unwrap_or_else(|| OsStr::new("added with --lock")))
+        .arg(path);
+    matches!(run_read(ctx, cmd), Some((Some(0), _)))
+}
+
 /// `Some(exit status)` when this process finished the request, `None` to pass
 /// through. Nothing is changed before a `None`.
 fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
@@ -323,6 +392,20 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
             None => return rec.decline("tracking_unknown"),
         }
     }
+    // `--track` equals the default only where Git already tracks a remote-tracking
+    // start point that a remote's fetch refspec maps; anywhere else (a local
+    // branch, an object id, `simple`, `false`, a ref nothing fetches) it changes what Git does, and plain Git does it.
+    if add.track {
+        let ok = match &tracking {
+            Tracking::Remote { short } => {
+                tracks_by_default(ctx, &dir) && remote_maps(ctx, &dir, short)
+            }
+            _ => false,
+        };
+        if !ok {
+            return rec.decline("track_flag");
+        }
+    }
     let req = CreateRequest {
         repo: RepoId::new(common.to_string_lossy()),
         worktree_path: worktree_path.clone(),
@@ -389,7 +472,20 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
                 }
                 _ => None,
             };
-            announce(ctx, &dir, &commit, branch.as_deref(), tracked);
+            if !add.quiet {
+                announce(ctx, &dir, &commit, branch.as_deref(), tracked);
+            }
+            // `--lock`: Git writes the lock file during the add; `worktree lock`
+            // writes the same file once the worktree is in place.
+            if let Some(reason) = &add.lock {
+                if !lock_worktree(ctx, &dir, &worktree_path, reason.as_deref()) {
+                    eprintln!(
+                        "fatal: could not lock the worktree '{}'",
+                        Path::new(&add.path).display()
+                    );
+                    return Some(EXIT_FATAL);
+                }
+            }
             // Git runs `post-checkout` after its own lines; a failing hook keeps the
             // worktree and gives the add its status.
             if let Some(file) = &hook {
