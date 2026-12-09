@@ -345,6 +345,21 @@ final class CleanupSizePollTests: XCTestCase {
         m.stop()
     }
 
+    /// #260: the estimate line of a row says "Measuring…" in the same word as the size, then "unknown" once the app gives up.
+    func testTheReclaimLineSaysMeasuringWhileTheSizeDoes() async throws {
+        let p = try FakePerformer(candidates: .success(try unmeasured()))
+        let m = CleanupModel(repoId: nil, performer: p, pollInterval: .seconds(600), maxPolls: 3)
+        await m.refresh()
+        let row = m.presentation.groups[0].rows[0]
+        XCTAssertEqual(row.sizeText, "Measuring…")
+        XCTAssertEqual(row.reclaimText, "Measuring…")
+        m.stop()
+        let given = CleanupModel(repoId: nil, performer: p, pollInterval: .seconds(600), maxPolls: 0)
+        await given.refresh()
+        XCTAssertEqual(given.presentation.groups[0].rows[0].reclaimText, "unknown")
+        given.stop()
+    }
+
     func testMeasuredRowsAreNotPolled() async throws {
         let p = try FakePerformer()
         let m = CleanupModel(repoId: nil, performer: p, pollInterval: .milliseconds(5), maxPolls: 3)

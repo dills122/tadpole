@@ -29,6 +29,8 @@ public final class ReposModel {
     public private(set) var hasLoaded = false
     /// Set when the last refresh failed. The previous presentation stays on screen.
     public private(set) var loadError: String?
+    /// Technical text behind `loadError`, shown only behind a Details control.
+    public private(set) var loadErrorDetails: String?
 
     /// The action waiting for the user's yes or no. Nothing is sent until `confirmPending()`.
     public private(set) var pending: RepoAction?
@@ -109,8 +111,10 @@ public final class ReposModel {
             presentation = ReposPresentation.make(list: loaded.list, attention: loaded.attention)
             hasLoaded = true
             loadError = nil
+            loadErrorDetails = nil
         } catch {
             loadError = RepoActionWording.failure(error)
+            loadErrorDetails = RepoActionWording.developerDetails(error)
         }
     }
 

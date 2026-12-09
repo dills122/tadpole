@@ -15,6 +15,8 @@ public final class WorktreesModel {
     public private(set) var hasLoaded = false
     /// Set when the last refresh failed. The previous list stays on screen.
     public private(set) var loadError: String?
+    /// Technical text behind `loadError`, shown only behind a Details control.
+    public private(set) var loadErrorDetails: String?
 
     @ObservationIgnored private let source: WorktreesSource
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -49,9 +51,11 @@ public final class WorktreesModel {
             table.setRows(worktrees.map { WorktreeTableRow.make($0, measuringGivenUp: polls >= maxPolls) })
             hasLoaded = true
             loadError = nil
+            loadErrorDetails = nil
             scheduleMeasuringPoll()
         } catch {
             loadError = RepoActionWording.failure(error)
+            loadErrorDetails = RepoActionWording.developerDetails(error)
         }
     }
 

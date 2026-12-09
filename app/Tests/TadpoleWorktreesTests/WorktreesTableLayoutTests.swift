@@ -105,4 +105,41 @@ final class WorktreesTableLayoutTests: XCTestCase {
         XCTAssertTrue(state(main).hasOnlyTheMainCheckout)
         _ = host(state([]), width: 880, height: 200)
     }
+
+    // MARK: The inspector sits beside the table (#480)
+
+    /// The table's scroll view, in the host's coordinates.
+    func tableFrame(_ h: NSHostingView<AnyView>) throws -> CGRect {
+        let tableView = try XCTUnwrap(all(NSTableView.self, in: h).first)
+        let scroll = try XCTUnwrap(tableView.enclosingScrollView)
+        return scroll.convert(scroll.bounds, to: h)
+    }
+
+    func testOpeningTheInspectorNarrowsTheTableAndNeverCoversIt() throws {
+        let rows = try golden().map { WorktreeTableRow.make($0) }
+        let width: CGFloat = 1000
+        let closed = state(rows)
+        closed.select(closed.rows[0].id)
+        closed.showsInspector = false
+        let before = try tableFrame(host(closed, width: width))
+
+        let open = state(rows)
+        open.select(open.rows[0].id)
+        XCTAssertTrue(open.inspectorVisible)
+        let after = try tableFrame(host(open, width: width))
+
+        XCTAssertLessThan(after.width, before.width - 200, "the table gave the panel its room")
+        // The host has 20 pt of padding; the panel is `inspectorWidth` wide at its right edge, with a gap.
+        let panelLeft = width - 20 - WorktreesTable.inspectorWidth
+        XCTAssertLessThanOrEqual(after.maxX, panelLeft - 1, "the table ends before the panel starts")
+    }
+
+    func testWithNothingSelectedThereIsNoPanelAndTheTableUsesTheWholeWidth() throws {
+        let rows = try golden().map { WorktreeTableRow.make($0) }
+        let s = state(rows)
+        s.showsInspector = true
+        XCTAssertFalse(s.inspectorVisible)
+        let f = try tableFrame(host(s, width: 1000))
+        XCTAssertGreaterThan(f.maxX, 1000 - 20 - 5, "the table reaches the content's right edge")
+    }
 }

@@ -14,6 +14,8 @@ public final class SpaceModel {
     public private(set) var hasLoaded = false
     /// Set when the last refresh failed. The previous list stays on screen.
     public private(set) var loadError: String?
+    /// Technical text behind `loadError`, shown only behind a Details control.
+    public private(set) var loadErrorDetails: String?
 
     @ObservationIgnored private let source: WorktreesSource
     @ObservationIgnored private let scanner: IgnoredScanner
@@ -31,10 +33,42 @@ public final class SpaceModel {
         let before: ScanState?
     }
 
-    public init(repoId: String, source: WorktreesSource, scanner: IgnoredScanner = FileSystemIgnoredScanner()) {
+    /// `pollInterval` and `maxPolls` bound how long the model keeps asking for space that the service's
+    /// one-second first look has not measured yet (issue #260), as the worktrees list does.
+    public init(
+        repoId: String, source: WorktreesSource, scanner: IgnoredScanner = FileSystemIgnoredScanner(),
+        pollInterval: Duration = .seconds(3), maxPolls: Int = 10
+    ) {
         self.repoId = repoId
         self.source = source
         self.scanner = scanner
+        self.pollInterval = pollInterval
+        self.maxPolls = maxPolls
+    }
+
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private let pollInterval: Duration
+    @ObservationIgnored private let maxPolls: Int
+    @ObservationIgnored private var polls = 0
+
+    /// The service has not measured some worktree and has not said it cannot.
+    private var anyAwaitingSize: Bool {
+        worktrees.contains { PlainWords.isUnmeasured($0.space) && $0.space.unmeasurable.files == 0 }
+    }
+
+    /// While a worktree still says "Measuring…", asks again after a short wait, a bounded number of times,
+    /// so the numbers appear without the person doing anything.
+    private func scheduleMeasuringPoll() {
+        pollTask?.cancel()
+        guard anyAwaitingSize else { polls = 0; return }
+        guard polls < maxPolls else { return }
+        polls += 1
+        let wait = pollInterval
+        pollTask = Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled else { return }
+            await self?.refresh()
+        }
     }
 
     /// The list on screen is the one from the last time (painted before the service answered, or the refresh failed).
@@ -62,9 +96,12 @@ public final class SpaceModel {
             hasLoaded = true
             isFromLastTime = false
             loadError = nil
+            loadErrorDetails = nil
             rebuild()
+            scheduleMeasuringPoll()
         } catch {
             loadError = RepoActionWording.failure(error)
+            loadErrorDetails = RepoActionWording.developerDetails(error)
         }
     }
 
@@ -114,7 +151,7 @@ public final class SpaceModel {
     }
 
     private func rebuild() {
-        presentation = SpacePresentation.make(worktrees: worktrees, scans: scans)
+        presentation = SpacePresentation.make(worktrees: worktrees, scans: scans, measuring: polls < maxPolls)
     }
 
     /// Refreshes now (unless `refreshNow` is false), then on every event that can change
@@ -147,5 +184,7 @@ public final class SpaceModel {
         task = nil
         coalescer?.cancel()
         coalescer = nil
+        pollTask?.cancel()
+        pollTask = nil
     }
 }

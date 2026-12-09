@@ -42,6 +42,8 @@ public final class SettingsModel {
     public private(set) var hasLoaded = false
     /// Set when the last load failed for a reason other than the service being down.
     public private(set) var loadError: String?
+    /// Technical text behind `loadError`, shown only behind a Details control.
+    public private(set) var loadErrorDetails: String?
     /// Set when the last change was refused or failed. The shown values stay the service's.
     public private(set) var changeError: String?
     public private(set) var isSaving = false
@@ -80,12 +82,15 @@ public final class SettingsModel {
             status = s
             serviceDown = false
             loadError = nil
+            loadErrorDetails = nil
         } catch ClientError.notConnected, ClientError.connectionLost, ClientError.timeout {
             // Keep the last values on screen; the attention list says the service is down.
             serviceDown = true
             loadError = nil
+            loadErrorDetails = nil
         } catch {
             loadError = RepoActionWording.failure(error)
+            loadErrorDetails = RepoActionWording.developerDetails(error)
         }
         hasLoaded = true
         rebuild()

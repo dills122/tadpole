@@ -59,16 +59,21 @@ struct MainSectionContent: View {
             if model.section == .worktrees, let detail = model.workspace.worktrees {
                 worktreesScreen(detail)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
-                        notices
-                        titleBlock
-                        sectionBody
+                // The column is at least as tall as the window's content area, so an empty, loading or
+                // "choose" state (`CenteredState`) centres in the space left under the title; a taller
+                // screen scrolls as before (issue #479).
+                GeometryReader { viewport in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
+                            notices
+                            titleBlock
+                            sectionBody
+                        }
+                        .padding(UISpacing.windowInset)
+                        // The cleanup table needs the width of the window; text screens stay at a readable width.
+                        .frame(maxWidth: model.section == .cleanup ? .infinity : Self.contentMaxWidth, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .topLeading)
                     }
-                    .padding(UISpacing.windowInset)
-                    // The cleanup table needs the width of the window; text screens stay at a readable width.
-                    .frame(maxWidth: model.section == .cleanup ? .infinity : Self.contentMaxWidth, alignment: .topLeading)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
             }
         }
@@ -145,7 +150,7 @@ struct MainSectionContent: View {
                     model: settings, onResume: { id in Task { await model.requestRepoAction(.resume, repoId: id) } },
                     onAbout: { model.about.open() })
             } else {
-                LoadingRow("Loading settings")
+                CenteredLoading("Loading settings")
             }
         }
     }
@@ -180,7 +185,8 @@ struct MainSectionContent: View {
     /// A repository section with no repository open: pick one, and it opens on this section.
     private func chooser(_ hint: String) -> some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
-            Text(hint).uiExplanation()
+            // With no repository to choose, the list's own empty state says what to do, centred.
+            if model.repos.hasLoaded, !model.repos.presentation.isEmpty { Text(hint).uiExplanation() }
             ReposView(
                 model: model.repos, onSelect: { model.navigateToRepository($0, section: model.section) },
                 onEnroll: { model.startEnroll() },
@@ -269,6 +275,6 @@ private struct AttentionList: View {
     }
 
     private var loading: some View {
-        LoadingRow("Loading")
+        CenteredLoading("Loading")
     }
 }

@@ -133,6 +133,37 @@ final class RepoActionsTests: XCTestCase {
         XCTAssertTrue(RepoActionWording.failure(ClientError.notConnected).contains("not running"))
     }
 
+    // Issue #412: developer text never reaches the visible message; it is kept behind Details.
+    func testDecodingAndSocketErrorsAreShownInPlainWordsWithoutDeveloperText() {
+        let errors: [ClientError] = [
+            .decoding("Worktree at worktrees[2].space.privateBytes"), .socketPathTooLong(121),
+        ]
+        for e in errors {
+            let visible = RepoActionWording.failure(e)
+            XCTAssertFalse(visible.contains(e.description), "developer text leaked: \(visible)")
+            for fragment in ["decode", "Worktree at", "worktrees[2]", "privateBytes", "121", "bytes", "Unix"] {
+                XCTAssertFalse(visible.contains(fragment), "\(fragment) leaked into: \(visible)")
+            }
+            XCTAssertTrue(visible.contains("nothing was changed") || visible.contains("Nothing was changed"))
+        }
+    }
+
+    func testTheDeveloperTextOfThoseErrorsIsStillReachableForDetails() {
+        XCTAssertEqual(
+            RepoActionWording.developerDetails(ClientError.decoding("Worktree at worktrees[2].space")),
+            "could not decode daemon message (Worktree at worktrees[2].space)")
+        XCTAssertEqual(
+            RepoActionWording.developerDetails(ClientError.socketPathTooLong(121)), "socket path is 121 bytes, over the Unix limit")
+    }
+
+    func testPlainFailuresHaveNoDetailsAndAnUnknownErrorKeepsItsTextOnlyInDetails() {
+        XCTAssertNil(RepoActionWording.developerDetails(ClientError.timeout))
+        XCTAssertNil(RepoActionWording.developerDetails(ClientError.notConnected))
+        struct Odd: Error, CustomStringConvertible { var description: String { "odd internal state 0x2a" } }
+        XCTAssertEqual(RepoActionWording.failure(Odd()), "Something went wrong. Try again.")
+        XCTAssertEqual(RepoActionWording.developerDetails(Odd()), "odd internal state 0x2a")
+    }
+
     func testEnrollNotARepositoryUsesTheDaemonsMessage() throws {
         let e = ClientError.rpc(try goldenError("repos.enroll.error.not_a_repository"))
         XCTAssertEqual(RepoActionWording.failure(e), "The path is not inside a Git repository.")

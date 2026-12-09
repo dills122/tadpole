@@ -21,7 +21,7 @@ public struct CleanupView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             if let e = model.loadError {
-                InlineBanner(tone: .caution, message: e)
+                InlineBanner(tone: .caution, message: e, details: model.loadErrorDetails)
             }
             if model.isFromLastTime {
                 // Painted before the service answered: say so, and keep the checkboxes off until it does.
@@ -41,7 +41,7 @@ public struct CleanupView: View {
                         onShowCurrent: { model.setShowCurrent($0) },
                         onIdleDays: { days in Task { await model.setIdleDays(days) } })
                 } else if model.loadError == nil {
-                    progress("Loading cleanup candidates")
+                    CenteredLoading("Loading cleanup candidates")
                 }
             case .previewing:
                 progress("Checking what would be removed. Nothing is deleted.")
@@ -68,6 +68,14 @@ public struct CleanupView: View {
     }
 }
 
+/// Spacing of the cleanup toolbar group, from `UISpacing`.
+enum CleanupToolbarMetrics {
+    /// Between the count and the buttons.
+    static let gap: CGFloat = UISpacing.scale[2]
+    /// Inside the group's edge, so the count never touches the pill around it.
+    static let inset: CGFloat = UISpacing.scale[1]
+}
+
 /// The toolbar of the cleanup screen: how many are selected and the one button that starts a removal.
 /// Selecting and previewing delete nothing; the button only opens the review (docs/design/app-ui.md 4.6.5).
 public struct CleanupToolbarItems: View {
@@ -77,13 +85,19 @@ public struct CleanupToolbarItems: View {
 
     public var body: some View {
         let p = model.presentation
-        Text(p.toolbarSummary).font(UIType.font(.callout)).foregroundStyle(.secondary)
-        Button("Clear") { model.clearSelection() }
-            .disabled(!p.canReview || model.phase != .list)
-        Button("Review removal…") { Task { await model.review() } }
-            .buttonStyle(.borderedProminent)
-            .disabled(!p.canReview || model.phase != .list)
-            .help("Check what would be removed. Nothing is deleted until you confirm.")
+        // One toolbar item with its own spacing: the count, then the two buttons, a standard gap apart,
+        // and room before the window's own buttons (issue #478).
+        HStack(spacing: CleanupToolbarMetrics.gap) {
+            Text(p.toolbarSummary).font(UIType.font(.callout)).foregroundStyle(.secondary)
+                .lineLimit(1).fixedSize()
+            Button("Clear") { model.clearSelection() }
+                .disabled(!p.canReview || model.phase != .list)
+            Button("Review removal…") { Task { await model.review() } }
+                .buttonStyle(.borderedProminent)
+                .disabled(!p.canReview || model.phase != .list)
+                .help("Check what would be removed. Nothing is deleted until you confirm.")
+        }
+        .padding(.horizontal, CleanupToolbarMetrics.inset)
     }
 }
 
@@ -122,7 +136,9 @@ public struct CleanupListView: View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             controls
             if presentation.groups.isEmpty {
-                Text(presentation.emptyText).uiExplanation()
+                EmptyStateView(
+                    symbol: "checkmark.circle", title: "Nothing to clean up",
+                    message: presentation.hiddenCurrentCount > 0 ? presentation.emptyText : nil)
             } else {
                 Text(presentation.totalText).font(UIType.font(.body)).uiWrapping().frame(maxWidth: .infinity, alignment: .leading)
                 CleanupHeaderRow(sort: sort, onSort: onSort)
@@ -167,11 +183,18 @@ public struct CleanupListView: View {
 
 /// Column widths of the cleanup table, so the header and every row line up.
 enum CleanupColumns {
-    static let check: CGFloat = 24
-    static let branch: CGFloat = 150
-    static let size: CGFloat = 84
+    static let check: CGFloat = 20
+    static let branch: CGFloat = 130
+    /// Fits "580.9 MB" and "Measuring…".
+    static let size: CGFloat = 80
+    /// Fits "21 hours ago".
     static let lastActive: CGFloat = 104
-    static let state: CGFloat = 112
+    /// Fits the "Has changes" chip.
+    static let state: CGFloat = 116
+    /// Between two columns, in the header and in every row, so a number never touches the next column.
+    static let gap: CGFloat = UISpacing.scale[2]
+    /// The fixed columns and the gaps around them; what is left is the worktree column's.
+    static var fixedWidth: CGFloat { check + branch + size + lastActive + state + gap * 5 }
 }
 
 /// The header: the columns, each a button that orders the rows of every group by it.
@@ -180,7 +203,7 @@ struct CleanupHeaderRow: View {
     let onSort: (CleanupColumn) -> Void
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+        HStack(alignment: .firstTextBaseline, spacing: CleanupColumns.gap) {
             Color.clear.frame(width: CleanupColumns.check, height: 1)
             header("Worktree", .worktree).frame(maxWidth: .infinity, alignment: .leading)
             header("Branch", .branch).frame(width: CleanupColumns.branch, alignment: .leading)
@@ -231,20 +254,18 @@ struct CleanupRowView: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: UISpacing.betweenRows) {
-            Toggle("", isOn: Binding(get: { row.isSelected }, set: { _ in onToggle(row.id) }))
-                .labelsHidden().disabled(!row.selectable)
-                .accessibilityLabel("Select \(row.folder)")
-                .frame(width: CleanupColumns.check, alignment: .center)
+        VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+            columns
+            // The sentence and its Details button use the whole row below the columns, so a narrow worktree
+            // column never wraps them a word at a time. They start under the folder's name.
             VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
-                Text(row.folder).font(UIType.font(.body).weight(.medium)).uiPathLine().help(row.path)
-                Text(row.path).font(UIType.font(.path)).foregroundStyle(.secondary).uiPathLine().help(row.path)
-                // One line: why, and for a worktree that cannot be selected the reason in orange after it.
-                HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
                     whyLine
-                    Spacer(minLength: 0)
+                    // At least a gap between the sentence and its button, so Details never touches the text.
+                    Spacer(minLength: CleanupColumns.gap)
                     Button(showsDetails ? "Hide details" : "Details") { showsDetails.toggle() }
                         .buttonStyle(.plain).font(UIType.font(.subheadline)).foregroundStyle(.secondary).uiPointer()
+                        .fixedSize()
                         .accessibilityLabel("Details for \(row.folder)")
                 }
                 if showsDetails {
@@ -252,10 +273,26 @@ struct CleanupRowView: View {
                     Text(row.detailsText).uiExplanation().textSelection(.enabled)
                 }
             }
+            .padding(.leading, CleanupColumns.check + CleanupColumns.gap)
+        }
+        .padding(.vertical, UISpacing.scale[0])
+        .accessibilityElement(children: .contain)
+    }
+
+    private var columns: some View {
+        HStack(alignment: .top, spacing: CleanupColumns.gap) {
+            Toggle("", isOn: Binding(get: { row.isSelected }, set: { _ in onToggle(row.id) }))
+                .labelsHidden().disabled(!row.selectable)
+                .accessibilityLabel("Select \(row.folder)")
+                .frame(width: CleanupColumns.check, alignment: .center)
+            VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+                Text(row.folder).font(UIType.font(.body).weight(.medium)).uiPathLine().help(row.path)
+                Text(row.path).font(UIType.font(.path)).foregroundStyle(.secondary).uiPathLine().help(row.path)
+            }
             .frame(maxWidth: .infinity, alignment: .leading)
             Text(row.branchText).font(UIType.font(.body)).uiPathTail()
                 .frame(width: CleanupColumns.branch, alignment: .leading).help(row.branchText)
-            Text(row.sizeText).font(UIType.font(.body)).uiNumeric()
+            Text(row.sizeText).font(UIType.font(.body)).uiNumeric().lineLimit(1)
                 .foregroundStyle(row.sizeBytes == nil ? .secondary : .primary)
                 .frame(width: CleanupColumns.size, alignment: .trailing).help(row.sizeHelp)
             Text(row.lastActiveText).font(UIType.font(.body)).uiWrapping()
@@ -263,8 +300,6 @@ struct CleanupRowView: View {
                 .frame(width: CleanupColumns.lastActive, alignment: .leading).help(row.lastActiveHelp)
             StatusView(row.state).help(row.state.help ?? "").frame(width: CleanupColumns.state, alignment: .leading)
         }
-        .padding(.vertical, UISpacing.scale[0])
-        .accessibilityElement(children: .contain)
     }
 }
 

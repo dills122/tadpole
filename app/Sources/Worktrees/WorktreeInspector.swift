@@ -24,18 +24,21 @@ struct WorktreeInspector: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
-                if let row {
+        if let row {
+            ScrollView {
+                VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
                     header(row)
                     details(row)
                     actions(row)
-                } else {
-                    Text(Self.emptyText).uiExplanation()
                 }
+                .padding(UISpacing.popoverInset)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .padding(UISpacing.popoverInset)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
+        } else {
+            // Not shown with nothing selected (`WorktreeTableState.inspectorVisible`); centred in the panel if it ever is.
+            CenteredState {
+                Text(Self.emptyText).font(UIType.font(.callout)).foregroundStyle(.secondary).uiWrapping()
+            }
         }
     }
 

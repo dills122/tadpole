@@ -174,6 +174,73 @@ final class WorktreeTableStateTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(source.loads, 1)
     }
+
+    // MARK: The inspector opens on a selection and never shows empty (#480)
+
+    private func stateWithRows() throws -> WorktreeTableState {
+        let t = WorktreeTableState(store: MemoryWorktreeSortStore())
+        t.setRows(try golden().map { WorktreeTableRow.make($0) })
+        return t
+    }
+
+    func testWithNothingSelectedTheInspectorIsNotShownEvenIfItWasAskedFor() throws {
+        let t = try stateWithRows()
+        t.toggleInspector()
+        XCTAssertTrue(t.showsInspector)
+        XCTAssertFalse(t.inspectorVisible, "no empty panel")
+        XCTAssertFalse(t.canToggleInspector)
+        XCTAssertEqual(t.inspectorToggleHelp, "Select a worktree to see its details.")
+    }
+
+    func testPickingARowOpensTheInspectorOnIt() throws {
+        let t = try stateWithRows()
+        let id = t.rows[1].id
+        t.select(id)
+        XCTAssertTrue(t.inspectorVisible)
+        XCTAssertEqual(t.selectedRow?.id, id)
+        XCTAssertTrue(t.canToggleInspector)
+        XCTAssertEqual(t.inspectorToggleHelp, "Hide the inspector")
+    }
+
+    func testClosingKeepsTheSelectionAndReopeningShowsTheSameRow() throws {
+        let t = try stateWithRows()
+        let id = t.rows[1].id
+        t.select(id)
+        t.toggleInspector()
+        XCTAssertFalse(t.inspectorVisible)
+        XCTAssertEqual(t.selection, id, "the selection survives closing")
+        XCTAssertEqual(t.inspectorToggleHelp, "Show the inspector")
+        t.toggleInspector()
+        XCTAssertTrue(t.inspectorVisible)
+        XCTAssertEqual(t.selectedRow?.id, id)
+    }
+
+    func testMovingToAnotherRowKeepsAClosedInspectorClosed() throws {
+        let t = try stateWithRows()
+        t.select(t.rows[1].id)
+        t.showsInspector = false  // Escape or the toggle
+        t.select(t.rows[2].id)
+        XCTAssertFalse(t.inspectorVisible, "the person closed it; moving between rows does not reopen it")
+        XCTAssertEqual(t.selection, t.rows[2].id)
+    }
+
+    func testClearingTheSelectionHidesItAndTheNextPickOpensItAgain() throws {
+        let t = try stateWithRows()
+        t.select(t.rows[1].id)
+        t.select(nil)
+        XCTAssertFalse(t.inspectorVisible)
+        t.showsInspector = false
+        t.select(t.rows[0].id)
+        XCTAssertTrue(t.inspectorVisible, "a pick from nothing opens it")
+    }
+
+    func testARefreshThatDropsTheSelectedWorktreeHidesTheInspector() throws {
+        let t = try stateWithRows()
+        t.select(t.rows[1].id)
+        t.setRows(Array(t.rows.dropFirst(2)))
+        XCTAssertNil(t.selection)
+        XCTAssertFalse(t.inspectorVisible)
+    }
 }
 
 /// UI-10: the Find command asks the search field for focus; the inspector command toggles the pane.

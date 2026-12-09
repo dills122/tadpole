@@ -101,6 +101,20 @@ final class ReposModelTests: XCTestCase {
         XCTAssertEqual(model.presentation.groups.count, 2, "the previous list stays on screen")
     }
 
+    /// #412: a decoding failure shows plain words; the developer text is kept for the Details control and cleared on success.
+    func testADecodingFailureKeepsItsDeveloperTextOutOfTheMessageButInDetails() async throws {
+        let model = ReposModel(source: FakeReposSource([
+            .failure(ClientError.decoding("Repo at repos[0].id")), .success(try stub()),
+        ]))
+        await model.refresh()
+        let message = try XCTUnwrap(model.loadError)
+        XCTAssertFalse(message.contains("repos[0]"))
+        XCTAssertEqual(model.loadErrorDetails, "could not decode daemon message (Repo at repos[0].id)")
+        await model.refresh()
+        XCTAssertNil(model.loadError)
+        XCTAssertNil(model.loadErrorDetails)
+    }
+
     func testEventsTriggerARefetchButSettingsChangesDoNot() async throws {
         let source = FakeReposSource([.success(try stub())])
         let model = ReposModel(source: source)
