@@ -1768,6 +1768,32 @@ mod unit {
         assert_eq!(window_stats(&samples, 0.0, end, "x").samples, 0);
     }
 
+    /// Samples the burner must stay alive for. At a 100 ms interval and one busy core that
+    /// is about 300 ms of CPU; the test asks for more than 100.
+    const BURN_SAMPLES: usize = 3;
+
+    /// A child shell spinning on one core, killed and reaped when this is dropped, also when
+    /// the test panics.
+    struct Burner(std::process::Child);
+
+    impl Burner {
+        fn start() -> Burner {
+            Burner(
+                Command::new("sh")
+                    .args(["-c", "while :; do :; done"])
+                    .spawn()
+                    .unwrap(),
+            )
+        }
+    }
+
+    impl Drop for Burner {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     #[test]
     fn the_sampler_sees_a_cpu_burner_and_cuts_windows() {
         let sampler = Sampler::start(Duration::from_millis(100));
@@ -1779,13 +1805,20 @@ mod unit {
             BASELINE_CAP,
             Duration::from_millis(100),
         );
-        // A child that burns CPU for about a second.
-        let status = Command::new("sh")
-            .args(["-c", "i=0; while [ $i -lt 60000 ]; do i=$((i+1)); done"])
-            .status()
-            .unwrap();
-        assert!(status.success());
+        // A child that burns CPU until the sampler has taken `BURN_SAMPLES` more samples.
+        // It used to run a fixed 60,000-iteration shell loop, which takes about a second on
+        // a slow machine and about 60 ms of CPU on a fast runner (#457, run 48241783550:
+        // `all_cpu_ms` 60 against the `> 100` below). The burn is now tied to what the
+        // sampler has seen, not to how fast the machine counts, so it always spans enough
+        // samples to be above the bar.
+        let burner = Burner::start();
+        let seen = sampler.samples_so_far();
+        let started = Instant::now();
+        while sampler.samples_so_far() < seen + BURN_SAMPLES && started.elapsed() < BASELINE_CAP {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let b = sampler.now_ms();
+        drop(burner);
         let samples = sampler.finish();
         assert!(samples.len() >= 3, "{} samples", samples.len());
         assert!(samples.windows(2).all(|w| w[0].t_ms < w[1].t_ms));
