@@ -6,7 +6,7 @@
 #   scripts/make-app-bundle.sh                    build the release binary, make ~/.tadpole/Tadpole.app
 #   scripts/make-app-bundle.sh --bin PATH         use this TadpoleMenuBar binary instead of building
 #   scripts/make-app-bundle.sh --out DIR          put Tadpole.app inside DIR (default ~/.tadpole)
-#   scripts/make-app-bundle.sh --version TEXT     override the version taken from git
+#   scripts/make-app-bundle.sh --version TEXT     override the version (default: scripts/set-version.sh --print)
 #
 # Layout: Tadpole.app/Contents/{Info.plist, MacOS/TadpoleMenuBar, Resources/Tadpole.icns, and
 # Resources/Tadpole_TadpoleApp.bundle (the SwiftPM resource bundle with the in-app images; it
@@ -68,10 +68,11 @@ BIN_DIR="$(cd "$(dirname "$BIN")" && pwd -P)"
 RES_BUNDLE="$BIN_DIR/Tadpole_TadpoleApp.bundle"
 [ -d "$RES_BUNDLE" ] || die "no resource bundle next to the binary: $RES_BUNDLE (a prebuilt --bin must stay beside its Tadpole_TadpoleApp.bundle; without it the app can crash at launch)"
 
-# 2. Versions from git (describe, else short hash); build number = commit count.
+# 2. Version: given, else the one text scripts/set-version.sh gives (the tag, or the tag plus
+# +<short hash> off a tag), so the bundle agrees with `tadpole --version` (#342). Build number =
+# commit count.
 if [ -z "$VERSION" ]; then
-    VERSION="$(git -C "$HERE" describe --tags --always 2>/dev/null || true)"
-    VERSION="${VERSION#v}"
+    VERSION="$("$HERE/scripts/set-version.sh" --root "$HERE" --print 2>/dev/null || true)"
 fi
 [ -n "$VERSION" ] || VERSION="0"
 VERSION="$(printf '%s' "$VERSION" | tr -c 'A-Za-z0-9._+-' '-')"
