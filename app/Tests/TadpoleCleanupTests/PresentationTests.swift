@@ -37,8 +37,31 @@ final class PresentationTests: XCTestCase {
         let row = p.groups[1].rows[0]
         XCTAssertFalse(row.selectable)
         // The raw evidence is kept for the Details line; the row itself says why in plain words.
-        XCTAssertEqual(row.reasonsText, "idle beyond threshold, integration not confirmed, local data, protected")
+        XCTAssertEqual(
+            row.reasonsText, "idle beyond threshold, integration not confirmed against origin/main, local data, protected")
         XCTAssertEqual(row.selectionNote, "Locked, has uncommitted changes")
+    }
+
+    /// #361: the evidence names the branch the worktree was checked against, as the Worktrees screen does; with no
+    /// target from the service it says only "not confirmed", never an invented branch name.
+    func testUnconfirmedIntegrationNamesTheTargetItWasCheckedAgainst() throws {
+        func details(target: Any) throws -> String {
+            let c: CandidatesResult = try golden("cleanup.candidates") { r in
+                var list = r["candidates"] as! [[String: Any]]
+                var w = list[1]["worktree"] as! [String: Any]
+                var m = w["merge"] as! [String: Any]
+                m["target"] = target
+                w["merge"] = m
+                list[1]["worktree"] = w
+                r["candidates"] = list
+            }
+            return CleanupPresentation.make(c, selection: []).groups[1].rows[0].detailsText
+        }
+        XCTAssertTrue(try details(target: "origin/main").contains("integration not confirmed against origin/main,"))
+        XCTAssertTrue(try details(target: "release").contains("integration not confirmed against release,"))
+        let none = try details(target: NSNull())
+        XCTAssertTrue(none.contains("integration not confirmed,"), none)
+        XCTAssertFalse(none.contains("against"), none)
     }
 
     func testUnmeasuredSpaceIsNotZeroBytes() throws {
