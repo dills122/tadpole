@@ -174,7 +174,7 @@ public struct CleanupPresentation: Equatable, Sendable {
             lastActiveText: last.text, lastActiveHelp: last.help, lastActiveDate: last.date,
             state: StatusMapping.localChanges(w.localChanges.state),
             why: why(w),
-            reasonsText: w.cleanup.reasons.map(reasonLabel).joined(separator: ", "),
+            reasonsText: w.cleanup.reasons.map { reasonLabel($0, mergeTarget: w.merge.target) }.joined(separator: ", "),
             reclaimText: PlainWords.isUnmeasured(s) ? "unknown" : "about \(ByteFormat.string(s.estimatedReclaimableBytes)) (estimate)",
             selectable: c.selectable,
             isSelected: c.selectable && selection.contains(w.id),
@@ -231,12 +231,15 @@ public struct CleanupPresentation: Equatable, Sendable {
         return ([first[0]] + first.dropFirst().map { $0.prefix(1).lowercased() + $0.dropFirst() }).joined(separator: ", ")
     }
 
-    static func reasonLabel(_ r: CleanupReason) -> String {
+    /// `mergeTarget` is the service's full name for the branch the worktree was checked against ("origin/main"),
+    /// the same text the Worktrees screen shows. Without one the label says only "not confirmed".
+    static func reasonLabel(_ r: CleanupReason, mergeTarget: String? = nil) -> String {
         switch r {
         case .recentlyActive: return "recently active"
         case .idleBeyondThreshold: return "idle beyond threshold"
         case .integrationConfirmed: return "integration confirmed"
-        case .integrationUnconfirmed: return "integration not confirmed"
+        case .integrationUnconfirmed:
+            return mergeTarget.map { "integration not confirmed against \($0)" } ?? "integration not confirmed"
         case .integrationUnknown: return "integration unknown"
         case .localData: return "local data"
         case .commitsAtRisk: return "commits at risk"
