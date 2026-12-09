@@ -494,3 +494,45 @@ jobs:
             exit 1
           fi
           echo "mac OK (rust=$RUST_FLAG swift=$SWIFT_FLAG mac=$MAC)"
+
+  # The macOS report (owner decision 2026-12-09, option B; docs/ci.md, "The macOS report"). The
+  # verdict on a commit is `check`, the ubuntu job: nothing here blocks a merge, a push or a
+  # release, and no pull request runs this job (it is skipped on one). What this job adds is a
+  # way to SEE a real macOS failure without the commit's verdict depending on a macOS runner:
+  # when `rust` or `swift` ended `failure` (it got a runner, started, and failed), it opens ONE
+  # issue, "macOS tier failing on main", or comments on the open one, with the failing test names
+  # and the run link; when both ended `success`, it closes that issue. A starved, cancelled,
+  # superseded or skipped macOS job is INFRA: it stays silent. It changes no check run, so the
+  # release gate (scripts/ci-mac-gate.sh) still reads the real `rust`, `swift` and `mac` results.
+  # It also runs on the nightly, so a break is found within a day. It never fails: a GitHub API
+  # problem is a warning. scripts/test-ci-mac-report.sh (a stub `gh`) runs first.
+  mac-report:
+    name: mac-report
+    needs: [changes, rust, swift, mac]
+    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the report script (scripts/test-ci-mac-report.sh)
+        run: scripts/test-ci-mac-report.sh
+
+      - name: Report a real macOS failure (one issue), close it on a pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          SHA: ${{ github.sha }}
+          RUST: ${{ needs.rust.result }}
+          SWIFT: ${{ needs.swift.result }}
+        run: |
+          # Never red: the script exits 0 on any GitHub API problem.
+          scripts/ci-mac-report.sh run "$REPO" "$RUN_ID" "${RUN_ATTEMPT:-1}" "$SHA" "$RUST" "$SWIFT" || echo "::warning::the macOS report did not complete"
