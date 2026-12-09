@@ -14,11 +14,13 @@
 #             pick-tiers), and on every push to main and nightly.
 #   extended  measurement harnesses, evidence-only suites and the heavy swarm,
 #             build and demo runs. Main pushes and nightly only, never on a PR.
-#   measure   tests whose pass or fail depends on what the runner's disk does (the free-space
-#             delta of a real image against a prediction). Nightly and manual runs only:
-#             never a PR and never a push to main, so a runner's noise cannot turn `check` on
-#             main red. Nothing is deleted or loosened; plain `cargo test` still runs them.
-#             docs/ci.md, "The measure lane".
+#   measure   tests that need a real mounted volume or another host disk service (hdiutil,
+#             diskutil, mount, launchctl), and tests whose pass or fail depends on what the
+#             runner's disk does (the free-space delta of a real image against a prediction).
+#             Nightly and manual runs only: never a PR and never a push to main, so a runner's
+#             refusal or noise cannot turn `check` on main red. Nothing is deleted or loosened;
+#             plain `cargo test` still runs them. docs/ci.md, "The real-volume rule".
+#             A new test that needs a real volume gets an `override measure <name>` line.
 #
 # A test or target that is not listed runs in the fast tier (the safe direction:
 # it can only cost time). `scripts/check.sh tiers` proves that every test in the
@@ -68,6 +70,13 @@ override clone swarm::tests::s3_catches_a_backend_that_shows_a_half_built_worktr
 override clone swarm::tests::s5_catches_a_backend_whose_worktrees_share_files_by_name
 override clone swarm::tests::the_leaky_double_never_overlaps_two_git_worktree_adds
 override clone swarm::tests::the_slow_fill_double_never_overlaps_two_git_worktree_adds
+override measure physical::tests::a_new_volume_names_its_directory_for_this_process
+override measure physical::tests::a_real_attached_image_is_ejected_and_its_directory_deleted
+override measure physical::tests::a_volume_already_detached_behind_its_back_drops_cleanly
+override measure physical::tests::detach_mount_treats_a_volume_that_is_already_gone_as_done
+override measure physical::tests::is_mounted_tells_a_volume_from_a_directory_and_a_missing_path
+override measure physical::tests::isolated_volume_is_detached_on_panic
+override measure physical::tests::isolated_volume_is_mounted_and_detached_on_drop
 
 target tadpole-conformance test:alpha_e2e clone
 override fast without_a_running_service_git_works_and_the_cli_explains
@@ -75,6 +84,21 @@ override fast without_a_running_service_git_works_and_the_cli_explains
 target tadpole-conformance test:build extended
 
 target tadpole-conformance test:corpus_census extended
+override measure on_fixtures::a_submodule_fixture_delegates_for_that_reason_and_creates_nothing
+override measure on_fixtures::a_transforming_fixture_delegates_for_that_reason
+override measure on_fixtures::an_eligible_fixture_is_cloned_five_times_and_equals_plain_git
+
+target tadpole-conformance test:deps_seed fast
+override measure c1_every_new_path_is_under_the_deps_dir_or_a_target
+override measure c1_status_is_byte_equal_with_and_without_the_seed
+override measure c1_worktree_outside_node_modules_is_byte_equal
+override measure c2_clone_equals_seed_entry_for_entry
+override measure c2_pm_check_leaves_the_tree_unchanged_and_its_verdict_is_the_recorded_one
+override measure c4_every_pm_process_gets_a_cleaned_environment_and_never_an_install
+override measure c5_a_lockfile_that_differs_from_the_source_is_never_seeded
+override measure c5_a_target_git_does_not_ignore_is_never_seeded
+override measure c5_a_worktree_on_another_volume_is_never_seeded
+override measure c5_a_writer_that_got_there_first_is_never_replaced
 
 target tadpole-conformance test:g1_space extended
 
@@ -88,8 +112,12 @@ target tadpole-conformance test:indexer extended
 target tadpole-conformance test:latency extended
 
 target tadpole-conformance test:latency_cold extended
+override measure remount_keeps_the_data_and_the_mount_point_and_drop_detaches
 
 target tadpole-conformance test:metadata_scale extended
+override measure arm_records_state_the_setup_and_the_load
+override measure the_clone_arm_records_every_rung_shares_extents_and_costs_less
+override measure the_oracle_arm_records_every_rung_and_shares_nothing
 
 target tadpole-conformance test:parity clone
 override fast an_oracle_that_exits_unexpectedly_is_a_case_bug_not_a_pass
@@ -97,12 +125,18 @@ override fast bad_cases_are_rejected
 override fast bundled_cases_are_the_fifteen_of_the_spike_in_order
 
 target tadpole-conformance test:prune extended
+override measure a_really_unmounted_volume_behaves_like_the_renamed_directory
 
 target tadpole-conformance test:s2_idle_disk extended
+override measure idle_gate_override_is_labelled_and_keeps_every_file_intact
+override measure lenient_experiment_reports_its_outcomes_and_keeps_every_file_intact
+override measure off_arm_measures_the_work_and_nothing_returns_by_itself
 
 target tadpole-conformance test:snapshots fast
 override measure with_no_holder_the_freed_claim_is_confirmed
 override measure a_clone_held_outside_the_scan_makes_the_freed_claim_false_until_it_is_released
+override measure a_fresh_image_has_no_snapshots
+override measure creating_a_snapshot_as_a_normal_user_is_refused_and_leaves_none_behind
 
 target tadpole-conformance test:swarm extended
 
@@ -115,7 +149,7 @@ override clone clone::backend::tests::a_dirty_aged_source_never_leaks_its_bytes_
 override clone clone::backend::tests::a_file_saved_where_a_directory_is_needed_is_preserved
 override clone clone::backend::tests::a_process_killed_at_any_step_of_a_hidden_creation_leaves_a_recoverable_state
 override clone clone::backend::tests::a_process_killed_between_or_inside_any_step_is_never_reported_complete
-override clone clone::backend::tests::a_really_full_volume_fails_the_append_cleanly
+override measure clone::backend::tests::a_really_full_volume_fails_the_append_cleanly
 override clone clone::backend::tests::a_sibling_created_from_a_worktree_with_collisions_still_equals_plain_git
 override clone clone::backend::tests::a_source_side_clean_filter_is_seen_by_eligibility_and_delegated
 override clone clone::backend::tests::an_early_editor_save_is_never_overwritten
@@ -125,7 +159,7 @@ override clone clone::backend::tests::colliding_names_of_different_sizes_or_kind
 override clone clone::backend::tests::concurrent_requests_for_one_branch_name_have_one_winner_and_clear_errors
 override clone clone::backend::tests::concurrent_requests_for_one_path_have_one_winner
 override clone clone::backend::tests::created_worktree_equals_plain_git_and_leaves_no_scaffolding
-override clone clone::backend::tests::disk_full_mid_creation_is_recoverable_and_visible
+override measure clone::backend::tests::disk_full_mid_creation_is_recoverable_and_visible
 override clone clone::backend::tests::hidden_creation_keeps_the_final_name_unused_until_the_worktree_is_complete
 override clone clone::backend::tests::interruption_keeps_user_data_and_leaves_a_recoverable_visible_state
 override clone clone::backend::tests::new_branch_from_a_remote_ref_gets_tracking_like_plain_git
@@ -165,7 +199,7 @@ override clone clone::reshare::tests::both_copies_changed_is_a_conflict_that_kee
 override clone clone::reshare::tests::conflict_copies_are_kept_outside_the_worktree
 override clone clone::reshare::tests::deleting_the_new_copy_after_the_original_was_edited_restores_the_edit
 override clone clone::reshare::tests::deleting_the_new_copy_outside_the_service_loses_nothing
-override clone clone::reshare::tests::disk_full_while_staging_the_copy_leaves_the_original
+override measure clone::reshare::tests::disk_full_while_staging_the_copy_leaves_the_original
 override clone clone::reshare::tests::executable_files_keep_their_mode
 override clone clone::reshare::tests::files_without_an_identical_base_are_skipped_with_the_right_reason
 override clone clone::reshare::tests::removing_the_original_by_name_outside_the_service_keeps_the_shared_copy_correct
@@ -175,6 +209,21 @@ override clone clone::reshare::tests::the_kept_original_is_invisible_to_git_whil
 override clone clone::reshare::tests::the_operation_record_lists_the_files_of_the_batch
 override clone clone::reshare::tests::two_operations_on_one_view_never_overlap
 override clone clone::reshare::tests::when_both_copies_are_held_both_are_kept
+override measure clone::primitive::tests::case_only_directory_collision_is_rejected
+override measure clone::primitive::tests::case_only_file_collision_is_rejected_and_first_name_is_kept
+override measure clone::probe::tests::detached_volume_path_is_volume_offline_and_nothing_is_created
+override measure clone::probe::tests::exfat_image_is_unsupported_not_apfs
+override measure clone::probe::tests::hfs_image_is_unsupported_not_apfs
+override measure clone::probe::tests::other_apfs_volume_is_supported_alone_but_cross_volume_as_a_pair
+override measure clone::probe::tests::pair_reports_the_destination_problem_when_it_is_not_apfs
+override measure space::inventory::tests::duplicate_owner_ids_and_mixed_volumes_are_errors
+override measure space::inventory::tests::selected_set_reclaim_matches_the_free_space_delta_on_an_isolated_image
+override measure space::measure::tests::a_missing_root_is_not_measured_and_does_not_hide_the_others
+override measure space::measure::tests::a_worktree_nested_in_another_is_not_counted_twice
+override measure space::measure::tests::blocks_shared_only_inside_one_worktree_count_as_its_private_bytes
+override measure space::measure::tests::clones_report_shared_and_private_equal_to_the_oracle_on_an_isolated_volume
+override measure space::measure::tests::symlinks_are_not_followed_out_of_the_tree
+override measure space::measure::tests::trees_on_different_volumes_are_measured_separately
 
 target tadpole-daemon bin:tadpole-stub fast
 
@@ -182,6 +231,13 @@ target tadpole-daemon bin:tadpoled fast
 # Restart recovery (item 2.8, S8): each test kills creation at every Git call and restarts twice, about 10 s each. Clone-path correctness suites, so the clone tier.
 override clone recovery::tests::s8_a_creation_killed_at_every_git_call_in_place_is_settled
 override clone recovery::tests::s8_a_creation_killed_at_every_git_call_hidden_is_settled
+override measure reconcile::tests::a_registration_git_pruned_while_the_volume_was_away_keeps_its_record
+override measure reconcile::tests::a_remembered_device_that_no_longer_matches_stays_offline_even_if_the_mount_point_has_entries
+override measure reconcile::tests::a_repository_on_an_unmounted_volume_is_volume_offline_and_comes_back
+override measure reconcile::tests::a_worktree_on_an_unmounted_volume_is_unknown_and_nothing_is_pruned_or_dropped
+override measure reconcile::tests::after_a_restart_a_checkout_deleted_on_an_online_other_volume_is_dropped_not_offline
+override measure reconcile::tests::after_a_restart_an_unlisted_row_on_an_offline_volume_is_kept
+override measure reconcile::tests::detaching_a_volume_that_is_already_gone_is_done_not_an_error
 
 target tadpole-demo lib fast
 
@@ -189,6 +245,15 @@ target tadpole-demo lib fast
 target tadpole-demo bin:tadpole-demo fast
 
 target tadpole-demo test:demo extended
+override measure image_run_creates_compares_and_cleans_up
+override measure keep_leaves_worktrees_and_prints_working_cleanup
+override measure leftover_directory_of_a_detached_image_is_removed_but_a_mounted_one_never
+override measure the_leftover_backstop_never_removes_the_directory_of_an_attached_image
+override measure the_printed_cleanup_finishes_a_volume_that_unmounted_but_did_not_eject
+override measure the_printed_cleanup_is_safe_to_run_twice
+override measure the_printed_cleanup_keeps_the_directory_when_the_device_will_not_eject
+override measure the_printed_cleanup_never_removes_a_directory_that_is_still_a_mount
+override measure the_printed_cleanup_works_when_pasted_into_any_interactive_shell
 
 target tadpole-git-shim lib fast
 

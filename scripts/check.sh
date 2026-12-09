@@ -23,9 +23,11 @@
 #   clone     clone-path correctness suites; runs on a pull request that touches the clone
 #             path, and on every push to main and nightly
 #   extended  measurement harnesses and evidence-only suites; main and nightly only
-#   measure   tests whose result depends on what the runner's disk or scheduler does (free-space
-#             deltas of a real image); nightly and manual runs only, never a push to main or a
-#             pull request, so a runner's noise cannot turn `check` on main red (#459)
+#   measure   tests that need a real mounted volume or another host disk service (hdiutil, diskutil,
+#             mount, launchctl), and tests whose result depends on what the runner's disk does
+#             (free-space deltas of a real image); nightly and manual runs only, never a push to
+#             main or a pull request, so a runner's refusal or noise cannot turn `check` on main
+#             red (#459; widened 2026-12-09, docs/ci.md "The real-volume rule")
 #
 # Plain `cargo test --workspace` still runs every test (nothing is ignored), so a developer
 # who never uses this script loses nothing. CI chooses the tiers per event.
