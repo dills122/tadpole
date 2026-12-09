@@ -2,7 +2,7 @@
 
 Owner order, verbatim: "Stop doing tests on random strings that are flakey tests, remove any test that doesnt provide value."
 
-Source tree: `main` at `58242bde`. Follows [ci-flake-audit.md](ci-flake-audit.md) (#459) and the follow-ups in #465. This file is the record of what was deleted, what was made deterministic, and what was kept on purpose.
+Source tree: `main` at `58242bde` (sections 1 to 6; section 7 was added on `c7e75cd`, 2026-12-09). Follows [ci-flake-audit.md](ci-flake-audit.md) (#459) and the follow-ups in #465. This file is the record of what was deleted, what was made deterministic, and what was kept on purpose.
 
 ## What counts as no value
 
@@ -137,3 +137,68 @@ Patterns (run over `git ls-files 'crates/*.rs'`): `IsolatedVolume|volume_or_skip
 - Owner call: retire the Gate 1 evidence harness tests (section 4, `g1*`, `latency*` and the rest), or leave them in tier `extended`.
 - Owner call: `selected_set_reclaim_matches_the_free_space_delta_on_an_isolated_image` (section 4).
 - Not done: F1 to F4 of #465 (the sleeps that stay, the `PATH` in the Swift render tests, the `snapshots` free-space window).
+
+## 7. Tests that need a real volume (2026-12-09)
+
+Owner order (2026-12-09, urgent): `main` kept going red from tests that need the runner's real disk tooling. The latest red was `main` at `c7e75cd`: `tadpole-core clone::probe::tests::hfs_image_is_unsupported_not_apfs`, where `hdiutil create` of an HFS+ image was refused on the shared runner. The prune above classified tests by name and by a pattern list and **missed this one** (section 5 says so: "a test that reads host state through a helper (not named in its own body) can be missed"): `probe.rs` has its own private `Image` helper that calls `hdiutil` directly, and the pattern list found the file but the test was read as "uses a temp directory". This section replaces the guess with a measurement.
+
+### 7.1 How the list was made
+
+[measured] Not by reading names. `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1 cargo test --workspace --no-fail-fast` with stand-ins for `hdiutil`, `diskutil`, `mount`, `umount` and `launchctl` first on `PATH`; each logs its call and exits 1 (so a test that needs a real volume cannot pass, and one that only needs the tool to exist cannot hide). Result: **66 tests failed, in 11 test binaries; every call in the log was `hdiutil`** (76 calls; none to `diskutil`, `mount`, `umount` or `launchctl`).
+
+[inferred, by `grep`] What a `PATH` stand-in cannot see, an absolute path or a shell script:
+
+| Where | What | Verdict |
+|---|---|---|
+| `crates/cli/src/launchd.rs` `RealHost` (`/bin/launchctl`) | The only caller of the real `launchctl`. The one test that uses it, `real_launchd_round_trip`, is `#[ignore]`d (hand-run, in no tier). Every other launchd test uses a fake `Host` | already out of every tier; nothing to move |
+| `crates/demo/tests/demo.rs:337` | A fake `hdiutil` that runs `/usr/bin/hdiutil info`; used only by tests in the table below | moved with them |
+| `scripts/test-make-dmg.sh`, `test-verify-release.sh`, `test-rehearse-install.sh`, `test-release-local.sh`, `adopt-alpha-live.sh`, `vfs/scripts/*` | Shell tests and tools that use `hdiutil`. Not called by any workflow or by `scripts/check.sh` (grep of `.github` and `check.sh`: no match) | hand-run, in no tier; nothing to move |
+| `docs/gates/data/**` | Recorded output of old runs | not tests |
+
+[measured] Before the move, one more call survived in the normal tiers: `physical::tests::a_volume_whose_device_will_not_eject_keeps_its_directory` uses a fake tool, but its real `Drop` ran the real `hdiutil info` at the end. It passed even when `hdiutil` failed, so it was not on the list above and would have hidden a runner problem. It now finishes its release through the fake tool (`release` on the fake, then asserts the directory is gone), so `Drop` has nothing to do. The test is stricter than before and the production code is unchanged.
+
+### 7.2 Decision for each of the 66
+
+Rule from the order: delete a test only if the same behaviour is covered deterministically elsewhere; otherwise move it to the opt-in `measure` lane ([ci.md](ci.md#the-real-volume-rule-2026-12-09-owner-order): `#[ignore]` is not used, because the repository's tier table moves tests without touching test files, and `--ignored` would also run the 29 hand-run measurements). **Nothing was deleted: 0 deleted, 66 moved** (64 new, plus the 2 `snapshots` tests moved by #464 and #459). Where a deterministic twin exists, it already runs in `fast` and is named in the reason; where it does not, deleting would remove the only check. Every test below that guards removal, cleanup, journal or recovery behaviour is kept, as the hard limit in section 1 requires.
+
+| File | Tests | Names | Why it needs a real volume, and why it is kept |
+|---|---|---|---|
+| conformance `src/physical.rs` | 7 | `physical::tests::a_new_volume_names_its_directory_for_this_process`<br>`physical::tests::a_real_attached_image_is_ejected_and_its_directory_deleted`<br>`physical::tests::a_volume_already_detached_behind_its_back_drops_cleanly`<br>`physical::tests::detach_mount_treats_a_volume_that_is_already_gone_as_done`<br>`physical::tests::is_mounted_tells_a_volume_from_a_directory_and_a_missing_path`<br>`physical::tests::isolated_volume_is_detached_on_panic`<br>`physical::tests::isolated_volume_is_mounted_and_detached_on_drop` | Makes, attaches, ejects or detaches a real image: guards the cleanup of volumes (a leaked mount is a leaked disk image). Each failure path also has a fake-tool, virtual-clock twin that stays in `fast`; this one proves the real tool agrees |
+| conformance `tests/corpus_census.rs` | 3 | `on_fixtures::a_submodule_fixture_delegates_for_that_reason_and_creates_nothing`<br>`on_fixtures::a_transforming_fixture_delegates_for_that_reason`<br>`on_fixtures::an_eligible_fixture_is_cloned_five_times_and_equals_plain_git` | The census harness run against fixtures on a real image |
+| conformance `tests/deps_seed.rs` | 10 | `c1_every_new_path_is_under_the_deps_dir_or_a_target`<br>`c1_status_is_byte_equal_with_and_without_the_seed`<br>`c1_worktree_outside_node_modules_is_byte_equal`<br>`c2_clone_equals_seed_entry_for_entry`<br>`c2_pm_check_leaves_the_tree_unchanged_and_its_verdict_is_the_recorded_one`<br>`c4_every_pm_process_gets_a_cleaned_environment_and_never_an_install`<br>`c5_a_lockfile_that_differs_from_the_source_is_never_seeded`<br>`c5_a_target_git_does_not_ignore_is_never_seeded`<br>`c5_a_worktree_on_another_volume_is_never_seeded`<br>`c5_a_writer_that_got_there_first_is_never_replaced` | The dependency seed on a real isolated volume (clone equality, other-volume refusal) |
+| conformance `tests/latency_cold.rs` | 1 | `remount_keeps_the_data_and_the_mount_point_and_drop_detaches` | A remount of a real image (measurement harness) |
+| conformance `tests/metadata_scale.rs` | 3 | `arm_records_state_the_setup_and_the_load`<br>`the_clone_arm_records_every_rung_shares_extents_and_costs_less`<br>`the_oracle_arm_records_every_rung_and_shares_nothing` | Measurement harness on a real image with many files |
+| conformance `tests/prune.rs` | 1 | `a_really_unmounted_volume_behaves_like_the_renamed_directory` | Removal: an unmounted volume never prunes a worktree. Needs a real unmount |
+| conformance `tests/s2_idle_disk.rs` | 3 | `idle_gate_override_is_labelled_and_keeps_every_file_intact`<br>`lenient_experiment_reports_its_outcomes_and_keeps_every_file_intact`<br>`off_arm_measures_the_work_and_nothing_returns_by_itself` | Measurement harness: free space of a real image |
+| conformance `tests/snapshots.rs` | 4 | `a_clone_held_outside_the_scan_makes_the_freed_claim_false_until_it_is_released`<br>`a_fresh_image_has_no_snapshots`<br>`creating_a_snapshot_as_a_normal_user_is_refused_and_leaves_none_behind`<br>`with_no_holder_the_freed_claim_is_confirmed` | A real image: its snapshots and the freed-space claim against the extent prediction |
+| core `src/clone/backend/tests.rs` | 2 | `clone::backend::tests::a_really_full_volume_fails_the_append_cleanly`<br>`clone::backend::tests::disk_full_mid_creation_is_recoverable_and_visible` | Disk full mid-creation: recoverable and visible, the original left intact (recovery). Needs a real small volume to fill |
+| core `src/clone/primitive.rs` | 2 | `clone::primitive::tests::case_only_directory_collision_is_rejected`<br>`clone::primitive::tests::case_only_file_collision_is_rejected_and_first_name_is_kept` | A case-sensitive volume to provoke a case-only collision; the collision must be refused and the first name kept |
+| core `src/clone/probe.rs` | 5 | `clone::probe::tests::detached_volume_path_is_volume_offline_and_nothing_is_created`<br>`clone::probe::tests::exfat_image_is_unsupported_not_apfs`<br>`clone::probe::tests::hfs_image_is_unsupported_not_apfs`<br>`clone::probe::tests::other_apfs_volume_is_supported_alone_but_cross_volume_as_a_pair`<br>`clone::probe::tests::pair_reports_the_destination_problem_when_it_is_not_apfs` | Refusal: a non-APFS (HFS+, exFAT), offline or cross-volume path is refused, never cloned into. Needs a real image of that format |
+| core `src/clone/reshare/tests.rs` | 1 | `clone::reshare::tests::disk_full_while_staging_the_copy_leaves_the_original` | Disk full mid-creation: recoverable and visible, the original left intact (recovery). Needs a real small volume to fill |
+| core `src/space/inventory.rs` | 2 | `space::inventory::tests::duplicate_owner_ids_and_mixed_volumes_are_errors`<br>`space::inventory::tests::selected_set_reclaim_matches_the_free_space_delta_on_an_isolated_image` | What Cleanup tells the user it will free, against the real free-space delta of an image (cleanup) |
+| core `src/space/measure.rs` | 6 | `space::measure::tests::a_missing_root_is_not_measured_and_does_not_hide_the_others`<br>`space::measure::tests::a_worktree_nested_in_another_is_not_counted_twice`<br>`space::measure::tests::blocks_shared_only_inside_one_worktree_count_as_its_private_bytes`<br>`space::measure::tests::clones_report_shared_and_private_equal_to_the_oracle_on_an_isolated_volume`<br>`space::measure::tests::symlinks_are_not_followed_out_of_the_tree`<br>`space::measure::tests::trees_on_different_volumes_are_measured_separately` | Extent accounting (shared and private bytes) on real clones of an isolated volume |
+| daemon `src/reconcile/tests.rs` | 7 | `reconcile::tests::a_registration_git_pruned_while_the_volume_was_away_keeps_its_record`<br>`reconcile::tests::a_remembered_device_that_no_longer_matches_stays_offline_even_if_the_mount_point_has_entries`<br>`reconcile::tests::a_repository_on_an_unmounted_volume_is_volume_offline_and_comes_back`<br>`reconcile::tests::a_worktree_on_an_unmounted_volume_is_unknown_and_nothing_is_pruned_or_dropped`<br>`reconcile::tests::after_a_restart_a_checkout_deleted_on_an_online_other_volume_is_dropped_not_offline`<br>`reconcile::tests::after_a_restart_an_unlisted_row_on_an_offline_volume_is_kept`<br>`reconcile::tests::detaching_a_volume_that_is_already_gone_is_done_not_an_error` | Removal and recovery: a registration on a volume that was unmounted, detached or replaced is kept offline and never pruned. Needs a real mount to unmount |
+| demo `tests/demo.rs` | 9 | `image_run_creates_compares_and_cleans_up`<br>`keep_leaves_worktrees_and_prints_working_cleanup`<br>`leftover_directory_of_a_detached_image_is_removed_but_a_mounted_one_never`<br>`the_leftover_backstop_never_removes_the_directory_of_an_attached_image`<br>`the_printed_cleanup_finishes_a_volume_that_unmounted_but_did_not_eject`<br>`the_printed_cleanup_is_safe_to_run_twice`<br>`the_printed_cleanup_keeps_the_directory_when_the_device_will_not_eject`<br>`the_printed_cleanup_never_removes_a_directory_that_is_still_a_mount`<br>`the_printed_cleanup_works_when_pasted_into_any_interactive_shell` | Cleanup of a leftover volume: the printed command must be safe to run twice and never remove a mount. Needs a real image or `diskutil` |
+
+Nothing else in the workspace needs a real volume: the stand-in log of the normal tiers is empty (7.3).
+
+### 7.3 Counts
+
+[measured] Local, Apple Silicon Mac, `main` at `c7e75cd` plus this change. "Passed / failed / ignored" is the sum of every `test result` line.
+
+| Run | Passed | Failed | Ignored |
+|---|---|---|---|
+| Before: `cargo test --workspace --no-fail-fast`, real disk tools | 2019 | 0 | 59 |
+| Probe: the same, disk tools replaced by failing stand-ins | 1953 | 66 | 59 |
+| After, normal tiers: `scripts/check.sh rust fast clone extended`, stand-ins on `PATH`, `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` | 1953 | 0 | 59 |
+| After, `measure` tier: `scripts/check.sh rust measure`, real disk tools | 66 | 0 | 0 |
+
+The normal tiers and the `measure` tier together are the 2019 tests of the "before" run: nothing was deleted and nothing was lost. The first "before" run (started with `nohup`) showed 4 failures in the git-shim signal tests, because a `nohup`ed process starts with SIGINT ignored (a known effect, noted in [ci.md](ci.md#per-test-profile)); they pass when started normally and are counted as passing above.
+
+[measured] "No `hdiutil` use at all" in the normal tiers: the stand-in log has **0 calls** after the run of the normal tiers (also `diskutil`, `mount`, `umount`, `launchctl`).
+
+### 7.4 What this does not cover
+
+- [unverified] A test added later that needs a real volume is found by the same probe (7.1) or by the next red `main`, not by a rule in code. The `measure` lane is a table (`scripts/ci-tiers.txt`), so it needs one `override measure <name>` line.
+- The Swift app tests (`app/Tests`) were not probed.
+- The nightly now runs these 66 tests on a real runner every night (`TREEPOOL_REQUIRE_ISOLATED_VOLUME=1`); a runner that refuses `hdiutil` turns the nightly red and, with the macOS report ([ci.md](ci.md#the-macos-report-2026-12-09-owner-decision-option-b)), opens the issue "macOS tier failing on main". It does not turn `check` or a push red.
