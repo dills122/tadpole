@@ -171,6 +171,11 @@ pub fn tadpole_with(
     // hands it one: an empty folder per run.
     let fake_home = tempfile::tempdir().unwrap();
     cmd.env("HOME", fake_home.path());
+    // Nor the real /Applications: a Mac with Tadpole installed must give the same answers (#459).
+    cmd.env(
+        "TADPOLE_SYSTEM_APPS_DIR",
+        fake_home.path().join("system-apps"),
+    );
     for (k, v) in env {
         cmd.env(k, v);
     }

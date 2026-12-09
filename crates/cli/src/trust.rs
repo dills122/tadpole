@@ -112,6 +112,10 @@ pub struct Env {
     pub version: String,
     pub build_commit: Option<String>,
     pub show_paths: bool,
+    /// Where the system-wide apps live (`/Applications`). A field so a test can point the
+    /// lookup at a temp directory: a host that has the real app installed must not change
+    /// the result (#459).
+    pub system_apps_dir: PathBuf,
 }
 
 impl Env {
@@ -132,6 +136,11 @@ impl Env {
                 .filter(|c| !c.is_empty())
                 .map(str::to_string),
             show_paths,
+            // `TADPOLE_SYSTEM_APPS_DIR` is for the test harness: the tests run this program with
+            // a made-up home and must not find the real app on the host (#459).
+            system_apps_dir: std::env::var_os("TADPOLE_SYSTEM_APPS_DIR")
+                .filter(|d| !d.is_empty())
+                .map_or_else(|| PathBuf::from("/Applications"), PathBuf::from),
         })
     }
 }
@@ -540,7 +549,7 @@ pub fn run(client: &Client, env: &Env, tools: &dyn Tools) -> Result<Output, CliE
             candidates.extend(r.app_path.as_deref().map(PathBuf::from));
         }
         candidates.push(tadpole_dir.join("Tadpole.app"));
-        candidates.push(PathBuf::from("/Applications/Tadpole.app"));
+        candidates.push(env.system_apps_dir.join("Tadpole.app"));
         candidates.push(home.join("Applications/Tadpole.app"));
         candidates.into_iter().find(|p| p.is_dir())
     };
@@ -826,6 +835,8 @@ mod tests {
             version: "9.9.9".into(),
             build_commit: Some("abc1234".into()),
             show_paths: false,
+            // Never the real /Applications: a host with the app installed must not matter.
+            system_apps_dir: tmp.join("system-apps"),
         }
     }
 
@@ -967,6 +978,25 @@ mod tests {
         );
         assert_eq!(out.json["build_commit"], Value::Null);
         assert_eq!(out.json["app"]["found"], false);
+    }
+
+    /// #459: the lookup used the real `/Applications/Tadpole.app`, so the test above failed on
+    /// any Mac that had the app installed. An app in the system apps directory is found there
+    /// and nowhere else.
+    #[test]
+    fn an_app_in_the_system_apps_dir_is_found_only_through_that_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut env = env_with_app(tmp.path());
+        fs::remove_dir_all(env.home.join(".tadpole/Tadpole.app")).unwrap();
+        fs::create_dir_all(env.system_apps_dir.join("Tadpole.app")).unwrap();
+        let tools = Fake {
+            answers: vec![],
+            calls: RefCell::new(vec![]),
+            abs: String::new(),
+        };
+        assert_eq!(run_with(&env, &tools).json["app"]["found"], true);
+        env.system_apps_dir = tmp.path().join("elsewhere");
+        assert_eq!(run_with(&env, &tools).json["app"]["found"], false);
     }
 
     #[test]
