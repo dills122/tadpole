@@ -102,33 +102,36 @@ check_all() {
     fi
     [ "$PUBLISH" = 0 ] || command -v gh >/dev/null 2>&1 || problem "--publish-draft needs the GitHub command line tool (gh), and it is not installed. Install it ('brew install gh') and sign in ('gh auth login'), or leave --publish-draft out."
 
-    # The signing identity: a public name, looked up in the login keychain.
+    # The signing identity, looked up in the login keychain. Identities are counted by their hash,
+    # not their name: two certificates can share a name (a renewal made before the old one expired),
+    # and codesign refuses a name that matches two of them.
     if command -v security >/dev/null 2>&1; then
-        local listing names
-        listing="$(security find-identity -v -p codesigning 2>/dev/null | grep '"Developer ID Application: ')"
-        names="$(printf '%s\n' "$listing" | sed -n 's/^[^"]*"\(Developer ID Application: [^"]*\)".*/\1/p' | sort -u)"
+        local tab ids count
+        tab="$(printf '\t')"
+        ids="$(security find-identity -v -p codesigning 2>/dev/null \
+            | sed -n "s/^ *[0-9][0-9]*) \([0-9A-Fa-f]\{40\}\) \"\(Developer ID Application: [^\"]*\)\".*/\1$tab\2/p" | sort -u)"
+        count="$(printf '%s' "$ids" | grep -c . || true)"
+        local listed
+        listed="$(printf '%s\n' "$ids" | awk -F"$tab" 'NF { printf "%s%s [%s]", sep, $2, $1; sep = "; " }')"
         if [ -n "$IDENT_GIVEN" ]; then
-            # A name, or the 40-letter hash of one of them.
-            local from_hash found_list
-            found_list="$(printf '%s' "$names" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
-            from_hash="$(printf '%s\n' "$listing" | awk -v h="$IDENT_GIVEN" '$2 == h' | sed -n 's/^[^"]*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)"
-            if [ -n "$names" ] && printf '%s\n' "$names" | grep -qxF -- "$IDENT_GIVEN"; then
+            local by_hash by_name
+            by_hash="$(printf '%s\n' "$ids" | awk -F"$tab" -v h="$IDENT_GIVEN" 'tolower($1) == tolower(h) { print $1 }' | head -1)"
+            by_name="$(printf '%s\n' "$ids" | awk -F"$tab" -v n="$IDENT_GIVEN" '$2 == n { c++ } END { print c + 0 }')"
+            if [ -n "$by_hash" ]; then
+                IDENT="$by_hash"
+            elif [ "$by_name" = 1 ]; then
                 IDENT="$IDENT_GIVEN"
-            elif [ -n "$from_hash" ]; then
-                IDENT="$from_hash"
+            elif [ "$by_name" -gt 1 ]; then
+                problem "More than one certificate in your keychain has the name '$IDENT_GIVEN', and codesign cannot choose between them by name. Pass the 40-letter hash of the one you want instead: --identity <hash>. They are: $listed"
             else
-                problem "The identity you gave ('$IDENT_GIVEN') is not one of the Developer ID Application identities in your keychain. Found: ${found_list:-none}. Check the spelling, or leave --identity out when there is only one."
+                problem "The identity you gave ('$IDENT_GIVEN') is not one of the Developer ID Application identities in your keychain. Found: ${listed:-none}. Check the spelling, or leave --identity out when there is only one."
             fi
+        elif [ "$count" = 0 ]; then
+            problem "No 'Developer ID Application' identity with its private key is in your keychain ('security find-identity -v -p codesigning' shows none). Create the certificate on this Mac (docs/release/owner-signing-checklist.md, Part 1), or open Keychain Access and check it is not marked expired."
+        elif [ "$count" -gt 1 ]; then
+            problem "More than one Developer ID Application identity is in your keychain, and I will not guess which one signs a release: $listed. Pass --identity \"<the full name>\" (or --identity <hash> when two share a name) or set TADPOLE_SIGN_IDENTITY."
         else
-            local count
-            count="$(printf '%s' "$names" | grep -c . || true)"
-            if [ "$count" = 0 ]; then
-                problem "No 'Developer ID Application' identity with its private key is in your keychain ('security find-identity -v -p codesigning' shows none). Create the certificate on this Mac (docs/release/owner-signing-checklist.md, Part 1), or open Keychain Access and check it is not marked expired."
-            elif [ "$count" -gt 1 ]; then
-                problem "More than one Developer ID Application identity is in your keychain, and I will not guess which one signs a release: $(printf '%s' "$names" | tr '\n' ';' | sed 's/;$//; s/;/; /g'). Pass --identity \"<the full name>\" or set TADPOLE_SIGN_IDENTITY."
-            else
-                IDENT="$names"
-            fi
+            IDENT="$(printf '%s\n' "$ids" | awk -F"$tab" 'NF { print $2 }')"
         fi
     fi
 
@@ -215,6 +218,22 @@ check_all() {
             fi
         else
             problem "I could not ask GitHub (the 'origin' remote) whether the tag $TAG is there. Check your network and that 'git remote -v' shows origin."
+        fi
+    fi
+    # The GitHub route refuses a tag that is not on main or whose CI has not passed; so does this one.
+    # (Only a check run named `check` made by GitHub Actions counts, as in the workflow.)
+    if [ "$PUBLISH" = 1 ] && [ "$MODE" = tag ] && command -v gh >/dev/null 2>&1; then
+        local rel_status green
+        if rel_status="$(cd "$ROOT" && gh api "repos/{owner}/{repo}/compare/main...$COMMIT" --jq .status 2>/dev/null)" \
+            && green="$(cd "$ROOT" && gh api --paginate "repos/{owner}/{repo}/commits/$COMMIT/check-runs?per_page=100" \
+                --jq '.check_runs[] | select(.name == "check" and .conclusion == "success" and .app.slug == "github-actions") | .id' 2>/dev/null | wc -l | tr -d ' ')"; then
+            case "$rel_status" in
+                identical | behind) ;;
+                *) problem "The commit ${COMMIT:0:7} is not on main (GitHub says: $rel_status). Release tags are made on main only: merge the release changes, then tag main." ;;
+            esac
+            [ "$green" -ge 1 ] || problem "CI's check has not passed on the commit ${COMMIT:0:7} (GitHub shows no successful 'check' run for it). Wait for CI on main to go green, then tag again."
+        else
+            problem "I could not ask GitHub (with gh) whether the commit ${COMMIT:0:7} is on main and passed CI, so I will not draft a release. Check your network and 'gh auth status'."
         fi
     fi
     if [ -e "$OUT" ] && [ ! -d "$OUT" ]; then problem "$OUT exists and is not a folder."; fi
