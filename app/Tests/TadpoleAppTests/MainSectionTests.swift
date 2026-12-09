@@ -7,7 +7,7 @@ final class MainSectionTests: XCTestCase {
     func testTheSidebarHasExactlyTheseSectionsInThisOrder() {
         XCTAssertEqual(
             MainSection.sidebar.map(\.title),
-            ["Overview", "Worktrees", "Space", "Cleanup", "Attention", "Launcher coverage", "Settings"])
+            ["Overview", "Worktrees", "Space", "Cleanup", "Attention", "Launchers", "Settings"])
         XCTAssertEqual(MainSection.sidebar, MainSection.allCases)
         XCTAssertEqual(Set(MainSection.sidebar.map(\.rawValue)).count, 7, "no duplicates")
     }

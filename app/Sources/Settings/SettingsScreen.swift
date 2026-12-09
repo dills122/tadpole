@@ -92,6 +92,7 @@ public struct SettingsContentView: View {
                     VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
                         Text(a.title).font(UIType.font(.body).weight(.medium)).uiWrapping()
                         Text(a.detail).uiExplanation().textSelection(.enabled)
+                        if let note = a.note { Text(note).uiExplanation() }
                     }
                 }
                 .accessibilityElement(children: .combine)

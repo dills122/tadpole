@@ -60,25 +60,27 @@ final class PresentationTests: XCTestCase {
     func testDaemonAttentionItemsUseNamesNotIds() throws {
         let p = try present()
         let titles = p.attention.map(\.title)
-        XCTAssertTrue(titles.contains("A worktree in acme-web was not created through Tadpole."), "\(titles)")
-        XCTAssertTrue(titles.contains("/Volumes/Work is offline."), "\(titles)")
+        XCTAssertTrue(titles.contains("1 worktree in acme-web was made without Tadpole"), "\(titles)")
+        XCTAssertTrue(titles.contains("/Volumes/Work is offline"), "\(titles)")
     }
 
     func testLowSpaceAttentionNamesTheVolume() throws {
         let p = try present(status: { r in
             r["attention"] = [["kind": "low_space", "repo_id": NSNull(), "worktree_id": NSNull(), "volume_id": "vol_internal"]]
         })
-        XCTAssertEqual(p.attention.first?.title, "Free space is low on /.")
+        XCTAssertEqual(p.attention.first?.title, "Free space is low on /")
         XCTAssertEqual(p.attention.first?.source, .daemon(.lowSpace))
     }
 
     func testShimNotFirstIsAttentionAndNamesBothPaths() throws {
         let p = try present(shim: .notFirst(shimDir: "/opt/tadpole/bin", firstGit: "/usr/bin/git"))
         let line = try XCTUnwrap(p.attention.first { $0.source == .shim })
-        XCTAssertEqual(line.title, "The Tadpole shim is not first on PATH.")
-        XCTAssertTrue(line.detail.contains("/usr/bin/git"))
-        XCTAssertTrue(line.detail.contains("/opt/tadpole/bin"))
-        XCTAssertTrue(line.detail.contains("its own PATH"), "says whose PATH was checked")
+        XCTAssertEqual(line.title, "The Tadpole shim is not first on PATH")
+        XCTAssertEqual(
+            line.detail, "/usr/bin/git runs before the shim in /opt/tadpole/bin, so new worktrees will not use Tadpole.")
+        XCTAssertEqual(line.note, "This app checks its own PATH. A terminal or an agent program can have a different one.",
+                       "says whose PATH was checked")
+        XCTAssertEqual(line.actions, [.copy(title: "Copy the PATH line", text: "export PATH=\"/opt/tadpole/bin:$PATH\"")])
     }
 
     func testShimMissingIsAttentionWithInstallCommand() throws {
@@ -113,5 +115,63 @@ final class PresentationTests: XCTestCase {
         })
         XCTAssertEqual(decline.lowSpaceMode, .decline)
         XCTAssertTrue(decline.lowSpaceText.contains("Running tasks and existing worktrees are untouched"))
+    }
+}
+
+/// UI-8 (docs/design/app-ui.md 4.6.7, wording approved by the owner on 2026-12-08): attention items are
+/// grouped, so seven worktrees in one repository are one situation with one next step.
+final class AttentionGroupingTests: XCTestCase {
+    func present(_ items: [[String: Any]], shim: ShimState = .first(dir: "/s")) throws -> SettingsPresentation {
+        let s: SettingsGetResult = try golden("settings.get")
+        let st: StatusResult = try golden("diagnostics.status") { $0["attention"] = items }
+        let repos = try (golden("repos.list") as ReposListResult).repos
+        return .make(app: s.app, overrides: s.repoOverrides, status: st, repos: repos, shim: shim, serviceDown: false)
+    }
+
+    func missed(_ n: Int, repo: String = "repo_a1b2c3") -> [[String: Any]] {
+        (0..<n).map { ["kind": "missed_coverage", "repo_id": repo, "worktree_id": "wt_\($0)", "volume_id": NSNull()] }
+    }
+
+    func testSevenMissedWorktreesInOneRepositoryAreOneGroupWithTheApprovedWords() throws {
+        let p = try present(missed(7))
+        XCTAssertEqual(p.attention.count, 1)
+        XCTAssertEqual(p.attentionCount, 1)
+        let g = p.attention[0]
+        XCTAssertEqual(g.title, "7 worktrees in acme-web were made without Tadpole")
+        XCTAssertEqual(
+            g.detail,
+            "They work normally. Each has its own full copy of the files, so they do not save disk space. "
+                + "Nothing is changed or moved in them. If new worktrees keep showing up here, check that the Tadpole shim is first on PATH "
+                + "for the program that makes them.")
+        XCTAssertEqual(g.actions, [.showWorktrees(repoId: "repo_a1b2c3"), .openLaunchers])
+    }
+
+    func testOneMissedWorktreeUsesTheSingularWords() throws {
+        let g = try present(missed(1)).attention[0]
+        XCTAssertEqual(g.title, "1 worktree in acme-web was made without Tadpole")
+        XCTAssertTrue(g.detail.hasPrefix("It works normally. It has its own full copy of the files, so it does not save disk space."), g.detail)
+    }
+
+    func testTwoRepositoriesAreTwoGroups() throws {
+        let p = try present(missed(3) + missed(2, repo: "repo_d4e5f6"))
+        XCTAssertEqual(p.attention.map(\.title), [
+            "3 worktrees in acme-web were made without Tadpole", "2 worktrees in renderer were made without Tadpole",
+        ])
+        XCTAssertEqual(p.attention[1].actions.first, .showWorktrees(repoId: "repo_d4e5f6"))
+    }
+
+    func testLowSpaceOffersCleanupAndOtherKindsKeepTheirOwnLines() throws {
+        let p = try present([["kind": "low_space", "repo_id": NSNull(), "worktree_id": NSNull(), "volume_id": "vol_internal"]])
+        XCTAssertEqual(p.attention[0].title, "Free space is low on /")
+        XCTAssertEqual(p.attention[0].actions, [.openCleanup])
+        let off = try present([["kind": "volume_offline", "repo_id": NSNull(), "worktree_id": NSNull(), "volume_id": "vol_external"]])
+        XCTAssertEqual(off.attention[0].title, "/Volumes/Work is offline")
+        XCTAssertEqual(off.attention[0].actions, [])
+    }
+
+    func testTheShimLineHasACopyButtonOnlyWhenItKnowsTheDirectory() throws {
+        let missing = try present([], shim: .notFound(firstGit: nil))
+        XCTAssertEqual(missing.attention[0].title, "No Tadpole shim was found on PATH")
+        XCTAssertEqual(missing.attention[0].actions, [])
     }
 }
