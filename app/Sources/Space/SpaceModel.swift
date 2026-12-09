@@ -32,8 +32,17 @@ public final class SpaceModel {
     @ObservationIgnored private let scanner: IgnoredScanner
     @ObservationIgnored private var worktrees: [Worktree] = []
     @ObservationIgnored private var scans: [String: ScanState] = [:]
+    /// The scans that are running now, with what each worktree showed before, so Stop can put it back.
+    @ObservationIgnored private var running: [String: RunningScan] = [:]
+    /// Bumped by Stop, so a "Scan all" that is between two worktrees knows to end.
+    @ObservationIgnored private var stopGeneration = 0
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var coalescer: RefreshCoalescer?
+
+    private struct RunningScan {
+        let task: Task<IgnoredScan, Never>
+        let before: ScanState?
+    }
 
     public init(repoId: String, source: SpaceSource, scanner: IgnoredScanner = FileSystemIgnoredScanner()) {
         self.repoId = repoId
@@ -77,9 +86,17 @@ public final class SpaceModel {
     public func scan(worktreeId: String) async {
         guard let w = worktrees.first(where: { $0.id == worktreeId }), w.presence == .present,
               scans[worktreeId] != .scanning else { return }
+        let before = scans[worktreeId]
         scans[worktreeId] = .scanning
         rebuild()
-        let result = await scanner.scan(worktreePath: w.path)
+        let scanner = self.scanner
+        let path = w.path
+        let task = Task { await scanner.scan(worktreePath: path) }
+        running[worktreeId] = RunningScan(task: task, before: before)
+        let result = await task.value
+        // Stop already took this scan out of `running`: its answer is dropped, not shown.
+        guard running[worktreeId]?.task == task else { return }
+        running[worktreeId] = nil
         // The list may have been refreshed while the walk ran; only keep it for a worktree still there.
         guard worktrees.contains(where: { $0.id == worktreeId }) else { return }
         scans[worktreeId] = .done(result)
@@ -89,9 +106,24 @@ public final class SpaceModel {
     /// Scans every worktree that can be scanned, one after the other. The walk reads the disk and
     /// changes nothing, so it is bounded to one at a time.
     public func scanAll() async {
+        let generation = stopGeneration
         for section in presentation.sections where section.canScan {
+            if generation != stopGeneration { break }
             await scan(worktreeId: section.id)
         }
+    }
+
+    /// Stops every running scan and the "Scan all" loop. A stopped scan keeps no numbers: each worktree
+    /// shows what it showed before the scan began. Changes no file (a scan only reads).
+    public func stopScans() {
+        stopGeneration += 1
+        guard !running.isEmpty else { return }
+        for (id, r) in running {
+            r.task.cancel()
+            scans[id] = r.before
+        }
+        running = [:]
+        rebuild()
     }
 
     private func rebuild() {

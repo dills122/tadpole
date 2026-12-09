@@ -45,6 +45,8 @@ public struct SpacePresentation: Equatable, Sendable {
         /// BO-6: the Cargo warning and the per-ecosystem advice, text and a docs link each.
         public let buildAdvice: [BuildAdviceItem]
         public let canScan: Bool
+        /// A scan of this worktree is running, so Stop has something to end.
+        public let isScanning: Bool
         /// The table's columns (docs/design/app-ui.md 4.6.4). Private bytes sort the table; an unmeasured
         /// row says so in words and has an empty bar.
         public let isMeasured: Bool
@@ -62,6 +64,8 @@ public struct SpacePresentation: Equatable, Sendable {
     public let sections: [Section]
     /// Whether "Scan all" has anything to scan.
     public var canScanAll: Bool { sections.contains(where: \.canScan) }
+    /// Whether a scan is running, so "Stop" is on.
+    public var canStop: Bool { sections.contains(where: \.isScanning) }
 
     /// Shown under the table and in the (i) popover, not part of `noticeLines`. The owner's decision of
     /// 2026-12-08 on issue #210: the real-snapshot check has not run, so "freed" is not promised.
@@ -119,6 +123,7 @@ public struct SpacePresentation: Equatable, Sendable {
             advice: usable.map(advice) ?? [],
             buildAdvice: usable.map { BuildAdvice.items(evidence: $0.build, worktreeCount: count, settings: settings) } ?? [],
             canScan: canScanState,
+            isScanning: state == .scanning,
             isMeasured: measured, privateBytes: measured ? w.space.privateBytes : 0,
             privateText: measured ? ByteFormat.string(w.space.privateBytes) : "Space not measured",
             sharedText: measured ? ByteFormat.string(w.space.sharedBytes) : "",

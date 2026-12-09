@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Measured facts about one ignored directory. `logicalBytes` is the sum of file sizes;
 /// `allocatedBytes` is what the disk reserves (blocks), shared blocks included in full.
@@ -143,23 +144,36 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
         self.homePath = homePath
     }
 
+    /// Cancelling the calling task stops the walk within a few hundred entries; the result then reads as a
+    /// partial scan. The caller (the Space model) drops a cancelled scan's answer instead of showing it.
     public func scan(worktreePath: String) async -> IgnoredScan {
         let lister = self.lister
         let limits = self.limits
         let home = self.homePath
-        return await Task.detached(priority: .utility) {
-            Self.scanSync(worktreePath: worktreePath, lister: lister, limits: limits, homePath: home)
-        }.value
+        // The detached walk does not inherit cancellation, so a flag carries it across.
+        // OSAllocatedUnfairLock is Sendable: the lock is what protects the flag.
+        let stopped = OSAllocatedUnfairLock(initialState: false)
+        return await withTaskCancellationHandler {
+            await Task.detached(priority: .utility) {
+                Self.scanSync(
+                    worktreePath: worktreePath, lister: lister, limits: limits, homePath: home,
+                    isCancelled: { stopped.withLock { $0 } })
+            }.value
+        } onCancel: {
+            stopped.withLock { $0 = true }
+        }
     }
 
     static func scanSync(
-        worktreePath: String, lister: IgnoredPathLister, limits: ScanLimits, homePath: String = NSHomeDirectory()
+        worktreePath: String, lister: IgnoredPathLister, limits: ScanLimits, homePath: String = NSHomeDirectory(),
+        isCancelled: @escaping @Sendable () -> Bool = { false }
     ) -> IgnoredScan {
         let paths: [String]
         do { paths = try lister.ignoredPaths(worktreePath: worktreePath) } catch {
             return .unavailable("\(error)")
         }
-        var budget = Budget(entries: limits.maxEntries, deadline: Date().addingTimeInterval(limits.maxSeconds))
+        var budget = Budget(
+            entries: limits.maxEntries, deadline: Date().addingTimeInterval(limits.maxSeconds), isCancelled: isCancelled)
         let root = URL(fileURLWithPath: worktreePath)
         var directories: [IgnoredDirectory] = []
         var loose = Accumulator()
@@ -192,11 +206,18 @@ public struct FileSystemIgnoredScanner: IgnoredScanner {
     struct Budget {
         var entries: Int
         let deadline: Date
+        /// True once the person pressed Stop. Read every 256 entries, so a stop is felt within a moment.
+        let isCancelled: @Sendable () -> Bool
         private var ticks = 0
-        init(entries: Int, deadline: Date) { self.entries = entries; self.deadline = deadline }
+        init(entries: Int, deadline: Date, isCancelled: @escaping @Sendable () -> Bool = { false }) {
+            self.entries = entries
+            self.deadline = deadline
+            self.isCancelled = isCancelled
+        }
         var exhausted: Bool { entries <= 0 || Date() >= deadline }
-        /// One entry used. False when the budget is gone.
+        /// One entry used. False when the budget is gone or the scan was stopped.
         mutating func spend() -> Bool {
+            if ticks % 256 == 0, isCancelled() { entries = 0 }
             ticks += 1
             if ticks % 512 == 0, Date() >= deadline { entries = 0 }
             guard entries > 0 else { return false }
