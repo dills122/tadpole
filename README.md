@@ -22,11 +22,11 @@ It is for developers who run many Git worktrees, above all people running severa
 
 ## Why
 
-- **Tracked files cost almost nothing.** 96.2 to 99.4% less physical space than plain Git for 10 worktrees of three real repositories; one added worktree of a 160 MiB checkout costs 56 KiB instead of 160 MiB. [measured, [Gate 1](docs/gates/gate-1.md)]
-- **Dependencies and build output are private to each worktree today**, so the total saving depends on the project: 13.2 to 24.7% on three JavaScript repositories with `node_modules` and a build, about 0% on a fourth ([Gate 1b](docs/gates/gate-1b.md)); 1.3% for a Rust debug build and 5.7% for Python with a virtual environment ([Gate 1d](docs/gates/gate-1d.md)). A seed clone of `node_modules` reached 93.5 to 98.0% on seven npm repositories that passed its script policy ([Gate 1c](docs/gates/gate-1c.md)) and is still being built; Rust has no sharing yet ([#226](https://github.com/dills122/tadpole/issues/226)). [measured]
-- **Creating a worktree is slower than plain Git**: about 3 times on 2,000 to 20,000 small files (2.85 and 3.03 times), about 1.1 times on a few large files ([Gate 1](docs/gates/gate-1.md)). The saving is disk, not time. [measured]
+Every extra worktree normally costs a full copy of your code on disk. That adds up quickly when you keep many of them open, especially with several coding agents working in parallel.
 
-All numbers come from one Apple-silicon Mac and disposable copies of real repositories. Every figure has a label ([measured], [modeled], [inferred], [unverified]) and a source in [docs/gates](docs/gates/README.md).
+Tadpole makes each new worktree share its unchanged files with the others on APFS, so a copy only takes space once you edit a file. Git stays the source of truth, and anything unusual goes to plain Git.
+
+The saving is disk space, not speed: creating a worktree takes a bit longer than with plain Git. Dependency folders and build output are not shared yet, so how much you save depends on the project. The measurements are in [docs/gates](docs/gates/README.md).
 
 ## Status
 
