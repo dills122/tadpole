@@ -498,9 +498,9 @@ impl Reconciler {
     /// - `Present`: a directory holding a `.git` entry.
     /// - `Missing`: the path is gone and the nearest directory that still exists is on
     ///   the volume the worktree was on, so the volume is mounted and the directory is
-    ///   deleted. Also the path is gone from a live parent directory (see
-    ///   [`parent_is_live`]) on another device: an online volume that is not the
-    ///   repository's own.
+    ///   deleted. Also, when no device was remembered for the path, the path is gone from
+    ///   a live parent directory (see [`parent_is_live`]) on another device: an online
+    ///   volume that is not the repository's own.
     /// - `VolumeOffline`: the path is gone and what is left is on another device than
     ///   the worktree was seen on (an unmounted volume and its leftover mount point).
     /// - `Unknown`: anything else, including an unreadable path and a directory without
@@ -516,16 +516,16 @@ impl Reconciler {
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let expected = lock(&self.seen_devices)
-                    .get(path)
-                    .copied()
-                    .unwrap_or(repo_volume.0);
+                let remembered = lock(&self.seen_devices).get(path).copied();
+                let expected = remembered.unwrap_or(repo_volume.0);
                 match nearest_existing_dev(path) {
                     Some(dev) if dev == expected => Presence::Missing,
-                    // Another device: either an unmounted volume's leftover mount point
-                    // or a mounted volume that is not the repository's own (a restart
-                    // forgot the device, #289). A live parent tells them apart.
-                    Some(_) if parent_is_live(path) => Presence::Missing,
+                    // Another device and no memory of the path's own device: either an
+                    // unmounted volume's leftover mount point or a mounted volume that is
+                    // not the repository's own (a restart forgot the device, #289). A
+                    // live parent tells them apart. A remembered device that no longer
+                    // matches stays offline: something else may be mounted there now.
+                    Some(_) if remembered.is_none() && parent_is_live(path) => Presence::Missing,
                     Some(_) => Presence::VolumeOffline,
                     None => Presence::Unknown,
                 }

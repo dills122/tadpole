@@ -997,6 +997,32 @@ fn after_a_restart_a_checkout_deleted_on_an_online_other_volume_is_dropped_not_o
 }
 
 #[test]
+fn a_remembered_device_that_no_longer_matches_stays_offline_even_if_the_mount_point_has_entries() {
+    // Review of #289: with the device remembered, a populated directory on another
+    // device (here the leftover mount point, now holding a file) must not read as the
+    // volume being online; something else may be mounted there.
+    let sb = Sandbox::new();
+    let Some(mut img) = image_or_skip(&sb, "mnt6") else {
+        return;
+    };
+    let mut reg = sb.registry();
+    let main = sb.repo("proj");
+    let wt = sb.linked_at(&main, &img.mount.join("wt"), "usb");
+    let repo = sb.enroll(&mut reg, &main);
+    let rc = sb.reconciler();
+    rc.reconcile_all(&mut reg).unwrap(); // remembers the image's device for `wt`
+    img.detach().expect("detach");
+    std::fs::write(img.mount.join("other.txt"), "x").unwrap();
+    sb.run(&main, &["worktree", "prune"]);
+    let report = rc.reconcile_all(&mut reg).unwrap();
+    let o = outcome(&report, &repo);
+    assert!(o.removed.is_empty(), "{o:?}");
+    assert_eq!(obs(o, &wt).presence, Presence::VolumeOffline);
+    assert!(row_at(&reg, &repo, &wt).is_some(), "the record is kept");
+    img.attach().ok();
+}
+
+#[test]
 fn a_repository_on_an_unmounted_volume_is_volume_offline_and_comes_back() {
     let sb = Sandbox::new();
     let Some(mut img) = image_or_skip(&sb, "mnt2") else {
