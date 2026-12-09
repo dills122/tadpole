@@ -35,7 +35,7 @@
    xcrun notarytool store-credentials "tadpole-notary" --key /path/to/AuthKey_KEYID.p8 --key-id KEYID --issuer ISSUER-UUID
    ```
 
-2. **Release day:** from a clean checkout of the release tag (the tag has to be on GitHub already: tagging and pushing it is your own step, `git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1`), run the script. `--dry-run` first is free: it checks everything, prints the plan and changes nothing.
+2. **Release day:** first merge the release changes and confirm CI on `main` is green. Then make the tag **on `main`** and push it (your own step; the script never makes a tag, and on this route nothing else checks that the tag is on `main` or that CI passed, so look yourself): `git checkout main && git pull && git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1`. Then, from a clean checkout of that tag, run the script. `--dry-run` first is free: it checks everything, prints the plan and changes nothing.
 
    ```sh
    git checkout v0.1.0-alpha.1
@@ -52,7 +52,7 @@
 
    Then open the Releases page, open the draft, read the notes, keep **Set as a pre-release** ticked and click **Publish release** only when you are happy. That click is the only thing that makes it public, and the script never makes it. Run the clean-account walkthrough ([#351](https://github.com/dills122/tadpole/issues/351)) on the downloaded image before telling testers.
 
-Pushing the tag also starts the GitHub **Release** workflow. If you have not set up its environment and secrets (the optional route), its `sign` job stops with "These secrets are missing" and nothing is signed or published; that red run is expected. If you ever turn the GitHub route on, do the environment steps of checklist Part 6 first.
+Pushing the tag also starts the GitHub **Release** workflow. If you have not set up its environment and secrets (the optional route), its `sign` job stops with "These secrets are missing" and nothing is signed or published; **only that one failure is expected.** Look at the run: if its `verify` job failed ("The tagged commit is not on main" or "CI's check has not passed"), the tag is on the wrong commit or CI has not finished. Stop: do not publish the draft, delete the tag and draft, and tag again after fixing. If you ever turn the GitHub route on, do the environment steps of checklist Part 6 first.
 
 **What the script checks first** (it lists everything that is wrong at once, in plain words, with the fix, and changes nothing until all of it is right): this is a Mac with the needed tools; exactly one `Developer ID Application` identity is in the keychain (zero or several is refused unless you pass `--identity "<full name>"` or set `TADPOLE_SIGN_IDENTITY`); `xcrun notarytool history --keychain-profile tadpole-notary` works; the Git checkout is clean and is on a tag (a build of `main` is allowed for your own testing and says it is not a release; it refuses `--publish-draft`; with `--publish-draft` it also asks GitHub whether the tag is there and points at the commit being built, and refuses if not); the version comes from the tag through `scripts/set-version.sh`; at least 5 GB are free; no `~/.tadpole/` folder is on `PATH`.
 
