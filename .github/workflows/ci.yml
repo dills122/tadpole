@@ -510,14 +510,12 @@ jobs:
     name: mac-report
     needs: [changes, rust, swift, mac]
     if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    # One group for every report job of every run (push, nightly, manual): they take turns, so
-    # two runs cannot both find no open issue and each open one. cancel-in-progress is false: a
-    # report that is running finishes. GitHub keeps only the newest WAITING job of a group, so a
-    # report that has not started when a newer one arrives is dropped; the newer run reports its
-    # own state, and the script also folds a duplicate if one ever appears (scripts/ci-mac-report.sh).
-    concurrency:
-      group: ci-mac-report
-      cancel-in-progress: false
+    # No concurrency group on purpose. A group with the default queue keeps only the newest
+    # WAITING job and cancels the others, which would silently drop a real failure report
+    # (`queue: max` keeps them, but the docs show it only at workflow level, and a wrong key
+    # here would invalidate this whole workflow). The script is idempotent instead: it looks
+    # for the open issue right before it creates one, folds a duplicate after, and writes a
+    # run's report once (scripts/ci-mac-report.sh, docs/ci.md "The macOS report").
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

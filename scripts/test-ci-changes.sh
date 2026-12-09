@@ -642,7 +642,7 @@ case "$REPORT_IF" in *"github.event_name != 'pull_request'"*"github.ref == 'refs
 REPORT_NEEDS="$(job_field mac-report '^    needs:')"
 report "mac-report reads the macOS results" "$(echo "$REPORT_NEEDS" | tr -d ' ')" "needs:[changes,rust,swift,mac]"
 RG_REPORT="$(job_field mac-report '^      group:')"
-report "mac-report reports one at a time (one group for every run)" "$RG_REPORT" "      group: ci-mac-report"
+report "mac-report has no concurrency group (a pending report must never be cancelled)" "$RG_REPORT" ""
 REPORT_TIERS="$(awk '/^  mac-report:/ { in_job = 1; next } in_job && /^  [a-z][a-z-]*:[[:space:]]*$/ { exit } in_job && /TIERS: / { print }' "$CI_YML" | tr -d ' ')"
 report "mac-report is told which tiers the run covered" "$REPORT_TIERS" 'TIERS:${{needs.changes.outputs.tiers}}'
 report "no job masks its failure (continue-on-error would hide a real macOS failure from the release gate)" "$(grep -c 'continue-on-error' "$CI_YML")" 0
