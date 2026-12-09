@@ -53,8 +53,32 @@ step() { STEP="$1"; echo; echo "=== [$(date '+%H:%M:%S')] $1 ==="; }
 say() { echo "    $*"; }
 pass() { echo "[PASS] $1"; }
 warn() { echo "[WARN] $1"; }
+# The probe repository is enrolled in the live registry for a moment. Whatever fails after that, take it out again BEFORE any
+# rollback stops the service (a rollback leaves the registry alone when the schema is unchanged).
+PROBE_DIR=""
+probe_cleanup() {
+  local P="$PROBE_DIR" real
+  [ -n "$P" ] || return 0
+  PROBE_DIR=""
+  case "$P" in /tmp/tadpole-alpha-probe.?*) ;; *) echo "[WARN] not cleaning up unexpected probe dir '$P'"; return 0;; esac
+  [ -d "$P" ] || return 0
+  if [ -d "$P/repo" ]; then
+    "$GIT" -C "$P/repo" worktree remove --force "$P/repo-x" >/dev/null 2>&1
+    ( cd "$P/repo" && "$TPD/bin/tadpole" release --purge --yes >/dev/null 2>&1 )
+    # the registry stores the physical path (/private/tmp/...), not the /tmp symlink path
+    real="$(cd "$P/repo" && pwd -P)"
+    if "$TPD/bin/tadpole" inventory --json 2>/dev/null | jq -e --arg p "$real" '[.repos[].primary_path] | index($p) | not' >/dev/null 2>&1; then
+      echo "[ok]   probe repository released and no longer enrolled"
+    else
+      echo "[WARN] the probe repository may still be enrolled: run  cd $P/repo && $TPD/bin/tadpole release --purge --yes  (the folder is kept for that)"
+      return 0
+    fi
+  fi
+  rm -rf "$P" && echo "[ok]   probe directory removed"
+}
 fail() {
   echo "[FAIL] $1"; FAILED=1
+  probe_cleanup
   if [ "$AUTO_ROLLBACK" = 1 ]; then
     AUTO_ROLLBACK=0
     echo "STOPPED at: $STEP. Running the rollback now."
@@ -401,22 +425,23 @@ do_probe() {
   local P T="$TPD/bin/tadpole"
   step "VERIFY 7: the shim in a disposable repository (/tmp, never a real repository)"
   P="$(mktemp -d /tmp/tadpole-alpha-probe.XXXXXX)" || fail "no temp dir"
-  case "$P" in /tmp/tadpole-alpha-probe.*) ;; *) fail "unexpected temp dir $P";; esac
+  case "$P" in /tmp/tadpole-alpha-probe.?*) ;; *) fail "unexpected temp dir $P";; esac
+  PROBE_DIR="$P"
   "$GIT" init -q -b main "$P/seed" && ( cd "$P/seed" && echo hi > f && "$GIT" add f && "$GIT" -c user.email=t@example.invalid -c user.name=t commit -qm init ) || fail "probe seed repo failed"
   "$GIT" clone -q --bare "$P/seed" "$P/origin.git" && "$GIT" clone -q "$P/origin.git" "$P/repo" || fail "probe clone failed"
-  ( cd "$P/repo" && PATH="$TPD/shimbin:$PATH" git status --short >/dev/null && PATH="$TPD/shimbin:$PATH" git --version ) >/dev/null 2>&1 && pass "git status and git --version through the shim" || { rm -rf "$P"; fail "git through the shim failed"; }
+  ( cd "$P/repo" && PATH="$TPD/shimbin:$PATH" git status --short >/dev/null && PATH="$TPD/shimbin:$PATH" git --version ) >/dev/null 2>&1 && pass "git status and git --version through the shim" || fail "git through the shim failed"
   first="$(cd "$P/repo" && PATH="$TPD/shimbin:$PATH" command -v git)"; [ "$first" = "$TPD/shimbin/git" ] && pass "shim is first for git in the probe PATH" || fail "shim is not first: $first"
-  ( cd "$P/repo" && "$T" enroll "$P/repo" >/dev/null 2>&1 ) && pass "probe repository enrolled" || { rm -rf "$P"; fail "enrol of the probe repo failed"; }
+  ( cd "$P/repo" && "$T" enroll "$P/repo" >/dev/null 2>&1 ) && pass "probe repository enrolled" || fail "enrol of the probe repo failed"
   out="$(cd "$P/repo" && PATH="$TPD/shimbin:$PATH" TADPOLE_GIT_SHIM_EXPLAIN=1 git worktree add -b probe-x "$P/repo-x" refs/remotes/origin/main 2>&1)"; rc=$?
   echo "$out" | sed 's/^/    /'
-  if [ "$rc" = 0 ] && echo "$out" | grep -q 'tadpole-shim: created through the clone backend'; then pass "worktree add went through the clone backend"; else ( cd "$P/repo" && "$T" release --purge --yes >/dev/null 2>&1 ); fail "worktree add through the shim failed or did not use the clone backend (rc $rc)"; fi
+  if [ "$rc" = 0 ] && echo "$out" | grep -q 'tadpole-shim: created through the clone backend'; then pass "worktree add went through the clone backend"; else fail "worktree add through the shim failed or did not use the clone backend (rc $rc)"; fi
   [ "$(cat "$P/repo-x/f" 2>/dev/null)" = hi ] && pass "the new worktree has the file" || fail "the new worktree is empty"
   ( cd "$P/repo" && PATH="$TPD/shimbin:$PATH" git worktree list ) | grep -q "$P/repo-x" && pass "git worktree list shows it" || fail "git does not list the new worktree"
   ( cd "$P/repo" && PATH="$TPD/shimbin:$PATH" git worktree remove "$P/repo-x" ) && pass "git worktree remove through the shim" || fail "worktree remove failed"
   [ ! -e "$P/repo-x" ] && pass "the worktree folder is gone" || fail "the worktree folder is still there"
   ( cd "$P/repo" && "$T" release --purge --yes >/dev/null 2>&1 ) && pass "probe repository released (marker purged)" || warn "release of the probe repository failed; remove $P by hand after: tadpole release --purge"
-  "$T" inventory --json | jq -e --arg p "$P/repo" '[.repos[].primary_path] | index($p) | not' >/dev/null && pass "the probe repository is no longer enrolled" || fail "the probe repository is still enrolled"
-  rm -rf "$P"; pass "probe directory removed"
+  "$T" inventory --json | jq -e --arg p "$(cd "$P/repo" && pwd -P)" '[.repos[].primary_path] | index($p) | not' >/dev/null && pass "the probe repository is no longer enrolled" || fail "the probe repository is still enrolled"
+  rm -rf "$P"; PROBE_DIR=""; pass "probe directory removed"
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
