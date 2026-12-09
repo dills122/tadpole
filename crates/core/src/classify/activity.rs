@@ -5,13 +5,13 @@
 //!
 //! 1. the repository's override, if one is set,
 //! 2. else the app default, if one is set,
-//! 3. else [`DEFAULT_INACTIVITY_DAYS`] (30).
+//! 3. else [`DEFAULT_INACTIVITY_DAYS`] (14; owner decision 2026-12-08, #166, was 30).
 //!
 //! Layers are resolved by [`InactivityPolicy`] from the raw setting values the registry
 //! holds (`Registry::resolve_setting(Some(repo), "inactivity_days")` gives the app value
 //! and the override). A value that is not a whole number of days in
 //! `1..=`[`MAX_INACTIVITY_DAYS`] is skipped, so a bad override falls back to the app
-//! default and a bad app default falls back to 30. The policy remembers which layer won
+//! default and a bad app default falls back to 14. The policy remembers which layer won
 //! ([`ThresholdSource`]) so a screen can say "14 days (repository setting)".
 //!
 //! [`assess`] combines three inputs into an [`Activity`]:
@@ -49,7 +49,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::clone::idle::{is_idle, Busy, Idle, UnknownReason};
 
 /// The built-in threshold when neither the app nor the repository sets one [S49].
-pub const DEFAULT_INACTIVITY_DAYS: u32 = 30;
+pub const DEFAULT_INACTIVITY_DAYS: u32 = 14;
 
 /// Largest accepted setting, about 27 years. Keeps the arithmetic far from overflow.
 pub const MAX_INACTIVITY_DAYS: u32 = 10_000;
@@ -67,7 +67,7 @@ pub enum ThresholdSource {
     Repository,
     /// The app-wide default.
     App,
-    /// The built-in 30 days.
+    /// The built-in 14 days.
     BuiltIn,
 }
 
@@ -79,7 +79,7 @@ pub struct Threshold {
 }
 
 /// The inactivity setting with its inheritance: repository override over app default
-/// over the built-in 30 days.
+/// over the built-in 14 days.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct InactivityPolicy {
     app_default: Option<u32>,
@@ -102,7 +102,7 @@ impl InactivityPolicy {
         }
     }
 
-    /// The effective threshold: override, else app default, else 30.
+    /// The effective threshold: override, else app default, else 14.
     pub fn threshold(&self) -> Threshold {
         match (self.repo_override, self.app_default) {
             (Some(days), _) => Threshold {
@@ -284,9 +284,9 @@ mod tests {
     // ---- inheritance and override ------------------------------------------------
 
     #[test]
-    fn nothing_set_gives_thirty_days_built_in() {
+    fn nothing_set_gives_fourteen_days_built_in() {
         let t = InactivityPolicy::from_settings(None, None).threshold();
-        assert_eq!(t.days, 30);
+        assert_eq!(t.days, 14);
         assert_eq!(t.source, ThresholdSource::BuiltIn);
         assert_eq!(InactivityPolicy::default().threshold(), t);
     }
@@ -320,12 +320,12 @@ mod tests {
 
     #[test]
     fn invalid_values_are_skipped_not_trusted() {
-        // Bad override falls back to the app value, bad app value to 30.
+        // Bad override falls back to the app value, bad app value to 14.
         for bad in [0, -1, -30, i64::from(MAX_INACTIVITY_DAYS) + 1, i64::MAX] {
             let t = InactivityPolicy::from_settings(Some(45), Some(bad)).threshold();
             assert_eq!((t.days, t.source), (45, ThresholdSource::App), "{bad}");
             let t = InactivityPolicy::from_settings(Some(bad), None).threshold();
-            assert_eq!((t.days, t.source), (30, ThresholdSource::BuiltIn), "{bad}");
+            assert_eq!((t.days, t.source), (14, ThresholdSource::BuiltIn), "{bad}");
         }
         let edge = InactivityPolicy::from_settings(None, Some(i64::from(MAX_INACTIVITY_DAYS)));
         assert_eq!(edge.threshold().days, MAX_INACTIVITY_DAYS);
@@ -336,29 +336,37 @@ mod tests {
     // ---- simulated clock -----------------------------------------------------------
 
     #[test]
-    fn thirty_days_is_the_default_boundary() {
+    fn the_built_in_default_is_fourteen_days() {
+        // Owner decision 2026-12-08 (#166): 14 days, was 30.
+        assert_eq!(DEFAULT_INACTIVITY_DAYS, 14);
+        let t = InactivityPolicy::default().threshold();
+        assert_eq!((t.days, t.source), (14, ThresholdSource::BuiltIn));
+    }
+
+    #[test]
+    fn fourteen_days_is_the_default_boundary() {
         let clock = ManualClock::at(T0);
         let policy = InactivityPolicy::default();
         let o = obs(Some(T0), Some(Idle::Yes));
 
-        clock.advance_days(29);
-        clock.advance_secs(DAY - 1); // 29 days 23:59:59
+        clock.advance_days(13);
+        clock.advance_secs(DAY - 1); // 13 days 23:59:59
         assert!(matches!(
             assess(&o, &policy, &clock),
             Activity::Active(ActiveReason::WithinThreshold {
-                inactive_days: 29,
+                inactive_days: 13,
                 ..
             })
         ));
 
-        clock.advance_secs(1); // exactly 30 days
+        clock.advance_secs(1); // exactly 14 days
         match assess(&o, &policy, &clock) {
             Activity::Inactive {
                 inactive_days,
                 threshold,
             } => {
-                assert_eq!(inactive_days, 30);
-                assert_eq!(threshold.days, 30);
+                assert_eq!(inactive_days, 14);
+                assert_eq!(threshold.days, 14);
             }
             other => panic!("expected Inactive, got {other:?}"),
         }
@@ -370,16 +378,17 @@ mod tests {
         let o = obs(Some(T0), None);
         clock.advance_days(20);
         let app = InactivityPolicy::from_settings(None, None);
-        let repo14 = InactivityPolicy::from_settings(None, Some(14));
+        let repo30 = InactivityPolicy::from_settings(None, Some(30));
         let repo60 = InactivityPolicy::from_settings(None, Some(60));
-        assert!(matches!(assess(&o, &app, &clock), Activity::Active(_)));
+        // 20 days is past the 14-day built-in default but inside a 30-day override.
         assert!(matches!(
-            assess(&o, &repo14, &clock),
+            assess(&o, &app, &clock),
             Activity::Inactive {
                 inactive_days: 20,
                 ..
             }
         ));
+        assert!(matches!(assess(&o, &repo30, &clock), Activity::Active(_)));
         assert!(matches!(assess(&o, &repo60, &clock), Activity::Active(_)));
     }
 

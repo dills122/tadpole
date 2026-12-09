@@ -18,7 +18,7 @@ A background app with a system tray or menu bar icon and a basic UI. Enable once
 | All repositories | See every opted-in local project, enabled or paused, grouped by volume. Show free space, worktree counts, pending or missed coverage and cleanup candidates. Add an existing folder without copying it. Resolve a linked checkout to its repository so it is enrolled only once. |
 | Repository | List every registered worktree including the primary checkout, detached and unmanaged entries. Show branch or revision, path, coverage, local changes, merge target and result, last observed activity, cleanup reason and estimated reclaimable space. Actions include inspect, remove, force remove and repository controls. |
 | Review cleanup | Across all projects or one repo, filter and review candidates with reasons. Select ordinary removals, see a combined estimate, confirm, then see individual results. Force removal is a separate single-item action. |
-| Settings | Warnings by default and optional minimum free space per volume for new managed worktrees [S43]. Inactivity defaults to 30 days and is adjustable [S49]. Proposed additions are repository merge target, notification preferences and launch at login. No numeric free-space reserve selected. |
+| Settings | Warnings by default and optional minimum free space per volume for new managed worktrees [S43]. Inactivity defaults to 14 days (30 until the owner decision of 2026-12-08, #166) and is adjustable [S49]. Proposed additions are repository merge target, notification preferences and launch at login. No numeric free-space reserve selected. |
 
 Keep the list compact. Put paths, checks and explanations in expandable details. Optional counts are managed now and distinct worktrees managed since enrollment. Do not double-count retries. Task names, session links and rich agent telemetry are outside this proposed initial UI.
 
@@ -62,7 +62,7 @@ The main checkout and locked worktrees carry a separate protection indicator and
 
 ## Cleanup setting · 2026-12-05
 
-Flag worktrees for review after 30 days of observed inactivity by default. Allow a configurable app default and a per-repository override [S49]. Proposed control under Settings → Cleanup is **Flag after [30] days of inactivity**. Repositories inherit the app default unless overridden. Changing the period updates review counts on the next check. Age alone never grants removal readiness or deletes anything. Update the tray quietly.
+Flag worktrees for review after 14 days of observed inactivity by default (30 until the owner decision of 2026-12-08, #166). Allow a configurable app default and a per-repository override [S49]. Proposed control under Settings → Cleanup is **Flag after [14] days of inactivity**. Repositories inherit the app default unless overridden. Changing the period updates review counts on the next check. Age alone never grants removal readiness or deletes anything. Update the tray quietly.
 
 [Developer walkthrough](developer-walkthrough.md) · [Product overview](overview.md) · [Source register](sources.md)
 

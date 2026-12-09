@@ -46,7 +46,8 @@ final class CoverageExplanationTests: XCTestCase {
 
     func testGlobalHeadlineCountsWhatIsCoveredNotWhatIsNot() throws {
         let e = CoverageExplanation.make(status: try status())
-        XCTAssertEqual(e.headline, "2 of 5 worktrees are covered. The rest are not, or are not known to be.")
+        // UI-8 (wording approved 2026-12-08): "made through Tadpole" says what happened; "covered" is kept for the footnote.
+        XCTAssertEqual(e.headline, "2 of 5 worktrees were made through Tadpole. The rest were not, or Tadpole cannot tell.")
         XCTAssertEqual(e.footnote, CoverageExplanation.footnoteText)
         XCTAssertEqual(e.repoLines, [])
     }
@@ -56,6 +57,7 @@ final class CoverageExplanationTests: XCTestCase {
             r["counts"] = ["repos": 1, "worktrees": 3, "managed": 3, "pending": 0, "missed": 0, "unmanaged": 0, "unknown": 0]
         }
         XCTAssertEqual(CoverageExplanation.make(status: s).headline, "All 3 worktrees here were created through Tadpole.")
+        XCTAssertEqual(CoverageExplanation.make(status: s).worktreeLines, ["All 3 were made through Tadpole."])
         let none = try status { r in
             r["counts"] = ["repos": 0, "worktrees": 0, "managed": 0, "pending": 0, "missed": 0, "unmanaged": 0, "unknown": 0]
         }
@@ -82,8 +84,8 @@ final class CoverageExplanationTests: XCTestCase {
 
         let a = CoverageExplanation.make(status: st, repo: acme)
         XCTAssertEqual(a.repoLines, [
-            "5 worktrees, 2 covered.", "1 being checked (not covered yet).", "1 missed (not covered).",
-            "1 unmanaged (not covered).",
+            "5 worktrees, 2 made through Tadpole.", "1 being checked (not covered yet).",
+            "1 made without Tadpole (not covered).", "1 outside Tadpole (not covered).",
         ])
         XCTAssertEqual(a.delegations.map(\.reason), [.postCheckoutHook, .noSource])
         XCTAssertEqual(a.delegations[0].text, "3 requests used plain Git because a post-checkout hook is set.")
@@ -105,6 +107,76 @@ final class CoverageExplanationTests: XCTestCase {
         let texts = DelegateReason.allCases.map { CoverageExplanation.delegateWhy($0) }
         XCTAssertEqual(Set(texts).count, DelegateReason.allCases.count)
         XCTAssertTrue(texts.allSatisfy { $0.hasPrefix("because ") })
+    }
+}
+
+/// UI-8 (docs/design/app-ui.md 4.6.8, wording approved by the owner on 2026-12-08): the Launchers screen.
+final class LauncherScreenWordsTests: XCTestCase {
+    func status(_ edit: (inout [String: Any]) -> Void = { _ in }) throws -> StatusResult {
+        try golden("diagnostics.status", edit: edit)
+    }
+
+    func counts(_ total: Int, managed: Int, pending: Int = 0, missed: Int = 0, unmanaged: Int = 0, unknown: Int = 0) -> (inout [String: Any]) -> Void {
+        { r in
+            r["counts"] = ["repos": 1, "worktrees": total, "managed": managed, "pending": pending, "missed": missed,
+                           "unmanaged": unmanaged, "unknown": unknown]
+        }
+    }
+
+    func testTheScreenSaysWhatItIsForBeforeAnythingElse() throws {
+        let e = CoverageExplanation.make(status: try status())
+        XCTAssertEqual(CoverageExplanation.screenTitle, "Launchers")
+        XCTAssertEqual(CoverageExplanation.screenQuestion, "Which programs make your worktrees, and does Tadpole see them?")
+        XCTAssertEqual(
+            e.purpose,
+            "Tadpole saves disk space only for worktrees made through its Git shim. This page shows what it has actually seen.")
+    }
+
+    func testYourWorktreesAreTwoPlainSentences() throws {
+        let e = CoverageExplanation.make(status: try status(counts(14, managed: 7, missed: 7)))
+        XCTAssertEqual(e.worktreeLines, [
+            "7 of 14 were made through Tadpole.", "7 were not. They work normally, but each is a full copy.",
+        ])
+        let one = CoverageExplanation.make(status: try status(counts(3, managed: 2, missed: 1)))
+        XCTAssertEqual(one.worktreeLines, ["2 of 3 were made through Tadpole.", "1 was not. It works normally, but it is a full copy."])
+    }
+
+    func testWorktreesBeingCheckedOrUnknownAreNotCalledFullCopies() throws {
+        let e = CoverageExplanation.make(status: try status(counts(5, managed: 2, pending: 1, missed: 1, unmanaged: 1)))
+        XCTAssertEqual(e.worktreeLines[0], "2 of 5 were made through Tadpole.")
+        XCTAssertEqual(e.worktreeLines[1], "3 were not, or Tadpole cannot tell yet. Those made without Tadpole work normally, but are full copies.")
+        XCTAssertFalse(e.worktreeLines.joined().contains("protected"))
+    }
+
+    func testNoWorktreesYetSaysSo() throws {
+        XCTAssertEqual(CoverageExplanation.make(status: try status(counts(0, managed: 0))).worktreeLines, ["No worktrees to report on yet."])
+    }
+
+    func testPlainGitRequestsAreJoinedToTheirReasonsAndCounts() throws {
+        let e = CoverageExplanation.make(status: try status { r in
+            r["delegations"] = [["repo_id": "repo_a1b2c3", "reason": "sparse_checkout", "count": 9],
+                                ["repo_id": "repo_a1b2c3", "reason": "force_flag", "count": 3]]
+        })
+        XCTAssertEqual(
+            e.delegationSummary,
+            "12 requests ran plain Git instead, because the repository uses sparse checkout (9) or because --force was used (3). "
+                + "Git made those worktrees correctly; they are not shared.")
+    }
+
+    func testOneReasonHasNoCountAndNoRequestsHasNoSummary() throws {
+        let one = CoverageExplanation.make(status: try status { r in
+            r["delegations"] = [["repo_id": "repo_a1b2c3", "reason": "force_flag", "count": 1]]
+        })
+        XCTAssertEqual(
+            one.delegationSummary,
+            "1 request ran plain Git instead, because --force was used. Git made that worktree correctly; it is not shared.")
+        XCTAssertNil(CoverageExplanation.make(status: try status { $0["delegations"] = [[String: Any]]() }).delegationSummary)
+    }
+
+    func testTheFootnoteStaysVerbatim() throws {
+        XCTAssertEqual(
+            CoverageExplanation.footnoteText,
+            "Covered means Tadpole has seen the worktree created through its Git shim. It is not a promise about worktrees made some other way.")
     }
 }
 

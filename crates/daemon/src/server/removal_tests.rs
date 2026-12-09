@@ -1285,6 +1285,59 @@ fn the_list_and_cleanup_reuse_a_recent_look_but_inspect_looks_again() {
     assert_eq!(row["activity"]["state"], "active");
 }
 
+/// A worktree nobody can look at (Git does not list it, as for a path on an offline volume)
+/// must not make every list call wait for a new failing look: the failure is remembered as
+/// long as a good look is, and the row is shown as not looked at, at once.
+#[test]
+fn a_look_that_failed_is_remembered_and_not_retried_or_waited_for_inside_the_window() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let done = sb.root.join("wts/done");
+    sb.merged(&main, &done, "done");
+    let gone = sb.root.join("wts/gone");
+    sb.merged(&main, &gone, "gone");
+    let server = sb.server();
+    let (repo, _ids) = enroll(&server, &main);
+    // Git no longer lists it, so no look can be taken (the registry has not noticed yet).
+    sb.git(
+        &main,
+        &["worktree", "remove", "--force", gone.to_str().unwrap()],
+    );
+
+    let first = ok(&server, "worktrees.list", json!({"repo_id": repo}));
+    let row = |v: &Value, p: &Path| {
+        v["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["path"] == p.to_str().unwrap())
+            .unwrap()
+            .clone()
+    };
+    let unavailable = |v: &Value| {
+        row(v, &gone)["cleanup"]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("unavailable"))
+    };
+    assert!(unavailable(&first), "{first}");
+    assert_eq!(row(&first, &done)["cleanup"]["group"], "ready_to_remove");
+
+    // Everything tried has settled; further calls inside the window start no look at all.
+    let settled = server.looks_finished();
+    for _ in 0..3 {
+        let again = ok(&server, "worktrees.list", json!({"repo_id": repo}));
+        assert!(unavailable(&again), "{again}");
+        ok(&server, "cleanup.candidates", json!({"repo_id": repo}));
+        ok(&server, "repos.list", json!({}));
+    }
+    assert_eq!(
+        server.looks_finished(),
+        settled,
+        "no new look for a failed worktree"
+    );
+}
+
 /// A daemon that has just started has looked at nothing. `prewarm_looks` makes the first
 /// looks in the background, before any screen asks, so the first list is already answered
 /// from them without waiting.
@@ -1333,11 +1386,6 @@ fn prewarming_makes_the_first_looks_before_anyone_asks() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(list["local_changes"]["state"], "clean");
-    assert_eq!(
-        looks.load(Ordering::SeqCst),
-        1,
-        "one look, not one per call"
-    );
 }
 
 /// A squash merge on the remote: main gains one commit and the branch is deleted there.

@@ -453,8 +453,8 @@ A grouped `Form` in the window (not a separate `Settings` scene, see F16 and que
 | Settings                                                                        |
 +---------------------------------------------------------------------------------+
 | CLEANUP                                                                         |
-|   Flag a worktree as idle after   [ 30 ] days   (stepper)                       |
-|   A worktree with no activity for 30 days counts as idle. Idle alone never      |
+|   Flag a worktree as idle after   [ 14 ] days   (stepper)                       |
+|   A worktree with no activity for 14 days counts as idle. Idle alone never      |
 |   makes a worktree ready to remove.                                             |
 |   2 repositories use their own number.                                          |
 | LOW DISK SPACE                                                                  |

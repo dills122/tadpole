@@ -442,7 +442,7 @@ fn settings_get_defaults_then_set_and_get_round_trip() {
 
     let r = call(&server, &conn, &req(1, "settings.get", json!({})));
     let app = &r["result"]["app"];
-    assert_eq!(app["inactivity_days"], 30);
+    assert_eq!(app["inactivity_days"], 14);
     assert_eq!(
         app["low_space"],
         json!({"mode": "warn", "volume_minimums": []})
@@ -578,7 +578,7 @@ fn settings_errors_are_typed_and_nothing_is_half_applied() {
     assert_eq!(r["error"]["data"]["kind"], "repo_not_found");
     assert_eq!(r["error"]["data"]["details"]["repo_id"], "repo_zzzzzz");
     let r = call(&server, &conn, &req(4, "settings.get", json!({})));
-    assert_eq!(r["result"]["app"]["inactivity_days"], 30);
+    assert_eq!(r["result"]["app"]["inactivity_days"], 14);
 
     let r = call(
         &server,
@@ -991,7 +991,7 @@ fn a_line_that_is_not_utf8_gets_a_parse_error_and_the_connection_lives() {
     c.stream.write_all(b"{\"a\":\"\xff\xfe\"}\n").unwrap();
     assert_eq!(c.read()["error"]["data"]["kind"], "parse_error");
     c.send(&req(1, "settings.get", json!({})));
-    assert_eq!(c.read()["result"]["app"]["inactivity_days"], 30);
+    assert_eq!(c.read()["result"]["app"]["inactivity_days"], 14);
 }
 
 #[test]

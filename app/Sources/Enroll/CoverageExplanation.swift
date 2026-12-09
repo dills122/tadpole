@@ -26,8 +26,13 @@ public struct CoverageExplanation: Equatable, Sendable {
         public let text: String
     }
 
-    /// First sentence of the section.
+    /// First sentence of the section (the repository dialogs).
     public let headline: String
+    /// The Launchers screen (docs/design/app-ui.md 4.6.8): what the page is for, then "your worktrees" as
+    /// plain sentences, then the requests handed to plain Git joined to their reasons.
+    public let purpose: String
+    public let worktreeLines: [String]
+    public let delegationSummary: String?
     /// Always shown: what the word "covered" means here.
     public let footnote: String
     public let launchers: [LauncherLine]
@@ -45,6 +50,11 @@ public struct CoverageExplanation: Equatable, Sendable {
         public let title: String
         public let text: String
     }
+
+    public static let screenTitle = "Launchers"
+    public static let screenQuestion = "Which programs make your worktrees, and does Tadpole see them?"
+    static let purposeText =
+        "Tadpole saves disk space only for worktrees made through its Git shim. This page shows what it has actually seen."
 
     public static let footnoteText =
         "Covered means Tadpole has seen the worktree created through its Git shim. "
@@ -64,7 +74,7 @@ public struct CoverageExplanation: Equatable, Sendable {
                 ? "The 1 worktree here was created through Tadpole."
                 : "All \(total) worktrees here were created through Tadpole."
         } else {
-            headline = "\(managed) of \(total) worktrees are covered. The rest are not, or are not known to be."
+            headline = "\(managed) of \(total) worktrees were made through Tadpole. The rest were not, or Tadpole cannot tell."
         }
 
         var perReason: [DelegateReason: Int] = [:]
@@ -76,13 +86,34 @@ public struct CoverageExplanation: Equatable, Sendable {
             return DelegationLine(reason: reason, count: n, text: delegationText(reason, count: n))
         }
 
+        let counts = repo.map(\.counts).map { ($0.pending, $0.unknown) } ?? (status.counts.pending, status.counts.unknown)
         return CoverageExplanation(
             headline: headline,
+            purpose: purposeText,
+            worktreeLines: worktreeLines(total: total, managed: managed, unsure: counts.0 + counts.1),
+            delegationSummary: delegationSummary(perReason),
             footnote: footnoteText,
             launchers: status.launchers.map(launcherLine),
             delegations: delegations,
             missed: missed > 0 ? missedExplanation(count: missed) : nil,
             repoLines: repo.map { repoLines($0.counts) } ?? [])
+    }
+
+    // MARK: Your worktrees (the Launchers screen)
+
+    /// "7 of 14 were made through Tadpole." and what that means for the rest. Worktrees still being
+    /// checked or not known are not called full copies: only a worktree made without Tadpole is.
+    static func worktreeLines(total: Int, managed: Int, unsure: Int) -> [String] {
+        if total == 0 { return ["No worktrees to report on yet."] }
+        if managed == total { return [total == 1 ? "The 1 worktree here was made through Tadpole." : "All \(total) were made through Tadpole."] }
+        let rest = total - managed
+        let first = "\(managed) of \(total) were made through Tadpole."
+        if unsure > 0 {
+            return [first, "\(rest) were not, or Tadpole cannot tell yet. Those made without Tadpole work normally, but are full copies."]
+        }
+        return [first, rest == 1
+            ? "1 was not. It works normally, but it is a full copy."
+            : "\(rest) were not. They work normally, but each is a full copy."]
     }
 
     // MARK: Launchers
@@ -131,16 +162,33 @@ public struct CoverageExplanation: Equatable, Sendable {
     }
 
     static func repoLines(_ n: RepoCounts) -> [String] {
-        var out = ["\(n.worktrees) worktree\(n.worktrees == 1 ? "" : "s"), \(n.managed) covered."]
+        var out = ["\(n.worktrees) worktree\(n.worktrees == 1 ? "" : "s"), \(n.managed) made through Tadpole."]
         let rest: [(Int, String)] = [
-            (n.pending, "being checked (not covered yet)"), (n.missed, "missed (not covered)"),
-            (n.unmanaged, "unmanaged (not covered)"), (n.unknown, "not known (treat as not covered)"),
+            (n.pending, "being checked (not covered yet)"), (n.missed, "made without Tadpole (not covered)"),
+            (n.unmanaged, "outside Tadpole (not covered)"), (n.unknown, "not known (treat as not covered)"),
         ]
         for (count, text) in rest where count > 0 { out.append("\(count) \(text).") }
         return out
     }
 
     // MARK: Delegations
+
+    /// "12 requests ran plain Git instead, because ... (9) or because ... (3). Git made those worktrees
+    /// correctly; they are not shared." Largest reason first; one reason has no count.
+    static func delegationSummary(_ perReason: [DelegateReason: Int]) -> String? {
+        let order = DelegateReason.allCases
+        let reasons = perReason.filter { $0.value > 0 }
+            .sorted { $0.value != $1.value ? $0.value > $1.value : order.firstIndex(of: $0.key)! < order.firstIndex(of: $1.key)! }
+        guard !reasons.isEmpty else { return nil }
+        let total = reasons.reduce(0) { $0 + $1.value }
+        let parts = reasons.map { reasons.count == 1 ? delegateWhy($0.key) : "\(delegateWhy($0.key)) (\($0.value))" }
+        let why = parts.count == 1
+            ? parts[0] : parts.dropLast().joined(separator: ", ") + " or " + parts[parts.count - 1]
+        let head = total == 1 ? "1 request ran" : "\(total) requests ran"
+        let tail = total == 1
+            ? "Git made that worktree correctly; it is not shared." : "Git made those worktrees correctly; they are not shared."
+        return "\(head) plain Git instead, \(why). \(tail)"
+    }
 
     static func delegationText(_ reason: DelegateReason, count: Int) -> String {
         let n = count == 1 ? "1 request" : "\(count) requests"
