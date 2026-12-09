@@ -1,0 +1,74 @@
+{
+  "changed": true,
+  "dry_run": false,
+  "outcome": "stopped",
+  "steps": [
+    {
+      "detail": "macOS 26.6.2, Apple silicon, APFS, Git 2.50.1 (Apple Git-155) at /usr/bin/git",
+      "id": "preflight",
+      "n": 1,
+      "status": "ok"
+    },
+    {
+      "detail": "done",
+      "id": "manifest",
+      "n": 2,
+      "status": "done"
+    },
+    {
+      "detail": "done",
+      "id": "binaries",
+      "n": 3,
+      "status": "done"
+    },
+    {
+      "detail": "Cannot write ~/.tadpole/shimbin/git: Permission denied.",
+      "fix": "Check that your home folder is writable, then run setup again.",
+      "id": "shim",
+      "n": 4,
+      "status": "failed"
+    },
+    {
+      "detail": "not run: an earlier step failed",
+      "id": "path-line",
+      "n": 5,
+      "status": "not_checked"
+    },
+    {
+      "detail": "not run: an earlier step failed",
+      "id": "service-login",
+      "n": 6,
+      "status": "not_checked"
+    },
+    {
+      "detail": "not run: an earlier step failed",
+      "id": "service",
+      "n": 7,
+      "status": "not_checked"
+    },
+    {
+      "detail": "not run: an earlier step failed",
+      "id": "enrol",
+      "n": 8,
+      "status": "not_checked"
+    },
+    {
+      "detail": "not run: an earlier step failed",
+      "id": "selftest",
+      "n": 9,
+      "status": "not_checked"
+    },
+    {
+      "detail": "not run: an earlier step failed",
+      "id": "app",
+      "n": 10,
+      "status": "not_checked"
+    },
+    {
+      "detail": "not run: an earlier step failed",
+      "id": "app-login",
+      "n": 11,
+      "status": "not_checked"
+    }
+  ]
+}

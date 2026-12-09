@@ -13,6 +13,7 @@ let package = Package(
         .library(name: "TadpoleCleanup", targets: ["TadpoleCleanup"]),
         .library(name: "TadpoleRemove", targets: ["TadpoleRemove"]),
         .library(name: "TadpoleSettings", targets: ["TadpoleSettings"]),
+        .library(name: "TadpoleSetup", targets: ["TadpoleSetup"]),
         .library(name: "TadpoleUI", targets: ["TadpoleUI"]),
         .library(name: "TadpoleApp", targets: ["TadpoleApp"]),
         .executable(name: "TadpoleMenuBar", targets: ["TadpoleMenuBar"]),
@@ -34,6 +35,9 @@ let package = Package(
         .target(name: "TadpoleRemove", dependencies: ["TadpoleClient", "TadpoleRepos", "TadpoleEnroll", "TadpoleUI"], path: "Sources/Remove"),
         // Item 3.5: settings and attention (low space, inactivity, paused, service and shim guidance).
         .target(name: "TadpoleSettings", dependencies: ["TadpoleClient", "TadpoleRepos", "TadpoleUI"], path: "Sources/Settings"),
+        // Item #347: the first-run setup screens. They run the bundled `tadpole setup --json` and draw its
+        // answer; they never repeat a setup step themselves.
+        .target(name: "TadpoleSetup", dependencies: ["TadpoleUI"], path: "Sources/Setup"),
         // Item UI-0: type styles, spacing, status chips, empty state and banner shared by every
         // screen (docs/design/app-ui.md 4.3 and 4.4). Reads the daemon enums, owns no state.
         .target(name: "TadpoleUI", dependencies: ["TadpoleClient"], path: "Sources/UI"),
@@ -42,7 +46,7 @@ let package = Package(
             name: "TadpoleApp",
             dependencies: [
                 "TadpoleClient", "TadpoleRepos", "TadpoleWorktrees", "TadpoleEnroll",
-                "TadpoleSpace", "TadpoleCleanup", "TadpoleRemove", "TadpoleSettings", "TadpoleUI",
+                "TadpoleSpace", "TadpoleCleanup", "TadpoleRemove", "TadpoleSettings", "TadpoleSetup", "TadpoleUI",
             ],
             path: "Sources/App",
             exclude: ["Main"],
@@ -53,7 +57,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "TadpoleMenuBar",
-            dependencies: ["TadpoleApp", "TadpoleSettings"],
+            dependencies: ["TadpoleApp", "TadpoleSettings", "TadpoleSetup"],
             path: "Sources/App/Main"
         ),
         // Item 0.3, reworked by 3.1: decodes the shared golden files in ../api/golden
@@ -111,6 +115,12 @@ let package = Package(
             path: "Tests/TadpoleSettingsTests"
         ),
         .testTarget(
+            name: "TadpoleSetupTests",
+            dependencies: ["TadpoleSetup", "TadpoleUI"],
+            path: "Tests/TadpoleSetupTests",
+            exclude: ["Fixtures"]
+        ),
+        .testTarget(
             name: "TadpoleUITests",
             dependencies: ["TadpoleUI", "TadpoleClient"],
             path: "Tests/TadpoleUITests"
@@ -118,7 +128,7 @@ let package = Package(
         .testTarget(
             name: "TadpoleAppTests",
             // Repos and Cleanup: the window navigation tests feed AppModel fake sources.
-            dependencies: ["TadpoleApp", "TadpoleClient", "TadpoleRepos", "TadpoleCleanup", "TadpoleSpace", "TadpoleUI"],
+            dependencies: ["TadpoleApp", "TadpoleClient", "TadpoleRepos", "TadpoleCleanup", "TadpoleSpace", "TadpoleSetup", "TadpoleUI"],
             path: "Tests/TadpoleAppTests"
         ),
     ]

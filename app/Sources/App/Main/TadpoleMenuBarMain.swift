@@ -3,6 +3,7 @@ import SwiftUI
 import TadpoleApp
 import TadpoleClient
 import TadpoleSettings
+import TadpoleSetup
 
 @main
 struct TadpoleMenuBarMain: App {
@@ -38,7 +39,10 @@ struct TadpoleMenuBarMain: App {
             registrar: ServiceManagementLaunchAgentRegistrar(),
             // The only place the real "open at login" control is constructed; it does nothing until the
             // person turns the toggle in Settings on or off.
-            loginItem: CLILoginItem()
+            loginItem: CLILoginItem(),
+            // The only place the real setup runner is built. It starts the bundled `tadpole` program only after the
+            // person presses a button on a setup screen; building it reads the install record and nothing else.
+            setup: SetupModel.live()
         )
         model.start()
         _model = State(initialValue: model)

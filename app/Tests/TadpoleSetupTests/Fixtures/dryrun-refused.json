@@ -1,0 +1,74 @@
+{
+  "changed": false,
+  "dry_run": true,
+  "outcome": "refused",
+  "steps": [
+    {
+      "detail": "macOS 26.6.2, Apple silicon, APFS, Git 2.50.1 (Apple Git-155) at /usr/bin/git",
+      "id": "preflight",
+      "n": 1,
+      "status": "ok"
+    },
+    {
+      "detail": "write ~/.tadpole/install.json, the record of what setup does (so it can be undone)",
+      "id": "manifest",
+      "n": 2,
+      "status": "would_do"
+    },
+    {
+      "detail": "There is no `tadpoled` program in /Applications/Tadpole.app/Contents/Helpers.",
+      "fix": "Run setup from inside Tadpole.app (Contents/Helpers) or from a release build (`cargo build --release -p tadpole-cli -p tadpole-daemon -p tadpole-git-shim`), or pass `--from <folder>`.",
+      "id": "binaries",
+      "n": 3,
+      "status": "refused"
+    },
+    {
+      "detail": "not looked at: an earlier step was refused",
+      "id": "shim",
+      "n": 4,
+      "status": "not_checked"
+    },
+    {
+      "detail": "not looked at: an earlier step was refused",
+      "id": "path-line",
+      "n": 5,
+      "status": "not_checked"
+    },
+    {
+      "detail": "not looked at: an earlier step was refused",
+      "id": "service-login",
+      "n": 6,
+      "status": "not_checked"
+    },
+    {
+      "detail": "not looked at: an earlier step was refused",
+      "id": "service",
+      "n": 7,
+      "status": "not_checked"
+    },
+    {
+      "detail": "not looked at: an earlier step was refused",
+      "id": "enrol",
+      "n": 8,
+      "status": "not_checked"
+    },
+    {
+      "detail": "not looked at: an earlier step was refused",
+      "id": "selftest",
+      "n": 9,
+      "status": "not_checked"
+    },
+    {
+      "detail": "not looked at: an earlier step was refused",
+      "id": "app",
+      "n": 10,
+      "status": "not_checked"
+    },
+    {
+      "detail": "not looked at: an earlier step was refused",
+      "id": "app-login",
+      "n": 11,
+      "status": "not_checked"
+    }
+  ]
+}

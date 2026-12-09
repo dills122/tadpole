@@ -2,6 +2,7 @@ import SwiftUI
 import TadpoleCleanup
 import TadpoleEnroll
 import TadpoleRemove
+import TadpoleSetup
 import TadpoleUI
 
 /// The main window: a sidebar of sections and the screen of the selected one, a toolbar, and
@@ -63,6 +64,10 @@ public struct MainWindowView: View {
         }
         .sheet(isPresented: Binding(get: { model.cleanupSheetOpen }, set: { _ in })) {
             if let cleanup = model.workspace.cleanup { CleanupSheetView(model: cleanup) }
+        }
+        // The first-run setup (item #347): a sheet of its own screens; only its buttons close it.
+        .sheet(isPresented: Binding(get: { model.windowSetupOpen && !model.anotherDialogOpen }, set: { _ in })) {
+            SetupSheetView(model: model.setup)
         }
         // A closed dialog may have changed something; read the lists again.
         .onChange(of: model.repoDialog.isOpen) { _, open in if !open { Task { await model.dialogClosed() } } }

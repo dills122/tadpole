@@ -1,0 +1,232 @@
+import Foundation
+import TadpoleUI
+
+/// How one step stands, in the words the screens use.
+public enum SetupRowState: String, CaseIterable, Equatable, Sendable {
+    case willDo, running, checked, done, alreadyDone, skipped, failed, refused, notRun
+}
+
+/// One step as the screens draw it: its plain description, how to undo it, and where it stands.
+public struct SetupRow: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let title: String
+    public let summary: String
+    public let undo: String
+    public let state: SetupRowState
+    /// A concrete fact from the setup program (what it found, or what went wrong). Nil when the description says it all.
+    public let note: String?
+    /// What to do about a failure or refusal, in the setup program's own words.
+    public let fix: String?
+    /// The person decides this one (a question is asked on a later screen).
+    public let isOptional: Bool
+}
+
+/// What the result screen says about the whole run.
+public struct SetupSummary: Equatable, Sendable {
+    public let title: String
+    public let body: String
+    public let needsAttention: Bool
+    public let whatNow: [String]
+    public let doctorNote: String?
+    public let doctorText: String?
+}
+
+/// The PATH line step, as the question about it needs it.
+public enum PathLineOffer: Equatable, Sendable {
+    /// Setup would add `line` to `file` if asked.
+    case offer(file: String, line: String)
+    case alreadyThere(file: String)
+    /// Setup edits no file; `line` is the one to add by hand, when the program gave it.
+    case unavailable(line: String?)
+
+    public var line: String? {
+        switch self {
+        case .offer(_, let line): return line
+        case .unavailable(let line): return line
+        case .alreadyThere: return nil
+        }
+    }
+}
+
+/// What setup found in one repository, as short lines.
+public struct RepositoryLook: Equatable, Sendable {
+    public let path: String
+    public let lines: [String]
+}
+
+/// Pure: the same report gives the same words, so a test can read them without drawing anything.
+public enum SetupPresentation {
+    static let optionalSteps: Set<String> = ["path-line", "service-login", "service", "enrol", "selftest", "app-login"]
+
+    private static func words(_ id: String) -> (title: SetupStrings, does: SetupStrings, undo: SetupStrings) {
+        switch id {
+        case "preflight": return (.stepPreflightTitle, .stepPreflightDoes, .stepPreflightUndo)
+        case "manifest": return (.stepManifestTitle, .stepManifestDoes, .stepManifestUndo)
+        case "binaries": return (.stepBinariesTitle, .stepBinariesDoes, .stepBinariesUndo)
+        case "shim": return (.stepShimTitle, .stepShimDoes, .stepShimUndo)
+        case "path-line": return (.stepPathLineTitle, .stepPathLineDoes, .stepPathLineUndo)
+        case "service-login": return (.stepServiceLoginTitle, .stepServiceLoginDoes, .stepServiceLoginUndo)
+        case "service": return (.stepServiceTitle, .stepServiceDoes, .stepServiceUndo)
+        case "enrol": return (.stepEnrolTitle, .stepEnrolDoes, .stepEnrolUndo)
+        case "selftest": return (.stepSelfTestTitle, .stepSelfTestDoes, .stepSelfTestUndo)
+        case "app": return (.stepAppTitle, .stepAppDoes, .stepAppUndo)
+        case "app-login": return (.stepAppLoginTitle, .stepAppLoginDoes, .stepAppLoginUndo)
+        default: return (.unknownStepTitle, .unknownStepDoes, .unknownStepUndo)
+        }
+    }
+
+    // MARK: Rows
+
+    private enum Phase { case plan, running, result }
+
+    private static func state(_ status: SetupStepStatus, _ phase: Phase) -> SetupRowState {
+        switch status {
+        case .ok: return .checked
+        case .alreadyDone: return .alreadyDone
+        case .wouldDo: return phase == .plan ? .willDo : (phase == .running ? .running : .notRun)
+        case .done: return .done
+        case .refused: return .refused
+        case .failed: return .failed
+        case .skipped: return .skipped
+        case .notChecked, .unknown: return .notRun
+        }
+    }
+
+    private static func rows(_ report: SetupReport, _ phase: Phase) -> [SetupRow] {
+        report.steps.map { step in
+            let w = words(step.id)
+            let known = w.title != .unknownStepTitle
+            let st = state(step.status, phase)
+            // A fact is shown when the description cannot say it: what the Mac check found, and what went wrong.
+            let showsDetail = !known || st == .failed || st == .refused || (step.id == "preflight" && st == .checked)
+            return SetupRow(
+                id: step.id, title: w.title.text, summary: w.does.text, undo: w.undo.text, state: st,
+                note: showsDetail ? step.detail : nil, fix: step.fix, isOptional: optionalSteps.contains(step.id))
+        }
+    }
+
+    /// The plan (a dry run): what each step would do.
+    public static func planRows(_ report: SetupReport) -> [SetupRow] { rows(report, .plan) }
+    /// While the run is under way: the steps that will run show as working.
+    public static func runningRows(from report: SetupReport) -> [SetupRow] { rows(report, .running) }
+    /// After a run.
+    public static func resultRows(_ report: SetupReport) -> [SetupRow] { rows(report, .result) }
+
+    // MARK: Chips
+
+    /// Words and a symbol for every state; colour never stands alone, and red is for failures only.
+    public static func chip(for state: SetupRowState) -> StatusDescriptor {
+        switch state {
+        case .willDo: return StatusDescriptor(SetupStrings.stateWillDo.text, symbol: "circle", tone: .neutral)
+        case .running: return StatusDescriptor(SetupStrings.stateWorking.text, symbol: "arrow.triangle.2.circlepath", tone: .accent)
+        case .checked: return StatusDescriptor(SetupStrings.stateChecked.text, symbol: "checkmark", tone: .good)
+        case .done: return StatusDescriptor(SetupStrings.stateDone.text, symbol: "checkmark.circle.fill", tone: .good)
+        case .alreadyDone: return StatusDescriptor(SetupStrings.stateAlreadyDone.text, symbol: "checkmark.circle", tone: .good)
+        case .skipped: return StatusDescriptor(SetupStrings.stateLeftOut.text, symbol: "minus.circle", tone: .neutral)
+        case .failed: return StatusDescriptor(SetupStrings.stateFailed.text, symbol: "xmark.octagon.fill", tone: .critical, style: .chip)
+        case .refused: return StatusDescriptor(SetupStrings.stateRefused.text, symbol: "hand.raised.fill", tone: .critical, style: .chip)
+        case .notRun: return StatusDescriptor(SetupStrings.stateNotRun.text, symbol: "circle.dashed", tone: .neutral)
+        }
+    }
+
+    // MARK: Result
+
+    public static func summary(_ report: SetupReport, pathLineAdded: Bool) -> SetupSummary {
+        let title: String, body: String
+        switch report.outcome {
+        case .done: (title, body) = (SetupStrings.resultDoneTitle.text, SetupStrings.resultDoneBody.text)
+        case .nothingToDo: (title, body) = (SetupStrings.resultNothingTitle.text, SetupStrings.resultDoneBody.text)
+        case .refused: (title, body) = (SetupStrings.resultRefusedTitle.text, SetupStrings.resultRefusedBody.text)
+        default: (title, body) = (SetupStrings.resultStoppedTitle.text, SetupStrings.resultStoppedBody.text)
+        }
+        let finished = report.outcome == .done || report.outcome == .nothingToDo
+        let whatNow = finished
+            ? [pathLineAdded ? SetupStrings.whatNowNewTerminal.text : SetupStrings.whatNowNoLine.text,
+               SetupStrings.whatNowTryIt.text, SetupStrings.whatNowMenuBar.text, SetupStrings.whatNowPause.text]
+            : []
+        let doctorNeeds = (report.doctor?.exitCode ?? 0) != 0
+        return SetupSummary(
+            title: title, body: body, needsAttention: !finished || doctorNeeds, whatNow: whatNow,
+            doctorNote: report.doctor.map { _ in doctorNeeds ? SetupStrings.doctorNeedsLook.text : SetupStrings.doctorOk.text },
+            doctorText: report.doctor?.text)
+    }
+
+    /// Everything a person could paste into a message: each step and where it stands, the health check, what now.
+    public static func copyableReport(_ report: SetupReport) -> String {
+        var lines = ["Tadpole setup report"]
+        for (row, step) in zip(resultRows(report), report.steps) {
+            lines.append("\(step.n). \(step.id): \(chip(for: row.state).words). \(step.detail)")
+            if let fix = step.fix { lines.append("   How to fix: \(fix)") }
+        }
+        if let doctor = report.doctor { lines += ["", "Health check:", doctor.text] }
+        if !report.whatNow.isEmpty {
+            lines += ["", "What now:"] + report.whatNow.enumerated().map { "  \($0.offset + 1). \($0.element)" }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    // MARK: Reading the program's own sentences
+
+    /// The PATH line step: the file and the exact line, read from the plan. The program words these as
+    /// "add one line to <file>: <line>" (would do) or "... this one line to <file>: <line>  To add it" (left out).
+    public static func pathLineOffer(_ report: SetupReport) -> PathLineOffer {
+        guard let step = report.step("path-line") else { return .unavailable(line: nil) }
+        let d = step.detail
+        switch step.status {
+        case .wouldDo:
+            if let rest = d.after("add one line to "), let (file, line) = rest.splitFileAndLine() { return .offer(file: file, line: line) }
+            if let rest = d.after("note the line already in ") { return .alreadyThere(file: rest.before(" in the record")) }
+        case .skipped:
+            if let rest = d.after("add this one line to "), let (file, line) = rest.splitFileAndLine() {
+                return .offer(file: file, line: line.before("  To add it"))
+            }
+            if let rest = d.after("yourself: ") { return .unavailable(line: rest) }
+        case .alreadyDone:
+            if let rest = d.after("the line is in ") { return .alreadyThere(file: rest) }
+        default: break
+        }
+        return .unavailable(line: nil)
+    }
+
+    /// What setup found in each repository, from the plan's "enrol" step.
+    public static func repositoryLooks(_ report: SetupReport) -> [RepositoryLook] {
+        guard let step = report.step("enrol") else { return [] }
+        switch step.status {
+        case .wouldDo:
+            var looks: [RepositoryLook] = []
+            var path: String?, lines: [String] = []
+            func flush() { if let p = path { looks.append(RepositoryLook(path: p, lines: lines)) }; path = nil; lines = [] }
+            for raw in step.detail.split(separator: "\n", omittingEmptySubsequences: true).dropFirst() {
+                let text = String(raw)
+                let indent = text.prefix { $0 == " " }.count
+                if indent <= 2 {
+                    flush()
+                    path = text.trimmingCharacters(in: .whitespaces)
+                } else if let colon = text.firstIndex(of: ":") {
+                    let key = text[..<colon].trimmingCharacters(in: .whitespaces)
+                    let value = text[text.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                    lines.append("\(key): \(value)")
+                }
+            }
+            flush()
+            return looks
+        case .alreadyDone:
+            guard let rest = step.detail.after("already enrolled: ") else { return [] }
+            return rest.components(separatedBy: ", ").map { RepositoryLook(path: $0, lines: ["already enrolled"]) }
+        default:
+            return []
+        }
+    }
+}
+
+private extension String {
+    /// The text after the first `marker`, or nil when it is not there.
+    func after(_ marker: String) -> String? { range(of: marker).map { String(self[$0.upperBound...]) } }
+    /// The text before the first `marker` (all of it when absent).
+    func before(_ marker: String) -> String { range(of: marker).map { String(self[..<$0.lowerBound]) } ?? self }
+    /// "<file>: <line>" split at the first colon-and-space.
+    func splitFileAndLine() -> (String, String)? {
+        guard let r = range(of: ": ") else { return nil }
+        return (String(self[..<r.lowerBound]), String(self[r.upperBound...]))
+    }
+}

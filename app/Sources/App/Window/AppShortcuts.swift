@@ -25,6 +25,9 @@ enum AppShortcuts {
     /// away (a shortcut such as Cmd-Delete is also text editing). It opens the review sheet and is off unless the
     /// selected row can be removed from here and no dialog is open.
     static let removeWorktreeTitle = "Remove Worktree…"
+    /// The menu item that opens the first-run setup again (item #347). No key equivalent: it is not something to
+    /// do by a stray keypress, and the table above stays the list of shortcuts.
+    static let setUpTitle = "Set Up Tadpole…"
 
     static func removeWorktreeEnabled(
         selectedRowRemovable: Bool, removeFlowOpen: Bool, cleanupSheetOpen: Bool, repoDialogOpen: Bool

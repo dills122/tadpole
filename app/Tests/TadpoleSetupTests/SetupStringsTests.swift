@@ -1,0 +1,40 @@
+import XCTest
+@testable import TadpoleSetup
+
+/// Every sentence the first-run screens show is in `SetupStrings`; these rules check the whole list at once.
+final class SetupStringsTests: XCTestCase {
+    func testNoSentenceUsesJargonOrAnUnfilledPlaceholderOfTheWrongKind() {
+        let banned = ["JSON", "json", "CLI", "exit code", "dry run", "dry-run", "manifest", "RPC", "stderr", "nil", "Optional(", "protected"]
+        for s in SetupStrings.allCases {
+            for word in banned { XCTAssertFalse(s.text.contains(word), "\(s) uses \"\(word)\"") }
+            XCTAssertFalse(s.text.hasPrefix(" ") || s.text.hasSuffix(" "), "\(s) has stray spaces")
+        }
+    }
+
+    func testPlaceholdersAreAllNamedAndBalanced() {
+        for s in SetupStrings.allCases {
+            XCTAssertEqual(s.text.filter { $0 == "{" }.count, s.text.filter { $0 == "}" }.count, "\(s)")
+        }
+    }
+
+    func testFillingReplacesEveryNamedPlaceholder() {
+        XCTAssertEqual(SetupStrings.pathToggle.filled(["file": "~/.zprofile"]), "Add this line to ~/.zprofile")
+        XCTAssertFalse(SetupStrings.pathToggle.filled(["file": "x"]).contains("{"))
+    }
+
+    func testTheSentencesFitOnAScreen() {
+        for s in SetupStrings.allCases { XCTAssertLessThan(s.text.count, 420, "\(s) is too long to read at a glance") }
+    }
+
+    func testNoSentenceIsDuplicatedUnderTwoNames() {
+        let texts = SetupStrings.allCases.map(\.text)
+        XCTAssertEqual(Set(texts).count, texts.count)
+    }
+
+    func testTheUndoNotesNeverPromiseACommandThatIsNotBuiltYet() {
+        // `tadpole uninstall` is item #339 and is not in this build; the notes must say so.
+        let withUninstall = SetupStrings.allCases.filter { $0.text.contains("tadpole uninstall") }
+        XCTAssertEqual(withUninstall, [.planUndoAll])
+        XCTAssertTrue(SetupStrings.planUndoAll.text.contains("not available yet"))
+    }
+}
