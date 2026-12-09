@@ -165,6 +165,9 @@ private struct PathLineScreen: View {
                 if !model.choices.addPathLine { Explanation(SetupStrings.pathOffNote.text) }
                 Explanation(SetupStrings.stepPathLineUndo.text)
                 Explanation(SetupStrings.pathCaveat.text)
+            case .linked(let file, let line):
+                Sentence(SetupStrings.pathLinked.filled(["file": file]))
+                CodeText(line, label: SetupStrings.a11yPathLine.text)
             case .alreadyThere(let file):
                 Sentence(SetupStrings.pathAlready.filled(["file": file]))
             case .unavailable(let line):

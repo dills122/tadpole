@@ -42,6 +42,7 @@ public enum SetupStrings: String, CaseIterable, Sendable {
     case pathToggle = "Add this line to {file}"
     case pathOffNote = "If you leave this off, nothing is changed. Tadpole still works from the app, but Terminal windows and coding agents will use plain Git until you add the line yourself. You will see the line again at the end, ready to copy."
     case pathCaveat = "Only new Terminal windows see the line. Apps started from the Dock do not read it."
+    case pathLinked = "{file} is a link to another file, so setup will not change it from this app. In Terminal, run \"tadpole setup --add-path-line\": it shows where the link points and asks first. Or add the line yourself."
     case pathAlready = "The line is already in {file}. Setup only notes it there and does not change the file."
     case pathUnavailable = "Setup cannot tell which shell file to edit, so it changes none. If you want Tadpole's Git first in Terminal, add the line yourself."
 
@@ -97,8 +98,8 @@ public enum SetupStrings: String, CaseIterable, Sendable {
     case leftOutLineTitle = "The PATH line you did not add"
     case leftOutLineBody = "If you change your mind, add this line to your shell file yourself."
     case doctorTitle = "Health check"
-    case doctorOk = "The health check found nothing to fix."
-    case doctorNeedsLook = "The health check found something to look at. The lines below say what."
+    case doctorOk = "The health check, which ran inside this app, found nothing to fix. To check your Terminal too, open a new Terminal window and run \"tadpole doctor\"."
+    case doctorNeedsLook = "The health check found something to look at. It ran inside this app, which does not see your Terminal's PATH, so a line about the PATH or the Git helper may not apply to your Terminal. Open a new Terminal window and run \"tadpole doctor\" to check it there."
     case undoFooter = "To take Tadpole out again later, each step above says what to remove."
 
     // MARK: Steps: what it does, and how to undo it

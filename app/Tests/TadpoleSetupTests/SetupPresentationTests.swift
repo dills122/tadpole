@@ -90,6 +90,28 @@ final class SetupPresentationTests: XCTestCase {
         XCTAssertFalse(s.whatNow.isEmpty)
     }
 
+    func testAHealthCheckLineIsNeverTakenAsAProblemWithSetup() throws {
+        // The check runs inside the app, which does not see the Terminal's PATH, so its PATH and Git-helper lines
+        // can be about the app. A good run stays good, offers no Run Setup Again, and says whose PATH was read.
+        let json = Fixture.text("run-done").replacingOccurrences(of: #""exit_code": 0"#, with: #""exit_code": 5"#)
+        guard case .report(let r) = SetupReply.parse(stdout: json) else { return XCTFail() }
+        XCTAssertEqual(r.doctor?.exitCode, 5)
+        let s = SetupPresentation.summary(r, pathLineAdded: false)
+        XCTAssertFalse(s.needsAttention)
+        XCTAssertEqual(s.title, SetupStrings.resultDoneTitle.text)
+        XCTAssertEqual(s.doctorNote, SetupStrings.doctorNeedsLook.text)
+        XCTAssertTrue(SetupStrings.doctorNeedsLook.text.contains("does not see your Terminal"))
+        XCTAssertTrue(SetupStrings.doctorOk.text.contains("inside this app"))
+    }
+
+    func testAFileThatIsALinkIsTerminalOnlyAndKeepsTheReason() {
+        let json = #"{"dry_run":true,"outcome":"would_change","changed":false,"steps":[{"n":5,"id":"path-line","status":"skipped","detail":"not added. Setup would add this one line to ~/.zprofile: export PATH=\"$HOME/.tadpole/shimbin:$HOME/.tadpole/bin:$PATH\" # added by Tadpole  To add it, run `tadpole setup --add-path-line` in a terminal (the file is a link, so it asks first)."}]}"#
+        guard case .report(let r) = SetupReply.parse(stdout: json) else { return XCTFail() }
+        XCTAssertEqual(SetupPresentation.pathLineOffer(r),
+                       .linked(file: "~/.zprofile", line: #"export PATH="$HOME/.tadpole/shimbin:$HOME/.tadpole/bin:$PATH" # added by Tadpole"#))
+        XCTAssertNotNil(SetupPresentation.pathLineOffer(r).line, "the line can still be copied")
+    }
+
     func testWhatNowIsShortAndDependsOnThePathLine() throws {
         let r = try Fixture.report("run-done")
         let added = SetupPresentation.summary(r, pathLineAdded: true).whatNow

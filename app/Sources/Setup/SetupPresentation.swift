@@ -36,12 +36,15 @@ public enum PathLineOffer: Equatable, Sendable {
     /// Setup would add `line` to `file` if asked.
     case offer(file: String, line: String)
     case alreadyThere(file: String)
+    /// The shell file is a link. The command line edits a linked file only in a terminal, after showing where the link
+    /// points and asking, so the app offers no switch; the line can still be copied.
+    case linked(file: String, line: String)
     /// Setup edits no file; `line` is the one to add by hand, when the program gave it.
     case unavailable(line: String?)
 
     public var line: String? {
         switch self {
-        case .offer(_, let line): return line
+        case .offer(_, let line), .linked(_, let line): return line
         case .unavailable(let line): return line
         case .alreadyThere: return nil
         }
@@ -144,9 +147,11 @@ public enum SetupPresentation {
             ? [pathLineAdded ? SetupStrings.whatNowNewTerminal.text : SetupStrings.whatNowNoLine.text,
                SetupStrings.whatNowTryIt.text, SetupStrings.whatNowMenuBar.text, SetupStrings.whatNowPause.text]
             : []
+        // The health check ran inside the app, whose PATH is not the Terminal's, so a line it raises about the PATH or the
+        // Git helper may be about the app. It is shown with that said; it never turns a good run into a bad one.
         let doctorNeeds = (report.doctor?.exitCode ?? 0) != 0
         return SetupSummary(
-            title: title, body: body, needsAttention: !finished || doctorNeeds, whatNow: whatNow,
+            title: title, body: body, needsAttention: !finished, whatNow: whatNow,
             doctorNote: report.doctor.map { _ in doctorNeeds ? SetupStrings.doctorNeedsLook.text : SetupStrings.doctorOk.text },
             doctorText: report.doctor?.text)
     }
@@ -178,7 +183,8 @@ public enum SetupPresentation {
             if let rest = d.after("note the line already in ") { return .alreadyThere(file: rest.before(" in the record")) }
         case .skipped:
             if let rest = d.after("add this one line to "), let (file, line) = rest.splitFileAndLine() {
-                return .offer(file: file, line: line.before("  To add it"))
+                let bare = line.before("  To add it")
+                return d.contains("the file is a link") ? .linked(file: file, line: bare) : .offer(file: file, line: bare)
             }
             if let rest = d.after("yourself: ") { return .unavailable(line: rest) }
         case .alreadyDone:

@@ -248,6 +248,16 @@ final class SetupModelTests: XCTestCase {
         XCTAssertEqual(m.copyNotice, SetupStrings.copied.text)
     }
 
+    func testALinkedShellFileOffersNoSwitchSoTheRunNeverClaimsToAddIt() async {
+        let detail = #"not added. Setup would add this one line to ~/.zprofile: export PATH=\"$HOME/.tadpole/shimbin:$PATH\" # added by Tadpole  To add it, run `tadpole setup --add-path-line` in a terminal (the file is a link, so it asks first)."#
+        let json = #"{"dry_run":true,"outcome":"would_change","changed":false,"steps":[{"n":5,"id":"path-line","status":"skipped","detail":""# + detail + #""}]}"#
+        let runner = FakeRunner([.success(SetupRunOutput(exitCode: 0, stdout: json, stderr: ""))])
+        let (m, _, _) = make(runner)
+        m.open()
+        await m.next()
+        guard case .linked = m.pathLineOffer else { return XCTFail("\(m.pathLineOffer)") }
+    }
+
     func testEveryScreensSheetFollowsTheSheetRules() async {
         let runner = FakeRunner(fixtures: ["dryrun-maximal", "dryrun-default", "run-done"])
         let (m, _, _) = make(runner)
