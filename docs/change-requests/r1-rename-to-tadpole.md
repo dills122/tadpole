@@ -262,7 +262,7 @@ Names below are the **new** ones unless a step says "old". Run the steps in one 
   shasum -a 256 < "$R/.git/treepool/enabled"   > "$B/marker.sha"
   ls "$R"/.git/worktrees/*/treepool-managed | wc -l > "$B/managed-count.txt"
   ```
-  Check: the two `installed_at` files hold the same number.
+  Check: the two `installed_at` files hold the same number. Also check that `~/.tadpole/bin/treepool doctor` prints no `[look] unfinished` line: the new daemon's restart recovery would finish that creation on the new path, which adds a worktree and so changes `worktree list` and the counts in step 5 (rehearsal, [measured]). If there is one, settle it first with the **old** build (`treepool service stop && treepool service start`), then record BEFORE.
 
 **Step 1. Stop everything that runs, with the OLD binaries.** The old CLI knows the old pid file name and the old plist mark; the new one does not.
 - Quit the old tray (menu "Quit Treepool", or `pkill -x TreepoolMenuBar`). Check: `pgrep -x TreepoolMenuBar` prints nothing.
@@ -270,7 +270,7 @@ Names below are the **new** ones unless a step says "old". Run the steps in one 
 - `~/.tadpole/bin/treepool service stop`. Check: `pgrep -fl treepoold` prints nothing; `ls "$S"/treepool.sock` fails.
 - Leave the repository markers alone (`enabled` stays `enabled`). The shim still takes the clone path for an `enabled` repository with the service stopped (alpha guide), so step 0's "no creates" matters until step 4 has replaced the shim.
 
-**Step 2. Keep a way back.**
+**Step 2. Keep a way back.** If an earlier attempt left `$RB`, move it aside first (`mv "$RB" "$RB.attempt-1"`): `cp -cR` onto an existing directory nests the new snapshot inside the old one (rehearsal, [measured]).
 ```sh
 RB=~/.tadpole/rollback-r1; mkdir -p "$RB/bin" "$RB/shimbin"
 cp -p ~/.tadpole/shimbin/git ~/.tadpole/shimbin/git-shim.conf "$RB/shimbin/"
@@ -283,12 +283,12 @@ Check: `ls "$RB" "$RB/shimbin"` lists the shim, its config, the app clone and th
 **Step 3. Build and install the new binaries.** From the merged `main`, in a clean worktree, in a shell whose `PATH` has no shim directory (`type -a git` shows only `/usr/bin/git`; the shim pins the first Git on `PATH`, [dogfood prep, step 2](../usability/dogfood-prep-1.md)).
 ```sh
 cargo build --release -p tadpole-cli -p tadpole-daemon -p tadpole-git-shim
-mv ~/.tadpole/bin/treepool ~/.tadpole/bin/treepoold "$RB/bin/"     # J: nothing old-named left in bin; a move, not a delete
+mv ~/.tadpole/bin/treepool* ~/.tadpole/bin/TreepoolMenuBar* "$RB/bin/"     # J: nothing old-named left in bin; a move, not a delete. Also takes the owner's treepool.old, treepoold.old, TreepoolMenuBar and TreepoolMenuBar.old (listed 2026-12-08, read only); drop a name from the line if it does not exist (an unmatched glob is an error in zsh and fish)
 (cd "$RB" && find bin shimbin -type f -exec shasum -a 256 {} +) > "$RB/SHA256"
 install -m 755 target/release/tadpole  ~/.tadpole/bin/tadpole.new  && mv ~/.tadpole/bin/tadpole.new  ~/.tadpole/bin/tadpole
 install -m 755 target/release/tadpoled ~/.tadpole/bin/tadpoled.new && mv ~/.tadpole/bin/tadpoled.new ~/.tadpole/bin/tadpoled
 ```
-Checks: `cat "$RB/SHA256"` lists four files (the two old binaries, the old shim and its config); `ls ~/.tadpole/bin` prints exactly `tadpole` and `tadpoled`; `~/.tadpole/bin/tadpole --version` prints `tadpole <version> (Tadpole)`; `~/.tadpole/bin/tadpole --help | grep -ci treepool` prints `0`; `shasum -a 256 ~/.tadpole/bin/tadpole target/release/tadpole` agree.
+Checks: `cat "$RB/SHA256"` lists one line per file moved from `bin` (the two old binaries and, on the owner's install, the four extra old-named files above) plus the old shim and its config; `ls ~/.tadpole/bin` prints exactly `tadpole` and `tadpoled`; `~/.tadpole/bin/tadpole --version` prints `tadpole <version> (Tadpole)`; `~/.tadpole/bin/tadpole --help | grep -ci treepool` prints `0`; `shasum -a 256 ~/.tadpole/bin/tadpole target/release/tadpole` agree.
 
 **Step 4. Install the shim.** `~/.tadpole/bin/tadpole shim install --dir ~/.tadpole/shimbin --shim target/release/git` (copies by temp file and rename, pins `real_git`).
 Checks: `cat ~/.tadpole/shimbin/git-shim.conf` still ends `real_git = /usr/bin/git` (or the Git you want) and that path is not the shim (`cmp` differs); `cmp target/release/git ~/.tadpole/shimbin/git`. **From this moment until step 5 finishes, the new shim sees `.git/treepool/` and no `.git/tadpole/`, so every `git worktree add` passes through to plain Git, with no sharing and no failure** (3, rule 3; test 3). Worktrees made in that window are ordinary and show as `missed` or, after the install date, `unmanaged`; keep the window to seconds.
@@ -299,18 +299,18 @@ Checks (all must hold):
 ```sh
 N="$HOME/Library/Application Support/Tadpole"
 test ! -e "$S" && echo "old service dir gone"                         # no output means FAIL
-ls "$N"                                      # registry.db installed_at epochs.json tadpole.sock tadpoled.log tadpoled.pid (+ tray.lock later)
+ls "$N"                                      # registry.db (+ -shm, -wal) installed_at epochs.json tadpole.sock tadpoled.log (+ rotated .previous files) tadpoled.pid, the old treepoold.log (it moves with the directory), + tray.lock later
 test ! -e "$R/.git/treepool" && ls "$R/.git/tadpole"
 shasum -a 256 < "$R/.git/tadpole/enabled" | diff - "$B/marker.sha"   # marker bytes unchanged (hash of the content only)
 cat "$N/installed_at" | diff - "$B/installed_at.txt"                 # the install date kept its value
 sqlite3 -readonly "$N/registry.db" "select value from app_setting where key='internal.installed_at'" | diff - "$B/installed_at.registry.txt"
-~/.tadpole/bin/tadpole status --json | diff - "$B/status.json"      # same counts; only service paths may differ
+~/.tadpole/bin/tadpole status --json | diff - "$B/status.json"      # same counts; see the list of fields that always differ, below
 ~/.tadpole/bin/tadpole doctor                                        # service, protocol, registry, markers all [ok]
-git -C "$R" status | diff - "$B/git-status.txt"; git -C "$R" worktree list --porcelain | diff - "$B/worktrees.txt"
+git -C "$R" status | diff - "$B/git-status.txt"; git -C "$R" worktree list --porcelain | grep -v '^HEAD ' | diff - <(grep -v '^HEAD ' "$B/worktrees.txt")   # path and branch only: any worker commit moves a HEAD line
 ls "$R"/.git/worktrees/*/treepool-managed "$R"/.git/worktrees/*/tadpole-managed 2>/dev/null | wc -l   # equals managed-count.txt (7.1)
 cat "$N/epochs.json"                                                 # "installed_at" equals the value above
 ```
-The `diff` of `status.json` is expected to differ in the socket path and in anything time-based (`since`); anything else is a stop. If any check fails: **do not start the tray, do not use the shim**; go to Rollback.
+The `diff` of `status.json` always differs in `daemon.pid`, `daemon.started_at`, `daemon.uptime_seconds`, `socket_path`, `api_version` (`treepool/0` becomes `tadpole/0`) and `volumes[].free_bytes` (rehearsal, [measured]); delete those with `jq 'del(...)'` on both sides and anything left is a stop. The per-repository cleanup counts (`needs_review`, `ready_to_remove`) depend on when the daemon last measured each worktree and may settle a few seconds after the start (or, on a cold twin, differ); the other counts must match at once. If any check fails: **do not start the tray, do not use the shim**; go to Rollback.
 
 **Step 6. The tray.** Build the bundle from the merged `main`: `scripts/make-app-bundle.sh` (replaces `~/.tadpole/Tadpole.app` in place; it only replaces a bundle with the same bundle id, which it has). Open it: `open ~/.tadpole/Tadpole.app`.
 Checks: `plutil -extract CFBundleExecutable raw ~/.tadpole/Tadpole.app/Contents/Info.plist` prints `TadpoleMenuBar`; `ls ~/.tadpole/Tadpole.app/Contents/Resources` lists `Tadpole.icns` and `Tadpole_TadpoleApp.bundle`; `pgrep -x TadpoleMenuBar` prints one pid; `codesign --verify --deep ~/.tadpole/Tadpole.app` exits 0 (ad hoc); the popover shows the connected state and the same counts as `tadpole status`; a second `open ~/.tadpole/Tadpole.app` does not start a second process (`Tadpole/tray.lock`).
@@ -330,16 +330,18 @@ Checks: `grep -c 'tadpoled' ~/Library/LaunchAgents/io.github.dills122.tadpole.se
 # refused to migrate ("both exist"), so the old state never moved and the new directory holds only
 # files the new build made (log, pid, lock). Inspect it, remove it by hand, and do NOT mv: with
 # the destination present, mv would nest the source inside it.
-back() { if [ -e "$2" ] || [ -L "$2" ]; then echo "STOP: $2 still exists; inspect $1 (ls -la), remove it by hand if it holds only new-build files, then re-run"; return 1; else mv "$1" "$2"; fi; }
+back() { if [ ! -e "$1" ] && [ ! -L "$1" ]; then echo "nothing to move back: $1 does not exist"; return 0; fi; if [ -e "$2" ] || [ -L "$2" ]; then echo "STOP: $2 still exists; inspect $1 (ls -la), remove it by hand if it holds only new-build files, then re-run"; return 1; else mv "$1" "$2"; fi; }
 back "$HOME/Library/Application Support/Tadpole" "$HOME/Library/Application Support/Treepool"
 back "$R/.git/tadpole" "$R/.git/treepool"                                 # once per repository, and only where .git/tadpole exists
 for f in "$R"/.git/worktrees/*/tadpole-managed; do [ -e "$f" ] && mv "$f" "${f%tadpole-managed}treepool-managed"; done   # 7.1, new worktrees only
 mkdir -p "$RB/new" && mv ~/.tadpole/bin/tadpole ~/.tadpole/bin/tadpoled "$RB/new/"     # keep the new binaries, off any PATH
-cp -p "$RB/bin/treepool" "$RB/bin/treepoold" ~/.tadpole/bin/
+cp -p "$RB"/bin/* ~/.tadpole/bin/                                  # every old-named file step 3 moved
 cp -p "$RB/shimbin/git" "$RB/shimbin/git-shim.conf" ~/.tadpole/shimbin/
 rm -rf ~/.tadpole/Tadpole.app && cp -cR "$RB/Tadpole.app" ~/.tadpole/Tadpole.app
 ~/.tadpole/bin/treepool service start && ~/.tadpole/bin/treepool doctor
 ```
+After the rollback the restored `Treepool/` also holds the files the new build wrote into it (`tadpoled.log` and its `.previous` files); they are harmless and may be removed by hand. An interrupted or colliding move can leave `Tadpole.pre-migrate/` (only new-build log, pid and lock files): inspect it and remove it by hand. If step 1 uninstalled the launchd agents, the rollback does not bring them back: after the old service is running, run `~/.tadpole/bin/treepool service install` and `~/.tadpole/bin/treepool app install-login` [unverified, launchd is not rehearsed]. A rehearsal of steps 0 to 5, 8 and this rollback on a scratch twin (three repositories, one paused, one with a half-made creation) passed and repeated [measured, 2026-12-08, findings in [#304](https://github.com/dills122/tadpole/issues/304)].
+
 **Both-exist case:** if step 5 stopped at the refusal ("both exist", 3 rule 2, 7.5), the old directories were never moved, so there is nothing to move back. `back` prints STOP for each one; check that the old directory matches `$B` (service dir listing, `state-tree.txt`, marker hash), delete the new directory it names only after confirming it holds nothing but new-build files, then continue with the binaries below. Also check that no `Treepool/Tadpole` or `.git/treepool/tadpole` was created by an earlier unguarded `mv` (`ls`); if so remove that nested directory.
 
 Checks: the same BEFORE comparisons as step 5 with the old CLI (`status.json`, `installed_at`, marker hash, `git status`); `shasum -a 256 ~/.tadpole/bin/treepool` appears in `$RB/SHA256`. If the new daemon wrote anything the old build cannot read, the snapshots in `$RB/Treepool.state` and `$RB/repo-treepool.state` are the fall-back (`mv` them into place after removing the renamed ones). After rollback the old build does not know `tadpole-managed` (rolled back above), `.tadpole-stage-*` leftovers or the new journal entries of any creation made while the new build ran; none were expected in the window because creates pass through to plain Git until step 5 finishes.
