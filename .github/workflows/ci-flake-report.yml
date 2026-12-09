@@ -1,0 +1,76 @@
+name: CI flake report
+
+# A job that failed and then passed on a re-run is a flake that the green result hides (#459).
+# When a `CI` run on main ends in success on attempt 2 or later, this workflow reads the earlier
+# attempts, finds each job that failed there and passed in the final attempt (not `check`,
+# which only follows the others, and not a cancelled job: runner starvation is ci-retry.yml's
+# business), reads that job's failed log for the test names, and records one row per job in the
+# run's summary and in one standing issue ("CI flake log", label `ci-flake-log`), so the list
+# of flaky tests is in one place with the run id. No third-party actions: the GitHub CLI on the
+# runner and scripts/ci-flake-report.sh. docs/ci.md, "Flake report".
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+jobs:
+  report:
+    name: record jobs that passed only on a re-run
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.run_attempt > 1 &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: ci-flake-report-${{ github.event.workflow_run.id }}
+      cancel-in-progress: false
+    steps:
+      # The default branch, never the head of the run being judged.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find the jobs that failed before they passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -eu
+          scripts/ci-flake-report.sh run "$REPO" "$RUN_ID" "$SHA" >"$RUNNER_TEMP/rows.md"
+          if [ ! -s "$RUNNER_TEMP/rows.md" ]; then
+            echo "no earlier attempt of run $RUN_ID had a failed job that passed later"
+            exit 0
+          fi
+          {
+            echo "### Passed only on a re-run"
+            echo
+            echo "| job | failing tests | run | failed attempt | commit |"
+            echo "|---|---|---|---|---|"
+            cat "$RUNNER_TEMP/rows.md"
+          } | tee -a "$GITHUB_STEP_SUMMARY" >"$RUNNER_TEMP/body.md"
+
+          title="CI flake log"
+          label="ci-flake-log"
+          gh label create "$label" --repo "$REPO" --color d93f0b \
+            --description "jobs that passed only on a re-run" 2>/dev/null || true
+          issue="$(gh issue list --repo "$REPO" --label "$label" --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$issue" ]; then
+            url="$(gh issue create --repo "$REPO" --title "$title" --label "$label" \
+              --body "Standing log. One comment per run in which a job failed and then passed on a re-run: the job, the failing tests, the run id, the failed attempt and the commit. Written by .github/workflows/ci-flake-report.yml (docs/ci.md, \"Flake report\"). Close an item by fixing the test, not by closing this issue.")"
+            issue="${url##*/}"
+          fi
+          {
+            echo "Run [$RUN_ID](https://github.com/$REPO/actions/runs/$RUN_ID) passed on a re-run."
+            echo
+            cat "$RUNNER_TEMP/body.md"
+          } >"$RUNNER_TEMP/comment.md"
+          gh issue comment "$issue" --repo "$REPO" --body-file "$RUNNER_TEMP/comment.md"
