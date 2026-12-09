@@ -144,8 +144,17 @@ final class RepoActionsTests: XCTestCase {
             for fragment in ["decode", "Worktree at", "worktrees[2]", "privateBytes", "121", "bytes", "Unix"] {
                 XCTAssertFalse(visible.contains(fragment), "\(fragment) leaked into: \(visible)")
             }
-            XCTAssertTrue(visible.contains("nothing was changed") || visible.contains("Nothing was changed"))
         }
+    }
+
+    /// Review of #491: a reply that cannot be read arrived after the request was sent, so the words must not
+    /// promise that nothing changed. Only a failure before anything is sent may say so.
+    func testAnUnreadableReplyDoesNotPromiseNothingChanged() {
+        let decoding = RepoActionWording.failure(ClientError.decoding("Result at removed[0]"))
+        XCTAssertFalse(decoding.lowercased().contains("nothing was changed"), decoding)
+        XCTAssertTrue(decoding.contains("Check the list before trying again."), decoding)
+        let socket = RepoActionWording.failure(ClientError.socketPathTooLong(121))
+        XCTAssertTrue(socket.contains("Nothing was changed."), "known to fail before the request was sent")
     }
 
     func testTheDeveloperTextOfThoseErrorsIsStillReachableForDetails() {

@@ -195,9 +195,14 @@ public enum RepoActionWording {
             return "The Tadpole service is not running, so nothing was changed. Start it and try again."
         case .timeout:
             return "The Tadpole service did not answer in time. Check the list before trying again."
-        case .decoding, .socketPathTooLong:
+        case .decoding:
+            // The answer arrived, so the request was sent and may have been carried out: do not promise
+            // that nothing changed (checklist 4.3). Same stance as a timeout.
             return "The Tadpole service sent an answer this app does not understand. "
-                + "It may be a different version. Nothing was changed."
+                + "It may be a different version. Check the list before trying again."
+        case .socketPathTooLong:
+            // Fails before anything is sent, so nothing can have changed.
+            return "This app could not reach the Tadpole service. Nothing was changed."
         }
     }
 
