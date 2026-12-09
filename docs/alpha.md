@@ -88,7 +88,7 @@ It prints each step as PASS, FAIL or GAP and exits 0 only if nothing failed. GAP
 | `TADPOLE_GIT_SHIM_EXPLAIN=1` makes the shim print one extra stderr line saying what it did (created, passed through and why, delegated) | works; off by default, and then the output is plain Git's byte for byte | [measured] `clone_create.rs`, smoke step 7 |
 | `inventory` and `status` list shim-made worktrees as `managed` without a pause and resume | works; about a second after the create | [measured] smoke step 7 |
 | `inventory` shows `shared`, `private` and `unmeasurable` space per worktree: measured values on APFS, and `not measured` in words for a worktree the service could not measure; never `0 B` for an unmeasured one | works | [measured] smoke step 7, the evidence transcript, `crates/cli/tests/ux1.rs` |
-| `tadpole enroll`, `pause`, `resume`, `release`, `status`, `inventory`, `coverage`, `doctor` | work against the real service | [measured] `alpha_e2e.rs`, `scripts/alpha-smoke.sh` |
+| `tadpole enroll`, `pause`, `resume`, `release`, `status`, `inventory`, `space` (2026-12-08, [#162](https://github.com/dills122/tadpole/issues/162): per-worktree private and shared bytes and an estimate of what removing the linked ones could free; reads only), `coverage`, `doctor` | work against the real service | [measured] `alpha_e2e.rs`, `scripts/alpha-smoke.sh` |
 | Pause sends the next create to plain Git; resume turns Tadpole back on; release deregisters and deletes nothing | works | [measured] same |
 | With the service not running, `git` keeps working and the CLI says so (exit code 3) | works | [measured] same |
 | Savings demo on a disposable copy: `tadpole-demo` | works | [measured] [demo](demo.md) |

@@ -15,6 +15,8 @@ commands:
   resume [<repo>]      Start again after a pause.
   status               Show the service, volumes, coverage and anything needing attention.
   inventory [<repo>]   List repositories and their worktrees.
+  space [<repo>]       Show what each worktree uses on disk and what removing it could free
+                       (an estimate). Reads only; changes nothing.
   release [<repo>]     Take a repository out of Tadpole. Deletes nothing.
     --purge            Also remove the repository's `tadpole/` state directory
                        (journal, marker). Refuses while kept copies of files
@@ -83,6 +85,9 @@ pub enum Command {
     },
     Status,
     Inventory {
+        repo: Option<String>,
+    },
+    Space {
         repo: Option<String>,
     },
     Coverage,
@@ -259,6 +264,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
         "inventory" => {
             only(&[])?;
             Ok(make(Command::Inventory {
+                repo: one_optional(&rest)?,
+            }))
+        }
+        "space" => {
+            only(&[])?;
+            Ok(make(Command::Space {
                 repo: one_optional(&rest)?,
             }))
         }
