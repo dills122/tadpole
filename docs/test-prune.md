@@ -201,4 +201,4 @@ The normal tiers and the `measure` tier together are the 2019 tests of the "befo
 
 - [unverified] A test added later that needs a real volume is found by the same probe (7.1) or by the next red `main`, not by a rule in code. The `measure` lane is a table (`scripts/ci-tiers.txt`), so it needs one `override measure <name>` line.
 - The Swift app tests (`app/Tests`) were not probed.
-- The nightly now runs these 66 tests on a real runner every night (`TREEPOOL_REQUIRE_ISOLATED_VOLUME=1`); a runner that refuses `hdiutil` turns the nightly red and, with the macOS report ([ci.md](ci.md#the-macos-report-2026-12-09-owner-decision-option-b)), opens the issue "macOS tier failing on main". It does not turn `check` or a push red.
+- The nightly now runs these 66 tests on a real runner every night (`TREEPOOL_REQUIRE_ISOLATED_VOLUME=1`); a runner that refuses `hdiutil` turns the nightly red and, with the macOS report ([ci.md](ci.md#the-macos-report-2026-12-09-owner-decision-option-b)), opens or updates the issue "macOS tier failing on main". It does not turn `check` or a push red.

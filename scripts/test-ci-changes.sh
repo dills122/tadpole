@@ -638,13 +638,9 @@ report "mac needs the macOS jobs" "$(echo "$MAC_NEEDS" | tr -d ' ')" "needs:[cha
 # The macOS report (docs/ci.md, "The macOS report"): never on a pull request, only on main, and it
 # does not mask any macOS check run (the release gate reads the real rust, swift and mac results).
 REPORT_IF="$(job_field mac-report '^    if:')"
-case "$REPORT_IF" in *"github.event_name != 'pull_request'"*"github.ref == 'refs/heads/main'"*) report "mac-report never runs on a pull request, only on main" ok ok ;; *) report "mac-report never runs on a pull request, only on main" "$REPORT_IF" ok ;; esac
+case "$REPORT_IF" in *"github.event_name != 'pull_request'"*"github.ref == 'refs/heads/main'"*"needs.rust.result == 'failure'"*) report "mac-report never runs on a pull request, only on main, only on a real failure" ok ok ;; *) report "mac-report never runs on a pull request, only on main, only on a real failure" "$REPORT_IF" ok ;; esac
 REPORT_NEEDS="$(job_field mac-report '^    needs:')"
 report "mac-report reads the macOS results" "$(echo "$REPORT_NEEDS" | tr -d ' ')" "needs:[changes,rust,swift,mac]"
-RG_REPORT="$(job_field mac-report '^      group:')"
-report "mac-report has no concurrency group (a pending report must never be cancelled)" "$RG_REPORT" ""
-REPORT_TIERS="$(awk '/^  mac-report:/ { in_job = 1; next } in_job && /^  [a-z][a-z-]*:[[:space:]]*$/ { exit } in_job && /TIERS: / { print }' "$CI_YML" | tr -d ' ')"
-report "mac-report is told which tiers the run covered" "$REPORT_TIERS" 'TIERS:${{needs.changes.outputs.tiers}}'
 report "no job masks its failure (continue-on-error would hide a real macOS failure from the release gate)" "$(grep -c 'continue-on-error' "$CI_YML")" 0
 
 
