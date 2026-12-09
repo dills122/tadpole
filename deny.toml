@@ -1,0 +1,39 @@
+# Dependency policy for the Tadpole workspace (issue #389; docs/design/trust-and-provenance.md section 4).
+# Run it with scripts/check-deps.sh. Needs cargo-deny (cargo install --locked cargo-deny); the script
+# never installs it. Not wired into CI yet: that is a separate owner decision.
+
+[licenses]
+# Licences a dependency may carry. Anything else fails the check and needs a written decision
+# before it goes in this list. [measured 2026-12-09: the shipped set is MIT, Apache-2.0,
+# Unlicense, Zlib and Unicode-3.0 by `cargo metadata`.]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Unlicense",
+    "Zlib",
+    "Unicode-3.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+]
+confidence-threshold = 0.9
+# Not every allowed licence has to be in use today.
+unused-allowed-license = "allow"
+
+[bans]
+# Two versions of one crate are a size cost, not a safety problem: warn only.
+multiple-versions = "warn"
+
+[sources]
+# crates.io only. No git dependencies, no other registries.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+
+[advisories]
+# Reads the RustSec database. scripts/check-deps.sh runs this as its own step, only on request
+# (--advisories), because it needs the network once to fetch the database; it reports and never
+# blocks, so a new advisory is a report and not a surprise red build.
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "warn"
