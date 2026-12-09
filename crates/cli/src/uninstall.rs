@@ -29,6 +29,34 @@ pub trait Purger {
     fn release_purge(&self, repo: &Path) -> Result<(), String>;
 }
 
+/// Releases a repository and removes its `tadpole/` folder through the service.
+pub struct RealPurger<'a> {
+    pub client: &'a crate::client::Client,
+}
+
+/// What a `release --purge` answer means. The command can release a repository and still fail
+/// to remove its state folder: that comes back as an answer with a non-zero code, and it is a
+/// failure here, so the repository is reported as skipped and stays in the record.
+fn release_outcome(result: Result<Output, CliError>) -> Result<(), String> {
+    match result {
+        Ok(out) if out.code == exit::OK => Ok(()),
+        Ok(out) => Err(out.text),
+        Err(e) => Err(e.human()),
+    }
+}
+
+impl Purger for RealPurger<'_> {
+    fn release_purge(&self, repo: &Path) -> Result<(), String> {
+        release_outcome(crate::commands::release(
+            self.client,
+            Some(&repo.display().to_string()),
+            true,
+            true,
+            |_| Ok(false),
+        ))
+    }
+}
+
 /// This account and this machine.
 pub struct Env<'a> {
     pub home: PathBuf,
@@ -175,19 +203,33 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
             }),
         });
     }
-    if m.agents.iter().any(|a| a.label == APP_LABEL) {
+    let has_app_agent = m.agents.iter().any(|a| a.label == APP_LABEL);
+    if has_app_agent || m.app_path.is_some() {
         let app = m.app_path.clone();
         out.push(Planned {
-            id: "app-login",
-            plan: "stop opening the app at login (remove its launchd agent) and quit the app if it is running".into(),
+            id: "app",
+            plan: match (has_app_agent, app.is_some()) {
+                (true, true) => "stop opening the app at login (remove its launchd agent) and quit the app if it is running".into(),
+                (true, false) => "stop opening the app at login (remove its launchd agent)".into(),
+                _ => "quit the app if it is running (setup installed no login agent for it)".into(),
+            },
             run: Box::new(move |env, m| {
-                env.services.uninstall_app_login()?;
-                m.agents.retain(|a| a.label != APP_LABEL);
+                // The agent is removed only if setup installed it; the app is asked to quit
+                // whenever setup knows where it is, agent or not.
+                let had_agent = m.agents.iter().any(|a| a.label == APP_LABEL);
+                if had_agent {
+                    env.services.uninstall_app_login()?;
+                    m.agents.retain(|a| a.label != APP_LABEL);
+                }
                 if let Some(app) = &app {
                     // The app itself stays; it is only asked to quit.
                     env.services.quit_app(Path::new(app))?;
                 }
-                Ok(Done::Removed("removed the app's login agent".into()))
+                Ok(Done::Removed(if had_agent {
+                    "removed the app's login agent".into()
+                } else {
+                    "asked the app to quit if it was running".into()
+                }))
             }),
         });
     }
@@ -226,12 +268,35 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
             run: Box::new(move |env, m| remove_placed(env, m, &bin)),
         });
     }
+    if purge {
+        out.push(Planned {
+            id: "purge",
+            plan: format!(
+                "remove {} and {} (the registry, `installed_at` and the log)",
+                tilde(&env.home, &purge_dirs(&env.home)[0]),
+                tilde(&env.home, &purge_dirs(&env.home)[1])
+            ),
+            run: Box::new(|env, _| {
+                let mut gone = 0;
+                for d in purge_dirs(&env.home) {
+                    if d.exists() {
+                        fs::remove_dir_all(&d)
+                            .map_err(|e| format!("cannot remove {}: {e}", tilde(&env.home, &d)))?;
+                        gone += 1;
+                    }
+                }
+                Ok(Done::Removed(format!("removed {gone} state folder(s)")))
+            }),
+        });
+    }
     out.push(Planned {
         id: "record",
         plan: "remove ~/.tadpole/install.json, and ~/.tadpole itself if nothing else is in it"
             .into(),
         run: Box::new(|env, _| {
             let dir = env.home.join(".tadpole");
+            // The one previous version that an upgrade keeps is setup's own, and goes with it.
+            let _ = fs::remove_dir_all(dir.join("previous"));
             // Empty folders left by an interrupted run (never one with something in it).
             for sub in ["bin", "shimbin"] {
                 let _ = fs::remove_dir(dir.join(sub));
@@ -317,17 +382,6 @@ pub fn run(
             detail: p.plan.clone(),
         })
         .collect();
-    if opts.purge {
-        lines.push(Line {
-            id: "purge",
-            status: "would do",
-            detail: format!(
-                "remove {} and {} (the registry, `installed_at` and the log)",
-                tilde(&env.home, &dirs[0]),
-                tilde(&env.home, &dirs[1])
-            ),
-        });
-    }
     let left = leaves(&env.home, opts.purge);
     let render = |lines: &[Line], tail: &str| -> String {
         let mut t = format!("{heading}\n");
@@ -412,23 +466,6 @@ pub fn run(
                 return Ok(stopped(&lines, n, &render, &doc));
             }
         }
-    }
-    if opts.purge {
-        let idx = lines.len() - 1;
-        let mut gone = 0;
-        for d in &dirs {
-            if d.exists() {
-                if let Err(e) = fs::remove_dir_all(d) {
-                    lines[idx].status = "FAILED";
-                    lines[idx].detail = format!("cannot remove {}: {e}", tilde(&env.home, d));
-                    return Ok(stopped(&lines, idx, &render, &doc));
-                }
-                gone += 1;
-            }
-        }
-        lines[idx].status = "done";
-        lines[idx].detail = format!("removed {gone} state folder(s)");
-        changed = true;
     }
     Ok(Output::ok(
         doc(&lines, "done", changed),
@@ -768,5 +805,86 @@ mod tests {
             panic!("asked: {q}")
         });
         assert_eq!(fs::read_to_string(&rc).unwrap(), "# mine\nalias g=git\n");
+    }
+
+    #[test]
+    fn the_app_is_asked_to_quit_even_when_setup_installed_no_login_agent() {
+        // Review of #424: declining app-at-login leaves no agent, but the app still runs.
+        let home = tempfile::tempdir().unwrap();
+        let mut m = placed(home.path());
+        m.app_path = Some("/Applications/Tadpole.app".into());
+        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        let fake = Fake::default();
+        let out = go(home.path(), &fake, yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert_eq!(
+            *fake.calls.borrow(),
+            ["quit_app /Applications/Tadpole.app"],
+            "no agent was installed, so none is removed"
+        );
+    }
+
+    #[test]
+    fn a_failed_purge_keeps_the_record_so_a_retry_finishes_the_job() {
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        let support = home.path().join("Library/Application Support/Tadpole");
+        fs::create_dir_all(&support).unwrap();
+        fs::write(support.join("registry.db"), "x").unwrap();
+        // A folder that cannot be emptied: its parent is not writable.
+        fs::set_permissions(&support, fs::Permissions::from_mode(0o500)).unwrap();
+        let purge = Options {
+            purge: true,
+            yes: true,
+            ..Options::default()
+        };
+        let out = go(home.path(), &Fake::default(), purge, false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        fs::set_permissions(&support, fs::Permissions::from_mode(0o700)).unwrap();
+        if out.code == exit::OK {
+            return; // running as a user who ignores modes (root): nothing to prove
+        }
+        assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+        assert!(
+            home.path().join(".tadpole/install.json").exists(),
+            "the record stays until the purge is done"
+        );
+        // Fixed, the same command finishes it (it does not say there is nothing to do).
+        let out = go(home.path(), &Fake::default(), purge, false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert!(!support.exists() && !home.path().join(".tadpole").exists());
+    }
+
+    #[test]
+    fn a_release_that_could_not_remove_the_state_folder_is_a_failure_not_a_success() {
+        let ok = Output::ok(json!({}), "released".into());
+        assert_eq!(release_outcome(Ok(ok)), Ok(()));
+        let failed = Output {
+            json: json!({"purge_error": "permission denied"}),
+            text: "Released acme, but could not remove its state folder: permission denied".into(),
+            code: exit::FAILURE,
+        };
+        let err = release_outcome(Ok(failed)).unwrap_err();
+        assert!(err.contains("permission denied"), "{err}");
+        assert!(release_outcome(Err(CliError::Local("nope".into()))).is_err());
+    }
+
+    #[test]
+    fn the_previous_version_an_upgrade_kept_goes_with_the_install() {
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        let prev = home.path().join(".tadpole/previous/0.9.0/bin");
+        fs::create_dir_all(&prev).unwrap();
+        fs::write(prev.join("tadpole"), "old").unwrap();
+        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert!(!home.path().join(".tadpole").exists(), "{}", out.text);
     }
 }

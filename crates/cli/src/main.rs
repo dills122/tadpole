@@ -83,25 +83,6 @@ fn agent_env() -> launchd::AgentEnv<'static> {
     launchd::AgentEnv::real(&HOST)
 }
 
-/// Releases a repository and removes its `tadpole/` folder through the service.
-struct RealPurger<'a> {
-    client: &'a Client,
-}
-
-impl uninstall::Purger for RealPurger<'_> {
-    fn release_purge(&self, repo: &std::path::Path) -> Result<(), String> {
-        commands::release(
-            self.client,
-            Some(&repo.display().to_string()),
-            true,
-            true,
-            |_| Ok(false),
-        )
-        .map(|_| ())
-        .map_err(|e| e.human())
-    }
-}
-
 fn run(invocation: &Invocation) -> Result<Output, CliError> {
     let socket = match &invocation.socket {
         Some(s) => s.clone(),
@@ -147,7 +128,7 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
             use std::io::IsTerminal;
             let agents = agent_env();
             let services = setup::RealServices { env: &agents };
-            let purger = RealPurger { client: &client };
+            let purger = uninstall::RealPurger { client: &client };
             let home = std::env::var_os("HOME")
                 .filter(|h| !h.is_empty())
                 .map(PathBuf::from)
