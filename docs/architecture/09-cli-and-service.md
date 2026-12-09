@@ -47,6 +47,8 @@ Tests: `crates/cli/tests/` (`commands.rs`, `ux1.rs`, `restart.rs`, `not_running.
 | `release [<repo>] [--purge] [--yes]` | take a repository out of Tadpole; deletes nothing. `--purge` also removes `<common>/tadpole/`, asks first, refuses while kept copies in `conflicts/` or `swap/` or unfinished operations exist, and also works after a plain `release` when the daemon no longer knows the repository | `repos.remove`, plus a guarded local delete of the state directory |
 | `status` | service, volumes, coverage counts, attention | `diagnostics.status` |
 | `inventory [<repo>]` | repositories and their worktrees | `repos.list`, `worktrees.list` |
+| `space [<repo>]` | what each worktree uses on disk and what removing it could free (an estimate); reads only | `repos.list`, `worktrees.list` |
+| `remove <path\|id> [--yes]` | remove one worktree's folder: a dry run first, then the person types the folder name (`--yes` skips the question in a script). Never forced: a worktree with changes, a commit at risk, a nested repository or in use is refused. The branch stays; the main checkout cannot be removed | `worktrees.remove` with `dry_run` true, then false |
 | `coverage` | which launchers and worktrees Tadpole saw, and what it handed to Git | `diagnostics.status`, `worktrees.list` |
 | `deps status [<path>]` | Tier B seeds: count, size, age, outcomes, the removal command; local and read-only, works without the service | files only |
 | `doctor [--shim-dir <dir>]` | checks and "After a restart" steps | daemon plus local files |
@@ -55,7 +57,7 @@ Tests: `crates/cli/tests/` (`commands.rs`, `ux1.rs`, `restart.rs`, `not_running.
 | `app install-login`, `app uninstall-login` | open `~/.tadpole/Tadpole.app` at every login | launchd agent file |
 | global: `--json`, `--socket <path>`, `-h`, `-V` | | |
 
-`<repo>` is a repository id, its name or a path inside it (default: here). **There is no CLI command to remove a worktree, run cleanup, or change settings**: those are app-only today (the daemon methods exist; piece 06). [verified from `USAGE`]
+`<repo>` is a repository id, its name or a path inside it (default: here). **There is no CLI command for bulk cleanup, force removal or settings**: those are app-only today (the daemon methods exist; piece 06). `space` and `remove` were added later (PRs #376 and #383); the owner's 2026-12-08 decision had deferred them, and they now exist on `main`. [verified from `USAGE`]
 
 ## Finding the daemon
 
@@ -82,7 +84,7 @@ The shim's own `fail_open` search and recursion guard (piece 02) are the second 
 
 `tadpole doctor` runs without the service (it then fails the `service` check, exit 3 or 5, and still runs the local checks). Checks (names as printed): `service`, `protocol`, `registry`, `volumes`, `repositories`, `attention`, `state` (the old and new per-user data folders both hold state: the daemon refuses to start and says why, in one line), plus the shim checks (`shim.rs::doctor_checks`: `shim installed`, whether it is first on `PATH`, and `real git`: the config has an absolute `real_git` that is an executable file and is not the shim, a copy of it or another shim). Each line is `ok`, `look` or `FAIL`; the last line is "Everything checks out." or "Something needs a look". `--json` gives `{ ok, checks[], after_restart }`.
 
-The **"After a restart"** section (`restart.rs`) lists, in the order to fix them, what a restart leaves undone, each as a sentence plus the exact command: start the service (`tadpole service start`), put the shim directory first on `PATH` (`export PATH=...`), open the app (`open <bundle>`), and finish an unfinished creation (`tadpole service stop && tadpole service start`, because the daemon settles it on start). It reads only; it never edits shell config, starts anything or calls `launchctl`: the launchd agents are found by their files.
+The **"After a restart"** section (`restart.rs`) lists, in the order to fix them, what a restart leaves undone, each as a sentence plus the exact command: start the service (`tadpole service start`), put the shim directory first on `PATH` (`export PATH=...`), open the app (`open <bundle>`), and finish an unfinished creation (`tadpole service stop && tadpole service start`, because the daemon settles it on start). Two more steps check the agent files themselves: `service_agent` (the installed launchd agent points somewhere other than the installed `tadpoled`, or carries the old name, so it will not start the installed service at login; fix: `tadpole service install`) and `app_agent` (the login item does not open the installed bundle; fix: `tadpole app install-login`). It reads only; it never edits shell config, starts anything or calls `launchctl`: the launchd agents are found by their files.
 
 ## Sequence: first-time setup by hand
 
@@ -123,7 +125,7 @@ sequenceDiagram
 
 ## Not built yet
 
-- No CLI to remove worktrees, run cleanup or edit settings.
+- No CLI for bulk cleanup, force removal or settings.
 - No `uninstall` command that removes everything (shim directory, state directories and app bundle are removed by hand; each command prints how).
 - No signed or notarized installer; `scripts/make-app-bundle.sh` makes an ad hoc signed bundle for the building Mac only (piece 12).
 - No Linux or Windows support for the service commands (launchd only).

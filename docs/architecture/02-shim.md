@@ -43,9 +43,11 @@ Tests: `crates/git-shim/tests/` (`shim.rs`, `clone_create.rs`, `signals.rs`, `de
 - `git ... worktree add -b <branch> <path> [<commit>]`
 - `git ... worktree add <path>` (Git would name a new branch after the last path component; the handler passes through if that branch exists, is invalid, or a remote branch of that name exists)
 
+In any order, each at most once and as exact tokens, these flags are also accepted: `-q`/`--quiet` (none of Git's progress lines), `--lock` with an optional `--reason <text>` (`--reason` only after `--lock`; the worktree is created locked, with Git's default reason when none is given), and `--track` (only with `-b`, and taken over only where Git already tracks by default or the remote's fetch refspec maps the start point; otherwise plain Git decides). These were added after this piece's first draft (the parser changes on `main`, `parse.rs` and `handler.rs`).
+
 Global flags allowed before the subcommand: repeated `-C` and `-c`, `--no-pager`, `-P`, `--no-optional-locks`, `--no-lazy-fetch`, `--no-advice`. Any other leading option (`--git-dir`, `--work-tree`, `--bare`, ...) is `UnknownGlobal` and passes through.
 
-Passes through without looking further: other subcommands; `--force`/`-f`, `-B`, `--orphan`, `--no-checkout`, `--no-track`; `add <path> <existing-branch>`; abbreviated long options; `--`; empty or option-looking values; non-UTF-8 arguments; **any** of `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT` set (`dispatch::REDIRECTING_ENV`); a nested call (guard depth above zero).
+Passes through without looking further: other subcommands; `--force`/`-f`, `-B`, `--orphan`, `--no-checkout`, `--no-track`, a `--track` without `-b`, a `--reason` without `--lock`; `add <path> <existing-branch>`; abbreviated long options; `--`; empty or option-looking values; non-UTF-8 arguments; **any** of `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT` set (`dispatch::REDIRECTING_ENV`); a nested call (guard depth above zero).
 
 Inside the handler (`handler.rs::attempt`) the next gates are, in order: absolute path without `.`/`..` components or trailing slash; repository readable and not bare (one Git call, `repo_facts`); **the enabled marker**; commit-ish resolves; tracking setup is one the shim can word exactly like Git; the repository's `post-checkout` hook can be located; then the clone engine's own eligibility and volume checks (piece 03). Each decline has a short code (`not_enrolled`, `paused`, `bare_repository`, `not_resolvable`, `tracking_unknown`, `hooks_unresolved`, ...) recorded in the report.
 
@@ -111,7 +113,7 @@ The same flow in time, including the real-Git subprocesses the engine runs and t
 
 ## Not built yet
 
-- `-B`, `--force`, `--orphan`, `--no-checkout` and `--track` forms are not reproduced; they pass through and the shim records a `delegated` line with the flag's name (costs one `git rev-parse`).
+- `-B`, `--force`, `--orphan` and `--no-checkout` forms are not reproduced; they pass through and the shim records a `delegated` line with the flag's name (costs one `git rev-parse`). `--no-track` and `--track` outside the cases above also pass through.
 - Shell aliases, GUI Git clients and tools that call `git` by absolute path (`/usr/bin/git`) never reach the shim; the daemon later classifies such worktrees as `Missed` ([piece 07](07-reconcile-coverage-and-looks.md)).
 - The shim does not consult the daemon for free-space admission (see the note in [01](01-system-overview.md#what-is-not-built-yet)).
 - No Windows or Linux build.

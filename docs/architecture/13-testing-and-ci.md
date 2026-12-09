@@ -29,13 +29,13 @@ State how correctness is established (the oracle method), what kinds of tests ex
 
 ## Test tiers
 
-`scripts/ci-tiers.txt` maps every test target to a tier (`target <package> <selector> <default-tier>` plus per-test `override` lines, 221 lines at the time of writing); `scripts/check.sh tiers` proves every test runs in exactly one tier and every override still names a test. A test not in the table runs in `fast` (the safe direction).
+`scripts/ci-tiers.txt` maps every test target to a tier (`target <package> <selector> <default-tier>` plus per-test `override` lines, 221 lines at the time of writing); `scripts/check.sh tiers` proves every test runs in exactly one tier and every override still names a test. A test not in the table runs in `fast` (the safe direction, `scripts/check.sh`). Not every measurement file is placed: `g1c_space`, `g1d_space` and the `g1e_*` files have no `target` line, so their non-ignored tests run in `fast` on every pull request that runs the Rust tests.
 
 | Tier | Contents | Runs on |
 |---|---|---|
 | `fast` | CLI, daemon, shim unit tests, core unit tests (Git wrappers, classification, idle, eligibility, primitive, probe, space), fixtures and oracle helpers | every pull request that changes code, when macOS jobs run |
 | `clone` | clone-path correctness: `parity`, `hooks_path`, `alpha_e2e`, shim suites (`clone_create`, `shim`, `signals`, `conformance`), slow kill-at-every-step and disk-image tests in `clone::backend` and `clone::reshare` | a pull request that touches `crates/core/src/clone/`, `crates/core/src/git/`, `crates/git-shim/` or `crates/conformance/` (and the frozen `backend.rs`, `types.rs`), and every push to `main` and nightly |
-| `extended` | measurement harnesses and evidence-only suites (`g1_space` family, `latency`, `metadata_scale`, `s2_idle_disk`, `indexer`, `build`, `prune`, `corpus_census`, `swarm`, the demo's end-to-end tests) | pushes to `main` and nightly only, never on a PR |
+| `extended` | measurement harnesses and evidence-only suites (`g1_space`, `g1b_space`, `latency`, `metadata_scale`, `s2_idle_disk`, `indexer`, `build`, `prune`, `corpus_census`, `swarm`, the demo's end-to-end tests) | pushes to `main` and nightly only, never on a PR |
 
 `#[ignore]`d hand-run measurements stay ignored in every tier. Plain `cargo test --workspace` runs everything.
 
