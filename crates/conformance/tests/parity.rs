@@ -17,7 +17,7 @@ use std::sync::Arc;
 use tadpole_conformance::clone_arm::{CloneArm, Decided};
 use tadpole_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
 use tadpole_conformance::parity::{run_parity, ParityCase};
-use tadpole_conformance::physical::{volume_block_size, IsolatedVolume, REQUIRE_VOLUME_ENV};
+use tadpole_conformance::physical::{volume_block_size, IsolatedVolume};
 use tadpole_conformance::runner::{run_trace, Side, StepOutcome, Trace};
 use tadpole_core::backend::backend_contract::{self, ContractFixture, ContractOptions};
 use tadpole_core::backend::StorageBackend;
@@ -452,19 +452,6 @@ fn clone_backend_passes_backend_contract_with_real_backend_options() {
 // Real sharing on an isolated volume
 // ---------------------------------------------------------------------------
 
-fn volume_or_skip(test: &str, size_mib: u64) -> Option<IsolatedVolume> {
-    match IsolatedVolume::create(size_mib) {
-        Ok(v) => Some(v),
-        Err(e) => {
-            if std::env::var(REQUIRE_VOLUME_ENV).as_deref() == Ok("1") {
-                panic!("{test}: isolated APFS image required by {REQUIRE_VOLUME_ENV}=1: {e}");
-            }
-            eprintln!("SKIPPED {test}: cannot create isolated APFS image ({e}).");
-            None
-        }
-    }
-}
-
 const MIB: u64 = 1024 * 1024;
 
 fn large_assets_on(vol: &IsolatedVolume) -> Fixture {
@@ -503,7 +490,7 @@ fn new_branch(fx: &Fixture, to: PathBuf, branch: &str) -> CreateRequest {
 #[ignore = "needs re-share (item 1.10, not merged): CloneBackend::reshare declines with SkipReason::Unsupported, so disk cannot return toward baseline"]
 fn s2_disk_returns_toward_baseline_after_idle_reshare() {
     let name = "s2_disk_returns_toward_baseline_after_idle_reshare";
-    let Some(vol) = volume_or_skip(name, 1024) else {
+    let Some(vol) = IsolatedVolume::create_or_skip(name, 1024) else {
         return;
     };
     let fx = large_assets_on(&vol);

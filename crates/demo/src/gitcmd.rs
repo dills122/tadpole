@@ -48,21 +48,8 @@ impl PlainGit {
     /// Runs `git <args>` in `cwd` and returns stdout. A failure carries the
     /// subcommand and Git's trimmed stderr, never file contents.
     pub fn run(&self, cwd: &Path, args: &[&str]) -> Result<String, DemoError> {
-        let out = self
-            .command(cwd, args)
-            .output()
-            .map_err(|e| DemoError::Git(format!("cannot run git: {e}")))?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-        } else {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let first = stderr.trim().lines().next().unwrap_or("").trim();
-            Err(DemoError::Git(format!(
-                "git {} failed ({}): {first}",
-                args.first().copied().unwrap_or(""),
-                out.status
-            )))
-        }
+        self.run_bytes(cwd, args)
+            .map(|stdout| String::from_utf8_lossy(&stdout).into_owned())
     }
 
     /// Like [`PlainGit::run`] but returns raw stdout bytes (for `-z` output).

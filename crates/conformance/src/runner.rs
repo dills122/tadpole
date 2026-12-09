@@ -62,9 +62,9 @@ pub struct Trace {
     /// Scenario id from docs/use-cases.md, for example `"S1"`.
     pub scenario: String,
     /// Fixture the worktree starts from.
-    pub fixture: FixtureName,
-    #[serde(default)]
-    pub scale: ScaleName,
+    pub fixture: FixtureKind,
+    #[serde(default = "Scale::trace_default")]
+    pub scale: Scale,
     /// Fixture seed. Defaults to the fixture default.
     #[serde(default)]
     pub seed: Option<u64>,
@@ -72,38 +72,6 @@ pub struct Trace {
     pub branch: String,
     #[serde(rename = "step", default)]
     pub steps: Vec<Step>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FixtureName {
-    SmallFiles,
-    LargeAssets,
-    BuildHeavy,
-    MultiRevision,
-    Transforming,
-    Submodule,
-}
-
-impl FixtureName {
-    fn kind(self) -> FixtureKind {
-        match self {
-            Self::SmallFiles => FixtureKind::SmallFiles,
-            Self::LargeAssets => FixtureKind::LargeAssets,
-            Self::BuildHeavy => FixtureKind::BuildHeavy,
-            Self::MultiRevision => FixtureKind::MultiRevision,
-            Self::Transforming => FixtureKind::Transforming,
-            Self::Submodule => FixtureKind::Submodule,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ScaleName {
-    #[default]
-    Tiny,
-    Standard,
 }
 
 /// One step. Paths are relative to the worktree root. File text is literal
@@ -442,13 +410,10 @@ impl Arm {
     fn build(trace: &Trace, dir: PathBuf) -> Result<Arm, String> {
         let opts = FixtureOptions {
             seed: trace.seed.unwrap_or(FixtureOptions::default().seed),
-            scale: match trace.scale {
-                ScaleName::Tiny => Scale::Tiny,
-                ScaleName::Standard => Scale::Standard,
-            },
+            scale: trace.scale,
         };
-        let fixture = Fixture::try_build(trace.fixture.kind(), &dir, opts)
-            .map_err(|e| format!("fixture: {e}"))?;
+        let fixture =
+            Fixture::try_build(trace.fixture, &dir, opts).map_err(|e| format!("fixture: {e}"))?;
         Ok(Arm {
             home: dir.join("home"),
             wt: dir.join("wt"),

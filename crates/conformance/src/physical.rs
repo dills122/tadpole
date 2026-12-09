@@ -618,6 +618,23 @@ pub struct IsolatedVolume {
 }
 
 impl IsolatedVolume {
+    /// [`IsolatedVolume::create`] for a test: `None` with a loud `SKIPPED` line when the
+    /// image cannot be made, and a panic instead when `REQUIRE_VOLUME_ENV=1`.
+    pub fn create_or_skip(test: &str, size_mib: u64) -> Option<Self> {
+        match Self::create(size_mib) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                if std::env::var(REQUIRE_VOLUME_ENV).as_deref() == Ok("1") {
+                    panic!("{test}: isolated APFS image required by {REQUIRE_VOLUME_ENV}=1: {e}");
+                }
+                eprintln!(
+                    "SKIPPED {test}: cannot create isolated APFS image ({e}). Set {REQUIRE_VOLUME_ENV}=1 to make this a failure."
+                );
+                None
+            }
+        }
+    }
+
     /// Create and attach an APFS volume of `size_mib` MiB under the system
     /// temp dir. Needs no privileges.
     pub fn create(size_mib: u64) -> Result<Self, VolumeError> {
@@ -1481,25 +1498,11 @@ mod tests {
 
     // ---- isolated volume ----
 
-    /// Create the image, or skip loudly, or fail when `REQUIRE_VOLUME_ENV=1`.
-    fn volume_or_skip(test: &str, size_mib: u64) -> Option<IsolatedVolume> {
-        match IsolatedVolume::create(size_mib) {
-            Ok(v) => Some(v),
-            Err(e) => {
-                if std::env::var(REQUIRE_VOLUME_ENV).as_deref() == Ok("1") {
-                    panic!("{test}: isolated APFS image required by {REQUIRE_VOLUME_ENV}=1 but hdiutil failed: {e}");
-                }
-                eprintln!(
-                    "SKIPPED {test}: cannot create isolated APFS image ({e}). Set {REQUIRE_VOLUME_ENV}=1 to make this a failure."
-                );
-                None
-            }
-        }
-    }
-
     #[test]
     fn isolated_volume_is_mounted_and_detached_on_drop() {
-        let Some(v) = volume_or_skip("isolated_volume_is_mounted_and_detached_on_drop", 64) else {
+        let Some(v) =
+            IsolatedVolume::create_or_skip("isolated_volume_is_mounted_and_detached_on_drop", 64)
+        else {
             return;
         };
         let mount = v.mount_path().to_path_buf();
@@ -1542,7 +1545,8 @@ mod tests {
 
     #[test]
     fn isolated_volume_is_detached_on_panic() {
-        let Some(v) = volume_or_skip("isolated_volume_is_detached_on_panic", 64) else {
+        let Some(v) = IsolatedVolume::create_or_skip("isolated_volume_is_detached_on_panic", 64)
+        else {
             return;
         };
         let mount = v.mount_path().to_path_buf();
@@ -1849,7 +1853,7 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
     /// its whole budget and left the directory behind.
     #[test]
     fn a_volume_already_detached_behind_its_back_drops_cleanly() {
-        let Some(v) = volume_or_skip(
+        let Some(v) = IsolatedVolume::create_or_skip(
             "a_volume_already_detached_behind_its_back_drops_cleanly",
             64,
         ) else {
@@ -1888,7 +1892,7 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
     /// six-attempt copy. A volume already gone is done, and quickly.
     #[test]
     fn detach_mount_treats_a_volume_that_is_already_gone_as_done() {
-        let Some(v) = volume_or_skip(
+        let Some(v) = IsolatedVolume::create_or_skip(
             "detach_mount_treats_a_volume_that_is_already_gone_as_done",
             64,
         ) else {
@@ -2236,7 +2240,7 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
 
     #[test]
     fn is_mounted_tells_a_volume_from_a_directory_and_a_missing_path() {
-        let Some(v) = volume_or_skip(
+        let Some(v) = IsolatedVolume::create_or_skip(
             "is_mounted_tells_a_volume_from_a_directory_and_a_missing_path",
             64,
         ) else {
@@ -2439,7 +2443,8 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
 
     #[test]
     fn a_new_volume_names_its_directory_for_this_process() {
-        let Some(v) = volume_or_skip("a_new_volume_names_its_directory_for_this_process", 32)
+        let Some(v) =
+            IsolatedVolume::create_or_skip("a_new_volume_names_its_directory_for_this_process", 32)
         else {
             return;
         };

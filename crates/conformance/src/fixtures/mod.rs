@@ -30,7 +30,8 @@ pub use scratch::ScratchDir;
 /// Seed used by [`Fixture::build`].
 pub const DEFAULT_SEED: u64 = 0x7472_6565_706f_6f6c;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FixtureKind {
     /// 2,000 small text files, an executable and a symlink.
     SmallFiles,
@@ -46,12 +47,21 @@ pub enum FixtureKind {
     Submodule,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Scale {
     /// Sizes that match the research spikes.
     Standard,
     /// Same shapes at a size that keeps unit tests fast.
     Tiny,
+}
+
+impl Scale {
+    /// What a trace or spec file means when it names no scale. Not the
+    /// [`FixtureOptions`] default: trace files have always started tiny.
+    pub fn trace_default() -> Scale {
+        Scale::Tiny
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

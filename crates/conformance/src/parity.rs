@@ -54,7 +54,7 @@ use crate::clone_arm::{AddResult, CloneArm, Decided};
 use crate::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
 use crate::oracle::{self, Snapshot};
 use crate::physical;
-use crate::runner::{FixtureName, PlainGit, ScaleName, Side, StepOutcome};
+use crate::runner::{PlainGit, Side, StepOutcome};
 use tadpole_core::backend::StorageBackend;
 
 /// 2026-01-01T00:00:00Z, the fixture clock origin. Step `n` runs at
@@ -77,9 +77,9 @@ pub struct ParityCase {
     pub case: String,
     /// Scenario id from `docs/use-cases.md` the case belongs to.
     pub scenario: String,
-    pub fixture: FixtureName,
-    #[serde(default)]
-    pub scale: ScaleName,
+    pub fixture: FixtureKind,
+    #[serde(default = "Scale::trace_default")]
+    pub scale: Scale,
     #[serde(default)]
     pub seed: Option<u64>,
     /// What the clone backend must decide for the `add`.
@@ -475,17 +475,6 @@ fn parse_mode(text: &str) -> Option<u32> {
     u32::from_str_radix(digits, 8).ok().filter(|m| *m <= 0o777)
 }
 
-fn fixture_kind(name: FixtureName) -> FixtureKind {
-    match name {
-        FixtureName::SmallFiles => FixtureKind::SmallFiles,
-        FixtureName::LargeAssets => FixtureKind::LargeAssets,
-        FixtureName::BuildHeavy => FixtureKind::BuildHeavy,
-        FixtureName::MultiRevision => FixtureKind::MultiRevision,
-        FixtureName::Transforming => FixtureKind::Transforming,
-        FixtureName::Submodule => FixtureKind::Submodule,
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Reports
 // ---------------------------------------------------------------------------
@@ -621,13 +610,10 @@ impl Arm {
     fn build(case: &ParityCase, dir: PathBuf) -> Result<Arm, String> {
         let opts = FixtureOptions {
             seed: case.seed.unwrap_or(FixtureOptions::default().seed),
-            scale: match case.scale {
-                ScaleName::Tiny => Scale::Tiny,
-                ScaleName::Standard => Scale::Standard,
-            },
+            scale: case.scale,
         };
-        let fixture = Fixture::try_build(fixture_kind(case.fixture), &dir, opts)
-            .map_err(|e| format!("fixture: {e}"))?;
+        let fixture =
+            Fixture::try_build(case.fixture, &dir, opts).map_err(|e| format!("fixture: {e}"))?;
         Ok(Arm {
             home: dir.join("home"),
             repo: fixture.root.clone(),

@@ -4,10 +4,7 @@
 //! everything a backend must reproduce for a worktree: file bytes (as
 //! fingerprints), modes, the index, staged and unstaged diffs, status, branch
 //! and physical allocation. [`Snapshot::changed_fields`] says which of those
-//! differ between two snapshots, and [`Snapshot::to_jsonl`] renders one record
-//! in the research-spike result format (one JSON object per line, flat keys,
-//! nested `{volume, mapped}`-style objects for measurements; see
-//! docs/spikes/results).
+//! differ between two snapshots.
 //!
 //! Rules this module keeps:
 //!
@@ -31,8 +28,6 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-
-use serde_json::json;
 
 /// Names accepted in [`Snapshot::changed_fields`], in report order.
 pub const FIELDS: [&str; 9] = [
@@ -139,31 +134,6 @@ impl Snapshot {
             .filter_map(|(name, d)| d.then_some(name))
             .collect()
     }
-
-    /// One JSONL record (no trailing newline) labelled `label`.
-    pub fn to_jsonl(&self, label: &str) -> String {
-        let diff = |d: &DiffSummary| json!({ "entries": d.entries, "patch": d.patch });
-        json!({
-            "record": "snapshot",
-            "label": label,
-            "branch": self.branch,
-            "head": self.head,
-            "files": self.bytes.len(),
-            "bytes": self.bytes,
-            "modes": self.modes,
-            "index": self.index,
-            "staged_diff": diff(&self.staged_diff),
-            "unstaged_diff": diff(&self.unstaged_diff),
-            "status": self.status,
-            "allocation": {
-                "worktree_bytes": self.allocation.worktree_bytes,
-                "git_dir_bytes": self.allocation.git_dir_bytes,
-                "logical_bytes": self.allocation.logical_bytes,
-                "files": self.allocation.files,
-            },
-        })
-        .to_string()
-    }
 }
 
 /// Captures the oracle view of the worktree at `worktree`.
@@ -238,19 +208,6 @@ pub fn volume_free_bytes(path: &Path) -> Result<u64, OracleError> {
     // SAFETY: rc == 0, so the struct is initialized.
     let st = unsafe { st.assume_init() };
     Ok(u64::from(st.f_bavail).saturating_mul(st.f_frsize))
-}
-
-/// Volume delta as the spikes define it: `baseline_free` minus the bytes
-/// available now. Positive means space was used. Includes unrelated activity,
-/// metadata and delayed reclamation, so treat small values as noise.
-///
-/// On a machine's main volume that noise is large: measured with no writes of
-/// our own, 0.4 s windows moved free space from -55 MiB to +34 MiB. For exact
-/// numbers measure on `physical::IsolatedVolume`, where a 32 MiB write reads as
-/// 32 MiB less 8 KiB every time.
-pub fn volume_free_delta(path: &Path, baseline_free: u64) -> Result<i64, OracleError> {
-    let now = volume_free_bytes(path)?;
-    Ok(baseline_free as i64 - now as i64)
 }
 
 /// A private copy of the worktree's index in the system temp dir, removed on
@@ -691,31 +648,5 @@ mod tests {
             .keys()
             .any(|p| p == ".git" || p.starts_with(".git/")));
         assert!(s.allocation.git_dir_bytes > 0);
-    }
-
-    #[test]
-    fn jsonl_is_one_line_and_carries_no_file_contents() {
-        let (_d, f) = tiny_repo();
-        let marker = "SECRET-MARKER-9f3a";
-        fs::write(f.root.join("secret.txt"), format!("{marker}\n")).unwrap();
-        f.git(&["add", "secret.txt"]).unwrap();
-        fs::write(f.root.join("secret.txt"), format!("{marker} changed\n")).unwrap();
-        let s = snapshot(&f.root).unwrap();
-        let line = s.to_jsonl("after-edit");
-        assert!(!line.contains('\n'));
-        assert!(!line.contains(marker), "file contents leaked into JSONL");
-        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(v["record"], "snapshot");
-        assert_eq!(v["label"], "after-edit");
-        assert_eq!(v["branch"], "main");
-        assert_eq!(v["head"], f.head);
-        assert!(v["bytes"]["secret.txt"].is_string());
-        assert!(v["modes"]["secret.txt"].is_string());
-        assert!(v["allocation"]["worktree_bytes"].is_u64());
-        assert!(v["allocation"]["git_dir_bytes"].is_u64());
-        assert!(v["staged_diff"]["patch"].is_string());
-        assert!(v["unstaged_diff"]["entries"].is_array());
-        assert!(v["status"].is_array());
-        assert!(v["index"].is_array());
     }
 }

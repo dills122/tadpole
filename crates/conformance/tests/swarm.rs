@@ -22,8 +22,8 @@ use std::sync::{Arc, Barrier};
 
 use serde_json::json;
 use tadpole_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
-use tadpole_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
-use tadpole_conformance::runner::{FixtureName, PlainGit, ScaleName};
+use tadpole_conformance::physical::IsolatedVolume;
+use tadpole_conformance::runner::PlainGit;
 use tadpole_conformance::swarm::{
     clone_backend, run_s3, run_s3_paired, run_s4, run_s5, summarize, AgentSpec, Arm, ArmOrder,
     BurstSpec, HalfBuiltPolicy, ScenarioReport, Temperature, WritersSpec,
@@ -342,20 +342,6 @@ fn s5_parallel_writers_lose_no_write_and_leak_nothing() {
 // The measurement (ignored: slow, needs hdiutil)
 // ---------------------------------------------------------------------------
 
-fn volume_required(test: &str) -> bool {
-    match IsolatedVolume::create(64) {
-        Ok(_) => true,
-        Err(e) => {
-            assert!(
-                std::env::var(REQUIRE_VOLUME_ENV).as_deref() != Ok("1"),
-                "{test}: isolated APFS image required: {e}"
-            );
-            eprintln!("SKIPPED {test}: cannot create an isolated APFS image ({e}).");
-            false
-        }
-    }
-}
-
 fn tool(program: &str, args: &[&str]) -> String {
     Command::new(program)
         .args(args)
@@ -391,8 +377,8 @@ struct Setup {
 fn setups() -> Vec<Setup> {
     let tiny = BurstSpec::s03();
     let mut big = BurstSpec::s03();
-    big.fixture = FixtureName::SmallFiles;
-    big.scale = ScaleName::Standard;
+    big.fixture = FixtureKind::SmallFiles;
+    big.scale = Scale::Standard;
     big.revisions = vec!["main".into(), "main~1".into()];
     big.pre_advance = 1;
     vec![
@@ -430,7 +416,7 @@ fn record_line(
 #[test]
 #[ignore = "records 1.8r numbers; slow, needs hdiutil"]
 fn record_1_8r() {
-    if !volume_required("record_1_8r") {
+    if IsolatedVolume::create_or_skip("record_1_8r", 64).is_none() {
         return;
     }
     let pairs: usize = std::env::var("TREEPOOL_SWARM_PAIRS")
