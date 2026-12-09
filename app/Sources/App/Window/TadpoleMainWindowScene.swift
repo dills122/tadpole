@@ -54,6 +54,9 @@ struct TadpoleCommands: Commands {
             Button(AppShortcuts.enroll.title) { model.startEnroll() }
                 .keyboardShortcut(AppShortcuts.enroll.key, modifiers: AppShortcuts.enroll.modifiers)
                 .disabled(model.repoDialog.isOpen)
+            // The first-run screens again: safe to repeat, finished steps show as already done.
+            Button(AppShortcuts.setUpTitle) { model.setup.open() }
+                .disabled(model.setup.isOpen || model.anotherDialogOpen)
             Button(AppShortcuts.refresh.title) { Task { await model.refreshAll() } }
                 .keyboardShortcut(AppShortcuts.refresh.key, modifiers: AppShortcuts.refresh.modifiers)
                 .disabled(model.workspace.navigationLocked)
@@ -113,6 +116,16 @@ struct FirstLaunchWindowHook<Content: View>: View {
                 Task {
                     // Keeps the section the window was on; opens on Overview the first time.
                     await TadpoleWindow.show(model: model, lifecycle: lifecycle, section: nil, popover: nil) {
+                        open(id: MainWindowMetrics.windowID)
+                    }
+                }
+            }
+            // The setup screen offers itself once per launch, only when the record is missing or older than the app.
+            .onChange(of: model.setup.launchOfferDue, initial: true) { _, due in
+                guard due, let lifecycle, model.setup.takeLaunchOffer() else { return }
+                let open = openWindow
+                Task {
+                    await TadpoleWindow.show(model: model, lifecycle: lifecycle, section: .overview, popover: nil) {
                         open(id: MainWindowMetrics.windowID)
                     }
                 }

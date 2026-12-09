@@ -1,0 +1,73 @@
+{
+  "changed": false,
+  "dry_run": true,
+  "outcome": "would_change",
+  "steps": [
+    {
+      "detail": "macOS 26.6.2, Apple silicon, APFS, Git 2.50.1 (Apple Git-155) at /usr/bin/git",
+      "id": "preflight",
+      "n": 1,
+      "status": "ok"
+    },
+    {
+      "detail": "write ~/.tadpole/install.json, the record of what setup does (so it can be undone)",
+      "id": "manifest",
+      "n": 2,
+      "status": "would_do"
+    },
+    {
+      "detail": "copy tadpole and tadpoled to ~/.tadpole/bin (checked by checksum before they replace anything)",
+      "id": "binaries",
+      "n": 3,
+      "status": "would_do"
+    },
+    {
+      "detail": "install the Git shim in ~/.tadpole/shimbin, pinning the real Git /usr/bin/git (2.50.1 (Apple Git-155)) (use `--git <path>` for another)",
+      "id": "shim",
+      "n": 4,
+      "status": "would_do"
+    },
+    {
+      "detail": "not added. Setup would add this one line to ~/.zprofile: export PATH=\"$HOME/.tadpole/shimbin:$HOME/.tadpole/bin:$PATH\" # added by Tadpole  To add it, run `tadpole setup --add-path-line`.",
+      "id": "path-line",
+      "n": 5,
+      "status": "skipped"
+    },
+    {
+      "detail": "not set up. To have the service start at every login, run `tadpole setup --login-service`.",
+      "id": "service-login",
+      "n": 6,
+      "status": "skipped"
+    },
+    {
+      "detail": "start the service now (a background process; it stops when you stop it or restart the Mac, unless you chose the login agent)",
+      "id": "service",
+      "n": 7,
+      "status": "would_do"
+    },
+    {
+      "detail": "no repository chosen. Name one with `--repo <path>` (or run `tadpole enroll` inside it later); setup never searches your folders",
+      "id": "enrol",
+      "n": 8,
+      "status": "skipped"
+    },
+    {
+      "detail": "not run. To try the whole path on a throwaway repository, run `tadpole setup --self-test`",
+      "id": "selftest",
+      "n": 9,
+      "status": "skipped"
+    },
+    {
+      "detail": "remember where Tadpole.app is (/Users/example/Code/Tadpole.app), so the login item opens it there",
+      "id": "app",
+      "n": 10,
+      "status": "would_do"
+    },
+    {
+      "detail": "not set up. To open the app at every login, run `tadpole setup --login-app`.",
+      "id": "app-login",
+      "n": 11,
+      "status": "skipped"
+    }
+  ]
+}

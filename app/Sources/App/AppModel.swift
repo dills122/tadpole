@@ -6,6 +6,7 @@ import TadpoleEnroll
 import TadpoleRemove
 import TadpoleRepos
 import TadpoleSettings
+import TadpoleSetup
 import TadpoleSpace
 import TadpoleWorktrees
 
@@ -34,6 +35,9 @@ public final class AppModel {
     /// The normal remove-worktree dialog of `removeFlow`.
     public var removeWorktree: RemoveWorktreeModel { removeFlow.normal }
 
+    /// The first-run setup sheet (item #347). It runs the bundled `tadpole setup` only after the person presses
+    /// Set Up; opening it, and every screen before the last, changes nothing.
+    @ObservationIgnored public let setup: SetupModel
     /// The main window's own screens and selected section (item UI-1, docs/design/app-ui.md 4.5).
     @ObservationIgnored public let workspace: WindowWorkspace
     /// Whether the main window's sidebar is shown (the View menu item and the window share it).
@@ -60,17 +64,20 @@ public final class AppModel {
     /// `loginItem` is the real "open at login" control in the app and a stand-in that says it is not
     /// available everywhere else (tests, previews).
     public convenience init(
-        client: DaemonClient, registrar: LaunchAgentRegistrar, loginItem: LoginItemControl = UnavailableLoginItem()
+        client: DaemonClient, registrar: LaunchAgentRegistrar, loginItem: LoginItemControl = UnavailableLoginItem(),
+        setup: SetupModel = .unavailable
     ) {
-        self.init(client: client, registrar: registrar, firstLaunch: UserDefaultsFirstLaunchStore(), loginItem: loginItem)
+        self.init(client: client, registrar: registrar, firstLaunch: UserDefaultsFirstLaunchStore(), loginItem: loginItem, setup: setup)
     }
 
     /// `repos` and `cleanupPerformer` replace the daemon-backed ones in tests.
     init(
         client: DaemonClient, registrar: LaunchAgentRegistrar, firstLaunch: FirstLaunchStore,
         repos: ReposModel? = nil, cleanupPerformer: CleanupPerformer? = nil,
-        loginItem: LoginItemControl = UnavailableLoginItem(), spaceSource: SpaceSource? = nil
+        loginItem: LoginItemControl = UnavailableLoginItem(), spaceSource: SpaceSource? = nil,
+        setup: SetupModel = .unavailable
     ) {
+        self.setup = setup
         self.client = client
         self.registrar = registrar
         self.firstLaunch = firstLaunch
@@ -196,6 +203,10 @@ public final class AppModel {
     /// A dialog is open: the window shows it as a sheet.
     public var windowRepoDialogOpen: Bool { repoDialog.isOpen }
     public var windowRemoveFlowOpen: Bool { removeFlow.isOpen }
+    /// The first-run setup sheet is up.
+    public var windowSetupOpen: Bool { setup.isOpen }
+    /// Another dialog is up, so the setup sheet must wait (sheets are never stacked).
+    public var anotherDialogOpen: Bool { repoDialog.isOpen || removeFlow.isOpen || cleanupSheetOpen }
     /// The cleanup preview, review, removal or result is up as a sheet over the cleanup page.
     public var cleanupSheetOpen: Bool { workspace.cleanup.map { $0.phase != .list } ?? false }
 

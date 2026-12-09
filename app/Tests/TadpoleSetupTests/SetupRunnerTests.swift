@@ -1,0 +1,125 @@
+import Foundation
+import XCTest
+@testable import TadpoleSetup
+
+/// The real runner against a FAKE `tadpole` (a shell script in a disposable folder) and a scratch HOME. No test
+/// starts the real tadpole program and none reads or writes the real home folder (review checklist 3.5).
+final class SetupRunnerTests: XCTestCase {
+    var dir: URL!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("tadpole-setup-tests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+
+    /// A script that prints what it was given, so the test can see exactly what the runner did.
+    func fakeProgram(body: String) throws -> URL {
+        let url = dir.appendingPathComponent("tadpole")
+        try "#!/bin/sh\n\(body)\n".write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        return url
+    }
+
+    func testPassesTheArgumentsAndReturnsTheAnswer() async throws {
+        let program = try fakeProgram(body: #"printf '%s|' "$@"; echo; echo "oops" 1>&2; exit 4"#)
+        let runner = ProcessSetupRunner(program: program, home: dir.path, workingDirectory: dir)
+        let out = try await runner.run(arguments: ["--json", "setup", "--dry-run"])
+        XCTAssertEqual(out.exitCode, 4)
+        XCTAssertEqual(out.stdout.trimmingCharacters(in: .whitespacesAndNewlines), "--json|setup|--dry-run|")
+        XCTAssertEqual(out.stderr.trimmingCharacters(in: .whitespacesAndNewlines), "oops")
+    }
+
+    func testRunsWithTheGivenHomeAndAFolderThatIsNotARepository() async throws {
+        let program = try fakeProgram(body: #"echo "$HOME"; pwd"#)
+        let runner = ProcessSetupRunner(program: program, home: dir.path, workingDirectory: dir)
+        let out = try await runner.run(arguments: [])
+        let lines = out.stdout.split(separator: "\n").map(String.init)
+        XCTAssertEqual(lines.first, dir.path)
+        XCTAssertEqual(URL(fileURLWithPath: lines.last ?? "").resolvingSymlinksInPath().path, dir.resolvingSymlinksInPath().path,
+                       "the program starts in the folder given, so setup never meets a repository the app happened to start in")
+    }
+
+    func testAMissingProgramIsAnErrorNotACrash() async {
+        let runner = ProcessSetupRunner(program: dir.appendingPathComponent("nope"), home: dir.path, workingDirectory: dir)
+        do { _ = try await runner.run(arguments: []); XCTFail("should throw") } catch {
+            XCTAssertEqual(error as? SetupRunError, .programMissing)
+        }
+    }
+
+    func testAProgramThatCannotStartIsAnError() async throws {
+        let url = dir.appendingPathComponent("tadpole")
+        try "not executable".write(to: url, atomically: true, encoding: .utf8)
+        let runner = ProcessSetupRunner(program: url, home: dir.path, workingDirectory: dir)
+        do { _ = try await runner.run(arguments: []); XCTFail("should throw") } catch {
+            XCTAssertEqual(error as? SetupRunError, .programMissing, "a file that is not a program counts as missing")
+        }
+    }
+
+    // MARK: finding the program
+
+    func testTheBundledProgramIsPreferred() throws {
+        let bundle = dir.appendingPathComponent("Tadpole.app")
+        let helpers = bundle.appendingPathComponent("Contents/Helpers")
+        try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
+        let bundled = helpers.appendingPathComponent("tadpole")
+        try "x".write(to: bundled, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bundled.path)
+        let installed = dir.appendingPathComponent(".tadpole/bin/tadpole")
+        try FileManager.default.createDirectory(at: installed.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "x".write(to: installed, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: installed.path)
+        XCTAssertEqual(SetupProgramLocator.locate(bundleURL: bundle, home: dir.path), bundled)
+    }
+
+    func testTheInstalledProgramIsTheFallbackAndNothingIsTheLastAnswer() throws {
+        let installed = dir.appendingPathComponent(".tadpole/bin/tadpole")
+        XCTAssertNil(SetupProgramLocator.locate(bundleURL: dir.appendingPathComponent("Tadpole.app"), home: dir.path))
+        try FileManager.default.createDirectory(at: installed.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "x".write(to: installed, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: installed.path)
+        XCTAssertEqual(SetupProgramLocator.locate(bundleURL: dir.appendingPathComponent("Tadpole.app"), home: dir.path), installed)
+    }
+}
+
+final class SetupNeedTests: XCTestCase {
+    func testNoRecordMeansFirstTime() {
+        XCTAssertEqual(SetupNeed.decide(record: .missing, bundleVersion: "0.1.0", hasBundledProgram: true), .firstTime)
+    }
+
+    func testAnOlderRecordMeansFinishUpdating() {
+        XCTAssertEqual(SetupNeed.decide(record: .version("0.1.0-alpha.1"), bundleVersion: "0.1.0-alpha.2", hasBundledProgram: true), .finishUpdating)
+        XCTAssertEqual(SetupNeed.decide(record: .version("0.9.0"), bundleVersion: "0.10.0", hasBundledProgram: true), .finishUpdating)
+    }
+
+    func testASameOrNewerRecordNeedsNothing() {
+        XCTAssertEqual(SetupNeed.decide(record: .version("0.1.0"), bundleVersion: "0.1.0", hasBundledProgram: true), .notNeeded)
+        XCTAssertEqual(SetupNeed.decide(record: .version("0.2.0"), bundleVersion: "0.1.0", hasBundledProgram: true), .notNeeded)
+    }
+
+    func testWithoutABundledProgramTheScreenIsNeverOffered() {
+        // A build run from the command line (no .app) must not pop a setup screen on its developer.
+        XCTAssertEqual(SetupNeed.decide(record: .missing, bundleVersion: "0.1.0", hasBundledProgram: false), .notNeeded)
+    }
+
+    func testAnUnreadableRecordIsOfferedSoTheScreenCanSayWhy() {
+        XCTAssertEqual(SetupNeed.decide(record: .unreadable, bundleVersion: "0.1.0", hasBundledProgram: true), .firstTime)
+    }
+
+    func testUnknownBundleVersionWithARecordNeedsNothing() {
+        XCTAssertEqual(SetupNeed.decide(record: .version("0.1.0"), bundleVersion: nil, hasBundledProgram: true), .notNeeded)
+    }
+
+    func testReadingTheRecordFromAScratchHome() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("tadpole-need-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        XCTAssertEqual(InstallRecord.read(home: home.path), .missing)
+        let folder = home.appendingPathComponent(".tadpole")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try #"{"schema":1,"version":"0.1.0"}"#.write(to: folder.appendingPathComponent("install.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(InstallRecord.read(home: home.path), .version("0.1.0"))
+        try "garbage".write(to: folder.appendingPathComponent("install.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(InstallRecord.read(home: home.path), .unreadable)
+    }
+}

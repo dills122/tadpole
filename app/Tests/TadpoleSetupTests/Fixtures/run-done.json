@@ -1,0 +1,85 @@
+{
+  "changed": true,
+  "doctor": {
+    "exit_code": 0,
+    "text": "Tadpole doctor\n  service        ok   answers on its socket\n  shim           ok   first on PATH for new terminals\n  repositories   ok   1 enrolled"
+  },
+  "dry_run": false,
+  "outcome": "done",
+  "steps": [
+    {
+      "detail": "macOS 26.6.2, Apple silicon, APFS, Git 2.50.1 (Apple Git-155) at /usr/bin/git",
+      "id": "preflight",
+      "n": 1,
+      "status": "ok"
+    },
+    {
+      "detail": "did it: write ~/.tadpole/install.json, the record of what setup does",
+      "id": "manifest",
+      "n": 2,
+      "status": "done"
+    },
+    {
+      "detail": "did it: copy tadpole and tadpoled to ~/.tadpole/bin (checked by chec",
+      "id": "binaries",
+      "n": 3,
+      "status": "done"
+    },
+    {
+      "detail": "did it: install the Git shim in ~/.tadpole/shimbin, pinning the real",
+      "id": "shim",
+      "n": 4,
+      "status": "done"
+    },
+    {
+      "detail": "did it: add one line to ~/.zprofile: export PATH=\"$HOME/.tadpole/shi",
+      "id": "path-line",
+      "n": 5,
+      "status": "done"
+    },
+    {
+      "detail": "did it: make the service start at every login (a launchd agent that ",
+      "id": "service-login",
+      "n": 6,
+      "status": "done"
+    },
+    {
+      "detail": "did it: start the service now (a background process; it stops when y",
+      "id": "service",
+      "n": 7,
+      "status": "done"
+    },
+    {
+      "detail": "did it: enrol, after this look (nothing was changed to make it):\n  /",
+      "id": "enrol",
+      "n": 8,
+      "status": "done"
+    },
+    {
+      "detail": "did it: make a throwaway repository in the temporary folder, create ",
+      "id": "selftest",
+      "n": 9,
+      "status": "done"
+    },
+    {
+      "detail": "did it: remember where Tadpole.app is (/Users/example/Code/Tadpole.a",
+      "id": "app",
+      "n": 10,
+      "status": "done"
+    },
+    {
+      "detail": "did it: open Tadpole at every login from /Users/example/Code/Tadpole",
+      "id": "app-login",
+      "n": 11,
+      "status": "done"
+    }
+  ],
+  "what_now": [
+    "Open a new terminal window: the PATH line only reaches new ones.",
+    "In an enrolled repository, run `git worktree add ../try`: it is made the fast way.",
+    "`tadpole inventory` lists your repositories and worktrees.",
+    "`tadpole pause` is the off switch: new worktrees use plain Git until `tadpole resume`.",
+    "`tadpole doctor` checks everything when in doubt.",
+    "`tadpole uninstall` takes Tadpole out again. Guide: https://github.com/dills122/tadpole"
+  ]
+}
