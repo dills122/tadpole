@@ -31,9 +31,9 @@ public struct WorktreeSort: Equatable, Sendable, Codable {
         self.ascending = ascending
     }
 
-    /// The default (design 4.6.3): Cleanup group (Ready to remove, then Needs review, then Current),
-    /// then Last active, oldest first, so the likeliest removals are on top.
-    public static let defaultOrder: [WorktreeSort] = [WorktreeSort(.cleanup), WorktreeSort(.lastActive)]
+    /// The default (owner feedback 2026-12-08): Last active, oldest first, so the worktrees most likely to be
+    /// removable are on top. The Cleanup group is no longer a column here; the Cleanup screen groups by it.
+    public static let defaultOrder: [WorktreeSort] = [WorktreeSort(.lastActive)]
 }
 
 /// The pure query behind the table: sort, filter chips, search and the footer line. Nothing here
@@ -61,7 +61,7 @@ public enum WorktreeTableQuery {
 
     private static func key(_ row: WorktreeTableRow, _ column: WorktreeColumn) -> Key? {
         switch column {
-        case .branch: return .text(row.title)
+        case .branch: return .text(row.branchText ?? row.title)
         case .path: return .text(row.path)
         case .coverage:
             switch row.coverage.state {
