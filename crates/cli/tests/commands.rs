@@ -378,6 +378,30 @@ fn settings_set_inactivity_days_for_the_app_and_for_one_repository() {
         json!({"repo_override": {"repo_id": "repo_a1b2c3", "inactivity_days": 14}})
     );
 
+    // The largest accepted value goes through, for the app and for a repository.
+    for (args, params) in [
+        (
+            vec!["settings", "set", "inactivity_days", "10000"],
+            json!({"app": {"inactivity_days": 10000}}),
+        ),
+        (
+            vec![
+                "settings",
+                "set",
+                "inactivity_days",
+                "1",
+                "--repo",
+                "acme-web",
+            ],
+            json!({"repo_override": {"repo_id": "repo_a1b2c3", "inactivity_days": 1}}),
+        ),
+    ] {
+        let d = Daemon::start();
+        let run = tadpole(&d.socket, &args, None);
+        assert_eq!(run.code, 0, "{args:?}: {}", run.stderr);
+        assert_eq!(d.params_of("settings.set"), params);
+    }
+
     // `default` clears the repository's own number so it inherits the app default again.
     let d = Daemon::start();
     let run = tadpole(
@@ -407,6 +431,17 @@ fn settings_set_refuses_bad_values_without_asking_the_service_to_change_anything
         &["settings", "set", "inactivity_days", "-3"],
         &["settings", "set", "inactivity_days", "soon"],
         &["settings", "set", "inactivity_days", "1.5"],
+        // Above the cleanup policy's maximum (10000 days): it would be stored and then ignored.
+        &["settings", "set", "inactivity_days", "10001"],
+        &[
+            "settings",
+            "set",
+            "inactivity_days",
+            "10001",
+            "--repo",
+            "acme-web",
+        ],
+        &["settings", "set", "inactivity_days", "4294967296"],
         // The app default has no "default" to go back to.
         &["settings", "set", "inactivity_days", "default"],
         &["settings", "set", "colour", "blue"],

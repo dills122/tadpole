@@ -160,10 +160,13 @@ fn settings_value(key: &str, value: &str, for_repo: bool) -> Result<(), CliError
             ))
         };
     }
+    // The cleanup policy ignores anything above this (it falls back to its default), so a
+    // larger number would be accepted, stored and then silently not used.
+    const MAX_DAYS: u32 = tadpole_core::classify::activity::MAX_INACTIVITY_DAYS;
     match value.parse::<u32>() {
-        Ok(n) if n >= 1 => Ok(()),
+        Ok(n) if (1..=MAX_DAYS).contains(&n) => Ok(()),
         _ => Err(CliError::Usage(format!(
-            "`inactivity_days` is a whole number of days, 1 or more (or `default` with --repo). Got `{value}`."
+            "`inactivity_days` is a whole number of days from 1 to {MAX_DAYS} (or `default` with --repo). Got `{value}`."
         ))),
     }
 }
