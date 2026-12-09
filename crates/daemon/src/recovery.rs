@@ -305,29 +305,7 @@ mod tests {
         }
 
         fn run(&self, cwd: &Path, args: &[&str]) -> String {
-            let out = Command::new("/usr/bin/git")
-                .args(args)
-                .current_dir(cwd)
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("HOME", self.home())
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_SYSTEM", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .env("GIT_AUTHOR_NAME", "t")
-                .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-                .env("GIT_COMMITTER_NAME", "t")
-                .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-                .env("LC_ALL", "C")
-                .output()
-                .expect("run git");
-            assert!(
-                out.status.success(),
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            String::from_utf8_lossy(&out.stdout).trim_end().to_owned()
+            crate::testsupport::git(self.home(), cwd, args)
         }
 
         /// A repository with a few tracked files, one of them executable, in a directory.
