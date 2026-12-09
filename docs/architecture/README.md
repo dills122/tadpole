@@ -14,8 +14,19 @@ This directory is the definitive tour of how that is built, stage by stage and p
 | [02](02-shim.md) | The `git` shim | How does one `git worktree add` get intercepted, and when does it step aside? |
 | [03](03-eligibility.md) | Eligibility | Which repositories may use clones, and which must go to plain Git? |
 | [04](04-clone-engine-and-journal.md) | Clone engine and journal | How is a worktree built from clones without ever overwriting anything, and how does a crash get settled? |
+| [05](05-daemon.md) | The daemon | What runs in `tadpoled`, which threads and locks, what is in the registry, what happens at start? |
+| [06](06-api-protocol.md) | API and protocol | What exactly do the app and the CLI say to the daemon, and what are the rules of that language? |
+| [07](07-reconcile-coverage-and-looks.md) | Reconcile, coverage and looks | How does the daemon keep its list true, label each worktree, and keep slow facts fresh without freezing? |
+| [08](08-space-cleanup-removal.md) | Space, cleanup and removal | How is disk accounted for, how are worktrees judged ready to remove, and how is removal made safe? |
+| [09](09-cli-and-service.md) | Command line and service | What can `tadpole` do, how is the service started and kept running, how does `doctor` help? |
+| [10](10-app.md) | The app | How is the menu-bar app built, how does it find and follow the daemon, and how is it tested? |
+| [11](11-dependency-sharing.md) | Dependency sharing (Tier B) | What is the seed clone of `node_modules`, why is it off by default, and what protects against mistakes? |
+| [12](12-install-migration-and-state-layout.md) | Install, migration and state layout | What is on disk and who owns it, how did the rename move old state, and how do you go back? |
+| [13](13-testing-and-ci.md) | Testing and CI | How is correctness established against plain Git, what runs when, and how does a change reach `main`? |
+| [14](14-safety-invariants-and-failure-modes.md) | Safety invariants and failure modes | What rules never bend, what fails open or refuses, and which real failures shaped them? |
+| [15](15-decisions-and-patterns.md) | Decisions and patterns | Which patterns recur and why, and which owner decisions shaped the build? |
 
-More pieces are added by the follow-up documentation PRs of this series (05 to 15: daemon, API, reconcile and looks, space and removal, CLI and service, app, dependency sharing, install and state layout, testing, safety, patterns). Their rows will be added here as they land.
+Suggested order: read 01 first for the map, then follow a `git worktree add` through 02, 03 and 04, then the daemon pieces 05 to 08, then the front ends 09 and 10, then 11 and 12, and finish with 13 to 15 for how it is checked and why it is shaped this way. Each piece starts with a plain-words paragraph, then the detail, and ends with what is **not built yet**.
 
 ## One-page system picture
 

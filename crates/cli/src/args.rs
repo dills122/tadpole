@@ -20,6 +20,13 @@ commands:
                        remove. Without --apply nothing is removed (the default is --dry-run).
     --apply            Remove exactly what the dry run said it would, after you type
                        `remove <n>`. Branches stay. Add --yes to skip the question in a script.
+  settings [get [<repo>]]
+                       Show the app settings, the per-repository overrides and, with <repo>, what
+                       applies to it. Reads only.
+  settings set inactivity_days <days|default> [--repo <repo>]
+                       Change after how many days without activity a worktree counts as idle
+                       (default: 14). With --repo it is that repository's own number; `default`
+                       gives it the app default back. Changes nothing else.
   space [<repo>]       Show what each worktree uses on disk and what removing it could free
                        (an estimate). Reads only; changes nothing.
   remove <path|id> [--yes]
@@ -42,6 +49,11 @@ commands:
                        Copy the Tadpole git shim into <dir> as `git`, pin the real Git, and
                        print the one `export PATH=...` line for this terminal. Never touches PATH.
     --shim <path>      The shim binary to copy (default: the `git` next to this program).
+  setup                Put Tadpole in place: checks this Mac, then records what it did in
+                       ~/.tadpole/install.json. Shows every step first and asks before changing
+                       anything.
+    --dry-run          Show the steps and change nothing.
+    --yes              Go ahead without the question (needed when there is no terminal).
   service start        Start the Tadpole service (runs `tadpoled`): as a background child process,
                        or through its launchd agent once `service install` has been run.
   service stop         Stop it again. Never installs a login item or launchd job by itself.
@@ -83,6 +95,7 @@ exit codes:
 pub fn topic_help(words: &[String]) -> Option<&'static str> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     Some(match words.as_slice() {
+        ["setup"] => SETUP_HELP,
         ["service", "start"] => SERVICE_START_HELP,
         ["service", "stop"] => SERVICE_STOP_HELP,
         ["service", "status"] => SERVICE_STATUS_HELP,
@@ -93,6 +106,20 @@ pub fn topic_help(words: &[String]) -> Option<&'static str> {
         _ => return None,
     })
 }
+
+const SETUP_HELP: &str = "\
+tadpole setup [--dry-run] [--yes]
+
+Check this Mac and put Tadpole in place, one step at a time. It prints every step first and asks
+before it changes anything; it never uses sudo and never downloads anything. Safe to repeat: a step
+that is already done says so, and a run that stopped half way is finished by the next one.
+Writes: ~/.tadpole/install.json, the record of what setup did (so it can be undone). It writes nothing else yet.
+Refuses: as root, off macOS or before macOS 14, on a Mac without Apple silicon, when the home folder
+is not on APFS, when there is no real Git, and when ~/.tadpole/install.json is there but unreadable
+or is a link (it is never overwritten).
+  --dry-run          Print the steps and what each would do. Changes nothing.
+  --yes              Answer the question with yes. Without a terminal and without --yes, nothing runs.
+Undo: `tadpole uninstall` (not in this build yet).";
 
 const SERVICE_START_HELP: &str = "\
 tadpole service start [--dir <dir>] [--daemon <path>]
@@ -187,6 +214,16 @@ pub enum Command {
         apply: bool,
         yes: bool,
     },
+    /// `settings [get [<repo>]]`.
+    Settings {
+        repo: Option<String>,
+    },
+    /// `settings set <key> <value> [--repo <repo>]`.
+    SettingsSet {
+        key: String,
+        value: String,
+        repo: Option<String>,
+    },
     Space {
         repo: Option<String>,
     },
@@ -225,6 +262,10 @@ pub enum Command {
     },
     AppInstallLogin,
     AppUninstallLogin,
+    Setup {
+        dry_run: bool,
+        yes: bool,
+    },
     Help,
     /// `--help` after one of the commands that has its own text (see [`topic_help`]).
     HelpTopic(&'static str),
@@ -238,6 +279,34 @@ pub struct Invocation {
     pub command: Command,
 }
 
+/// Check a `settings set` line before anything is sent. Only `inactivity_days` can be set
+/// here: a whole number of days, at least 1; `default` clears a repository's own number.
+fn settings_value(key: &str, value: &str, for_repo: bool) -> Result<(), CliError> {
+    if key != "inactivity_days" {
+        return Err(CliError::Usage(format!(
+            "`{key}` cannot be set here. The setting you can change is `inactivity_days`."
+        )));
+    }
+    if value == "default" {
+        return if for_repo {
+            Ok(())
+        } else {
+            Err(CliError::Usage(
+                "`default` only applies with --repo <repo> (it gives the repository back the app default). Give a number of days.".into(),
+            ))
+        };
+    }
+    // The cleanup policy ignores anything above this (it falls back to its default), so a
+    // larger number would be accepted, stored and then silently not used.
+    const MAX_DAYS: u32 = tadpole_core::classify::activity::MAX_INACTIVITY_DAYS;
+    match value.parse::<u32>() {
+        Ok(n) if (1..=MAX_DAYS).contains(&n) => Ok(()),
+        _ => Err(CliError::Usage(format!(
+            "`inactivity_days` is a whole number of days from 1 to {MAX_DAYS} (or `default` with --repo). Got `{value}`."
+        ))),
+    }
+}
+
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliError> {
     let mut json = false;
     let mut socket = None;
@@ -247,6 +316,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
     let mut shim = None;
     let mut daemon = None;
     let mut shim_dir = None;
+    let mut repo_opt = None;
     let mut purge = false;
     let mut apply = false;
     let mut dry_run = false;
@@ -272,7 +342,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             "--apply" => apply = true,
             "--dry-run" => dry_run = true,
             "--yes" | "-y" => yes = true,
-            "--dir" | "--shim" | "--daemon" | "--shim-dir" => {
+            "--dir" | "--shim" | "--daemon" | "--shim-dir" | "--repo" => {
                 let v = args
                     .next()
                     .ok_or_else(|| CliError::Usage(format!("{arg} needs a value.")))?;
@@ -280,6 +350,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                     "--dir" => dir = Some(v),
                     "--shim" => shim = Some(v),
                     "--daemon" => daemon = Some(v),
+                    "--repo" => repo_opt = Some(v),
                     _ => shim_dir = Some(v),
                 }
             }
@@ -314,6 +385,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             ("--shim", shim.is_some()),
             ("--daemon", daemon.is_some()),
             ("--shim-dir", shim_dir.is_some()),
+            ("--repo", repo_opt.is_some()),
             ("--purge", purge),
             ("--apply", apply),
             ("--dry-run", dry_run),
@@ -404,12 +476,48 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             };
             Ok(make(Command::Remove { target, yes }))
         }
+        "setup" => {
+            only(&["--yes", "--dry-run"])?;
+            if !rest.is_empty() {
+                return Err(CliError::Usage("`setup` takes no arguments.".into()));
+            }
+            Ok(make(Command::Setup { dry_run, yes }))
+        }
         "inventory" => {
             only(&[])?;
             Ok(make(Command::Inventory {
                 repo: one_optional(&rest)?,
             }))
         }
+        "settings" => match rest.as_slice() {
+            [] => {
+                only(&[])?;
+                Ok(make(Command::Settings { repo: None }))
+            }
+            [sub] if sub == "get" => {
+                only(&[])?;
+                Ok(make(Command::Settings { repo: None }))
+            }
+            [sub, repo] if sub == "get" => {
+                only(&[])?;
+                Ok(make(Command::Settings {
+                    repo: Some(repo.clone()),
+                }))
+            }
+            [sub, key, value] if sub == "set" => {
+                only(&["--repo"])?;
+                settings_value(key, value, repo_opt.is_some())?;
+                Ok(make(Command::SettingsSet {
+                    key: key.clone(),
+                    value: value.clone(),
+                    repo: repo_opt.clone(),
+                }))
+            }
+            _ => Err(CliError::Usage(
+                "Use `tadpole settings`, `tadpole settings get [<repo>]` or `tadpole settings set inactivity_days <days|default> [--repo <repo>]`."
+                    .into(),
+            )),
+        },
         "space" => {
             only(&[])?;
             Ok(make(Command::Space {

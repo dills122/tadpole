@@ -16,6 +16,7 @@ mod legacy_names_tests;
 mod render;
 mod restart;
 mod service;
+mod setup;
 mod shim;
 
 use std::ffi::OsString;
@@ -94,6 +95,16 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
             let path = std::env::var_os("PATH");
             shim::install(dir, shim.as_deref(), path.as_deref())
         }
+        Command::Setup { dry_run, yes } => {
+            use std::io::IsTerminal;
+            let host = setup::RealHost;
+            let mut ctx = setup::Ctx::real(&host);
+            let opts = setup::Options {
+                dry_run: *dry_run,
+                yes: *yes,
+            };
+            setup::run(&mut ctx, opts, std::io::stdin().is_terminal(), &mut ask)
+        }
         Command::ServiceStart { dir, daemon } => {
             service::start(&agent_env(), dir.as_deref(), daemon.as_deref())
         }
@@ -116,6 +127,10 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
         Command::Inventory { repo } => commands::inventory(&client, repo.as_deref()),
         Command::Cleanup { repo, apply, yes } => {
             commands::cleanup(&client, repo.as_deref(), *apply, *yes, ask_typed)
+        }
+        Command::Settings { repo } => commands::settings(&client, repo.as_deref()),
+        Command::SettingsSet { key, value, repo } => {
+            commands::settings_set(&client, key, value, repo.as_deref())
         }
         Command::Space { repo } => commands::space(&client, repo.as_deref()),
         Command::Remove { target, yes } => commands::remove(&client, target, *yes, ask_typed),
