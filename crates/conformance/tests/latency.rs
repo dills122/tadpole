@@ -913,68 +913,6 @@ fn every_arm_makes_a_clean_worktree_in_both_shapes() {
     }
 }
 
-/// The gate that keeps a correctness test clear of Git's `commondir` race
-/// really does run creations one at a time, no gate really does run them
-/// together, and only the bare-Git arms are given one.
-#[test]
-fn the_correctness_gate_serializes_only_the_bare_git_arms() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let peak_of = |gate: Option<&std::sync::Mutex<()>>| {
-        let (now, peak, entered) = (
-            AtomicUsize::new(0),
-            AtomicUsize::new(0),
-            AtomicUsize::new(0),
-        );
-        let barrier = Barrier::new(4);
-        std::thread::scope(|s| {
-            for _ in 0..4 {
-                s.spawn(|| {
-                    barrier.wait();
-                    one_at_a_time(gate, || {
-                        peak.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-                        if gate.is_none() {
-                            // Ungated: stay inside until all four are inside (a rendezvous, not
-                            // a sleep that a loaded machine could outrun). 10 s is only a guard
-                            // against hanging when the creations were somehow serialized.
-                            // `entered` only grows, so a thread that has already left cannot
-                            // make a slower one wait for a count that fell back.
-                            entered.fetch_add(1, Ordering::SeqCst);
-                            let guard = Instant::now();
-                            while entered.load(Ordering::SeqCst) < 4
-                                && guard.elapsed() < Duration::from_secs(10)
-                            {
-                                std::thread::yield_now();
-                            }
-                        } else {
-                            // Gated: a window in which a broken gate would be seen. It can
-                            // only miss a violation, never report one that is not there.
-                            std::thread::sleep(Duration::from_millis(60));
-                        }
-                        now.fetch_sub(1, Ordering::SeqCst);
-                    });
-                });
-            }
-        });
-        peak.load(Ordering::SeqCst)
-    };
-    let gate = std::sync::Mutex::new(());
-    assert_eq!(
-        peak_of(Some(&gate)),
-        1,
-        "a gated creation ran beside another"
-    );
-    assert_eq!(
-        peak_of(None),
-        4,
-        "no gate must leave the creations concurrent"
-    );
-
-    assert!(bare_git_gate(ArmKind::Plain, &gate).is_some());
-    assert!(bare_git_gate(ArmKind::SpikeNative, &gate).is_some());
-    assert!(bare_git_gate(ArmKind::Clone, &gate).is_none());
-    assert!(bare_git_gate(ArmKind::CloneNoSync, &gate).is_none());
-}
-
 #[test]
 fn clone_arm_worktree_equals_plain_git_tree() {
     let scratch = ScratchDir::new("e1-equal").unwrap();

@@ -81,6 +81,7 @@ echo "gh $*" >> "$FAKE_LOG"
 if [ "$1" = api ]; then
     case "$*" in
         *compare*) [ "${FAKE_API_FAIL:-0}" = 1 ] && exit 1; echo "${FAKE_COMPARE_STATUS:-identical}" ;;
+        *@tsv*) [ "${FAKE_API_FAIL:-0}" = 1 ] && exit 1; printf '%b\n' "${FAKE_MAC_ROWS:-rust\t1\tsuccess\nswift\t2\tsuccess\nmac\t3\tsuccess}" ;;
         *check-runs*) [ "${FAKE_API_FAIL:-0}" = 1 ] && exit 1; n="${FAKE_CHECK_COUNT:-1}"; i=0; while [ "$i" -lt "$n" ]; do echo "1000$i"; i=$((i + 1)); done ;;
     esac
 fi
@@ -123,7 +124,7 @@ printf '[package]\nname = "tadpole-core"\nversion.workspace = true\n' > "$REPO/c
 printf '[[package]]\nname = "tadpole-core"\nversion = "0.0.0"\n' > "$REPO/Cargo.lock"
 echo "// original" > "$REPO/crates/core/lib.rs"
 printf 'dist/\ntarget/\n' > "$REPO/.gitignore"
-for f in release-local.sh lib-safe-tmp.sh set-version.sh notarize.sh make-dmg.sh; do cp "$ROOT/scripts/$f" "$REPO/scripts/$f"; done
+for f in release-local.sh lib-safe-tmp.sh set-version.sh notarize.sh make-dmg.sh ci-mac-gate.sh; do cp "$ROOT/scripts/$f" "$REPO/scripts/$f"; done
 cat > "$REPO/scripts/make-app-bundle.sh" <<'STUB'
 #!/usr/bin/env bash
 # test stub: records its arguments and makes a Tadpole.app the real make-dmg.sh accepts
@@ -335,6 +336,9 @@ reset_repo
 refuses "--publish-draft for a commit that is not on main is refused" "not on main" FAKE_COMPARE_STATUS=ahead -- --publish-draft
 refuses "--publish-draft for a commit that diverged from main is refused" "not on main" FAKE_COMPARE_STATUS=diverged -- --publish-draft
 refuses "--publish-draft when CI's check has not passed is refused" "CI" FAKE_CHECK_COUNT=0 -- --publish-draft
+refuses "--publish-draft when a macOS job was cancelled (starved, INFRA) is refused" "macOS tests have not passed" "FAKE_MAC_ROWS=rust\\t1\\tcancelled\\nswift\\t2\\tsuccess\\nmac\\t3\\tsuccess" -- --publish-draft
+refuses "--publish-draft when the macOS verdict is missing is refused" "macOS tests have not passed" "FAKE_MAC_ROWS=rust\\t1\\tsuccess" -- --publish-draft
+refuses "--publish-draft for a superseded commit (mac cancelled) is refused" "macOS tests have not passed" "FAKE_MAC_ROWS=rust\\t1\\tskipped\\nswift\\t2\\tskipped\\nmac\\t3\\tcancelled" -- --publish-draft
 refuses "--publish-draft when GitHub cannot be asked is refused" "could not ask GitHub" FAKE_API_FAIL=1 -- --publish-draft
 : > "$FAKE_LOG"; XENV=(FAKE_COMPARE_STATUS=behind); rel --dry-run --publish-draft; rc=$?; XENV=()
 eq "a tagged commit that is behind main (main moved on) is accepted" "$rc" "0"

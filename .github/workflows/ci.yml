@@ -40,21 +40,29 @@ concurrency:
 # free macOS pool starves, so no macOS job is required on a PR. The macOS jobs
 # (`rust`, `swift`) run on a push to main, the nightly, a manual run, and a PR
 # that carries the `run-mac` label. The `mac` output of `changes` says which.
-# docs/ci.md, "The flow", has the table of events and what `check` means.
+# docs/ci.md, "The flow", has the table of events; "The two verdicts" says what `check` and `mac`
+# mean. `check` is the ubuntu verdict (changes + fmt); `mac` is the separate macOS verdict, so a
+# starved or slow macOS runner can never hold `check` back.
 # Do not use trigger-level paths-ignore: a docs-only PR must still get a `check`
-# status, so the `check` job at the bottom always runs and aggregates the others.
+# status, so the `check` job at the bottom always runs.
 jobs:
   # Cheap ubuntu job: decides whether the macOS jobs are needed at all.
   changes:
     name: changes
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # actions: read for scripts/ci-newer-slot.sh (the runs API); nothing is written.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       code: ${{ steps.classify.outputs.code }}
       rust: ${{ steps.classify.outputs.rust }}
       swift: ${{ steps.classify.outputs.swift }}
       tiers: ${{ steps.classify.outputs.tiers }}
       mac: ${{ steps.classify.outputs.mac }}
+      stale_rust: ${{ steps.slot.outputs.stale_rust }}
+      stale_swift: ${{ steps.slot.outputs.stale_swift }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,6 +85,15 @@ jobs:
       # Self-contained checks of the flake report (.github/workflows/ci-flake-report.yml).
       - name: Check the flake report (scripts/test-ci-flake-report.sh)
         run: scripts/test-ci-flake-report.sh
+
+      # The old-name rule (crates/conformance/tests/naming.rs) reads every tracked file, but a
+      # docs-only change runs no macOS job, so a docs line with the old name used to reach `main`
+      # green and turn the next code push red. This ubuntu mirror of the rule runs on every event.
+      - name: Check the old-name pre-check (scripts/test-check-old-name.sh)
+        run: scripts/test-check-old-name.sh
+
+      - name: The old-name rule on this tree (scripts/check-old-name.sh)
+        run: scripts/check-old-name.sh
 
       - name: Classify the change (which gates it needs)
         id: classify
@@ -159,6 +176,38 @@ jobs:
           echo "tiers=${tiers}" >> "$GITHUB_OUTPUT"
           echo "tiers: ${tiers}"
 
+      # Does a NEWER push to main already hold the macOS slot? The job-level concurrency group of
+      # `rust`/`swift` keeps the newest ARRIVAL, not the newest commit: on 2026-12-09 (run 885, the
+      # tip of main) an older run whose `changes` job was slow reached the group later and cancelled
+      # the tip's pending jobs, so the tip had no macOS verdict. An older run that finds a newer
+      # push's job already there now does not ask for the slot (its `rust`/`swift` are skipped and
+      # `mac` reports it as superseded). No evidence, or any API problem: it asks as before.
+      - name: Does a newer push already hold the macOS slot (scripts/ci-newer-slot.sh)
+        id: slot
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REPO: ${{ github.repository }}
+          RUN_NUMBER: ${{ github.run_number }}
+          GH_TOKEN: ${{ github.token }}
+          RUST_FLAG: ${{ steps.classify.outputs.rust }}
+          SWIFT_FLAG: ${{ steps.classify.outputs.swift }}
+        run: |
+          stale_rust=false
+          stale_swift=false
+          if [ "$EVENT_NAME" = push ] && [ "$REF" = refs/heads/main ]; then
+            if [ "$RUST_FLAG" = true ]; then
+              by="$(scripts/ci-newer-slot.sh rust)" || by=""
+              if [ -n "$by" ]; then stale_rust=true; echo "::notice::rust: $by is a newer push whose macOS job holds the slot; this commit is superseded"; fi
+            fi
+            if [ "$SWIFT_FLAG" = true ]; then
+              by="$(scripts/ci-newer-slot.sh swift)" || by=""
+              if [ -n "$by" ]; then stale_swift=true; echo "::notice::swift: $by is a newer push whose macOS job holds the slot; this commit is superseded"; fi
+            fi
+          fi
+          echo "stale_rust=${stale_rust}" >> "$GITHUB_OUTPUT"
+          echo "stale_swift=${stale_swift}" >> "$GITHUB_OUTPUT"
+
   fmt:
     name: fmt
     needs: changes
@@ -180,7 +229,7 @@ jobs:
   rust:
     name: rust
     needs: changes
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.mac == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.stale_rust != 'true'
     # Push to main: one group for every main push, never cancel-in-progress. At most one
     # `rust` job runs and one waits; a newer push replaces the waiting one (GitHub cancels
     # the pending job of a group when a newer one arrives) instead of queuing behind it.
@@ -193,11 +242,12 @@ jobs:
     # macOS: the isolated APFS volume the tests require is a macOS facility.
     # Private-repo macOS minutes bill at a multiplier, so keep this one lean.
     runs-on: macos-latest
-    # The full tiers take about 18 min on a runner. Sized to also cover a queue
-    # wait of up to about 25 min in case GitHub counts it against this limit
-    # (unverified); a job that never gets a runner is retried once on main
-    # (.github/workflows/ci-retry.yml).
-    timeout-minutes: 45
+    # [measured 2026-12-09] a successful run of this job took 756 s warm and at most 1189 s cold
+    # (median 1095 s, 17 runs). The limit counts RUN time only, not the wait for a runner: GitHub
+    # itself cancels a macOS job that gets no runner after about 15 min (902 s, measured). A job
+    # that never gets a runner is retried once on main (ci-retry.yml), then reported as INFRA by
+    # the `mac` job. 30 min is 1.5x the slowest cold run; a hang no longer holds the slot 45 min.
+    timeout-minutes: 30
     env:
       TREEPOOL_REQUIRE_ISOLATED_VOLUME: "1"
     steps:
@@ -228,17 +278,20 @@ jobs:
   swift:
     name: swift
     needs: changes
-    if: needs.changes.outputs.swift == 'true' && needs.changes.outputs.mac == 'true'
+    if: needs.changes.outputs.swift == 'true' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.stale_swift != 'true'
     # Coalesced on a push to main, exactly like `rust` (its own group).
     concurrency:
       group: ci-mac-swift-${{ github.event_name == 'push' && 'main' || github.run_id }}
       cancel-in-progress: false
     # macOS only: the SwiftUI app. No SwiftPM cache: app/Package.swift has no
     # external dependencies (nothing to fetch), and a cached .build adds
-    # stale-artifact risk for little gain.
+    # stale-artifact risk for little gain. [measured 2026-12-09, dispatch run 48377004522] A cargo
+    # cache restore plus toolchain install was tried here: 4 min 17 s with it against a 4 min 11 s
+    # median without, and about 21 s of extra steps, so it was removed.
     runs-on: macos-latest
-    # The job runs in about 2 min; the rest covers a queue wait (see `rust`).
-    timeout-minutes: 30
+    # [measured 2026-12-09] 251 s median, 313 s slowest successful run (49 runs). 15 min is three
+    # times that; the wait for a runner is not counted (see `rust`).
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -247,24 +300,66 @@ jobs:
       - name: scripts/check.sh swift
         run: scripts/check.sh swift
 
-  # Stable job name: the required status check. Always runs, so every PR gets a
-  # result. Strict in both directions: each gate must be `success` when it is
-  # required and `skipped` when it is not; a missing, failed or cancelled gate
-  # fails the check. `fmt` is required when the code flag is true. `rust` and
-  # `swift` are required when their flag is true AND the macOS jobs are on
-  # (mac=true: not a plain pull request); on a plain PR they must be `skipped`.
-  # One exception, and it never turns a failure into a success: on a push to main, a macOS job that
-  # was cancelled because a NEWER main push took its slot in the concurrency group
-  # is "superseded". The check then asks GitHub to cancel its own run, so the commit
-  # shows cancelled (not a red failure) and `ci-retry.yml` ignores it, and it still
-  # exits non-zero if the cancel does not land: only an all-green run ends `success`,
-  # which is what release.yml's verify job requires on a tagged commit.
-  # `actions: write` is for that one `gh run cancel`; the job checks out nothing.
-  # scripts/test-ci-changes.sh runs this step's script against a matrix of results
-  # (with a stub `gh`), so keep the step name and the `run: |` form.
+  # Stable job name: `check`, the ubuntu verdict. Needs only the ubuntu jobs (`changes`, `fmt`),
+  # so it is final about a minute after the push and never waits for a macOS runner. It is
+  # green when `changes` succeeded and `fmt` is `success` when the code flag is true and
+  # `skipped` when it is not. It says nothing about the macOS tests: that is the `mac` job
+  # below (docs/ci.md, "The two verdicts"). `actions: read` is not needed; no API call.
+  # scripts/test-ci-changes.sh runs this step's script against a matrix of results, so keep
+  # the step name and the `run: |` form.
   check:
     name: check
-    needs: [changes, fmt, rust, swift]
+    needs: [changes, fmt]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ubuntu verdict
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          FMT: ${{ needs.fmt.result }}
+        run: |
+          echo "changes=$CHANGES (code=$CODE) fmt=$FMT"
+          if [ "$CHANGES" != "success" ]; then
+            echo "::error::changes job did not succeed ($CHANGES)"
+            exit 1
+          fi
+          if [ "$CODE" = true ]; then
+            want=success
+          elif [ "$CODE" = false ]; then
+            want=skipped
+          else
+            echo "::error::unexpected classification output for fmt: '$CODE'"
+            exit 1
+          fi
+          if [ "$FMT" != "$want" ]; then
+            echo "::error::fmt was '$FMT', expected $want (code flag $CODE)"
+            exit 1
+          fi
+          echo "check OK (ubuntu verdict: code=$CODE fmt=$FMT)"
+
+  # The macOS verdict. It never gates `check`, and only it, `rust` and `swift` can be red for a
+  # macOS reason. Each gate must be `success` when it is required and `skipped` when it is not;
+  # `rust` and `swift` are required when their flag is true AND the macOS jobs are on (mac=true:
+  # not a plain pull request); on a plain PR they must be `skipped`.
+  #
+  # A job that was `cancelled` before it started a step is "never got a runner" (starved), not a
+  # test result. Three outcomes, none of which turns a failure into a pass for release.yml (it
+  # reads the `rust` and `swift` check runs themselves, scripts/ci-mac-gate.sh):
+  #   - superseded (push to main only): a NEWER main push took the job's slot in its concurrency
+  #     group. The job asks GitHub to cancel its own run, so the commit shows cancelled, not red,
+  #     and `ci-retry.yml` ignores it. If the cancel does not land the job still exits non-zero.
+  #   - starved on attempt 1: red, so `ci-retry.yml` re-runs the cancelled jobs once.
+  #   - starved on attempt 2 or later: INFRA. The job exits 0 with a warning and a summary that
+  #     say the macOS tests did NOT run. It is not a test failure and not a pass: the `rust` /
+  #     `swift` check runs stay `cancelled`, and a release is refused until they are green.
+  # `actions: write` is for the one `gh run cancel`; the job checks out nothing.
+  # scripts/test-ci-changes.sh runs this step's script against a matrix of results (with a stub
+  # `gh`), so keep the step name and the `run: |` form.
+  mac:
+    name: mac
+    needs: [changes, rust, swift]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -275,11 +370,11 @@ jobs:
       - name: Aggregate results
         env:
           CHANGES: ${{ needs.changes.result }}
-          CODE: ${{ needs.changes.outputs.code }}
           RUST_FLAG: ${{ needs.changes.outputs.rust }}
           SWIFT_FLAG: ${{ needs.changes.outputs.swift }}
           MAC: ${{ needs.changes.outputs.mac }}
-          FMT: ${{ needs.fmt.result }}
+          STALE_RUST: ${{ needs.changes.outputs.stale_rust }}
+          STALE_SWIFT: ${{ needs.changes.outputs.stale_swift }}
           RUST: ${{ needs.rust.result }}
           SWIFT: ${{ needs.swift.result }}
           EVENT_NAME: ${{ github.event_name }}
@@ -287,9 +382,10 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          echo "changes=$CHANGES (code=$CODE rust=$RUST_FLAG swift=$SWIFT_FLAG mac=$MAC) fmt=$FMT rust=$RUST swift=$SWIFT"
+          echo "changes=$CHANGES (rust=$RUST_FLAG swift=$SWIFT_FLAG mac=$MAC) rust=$RUST swift=$SWIFT attempt=${RUN_ATTEMPT:-1}"
           if [ "$CHANGES" != "success" ]; then
             echo "::error::changes job did not succeed ($CHANGES)"
             exit 1
@@ -306,7 +402,7 @@ jobs:
           swift_need="$SWIFT_FLAG"
           if [ "$MAC" = false ] && [ "$RUST_FLAG" = true ]; then rust_need=false; fi
           if [ "$MAC" = false ] && [ "$SWIFT_FLAG" = true ]; then swift_need=false; fi
-          for row in "fmt:$CODE:$FMT" "rust:$rust_need:$RUST" "swift:$swift_need:$SWIFT"; do
+          for row in "rust:$rust_need:$RUST" "swift:$swift_need:$SWIFT"; do
             name="${row%%:*}"
             rest="${row#*:}"
             flag="${rest%%:*}"
@@ -323,8 +419,15 @@ jobs:
             fi
             if [ "$result" != "$want" ]; then
               fail=1
-              if [ "$want" = success ] && [ "$result" = cancelled ] && { [ "$name" = rust ] || [ "$name" = swift ]; }; then
-                # Annotated below, once it is known whether a newer push superseded it.
+              stale=false
+              case "$name" in
+              rust) [ "${STALE_RUST:-}" = true ] && stale=true ;;
+              swift) [ "${STALE_SWIFT:-}" = true ] && stale=true ;;
+              esac
+              if [ "$want" = success ] && { [ "$result" = cancelled ] || { [ "$result" = skipped ] && [ "$stale" = true ]; }; }; then
+                # Cancelled, or skipped because a newer push already held the slot (`changes`,
+                # scripts/ci-newer-slot.sh). Annotated below, once it is known whether a newer push
+                # superseded it.
                 cancelled_mac="$cancelled_mac $name"
               else
                 echo "::error::$name was '$result', expected $want (flag $flag)"
@@ -363,13 +466,40 @@ jobs:
                 gh run cancel "$RUN_ID" --repo "$REPO" || true
                 # The cancel ends this job. If it does not, stay red: never success.
                 sleep "${SUPERSEDE_WAIT:-90}"
-                echo "::error::superseded by $by, but the cancel did not take effect; failing (check is never green for a superseded commit)"
+                echo "::error::superseded by $by, but the cancel did not take effect; failing (mac is never green for a superseded commit)"
                 exit 1
               fi
             fi
+            # Never got a runner? Only a job with no started step is "starved"; one cancelled
+            # after it started (its timeout, a hand cancel) is a real result. The jobs API of
+            # THIS attempt says which. No answer is "started": fail closed, stay red.
+            starved_all=0
+            if [ "$other" = 0 ] && [ -n "$cancelled_mac" ]; then
+              starved_all=1
+              jobs_now="$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT:-1}/jobs?per_page=100" 2>/dev/null)" || jobs_now=""
+              for name in $cancelled_mac; do
+                steps_started="$(printf '%s' "$jobs_now" | jq -r --arg n "$name" '[.jobs[] | select(.name == $n) | [.steps[]? | select(.started_at != null)] | length] | max // 1' 2>/dev/null)" || steps_started=1
+                [ "${steps_started:-1}" = 0 ] || starved_all=0
+              done
+            fi
+            # INFRA: starved again after the one automatic retry (ci-retry.yml). Not a test
+            # failure and not a pass: the tests did not run, and the rust/swift check runs stay
+            # `cancelled`, which release.yml refuses (scripts/ci-mac-gate.sh).
+            if [ "$starved_all" = 1 ] && [ "${RUN_ATTEMPT:-1}" -ge 2 ] 2>/dev/null; then
+              msg="INFRA: the macOS job(s)$cancelled_mac never got a runner, again after the automatic retry. The macOS tests did NOT run for this commit. This is a runner-pool outage, not a test failure. Start the CI workflow again on main when the pool is back (gh workflow run ci.yml --ref main)."
+              echo "::warning::$msg"
+              if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+                printf '### macOS tier: INFRA (not run)\n\n%s\n' "$msg" >>"$GITHUB_STEP_SUMMARY"
+              fi
+              exit 0
+            fi
             for name in $cancelled_mac; do
-              echo "::error::$name was 'cancelled', expected success (starved, timed out or cancelled by hand; not superseded by a newer push to main)"
+              if [ "$starved_all" = 1 ]; then
+                echo "::error::$name never got a macOS runner (starved, attempt ${RUN_ATTEMPT:-1}); ci-retry.yml re-runs it once, then this is reported as INFRA, not as a test failure"
+              else
+                echo "::error::$name was 'cancelled' after it started, or the run could not be read (timed out or cancelled by hand): a real result, not retried"
+              fi
             done
             exit 1
           fi
-          echo "check OK (code=$CODE rust=$RUST_FLAG swift=$SWIFT_FLAG mac=$MAC)"
+          echo "mac OK (rust=$RUST_FLAG swift=$SWIFT_FLAG mac=$MAC)"

@@ -28,7 +28,7 @@ A test is deleted when it is one of these, and nothing in it protects behavior a
 | **Kept** | **2080** |
 | Listed after | 2080 |
 
-[measured] "before" is a full `cargo test --workspace --no-fail-fast` run on `58242bde`. The one failure was `naming::no_tracked_file_carries_the_old_name_outside_the_allow_list`: it tripped on `docs/ci-flake-audit.md` line 3 (the word `treepool` in a worker name), the third time docs text has failed this test. Per-crate before and after, in tests listed:
+[measured] "before" is a full `cargo test --workspace --no-fail-fast` run on `58242bde`. The one failure was `naming::no_tracked_file_carries_the_old_name_outside_the_allow_list`: it tripped on `docs/ci-flake-audit.md` line 3 (the old product name inside a worker name), the third time docs text has failed this test. Per-crate before and after, in tests listed:
 
 | Crate | Before | Removed | After |
 |---|---|---|---|

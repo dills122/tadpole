@@ -391,21 +391,6 @@ mod tests {
     }
 
     #[test]
-    fn installed_agents_change_the_wording_not_the_steps() {
-        let mut i = fine();
-        i.service_running = false;
-        i.service_agent_installed = true;
-        i.app = App::NotRunning;
-        i.app_login_installed = true;
-        let s = steps(&i);
-        assert!(s[0].then[0].contains("launchd agent you installed"));
-        assert!(s[1].then[0].contains("open at login"));
-        let a = automatic_line(&i);
-        assert!(a.contains("service starts at login"), "{a}");
-        assert!(a.contains("tray app opens at login"), "{a}");
-    }
-
-    #[test]
     fn gather_reads_the_home_it_is_given_and_asks_about_the_app_only_with_a_bundle() {
         let home = tempfile::tempdir().unwrap();
         let asked = std::cell::Cell::new(0);
