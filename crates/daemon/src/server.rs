@@ -28,6 +28,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
@@ -363,6 +364,7 @@ impl Hub {
 // ---------------------------------------------------------------------------
 
 /// One client connection as the handlers see it.
+#[derive(Clone)]
 pub struct Conn {
     id: u64,
     tx: SyncSender<String>,
@@ -687,6 +689,41 @@ pub struct Server {
 pub struct Outcome {
     pub lines: Vec<String>,
     activate: Option<String>,
+}
+
+/// The calls that only read and never start a subscription. Their requests on one
+/// connection run side by side (see `Server::start_concurrent_read`); every other method
+/// is answered in the order it was asked.
+const CONCURRENT_READS: [&str; 6] = [
+    "repos.list",
+    "worktrees.list",
+    "worktrees.inspect",
+    "cleanup.candidates",
+    "settings.get",
+    "diagnostics.status",
+];
+
+/// Most read-only requests of one connection answered at the same time.
+const MAX_CONCURRENT_READS: usize = 8;
+
+fn is_concurrent_read(line: &str) -> bool {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .and_then(|v| {
+            v.get("method")?
+                .as_str()
+                .map(|m| CONCURRENT_READS.contains(&m))
+        })
+        .unwrap_or(false)
+}
+
+/// Counts a running read-only request down when its thread ends, however it ends.
+struct CountDown(Arc<AtomicUsize>);
+
+impl Drop for CountDown {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1072,6 +1109,7 @@ impl Server {
             }
         });
         let mut reader = BufReader::new(stream);
+        let in_flight = Arc::new(AtomicUsize::new(0));
         loop {
             // Read up to the limit plus the newline and one more byte, so a line of
             // exactly MAX_LINE bytes is accepted and a longer one is detected.
@@ -1108,6 +1146,9 @@ impl Server {
             if line.trim().is_empty() {
                 continue;
             }
+            if is_concurrent_read(line) && self.start_concurrent_read(&conn, line, &in_flight) {
+                continue;
+            }
             let outcome = self.handle_line(&conn, line);
             for out in &outcome.lines {
                 if conn.tx.send(out.clone()).is_err() {
@@ -1119,6 +1160,43 @@ impl Server {
         self.disconnect(&conn);
         drop(conn);
         let _ = writer.join();
+    }
+
+    /// Answer a read-only request on its own thread, so a slow one (a list waiting for its
+    /// first looks) does not hold up the calls queued behind it on the same connection.
+    /// Replies carry the request's id and may come in any order. Returns false, and the
+    /// caller answers in line, when this connection already has [`MAX_CONCURRENT_READS`]
+    /// running or no thread could be started.
+    fn start_concurrent_read(
+        self: &Arc<Self>,
+        conn: &Conn,
+        line: &str,
+        in_flight: &Arc<AtomicUsize>,
+    ) -> bool {
+        if in_flight.fetch_add(1, Ordering::SeqCst) >= MAX_CONCURRENT_READS {
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+            return false;
+        }
+        let (server, conn, line, count) = (
+            Arc::clone(self),
+            conn.clone(),
+            line.to_owned(),
+            Arc::clone(in_flight),
+        );
+        let spawned = std::thread::Builder::new()
+            .name("tadpole-read".into())
+            .spawn(move || {
+                let _done = CountDown(count);
+                for out in server.handle_line(&conn, &line).lines {
+                    if conn.tx.send(out).is_err() {
+                        break;
+                    }
+                }
+            });
+        if spawned.is_err() {
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+        }
+        spawned.is_ok()
     }
 
     /// Accept connections until the listener fails. One thread per connection.
