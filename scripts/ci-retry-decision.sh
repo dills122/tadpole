@@ -15,6 +15,10 @@
 # A job that started and failed (or was cancelled after starting a step, for
 # example by its timeout) is a real result: never retried. Any other failed or
 # cancelled job (changes, fmt) is never retried either.
+# A macOS job replaced by a newer push to main (job-level concurrency) looks the same in the jobs
+# API (cancelled, no step), but then `check` is cancelled too (it cancels its own run, see ci.yml)
+# and the workflow never calls this script for a cancelled run; if it does, `check` cancelled is
+# "any other job" below, so the answer is `no`.
 # See docs/ci.md, "Runner starvation retry".
 set -u
 
