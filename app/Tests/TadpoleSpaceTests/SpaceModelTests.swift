@@ -273,3 +273,61 @@ final class SpaceSeedTests: XCTestCase {
         XCTAssertFalse(m.isFromLastTime)
     }
 }
+
+
+/// A list that answers from a queue, then keeps repeating its last answer.
+final class SequenceSource: WorktreesSource, @unchecked Sendable {
+    // Guarded by `lock`, the only way in.
+    private let lock = NSLock()
+    private var answers: [[Worktree]]
+    private var count = 0
+    init(_ answers: [[Worktree]]) { self.answers = answers }
+    var loads: Int { lock.lock(); defer { lock.unlock() }; return count }
+    func load(repoId: String) async throws -> [Worktree] {
+        next()
+    }
+    private func next() -> [Worktree] {
+        lock.withLock {
+            count += 1
+            return answers.count > 1 ? answers.removeFirst() : answers[0]
+        }
+    }
+}
+
+/// #260: the Space screen says "Measuring…" while the service has not measured a worktree, and the row fills in when the numbers arrive.
+@MainActor
+final class SpaceMeasuringTests: XCTestCase {
+    func unmeasured() throws -> [Worktree] {
+        try worktrees(space: ["shared_bytes": 0, "private_bytes": 0, "estimated_reclaimable_bytes": 0])
+    }
+
+    func measured() throws -> [Worktree] {
+        try worktrees(space: ["shared_bytes": 1000, "private_bytes": 2000, "estimated_reclaimable_bytes": 500])
+    }
+
+    func testAColdCacheShowsMeasuringAndTheNextAnswerReplacesIt() async throws {
+        let source = SequenceSource([try unmeasured(), try measured()])
+        // The poll wait is long: this test drives the second read itself, so nothing depends on time passing.
+        let m = SpaceModel(repoId: "r", source: source, pollInterval: .seconds(600), maxPolls: 10)
+        await m.refresh()
+        XCTAssertEqual(Set(m.presentation.sections.map(\.privateText)), ["Measuring…"])
+        await m.refresh()
+        XCTAssertEqual(Set(m.presentation.sections.map(\.privateText)), ["2.0 KB"])
+        XCTAssertEqual(source.loads, 2)
+        m.stop()
+    }
+
+    func testWhenTheAppIsNotAskingAnymoreTheWordsChangeToNotMeasured() async throws {
+        let m = SpaceModel(repoId: "r", source: SequenceSource([try unmeasured()]), pollInterval: .seconds(600), maxPolls: 0)
+        await m.refresh()
+        XCTAssertEqual(Set(m.presentation.sections.map(\.privateText)), ["Space not measured"])
+        m.stop()
+    }
+
+    func testSeededFirstPaintAlsoSaysMeasuring() async throws {
+        let m = SpaceModel(repoId: "r", source: SequenceSource([try unmeasured()]), pollInterval: .seconds(600))
+        m.seed(try unmeasured())
+        XCTAssertEqual(Set(m.presentation.sections.map(\.privateText)), ["Measuring…"])
+        m.stop()
+    }
+}

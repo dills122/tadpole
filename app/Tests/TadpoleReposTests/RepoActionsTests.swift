@@ -133,6 +133,46 @@ final class RepoActionsTests: XCTestCase {
         XCTAssertTrue(RepoActionWording.failure(ClientError.notConnected).contains("not running"))
     }
 
+    // Issue #412: developer text never reaches the visible message; it is kept behind Details.
+    func testDecodingAndSocketErrorsAreShownInPlainWordsWithoutDeveloperText() {
+        let errors: [ClientError] = [
+            .decoding("Worktree at worktrees[2].space.privateBytes"), .socketPathTooLong(121),
+        ]
+        for e in errors {
+            let visible = RepoActionWording.failure(e)
+            XCTAssertFalse(visible.contains(e.description), "developer text leaked: \(visible)")
+            for fragment in ["decode", "Worktree at", "worktrees[2]", "privateBytes", "121", "bytes", "Unix"] {
+                XCTAssertFalse(visible.contains(fragment), "\(fragment) leaked into: \(visible)")
+            }
+        }
+    }
+
+    /// Review of #491: a reply that cannot be read arrived after the request was sent, so the words must not
+    /// promise that nothing changed. Only a failure before anything is sent may say so.
+    func testAnUnreadableReplyDoesNotPromiseNothingChanged() {
+        let decoding = RepoActionWording.failure(ClientError.decoding("Result at removed[0]"))
+        XCTAssertFalse(decoding.lowercased().contains("nothing was changed"), decoding)
+        XCTAssertTrue(decoding.contains("Check the list before trying again."), decoding)
+        let socket = RepoActionWording.failure(ClientError.socketPathTooLong(121))
+        XCTAssertTrue(socket.contains("Nothing was changed."), "known to fail before the request was sent")
+    }
+
+    func testTheDeveloperTextOfThoseErrorsIsStillReachableForDetails() {
+        XCTAssertEqual(
+            RepoActionWording.developerDetails(ClientError.decoding("Worktree at worktrees[2].space")),
+            "could not decode daemon message (Worktree at worktrees[2].space)")
+        XCTAssertEqual(
+            RepoActionWording.developerDetails(ClientError.socketPathTooLong(121)), "socket path is 121 bytes, over the Unix limit")
+    }
+
+    func testPlainFailuresHaveNoDetailsAndAnUnknownErrorKeepsItsTextOnlyInDetails() {
+        XCTAssertNil(RepoActionWording.developerDetails(ClientError.timeout))
+        XCTAssertNil(RepoActionWording.developerDetails(ClientError.notConnected))
+        struct Odd: Error, CustomStringConvertible { var description: String { "odd internal state 0x2a" } }
+        XCTAssertEqual(RepoActionWording.failure(Odd()), "Something went wrong. Try again.")
+        XCTAssertEqual(RepoActionWording.developerDetails(Odd()), "odd internal state 0x2a")
+    }
+
     func testEnrollNotARepositoryUsesTheDaemonsMessage() throws {
         let e = ClientError.rpc(try goldenError("repos.enroll.error.not_a_repository"))
         XCTAssertEqual(RepoActionWording.failure(e), "The path is not inside a Git repository.")

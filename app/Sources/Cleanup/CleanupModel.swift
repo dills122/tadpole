@@ -153,6 +153,8 @@ public final class CleanupModel {
     public private(set) var hasLoaded = false
     /// Set when the last load failed. The previous list stays on screen.
     public private(set) var loadError: String?
+    /// Technical text behind `loadError`, shown only behind a Details control.
+    public private(set) var loadErrorDetails: String?
     public private(set) var presentation: CleanupPresentation
     /// Current worktrees are listed only when asked for (docs/design/app-ui.md 4.6.5).
     public private(set) var showCurrent = false
@@ -212,12 +214,14 @@ public final class CleanupModel {
             selection.formIntersection(selectable)
             hasLoaded = true
             loadError = nil
+            loadErrorDetails = nil
             isFromLastTime = false
             listIsCurrent = true
             rebuild()
             scheduleMeasuringPoll()
         } catch {
             loadError = RepoActionWording.failure(error)
+            loadErrorDetails = RepoActionWording.developerDetails(error)
             // What is on screen may be old now; it is not kept for next time.
             listIsCurrent = false
         }

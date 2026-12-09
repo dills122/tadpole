@@ -86,11 +86,14 @@ public struct SpacePresentation: Equatable, Sendable {
         "Folder sizes come from a bounded scan run on request in this app. If it hits its limit, the numbers say \"at least\" or \"not measured\".",
     ]
 
+    /// `measuring` is true while the app is still asking the service for sizes it has not measured yet
+    /// (issue #260): a worktree with no numbers and no unmeasurable files then says "Measuring…".
     public static func make(
-        worktrees: [Worktree], scans: [String: ScanState], advice settings: BuildAdviceSettings = .shipped
+        worktrees: [Worktree], scans: [String: ScanState], advice settings: BuildAdviceSettings = .shipped,
+        measuring: Bool = false
     ) -> SpacePresentation {
         // Largest private bytes first, unmeasured last; the stable sort keeps the service's order on ties.
-        let sorted = worktrees.map { section($0, scans[$0.id] ?? .notScanned, count: worktrees.count, settings) }
+        let sorted = worktrees.map { section($0, scans[$0.id] ?? .notScanned, count: worktrees.count, settings, measuring) }
             .enumerated().sorted { a, b in
                 a.element.privateBytes != b.element.privateBytes
                     ? a.element.privateBytes > b.element.privateBytes : a.offset < b.offset
@@ -104,18 +107,19 @@ public struct SpacePresentation: Equatable, Sendable {
     // MARK: Section
 
     private static func section(
-        _ w: Worktree, _ state: ScanState, count: Int, _ settings: BuildAdviceSettings
+        _ w: Worktree, _ state: ScanState, count: Int, _ settings: BuildAdviceSettings, _ measuringNow: Bool
     ) -> Section {
         let scan: IgnoredScan? = { if case .done(let s) = state { return s } else { return nil } }()
         let usable = scan?.unavailableReason == nil ? scan : nil
         let (blocked, canScanState) = scanability(w.presence, state)
         let sp = w.space
-        let measured = !(sp.sharedBytes == 0 && sp.privateBytes == 0 && sp.estimatedReclaimableBytes == 0)
+        let measured = !PlainWords.isUnmeasured(sp)
+        let measuring = !measured && measuringNow && sp.unmeasurable.files == 0
         return Section(
             id: w.id,
             title: w.branch ?? "detached at \(w.head.prefix(7))",
             path: w.path,
-            physicalText: physical(w.space),
+            physicalText: measuring ? "Incremental physical: \(PlainWords.measuringWords.lowercased())" : physical(w.space),
             scanText: blocked ?? scanText(state),
             logicalTotalText: usable.flatMap(logicalTotal),
             directories: usable?.directories.map(row) ?? [],
@@ -125,7 +129,7 @@ public struct SpacePresentation: Equatable, Sendable {
             canScan: canScanState,
             isScanning: state == .scanning,
             isMeasured: measured, privateBytes: measured ? w.space.privateBytes : 0,
-            privateText: measured ? ByteFormat.string(w.space.privateBytes) : "Space not measured",
+            privateText: measured ? ByteFormat.string(w.space.privateBytes) : (measuring ? PlainWords.measuringWords : "Space not measured"),
             sharedText: measured ? ByteFormat.string(w.space.sharedBytes) : "",
             reclaimableText: measured ? "about \(ByteFormat.string(w.space.estimatedReclaimableBytes))" : "",
             foldersText: blocked ?? foldersText(state),

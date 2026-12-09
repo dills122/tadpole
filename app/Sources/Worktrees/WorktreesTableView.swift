@@ -37,7 +37,7 @@ public struct WorktreesTableView: View {
 
     public var body: some View {
         WorktreesTable(
-            table: model.table, hasLoaded: model.hasLoaded, loadError: model.loadError,
+            table: model.table, hasLoaded: model.hasLoaded, loadError: model.loadError, loadErrorDetails: model.loadErrorDetails,
             onRemove: onRemove, onForceRemove: onForceRemove)
     }
 }
@@ -47,24 +47,31 @@ public struct WorktreesTable: View {
     @Bindable var table: WorktreeTableState
     let hasLoaded: Bool
     let loadError: String?
+    let loadErrorDetails: String?
     let onRemove: ((String) -> Void)?
     let onForceRemove: ((String) -> Void)?
 
     public init(
-        table: WorktreeTableState, hasLoaded: Bool = true, loadError: String? = nil,
+        table: WorktreeTableState, hasLoaded: Bool = true, loadError: String? = nil, loadErrorDetails: String? = nil,
         onRemove: ((String) -> Void)? = nil, onForceRemove: ((String) -> Void)? = nil
     ) {
         self.table = table
         self.hasLoaded = hasLoaded
         self.loadError = loadError
+        self.loadErrorDetails = loadErrorDetails
         self.onRemove = onRemove
         self.onForceRemove = onForceRemove
     }
 
     @FocusState private var searchFocused: Bool
 
-    /// The width the inspector is offered (docs/design/app-ui.md 4.2).
-    static let inspectorWidth: (min: CGFloat, ideal: CGFloat, max: CGFloat) = (280, 320, 420)
+    /// The width of the inspector column. It sits beside the table, never over it (issue #480).
+    static let inspectorWidth: CGFloat = 280
+
+    /// Picking a row goes through the state, which opens the inspector on the first pick.
+    private var selection: Binding<String?> {
+        Binding(get: { table.selection }, set: { table.select($0) })
+    }
 
     private var sortOrder: Binding<[WorktreeComparator]> {
         Binding(
@@ -78,24 +85,34 @@ public struct WorktreesTable: View {
             Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
                 .onChange(of: table.searchFocusRequest) { _, _ in searchFocused = true }
             if let loadError {
-                RefreshFailedBanner(loadError)
+                RefreshFailedBanner(loadError, details: loadErrorDetails)
             }
             if !hasLoaded {
-                LoadingRow("Loading worktrees")
+                CenteredLoading("Loading worktrees")
             } else if table.rows.isEmpty {
-                Text("No worktrees").font(UIType.font(.body)).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "tray", title: "No worktrees", message: "This repository has no worktrees yet.")
             } else {
                 controls
-                tableView
+                // The inspector is a column of its own beside the table: opening it narrows the table (which
+                // scrolls sideways if it must) and never covers a column. It starts at the table's header row.
+                HStack(alignment: .top, spacing: UISpacing.scale[2]) {
+                    tableView
+                    if table.inspectorVisible {
+                        Divider()
+                        WorktreeInspector(row: table.selectedRow, onRemove: onRemove, onForceRemove: onForceRemove)
+                            .frame(width: Self.inspectorWidth)
+                            .frame(maxHeight: .infinity, alignment: .top)
+                            .background(.background)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityLabel("Inspector")
+                    }
+                }
                 footer
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .inspector(isPresented: $table.showsInspector) {
-            WorktreeInspector(row: table.selectedRow, onRemove: onRemove, onForceRemove: onForceRemove)
-                .inspectorColumnWidth(
-                    min: Self.inspectorWidth.min, ideal: Self.inspectorWidth.ideal, max: Self.inspectorWidth.max)
-        }
+        // Escape closes the inspector; the selection stays.
+        .onExitCommand { if table.inspectorVisible { table.showsInspector = false } }
     }
 
     // MARK: Search and filter chips
@@ -123,11 +140,12 @@ public struct WorktreesTable: View {
                 .overlay(RoundedRectangle(cornerRadius: UIShape.rowRadius).strokeBorder(Color.primary.opacity(0.15)))
                 .frame(maxWidth: 360)
                 Spacer(minLength: 0)
-                Toggle(isOn: $table.showsInspector) {
+                Toggle(isOn: Binding(get: { table.inspectorVisible }, set: { table.showsInspector = $0 })) {
                     Label("Inspector", systemImage: "sidebar.right")
                 }
                 .toggleStyle(.button)
-                .help("Show or hide the inspector")
+                .disabled(!table.canToggleInspector)
+                .help(table.inspectorToggleHelp)
             }
             HStack(spacing: UISpacing.betweenRows) {
                 ForEach(WorktreeTableQuery.Chip.allCases, id: \.self) { chip in
@@ -150,34 +168,35 @@ public struct WorktreesTable: View {
         let rows = table.visible
         return Group {
             if rows.isEmpty {
-                VStack(spacing: UISpacing.betweenRows) {
-                    Text("No worktree matches.").font(UIType.font(.body)).foregroundStyle(.secondary)
-                    Button("Clear filters") { table.clearFilters() }
+                CenteredState {
+                    VStack(spacing: UISpacing.betweenRows) {
+                        Text("No worktree matches.").font(UIType.font(.body)).foregroundStyle(.secondary)
+                        Button("Clear filters") { table.clearFilters() }
+                    }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Table(rows, selection: $table.selection, sortOrder: sortOrder) {
+                Table(rows, selection: selection, sortOrder: sortOrder) {
                     TableColumn("Worktree", sortUsing: WorktreeComparator(column: .path)) { WorktreeCell(row: $0) }
-                        .width(min: 130, ideal: 150)
+                        .width(min: 130, ideal: 140)
                     TableColumn("Branch", sortUsing: WorktreeComparator(column: .branch)) { BranchCell(row: $0) }
-                        .width(min: 110, ideal: 140)
+                        .width(min: 110, ideal: 130)
                     TableColumn("Size", sortUsing: WorktreeComparator(column: .space)) { row in
                         SpaceCell(space: row.space).dimmed(row)
                     }
-                    .width(min: 64, ideal: 70)
+                    .width(min: 72, ideal: 76)
                     TableColumn("Last active", sortUsing: WorktreeComparator(column: .lastActive)) { row in
                         LastActiveCell(activity: row.activity).dimmed(row)
                     }
-                    .width(min: 90, ideal: 96)
+                    .width(min: 100, ideal: 104)
                     TableColumn("State", sortUsing: WorktreeComparator(column: .changes)) { row in
                         StatusView(StatusMapping.localChanges(row.changes)).dimmed(row)
                     }
-                    .width(min: 100, ideal: 104)
+                    .width(min: 120, ideal: 126)
                     TableColumn("Coverage", sortUsing: WorktreeComparator(column: .coverage)) { row in
                         StatusView(StatusMapping.coverage(row.coverage.state, kind: row.kind, pendingReason: row.coverage.reason))
                             .dimmed(row)
                     }
-                    .width(min: 110, ideal: 120)
+                    .width(min: 116, ideal: 122)
                 }
                 .contextMenu(forSelectionType: String.self) { ids in
                     if let id = ids.first, let row = table.rows.first(where: { $0.id == id }) {
