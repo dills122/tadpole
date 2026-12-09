@@ -3,9 +3,10 @@
 //! New worktrees share storage with an existing checkout of the same
 //! repository by APFS clones. Git still owns registration, refs and the index.
 //! This module implements `probe`, `create_view`, `inspect` and `release`.
-//! `reshare_candidates` and `estimate_reclaim` are real; `reshare` checks its
-//! expectation and then declines (`SkipReason::Unsupported`) until item 1.10,
-//! and the trait's `recover` only reports from the journal. Acting on an
+//! `reshare_candidates`, `estimate_reclaim` and `reshare` are real: `reshare`
+//! checks its expectation and then runs the re-share engine (`reshare_many`,
+//! item 1.10); no shipped program calls it yet. The trait's `recover` only
+//! reports from the journal. Acting on an
 //! interrupted operation is [`CloneBackend::recover_repo`] (item 1.11).
 //!
 //! # Creation path
@@ -30,8 +31,9 @@
 //!    ranked source checkout (same volume, HEAD at the target commit first) go
 //!    into private staging next to the worktree. Every file is checked against
 //!    its expected blob, so a mutable or edited source only costs sharing.
-//! 4. **Publish** staged files into the worktree with exclusive hard links.
-//!    Nothing existing is overwritten.
+//! 4. **Publish** the staged trees and files into the worktree by moving them
+//!    with `renameatx_np(RENAME_EXCL)`, which fails instead of replacing a name
+//!    that already exists. Nothing existing is overwritten.
 //! 5. **Fill and refresh.** Git reads the tree into the worktree's index,
 //!    writes every path we did not publish (`checkout-index -f`), and refreshes
 //!    the index (`update-index --refresh`). We never write the index ourselves.

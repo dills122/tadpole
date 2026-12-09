@@ -120,9 +120,11 @@ pub enum Purged {
 /// A repository that was left.
 #[derive(Debug)]
 pub struct Left {
+    #[allow(dead_code)] // Not used outside tests.
     pub repo: RepoRecord,
     /// Linked worktrees that are no longer tracked. Their files are untouched.
     pub released_worktrees: usize,
+    #[allow(dead_code)] // Not used outside tests.
     pub purged: Purged,
 }
 

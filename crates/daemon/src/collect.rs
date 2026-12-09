@@ -61,7 +61,9 @@
 //!   a locked working tree"), so a user needs `unlock` or `-f -f` first.
 //! - Only Apple Git 2.50.1 was measured by E13 [measured]; other versions [unverified].
 
-#![allow(dead_code)] // Not served over RPC yet; the removal flow (5.5) and reconcile call it.
+// The reading half is served (`server/live.rs`). The removable-volume lock half (`guard`,
+// `unlock_own`, their types and the lock-reason helpers) has no caller outside tests yet.
+#![allow(dead_code)]
 
 use std::ffi::{OsStr, OsString};
 use std::fs;

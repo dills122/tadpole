@@ -46,8 +46,6 @@
 //!   ([`ForceRemoved::detached_commit`]) so it can be kept with `git branch`; it stays
 //!   in the object database until Git prunes it (the worktree's own reflog is deleted with it).
 
-#![allow(dead_code)] // Not served over RPC yet; the removal screens (5.5) call it.
-
 use std::collections::hash_map::DefaultHasher;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -134,11 +132,13 @@ pub struct ForceReview {
 
 impl ForceReview {
     /// The listings of what removal deletes (capped lists, exact totals).
+    #[allow(dead_code)] // Not used outside tests.
     pub fn preview(&self) -> &Preview {
         &self.preview
     }
 
     /// The branch is left in place by force removal.
+    #[allow(dead_code)] // Not used outside tests.
     pub fn branch_is_kept(&self) -> bool {
         self.preview.branch.is_some()
     }

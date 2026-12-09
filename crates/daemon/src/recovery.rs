@@ -35,14 +35,14 @@
 //! # Not covered here
 //!
 //! - Calling it at startup is one line in `main.rs` (before the live loops start):
-//!   [`at_startup`]. That file is outside this item's paths, so the call is a change
-//!   request. Until it is made the daemon does not run recovery itself.
+//!   [`at_startup`]. `main.rs` makes that call, so the daemon settles unfinished
+//!   operations before it serves.
 //! - Mirroring operation ids into the registry journal (`Registry::append_journal`) is not
 //!   done: the file journal stays the authority for shim operations.
 //! - Adoption has nothing to replay: while re-share is off it only reports (item 2.7r).
 //! - Nothing here is told about re-share batches directly; the backend settles any it finds.
 
-// Only `at_startup` is meant to be called from `main.rs`, and that call is a change request.
+// Only `at_startup` is called from `main.rs`; the rest is for tests.
 #![allow(dead_code)]
 
 use std::path::PathBuf;

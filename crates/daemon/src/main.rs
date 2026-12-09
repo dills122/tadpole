@@ -10,14 +10,13 @@ mod deps_report;
 mod enroll;
 mod force;
 mod install_epoch;
-#[allow(dead_code)] // Not wired into repos.remove yet; tests use it.
 mod leave;
 #[allow(dead_code)] // read is for tests and the shim; the daemon only writes.
 mod marker;
 mod migrate;
 mod reconcile;
 mod recovery;
-#[allow(dead_code)] // Wired into the server by item 2.2; handlers use more of it over time.
+#[allow(dead_code)] // In use by the server and reconcile; some of the API is only used by tests.
 mod registry;
 mod removal_journal;
 mod remove;

@@ -44,8 +44,6 @@
 //! No force, no bulk force, no branch deletion and no registry writes: those belong to
 //! items 5.3, 5.4 and the reconcile pass. Nothing here is served over RPC yet.
 
-#![allow(dead_code)] // Not served over RPC yet; the removal screens (5.5) call it.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -77,6 +75,7 @@ impl Item {
 #[derive(Debug, Clone)]
 pub struct Offered {
     pub item: Item,
+    #[allow(dead_code)] // Not used outside tests.
     pub preview: Preview,
     confirmation: Confirmation,
 }
@@ -98,11 +97,13 @@ pub struct Offer {
 
 /// Paths asked for that the offer does not contain.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)] // Not used outside tests.
 pub struct NotInOffer(pub Vec<PathBuf>);
 
 impl Offer {
     /// The offered entries at `paths`. All or nothing: a path the offer does not hold (a
     /// worktree that is not ready, or never looked at) fails the whole selection.
+    #[allow(dead_code)] // Not used outside tests.
     pub fn select(&self, paths: &[PathBuf]) -> Result<Selection, NotInOffer> {
         let wanted: BTreeSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
         let entries: Vec<Offered> = self
@@ -142,10 +143,12 @@ impl Selection {
         self.entries.len()
     }
 
+    #[allow(dead_code)] // Not used outside tests.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
+    #[allow(dead_code)] // Not used outside tests.
     pub fn paths(&self) -> Vec<&Path> {
         self.entries
             .iter()
