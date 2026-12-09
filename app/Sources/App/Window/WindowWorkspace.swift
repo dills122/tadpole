@@ -137,10 +137,10 @@ public final class WindowWorkspace {
     }
 
     func stop() {
-        dropSnapshots()
         worktrees?.stop()
         worktrees = nil
-        closeRepoScreens()
+        closeRepoScreens()  // saves the open screen's list...
+        dropSnapshots()     // ...so forget everything after it: nothing is held once the window is stopped
         settings = nil
     }
 

@@ -370,8 +370,9 @@ final class CachedFirstPaintTests: XCTestCase {
         await model.openRepository("repo_b", section: .cleanup)
         model.navigateToRepository("repo_a", section: .cleanup)
         XCTAssertFalse(try XCTUnwrap(model.workspace.cleanup).hasLoaded, "repo_a was evicted when repo_b was kept")
-        model.navigateToRepository("repo_b", section: .cleanup)
+        await model.openRepository("repo_b", section: .cleanup)  // waits for repo_b's own refresh: a fresh list is open
         XCTAssertTrue(try XCTUnwrap(model.workspace.cleanup).hasLoaded)
+        XCTAssertFalse(try XCTUnwrap(model.workspace.cleanup).isFromLastTime)
         await model.stop()
         model.navigateToRepository("repo_b", section: .cleanup)
         XCTAssertFalse(try XCTUnwrap(model.workspace.cleanup).hasLoaded, "stop forgets the cached paths")
