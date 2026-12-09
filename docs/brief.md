@@ -563,16 +563,16 @@ Decided 2026-12-09 (explicit) by the owner; relayed by the coordinating orchestr
 - **Tenet 10.** This decision is the owner's consent, under [tenet 10](standards/core-tenets.md#10-no-telemetry-and-no-network-calls-without-consent), for **one** opt-in network client in the app (Sparkle), off by default (`SUEnableAutomaticChecks` NO), with no automatic install in the alpha (`SUAutomaticallyUpdate` NO). It changes [install decision 5](design/install-and-setup.md#11-owner-decisions) ("manual updates only, the app makes no network call") only to that extent. It covers nothing else.
 - **One new secret:** the EdDSA signing key lives in the owner's login keychain, made with Sparkle's `generate_keys`. No worker sees it. Not yet created; slice 1 needs the owner for that step.
 - **Still open for the owner** (listed in the revised design, section 10): where the appcast is hosted, and key custody and whether releases stay on `release-local.sh` only.
-- **Superseded, marked and not deleted** ([`design/updates-own-updater.md`](design/updates-own-updater.md) keeps the old text and reasoning): the own-updater **slices 2 and 3** (journaled swap supervisor, state snapshot, self-quit and progress UI, `--from`, `--resume`, `--auto`, `--status`, `update.json`, `quiesce`); **U4** (own updater, not Sparkle) is reversed; **U2 and U3** (curl network code, GitHub Releases feed) are moot because Sparkle makes the request and reads an appcast; the **Homebrew tap and cask** option of the spike.
+- **Superseded, marked and not deleted** ([`design/updates-own-updater.md`](design/updates-own-updater.md) keeps the old text and reasoning): the own-updater **slices 2 and 3** (journaled swap supervisor, state snapshot, self-quit and progress UI, `--from`, `--resume`, `--auto`, `--status`, `update.json`, `quiesce`); owner question **U4** (own updater, not Sparkle; it is the old plan's proposal row **U-10**) is reversed; owner questions **U2 and U3** (curl network code, GitHub Releases feed; the old plan's rows U-3 and U-1) are moot because Sparkle makes the request and reads an appcast; the **Homebrew tap and cask** option of the spike.
 
-**B. The 14 update answers (U1 to U14): accepted as recommended, except where the Sparkle decision supersedes them.** Wording as recorded in the design's section 13 of the old plan:
+**B. The 14 update answers (U1 to U14): accepted as recommended, except where the Sparkle decision supersedes them.** U1 to U14 are the **numbered owner questions of section 13** of the old plan ([`updates-own-updater.md`](design/updates-own-updater.md#13-open-questions-for-the-owner)), not its "Proposal U-n" rows of section 1 (U-1 to U-10), which number differently (for example question 4 asks about row U-10; row U-4 is "verify before execute"). Status after the Sparkle decision:
 
 | # | Answer | Status after the Sparkle decision |
 |---|---|---|
 | U1 | Opt-in, off by default; one request | **Kept** (Sparkle configured so, `design/updates.md` section 4). Sparkle, not `tadpole`, makes the request. |
 | U2 | Network through `/usr/bin/curl` | **Superseded (moot):** Sparkle does the network. |
 | U3 | GitHub Releases feed now, `update.json` later, no own signing key | **Superseded:** the feed is a Sparkle appcast; one new EdDSA key now exists by decision A. |
-| U4 | Own updater, **not** Sparkle | **Reversed** by decision A. |
+| U4 | Own updater, **not** Sparkle (old row U-10) | **Reversed** by decision A. |
 | U5 | Alpha is the only channel; no automatic alpha to stable move | **Kept.** |
 | U6 | A signing identity change means a manual download | **Kept.** |
 | U7 | A rollback may lose the registry's last minute of records; migrations are expand-then-contract | **Kept** as a rule for the daemon's owner; the snapshot-based rollback that motivated it is superseded. |
