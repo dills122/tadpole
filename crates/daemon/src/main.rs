@@ -25,6 +25,8 @@ mod server;
 mod space_policy;
 mod space_report;
 mod spool;
+#[cfg(test)]
+mod testsupport;
 
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -203,12 +203,9 @@ impl Manifest {
     }
 }
 
-/// `2026-12-09T14:03:07Z` for a moment in time (UTC; days-to-date by the civil calendar rule).
-pub fn rfc3339_utc(t: SystemTime) -> String {
-    let secs = t
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0) as i64;
+/// `(year, month, day, seconds into the day)` in UTC for seconds since the Unix epoch (days to
+/// date by the civil calendar rule, Howard Hinnant's algorithm).
+pub fn civil_utc(secs: i64) -> (i64, i64, i64, i64) {
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -219,6 +216,16 @@ pub fn rfc3339_utc(t: SystemTime) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day, rem)
+}
+
+/// `2026-12-09T14:03:07Z` for a moment in time (UTC).
+pub fn rfc3339_utc(t: SystemTime) -> String {
+    let secs = t
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    let (year, month, day, rem) = civil_utc(secs);
     format!(
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
         rem / 3600,

@@ -4,12 +4,11 @@
 
 mod support;
 
-use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use support::tadpole_with;
+use support::{listing, tadpole_with};
 
 struct Home {
     dir: tempfile::TempDir,
@@ -23,11 +22,7 @@ impl Home {
             stubs: tempfile::tempdir().unwrap(),
         };
         std::fs::write(home.path().join(".zprofile"), "export A=1\n").unwrap();
-        for name in ["tadpole", "tadpoled", "tadpole-git-shim"] {
-            let path = home.stubs.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n# stand-in {name}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        support::stand_in_programs(home.stubs.path());
         home
     }
     fn path(&self) -> &Path {
@@ -49,27 +44,6 @@ fn run_in(home: &Path, line: &[&str]) -> support::Run {
         &[("HOME", home.as_os_str() as &OsStr)],
         None,
     )
-}
-
-fn listing(root: &Path) -> BTreeMap<String, Vec<u8>> {
-    fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
-        for entry in std::fs::read_dir(dir).unwrap().flatten() {
-            let path = entry.path();
-            let rel = path.strip_prefix(root).unwrap().display().to_string();
-            let meta = std::fs::symlink_metadata(&path).unwrap();
-            if meta.is_dir() {
-                out.insert(format!("{rel}/"), Vec::new());
-                walk(&path, root, out);
-            } else if meta.is_file() {
-                out.insert(rel, std::fs::read(&path).unwrap());
-            } else {
-                out.insert(rel, b"<link>".to_vec());
-            }
-        }
-    }
-    let mut out = BTreeMap::new();
-    walk(root, root, &mut out);
-    out
 }
 
 #[test]

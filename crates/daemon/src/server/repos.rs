@@ -443,6 +443,7 @@ pub(super) struct Attention {
 }
 
 impl Attention {
+    #[cfg(test)]
     pub(super) fn with_free(free: FreeFn) -> Self {
         Self {
             free: Some(free),

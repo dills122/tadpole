@@ -52,6 +52,7 @@ use tadpole_core::space::measure::{measure, MeasureOptions, NotMeasured, SpaceSt
 
 use crate::deps_report;
 use crate::registry::{RepoRecord, WorktreeRecord};
+use crate::server::lock;
 
 /// How long a repository's measurement is reused.
 pub const CACHE_TTL: Duration = Duration::from_secs(30);
@@ -306,10 +307,6 @@ impl Drop for Inflight<'_> {
     fn drop(&mut self) {
         lock(&self.inner.state).inflight.remove(self.key);
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// The one reporter the daemon uses.

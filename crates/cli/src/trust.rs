@@ -45,12 +45,8 @@ use crate::client::Client;
 use crate::commands::Output;
 use crate::error::{exit, CliError};
 
-// The install manifest's checksum code, included here so the trust report needs no change to the
-// setup modules (another change is editing them) and no new dependency. Follow-up: make
-// `setup::sha256` visible to the crate and delete this second copy of the module.
-#[allow(clippy::duplicate_mod)]
-#[path = "setup/sha256.rs"]
-mod sha256;
+use crate::setup::manifest::rfc3339_utc as rfc3339;
+use crate::setup::sha256;
 
 /// How many recent actions to show.
 const LAST_ACTIONS: usize = 5;
@@ -404,30 +400,6 @@ fn journal_tail(common_dir: &Path) -> Vec<Action> {
         })
         .take(LAST_ACTIONS)
         .collect()
-}
-
-/// `2026-12-09T14:03:07Z` (UTC) for a moment in time.
-fn rfc3339(t: SystemTime) -> String {
-    let secs = t
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0) as i64;
-    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60
-    )
 }
 
 struct Service {

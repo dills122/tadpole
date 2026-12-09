@@ -72,17 +72,19 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use tadpole_core::git::{Git, Marker, Worktree, WorktreeHead};
 use tadpole_core::types::{RepoId, VolumeId};
 
+use crate::enroll::canonical;
 use crate::registry::{
     derive_worktree_id, ApplyReport, Availability, GitFacts, Head, Presence, RebuildDefaults,
     Registry, RegistryError, RepoFacts, RepoRecord, WorktreeFacts, WorktreeId, WorktreeRecord,
 };
+use crate::server::lock;
 
 #[cfg(test)]
 mod tests;
@@ -191,10 +193,6 @@ pub struct Reconciler {
     seen_devices: Mutex<HashMap<PathBuf, u64>>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Reconciler {
     pub fn new(git: Git) -> Self {
         Self {
@@ -206,7 +204,7 @@ impl Reconciler {
     // ---- passes -----------------------------------------------------------
 
     /// Reconcile every registered repository.
-    #[allow(dead_code)] // Single-threaded variants for tests; the daemon uses `pass`.
+    #[cfg(test)] // Single-threaded variants for tests; the daemon uses `pass`.
     pub fn reconcile_all(&self, reg: &mut Registry) -> Result<PassReport, RegistryError> {
         let targets = targets(reg, None)?;
         let mut report = PassReport::default();
@@ -218,7 +216,7 @@ impl Reconciler {
     }
 
     /// Reconcile only the repositories `hints` point at. Unknown hints are ignored.
-    #[allow(dead_code)] // See `reconcile_all`.
+    #[cfg(test)] // See `reconcile_all`.
     pub fn reconcile_hinted(
         &self,
         reg: &mut Registry,
@@ -637,7 +635,7 @@ impl LoopHandle {
     }
 
     /// Stop after the current pass and wait for the thread.
-    #[allow(dead_code)] // Dropping the handle stops the loop; this names the intent.
+    #[cfg(test)] // Dropping the handle stops the loop; this names the intent.
     pub fn stop(self) {
         drop(self);
     }
@@ -807,10 +805,6 @@ fn row_facts(row: &WorktreeRecord, presence: Presence) -> WorktreeFacts {
         head: row.head.clone(),
         presence,
     }
-}
-
-fn canonical(p: &Path) -> PathBuf {
-    fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 fn head_of(w: &Worktree) -> Result<Head, String> {

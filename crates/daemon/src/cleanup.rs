@@ -97,13 +97,13 @@ pub struct Offer {
 
 /// Paths asked for that the offer does not contain.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // Not used outside tests.
+#[cfg(test)] // Not used outside tests.
 pub struct NotInOffer(pub Vec<PathBuf>);
 
 impl Offer {
     /// The offered entries at `paths`. All or nothing: a path the offer does not hold (a
     /// worktree that is not ready, or never looked at) fails the whole selection.
-    #[allow(dead_code)] // Not used outside tests.
+    #[cfg(test)] // Not used outside tests.
     pub fn select(&self, paths: &[PathBuf]) -> Result<Selection, NotInOffer> {
         let wanted: BTreeSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
         let entries: Vec<Offered> = self
@@ -143,17 +143,9 @@ impl Selection {
         self.entries.len()
     }
 
-    #[allow(dead_code)] // Not used outside tests.
+    #[cfg(test)] // Not used outside tests.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
-    }
-
-    #[allow(dead_code)] // Not used outside tests.
-    pub fn paths(&self) -> Vec<&Path> {
-        self.entries
-            .iter()
-            .map(|o| o.item.worktree.as_path())
-            .collect()
     }
 }
 
@@ -327,8 +319,8 @@ mod tests {
     //! or system config. Refusals come first: each asserts the directories are still there.
 
     use super::*;
+    use crate::testsupport::Sandbox;
     use std::fs;
-    use std::process::Command;
     use std::sync::{Arc, Mutex};
     use tadpole_core::classify::activity::{Clock, ManualClock};
     use tadpole_core::classify::groups::{Group, Protection, Reason};
@@ -339,47 +331,18 @@ mod tests {
     /// Long enough ago to pass the 30-day default.
     const QUIET: Option<i64> = Some(T0 - 40 * DAY);
 
-    struct Fx {
-        root: PathBuf,
-        _dir: tempfile::TempDir,
+    struct Fx(Sandbox);
+
+    impl std::ops::Deref for Fx {
+        type Target = Sandbox;
+        fn deref(&self) -> &Sandbox {
+            &self.0
+        }
     }
 
     impl Fx {
         fn new() -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().canonicalize().unwrap();
-            fs::create_dir_all(root.join("home")).unwrap();
-            Fx { root, _dir: dir }
-        }
-
-        fn home(&self) -> PathBuf {
-            self.root.join("home")
-        }
-
-        fn git(&self, cwd: &Path, args: &[&str]) -> String {
-            let out = Command::new("/usr/bin/git")
-                .args(args)
-                .current_dir(cwd)
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("HOME", self.home())
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_SYSTEM", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .env("GIT_AUTHOR_NAME", "t")
-                .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-                .env("GIT_COMMITTER_NAME", "t")
-                .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-                .env("LC_ALL", "C")
-                .output()
-                .expect("run git");
-            assert!(
-                out.status.success(),
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            String::from_utf8_lossy(&out.stdout).trim_end().to_owned()
+            Fx(Sandbox::new())
         }
 
         fn repo(&self) -> PathBuf {
@@ -390,12 +353,6 @@ mod tests {
             self.git(&dir, &["add", "-A"]);
             self.git(&dir, &["commit", "-q", "-m", "first"]);
             dir
-        }
-
-        fn commit_file(&self, wt: &Path, file: &str, text: &str) {
-            fs::write(wt.join(file), text).unwrap();
-            self.git(wt, &["add", "-A"]);
-            self.git(wt, &["commit", "-q", "-m", file]);
         }
 
         /// A linked worktree on a new branch that gained a commit and was merged into

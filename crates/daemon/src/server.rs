@@ -47,6 +47,7 @@ mod legacy_names_tests;
 mod live;
 pub use live::LiveConfig;
 mod removal;
+#[cfg(test)]
 pub use removal::RemovalEnv;
 #[cfg(test)]
 mod removal_tests;
@@ -726,7 +727,8 @@ impl Drop for CountDown {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+/// Lock, ignoring poison: the data is still the last good state.
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -757,7 +759,7 @@ impl Server {
     /// Read each volume's free bytes from `free` (given the repository's Git directory)
     /// instead of asking the kernel. Tests pass a fake so a volume can be made low.
     #[must_use]
-    #[allow(dead_code)] // Used by tests; the daemon binary asks the kernel.
+    #[cfg(test)] // Used by tests; the daemon binary asks the kernel.
     pub fn with_free_space(mut self, free: repos::FreeFn) -> Self {
         self.attention = Arc::new(repos::Attention::with_free(free));
         self
@@ -766,7 +768,7 @@ impl Server {
     /// Take space numbers from `space` instead of the daemon's shared reporter. Tests pass
     /// one with a fake scanner (leaked, so it is `'static`).
     #[must_use]
-    #[allow(dead_code)] // Used by tests; the daemon binary takes the default.
+    #[cfg(test)] // Used by tests; the daemon binary takes the default.
     pub fn with_space(mut self, space: &'static crate::space_report::SpaceReporter) -> Self {
         self.space = space;
         self
@@ -775,7 +777,7 @@ impl Server {
     /// Use `enroller` for enrollment, pause and resume instead of the default (real Git,
     /// real volume probe). Tests pass a scrubbed Git and a fake probe.
     #[must_use]
-    #[allow(dead_code)] // Used by tests; the daemon binary takes the default.
+    #[cfg(test)] // Used by tests; the daemon binary takes the default.
     pub fn with_enroller(mut self, enroller: Enroller) -> Self {
         self.enroller = enroller;
         self
@@ -785,7 +787,7 @@ impl Server {
     /// environment and the real idle detector). Tests pass a scrubbed Git and a fixed
     /// idle answer.
     #[must_use]
-    #[allow(dead_code)] // Used by tests; the daemon binary takes the default.
+    #[cfg(test)] // Used by tests; the daemon binary takes the default.
     pub fn with_removal_env(mut self, env: RemovalEnv) -> Self {
         self.removal = removal::RemovalState::with_env(env);
         self

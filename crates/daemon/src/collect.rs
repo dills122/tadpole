@@ -434,6 +434,7 @@ mod tests {
 
     use super::*;
     use crate::registry::{Availability, Management, RepoRecord};
+    use crate::testsupport::Sandbox;
     use tadpole_core::classify::activity::ManualClock;
     use tadpole_core::classify::groups::Protection;
     use tadpole_core::clone::idle::Idle;
@@ -441,51 +442,18 @@ mod tests {
 
     use crate::remove::{self, Remover};
 
-    struct Fx {
-        root: PathBuf,
-        _dir: tempfile::TempDir,
+    struct Fx(Sandbox);
+
+    impl std::ops::Deref for Fx {
+        type Target = Sandbox;
+        fn deref(&self) -> &Sandbox {
+            &self.0
+        }
     }
 
     impl Fx {
         fn new() -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().canonicalize().unwrap(); // /var is a link on macOS
-            fs::create_dir_all(root.join("home")).unwrap();
-            Fx { root, _dir: dir }
-        }
-
-        fn home(&self) -> PathBuf {
-            self.root.join("home")
-        }
-
-        fn try_git(&self, cwd: &Path, args: &[&str]) -> std::process::Output {
-            Command::new("/usr/bin/git")
-                .args(args)
-                .current_dir(cwd)
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("HOME", self.home())
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_SYSTEM", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .env("GIT_AUTHOR_NAME", "t")
-                .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-                .env("GIT_COMMITTER_NAME", "t")
-                .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-                .env("LC_ALL", "C")
-                .output()
-                .expect("run git")
-        }
-
-        fn git(&self, cwd: &Path, args: &[&str]) -> String {
-            let out = self.try_git(cwd, args);
-            assert!(
-                out.status.success(),
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            String::from_utf8_lossy(&out.stdout).trim_end().to_owned()
+            Fx(Sandbox::new())
         }
 
         /// A repository with one commit on `main`, and a linked worktree on `feat`.
