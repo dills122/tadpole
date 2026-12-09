@@ -64,7 +64,7 @@ Separate current worktrees, older or apparently unused worktrees needing review,
 
 ## Round 7 · Cleanup settings
 
-Flag worktrees for review after 30 days of observed inactivity by default. Allow a configurable app default and a per-repository override [S49]. For example, set one repository to 14 days, then choose Use app default to restore inheritance. The tray count updates quietly. Removal checks remain unchanged.
+Flag worktrees for review after 14 days of observed inactivity by default (30 until 2026-12-08, [#166](https://github.com/dills122/tadpole/issues/166)). Allow a configurable app default and a per-repository override [S49]. For example, set one repository to 14 days, then choose Use app default to restore inheritance. The tray count updates quietly. Removal checks remain unchanged.
 
 [Sources](sources.md)
 

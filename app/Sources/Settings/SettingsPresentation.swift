@@ -9,7 +9,27 @@ public enum ServiceGuidance {
     public static let stop = "Run `tadpole service stop` to stop it."
 }
 
-/// One thing the person has to act on.
+/// A button on an attention line: a next step that already exists in the app or the shell.
+public enum AttentionAction: Equatable, Sendable {
+    /// Opens the repository's worktrees with the "Not covered" filter on.
+    case showWorktrees(repoId: String)
+    case openLaunchers
+    case openCleanup
+    /// Copies `text` to the clipboard.
+    case copy(title: String, text: String)
+
+    public var title: String {
+        switch self {
+        case .showWorktrees: return "Show worktrees"
+        case .openLaunchers: return "Launchers"
+        case .openCleanup: return "Open Cleanup"
+        case .copy(let title, _): return title
+        }
+    }
+}
+
+/// One thing the person has to act on. Items of the same kind in the same repository are one line
+/// (docs/design/app-ui.md 4.6.7), so seven worktrees made without Tadpole are one situation.
 public struct AttentionLine: Equatable, Sendable, Identifiable {
     public enum Source: Equatable, Sendable {
         case serviceDown
@@ -20,6 +40,18 @@ public struct AttentionLine: Equatable, Sendable, Identifiable {
     public let source: Source
     public let title: String
     public let detail: String
+    /// A caveat under the detail, in smaller words.
+    public let note: String?
+    public let actions: [AttentionAction]
+
+    init(id: String, source: Source, title: String, detail: String, note: String? = nil, actions: [AttentionAction] = []) {
+        self.id = id
+        self.source = source
+        self.title = title
+        self.detail = detail
+        self.note = note
+        self.actions = actions
+    }
 }
 
 /// Everything the settings screen shows, as plain values. A pure function of what the
@@ -147,13 +179,20 @@ public struct SettingsPresentation: Equatable, Sendable {
     static let shimCaveat =
         "This app checks its own PATH. A terminal or an agent program can have a different one."
 
+    static func missedDetail(count: Int) -> String {
+        let tail = "If new worktrees keep showing up here, check that the Tadpole shim is first on PATH for the program that makes them."
+        return count == 1
+            ? "It works normally. It has its own full copy of the files, so it does not save disk space. Nothing is changed or moved in it. " + tail
+            : "They work normally. Each has its own full copy of the files, so they do not save disk space. Nothing is changed or moved in them. " + tail
+    }
+
     static func attentionLines(
         status: StatusResult?, repos: [Repo], shim: ShimState, serviceDown: Bool
     ) -> [AttentionLine] {
         var out: [AttentionLine] = []
         if serviceDown {
             out.append(AttentionLine(
-                id: "service", source: .serviceDown, title: "The Tadpole service is not running.",
+                id: "service", source: .serviceDown, title: "The Tadpole service is not running",
                 detail: "Worktrees are created with plain Git until it runs. " + ServiceGuidance.start))
         }
         let repoName = { (id: String?) -> String in
@@ -162,39 +201,57 @@ public struct SettingsPresentation: Equatable, Sendable {
         let volName = { (id: String?) -> String in
             status?.volumes.first { $0.id == id }?.mountPath ?? id ?? "a volume"
         }
+        // Missed coverage is one line per repository, at the place of its first item.
+        var missedByRepo: [String: Int] = [:]
+        for item in status?.attention ?? [] where item.kind == .missedCoverage {
+            missedByRepo[item.repoId ?? "", default: 0] += 1
+        }
+        var missedDone: Set<String> = []
         for item in status?.attention ?? [] {
             let key = [item.kind.rawValue, item.repoId, item.worktreeId, item.volumeId].compactMap { $0 }.joined(separator: ":")
             let (title, detail): (String, String)
+            var actions: [AttentionAction] = []
             switch item.kind {
             case .lowSpace:
-                title = "Free space is low on \(volName(item.volumeId))."
+                title = "Free space is low on \(volName(item.volumeId))"
                 detail = "Remove worktrees you no longer need from the cleanup screen."
+                actions = [.openCleanup]
             case .volumeOffline:
-                title = "\(volName(item.volumeId)) is offline."
+                title = "\(volName(item.volumeId)) is offline"
                 detail = "Reconnect it. Worktrees on it cannot be read until then."
             case .repoMoved:
-                title = "\(repoName(item.repoId)) was moved."
+                title = "\(repoName(item.repoId)) was moved"
                 detail = "Move it back, or enroll its new location."
             case .missedCoverage:
-                title = "A worktree in \(repoName(item.repoId)) was not created through Tadpole."
-                detail = "Check that the Tadpole shim is first on PATH for the program that made it."
+                let repo = item.repoId ?? ""
+                guard missedDone.insert(repo).inserted, let n = missedByRepo[repo] else { continue }
+                let what = n == 1 ? "1 worktree" : "\(n) worktrees"
+                let where_ = item.repoId == nil ? "" : " in \(repoName(item.repoId))"
+                out.append(AttentionLine(
+                    id: "missed_coverage:\(repo)", source: .daemon(.missedCoverage),
+                    title: "\(what)\(where_) \(n == 1 ? "was" : "were") made without Tadpole",
+                    detail: missedDetail(count: n),
+                    actions: (item.repoId.map { [AttentionAction.showWorktrees(repoId: $0)] } ?? []) + [.openLaunchers]))
+                continue
             case .daemonTrouble:
-                title = "The Tadpole service reported a problem."
+                title = "The Tadpole service reported a problem"
                 detail = "If it keeps happening, stop and start it again. " + ServiceGuidance.stop
             }
-            out.append(AttentionLine(id: key, source: .daemon(item.kind), title: title, detail: detail))
+            out.append(AttentionLine(id: key, source: .daemon(item.kind), title: title, detail: detail, actions: actions))
         }
         switch shim {
         case .first: break
         case .notFirst(let dir, let first):
             out.append(AttentionLine(
-                id: "shim", source: .shim, title: "The Tadpole shim is not first on PATH.",
-                detail: "\(first ?? "Another git") runs before the shim in \(dir), so new worktrees will not use Tadpole. "
-                    + "Put \(dir) first on PATH. " + shimCaveat))
+                id: "shim", source: .shim, title: "The Tadpole shim is not first on PATH",
+                detail: "\(first ?? "Another git") runs before the shim in \(dir), so new worktrees will not use Tadpole.",
+                note: shimCaveat,
+                actions: [.copy(title: "Copy the PATH line", text: "export PATH=\"\(dir):$PATH\"")]))
         case .notFound:
             out.append(AttentionLine(
-                id: "shim", source: .shim, title: "No Tadpole shim was found on PATH.",
-                detail: "Install it with `tadpole shim install --dir <dir>` and put that directory first on PATH. " + shimCaveat))
+                id: "shim", source: .shim, title: "No Tadpole shim was found on PATH",
+                detail: "Install it with `tadpole shim install --dir <dir>` and put that directory first on PATH.",
+                note: shimCaveat))
         }
         return out
     }

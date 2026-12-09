@@ -22,6 +22,24 @@ extension AppModel {
     }
 }
 
+extension AppModel {
+    /// An attention line's button: each is a next step that already exists.
+    func perform(_ action: AttentionAction) {
+        switch action {
+        case .showWorktrees(let repoId):
+            // The worktrees of that repository, filtered to the ones made without Tadpole.
+            if navigateToRepository(repoId) { workspace.worktrees?.table.chips = [.notCovered] }
+        case .openLaunchers:
+            navigate(to: .launcherCoverage)
+        case .openCleanup:
+            navigate(to: .cleanup)
+        case .copy(_, let text):
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
+    }
+}
+
 /// The screen of the selected section. Existing views, wrapped and not rewritten.
 struct MainSectionContent: View {
     let model: AppModel
@@ -188,7 +206,8 @@ enum AttentionPanel: Equatable {
     }
 }
 
-/// What needs a look, from the settings model's attention lines, until UI-8 groups them.
+/// What needs a look: the settings model's attention lines, already grouped by kind and repository, with a
+/// button for each next step that exists (docs/design/app-ui.md 4.6.7).
 private struct AttentionList: View {
     let model: AppModel
 
@@ -218,12 +237,23 @@ private struct AttentionList: View {
                             HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
                                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
                                     .frame(width: UIShape.iconColumn).accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
-                                    Text(line.title).font(UIType.font(.body).weight(.medium)).uiWrapping()
-                                    Text(line.detail).uiExplanation()
+                                VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                                    VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+                                        Text(line.title).font(UIType.font(.body).weight(.medium)).uiWrapping()
+                                        Text(line.detail).uiExplanation()
+                                        if let note = line.note { Text(note).uiExplanation() }
+                                    }
+                                    .accessibilityElement(children: .combine)
+                                    if !line.actions.isEmpty {
+                                        HStack(spacing: UISpacing.betweenRows) {
+                                            ForEach(Array(line.actions.enumerated()), id: \.offset) { _, action in
+                                                Button(action.title) { model.perform(action) }
+                                                    .buttonStyle(.bordered).controlSize(.small)
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            .accessibilityElement(children: .combine)
                         }
                     }
                 }
