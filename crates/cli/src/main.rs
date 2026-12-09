@@ -56,6 +56,24 @@ fn ask(question: &str) -> Result<bool, CliError> {
     Ok(yes)
 }
 
+/// Ask for a typed phrase on standard error and read the answer from standard input. Only the
+/// exact phrase counts; anything else (including no input at all) is "no".
+fn ask_typed(question: &str, phrase: &str) -> Result<bool, CliError> {
+    use std::io::{BufRead, IsTerminal, Write};
+    eprint!("{question}");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| CliError::Local(format!("cannot read the answer: {e}")))?;
+    let ok = line.trim() == phrase;
+    if !ok && !std::io::stdin().is_terminal() {
+        eprintln!("(No matching answer from a terminal. In a script, add --yes to confirm.)");
+    }
+    Ok(ok)
+}
+
 /// The real account and the real launchd. The only place they are built; tests never get here.
 fn agent_env() -> launchd::AgentEnv<'static> {
     static HOST: launchd::RealHost = launchd::RealHost;
@@ -97,6 +115,7 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
         Command::Status => commands::status(&client),
         Command::Inventory { repo } => commands::inventory(&client, repo.as_deref()),
         Command::Space { repo } => commands::space(&client, repo.as_deref()),
+        Command::Remove { target, yes } => commands::remove(&client, target, *yes, ask_typed),
         Command::Coverage => commands::coverage(&client),
         Command::Doctor { shim_dir } => {
             let path = std::env::var_os("PATH");
