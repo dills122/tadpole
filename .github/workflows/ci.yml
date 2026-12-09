@@ -73,6 +73,10 @@ jobs:
       - name: Check the retry decision (scripts/test-ci-retry.sh)
         run: scripts/test-ci-retry.sh
 
+      # Self-contained checks of the flake report (.github/workflows/ci-flake-report.yml).
+      - name: Check the flake report (scripts/test-ci-flake-report.sh)
+        run: scripts/test-ci-flake-report.sh
+
       - name: Classify the change (which gates it needs)
         id: classify
         env:
