@@ -58,3 +58,25 @@ fn version_names_the_product() {
     assert_eq!(run.code, 0);
     assert!(run.stdout.starts_with("tadpole 0.0.0 (Tadpole)"));
 }
+
+#[test]
+fn help_after_service_and_app_commands_is_that_commands_own_help_and_writes_nothing() {
+    // #290: these printed the general usage.
+    let dir = tempfile::tempdir().unwrap();
+    let general = tadpole(&dir.path().join("x"), &["--help"], None).stdout;
+    for args in [
+        &["service", "install", "--help"][..],
+        &["service", "uninstall", "--help"],
+        &["service", "status", "--help"],
+        &["app", "install-login", "--help"],
+        &["app", "uninstall-login", "--help"],
+    ] {
+        let run = tadpole(&dir.path().join("x"), args, None);
+        assert_eq!(run.code, 0, "{args:?}: {}{}", run.stdout, run.stderr);
+        assert_ne!(run.stdout, general, "{args:?}");
+        assert!(run.stdout.contains("Writes:"), "{args:?}: {}", run.stdout);
+        assert!(run.stdout.contains("Refuses:"), "{args:?}: {}", run.stdout);
+        assert!(!run.stdout.contains("exit codes:"), "{args:?}");
+    }
+    assert!(!dir.path().join("Library").exists(), "help writes nothing");
+}

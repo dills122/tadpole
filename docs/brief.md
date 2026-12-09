@@ -513,3 +513,13 @@ Decided 2026-12-08 (evening, explicit) by the owner; relayed by the coordinating
 ## 2026-12-08 Standards drafted (not decided): core tenets, Swift and macOS guide, review checklist
 
 Drafted 2026-12-08 by worker session treepool-199 at the owner's request ("a good steering and guidance document for this repo on Swift macOS development ... and set a core tenet of standards for the project and apps"), relayed by the coordinating orchestrator in a brief kept outside Git; no source id assigned. [`standards/`](standards/README.md) holds sixteen proposed core tenets, a Swift and macOS guide for the `app/` package, a one-page PR review checklist and a Rust stub. **Nothing in it is decided**: each file is marked "DRAFT FOR OWNER APPROVAL", the owner edits and approves, and no tenet binds until they say so. Open for the owner: approve, edit or drop each tenet (tenet 10, no telemetry, has no recorded decision behind it yet), and whether the checklist becomes required reading in worker briefs. This entry changes no frozen contract and no measured number.
+
+## 2026-12-09 Owner approves the core tenets and the review checklist
+
+Decided 2026-12-09 (explicit) by the owner; relayed by the coordinating orchestrator (session treepool-1) in a message kept outside Git; no source id assigned. The owner's answers, as relayed, to the draft in [`standards/`](standards/README.md) (entry of 2026-12-08 above):
+
+1. **"APPROVED all 16 core tenets as the project's guideposts."** [`standards/core-tenets.md`](standards/core-tenets.md) is now APPROVED.
+2. **"CONFIRMED tenet 10 (no telemetry, no network calls without consent) as a rule."** This was the one tenet with no earlier recorded owner decision.
+3. **"The review checklist docs/standards/review-checklist.md is REQUIRED reading in worker briefs and quoted in reviewer prompts."**
+
+The Swift and macOS guide is approved as a reference; its open recommendations (toolchain pinning, sandboxing, `SMAppService` versus the plist route, a formatter config) stay open and need their own decision. `standards/rust-notes.md` stays a draft stub. The three gaps the guide listed became issues [#378](https://github.com/dills122/tadpole/issues/378) (raw error text in three models), [#379](https://github.com/dills122/tadpole/issues/379) (no `os.Logger`, no View-menu sidebar item) and [#380](https://github.com/dills122/tadpole/issues/380) (unchecked `Sendable` sites). This entry changes no code, no frozen contract and no measured number.

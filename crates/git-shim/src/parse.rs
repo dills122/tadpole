@@ -8,6 +8,10 @@
 //! - `worktree add <path>` (a new branch named after the path's last
 //!   component, started at `HEAD`; the handler checks the branch is new)
 //!
+//! plus, in any order, the flags `-q`/`--quiet`, `--lock [--reason <text>]`
+//! (`--reason` only after `--lock`) and, with `-b` only, `--track`; each at
+//! most once, exact tokens.
+//!
 //! A missing commit is Git's implicit `HEAD`: the parser keeps it as `None`
 //! and the handler resolves `HEAD` like any other commit-ish.
 //!
@@ -67,6 +71,13 @@ pub enum AddTarget {
 pub struct WorktreeAdd {
     pub path: OsString,
     pub target: AddTarget,
+    /// `-q` / `--quiet`: none of Git's progress lines.
+    pub quiet: bool,
+    /// `--lock [--reason <text>]`: `Some(reason)` when the worktree is created
+    /// locked; the reason is `None` for Git's own default.
+    pub lock: Option<Option<OsString>>,
+    /// `--track` (only with `-b`).
+    pub track: bool,
 }
 
 /// Why an invocation is not ours. For diagnostics and tests only.
@@ -177,6 +188,10 @@ pub fn unreproducible_flag(args: &[OsString]) -> Option<(Globals, &'static str)>
 fn parse_add(args: &[OsString]) -> Option<WorktreeAdd> {
     let mut detach = false;
     let mut branch: Option<&OsString> = None;
+    let mut quiet = false;
+    let mut lock = false;
+    let mut reason: Option<&OsString> = None;
+    let mut track = false;
     let mut positionals: Vec<&OsString> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -193,6 +208,31 @@ fn parse_add(args: &[OsString]) -> Option<WorktreeAdd> {
             }
             branch = Some(args.get(i + 1)?);
             i += 2;
+        } else if arg == "-q" || arg == "--quiet" {
+            if quiet {
+                return None;
+            }
+            quiet = true;
+            i += 1;
+        } else if arg == "--lock" {
+            if lock {
+                return None;
+            }
+            lock = true;
+            i += 1;
+        } else if arg == "--reason" {
+            let value = args.get(i + 1)?;
+            if reason.is_some() || value.is_empty() || value.as_bytes().first() == Some(&b'-') {
+                return None;
+            }
+            reason = Some(value);
+            i += 2;
+        } else if arg == "--track" {
+            if track {
+                return None;
+            }
+            track = true;
+            i += 1;
         } else if arg.as_bytes().first() == Some(&b'-') {
             return None;
         } else {
@@ -206,6 +246,10 @@ fn parse_add(args: &[OsString]) -> Option<WorktreeAdd> {
         _ => return None,
     };
     if path.is_empty() || commit.is_some_and(|c| c.is_empty()) {
+        return None;
+    }
+    // `--reason` belongs to `--lock`; `--track` to a new branch.
+    if (reason.is_some() && !lock) || (track && branch.is_none()) {
         return None;
     }
     let commit = commit.cloned();
@@ -228,6 +272,9 @@ fn parse_add(args: &[OsString]) -> Option<WorktreeAdd> {
     Some(WorktreeAdd {
         path: path.clone(),
         target,
+        quiet,
+        lock: lock.then(|| reason.cloned()),
+        track,
     })
 }
 
@@ -283,6 +330,9 @@ mod tests {
                     name: "feature".into(),
                     commit: Some("abc123".into())
                 },
+                quiet: false,
+                lock: None,
+                track: false,
             }
         );
     }
@@ -541,16 +591,18 @@ mod tests {
     }
 
     #[test]
-    fn no_checkout_quiet_lock_orphan_track_and_unknown_options_pass_through() {
+    fn no_checkout_orphan_misplaced_and_unknown_options_pass_through() {
         for extra in [
             &["--no-checkout"][..],
             &["--checkout"],
-            &["-q"],
-            &["--quiet"],
-            &["--lock"],
-            &["--lock", "--reason", "x"],
             &["--orphan"],
-            &["--track"],
+            &["--track"],       // only with -b
+            &["--reason", "x"], // only with --lock
+            &["--reason=x", "--lock"],
+            &["--lock", "--reason", ""],
+            &["--lock", "--lock"],
+            &["-q", "--quiet"],
+            &["-qq"],
             &["--no-track"],
             &["--guess-remote"],
             &["--force"],
@@ -570,6 +622,38 @@ mod tests {
                 "{extra:?}"
             );
         }
+    }
+
+    #[test]
+    fn quiet_lock_reason_and_track_are_supported_in_any_order() {
+        let Parsed::WorktreeAdd { add, .. } = supported(&[
+            "worktree",
+            "add",
+            "--lock",
+            "--reason",
+            "why",
+            "-q",
+            "--track",
+            "-b",
+            "b",
+            "/wt",
+            "origin/main",
+        ]) else {
+            unreachable!()
+        };
+        assert!(add.quiet && add.track);
+        assert_eq!(add.lock, Some(Some("why".into())));
+        let Parsed::WorktreeAdd { add, .. } = supported(&[
+            "worktree", "add", "--quiet", "--lock", "--detach", "/wt", "abc",
+        ]) else {
+            unreachable!()
+        };
+        assert!(add.quiet && !add.track);
+        assert_eq!(add.lock, Some(None));
+        let Parsed::WorktreeAdd { add, .. } = supported(&["worktree", "add", "/wt"]) else {
+            unreachable!()
+        };
+        assert!(!add.quiet && !add.track && add.lock.is_none());
     }
 
     #[test]

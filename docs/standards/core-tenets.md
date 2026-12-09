@@ -1,6 +1,6 @@
 # Tadpole core tenets
 
-**STATUS: DRAFT FOR OWNER APPROVAL.** Drafted 2026-12-08 from decisions and incidents already in this repository. The owner edits and approves. **Nothing here is a tenet until the owner says so in writing**; until then each line is a proposal that restates a rule or lesson that already exists elsewhere (the source is named in each "Example"). Where a tenet has no owner decision behind it yet, it says so.
+**STATUS: APPROVED 2026-12-09.** Drafted 2026-12-08 from decisions and incidents already in this repository. The owner approved all 16 tenets on 2026-12-09 as the project's guideposts and confirmed tenet 10 as a rule. Source: the owner's answers of 2026-12-09, relayed by the coordinating orchestrator session and recorded in [the brief](../brief.md#2026-12-09-owner-approves-the-core-tenets-and-the-review-checklist): "APPROVED all 16 core tenets as the project's guideposts"; "CONFIRMED tenet 10 (no telemetry, no network calls without consent) as a rule"; "the review checklist ... is REQUIRED reading in worker briefs and quoted in reviewer prompts". The owner may still edit or drop a tenet; such a change is a dated line in the brief.
 
 These are guideposts for the project and for the apps. They are short on purpose. When a design, a PR or a review is unclear, ask which tenet it touches. If a change breaks one, it needs the owner's written decision (recorded in [the brief](../brief.md)), not a reviewer's judgement.
 
@@ -49,7 +49,7 @@ Evidence labels used below follow the [swarm charter](../swarm-charter.md): [mea
 - **Example:** UI-10 (#329) gave destructive buttons labels that say what they remove ("Remove worktree <path>") and recorded a written manual script for what tests cannot check ([ui-10](../usability/ui-10/README.md)).
 
 ### 10. No telemetry, and no network calls without consent.
-- **In practice:** the app and the programs do not report usage anywhere and do not call out to the network on their own. Anything that would (an update check, a crash report) is opt-in, described first, and needs an owner decision. **No owner decision records this tenet yet; it is proposed here** and must be confirmed.
+- **In practice:** the app and the programs do not report usage anywhere and do not call out to the network on their own. Anything that would (an update check, a crash report) is opt-in, described first, and needs an owner decision. **Confirmed as a rule by the owner, 2026-12-09.**
 - **Example:** [inferred: code read on 2026-12-08] the app sources hold no network client; the only URL is a documentation link string in `app/Sources/Space/BuildAdvice.swift`. The install design makes updates manual ([brief, install decision 5](../brief.md)).
 
 ## C. How we work
@@ -78,6 +78,6 @@ Evidence labels used below follow the [swarm charter](../swarm-charter.md): [mea
 - **In practice:** use the cheap local check first (`scripts/check.sh fast`). macOS CI runners are scarce, so a PR runs cheap Linux checks and the macOS suite runs on `main` and nightly. No benchmark loops, no background jobs that outlive their task.
 - **Example:** [measured] on 2026-12-08 five approved PRs waited 15 to 50+ minutes for macOS runners ([ci.md](../ci.md)); the owner's rule is in the [brief, 2026-12-07](../brief.md).
 
-## For the owner
+## Decided
 
-Please mark each tenet **approve**, **edit** or **drop**, and say whether the set should be shorter. Tenet 10 has no recorded owner decision behind it. Tenets 15 and 16 each fold two ideas together; split them if you prefer fifteen cleaner lines. Until you answer, workers and reviewers treat this file as guidance, not as the rule.
+On 2026-12-09 the owner approved all 16 tenets and confirmed tenet 10 as a rule (see the status line). Tenets 15 and 16 each fold two ideas together; the owner approved them as written. A change to any tenet needs a new dated owner decision in [the brief](../brief.md); a worker or reviewer does not edit a tenet to fit a PR.

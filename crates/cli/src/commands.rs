@@ -473,7 +473,11 @@ pub fn status(client: &Client) -> Result<Output, CliError> {
     Ok(Output::ok(result, text))
 }
 
-pub fn inventory(client: &Client, reference: Option<&str>) -> Result<Output, CliError> {
+/// The repositories and the worktrees of one repository (`reference`) or of all of them.
+fn repos_and_worktrees(
+    client: &Client,
+    reference: Option<&str>,
+) -> Result<(Vec<Value>, Vec<Value>), CliError> {
     let (repos, worktrees) = if reference.is_some() {
         let repo = resolve_repo(client, reference)?;
         let result = client.call("worktrees.list", json!({ "repo_id": str_of(&repo, "id") }))?;
@@ -487,6 +491,26 @@ pub fn inventory(client: &Client, reference: Option<&str>) -> Result<Output, Cli
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    Ok((repos, worktrees))
+}
+
+/// `tadpole space [<repo>]`: what each worktree uses and what removing it could free.
+/// Reads only.
+pub fn space(client: &Client, reference: Option<&str>) -> Result<Output, CliError> {
+    let (repos, worktrees) = repos_and_worktrees(client, reference)?;
+    let could_free_bytes: u64 = repos
+        .iter()
+        .map(|r| render::could_free(&worktrees, str_of(r, "id")).0)
+        .sum();
+    let text = render::space_report(&repos, &worktrees);
+    Ok(Output::ok(
+        json!({ "repos": repos, "worktrees": worktrees, "could_free_bytes": could_free_bytes }),
+        text,
+    ))
+}
+
+pub fn inventory(client: &Client, reference: Option<&str>) -> Result<Output, CliError> {
+    let (repos, worktrees) = repos_and_worktrees(client, reference)?;
     // The service decides what is unmanaged; the words for "created before Tadpole was
     // installed" come from the install date in its directory.
     let legacy = service_epochs(client)
@@ -620,6 +644,154 @@ pub fn cleanup(
     // A removal Git refused or failed is not a success for a script (`&&`), whatever else
     // was removed. The details stay in the text and the JSON.
     if !result_ids(&result, "failed").is_empty() {
+        out.code = exit::REFUSED;
+    }
+    Ok(out)
+}
+
+/// The worktree a person means by `target`: its id, or its folder (the worktree's own root,
+/// never a folder inside it). From `worktrees.list`.
+fn find_worktree(client: &Client, target: &str) -> Result<Value, CliError> {
+    let list = client.call("worktrees.list", json!({}))?;
+    let all = list
+        .get("worktrees")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    // Not an id: the folder, as given, resolved against the current directory (so a bare
+    // `fix-login` run from the parent folder works). Only a worktree's own root matches.
+    let wanted = spellings(&absolute(target)?);
+    all.into_iter()
+        .find(|w| {
+            str_of(w, "id") == target
+                || spellings(Path::new(str_of(w, "path")))
+                    .iter()
+                    .any(|p| wanted.contains(p))
+        })
+        .ok_or_else(|| CliError::Refused {
+            kind: "worktree_not_found".into(),
+            message: format!(
+                "Tadpole does not know a worktree at `{target}`. Give the worktree's own folder or its id (see `tadpole inventory`). Nothing was removed."
+            ),
+            details: Value::Null,
+        })
+}
+
+/// Why a previewed worktree must not be removed from here, or `None`. This is stricter than
+/// the service on purpose: the command line only ever does the plain, unforced removal.
+fn remove_blocker(w: &Value, preview: &Value) -> Option<String> {
+    if str_of(w, "kind") == "main" {
+        return Some("This is the main checkout. It cannot be removed.".into());
+    }
+    let blockers: Vec<&str> = preview
+        .get("blockers")
+        .and_then(Value::as_array)
+        .map(|b| b.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if !blockers.is_empty() {
+        return Some(format!("It is not removable now: {}.", blockers.join(", ")));
+    }
+    let local = preview.get("local_data").cloned().unwrap_or(Value::Null);
+    for (key, what) in [
+        ("staged_files", "staged"),
+        ("unstaged_files", "unstaged"),
+        ("untracked_files", "untracked"),
+    ] {
+        match local.get(key).and_then(Value::as_u64) {
+            Some(0) => {}
+            Some(n) => {
+                return Some(format!(
+                    "It has {n} {what} file{}.",
+                    if n == 1 { "" } else { "s" }
+                ))
+            }
+            None => {
+                return Some(format!(
+                    "Tadpole could not tell whether it has {what} files."
+                ))
+            }
+        }
+    }
+    match preview.get("commits_at_risk").and_then(Value::as_u64) {
+        Some(0) => {}
+        Some(n) => {
+            return Some(format!(
+                "It has {n} commit{} that exist nowhere else.",
+                if n == 1 { "" } else { "s" }
+            ))
+        }
+        None => return Some("Tadpole could not tell whether it has commits at risk.".into()),
+    }
+    if preview
+        .get("nested_repositories")
+        .and_then(Value::as_array)
+        .is_some_and(|n| !n.is_empty())
+    {
+        return Some("It contains another repository.".into());
+    }
+    None
+}
+
+/// `tadpole remove <path|id> [--yes]`: the plain removal of one worktree, after a dry run.
+/// Never forced. Refuses before any real request when the preview shows a blocker, changes, a
+/// commit at risk or a nested repository. The real request is sent only after the typed folder
+/// name (or `--yes`). The branch stays.
+pub fn remove(
+    client: &Client,
+    target: &str,
+    yes: bool,
+    mut confirm: impl FnMut(&str, &str) -> Result<bool, CliError>,
+) -> Result<Output, CliError> {
+    let w = find_worktree(client, target)?;
+    let id = str_of(&w, "id").to_string();
+    let path = str_of(&w, "path").to_string();
+    if str_of(&w, "kind") == "main" {
+        return Err(CliError::Refused {
+            kind: "protected".into(),
+            message: "This is the main checkout. It cannot be removed. Nothing was removed.".into(),
+            details: Value::Null,
+        });
+    }
+    let dry = client.call(
+        "worktrees.remove",
+        json!({ "worktree_id": id, "dry_run": true }),
+    )?;
+    let preview = dry.get("preview").cloned().unwrap_or(Value::Null);
+    let shown = render::remove_preview(&path, &preview);
+    if let Some(why) = remove_blocker(&w, &preview) {
+        return Err(CliError::Refused {
+            kind: "protected".into(),
+            message: format!("{shown}\n{why} Nothing was removed."),
+            details: json!({ "worktree_ids": [id] }),
+        });
+    }
+    let name = Path::new(&path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.clone());
+    if !yes {
+        let question =
+            format!("\n{shown}\nThe branch stays. Type `{name}` to remove this worktree: ");
+        if !confirm(&question, &name)? {
+            return Ok(Output::ok(
+                json!({ "removed": false, "preview": preview, "result": null }),
+                format!("{shown}\nNothing was changed."),
+            ));
+        }
+    }
+    let real = client.call(
+        "worktrees.remove",
+        json!({ "worktree_id": id, "dry_run": false }),
+    )?;
+    let result = real.get("result").cloned().unwrap_or(Value::Null);
+    let status = str_of(&result, "status").to_string();
+    let text = render::remove_result(&path, &result);
+    let removed = status == "removed";
+    let mut out = Output::ok(
+        json!({ "removed": removed, "preview": preview, "result": result }),
+        format!("{shown}\n{text}"),
+    );
+    if !removed {
         out.code = exit::REFUSED;
     }
     Ok(out)
