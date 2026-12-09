@@ -155,7 +155,7 @@ Every step is written to a journal as started, then done. Between registration a
 
 ### The virtual filesystem option
 
-A second storage approach is being tested in parallel: a user-space filesystem mounted over NFS on loopback, which would share data without clones and could re-share even while files are open. A corrected V.1 run on 10 worktrees met all three fixed speed targets in both modes with 0 failures, on a very busy host and with read-only mounts [measured, [V.1](gates/vfs-v1.md)]. A V.2 prototype showed that file handles survive a server kill and restart [measured, [V.2](gates/evidence/v2-prototype.md)]. It has no write path, and it is not a promotion: the decision to replace clones with it is the owner's, at Gate 2.
+A second storage approach was tested in parallel and is now **parked, not scheduled** (owner, 2026-12-08, [#192](https://github.com/dills122/tadpole/issues/192)): a user-space filesystem mounted over NFS on loopback, which would share data without clones and could re-share even while files are open. A corrected V.1 run on 10 worktrees met all three fixed speed targets in both modes with 0 failures, on a very busy host and with read-only mounts [measured, [V.1](gates/vfs-v1.md)]. A V.2 prototype showed that file handles survive a server kill and restart [measured, [V.2](gates/evidence/v2-prototype.md)]. It has no write path, and it is not a promotion: the decision to replace clones with it would be the owner's, at a Gate 2 that is parked and has no date.
 
 ## How the pieces fit, and where the VFS track sits
 
@@ -187,7 +187,7 @@ flowchart TD
   clone --> git
   clone --> apfs
   vfs -.-> apfs
-  vfs -. "replaces clone only if it<br/>passes Gate 2" .-> clone
+  vfs -. "parked: would replace clone<br/>only if it ever passes Gate 2" .-> clone
 ```
 
 The service is optional for creating a worktree: the shim runs the engine in its own process, so agents still get working worktrees if the service is stopped or being upgraded. Git comes first in authority, then the filesystem, then the registry, which is advisory and can be rebuilt. The app owns nothing.
@@ -256,7 +256,7 @@ flowchart LR
   g1{{"Gate 1<br/>run, speed and build<br/>lines missed,<br/>owner accepted"}}
   p2["Phase 2<br/>service and CLI<br/>built"]
   p3["Phase 3<br/>menu bar app<br/>built, not packaged"]
-  g2{{"Gate 2<br/>VFS promotion<br/>owner decides"}}
+  g2{{"Gate 2<br/>VFS promotion<br/>parked, not scheduled"}}
   p4["Phase 4 to 5<br/>space, cleanup,<br/>removal<br/>built"]
   g5{{"Gate 5<br/>inventory, space<br/>and cleanup safety<br/>open, owner reviews"}}
   p6["Phase 6<br/>pilot-ready build<br/>unsigned<br/>not started"]

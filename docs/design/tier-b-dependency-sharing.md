@@ -259,6 +259,8 @@ Park Tier B and tell the owner if: T0 fails its go rule; any invisibility check 
 
 ### Owner decisions still open
 
+> **Decided 2026-12-08 (owner, [brief](../brief.md#2026-12-08-owner-decisions-2026-12-08-cleanup-default-t2c-rust-vfs-ci-old-branches-design-record-e7-brand-signing-ui-wording), [#189](https://github.com/dills122/tadpole/issues/189)).** Confirmed as built: **O1** off, opt-in by the `<git common dir>/tadpole/deps-share` marker (any setting for it is deferred with T2c until after the alpha); **O3** only from the user's own install; **O4** content hash at capture, shape hash per reuse; **O7** yarn berry and pnpm 12 left out; **O8** inside the repository's Git common directory. The hook budget stays 30 s until a measurement says otherwise. **O6** (the schema change) is deferred until after the alpha, [#168](https://github.com/dills122/tadpole/issues/168). O2 and O5 were answered earlier (Gate 1c). The table below is kept as written.
+
 | # | Decision | Needed by | Recommendation |
 |---|---|---|---|
 | **O1** | Default for the pilot: off (opt-in marker) or on for eligible repositories | before the pilot (6.3), not before T0 | Off for the alpha; decide after T3 |
