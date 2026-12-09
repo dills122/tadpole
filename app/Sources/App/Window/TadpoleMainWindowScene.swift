@@ -41,17 +41,35 @@ struct TadpoleCommands: Commands {
     var body: some Commands {
         // Cmd-comma selects Settings in the window (a sidebar item, not a Settings scene).
         CommandGroup(replacing: .appSettings) {
-            Button("Settings…") { show(.settings) }
-                .keyboardShortcut(",", modifiers: .command)
+            Button(AppShortcuts.settings.title) { show(.settings) }
+                .keyboardShortcut(AppShortcuts.settings.key, modifiers: AppShortcuts.settings.modifiers)
                 .disabled(model.workspace.navigationLocked)
         }
         CommandGroup(after: .newItem) {
-            Button("Enroll Repository…") { model.startEnroll() }
-                .keyboardShortcut("e", modifiers: [.command, .shift])
+            Button(AppShortcuts.enroll.title) { model.startEnroll() }
+                .keyboardShortcut(AppShortcuts.enroll.key, modifiers: AppShortcuts.enroll.modifiers)
                 .disabled(model.repoDialog.isOpen)
-            Button("Refresh") { Task { await model.refreshAll() } }
-                .keyboardShortcut("r", modifiers: .command)
+            Button(AppShortcuts.refresh.title) { Task { await model.refreshAll() } }
+                .keyboardShortcut(AppShortcuts.refresh.key, modifiers: AppShortcuts.refresh.modifiers)
                 .disabled(model.workspace.navigationLocked)
+        }
+        // The worktrees screen's own commands: they act on the open repository's table and are off elsewhere.
+        CommandMenu("Worktrees") {
+            let table = model.section == .worktrees ? model.workspace.worktrees?.table : nil
+            Button(AppShortcuts.find.title) { table?.requestSearchFocus() }
+                .keyboardShortcut(AppShortcuts.find.key, modifiers: AppShortcuts.find.modifiers)
+                .disabled(table == nil)
+            Button(AppShortcuts.inspector.title) { table?.toggleInspector() }
+                .keyboardShortcut(AppShortcuts.inspector.key, modifiers: AppShortcuts.inspector.modifiers)
+                .disabled(table == nil)
+            // No key equivalent: removal is never one stray keypress away.
+            Button(AppShortcuts.removeWorktreeTitle) {
+                if let id = table?.selection { Task { await model.requestRemoveWorktree(worktreeId: id) } }
+            }
+            .disabled(!AppShortcuts.removeWorktreeEnabled(
+                selectedRowRemovable: table?.selectedRow.map { $0.removeBlockedReason == nil } ?? false,
+                removeFlowOpen: model.removeFlow.isOpen, cleanupSheetOpen: model.cleanupSheetOpen,
+                repoDialogOpen: model.repoDialog.isOpen))
         }
         CommandMenu("Go") {
             ForEach(MainSection.sidebar.filter { $0 != .settings }) { section in
