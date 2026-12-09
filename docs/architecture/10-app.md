@@ -1,0 +1,142 @@
+# 10 · The app (menu bar and window)
+
+**In plain words.** The app is a small macOS program that lives in the menu bar. Clicking its icon opens a short popover that says whether everything is fine and what needs attention. "Open Tadpole" opens a normal window with a sidebar: overview, worktrees, space, cleanup, attention, launchers and settings. The app does no thinking about Git or disk itself: it asks the daemon and shows the answer, and nothing is sent that changes anything until a person clicks a confirm button. If the daemon is not running, the app says so and keeps trying to reconnect.
+
+## Purpose
+
+Show the daemon's facts (repositories, worktrees, coverage, space, cleanup candidates, attention) in plain language, and offer the few actions people need (enroll, pause, resume, release, remove a worktree, force-remove with a typed path, bulk cleanup, settings), each behind a preview and a confirm.
+
+## Where the code lives
+
+`app/` is one Swift package (`app/Package.swift`, swift-tools 6.0, macOS 14, name `Tadpole`, no Xcode project). Targets under `app/Sources/`:
+
+| Target | Folder | Role |
+|---|---|---|
+| `TadpoleClient` | `Client/` | wire models (`Models.swift`), JSON-RPC client (`DaemonClient`, `RPC.swift`, `DaemonClient+Methods.swift`), socket (`UnixSocketConnection`), `ConnectionState`, `RefreshCoalescer`, `LaunchAgent` and `ServiceManagementRegistrar` |
+| `TadpoleUI` | `UI/` | design tokens (`Tokens.swift`), status chips and mapping from daemon enums to words and colour, banners, empty state, sheets, bounded scroll |
+| `TadpoleRepos` | `Repos/` | All repositories list: `ReposModel`, `ReposPresentation`, `ReposView`, `RepoActions` |
+| `TadpoleWorktrees` | `Worktrees/` | repository and worktree table, inspector, sort and filter (`WorktreeTableQuery`), `WorktreesModel` |
+| `TadpoleEnroll` | `Enroll/` | enroll, pause, resume, release dialogs, honest launcher coverage wording (`CoverageExplanation`), removal guide |
+| `TadpoleSpace` | `Space/` | Space screen, `IgnoredScanner` (a per-directory scan done in the app), `DependencyDetection`, `BuildAdvice` |
+| `TadpoleCleanup` | `Cleanup/` | Cleanup screen over `cleanup.candidates` and `cleanup.remove` |
+| `TadpoleRemove` | `Remove/` | single-worktree removal and the separate force flow |
+| `TadpoleSettings` | `Settings/` | settings form, attention guidance, `ShimProbe`, `LoginItem` |
+| `TadpoleApp` | `App/` | `AppModel`, popover (`Popover/`), main window (`Window/`), menu bar scene (`Views.swift`), resources (brand images) |
+| `TadpoleMenuBar` (executable) | `App/Main/TadpoleMenuBarMain.swift` | `@main`; the only place the real client and the real login-item control are constructed |
+
+Dependencies point one way: `TadpoleClient` has none; `TadpoleUI` depends on the client; each screen target depends on the client, `TadpoleRepos` and `TadpoleUI`; `TadpoleApp` depends on all of them; the executable depends on `TadpoleApp`. Tests: `app/Tests/Tadpole*Tests/` (one test target per screen target, plus `TadpoleAPITests` for the golden files and `TadpoleClientTests` with the wiring tests).
+
+## Technology and patterns
+
+- **SwiftUI with the Observation framework**, `@MainActor @Observable` models, Swift concurrency (`actor DaemonClient`, `AsyncStream`). SwiftPM only, so `swift build` and `swift test` are all CI needs.
+- **Three layers per screen: model, presentation, view.** The model (`ReposModel`, `WorktreesModel`, `CleanupModel`, ...) holds state and talks to a protocol (`ReposSource`, performers such as `RepoActionsPerformer`, `CleanupPerformer`); the **presentation** is a pure function from daemon data to display values (`ReposPresentation`, `WorktreesPresentation`, `SpacePresentation`, `PopoverSummary`); the view only draws. The live source wraps `DaemonClient`; tests give a fake. This is why almost everything is testable without a screen.
+- **The app holds no business rules.** `AppModel` mirrors the client and the daemon's own status ("Holds no business rules"). Words that depend on evidence (`CoverageExplanation`) are made from the last `diagnostics.status` and are nil until the daemon answers, so nothing is claimed without data.
+- **One client, one link.** `DaemonClient` is an actor: connect, handshake with `diagnostics.status`, subscribe to all four topics, pump messages; on loss back off (`ReconnectPolicy.standard`: 0.5 s doubling to 15 s) and retry for ever until `stop()`. Calls made while down throw `notConnected`. Each request has a 10 s timeout. States (`ConnectionState`): `idle`, `connecting(attempt)`, `connected`, `registryUnavailable`, `daemonDown(reason, attempt)` (reasons: socket missing, refused, permission denied, unreachable, connection lost), `incompatible(supported)`. The banner is a pure function of the state and the launch-agent status.
+- **Event batching.** `RefreshCoalescer` (default window 150 ms) turns a burst of "something changed" hints into few reads: it runs the read at once when idle; hints that arrive while it runs, or within the window after it, collapse into one more run after the window; the last hint is never lost; `request()` returns at once. Reason, measured: the daemon sends an event for every look it finishes (39 in the first 30 s after a cold start), and each used to start a full re-read. `AppModel` (status), `ReposModel` and `WorktreesModel` use it. The window is injectable (`Sleeper`) so tests release it by hand.
+- **Cached first paint.** The app does not keep its own cache across launches. A fast first screen comes from two places: (1) the daemon answers lists from its last known data at once (stale-while-revalidate, piece 07), so a cold connect is one round trip; (2) a model keeps the previous presentation on screen when a refresh fails (`ReposModel.loadError` with the old presentation retained; `WorktreesModel` likewise), and `hasLoaded` distinguishes "nothing yet" from "empty". [inferred from the models; there is no on-disk app cache]
+- **Notifications are hints.** An event carries ids; the model refetches. After `.connected` (re-subscription) state read earlier is stale and every model refetches.
+- **Side effects behind seams.** Anything that edits the person's machine is behind a protocol and **no test may construct the real one** (guard tests check): `ServiceManagementLaunchAgentRegistrar` (login items via `SMAppService`; called only from an explicit click, never at startup) and `CLILoginItem` (runs `tadpole app install-login` or `uninstall-login`).
+- **Single instance.** A lock file (`~/Library/Application Support/Tadpole/tray.lock`, `SingleInstance.swift`) plus a distributed notification (`DistributedShowWindowChannel`) so a second launch asks the first to open its window and exits.
+- **Offscreen render tests.** `*RenderTests` build the real SwiftUI view in an `NSHostingView` placed in a never-shown `NSWindow`, call `layoutSubtreeIfNeeded`, `displayIfNeeded` and `cacheDisplay` into an `NSBitmapImageRep`, and assert layout facts and that the picture is not blank (more than one colour in a sparse pixel grid). They compare no screenshot ("the look has not been seen on a screen" [unverified]); offscreen capture does not paint sidebar vibrancy or the toolbar, so those are checked from data (`MainSection.sidebar`) and by the owner's click-check. `PolishLayoutTests` measure real text layout (wrapping, truncation) the same way.
+
+## Finding the socket and the daemon
+
+`SocketLocator.defaultPath()` (in `Client/LaunchAgent.swift`): `$TADPOLE_SOCKET` if set and non-empty (for a development build against a stub daemon), else `~/Library/Application Support/Tadpole/tadpole.sock`. It matches `socket_path` in `diagnostics.status`. The app **does not start the daemon by itself**. When it is down the banner explains (no socket file, a stale socket nothing answers, permission, or a different protocol version) and offers a "Start service" action that registers the daemon's launch agent through `SMAppService` (only from the click; `status()` reports `notFound` when the agent plist is not inside an app bundle, as with a bare `swift run`). Setup by hand is `tadpole service install` or `tadpole service start` (piece 09).
+
+## Layers and the way a screen is built
+
+```mermaid
+flowchart TB
+  subgraph exe["TadpoleMenuBar executable"]
+    main["TadpoleMenuBarMain @main"]
+  end
+  subgraph appt["TadpoleApp"]
+    appmodel["AppModel<br/>connection, status, banner"]
+    pop["Popover<br/>MenuBarExtra window style"]
+    win["Main window<br/>sidebar and detail"]
+    ws["WindowWorkspace<br/>per-screen models"]
+  end
+  subgraph screens["Screen targets"]
+    repos["TadpoleRepos"]
+    wts["TadpoleWorktrees"]
+    enr["TadpoleEnroll"]
+    spc["TadpoleSpace"]
+    cln["TadpoleCleanup"]
+    rem["TadpoleRemove"]
+    set["TadpoleSettings"]
+  end
+  ui["TadpoleUI<br/>tokens, chips, banners"]
+  subgraph cl["TadpoleClient"]
+    dc["DaemonClient actor"]
+    co["RefreshCoalescer"]
+    mod["Models, RPC, ConnectionState"]
+    sock["UnixSocketConnection"]
+  end
+  daemon[("tadpoled<br/>tadpole.sock")]
+  main --> appmodel
+  appmodel --> pop
+  appmodel --> win
+  win --> ws
+  ws --> screens
+  pop --> repos
+  screens --> ui
+  appmodel --> cl
+  screens --> cl
+  dc --> sock
+  sock -- "JSON-RPC lines" --> daemon
+  dc --> mod
+  co -.-> screens
+```
+
+## Popover versus window
+
+- **Popover** (`MenuBarExtra` with `.menuBarExtraStyle(.window)`, `MenuBarContentView`): a summary and four actions, no screen, dialog or scroll area of its own, so its height is its content's and it is never cut at the foot. A row opens that repository in the window; "Review" opens Attention; "Review cleanup" opens Cleanup. The menu-bar icon is a template image, or a warning triangle when the registry is unavailable, the protocol is incompatible or the daemon is down.
+- **Window** (`TadpoleMainWindowScene`, `MainWindowView`): sidebar order `MainSection`: Overview, Worktrees, Space, Cleanup, Attention, Launchers, Settings (Cmd-1 to Cmd-4 and Cmd-comma). Worktrees, Space and Cleanup need a repository chosen first (`needsRepository`). The app runs as an accessory (no Dock icon, `LSUIElement` true); `WindowLifecycle` switches to a regular app while a window is open and back when it closes. First launch decides once whether to show the window (`FirstLaunchStore`, `UserDefaults`).
+- Design record and owner decisions: [app-ui](../design/app-ui.md) (popover plus window approved 2026-12-08; P0 to P3 labels; polish before big features).
+
+## Sequence: open, list, remove
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor P as Person
+  participant V as View and models
+  participant C as DaemonClient
+  participant D as tadpoled
+  P->>V: launch app or log in
+  V->>C: start connect loop
+  C->>D: connect, diagnostics.status, events.subscribe
+  D-->>C: status, subscription
+  C-->>V: connected, banner clears
+  V->>C: repos.list via coalescer
+  C->>D: repos.list
+  D-->>V: repositories with counts
+  P->>V: pick a repository, open Worktrees
+  V->>C: worktrees.list
+  D-->>V: rows, some not looked at yet
+  D-->>C: events.worktreeChanged (looks finished)
+  C-->>V: hints, coalesced to one refetch
+  V->>C: worktrees.list again
+  P->>V: choose Remove on a worktree
+  V->>C: worktrees.remove dry_run true
+  D-->>V: preview of what would be lost
+  P->>V: confirm
+  V->>C: worktrees.remove dry_run false
+  D-->>V: removed, or skipped with a reason, or changed
+```
+
+## Failure behaviour
+
+- Daemon down: banner with the reason; reconnect with backoff; calls throw `notConnected`; screens keep the last presentation and show the error.
+- Incompatible version: banner names what the daemon supports; no calls change anything.
+- Registry unavailable: state `registryUnavailable`, shown as such.
+- Slow list: screens show rows "not looked at yet" and fill in on events.
+- Request failure: `loadError` shown inline; previous data stays.
+- A confirmation whose preview was lost (daemon restarted): the daemon answers `changed` and the dialog says to preview again.
+
+## Not built yet
+
+- Signed, notarized, packaged app: `scripts/make-app-bundle.sh` makes an ad hoc signed `~/.tadpole/Tadpole.app` for the building Mac (piece 12). The `SMAppService` path needs the agent plist inside a bundle that does not exist yet, so "Start service" reports `notFound` from a bare build.
+- A grouped Attention screen as the design describes it: today every attention kind is explained on an existing screen chosen by `MainSection.forAttention` (the source comment says "until the grouped Attention screen (UI-8)"). [unverified whether UI-8 has since changed this]
+- An on-disk cache of the last lists for an instant first paint across launches.
+- Screenshots in tests: none are compared; the look was checked by hand only.
