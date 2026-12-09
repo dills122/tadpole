@@ -13,6 +13,7 @@
 | `scripts/make-app-bundle.sh` | Builds `Tadpole.app`; `--helpers` adds `tadpole`, `tadpoled` and the shim (as `tadpole-git-shim`) under `Contents/Helpers`; `--identity` signs for distribution (programs first, then the app, hardened runtime, no `--deep`) |
 | `scripts/make-dmg.sh` | Makes `Tadpole-<version>.dmg` (the app, a link to Applications, a short Read Me); without `--identity` the file is named `-unsigned` |
 | `scripts/notarize.sh` | Sends the app or the image to Apple, waits, staples the ticket |
+| build commit | The workflow builds the programs with `TADPOLE_BUILD_COMMIT` set to the commit, so `tadpole trust` can show which commit a build came from. By hand, set it yourself: `TADPOLE_BUILD_COMMIT=$(git rev-parse HEAD) cargo build --release ...` (section 3) |
 | `scripts/verify-release.sh` | Checks a finished image: checksum, mount, layout, versions, signatures, Developer ID checks when signed, then the alpha smoke test on the programs inside |
 
 ## 1. Rehearse without any secret (a manual run)
@@ -70,7 +71,7 @@ IDENT="Developer ID Application: Your Name (ABCDE12345)"    # the line from: sec
 OUT="$HOME/tadpole-release"
 
 scripts/set-version.sh --version "$V"          # edits Cargo.toml and Cargo.lock in this checkout only
-cargo build --release --locked -p tadpole-cli -p tadpole-daemon -p tadpole-git-shim
+TADPOLE_BUILD_COMMIT="$(git rev-parse HEAD)" cargo build --release --locked -p tadpole-cli -p tadpole-daemon -p tadpole-git-shim
 scripts/make-app-bundle.sh --helpers target/release --out "$OUT" --version "$V" --identity "$IDENT"
 scripts/notarize.sh "$OUT/Tadpole.app" --keychain-profile tadpole-notary
 scripts/make-dmg.sh --app "$OUT/Tadpole.app" --out "$OUT" --identity "$IDENT"
@@ -83,6 +84,11 @@ git checkout -- Cargo.toml Cargo.lock crates   # put the development version bac
 Then upload by hand: `gh release create "v$V" "$OUT/Tadpole-$V.dmg" "$OUT/SHA256SUMS" --draft --prerelease --title "Tadpole $V" --notes "…"`, and publish it from the Releases page as in section 2, step 7. With an API key instead of a profile, `scripts/notarize.sh` also takes `--key FILE.p8 --key-id ID --issuer ID`.
 
 The two notarizations (app first, then the image) are on purpose: the app then carries its own ticket and opens offline even when it is dragged out of the image [inferred]. Pass the same `$V` to `set-version.sh` and `make-app-bundle.sh`: without `--version`, the bundle takes its text from Git, which off a tag adds `+<short hash>`.
+
+## Still to come (marked TODO in `release.yml`)
+
+- **SBOM** ([#390](https://github.com/dills122/tadpole/issues/390)): `scripts/make-sbom.sh` does not exist yet; when it does, the workflow runs it before the files are kept and attaches the file.
+- **Build provenance attestation** ([#391](https://github.com/dills122/tadpole/issues/391)): `actions/attest` on the final signed bytes, so `gh attestation verify <file> --repo <owner>/<repo>` works. It waits for the owner's yes in [#387](https://github.com/dills122/tadpole/issues/387), because it adds an action and publishes a record. Until then the release notes carry the tag, the full commit, the run link and the SHA-256 line, and nothing claims an attestation.
 
 ## 4. Checking a download
 
