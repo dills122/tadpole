@@ -125,6 +125,9 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
         Command::DepsStatus { path } => deps::status(path.as_deref(), std::time::SystemTime::now()),
         Command::Status => commands::status(&client),
         Command::Inventory { repo } => commands::inventory(&client, repo.as_deref()),
+        Command::Cleanup { repo, apply, yes } => {
+            commands::cleanup(&client, repo.as_deref(), *apply, *yes, ask_typed)
+        }
         Command::Settings { repo } => commands::settings(&client, repo.as_deref()),
         Command::SettingsSet { key, value, repo } => {
             commands::settings_set(&client, key, value, repo.as_deref())
