@@ -1,0 +1,54 @@
+# Install rehearsal 1: setup, upgrade, rollback and uninstall on a throwaway home
+
+2026-12-09 · issue [#350](https://github.com/dills122/tadpole/issues/350) · script: [`scripts/rehearse-install.sh`](../../scripts/rehearse-install.sh), test: [`scripts/test-rehearse-install.sh`](../../scripts/test-rehearse-install.sh) · design: [install and setup, section 9](../design/install-and-setup.md#9-testing-how-each-step-is-rehearsed) · built from `origin/main` at `69ddce08`
+
+Labels follow the [swarm charter](../swarm-charter.md): **[measured]** run on this host (macOS 26.6.2, Apple silicon, Apple Git 2.50.1), output pasted below; **[inferred]** reasoned from code; **[unverified]** not run.
+
+## What it does
+
+One command makes a throwaway home folder under `/tmp`, runs the real `tadpole`, `tadpoled` and shim in it with a clean environment (`env -i`, system folders only on `PATH`), and prints a table of PASS, FAIL and SKIP steps. The real `~/.tadpole`, `~/Library`, shell files, Git config and launch agents are never read or written. The script refuses to run as root, off macOS, when its scratch folder is inside a Git work tree, or when the home it was about to use is not inside its own scratch folder.
+
+```sh
+scripts/rehearse-install.sh --bin-dir target/release                      # setup .. uninstall
+scripts/rehearse-install.sh --bin-dir target/release --app PATH/Tadpole.app --dmg PATH/Tadpole-<version>-unsigned.dmg
+```
+
+| Step group | Checked |
+|---|---|
+| `setup --dry-run` | prints the plan; the home is still empty |
+| `setup --yes` | `install.json`; `tadpole` and `tadpoled` copied with the same checksums; the shim installed in `shimbin` and pinning `/usr/bin/git`; the service answers; no launch agent and no shell file written |
+| `setup` again | every step says already done; checksums unchanged |
+| `--add-path-line --shell zsh` | one line in `~/.zprofile`, and not two after a second run |
+| `--repo <path>` | the repository gets its `.git/tadpole` marker and is listed by `tadpole inventory` |
+| upgrade | different programs (one byte added, signed ad hoc again) replace the old ones; one previous version kept; the upgrade check says what was there is still there; the service runs again; the repository stays enrolled |
+| rollback | `setup --rollback` puts the earlier programs back; the service runs again |
+| `uninstall` | `--dry-run` changes nothing; `--yes` removes the programs, the shim, `install.json` and the PATH line and stops the service; the repository and its files are untouched; the registry stays; a second run is safe |
+| `--app` | the same setup, service and uninstall from the programs in `Tadpole.app/Contents/Helpers` (the shim there is `tadpole-git-shim` and lands as `git` in `shimbin`) |
+| `--dmg` | `scripts/verify-release.sh` (without its smoke test) on the finished image |
+
+## Result [measured]
+
+Run on 2026-12-09 with release builds of `origin/main` and a bundle and unsigned image made by `scripts/make-app-bundle.sh --helpers` and `scripts/make-dmg.sh`:
+
+```
+==> No step failed.   (31 PASS, 1 SKIP, 0 FAIL)
+SKIP  login agents (launchd)  (not rehearsed here: ...)
+```
+
+A run with programs that do nothing exits 1 and prints FAIL rows (the test checks this), and the scratch folder and the throwaway service are removed on every exit path.
+
+## What is deliberately not rehearsed
+
+**Login agents (launchd).** The programs call `/bin/launchctl` by absolute path, so a fake `launchctl` earlier on `PATH` is not used, and a scratch `HOME` does not give launchd another user: `--login-service` or `--login-app` in a rehearsal would load, replace or remove the owner's real agents [inferred: `crates/cli/src/launchd.rs`, `RealHost`]. So the script never passes those flags (the test greps the script for them), the service runs as a plain background process of the throwaway home, and the table says SKIP with the reason. Login agents are covered by the unit tests with a fake host and, for the real thing, by hand on a fresh macOS account (design section 9). Whether to give the programs a test-only way to substitute `launchctl` is a decision, filed as [#429](https://github.com/dills122/tadpole/issues/429).
+
+Also not covered: a real fresh account, the app's first-run window, Gatekeeper and quarantine, a signed and notarized image, `--purge`, and an upgrade between two real releases (the second set of programs is the same build with one byte added) [unverified].
+
+## Spike: can `launchctl bootstrap gui/<uid>` work on a hosted macOS runner?
+
+**Not run.** It needs a real hosted runner, which means a throwaway workflow on a pushed branch, and the swarm rules ask for the orchestrator's yes before any CI job is added. The question was sent on 2026-12-09. Until it is answered the answer to the design's question is **unknown** [unverified]. What the spike would do (about one minute, one job, never merged): print the runner image name and version, then try `launchctl bootstrap gui/$(id -u)` and `launchctl bootstrap user/$(id -u)` with a throwaway label and a plist that runs `/usr/bin/true`, and `bootout` afterwards. A hosted runner has no login session, so the `gui/` domain may not exist there [inferred, not checked].
+
+## Findings
+
+- The CLI's `launchctl` seam (above): [#429](https://github.com/dills122/tadpole/issues/429).
+- `scripts/alpha-smoke.sh` takes the first `git` on `PATH` for the real Git. On a Mac that already has Tadpole set up, that is the live shim, and four steps fail [measured on 2026-12-09, see [release guide](../release.md#6-what-is-and-is-not-verified)]. The rehearsal avoids this by using only system folders on `PATH`; `scripts/verify-release.sh` leaves `~/.tadpole` entries out of `PATH` for the smoke test.
+- Nothing else failed. No product code was changed.
