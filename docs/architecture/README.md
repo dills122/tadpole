@@ -14,8 +14,12 @@ This directory is the definitive tour of how that is built, stage by stage and p
 | [02](02-shim.md) | The `git` shim | How does one `git worktree add` get intercepted, and when does it step aside? |
 | [03](03-eligibility.md) | Eligibility | Which repositories may use clones, and which must go to plain Git? |
 | [04](04-clone-engine-and-journal.md) | Clone engine and journal | How is a worktree built from clones without ever overwriting anything, and how does a crash get settled? |
+| [05](05-daemon.md) | The daemon | What runs in `tadpoled`, which threads and locks, what is in the registry, what happens at start? |
+| [06](06-api-protocol.md) | API and protocol | What exactly do the app and the CLI say to the daemon, and what are the rules of that language? |
+| [07](07-reconcile-coverage-and-looks.md) | Reconcile, coverage and looks | How does the daemon keep its list true, label each worktree, and keep slow facts fresh without freezing? |
+| [08](08-space-cleanup-removal.md) | Space, cleanup and removal | How is disk accounted for, how are worktrees judged ready to remove, and how is removal made safe? |
 
-More pieces are added by the follow-up documentation PRs of this series (05 to 15: daemon, API, reconcile and looks, space and removal, CLI and service, app, dependency sharing, install and state layout, testing, safety, patterns). Their rows will be added here as they land.
+More pieces are added by the last documentation PR of this series (09 to 15: CLI and service, app, dependency sharing, install and state layout, testing, safety, patterns). Their rows will be added here as they land.
 
 ## One-page system picture
 
