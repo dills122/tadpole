@@ -37,13 +37,13 @@ expect "a docs-only push (nothing ran) never closes an issue" silent "$(d skippe
 expect "one green, one not run: not a full pass" silent "$(d success skipped)"
 
 # --- body
-B="$("$REPORT" body https://github.com/o/r/actions/runs/77 2 0123456789abcdef 'rust:a::t1' 'rust:b::t2' 'swift:')"
+B="$("$REPORT" body https://github.com/o/r/actions/runs/77 2 0123456789abcdef "fast clone extended" 'rust:a::t1' 'rust:b::t2' 'swift:')"
 case "$B" in *'`a::t1`<br>`b::t2`'*) ok=1 ;; *) ok=0 ;; esac
 expect "body lists every failing Rust test" 1 "$ok"
 case "$B" in *'| `swift` | (no test named'*) ok=1 ;; *) ok=0 ;; esac
 expect "body says a failed job with no named test" 1 "$ok"
-case "$B" in *'<!-- mac-tier-run:77:2 -->'*) ok=1 ;; *) ok=0 ;; esac
-expect "body carries the run and attempt marker" 1 "$ok"
+case "$B" in *'<!-- mac-tier-run:77:2:fast+clone+extended -->'*) ok=1 ;; *) ok=0 ;; esac
+expect "body carries the run, attempt and tiers marker" 1 "$ok"
 case "$B" in *'0123456789ab`'*) ok=1 ;; *) ok=0 ;; esac
 expect "body names the short commit" 1 "$ok"
 
@@ -83,7 +83,8 @@ STUB
 chmod +x "$TMP/bin/gh"
 export FAKE="$TMP"
 reset() { : >"$TMP/open"; : >"$TMP/thread"; : >"$TMP/log"; printf '%s\n' "$1" >"$TMP/joblog"; }
-r() { PATH="$TMP/bin:$PATH" "$REPORT" run o/r "$@" >/dev/null 2>&1; }
+# TIERS is the tier choice of the run: `fast clone extended` on a push, `all` on the nightly or a manual run.
+r() { PATH="$TMP/bin:$PATH" "$REPORT" run o/r "$@" "${TIERS:-fast clone extended}" >/dev/null 2>&1; }
 calls() { grep -c "^$1" "$TMP/log"; }
 
 reset "2026-12-09T06:31:03Z test physical::tests::an_image_test ... FAILED"
@@ -139,6 +140,37 @@ reset "test a::b ... FAILED"
 FAKE_RACE=1 r 112 1 cccccccccccccccc failure success
 expect "a racing create leaves one open issue, the lowest" "40" "$(tr '\n' ' ' <"$TMP/open" | sed 's/ $//')"
 expect "the racing run's report is on the kept issue" 1 "$(grep -c 'issue comment 40 --repo o/r --body The macOS tier failed' "$TMP/log")"
+
+# A failure of the nightly (every tier, `measure` included) is not closed by an ordinary push,
+# which does not run `measure`; only another run of every tier closes it.
+reset "test a::b ... FAILED"
+TIERS=all r 120 1 aaaaaaaaaaaaaaaa failure success
+expect "the nightly's failure opens the issue" 1 "$(calls 'issue create')"
+expect "the issue records the tiers of the run" 1 "$(grep -c 'mac-tier-run:120:1:all' "$TMP/thread")"
+r 121 1 bbbbbbbbbbbbbbbb success success
+expect "a pass of a push does not close the nightly's issue" 0 "$(calls 'issue close')"
+expect "a pass of a push does not even comment on it" 0 "$(calls 'issue comment')"
+TIERS=all r 122 1 cccccccccccccccc success success
+expect "a pass of every tier closes it" 1 "$(calls 'issue close')"
+
+# A failure of a push is closed by the next pass of a push (the same tiers), and by a pass of every tier.
+reset "test a::b ... FAILED"
+r 130 1 aaaaaaaaaaaaaaaa failure success
+r 131 1 bbbbbbbbbbbbbbbb success success
+expect "a push failure is closed by a later push pass" 1 "$(calls 'issue close')"
+reset "test a::b ... FAILED"
+r 132 1 aaaaaaaaaaaaaaaa failure success
+TIERS=all r 133 1 bbbbbbbbbbbbbbbb success success
+expect "a push failure is closed by a pass of every tier" 1 "$(calls 'issue close')"
+
+# A push failure, then the nightly fails too (it is on the same issue): then only every tier closes it.
+reset "test a::b ... FAILED"
+r 140 1 aaaaaaaaaaaaaaaa failure success
+TIERS=all r 141 1 bbbbbbbbbbbbbbbb failure success
+r 142 1 cccccccccccccccc success success
+expect "once the nightly has reported on it, a push pass leaves it open" 0 "$(calls 'issue close')"
+TIERS=all r 143 1 dddddddddddddddd success success
+expect "and a pass of every tier closes it" 1 "$(calls 'issue close')"
 
 reset ""
 printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"$TMP/bin/gh"

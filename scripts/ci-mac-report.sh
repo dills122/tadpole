@@ -8,14 +8,18 @@
 #         passed  both ended `success` (the whole macOS tier ran and is green);
 #         silent  anything else: `cancelled` (starved of a runner, superseded by a newer push,
 #                 or cancelled by hand) and `skipped` are INFRA or "did not run", never a report.
-#   scripts/ci-mac-report.sh body <run-url> <attempt> <sha> <job>:<test>...
-#       The markdown of one report (issue body or comment), ending in a hidden marker for the run
-#       and attempt, so the same run is never written twice.
-#   scripts/ci-mac-report.sh run <owner/repo> <run-id> <attempt> <sha> <rust-result> <swift-result>
+#   scripts/ci-mac-report.sh body <run-url> <attempt> <sha> <tiers> <job>:<test>...
+#       The markdown of one report (issue body or comment), ending in a hidden marker for the run,
+#       attempt and test tiers (`fast clone extended` on a push, `all` on the nightly or a manual
+#       run), so the same run is never written twice and a pass knows what it has to cover.
+#   scripts/ci-mac-report.sh run <owner/repo> <run-id> <attempt> <sha> <rust-result> <swift-result> <tiers>
 #       The whole thing, with the GitHub CLI: decide; on `failed`, read the failing test names of
 #       each failed job's log, then open the one issue "macOS tier failing on main" (label
 #       `macos-tier-failing`) or comment on the open one; on `passed`, close the open one with a
-#       comment; on `silent`, do nothing.
+#       comment, but only when this run covered the tiers that failed: a report from a run of
+#       `all` (the nightly or a manual run, which includes the `measure` tier) is closed only by
+#       another run of `all`, never by an ordinary push, which does not run `measure`; on
+#       `silent`, do nothing.
 #
 # It never fails the run: a problem with the GitHub API is a warning, not a red job (the macOS tier
 # must not turn a commit red through this reporter). It changes no check run: the `rust`, `swift`
@@ -43,8 +47,8 @@ decide() {
 }
 
 body() {
-    local url="$1" attempt="$2" sha="$3" item job test tests seen
-    shift 3
+    local url="$1" attempt="$2" sha="$3" tiers="$4" item job test tests seen
+    shift 4
     printf 'The macOS tier failed on main, commit `%s`: [run %s](%s), attempt %s.\n\n' "${sha:0:12}" "${url##*/}" "$url" "$attempt"
     printf '| job | failing tests |\n|---|---|\n'
     for job in rust swift; do
@@ -61,8 +65,8 @@ body() {
         [ -n "$tests" ] || tests="(no test named: a build or setup step failed)"
         printf '| `%s` | %s |\n' "$job" "$tests"
     done
-    printf '\nThe verdict on the commit is still `check` (the ubuntu job). This issue is the report for the macOS tier; it closes itself when a later macOS run passes.\n'
-    printf '\n<!-- mac-tier-run:%s:%s -->\n' "${url##*/}" "$attempt"
+    printf '\nThe verdict on the commit is still `check` (the ubuntu job). This issue is the report for the macOS tier; it closes itself when a later macOS run that covers the same tests passes (a push does not run the nightly-only `measure` tier, so only the nightly or a manual run closes a report that came from one).\n'
+    printf '\n<!-- mac-tier-run:%s:%s:%s -->\n' "${url##*/}" "$attempt" "${tiers// /+}"
 }
 
 find_issues() { # prints the numbers of ALL open issues with the exact title, lowest first
@@ -108,7 +112,7 @@ failed_job_tests() { # failed_job_tests <repo> <run> <attempt> <job>  -> "<job>:
 }
 
 run_report() {
-    local repo="$1" run="$2" attempt="$3" sha="$4" rust="$5" swift="$6"
+    local repo="$1" run="$2" attempt="$3" sha="$4" rust="$5" swift="$6" tiers="${7:-}"
     local verdict url issue job items=() text created open=()
     verdict="$(decide "$rust" "$swift")"
     url="https://github.com/$repo/actions/runs/$run"
@@ -121,8 +125,14 @@ run_report() {
         read_open "$repo"
         if [ "${#open[@]}" -gt 0 ]; then
             for issue in "${open[@]}"; do
+                # A report from a run of `all` includes `measure`: only a run of `all` re-runs it.
+                if [ "$tiers" != all ] && gh issue view "$issue" --repo "$repo" --json body,comments \
+                    --jq '[.body, (.comments[].body)] | join("\n")' 2>/dev/null | grep -qE '<!-- mac-tier-run:[0-9]+:[0-9]+:all -->'; then
+                    echo "macOS tier passed (tiers: ${tiers:-unknown}), but issue #$issue was reported by a run of every tier (the nightly or a manual run); it stays open until a run of every tier passes."
+                    continue
+                fi
                 gh issue comment "$issue" --repo "$repo" \
-                    --body "The macOS tier passed on commit \`${sha:0:12}\` ([run $run]($url), attempt $attempt). Closing." >/dev/null 2>&1 ||
+                    --body "The macOS tier passed on commit \`${sha:0:12}\` ([run $run]($url), attempt $attempt, tiers: ${tiers:-unknown}). Closing." >/dev/null 2>&1 ||
                     echo "::warning::could not comment on issue #$issue"
                 gh issue close "$issue" --repo "$repo" >/dev/null 2>&1 || echo "::warning::could not close issue #$issue"
                 echo "macOS tier passed: closed issue #$issue"
@@ -138,7 +148,7 @@ run_report() {
             [ -n "$line" ] && items+=("$line")
         done < <(failed_job_tests "$repo" "$run" "$attempt" "$job")
     done
-    text="$(body "$url" "$attempt" "$sha" "${items[@]}")"
+    text="$(body "$url" "$attempt" "$sha" "$tiers" "${items[@]}")"
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '### macOS tier failed\n\n%s\n' "$text" >>"$GITHUB_STEP_SUMMARY"; fi
     gh label create "$LABEL" --repo "$repo" --color b60205 \
         --description "a real failure of the macOS test tier on main" >/dev/null 2>&1 || true
@@ -164,7 +174,7 @@ run_report() {
     issue="$(fold_duplicates "$repo" "${open[@]}")"
     # One comment per run and attempt: a re-run of the same job is not written twice.
     if gh issue view "$issue" --repo "$repo" --json body,comments --jq '[.body, (.comments[].body)] | join("\n")' 2>/dev/null |
-        grep -qF "<!-- mac-tier-run:$run:$attempt -->"; then
+        grep -qF "<!-- mac-tier-run:$run:$attempt:"; then
         echo "issue #$issue already has run $run attempt $attempt"
         return 0
     fi
@@ -181,7 +191,7 @@ decide) shift; decide "$@" ;;
 body) shift; body "$@" ;;
 run) shift; run_report "$@" ;;
 *)
-    echo "usage: scripts/ci-mac-report.sh decide <rust> <swift> | body <url> <attempt> <sha> <job>:<test>... | run <owner/repo> <run-id> <attempt> <sha> <rust> <swift>" >&2
+    echo "usage: scripts/ci-mac-report.sh decide <rust> <swift> | body <url> <attempt> <sha> <tiers> <job>:<test>... | run <owner/repo> <run-id> <attempt> <sha> <rust> <swift> <tiers>" >&2
     exit 2
     ;;
 esac

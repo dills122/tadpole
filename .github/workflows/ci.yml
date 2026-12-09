@@ -541,6 +541,9 @@ jobs:
           SHA: ${{ github.sha }}
           RUST: ${{ needs.rust.result }}
           SWIFT: ${{ needs.swift.result }}
+          # `fast clone extended` on a push, `all` (the `measure` tier too) on the nightly or a
+          # manual run: a pass of a push must not close an issue only the nightly can reproduce.
+          TIERS: ${{ needs.changes.outputs.tiers }}
         run: |
           # Never red: the script exits 0 on any GitHub API problem.
-          scripts/ci-mac-report.sh run "$REPO" "$RUN_ID" "${RUN_ATTEMPT:-1}" "$SHA" "$RUST" "$SWIFT" || echo "::warning::the macOS report did not complete"
+          scripts/ci-mac-report.sh run "$REPO" "$RUN_ID" "${RUN_ATTEMPT:-1}" "$SHA" "$RUST" "$SWIFT" "$TIERS" || echo "::warning::the macOS report did not complete"
