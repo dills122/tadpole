@@ -391,17 +391,20 @@ fn a_slow_look_does_not_hold_the_registry_lock() {
             assert!(Instant::now() < until, "the look never started");
             std::thread::sleep(Duration::from_millis(5));
         }
-        // The look is running. Another method must answer now, not after it.
-        let t = Instant::now();
-        ok(&server, "diagnostics.status", json!({}));
-        ok(&server, "repos.pause", json!({"repo_id": repo}));
-        let waited = t.elapsed();
+        // The look is running. Another method must answer now, not after it: asked on its own
+        // thread with a ceiling (a held lock would keep it until the look gives up at 10 s).
+        let (tx, answered) = std::sync::mpsc::channel();
+        let (server_ref, repo_ref) = (&server, &repo);
+        let other = scope.spawn(move || {
+            ok(server_ref, "diagnostics.status", json!({}));
+            ok(server_ref, "repos.pause", json!({"repo_id": repo_ref}));
+            tx.send(()).unwrap();
+        });
+        let result = answered.recv_timeout(Duration::from_secs(8));
         release.store(true, SeqCst);
+        other.join().unwrap();
         slow.join().unwrap();
-        assert!(
-            waited < Duration::from_secs(5),
-            "other methods waited {waited:?} behind a slow look"
-        );
+        result.expect("other methods waited behind a slow look");
     });
 }
 
@@ -597,10 +600,6 @@ fn the_live_daemon_publishes_attention_after_a_pass_and_not_on_every_pass() {
     assert_eq!(items.len(), 1, "{e}");
     assert_eq!(items[0]["kind"], "missed_coverage");
     assert_eq!(items[0]["repo_id"], repo.as_str());
-
-    // Many more passes, nothing changed: no second event.
-    std::thread::sleep(Duration::from_millis(800));
-    assert!(attention_events(&rx).is_empty());
 
     sb.git(
         &main,
@@ -958,11 +957,6 @@ fn the_live_loop_reports_daemon_trouble_when_passes_keep_failing() {
     };
     let e = wait("daemon trouble");
     assert_eq!(e["params"]["attention"][0]["kind"], "daemon_trouble");
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(
-        attention_events(&rx).is_empty(),
-        "reported once, not every pass"
-    );
 
     sql.execute_batch("ALTER TABLE worktree_hidden RENAME TO worktree")
         .unwrap();

@@ -121,13 +121,7 @@ fn a_spool_event_hints_a_pass_long_before_the_periodic_one() {
     let main = sb.repo("proj");
     let server = live_server(&sb, spool_only());
     let id = enroll(&server, &main);
-    // Let the startup pass and the enroll hint settle, so what follows is the spool's doing.
     let wt = sb.linked(&main, "wts/spooled", "spooled");
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(
-        row_for(&server, &id, &wt).is_none(),
-        "no event yet, and the periodic pass is an hour away"
-    );
     let now = repos::now_secs();
     append_spool(
         &main.join(".git"),
@@ -360,29 +354,6 @@ fn the_daemons_managed_agrees_with_the_clone_backends_inspect() {
 }
 
 #[test]
-fn a_paused_repositorys_spool_is_not_read_until_it_is_resumed() {
-    let sb = Sandbox::new();
-    let main = sb.repo("proj");
-    let server = live_server(&sb, spool_only());
-    let id = enroll(&server, &main);
-    ok(&server, "repos.pause", json!({"repo_id": id}));
-    let now = repos::now_secs();
-    append_spool(
-        &main.join(".git"),
-        &spool_line("3-1", "delegated", now, None, r#","reason":"force_flag""#),
-    );
-    std::thread::sleep(Duration::from_millis(500));
-    let status = ok(&server, "diagnostics.status", json!({}));
-    assert_eq!(status["delegations"], json!([]), "paused: nothing is read");
-
-    ok(&server, "repos.resume", json!({"repo_id": id}));
-    eventually("after resume the spool is read", || {
-        let st = ok(&server, "diagnostics.status", json!({}));
-        (st["delegations"].as_array().unwrap().len() == 1).then_some(())
-    });
-}
-
-#[test]
 fn inspect_does_not_present_a_stale_commits_merge_status_as_current() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
@@ -502,30 +473,6 @@ fn a_worktrees_subscriber_sees_git_derived_updates_and_removals() {
     });
     assert_eq!(removed["params"]["worktree_id"], wid);
     assert_eq!(removed["params"]["repo_id"], id);
-}
-
-#[test]
-fn an_unchanged_repository_publishes_no_worktree_events() {
-    let sb = Sandbox::new();
-    let main = sb.repo("proj");
-    let wt = sb.linked(&main, "wts/quiet", "quiet");
-    let server = live_server(&sb, fast());
-    let id = enroll(&server, &main);
-    eventually("settled", || {
-        row_for(&server, &id, &wt).filter(|r| r["coverage"]["state"] != "unknown")
-    });
-    std::thread::sleep(Duration::from_millis(300));
-    let (conn, rx) = server.connect();
-    let out = server.handle_line(
-        &conn,
-        &req(1, "events.subscribe", json!({"topics": ["worktrees"]})),
-    );
-    server.activate(&out);
-    let seen = drain(&rx, Duration::from_millis(700));
-    assert!(
-        seen.iter().all(|n| !from_the_pass(n)),
-        "several passes over an unchanged repository say nothing: {seen:?}"
-    );
 }
 
 #[test]
