@@ -210,7 +210,7 @@ With no `predicate-type` and no `sbom-path` the action makes a SLSA build proven
 
 ## 4. Checking a download
 
-How the app itself would find, check and install a new release, and what it needs from the release files (a proposal, nothing here changes): [design/updates.md](design/updates.md).
+How the app itself will find and install a new release (decided 2026-12-09: Sparkle for the app bundle, Finish updating for the programs; not built, nothing here changes yet), and what it will need from the release files, an EdDSA key in your login keychain and an appcast step in `release-local.sh`: [design/updates.md](design/updates.md). The earlier own-updater plan is superseded: [design/updates-own-updater.md](design/updates-own-updater.md).
 
 
 ```sh

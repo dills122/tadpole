@@ -230,7 +230,7 @@ Existing worktrees are untouched.
 
 **If Tadpole is open when you update**, add `--keep-app` (`tadpole setup --keep-app`): the update is the same, but setup does not ask the open app to quit, and its plan ends with `The app stays open (--keep-app); restart it when this is done.` [measured: that plan line, on a throwaway home with no app open; an open app staying open is unverified on a real Mac].
 
-**Updating from inside the app** is a design proposal, not built: [design/updates.md](design/updates.md) (check, verify, guided install, automatic rollback). Until the owner decides, the steps here are the way.
+**Updating from inside the app** is decided and not built ([brief, 2026-12-09](brief.md#2026-12-09-design-decisions)): Sparkle replaces the app, off until you press **Check now**, and never installs by itself; **Finish updating** (this section) then switches the programs, as it does today. Plan: [design/updates.md](design/updates.md); the earlier own-updater plan is superseded ([design/updates-own-updater.md](design/updates-own-updater.md)). Until it is built, the steps here are the way.
 
 **Roll back** [measured]:
 
