@@ -189,6 +189,8 @@ The menu bar icon and window **[Screenshot S8]** come from the app; if the icon 
 
 An agent (or an IDE) only gets a fast worktree when **its** `git` is the shim, which means the shim folder must be first on **that program's** `PATH`. Terminals read the PATH line. Programs started from the Dock or by launchd do not read shell files and see a minimal `PATH`, so they run the real Git. Plain Git still makes a correct worktree (the shim fails open), but Tadpole does not manage it. Give such a launcher its own `PATH` that starts with `~/.tadpole/shimbin`.
 
+*Proposed, not built:* Tadpole will detect which agent programs are installed (Orchestrator, Claude, Codex, editors) and offer a **Set up** button in the app and `tadpole launchers setup <name>` that wires each one, shows what it will change and can undo it. See the [launcher setup design](design/launcher-setup.md).
+
 `tadpole coverage` shows which launchers used the shim and which did not [measured]:
 
 ```
