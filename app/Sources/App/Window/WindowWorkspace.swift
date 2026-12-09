@@ -23,6 +23,7 @@ public final class WindowWorkspace {
 
     @ObservationIgnored private let client: DaemonClient
     @ObservationIgnored private let cleanupPerformer: CleanupPerformer?
+    @ObservationIgnored private let spaceSource: SpaceSource?
     @ObservationIgnored private let loginItem: LoginItemControl
     /// The last result of each repository screen, so the next open paints at once and refreshes behind it.
     @ObservationIgnored private var spaceSnapshots: [String: [Worktree]] = [:]
@@ -30,9 +31,13 @@ public final class WindowWorkspace {
     /// The load started by the last `navigate(to:)`, so `open(section:)` can wait for it.
     @ObservationIgnored private var pendingLoad: Task<Void, Never>?
 
-    init(client: DaemonClient, cleanupPerformer: CleanupPerformer? = nil, loginItem: LoginItemControl = UnavailableLoginItem()) {
+    init(
+        client: DaemonClient, cleanupPerformer: CleanupPerformer? = nil, spaceSource: SpaceSource? = nil,
+        loginItem: LoginItemControl = UnavailableLoginItem()
+    ) {
         self.client = client
         self.cleanupPerformer = cleanupPerformer
+        self.spaceSource = spaceSource
         self.loginItem = loginItem
     }
 
@@ -65,7 +70,7 @@ public final class WindowWorkspace {
         case .space:
             if let repoId = worktrees?.repoId, space == nil {
                 closeRepoScreens()
-                let model = SpaceModel(repoId: repoId, source: DaemonSpaceSource(client: client))
+                let model = SpaceModel(repoId: repoId, source: spaceSource ?? DaemonSpaceSource(client: client))
                 // Subscribe before the first fetch so no event between the two is missed.
                 model.observe(client.eventUpdates())
                 if let last = spaceSnapshots[repoId] { model.seed(last) }
@@ -125,7 +130,14 @@ public final class WindowWorkspace {
         await settings?.refresh()
     }
 
+    /// Forgets the kept lists: something may have changed (a removal, a pause, an unenroll), or the window is going.
+    func dropSnapshots() {
+        spaceSnapshots = [:]
+        cleanupSnapshots = [:]
+    }
+
     func stop() {
+        dropSnapshots()
         worktrees?.stop()
         worktrees = nil
         closeRepoScreens()
@@ -133,10 +145,15 @@ public final class WindowWorkspace {
     }
 
     private func closeRepoScreens() {
-        if let space { spaceSnapshots[space.repoId] = space.worktreesSnapshot }
+        // Only the last repository is kept, so private paths are not held for every repository visited.
+        if let space {
+            if let list = space.worktreesSnapshot { spaceSnapshots = [space.repoId: list] } else { spaceSnapshots[space.repoId] = nil }
+        }
         // Keep only a list the service has just answered; anything else (from the cache, a failed refresh, before a
         // removal) drops the entry so the next open does not show it as if it were current.
-        if let cleanup, let repoId = cleanup.repoId { cleanupSnapshots[repoId] = cleanup.candidatesSnapshot }
+        if let cleanup, let repoId = cleanup.repoId {
+            if let list = cleanup.candidatesSnapshot { cleanupSnapshots = [repoId: list] } else { cleanupSnapshots[repoId] = nil }
+        }
         space?.stop()
         space = nil
         cleanup?.cancel()

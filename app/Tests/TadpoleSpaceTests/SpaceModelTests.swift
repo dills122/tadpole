@@ -193,4 +193,14 @@ final class SpaceSeedTests: XCTestCase {
         XCTAssertNotNil(m.loadError)
         XCTAssertNil(m.worktreesSnapshot)
     }
+
+    func testASeedNeverOverwritesAListTheServiceAlreadyAnswered() async throws {
+        let fresh = try worktrees(spaces: [["shared_bytes": 1, "private_bytes": 10, "estimated_reclaimable_bytes": 0], ["shared_bytes": 1, "private_bytes": 20, "estimated_reclaimable_bytes": 0]])
+        let old = Array(fresh.prefix(1))
+        let m = SpaceModel(repoId: "r", source: FakeSource(list: fresh))
+        await m.refresh()
+        m.seed(old)  // a late call
+        XCTAssertEqual(m.presentation.sections.count, 2)
+        XCTAssertFalse(m.isFromLastTime)
+    }
 }

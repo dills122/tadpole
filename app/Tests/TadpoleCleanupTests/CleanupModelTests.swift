@@ -440,4 +440,23 @@ final class CleanupCachedListTests: XCTestCase {
         await m.dismissOutcome()
         XCTAssertNil(m.candidatesSnapshot)
     }
+
+    func testReviewStillAsksTheServiceForAFreshPreviewAfterTheRefresh() async throws {
+        let p = try FakePerformer()
+        let m = CleanupModel(repoId: nil, performer: p)
+        m.seed(try await snapshot())
+        await m.refresh()
+        m.toggle("wt_feat01")
+        await m.review()
+        XCTAssertEqual(p.calls.last, "remove wt_feat01 dry=true", "the preview comes from the service, never from the cached list")
+    }
+
+    func testASeedNeverOverwritesAListTheServiceAlreadyAnswered() async throws {
+        let m = CleanupModel(repoId: nil, performer: try FakePerformer(candidates: .success(try golden("cleanup.candidates") { r in
+            r["candidates"] = [[String: Any]](); r["combined_estimate_bytes"] = 0 })))
+        await m.refresh()
+        m.seed(try await snapshot())  // a late call
+        XCTAssertTrue(m.presentation.groups.isEmpty)
+        XCTAssertFalse(m.isFromLastTime)
+    }
 }

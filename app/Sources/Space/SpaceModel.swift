@@ -50,6 +50,7 @@ public final class SpaceModel {
 
     /// First paint from an earlier list; `refresh()` then replaces it. Marked as from the last time.
     public func seed(_ list: [Worktree]) {
+        guard !hasLoaded else { return }  // never over a list the service has already answered
         worktrees = list
         hasLoaded = true
         isFromLastTime = true

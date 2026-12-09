@@ -118,7 +118,7 @@ let package = Package(
         .testTarget(
             name: "TadpoleAppTests",
             // Repos and Cleanup: the window navigation tests feed AppModel fake sources.
-            dependencies: ["TadpoleApp", "TadpoleClient", "TadpoleRepos", "TadpoleCleanup", "TadpoleUI"],
+            dependencies: ["TadpoleApp", "TadpoleClient", "TadpoleRepos", "TadpoleCleanup", "TadpoleSpace", "TadpoleUI"],
             path: "Tests/TadpoleAppTests"
         ),
     ]

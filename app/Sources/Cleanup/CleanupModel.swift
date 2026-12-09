@@ -208,6 +208,7 @@ public final class CleanupModel {
     /// First paint from an earlier result; `refresh()` then replaces it. Marked as from the last time, with
     /// selection and review off until the first refresh lands.
     public func seed(_ result: CandidatesResult) {
+        guard !hasLoaded else { return }  // never over a list the service has already answered
         candidates = result
         hasLoaded = true
         isFromLastTime = true
