@@ -132,7 +132,7 @@ fn another_shell_is_not_edited() {
             "--yes",
             "--add-path-line",
         ],
-        None,
+        Some(home.path()),
         &[
             ("HOME", home.path().as_os_str()),
             ("SHELL", OsStr::new("/bin/tcsh")),

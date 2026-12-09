@@ -32,6 +32,8 @@ target tadpole-cli test:not_running fast
 
 target tadpole-cli test:setup_core fast
 
+target tadpole-cli test:setup_enrol fast
+
 target tadpole-cli test:setup_path_line fast
 
 target tadpole-cli test:setup_steps fast

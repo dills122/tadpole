@@ -105,7 +105,8 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
             let host = setup::RealHost;
             let agents = agent_env();
             let services = setup::RealServices { env: &agents };
-            let mut ctx = setup::Ctx::real(&host, &services, flags.clone());
+            let enroller = setup::RealEnroller { client: &client };
+            let mut ctx = setup::Ctx::real(&host, &services, &enroller, flags.clone());
             let opts = setup::Options {
                 dry_run: *dry_run,
                 yes: *yes,
