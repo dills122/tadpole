@@ -175,3 +175,25 @@ final class WorktreeTableStateTests: XCTestCase {
         XCTAssertEqual(source.loads, 1)
     }
 }
+
+/// UI-10: the Find command asks the search field for focus; the inspector command toggles the pane.
+@MainActor
+final class WorktreeTableKeyboardTests: XCTestCase {
+    func testEachFindRequestIsANewValueSoTheFieldFocusesEveryTime() {
+        let t = WorktreeTableState(store: MemoryWorktreeSortStore())
+        let first = t.searchFocusRequest
+        t.requestSearchFocus()
+        XCTAssertEqual(t.searchFocusRequest, first + 1)
+        t.requestSearchFocus()
+        XCTAssertEqual(t.searchFocusRequest, first + 2)
+    }
+
+    func testTheInspectorToggles() {
+        let t = WorktreeTableState(store: MemoryWorktreeSortStore())
+        XCTAssertFalse(t.showsInspector)
+        t.toggleInspector()
+        XCTAssertTrue(t.showsInspector)
+        t.toggleInspector()
+        XCTAssertFalse(t.showsInspector)
+    }
+}
