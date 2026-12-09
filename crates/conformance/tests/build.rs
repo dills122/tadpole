@@ -46,7 +46,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tadpole_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
-use tadpole_conformance::physical::{cohort, CohortReport, IsolatedVolume, REQUIRE_VOLUME_ENV};
+use tadpole_conformance::physical::{cohort, CohortReport, IsolatedVolume};
 use tadpole_conformance::runner::PlainGit;
 use tadpole_conformance::swarm::{clone_backend, Arm};
 use tadpole_core::backend::StorageBackend;
@@ -1230,20 +1230,6 @@ fn a_cache_that_ignores_the_sources_is_caught_as_a_stale_artifact() {
 // The measurement (ignored: slow, needs hdiutil)
 // ---------------------------------------------------------------------------
 
-fn volume_required(test: &str) -> bool {
-    match IsolatedVolume::create(64) {
-        Ok(_) => true,
-        Err(e) => {
-            assert!(
-                std::env::var(REQUIRE_VOLUME_ENV).as_deref() != Ok("1"),
-                "{test}: isolated APFS image required: {e}"
-            );
-            eprintln!("SKIPPED {test}: cannot create an isolated APFS image ({e}).");
-            false
-        }
-    }
-}
-
 fn tool(program: &str, args: &[&str]) -> String {
     Command::new(program)
         .args(args)
@@ -1295,7 +1281,7 @@ fn host_record(env: &Env, probe_dir: &Path) -> Value {
 #[test]
 #[ignore = "slow measurement: needs hdiutil, writes raw data (see the module docs)"]
 fn record_1_12() {
-    if !volume_required("record_1_12") {
+    if IsolatedVolume::create_or_skip("record_1_12", 64).is_none() {
         return;
     }
     let spec = spec();

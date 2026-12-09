@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use tadpole_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
+use tadpole_conformance::physical::IsolatedVolume;
 use tadpole_core::clone::idle::{Busy, Idle, UnknownReason};
 use tadpole_core::deps::events;
 use tadpole_core::deps::pm::{resolve_in_path, CleanEnv, PmCommand, PmOutput, PmRunner};
@@ -327,20 +327,6 @@ fn fake_install(v: Variant, root: &Path) {
     }
 }
 
-/// Reports volumes that cannot be created as a skip, or a failure under the env switch.
-fn volume_or_skip(test: &str, size_mib: u64) -> Option<IsolatedVolume> {
-    match IsolatedVolume::create(size_mib) {
-        Ok(v) => Some(v),
-        Err(e) => {
-            if std::env::var(REQUIRE_VOLUME_ENV).as_deref() == Ok("1") {
-                panic!("{test}: an isolated APFS image is required by {REQUIRE_VOLUME_ENV}=1: {e}");
-            }
-            eprintln!("SKIPPED {test}: cannot create an isolated APFS image ({e})");
-            None
-        }
-    }
-}
-
 /// An image holding the main checkout `src` (tracked files committed, a finished install in
 /// the ignored `node_modules`), a throwaway `home`, and room for added worktrees.
 struct World {
@@ -353,7 +339,7 @@ struct World {
 
 impl World {
     fn new(test: &str, v: Variant) -> Option<World> {
-        let vol = volume_or_skip(test, 96)?;
+        let vol = IsolatedVolume::create_or_skip(test, 96)?;
         let mnt = vol.mount_path().to_path_buf();
         let home = mnt.join("home");
         fs::create_dir_all(&home).unwrap();
@@ -939,7 +925,7 @@ fn c5_a_worktree_on_another_volume_is_never_seeded() {
     let Some(w) = World::new("c5_volume", Variant::Npm) else {
         return;
     };
-    let Some(other) = volume_or_skip("c5_volume (second image)", 64) else {
+    let Some(other) = IsolatedVolume::create_or_skip("c5_volume (second image)", 64) else {
         return;
     };
     let wt = w.worktree(&other.mount_path().join("wt-far"), "HEAD");
@@ -1300,7 +1286,7 @@ fn real_fixture(pm: Pm) {
     if !sandbox_exec_works() {
         panic!("{test}: sandbox-exec is not usable; the real rows need it");
     }
-    let Some(vol) = volume_or_skip(&test, 384) else {
+    let Some(vol) = IsolatedVolume::create_or_skip(&test, 384) else {
         return;
     };
     let mnt = vol.mount_path().to_path_buf();

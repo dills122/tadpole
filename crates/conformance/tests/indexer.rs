@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tadpole_conformance::fixtures::{FixtureKind, Scale};
-use tadpole_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
+use tadpole_conformance::physical::IsolatedVolume;
 use tadpole_conformance::swarm::{
     clone_backend, median, run_s3_with, Arm, ArmMetrics, ArmOrder, ArmVolumes, BurstSpec,
     ScenarioReport,
@@ -879,20 +879,6 @@ fn one_run(
     })
 }
 
-fn volume_required(test: &str) -> bool {
-    match IsolatedVolume::create(64) {
-        Ok(_) => true,
-        Err(e) => {
-            assert!(
-                std::env::var(REQUIRE_VOLUME_ENV).as_deref() != Ok("1"),
-                "{test}: isolated APFS image required: {e}"
-            );
-            eprintln!("SKIPPED {test}: cannot create an isolated APFS image ({e}).");
-            false
-        }
-    }
-}
-
 fn host_record() -> serde_json::Value {
     json!({
         "record": "host",
@@ -919,7 +905,7 @@ fn host_record() -> serde_json::Value {
 #[test]
 #[ignore = "records E15 numbers; slow, needs hdiutil and about an hour"]
 fn record_e15() {
-    if !volume_required("record_e15") {
+    if IsolatedVolume::create_or_skip("record_e15", 64).is_none() {
         return;
     }
     let pairs: usize = std::env::var("TREEPOOL_E15_PAIRS")
@@ -1107,7 +1093,7 @@ fn probe_cell(
 #[test]
 #[ignore = "records the E15 indexing probe; needs hdiutil and a few minutes"]
 fn record_e15_probe() {
-    if !volume_required("record_e15_probe") {
+    if IsolatedVolume::create_or_skip("record_e15_probe", 64).is_none() {
         return;
     }
     let reps: usize = std::env::var("TREEPOOL_E15_PROBE_REPS")

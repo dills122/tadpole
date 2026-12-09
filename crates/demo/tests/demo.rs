@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use tadpole_conformance::fixtures::{
     Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir, DEFAULT_SEED,
 };
-use tadpole_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
+use tadpole_conformance::physical::IsolatedVolume;
 use tadpole_demo::arm::Measure;
 use tadpole_demo::report::{cleanup_command, to_json, to_text};
 use tadpole_demo::{run, DemoError, Options};
@@ -45,19 +45,6 @@ fn fixture(kind: FixtureKind) -> (ScratchDir, Fixture) {
     )
     .unwrap();
     (dir, fx)
-}
-
-fn image_or_skip(test: &str) -> bool {
-    match IsolatedVolume::create(64) {
-        Ok(_) => true,
-        Err(e) => {
-            if std::env::var(REQUIRE_VOLUME_ENV).as_deref() == Ok("1") {
-                panic!("{test}: isolated APFS image required: {e}");
-            }
-            eprintln!("SKIPPED {test}: cannot create isolated APFS image ({e}).");
-            false
-        }
-    }
 }
 
 /// Temp entries the demo creates for this process, now.
@@ -118,7 +105,7 @@ fn never() -> AtomicBool {
 #[test]
 fn image_run_creates_compares_and_cleans_up() {
     let _g = serial();
-    if !image_or_skip("image_run_creates_compares_and_cleans_up") {
+    if IsolatedVolume::create_or_skip("image_run_creates_compares_and_cleans_up", 64).is_none() {
         return;
     }
     let (_dir, fx) = fixture(FixtureKind::SmallFiles);
@@ -192,7 +179,9 @@ fn keep_leaves_worktrees_and_prints_working_cleanup() {
     let (_dir, fx) = fixture(FixtureKind::SmallFiles);
     let mut o = opts(&fx.root, 1);
     o.keep = true;
-    o.no_image = !image_or_skip("keep_leaves_worktrees_and_prints_working_cleanup");
+    o.no_image =
+        IsolatedVolume::create_or_skip("keep_leaves_worktrees_and_prints_working_cleanup", 64)
+            .is_none();
     let r = run(&o, &never()).expect("demo run");
     assert_eq!(r.kept.len(), 2);
     for k in &r.kept {
@@ -224,19 +213,6 @@ fn keep_leaves_worktrees_and_prints_working_cleanup() {
 // failed to eject it, so the `&&` skipped the `rm` and running the command again only
 // answered "No such file or directory". A person who runs it after `--keep` hits the
 // same thing. These tests run the real printed command, unchanged and unloosened.
-
-fn keep_volume_or_skip(test: &str) -> Option<IsolatedVolume> {
-    match IsolatedVolume::create(64) {
-        Ok(v) => Some(v),
-        Err(e) => {
-            if std::env::var(REQUIRE_VOLUME_ENV).as_deref() == Ok("1") {
-                panic!("{test}: isolated APFS image required: {e}");
-            }
-            eprintln!("SKIPPED {test}: cannot create isolated APFS image ({e}).");
-            None
-        }
-    }
-}
 
 /// Whether `hdiutil info` still lists an image living in `dir` (by its unique name).
 fn image_attached(dir: &Path) -> bool {
@@ -279,7 +255,8 @@ fn text(o: &std::process::Output) -> String {
 #[test]
 fn the_printed_cleanup_finishes_a_volume_that_unmounted_but_did_not_eject() {
     let _g = serial();
-    let Some(v) = keep_volume_or_skip("the_printed_cleanup_finishes_a_volume_that_unmounted")
+    let Some(v) =
+        IsolatedVolume::create_or_skip("the_printed_cleanup_finishes_a_volume_that_unmounted", 64)
     else {
         return;
     };
@@ -305,7 +282,8 @@ fn the_printed_cleanup_finishes_a_volume_that_unmounted_but_did_not_eject() {
 #[test]
 fn the_printed_cleanup_is_safe_to_run_twice() {
     let _g = serial();
-    let Some(v) = keep_volume_or_skip("the_printed_cleanup_is_safe_to_run_twice") else {
+    let Some(v) = IsolatedVolume::create_or_skip("the_printed_cleanup_is_safe_to_run_twice", 64)
+    else {
         return;
     };
     let mnt = v.mount_path().to_path_buf();
@@ -320,7 +298,9 @@ fn the_printed_cleanup_is_safe_to_run_twice() {
 #[test]
 fn the_printed_cleanup_never_removes_a_directory_that_is_still_a_mount() {
     let _g = serial();
-    let Some(v) = keep_volume_or_skip("the_printed_cleanup_never_removes_a_directory") else {
+    let Some(v) =
+        IsolatedVolume::create_or_skip("the_printed_cleanup_never_removes_a_directory", 64)
+    else {
         return;
     };
     let mnt = v.mount_path().to_path_buf();
@@ -369,7 +349,8 @@ fn hdiutil_that_cannot_detach() -> ScratchDir {
 #[test]
 fn the_printed_cleanup_keeps_the_directory_when_the_device_will_not_eject() {
     let _g = serial();
-    let Some(v) = keep_volume_or_skip("the_printed_cleanup_keeps_the_directory") else {
+    let Some(v) = IsolatedVolume::create_or_skip("the_printed_cleanup_keeps_the_directory", 64)
+    else {
         return;
     };
     let mnt = v.mount_path().to_path_buf();
@@ -403,7 +384,7 @@ fn the_printed_cleanup_keeps_the_directory_when_the_device_will_not_eject() {
 fn the_leftover_backstop_never_removes_the_directory_of_an_attached_image() {
     use tadpole_demo::arm::remove_dir_if_unmounted;
     let _g = serial();
-    let Some(v) = keep_volume_or_skip("the_leftover_backstop_never_removes") else {
+    let Some(v) = IsolatedVolume::create_or_skip("the_leftover_backstop_never_removes", 64) else {
         return;
     };
     let mnt = v.mount_path().to_path_buf();
@@ -442,7 +423,8 @@ fn the_printed_cleanup_works_when_pasted_into_any_interactive_shell() {
         if !found {
             continue;
         }
-        let Some(v) = keep_volume_or_skip("the_printed_cleanup_works_when_pasted") else {
+        let Some(v) = IsolatedVolume::create_or_skip("the_printed_cleanup_works_when_pasted", 64)
+        else {
             return;
         };
         let mnt = v.mount_path().to_path_buf();
@@ -725,7 +707,12 @@ fn leftover_directory_of_a_detached_image_is_removed_but_a_mounted_one_never() {
     assert!(odd.exists());
 
     // Mounted: never removed.
-    if !image_or_skip("leftover_directory_of_a_detached_image_is_removed_but_a_mounted_one_never") {
+    if IsolatedVolume::create_or_skip(
+        "leftover_directory_of_a_detached_image_is_removed_but_a_mounted_one_never",
+        64,
+    )
+    .is_none()
+    {
         return;
     }
     let vol = IsolatedVolume::create(64).unwrap();
