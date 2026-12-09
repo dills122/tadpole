@@ -76,6 +76,7 @@ public struct WorktreesTable: View {
             // The Find command (Cmd-F) asks for the search field; each request is a new value.
             Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
                 .onChange(of: table.searchFocusRequest) { _, _ in searchFocused = true }
+                .onChange(of: searchFocused) { _, now in table.searchFieldFocused = now }
             if let loadError {
                 InlineBanner(tone: .caution, message: "Could not refresh: \(loadError)")
             }

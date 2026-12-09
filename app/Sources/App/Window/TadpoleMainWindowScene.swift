@@ -67,8 +67,9 @@ struct TadpoleCommands: Commands {
             }
             .keyboardShortcut(AppShortcuts.removeWorktree.key, modifiers: AppShortcuts.removeWorktree.modifiers)
             .disabled(!AppShortcuts.removeWorktreeEnabled(
-                hasSelection: table?.selection != nil, removeFlowOpen: model.removeFlow.isOpen,
-                cleanupSheetOpen: model.cleanupSheetOpen, repoDialogOpen: model.repoDialog.isOpen))
+                selectedRowRemovable: table?.selectedRow.map { $0.removeBlockedReason == nil } ?? false,
+                removeFlowOpen: model.removeFlow.isOpen, cleanupSheetOpen: model.cleanupSheetOpen,
+                repoDialogOpen: model.repoDialog.isOpen, searchFieldFocused: table?.searchFieldFocused ?? false))
         }
         CommandMenu("Go") {
             ForEach(MainSection.sidebar.filter { $0 != .settings }) { section in

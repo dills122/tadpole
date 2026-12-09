@@ -39,15 +39,22 @@ final class ShortcutTableTests: XCTestCase {
     }
 }
 
-/// Review of #329: a menu command bypasses the window's modal sheet, so Remove Worktree… is off whenever
-/// any dialog is open.
+/// Review of #329: a menu command bypasses the window's modal sheet and Cmd-Delete is also text editing, so
+/// Remove Worktree… is off whenever a dialog is open, while the search field is being edited, and for a
+/// worktree the row menu would not let be removed (missing folder, offline disk).
 final class RemoveCommandStateTests: XCTestCase {
-    func testOnlyWithASelectionAndNoDialogOpen() {
-        XCTAssertTrue(AppShortcuts.removeWorktreeEnabled(hasSelection: true, removeFlowOpen: false, cleanupSheetOpen: false, repoDialogOpen: false))
-        XCTAssertFalse(AppShortcuts.removeWorktreeEnabled(hasSelection: false, removeFlowOpen: false, cleanupSheetOpen: false, repoDialogOpen: false))
-        XCTAssertFalse(AppShortcuts.removeWorktreeEnabled(hasSelection: true, removeFlowOpen: true, cleanupSheetOpen: false, repoDialogOpen: false))
-        XCTAssertFalse(AppShortcuts.removeWorktreeEnabled(hasSelection: true, removeFlowOpen: false, cleanupSheetOpen: true, repoDialogOpen: false))
-        XCTAssertFalse(AppShortcuts.removeWorktreeEnabled(hasSelection: true, removeFlowOpen: false, cleanupSheetOpen: false, repoDialogOpen: true),
-                       "the Enroll or Pause dialog is open")
+    func enabled(removable: Bool = true, flow: Bool = false, cleanup: Bool = false, dialog: Bool = false, searching: Bool = false) -> Bool {
+        AppShortcuts.removeWorktreeEnabled(
+            selectedRowRemovable: removable, removeFlowOpen: flow, cleanupSheetOpen: cleanup, repoDialogOpen: dialog,
+            searchFieldFocused: searching)
+    }
+
+    func testOnlyForARemovableSelectionWithNothingElseGoingOn() {
+        XCTAssertTrue(enabled())
+        XCTAssertFalse(enabled(removable: false), "no selection, or a missing or offline worktree")
+        XCTAssertFalse(enabled(flow: true))
+        XCTAssertFalse(enabled(cleanup: true))
+        XCTAssertFalse(enabled(dialog: true), "the Enroll or Pause dialog is open")
+        XCTAssertFalse(enabled(searching: true), "Cmd-Delete belongs to the text field while it is edited")
     }
 }
