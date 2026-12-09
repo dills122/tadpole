@@ -50,9 +50,6 @@ public final class WorktreeTableState {
     public var showsInspector = false
     /// Bumped by the Find command; the search field takes focus whenever it changes.
     public private(set) var searchFocusRequest = 0
-    /// The search field is being edited. Mirrored from the view so a menu command that shares a key with text
-    /// editing (Cmd-Delete) can step aside.
-    public var searchFieldFocused = false
 
     @ObservationIgnored private let store: WorktreeSortStore
 

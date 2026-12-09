@@ -180,15 +180,3 @@ final class WorktreeTableKeyboardTests: XCTestCase {
         XCTAssertFalse(t.showsInspector)
     }
 }
-
-/// Review of #329: the Remove command needs to know the search field is being edited, and whether the
-/// selected row may be removed from here.
-@MainActor
-final class WorktreeTableRemoveGuardTests: XCTestCase {
-    func testSearchFieldFocusIsMirroredAndStartsOff() {
-        let t = WorktreeTableState(store: MemoryWorktreeSortStore())
-        XCTAssertFalse(t.searchFieldFocused)
-        t.searchFieldFocused = true
-        XCTAssertTrue(t.searchFieldFocused)
-    }
-}

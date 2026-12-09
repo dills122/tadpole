@@ -62,14 +62,14 @@ struct TadpoleCommands: Commands {
             Button(AppShortcuts.inspector.title) { table?.toggleInspector() }
                 .keyboardShortcut(AppShortcuts.inspector.key, modifiers: AppShortcuts.inspector.modifiers)
                 .disabled(table == nil)
-            Button(AppShortcuts.removeWorktree.title) {
+            // No key equivalent: removal is never one stray keypress away.
+            Button(AppShortcuts.removeWorktreeTitle) {
                 if let id = table?.selection { Task { await model.requestRemoveWorktree(worktreeId: id) } }
             }
-            .keyboardShortcut(AppShortcuts.removeWorktree.key, modifiers: AppShortcuts.removeWorktree.modifiers)
             .disabled(!AppShortcuts.removeWorktreeEnabled(
                 selectedRowRemovable: table?.selectedRow.map { $0.removeBlockedReason == nil } ?? false,
                 removeFlowOpen: model.removeFlow.isOpen, cleanupSheetOpen: model.cleanupSheetOpen,
-                repoDialogOpen: model.repoDialog.isOpen, searchFieldFocused: table?.searchFieldFocused ?? false))
+                repoDialogOpen: model.repoDialog.isOpen))
         }
         CommandMenu("Go") {
             ForEach(MainSection.sidebar.filter { $0 != .settings }) { section in

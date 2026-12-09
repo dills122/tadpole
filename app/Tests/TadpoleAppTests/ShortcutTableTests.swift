@@ -19,8 +19,6 @@ final class ShortcutTableTests: XCTestCase {
         XCTAssertEqual(try find(.find).modifiers, .command)
         XCTAssertEqual(try find(.inspector).key, "i")
         XCTAssertEqual(try find(.inspector).modifiers, [.command, .option])
-        XCTAssertEqual(try find(.removeWorktree).key, .delete)
-        XCTAssertEqual(try find(.removeWorktree).modifiers, .command)
     }
 
     func testNoTwoCommandsShareAShortcutAndNoneIsForForceRemove() {
@@ -29,8 +27,9 @@ final class ShortcutTableTests: XCTestCase {
         XCTAssertFalse(AppShortcuts.all.contains { $0.title.lowercased().contains("force") }, "force remove has no shortcut")
     }
 
-    func testTheRemoveShortcutOnlyOpensAReviewSoItsTitleSaysSo() throws {
-        XCTAssertEqual(try find(.removeWorktree).title, "Remove Worktree…")
+    func testRemoveWorktreeHasNoShortcutAtAll() {
+        XCTAssertFalse(AppShortcuts.all.contains { $0.title.lowercased().contains("remove") }, "removal is never one stray keypress away")
+        XCTAssertEqual(AppShortcuts.removeWorktreeTitle, "Remove Worktree…")
     }
 
     func testSectionShortcutsStayCmd1To4() {
@@ -39,22 +38,18 @@ final class ShortcutTableTests: XCTestCase {
     }
 }
 
-/// Review of #329: a menu command bypasses the window's modal sheet and Cmd-Delete is also text editing, so
-/// Remove Worktree… is off whenever a dialog is open, while the search field is being edited, and for a
-/// worktree the row menu would not let be removed (missing folder, offline disk).
+/// The Remove Worktree… menu item (no key equivalent) is off unless a removable row is selected and no dialog is open.
 final class RemoveCommandStateTests: XCTestCase {
-    func enabled(removable: Bool = true, flow: Bool = false, cleanup: Bool = false, dialog: Bool = false, searching: Bool = false) -> Bool {
+    func enabled(removable: Bool = true, flow: Bool = false, cleanup: Bool = false, dialog: Bool = false) -> Bool {
         AppShortcuts.removeWorktreeEnabled(
-            selectedRowRemovable: removable, removeFlowOpen: flow, cleanupSheetOpen: cleanup, repoDialogOpen: dialog,
-            searchFieldFocused: searching)
+            selectedRowRemovable: removable, removeFlowOpen: flow, cleanupSheetOpen: cleanup, repoDialogOpen: dialog)
     }
 
-    func testOnlyForARemovableSelectionWithNothingElseGoingOn() {
+    func testOnlyForARemovableSelectionWithNoDialogOpen() {
         XCTAssertTrue(enabled())
         XCTAssertFalse(enabled(removable: false), "no selection, or a missing or offline worktree")
         XCTAssertFalse(enabled(flow: true))
         XCTAssertFalse(enabled(cleanup: true))
         XCTAssertFalse(enabled(dialog: true), "the Enroll or Pause dialog is open")
-        XCTAssertFalse(enabled(searching: true), "Cmd-Delete belongs to the text field while it is edited")
     }
 }

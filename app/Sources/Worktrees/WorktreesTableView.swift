@@ -76,12 +76,6 @@ public struct WorktreesTable: View {
             // The Find command (Cmd-F) asks for the search field; each request is a new value.
             Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
                 .onChange(of: table.searchFocusRequest) { _, _ in searchFocused = true }
-                .onChange(of: searchFocused) { _, now in table.searchFieldFocused = now }
-                // The mirror follows the view as well as the focus: it is rewritten when the view comes back or
-                // is given another table, and cleared when the view goes away without a focus change.
-                .onAppear { table.searchFieldFocused = searchFocused }
-                .onChange(of: ObjectIdentifier(table)) { _, _ in table.searchFieldFocused = searchFocused }
-                .onDisappear { table.searchFieldFocused = false }
             if let loadError {
                 InlineBanner(tone: .caution, message: "Could not refresh: \(loadError)")
             }
