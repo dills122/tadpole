@@ -76,10 +76,14 @@ jobs:
             # commit: the newest `rust` and `swift` check runs must be success or skipped (a commit
             # whose macOS jobs were starved, superseded or timed out has them cancelled: INFRA, not
             # a pass). scripts/ci-mac-gate.sh; docs/ci.md, "The two verdicts".
-            if ! mac_gate="$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
-              --jq '.check_runs[] | select(.app.slug == "github-actions") | [.name, .id, (.conclusion // "none")] | @tsv' |
-              scripts/ci-mac-gate.sh)"; then
-              echo "::error::The macOS tests have not passed on the tagged commit: $(printf '%s' "$mac_gate" | tr '\n' ',' ). Start CI again on it (gh workflow run ci.yml --ref main), then tag again."
+            # Fetch first and fail closed: a failed API call must not look like "nothing wrong".
+            mac_rows="$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
+              --jq '.check_runs[] | select(.app.slug == "github-actions") | [.name, .id, (.conclusion // "none")] | @tsv')" || {
+              echo "::error::Could not read the check runs of the tagged commit; refusing to release."
+              exit 1
+            }
+            if ! mac_gate="$(printf '%s\n' "$mac_rows" | scripts/ci-mac-gate.sh)"; then
+              echo "::error::The macOS tests have not passed on the tagged commit: $(printf '%s' "$mac_gate" | tr '\n' ','). Start CI again on it (gh workflow run ci.yml --ref main), then tag again."
               exit 1
             fi
             release=true
