@@ -748,6 +748,8 @@ Each decision shows what the four reviewers said, where they disagree, and the r
 
 ## VFS status (Track V), 2026-12-06 (later)
 
+> **Parked, not scheduled (owner, 2026-12-08, [brief](../brief.md#2026-12-08-owner-decisions-2026-12-08-cleanup-default-t2c-rust-vfs-ci-old-branches-design-record-e7-brand-signing-ui-wording), [#192](https://github.com/dills122/tadpole/issues/192)).** Track V and Gate 2 have no scheduled work. The status below is the 2026-12-06 record.
+
 Added 2026-12-06; earlier mentions of Track V in this document ("experiment, paused", U4) are superseded by this section and stay as written. Sources: the committed [V.1 results](../gates/vfs-v1.md) and [vfs/DIAGNOSIS.md](../../vfs/DIAGNOSIS.md); the diagnose run [S91] (raw files outside Git, so [measured] by that run but not re-checkable from the repository); two independent final reviews [S90]; the owner's approval of the corrected plan [S89], recorded in the [brief](../brief.md#2026-12-06-v1-corrected-run-plan-and-decision-rule). Reviewer figures are labelled as theirs.
 
 ### Where V.1 stands

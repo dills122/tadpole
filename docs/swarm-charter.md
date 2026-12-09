@@ -5,7 +5,7 @@
 ## 1. Scope and pause points
 
 - The swarm implements the remaining phases of backlog v2 and may start any item whose dependencies are merged.
-- **The swarm pauses and reports to the owner, then waits, at Gate 1, Gate 2 (the VFS promotion decision) and Gate 5.** Pause means: spawn no new item that depends on the gate; let in-flight items finish review; merge only items that are independent of the gate and already approved; send the gate report; do nothing further until the owner replies in writing. Silence is not approval.
+- **The swarm pauses and reports to the owner, then waits, at Gate 1, Gate 2 (the VFS promotion decision) and Gate 5.** *(2026-12-08: Gate 2 is parked, not scheduled, so there is no Gate 2 pause until the owner restarts the VFS track; the rule is kept for that case.)* Pause means: spawn no new item that depends on the gate; let in-flight items finish review; merge only items that are independent of the gate and already approved; send the gate report; do nothing further until the owner replies in writing. Silence is not approval.
 - Work that does not depend on a gate may continue until it runs out (for example daemon, app and guidance items before Gate 1). It never changes what a gate measures.
 - **Done** = Gate 5 passed plus a pilot-ready build (an unsigned, installable package with launchd agent and login item, upgrade and uninstall). Done does not include signing, notarization, publishing, the real-workflow pilot (6.3) or the scale ladder.
 

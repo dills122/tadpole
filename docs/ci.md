@@ -308,6 +308,8 @@ The 40 PRs sort into: 4 docs-only (no macOS job), 5 rust only, 3 swift only, 28 
 
 Sensitivity, not implemented: most "both" results outside the code paths come from `docs/` data files (evidence data, spike scripts) and `vfs/`, which the strict rule treats as unrecognised. If unread `docs/` files and `vfs/` carried no gate, 6 more PRs would skip macOS entirely, and the PR-run saving against the current rule would be 40% of jobs and 28% of minutes (142 of 508). That needs the owner's call, because a docs file can be read through a path built at run time, which the search cannot see.
 
+**Decided 2026-12-08 (owner, [brief](brief.md#2026-12-08-owner-decisions-2026-12-08-cleanup-default-t2c-rust-vfs-ci-old-branches-design-record-e7-brand-signing-ui-wording), [#190](https://github.com/dills122/tadpole/issues/190)): keep the strict rule.** `docs/` data files and `vfs/` stay unrecognised and fail closed. The sensitivity above is not implemented and is not planned.
+
 Not modeled: once PR #97 lands, the `swift` job also builds the daemon with cargo, so it will be longer than 1.4 min and the `swift` gate will be worth more.
 
 ## Concurrency and limits

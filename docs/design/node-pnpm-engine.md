@@ -161,6 +161,8 @@ NA1 and NB1 can run together now (disjoint paths). Nothing else starts without N
 
 ## 7. Open owner questions
 
+> **Decided 2026-12-08 (owner, [brief](../brief.md#2026-12-08-owner-decisions-2026-12-08-cleanup-default-t2c-rust-vfs-ci-old-branches-design-record-e7-brand-signing-ui-wording), [#189](https://github.com/dills122/tadpole/issues/189)): Q1 to Q7 are moot.** NB1 ran and was NO-GO and the pnpm engine is on hold ([brief](../brief.md#2026-12-08-node-dependencies-no-own-package-manager-seed-clone-chosen-pnpm-engine-on-hold)), so none of these needs an answer now. They are kept as written and would be asked again if the engine is restarted. Q6 (default off, opt-in marker) matches what Tier B built.
+
 | # | Question | Recommendation |
 |---|---|---|
 | **Q1** | Run NB1 (it needs one network fetch per repository per image, as the owner's [S93](../sources.md) allowance and Gate 1c's approval O5 allowed)? | Yes |

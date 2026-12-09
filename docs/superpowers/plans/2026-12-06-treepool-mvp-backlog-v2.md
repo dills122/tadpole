@@ -31,6 +31,8 @@ Recorded in the [brief](../../brief.md) [S87] and the tech design's [Decided 202
 11. Gate 1 numbers: see [Gate 1](#3-gate-1-fixed-pass-lines).
 12. The owner confirms the final census list. The owner also confirmed (decided 2026-12-06 [S88]) that the listed repositories may be cloned into disposable temp directories: copies only, nothing from the list enters Git.
 
+**Update 2026-12-08 (owner, [brief](../../brief.md#2026-12-08-owner-decisions-2026-12-08-cleanup-default-t2c-rust-vfs-ci-old-branches-design-record-e7-brand-signing-ui-wording), [#192](https://github.com/dills122/tadpole/issues/192)): the VFS track (V.1 to V.6) and Gate 2 are parked, not scheduled.** No Track V item is queued, there is no Gate 2 pause, and no Gate 2 record will be written unless the owner restarts the track. Everything below about Track V, V.1 to V.6 and Gate 2 is kept as the 2026-12-06 record and reads as history, not as a plan. Gate 1 and Gate 5 pauses are unchanged.
+
 **Swarm scope (owner, 2026-12-06).** The swarm may implement the remaining phases, **pausing and reporting to the owner at Gate 1, Gate 2 (VFS promotion decision) and Gate 5**. At most 6 concurrent workers. No heartbeat: the orchestrator is woken by worker reports. **Done** = Gate 5 passed plus a pilot-ready build (packaging and notarization wait on Q4; the pilot 6.3 needs the owner's machine and agents and is a human-involved step).
 
 ---
@@ -75,7 +77,7 @@ Recorded in the [brief](../../brief.md) [S87] and the tech design's [Decided 202
 | 2.7 Adoption engine | **Open** | Reworked as 2.7r |
 | 2.8 Restart recovery | **Open** | |
 | 2.9 Release and remove-from-app | **Open** | |
-| Gate 2 | **Open** | |
+| Gate 2 | **Parked, not scheduled** (owner 2026-12-08; was Open) | |
 | 3.1 App skeleton and client | Merged #18 | |
 | 3.2 All repositories view | Merged #24 | Wiring #28 |
 | 3.3 Repository and worktree view | Merged #30 | |
@@ -91,8 +93,8 @@ Recorded in the [brief](../../brief.md) [S87] and the tech design's [Decided 202
 | Gate 5 | **Open** | |
 | 6.1 to 6.5 Release | **Open** | 6.1 split in v2 |
 | V.0 Mount mechanism study | Merged #16 | Sources and owner answers #21 [S86] |
-| V.1 Read-only passthrough, 10-worktree measurement | **Open** | Targets merged #22. Passthrough server and harness on `origin/ao/nfs-loopback-v1/passthrough`, no PR. Blocked until the owner confirms D5. **Now:** server and harness merged #42; first run aborted and invalid, results write-up merged #43; diagnosis (descriptor limit, tracker patch, `--diagnose`) merged #46; the owner approved a corrected plan 2026-12-06 [S89]; the fixes PR and the owner's corrected run are **queued**, no corrected number exists. See [VFS status](../../design/tech-design.md#vfs-status) |
-| V.2 to V.6 | **Open** | |
+| V.1 Read-only passthrough, 10-worktree measurement | **Parked, not scheduled** (owner 2026-12-08; was Open) | Targets merged #22. Passthrough server and harness on `origin/ao/nfs-loopback-v1/passthrough`, no PR. Blocked until the owner confirms D5. **Now:** server and harness merged #42; first run aborted and invalid, results write-up merged #43; diagnosis (descriptor limit, tracker patch, `--diagnose`) merged #46; the owner approved a corrected plan 2026-12-06 [S89]; the fixes PR and the owner's corrected run are **queued**, no corrected number exists. See [VFS status](../../design/tech-design.md#vfs-status) |
+| V.2 to V.6 | **Parked, not scheduled** (owner 2026-12-08; was Open) | |
 
 <a id="status-later"></a>
 
@@ -180,7 +182,7 @@ Written 2026-12-08, when the owner paused for the night. Checked against `gh pr 
 | 1.12 Build-heavy scenario (S6) | **Merged** #59 | G1b is #107 |
 | Gate 1 | **Run, does not pass as written** (record #95, G1b #107) | Line 2 MISS, line 4 MISS; the owner accepted proceeding with both recorded ([brief](../../brief.md#2026-12-07-gate-1-owner-answers-and-tier-b-scoped-as-an-mvp-item), [S94]). Supersedes "Open". No pass line changed |
 | 2.4, 2.5, 2.6, 2.7r, 2.8, 2.9 | **Merged** #56, #68 (and #99), #83, #113, #124, #126 | 2.2b RPC wiring #69; DAEMON-1 #101 |
-| Gate 2 (VFS promotion) | **Open**, owner's | V.1 corrected run #63, V.2 prototype #64 are the inputs; no Gate 2 record |
+| Gate 2 (VFS promotion) | **Parked, not scheduled** (owner 2026-12-08; was Open, owner's) | V.1 corrected run #63, V.2 prototype #64 are the inputs; no Gate 2 record |
 | 3.4, 3.5 | **Merged** #84, #130 | APP-2 #97, ALPHA-APP #78 |
 | 4.1 to 4.6 | **Merged** #98, #121, #82, #81, #110, #122 | 4.1 is SPACE-1 |
 | 5.1 to 5.5 | **Merged** #123, #125, #128, #127, #129 | 5.2 bulk, 5.3 force, 5.4 collection. Wired into the daemon by WIRE-1 #131 and into the menu bar by APP-WIRE-2 #133 |
@@ -460,6 +462,8 @@ Fixed by the owner on 2026-12-06 [S87], before any run. They are not changed aft
 ## 4. Gate 2 and Gate 5 (retained from v1)
 
 ### Gate 2 · VFS promotion decision (retained)
+
+> **Parked, not scheduled (owner, 2026-12-08).** The text below is the 2026-12-06 plan, kept. Nothing in it is scheduled; the pause rule applies only if the owner restarts Track V.
 Track V results are compared with the clone arm on S3, S4, S5, S8 and S12 at 10 worktrees. The decision, in `docs/gates/gate-2.md`: clone stays primary or VFS becomes primary. The rest of the backlog then adjusts only the items marked **[backend-dependent]** (4.1, 5.4, 6.4). The four promotion tests of the MVP design apply, with the editor-scan multiple 1.5× plus an absolute floor (decision 8; the floor is 250 ms, decided 2026-12-06 [S88], recorded in the [brief](../../brief.md) entry "owner approvals" and not in the V.1 targets file; earlier text, superseded: "the floor value is set in the V.1 targets file before the V.1 run"). **Pause rule:** when V.6 and 2.9 are merged, the orchestrator writes the comparison and **pauses for the owner's decision**. Until then backend-dependent items proceed on the clone arm and are adjusted afterwards.
 
 ### Gate 5 (retained)

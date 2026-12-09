@@ -275,6 +275,8 @@ Scenarios S1–S6 and S8 (creation, re-share) pass on the clone arm. Record the 
 - **Depends on:** 2.7.
 
 ### Gate 2 · VFS promotion decision
+
+> **Parked, not scheduled (owner, 2026-12-08, [brief](../../brief.md#2026-12-08-owner-decisions-2026-12-08-cleanup-default-t2c-rust-vfs-ci-old-branches-design-record-e7-brand-signing-ui-wording)).** This file is superseded by backlog v2; the note is added so the section does not read as scheduled.
 Track V results are compared with the clone arm on S3, S4, S5, S8 and S12 at 10 worktrees. Decision in `docs/gates/gate-2.md`: clone stays primary or VFS becomes primary. The rest of the backlog then adjusts only the items marked **[backend-dependent]**.
 
 ---
@@ -377,6 +379,8 @@ Publish supported routes, known limits and the clone re-sharing limit. Block rel
 ---
 
 ## Track V · VFS (parallel, no MVP dependency)
+
+> **Parked, not scheduled (owner, 2026-12-08, [brief](../../brief.md#2026-12-08-owner-decisions-2026-12-08-cleanup-default-t2c-rust-vfs-ci-old-branches-design-record-e7-brand-signing-ui-wording)).** No Track V item is scheduled.
 
 All work lives under `vfs/`. Each item writes its numbers to `docs/gates/`.
 
