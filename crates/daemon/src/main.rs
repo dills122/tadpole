@@ -19,6 +19,7 @@ mod reconcile;
 mod recovery;
 #[allow(dead_code)] // Wired into the server by item 2.2; handlers use more of it over time.
 mod registry;
+mod removal_journal;
 mod remove;
 mod server;
 #[allow(dead_code)] // The admission call site lands with the create path; tests use it.

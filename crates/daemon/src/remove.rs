@@ -131,6 +131,8 @@ use tadpole_core::git::{
 };
 use tadpole_core::types::CommitId;
 
+use crate::removal_journal::Entry;
+
 /// How many paths of each kind a preview names. The total is always exact.
 const SHOWN: usize = 50;
 
@@ -462,14 +464,27 @@ impl<'a> Remover<'a> {
         }
 
         let branch = branch_ref(worktree);
-        if let Err(detail) = self.git_remove(req.repo_dir, &worktree.path) {
+        // Journal before acting (tenet 3): no line on disk, no removal.
+        let entry = match Entry::begin(&self.git, req.repo_dir, "remove") {
+            Ok(entry) => entry,
+            Err(detail) => {
+                return Outcome::Failed {
+                    detail,
+                    still_registered: None,
+                };
+            }
+        };
+        let git_result = self.git_remove(req.repo_dir, &worktree.path);
+        // Plain Git is the oracle: believe the listing, not the exit code.
+        let registered = self.is_registered(req.repo_dir, &worktree.path);
+        entry.settle(registered);
+        if let Err(detail) = git_result {
             return Outcome::Failed {
                 detail,
-                still_registered: self.is_registered(req.repo_dir, &worktree.path),
+                still_registered: registered,
             };
         }
-        // Plain Git is the oracle: believe the listing, not the exit code.
-        match self.is_registered(req.repo_dir, &worktree.path) {
+        match registered {
             Some(false) => {}
             Some(true) => {
                 return Outcome::Failed {
@@ -1489,6 +1504,80 @@ mod tests {
         let err = r.git_remove(&main, &wt).unwrap_err();
         assert!(!err.is_empty());
         assert!(wt.join("late.txt").exists() && registered(&fx, &main, &wt));
+    }
+
+    // ---- the removal journal (issue #373) --------------------------------------
+
+    /// `(op id, step, state)` of every line in the repository's removal journal.
+    fn removal_journal(repo: &Path) -> Vec<(String, String, String)> {
+        let path = repo.join(".git/tadpole/removals.log");
+        match fs::read_to_string(path) {
+            Ok(text) => text
+                .lines()
+                .map(|l| {
+                    let f: Vec<&str> = l.split('\t').collect();
+                    assert_eq!(f.len(), 3, "journal line {l:?}");
+                    (f[0].to_owned(), f[1].to_owned(), f[2].to_owned())
+                })
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_removal_is_journaled_as_intent_then_done() {
+        let fx = Fx::new();
+        let (main, wt) = fx.merged();
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let out = confirm_and_remove(&r, &req(&main, &wt));
+        assert!(matches!(out, Outcome::Removed(_)), "{out:?}");
+
+        let lines = removal_journal(&main);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0].0, lines[1].0, "one operation id: {lines:?}");
+        assert_eq!(
+            (lines[0].1.as_str(), lines[0].2.as_str()),
+            ("remove", "intent")
+        );
+        assert_eq!(
+            (lines[1].1.as_str(), lines[1].2.as_str()),
+            ("remove", "done")
+        );
+    }
+
+    #[test]
+    fn a_refused_removal_writes_no_journal() {
+        let fx = Fx::new();
+        let (main, wt) = fx.merged();
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+        let confirm = ready_confirmation(&r, &rq);
+        fs::write(wt.join("late.txt"), "arrived after the preview\n").unwrap();
+        assert!(!matches!(r.remove(&rq, &confirm), Outcome::Removed(_)));
+        assert!(wt.exists() && registered(&fx, &main, &wt));
+        assert!(removal_journal(&main).is_empty());
+    }
+
+    #[test]
+    fn nothing_is_removed_when_the_journal_cannot_be_written() {
+        let fx = Fx::new();
+        let (main, wt) = fx.merged();
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+        let confirm = ready_confirmation(&r, &rq);
+        // A directory where the journal file should be: it cannot be opened for appending.
+        fs::create_dir_all(main.join(".git/tadpole/removals.log")).unwrap();
+
+        match r.remove(&rq, &confirm) {
+            Outcome::Failed { detail, .. } => {
+                assert!(detail.contains("nothing was removed"), "{detail}")
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+        assert!(wt.exists() && registered(&fx, &main, &wt));
     }
 
     // ---- the one path that removes ---------------------------------------------

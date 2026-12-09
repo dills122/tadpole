@@ -173,7 +173,7 @@ sequenceDiagram
 4. Unknown is never Ready; age alone is never Ready.
 5. Ignored files are deleted by removal; they are listed in the preview and only credential-looking names (`.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`) hold a removal back. Whether other ignored data should block is an open owner policy question (stated in `remove.rs`).
 6. The branch is never deleted.
-7. Removal is **not journaled**. The crash-safety journal is the creation engine's (piece 04); the removal path relies on Git's own atomic `worktree remove` and on the next reconcile to observe the result. [verified: no journal use in `remove.rs`, `cleanup.rs`, `force.rs`, `server/removal.rs`]
+7. **Removal is journaled before it acts** (issue #373, tenet 3). Normal and force removal each append an `Intent` line (`remove` or `force-remove`) to `<common>/tadpole/removals.log`, flushed with `F_FULLFSYNC` like the creation journal, before the destructive Git call. If the line cannot be written, nothing is removed and the outcome is `Failed`. After the call, Git's own worktree listing closes the line: gone is `Done`, still listed is `Undone`, an unreadable listing leaves the `Intent` open as "unfinished". The file is separate from `journal.log` so creation recovery never sees a removal. There is still no undo or trash: the journal records that a removal was started and how it ended; it does not restore anything. Lines carry the operation id, step and state only, not the path. `crates/daemon/src/removal_journal.rs`. [verified: tests in `remove.rs`, `force.rs`, `removal_journal.rs`]
 
 ## Failure behaviour
 
@@ -187,7 +187,7 @@ sequenceDiagram
 
 ## Not built yet
 
-- Journaled or undoable removal; trash or archive of removed worktrees.
+- Undoable removal; trash or archive of removed worktrees. (Removal is journaled since #373, but the journal is a record, not an undo.)
 - Space-based admission at creation (policy exists, no call site).
 - Streaming progress for long cleanups; per-item reclaimed bytes for cleanup.
 - Bulk force removal (by design never).
