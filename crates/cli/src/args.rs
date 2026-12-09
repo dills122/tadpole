@@ -15,6 +15,13 @@ commands:
   resume [<repo>]      Start again after a pause.
   status               Show the service, volumes, coverage and anything needing attention.
   inventory [<repo>]   List repositories and their worktrees.
+  settings [get [<repo>]]
+                       Show the app settings, the per-repository overrides and, with <repo>, what
+                       applies to it. Reads only.
+  settings set inactivity_days <days|default> [--repo <repo>]
+                       Change after how many days without activity a worktree counts as idle
+                       (default: 14). With --repo it is that repository's own number; `default`
+                       gives it the app default back. Changes nothing else.
   space [<repo>]       Show what each worktree uses on disk and what removing it could free
                        (an estimate). Reads only; changes nothing.
   remove <path|id> [--yes]
@@ -176,6 +183,16 @@ pub enum Command {
     Inventory {
         repo: Option<String>,
     },
+    /// `settings [get [<repo>]]`.
+    Settings {
+        repo: Option<String>,
+    },
+    /// `settings set <key> <value> [--repo <repo>]`.
+    SettingsSet {
+        key: String,
+        value: String,
+        repo: Option<String>,
+    },
     Space {
         repo: Option<String>,
     },
@@ -227,6 +244,34 @@ pub struct Invocation {
     pub command: Command,
 }
 
+/// Check a `settings set` line before anything is sent. Only `inactivity_days` can be set
+/// here: a whole number of days, at least 1; `default` clears a repository's own number.
+fn settings_value(key: &str, value: &str, for_repo: bool) -> Result<(), CliError> {
+    if key != "inactivity_days" {
+        return Err(CliError::Usage(format!(
+            "`{key}` cannot be set here. The setting you can change is `inactivity_days`."
+        )));
+    }
+    if value == "default" {
+        return if for_repo {
+            Ok(())
+        } else {
+            Err(CliError::Usage(
+                "`default` only applies with --repo <repo> (it gives the repository back the app default). Give a number of days.".into(),
+            ))
+        };
+    }
+    // The cleanup policy ignores anything above this (it falls back to its default), so a
+    // larger number would be accepted, stored and then silently not used.
+    const MAX_DAYS: u32 = tadpole_core::classify::activity::MAX_INACTIVITY_DAYS;
+    match value.parse::<u32>() {
+        Ok(n) if (1..=MAX_DAYS).contains(&n) => Ok(()),
+        _ => Err(CliError::Usage(format!(
+            "`inactivity_days` is a whole number of days from 1 to {MAX_DAYS} (or `default` with --repo). Got `{value}`."
+        ))),
+    }
+}
+
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliError> {
     let mut json = false;
     let mut socket = None;
@@ -236,6 +281,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
     let mut shim = None;
     let mut daemon = None;
     let mut shim_dir = None;
+    let mut repo_opt = None;
     let mut purge = false;
     let mut yes = false;
     let mut help = false;
@@ -257,7 +303,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             }
             "--purge" => purge = true,
             "--yes" | "-y" => yes = true,
-            "--dir" | "--shim" | "--daemon" | "--shim-dir" => {
+            "--dir" | "--shim" | "--daemon" | "--shim-dir" | "--repo" => {
                 let v = args
                     .next()
                     .ok_or_else(|| CliError::Usage(format!("{arg} needs a value.")))?;
@@ -265,6 +311,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                     "--dir" => dir = Some(v),
                     "--shim" => shim = Some(v),
                     "--daemon" => daemon = Some(v),
+                    "--repo" => repo_opt = Some(v),
                     _ => shim_dir = Some(v),
                 }
             }
@@ -299,6 +346,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             ("--shim", shim.is_some()),
             ("--daemon", daemon.is_some()),
             ("--shim-dir", shim_dir.is_some()),
+            ("--repo", repo_opt.is_some()),
             ("--purge", purge),
             ("--yes", yes),
         ];
@@ -375,6 +423,35 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 repo: one_optional(&rest)?,
             }))
         }
+        "settings" => match rest.as_slice() {
+            [] => {
+                only(&[])?;
+                Ok(make(Command::Settings { repo: None }))
+            }
+            [sub] if sub == "get" => {
+                only(&[])?;
+                Ok(make(Command::Settings { repo: None }))
+            }
+            [sub, repo] if sub == "get" => {
+                only(&[])?;
+                Ok(make(Command::Settings {
+                    repo: Some(repo.clone()),
+                }))
+            }
+            [sub, key, value] if sub == "set" => {
+                only(&["--repo"])?;
+                settings_value(key, value, repo_opt.is_some())?;
+                Ok(make(Command::SettingsSet {
+                    key: key.clone(),
+                    value: value.clone(),
+                    repo: repo_opt.clone(),
+                }))
+            }
+            _ => Err(CliError::Usage(
+                "Use `tadpole settings`, `tadpole settings get [<repo>]` or `tadpole settings set inactivity_days <days|default> [--repo <repo>]`."
+                    .into(),
+            )),
+        },
         "space" => {
             only(&[])?;
             Ok(make(Command::Space {

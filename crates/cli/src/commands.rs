@@ -523,6 +523,69 @@ pub fn inventory(client: &Client, reference: Option<&str>) -> Result<Output, Cli
     ))
 }
 
+/// `tadpole settings [get [<repo>]]`. Reads only.
+pub fn settings(client: &Client, reference: Option<&str>) -> Result<Output, CliError> {
+    let repo = match reference {
+        Some(_) => Some(resolve_repo(client, reference)?),
+        None => None,
+    };
+    let params = match &repo {
+        Some(r) => json!({ "repo_id": str_of(r, "id") }),
+        None => json!({}),
+    };
+    let result = client.call("settings.get", params)?;
+    let text = render::settings(&result, repo.as_ref());
+    Ok(Output::ok(result, text))
+}
+
+/// `tadpole settings set inactivity_days <days|default> [--repo <repo>]`. The line was
+/// checked when it was parsed; the service checks it again.
+pub fn settings_set(
+    client: &Client,
+    key: &str,
+    value: &str,
+    reference: Option<&str>,
+) -> Result<Output, CliError> {
+    debug_assert_eq!(key, "inactivity_days");
+    let days: Value = if value == "default" {
+        Value::Null
+    } else {
+        json!(value.parse::<u64>().map_err(|_| {
+            CliError::Usage(format!(
+                "`inactivity_days` needs a whole number, got `{value}`."
+            ))
+        })?)
+    };
+    let (params, said) = match reference {
+        Some(_) => {
+            let repo = resolve_repo(client, reference)?;
+            let said = match days.as_u64() {
+                Some(d) => format!(
+                    "{} now uses its own {d} days of inactivity.",
+                    str_of(&repo, "display_name")
+                ),
+                None => format!(
+                    "{} uses the app default again.",
+                    str_of(&repo, "display_name")
+                ),
+            };
+            (
+                json!({"repo_override": {"repo_id": str_of(&repo, "id"), "inactivity_days": days}}),
+                said,
+            )
+        }
+        None => (
+            json!({"app": {"inactivity_days": days}}),
+            format!(
+                "The app default is now {} days of inactivity.",
+                days.as_u64().unwrap_or_default()
+            ),
+        ),
+    };
+    let result = client.call("settings.set", params)?;
+    Ok(Output::ok(result, said))
+}
+
 /// The worktree a person means by `target`: its id, or its folder (the worktree's own root,
 /// never a folder inside it). From `worktrees.list`.
 fn find_worktree(client: &Client, target: &str) -> Result<Value, CliError> {

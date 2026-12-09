@@ -502,6 +502,90 @@ pub fn inventory(
     blocks.join("\n\n")
 }
 
+/// `tadpole settings`: the app settings, every repository's own override and, for one
+/// repository, what applies to it and why.
+pub fn settings(result: &Value, repo: Option<&Value>) -> String {
+    let app = result.get("app").cloned().unwrap_or(Value::Null);
+    let yes_no = |v: Option<bool>| match v {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "unknown",
+    };
+    let days = |v: Option<&Value>| {
+        v.and_then(Value::as_u64)
+            .map_or("unknown".to_string(), |d| format!("{d} day{}", plural(d)))
+    };
+    let notes = app.get("notifications").cloned().unwrap_or(Value::Null);
+    let mut lines = vec![
+        "App settings".to_string(),
+        format!("  inactivity: {}", days(app.get("inactivity_days"))),
+        format!(
+            "  launch at login: {}",
+            yes_no(app.get("launch_at_login").and_then(Value::as_bool))
+        ),
+        format!(
+            "  notifications: attention {}, cleanup {}",
+            yes_no(notes.get("attention").and_then(Value::as_bool)),
+            yes_no(notes.get("cleanup").and_then(Value::as_bool))
+        ),
+        format!(
+            "  low space: {}",
+            words(s(app.get("low_space").unwrap_or(&Value::Null), "mode"))
+        ),
+    ];
+    let overrides = result
+        .get("repo_overrides")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if !overrides.is_empty() {
+        lines.push("Repository overrides".into());
+        for o in &overrides {
+            let mut parts = Vec::new();
+            if let Some(d) = o.get("inactivity_days").filter(|v| !v.is_null()) {
+                parts.push(days(Some(d)));
+            }
+            if let Some(m) = o.get("merge_target").and_then(Value::as_str) {
+                parts.push(format!("merge target {m}"));
+            }
+            lines.push(format!("  {}: {}", s(o, "repo_id"), parts.join(", ")));
+        }
+    }
+    if let Some(repo) = repo {
+        let resolved = result.get("resolved").cloned().unwrap_or(Value::Null);
+        let inact = resolved
+            .get("inactivity_days")
+            .cloned()
+            .unwrap_or(Value::Null);
+        lines.push(format!(
+            "Settings for {} ({})",
+            s(repo, "display_name"),
+            s(repo, "id")
+        ));
+        let own = inact.get("repo_override").filter(|v| !v.is_null());
+        lines.push(format!(
+            "  inactivity applies: {} ({})",
+            days(inact.get("effective")),
+            if own.is_some() {
+                format!(
+                    "this repository's own setting; the app default is {}",
+                    days(inact.get("app_default"))
+                )
+            } else {
+                "the app default".to_string()
+            }
+        ));
+        if let Some(m) = resolved
+            .get("merge_target")
+            .and_then(|m| m.get("effective"))
+            .and_then(Value::as_str)
+        {
+            lines.push(format!("  merge target applies: {m}"));
+        }
+    }
+    lines.join("\n")
+}
+
 /// What removing a worktree could free, from its `space` object, or why that is not known.
 fn could_free_cell(w: &Value) -> String {
     match space_view(w.get("space")) {

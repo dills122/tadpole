@@ -114,6 +114,10 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
         Command::DepsStatus { path } => deps::status(path.as_deref(), std::time::SystemTime::now()),
         Command::Status => commands::status(&client),
         Command::Inventory { repo } => commands::inventory(&client, repo.as_deref()),
+        Command::Settings { repo } => commands::settings(&client, repo.as_deref()),
+        Command::SettingsSet { key, value, repo } => {
+            commands::settings_set(&client, key, value, repo.as_deref())
+        }
         Command::Space { repo } => commands::space(&client, repo.as_deref()),
         Command::Remove { target, yes } => commands::remove(&client, target, *yes, ask_typed),
         Command::Coverage => commands::coverage(&client),
