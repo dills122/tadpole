@@ -2588,24 +2588,22 @@ fn tracking_forms_the_shim_cannot_word_exactly_are_left_to_plain_git() {
     assert_not_ours(&twin.shim, "wt", "bogus autoSetupMerge");
     // Explicit --no-track stays Git's (`--track` where Git tracks anyway is
     // taken over, issue #199; the other `--track` cases are tested below).
-    for flag in ["--no-track"] {
-        remote_case(
-            flag,
-            "repo",
-            &[
-                "worktree",
-                "add",
-                flag,
-                "-b",
-                "feat",
-                "{root}/wt",
-                "origin/main",
-            ],
+    remote_case(
+        "--no-track",
+        "repo",
+        &[
+            "worktree",
+            "add",
+            "--no-track",
+            "-b",
             "feat",
-            false,
-            none,
-        );
-    }
+            "{root}/wt",
+            "origin/main",
+        ],
+        "feat",
+        false,
+        none,
+    );
     // Leftover tracking config for the new name: Git overwrites or keeps it.
     remote_case(
         "stale branch.feat.merge",
