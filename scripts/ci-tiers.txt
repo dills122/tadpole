@@ -14,6 +14,11 @@
 #             pick-tiers), and on every push to main and nightly.
 #   extended  measurement harnesses, evidence-only suites and the heavy swarm,
 #             build and demo runs. Main pushes and nightly only, never on a PR.
+#   measure   tests whose pass or fail depends on what the runner's disk does (the free-space
+#             delta of a real image against a prediction). Nightly and manual runs only:
+#             never a PR and never a push to main, so a runner's noise cannot turn `check` on
+#             main red. Nothing is deleted or loosened; plain `cargo test` still runs them.
+#             docs/ci.md, "The measure lane".
 #
 # A test or target that is not listed runs in the fast tier (the safe direction:
 # it can only cost time). `scripts/check.sh tiers` proves that every test in the
@@ -94,6 +99,10 @@ override fast bundled_cases_are_the_fifteen_of_the_spike_in_order
 target tadpole-conformance test:prune extended
 
 target tadpole-conformance test:s2_idle_disk extended
+
+target tadpole-conformance test:snapshots fast
+override measure with_no_holder_the_freed_claim_is_confirmed
+override measure a_clone_held_outside_the_scan_makes_the_freed_claim_false_until_it_is_released
 
 target tadpole-conformance test:swarm extended
 
