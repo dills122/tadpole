@@ -1,5 +1,6 @@
 import XCTest
 import TadpoleClient
+import TadpoleRepos
 @testable import TadpoleSpace
 
 struct FakeSource: SpaceSource {
@@ -108,6 +109,14 @@ final class SpaceModelTests: XCTestCase {
         source.failing = false
         await m.refresh()
         XCTAssertNil(m.loadError)
+    }
+
+    /// #378: a failed read is said in plain words, never as the developer text of the error.
+    func testAFailedRefreshSaysItInPlainWords() async throws {
+        let (m, _, _) = try make(fail: true)
+        await m.refresh()
+        XCTAssertEqual(m.loadError, RepoActionWording.failure(ClientError.notConnected))
+        XCTAssertFalse(try XCTUnwrap(m.loadError).contains("daemon not connected"))
     }
 
     func testARefreshThatDropsAWorktreeDropsItsScan() async throws {
