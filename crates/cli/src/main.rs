@@ -18,6 +18,7 @@ mod restart;
 mod service;
 mod setup;
 mod shim;
+mod trust;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -135,6 +136,10 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
         Command::Space { repo } => commands::space(&client, repo.as_deref()),
         Command::Remove { target, yes } => commands::remove(&client, target, *yes, ask_typed),
         Command::Coverage => commands::coverage(&client),
+        Command::Trust { paths } => {
+            let env = trust::Env::real(*paths)?;
+            trust::run(&client, &env, &trust::RealTools)
+        }
         Command::Doctor { shim_dir } => {
             let path = std::env::var_os("PATH");
             let probe = restart::Probe {

@@ -45,6 +45,10 @@ commands:
                        command that removes them. Reads only; works without the service.
   doctor               Check the shim, the service and the repository markers; say what to fix.
     --shim-dir <dir>   Also check the shim installed in <dir> (default: look along PATH).
+  trust                Print the facts about this Tadpole to check or paste into an issue: version,
+                       program checksums, the shim, the app's signature checks, what it manages
+                       and its last actions. Reads only; makes no network call.
+    --paths            Also show repository paths (left out by default).
   shim install --dir <dir>
                        Copy the Tadpole git shim into <dir> as `git`, pin the real Git, and
                        print the one `export PATH=...` line for this terminal. Never touches PATH.
@@ -233,6 +237,10 @@ pub enum Command {
         yes: bool,
     },
     Coverage,
+    /// `trust [--paths]`: read-only facts report.
+    Trust {
+        paths: bool,
+    },
     Doctor {
         shim_dir: Option<String>,
     },
@@ -321,6 +329,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
     let mut apply = false;
     let mut dry_run = false;
     let mut yes = false;
+    let mut paths = false;
     let mut help = false;
     let mut version = false;
     let mut args = args.into_iter();
@@ -342,6 +351,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             "--apply" => apply = true,
             "--dry-run" => dry_run = true,
             "--yes" | "-y" => yes = true,
+            "--paths" => paths = true,
             "--dir" | "--shim" | "--daemon" | "--shim-dir" | "--repo" => {
                 let v = args
                     .next()
@@ -390,6 +400,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             ("--apply", apply),
             ("--dry-run", dry_run),
             ("--yes", yes),
+            ("--paths", paths),
         ];
         match given
             .iter()
@@ -526,6 +537,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
         }
         "status" => no_args(Command::Status, &rest),
         "coverage" => no_args(Command::Coverage, &rest),
+        "trust" => {
+            only(&["--paths"])?;
+            if !rest.is_empty() {
+                return Err(CliError::Usage("`trust` takes no arguments.".into()));
+            }
+            Ok(make(Command::Trust { paths }))
+        }
         "doctor" => {
             only(&["--shim-dir"])?;
             if !rest.is_empty() {
@@ -813,6 +831,21 @@ mod tests {
         );
         assert_eq!(p(&["coverage"]).unwrap().command, Command::Coverage);
         assert!(p(&["coverage", "x"]).is_err());
+    }
+
+    #[test]
+    fn trust_takes_only_paths() {
+        assert_eq!(
+            p(&["trust"]).unwrap().command,
+            Command::Trust { paths: false }
+        );
+        assert_eq!(
+            p(&["trust", "--paths"]).unwrap().command,
+            Command::Trust { paths: true }
+        );
+        assert!(p(&["trust", "x"]).is_err());
+        assert!(p(&["trust", "--yes"]).is_err());
+        assert!(p(&["status", "--paths"]).is_err());
     }
 
     #[test]

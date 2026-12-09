@@ -68,7 +68,7 @@ A one-command version, `scripts/audit-no-network.sh`, runs five checks (network 
 
 **How to undo it.** Today: `tadpole pause`, `tadpole release`, `tadpole service uninstall`, `tadpole app uninstall-login`, then delete the shim folder and the app; your worktrees stay as ordinary files ([guide](alpha.md#turn-it-all-off)). **A single `tadpole uninstall` is planned and is not built yet** ([#339](https://github.com/dills122/tadpole/issues/339)).
 
-**A report you can paste into an issue** (planned): `tadpole trust` will print the version, the build commit, the program checksums, the signature status, where the shim is, what it manages and the last few actions, with no repository names unless you ask ([#392](https://github.com/dills122/tadpole/issues/392)).
+**A report you can paste into an issue:** `tadpole trust` prints the version, the build commit (when the build records one), each program's checksum and whether it matches the install record, where the shim is and which Git it is pinned to, the app's signature checks (each skipped with a reason when a tool or the app is missing), whether the service is running, what Tadpole manages, and the last few actions from its journals. It only reads, never starts the service, and shows no repository names or paths unless you add `--paths`. `tadpole --json trust` prints the same facts in a fixed layout ([#392](https://github.com/dills122/tadpole/issues/392)). Not yet checked on a real signed build.
 
 ## 4. Why believe it is safe, and what is not proven
 
