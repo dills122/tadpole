@@ -93,6 +93,32 @@ printf 'fn t() { let _ = std::net::UdpSocket::bind("x"); }\n' >"$D/crates/cli/sr
 out="$("$AUDIT" "$D" 2>&1)"; rc=$?
 if [ "$rc" -eq 0 ]; then ok "test-only code is ignored"; else bad "test-only code is ignored (exit $rc)"; printf '%s\n' "$out" | sed 's/^/     /' >&2; fi
 
+# A test-only struct field ends at its comma; the production code after it is still scanned.
+D="$SB/field"; make_clean "$D"
+cat >>"$D/crates/cli/src/main.rs" <<'RS'
+struct S {
+    a: u8,
+    #[cfg(test)]
+    hook: Option<u8>,
+}
+impl S {
+    fn new() -> S {
+        S {
+            a: 1,
+            #[cfg(test)]
+            hook: Some(1),
+        }
+    }
+    fn go(&self) { let _ = std::net::TcpStream::connect("127.0.0.1:9"); }
+}
+RS
+expect_fail "rule 2: code after a test-only field is still scanned" "$D" 2
+
+# A checkout under a folder called "tests" is still scanned.
+D="$SB/tests/repo"; mkdir -p "$SB/tests"; make_clean "$D"
+printf 'fn go() { let _ = std::net::TcpStream::connect("127.0.0.1:9"); }\n' >>"$D/crates/cli/src/main.rs"
+expect_fail "rule 2: a root under a tests folder is still scanned" "$D" 2
+
 # The real repository passes today.
 out="$("$AUDIT" "$ROOT" 2>&1)"; rc=$?
 if [ "$rc" -eq 0 ]; then ok "this repository passes"; else bad "this repository passes (exit $rc)"; printf '%s\n' "$out" | sed 's/^/     /' >&2; fi

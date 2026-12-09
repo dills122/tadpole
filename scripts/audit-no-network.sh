@@ -38,8 +38,10 @@ show() { sed "s|^$ROOT/||; s|^|     |"; } # indent matches, relative to the root
 # Every shipped Rust line as file:line:text, with test files, #[cfg(test)] items and comments removed.
 shipped_rust_lines() {
     [ -d "$ROOT/crates" ] || return 0
-    find "$ROOT/crates" -name '*.rs' -path '*/src/*' \
-        ! -path '*/crates/conformance/*' ! -path '*/crates/demo/*' \
+    # Paths are matched relative to the root, so a checkout that sits under a folder called "tests"
+    # is still scanned.
+    (cd "$ROOT" && find crates -name '*.rs' -path '*/src/*' \
+        ! -path 'crates/conformance/*' ! -path 'crates/demo/*' \
         ! -path '*/tests/*' ! -name 'tests.rs' ! -name '*_tests.rs' ! -name 'testutil.rs' -print0 |
         sort -z | xargs -0 awk '
         FNR == 1 { skip = 0; pending = 0; depth = 0 }
@@ -48,13 +50,14 @@ shipped_rust_lines() {
             opens = gsub(/\{/, "{", line); closes = gsub(/\}/, "}", line)
             if (!skip && !pending && $0 ~ /^[[:space:]]*#\[cfg\(test\)\]/) { pending = 1; next }
             if (pending) {
-                if (opens == 0) { if ($0 ~ /;[[:space:]]*$/) pending = 0; next }
+                # A header with no brace ends at ";" (mod, use, type) or "," (a struct field).
+                if (opens == 0) { if ($0 ~ /[;,][[:space:]]*$/) pending = 0; next }
                 pending = 0; depth = opens - closes; skip = (depth > 0); next
             }
             if (skip) { depth += opens - closes; if (depth <= 0) skip = 0; next }
             if ($0 ~ /^[[:space:]]*\/\//) next
             print FILENAME ":" FNR ":" $0
-        }'
+        }')
 }
 
 # Same, for Swift under app/Sources (comment lines skipped).
