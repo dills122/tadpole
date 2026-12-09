@@ -25,6 +25,18 @@ refuses() { # refuses <description> <command...>: must exit non-zero
     if "$@" >/dev/null 2>&1; then bad "$d (it succeeded)"; else ok "$d"; fi
 }
 
+# refuses_fast <description> <command...>: must exit non-zero, and must not hang (a watchdog kills
+# it after about five seconds; the time is not asserted, only that it ended).
+refuses_fast() {
+    local d="$1" pid i rc; shift
+    "$@" >/dev/null 2>&1 &
+    pid=$!
+    for i in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; bad "$d (it hung)"; return; fi
+    wait "$pid"; rc=$?
+    if [ "$rc" = 2 ]; then ok "$d"; else bad "$d (exit $rc, want 2)"; fi
+}
+
 # A scratch copy of just the manifests, with empty sources so cargo can read them.
 mktree() { # mktree <dir>
     local t="$1" c
@@ -88,6 +100,9 @@ refuses "a tag that is not a version is refused" "$SET" --root "$T3" --tag vlate
 refuses "a tag with a space is refused" "$SET" --root "$T3" --tag "v0.1.0 x"
 refuses "an empty version is refused" "$SET" --root "$T3" --version ""
 refuses "two version sources are refused" "$SET" --root "$T3" --tag v1.0.0 --version 1.0.0
+refuses_fast "--tag with no value is refused" "$SET" --root "$T3" --tag
+refuses_fast "--version with no value is refused" "$SET" --root "$T3" --version
+refuses_fast "--root with no value is refused" "$SET" --root
 refuses "a directory with no workspace is refused" "$SET" --root "$D" --print
 eq "refusals wrote nothing" "$(cat "$T3/Cargo.toml" "$T3/Cargo.lock")" "$BEFORE"
 

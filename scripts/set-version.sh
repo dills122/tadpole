@@ -32,9 +32,15 @@ VERSION=""
 SOURCES=0
 while [ $# -gt 0 ]; do
     case "$1" in
-        --tag) TAG="${2-}"; SOURCES=$((SOURCES + 1)); shift 2 || true ;;
-        --version) VERSION="${2-}"; SOURCES=$((SOURCES + 1)); shift 2 || true ;;
-        --root) ROOT="${2-}"; shift 2 || true ;;
+        --tag | --version | --root)
+            [ $# -ge 2 ] || { echo "set-version: $1 needs a value (try --help)" >&2; exit 2; }
+            case "$1" in
+                --tag) TAG="$2"; SOURCES=$((SOURCES + 1)) ;;
+                --version) VERSION="$2"; SOURCES=$((SOURCES + 1)) ;;
+                --root) ROOT="$2" ;;
+            esac
+            shift 2
+            ;;
         --print) MODE=print; shift ;;
         --check) MODE=check; shift ;;
         -h | --help) sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
