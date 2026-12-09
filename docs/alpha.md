@@ -2,6 +2,8 @@
 
 2026-12-06, updated 2026-12-07 (UX-1, UX-2) and 2026-12-08 (known gaps checked against `main` at `607f9db`, [#186](https://github.com/dills122/tadpole/issues/186)) · for the owner · item ALPHA-E2E of the [alpha lane](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md) · evidence, the gap list and a real run of every command below: [alpha-e2e evidence](gates/evidence/alpha-e2e.md) <!-- legacy-name: the link target is a historical file whose name is kept -->
 
+**Installing Tadpole (setup, update, uninstall, troubleshooting) is in the [install guide](install.md).** This page is the tester's guide to what works and what does not.
+
 Product name is **Tadpole** (adopted 2026-12-06, availability unchecked). The programs are `tadpole`, `tadpoled` and `tadpole-demo`; the Git shim is still called `git`. Upgrading from a build made before the rename: see [Upgrading from the old names](#upgrading-from-the-old-names).
 
 Number labels follow the [swarm charter](swarm-charter.md): [measured] a test or run on this host, [modeled] derived from measured data, [inferred] reasoned, [unverified] not checked.

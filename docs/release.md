@@ -87,7 +87,7 @@ The two notarizations (app first, then the image) are on purpose: the app then c
 
 ## Still to come (marked TODO in `release.yml`)
 
-- **SBOM** ([#390](https://github.com/dills122/tadpole/issues/390)): `scripts/make-sbom.sh` does not exist yet; when it does, the workflow runs it before the files are kept and attaches the file.
+- **SBOM** ([#390](https://github.com/dills122/tadpole/issues/390)): the SBOM script (`make-sbom.sh` in `scripts`) is not written yet; when it is, the workflow runs it before the files are kept and attaches the file.
 - **Build provenance attestation** ([#391](https://github.com/dills122/tadpole/issues/391)): `actions/attest` on the final signed bytes, so `gh attestation verify <file> --repo <owner>/<repo>` works. It waits for the owner's yes in [#387](https://github.com/dills122/tadpole/issues/387), because it adds an action and publishes a record. Until then the release notes carry the tag, the full commit, the run link and the SHA-256 line, and nothing claims an attestation.
 
 ## 4. Checking a download

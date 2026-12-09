@@ -39,20 +39,21 @@ The saving is disk space, not speed: creating a worktree takes a bit longer than
 
 ## Quick start
 
-Needs macOS on APFS, Rust (`rustup` picks the pinned version) and Xcode with Swift for the app. Try it on a throwaway copy first: the [10-minute guide](docs/alpha.md#try-it-in-10-minutes) does exactly that, and its last step removes everything.
+The full guide, with what each question means, how to check it works, update, uninstall and troubleshooting, is **[docs/install.md](docs/install.md)**. Short version:
+
+- **Download** (once the first release is published; none is yet): open the signed disk image, drag Tadpole to Applications, open it. The app's first-run window runs the setup steps below one at a time.
+- **Build from source** (macOS 14 or later on Apple silicon, APFS, Rust; Xcode with Swift only for the app):
 
 ```sh
 git clone https://github.com/dills122/tadpole.git && cd tadpole
 cargo build --release -p tadpole-cli -p tadpole-daemon -p tadpole-git-shim   # about a minute
-export TP="$PWD/target/release"
-"$TP/tadpole" service start                            # background service, no launchd or login item
-"$TP/tadpole" shim install --dir ~/.tadpole/shimbin    # copies the git shim there and pins the real Git
-export PATH="$HOME/.tadpole/shimbin:$PATH"              # this shell only; never put target/release on PATH
-"$TP/tadpole" enroll /path/to/your/repo                # then, inside it: git worktree add -b try ../try
-scripts/make-app-bundle.sh && open ~/.tadpole/Tadpole.app   # the menu bar app, ad hoc signed, this Mac only
+target/release/tadpole setup --dry-run     # shows every step, changes nothing
+target/release/tadpole setup               # asks before it changes anything
 ```
 
-Check with `tadpole inventory` (new worktrees show as `managed`), `tadpole coverage` and `tadpole doctor`. Switch off with `tadpole pause`. The full steps, every gap and what to report are in the [alpha guide](docs/alpha.md). To see the saving on a disposable copy, run `tadpole-demo` ([demo](docs/demo.md)).
+Setup puts the programs and the Git shim in `~/.tadpole`, starts the service and records what it did so `tadpole uninstall` can undo exactly that. It never uses `sudo`, and adds the one `PATH` line or a login agent only if you say yes to that question. Never put `target/release` on your `PATH`. Then, inside a repository: `tadpole enroll`, and `git worktree add -b try ../try` is made the fast way. Check with `tadpole inventory`, `tadpole coverage` and `tadpole doctor`; switch off with `tadpole pause`. Take it all out with `tadpole uninstall`.
+
+Try it on a throwaway copy first: the [10-minute guide](docs/alpha.md#try-it-in-10-minutes) does exactly that, and its last step removes everything. The menu bar app for a source build is `scripts/make-app-bundle.sh` (ad hoc signed, this Mac only). Every gap and what to report are in the [alpha guide](docs/alpha.md). To see the saving on a disposable copy, run `tadpole-demo` ([demo](docs/demo.md)).
 
 ## How it works
 
