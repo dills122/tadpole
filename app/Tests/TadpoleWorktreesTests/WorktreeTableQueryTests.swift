@@ -68,6 +68,18 @@ final class WorktreeTableQueryTests: XCTestCase {
         XCTAssertEqual(WorktreeTableQuery.sorted(all, by: WorktreeSort.defaultOrder), WorktreeTableQuery.sorted(all, by: []))
     }
 
+    /// Review of #333: the Branch column sorts by what it shows, so "detached 4f2a91c" sorts with the d's and not
+    /// by its folder name.
+    func testBranchSortsByTheTextTheColumnShows() throws {
+        let all = rows([
+            try worktree("zzz", branch: nil, path: "/Users/dev/wt/zzz-scratch", head: "4f2a91c0123456789abcdef0123456789abcdef0"),
+            try worktree("b", branch: "beta"),
+            try worktree("a", branch: "alpha"),
+            try worktree("e", branch: "epsilon"),
+        ])
+        XCTAssertEqual(ids(WorktreeTableQuery.sorted(all, by: [WorktreeSort(.branch)])), ["a", "b", "zzz", "e"])
+    }
+
     func testSortIsStableForRowsThatTie() throws {
         let all = rows(try (0..<8).map { try worktree("w\($0)", group: "current") })
         // Same cleanup group and the same time: the daemon's order is kept, in both directions.

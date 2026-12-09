@@ -61,7 +61,7 @@ public enum WorktreeTableQuery {
 
     private static func key(_ row: WorktreeTableRow, _ column: WorktreeColumn) -> Key? {
         switch column {
-        case .branch: return .text(row.title)
+        case .branch: return .text(row.branchText ?? row.title)
         case .path: return .text(row.path)
         case .coverage:
             switch row.coverage.state {
