@@ -34,7 +34,9 @@ The short version for release day. Everything needed is in your own keychain; no
 # 1. Once: store the notary credential in your keychain (your key file path, Key ID and Issuer ID)
 xcrun notarytool store-credentials "tadpole-notary" --key /path/to/AuthKey_KEYID.p8 --key-id KEYID --issuer ISSUER-UUID
 
-# 2. Release day: from a clean checkout of the release tag that you made and pushed yourself
+# 2. Release day: first merge the release changes and check CI on main is green. Then tag main yourself
+#    (nothing else checks this on the Mac route), and build from a clean checkout of that tag
+git checkout main && git pull && git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1
 git checkout v0.1.0-alpha.1
 scripts/release-local.sh --dry-run          # optional: checks everything, changes nothing
 scripts/release-local.sh --publish-draft
@@ -44,7 +46,7 @@ gh release list --limit 3
 (cd dist && shasum -a 256 -c SHA256SUMS && xcrun stapler validate Tadpole-*.dmg)
 ```
 
-Then open the Releases page, read the draft and click **Publish release** yourself. If the script stops, it says what is missing and how to fix it; if Apple rejects a file, Part 8 below lists the usual causes. [Not yet run on a real Mac: unverified.]
+Pushing the tag also starts the GitHub Release run; only its `sign` job failing with "These secrets are missing" is expected on this route. If its `verify` job fails, stop and do not publish. Then open the Releases page, read the draft and click **Publish release** yourself. If the script stops, it says what is missing and how to fix it; if Apple rejects a file, Part 8 below lists the usual causes. [Not yet run on a real Mac: unverified.]
 
 ## What you end up with
 
