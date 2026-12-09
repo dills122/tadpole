@@ -522,13 +522,14 @@ mod tests {
     #[test]
     fn a_service_agent_under_the_old_name_is_stale_even_if_the_file_exists() {
         let (home, agents) = agent_home();
-        let bin = home.path().join(".tadpole/bin/treepoold");
+        let bin = home.path().join(".tadpole/bin/tadpoled");
         touch(&bin);
         let plist = write_service_agent(&agents, &bin);
+        let old_name = "treepool"; // legacy-name: a plist written before the rename
         let text = std::fs::read_to_string(&plist).unwrap().replace(
             "`tadpole` (Tadpole). Remove with `tadpole",
-            "`treepool` (Tadpole). Remove with `treepool",
-        ); // legacy-name: a plist written before the rename
+            &format!("`{old_name}` (Tadpole). Remove with `{old_name}"),
+        );
         std::fs::write(&plist, text).unwrap();
         let i = gather_with(home.path(), None);
         let why = i.service_agent_stale.expect("stale");
