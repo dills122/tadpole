@@ -45,7 +45,19 @@ Also not covered: a real fresh account, the app's first-run window, Gatekeeper a
 
 ## Spike: can `launchctl bootstrap gui/<uid>` work on a hosted macOS runner?
 
-**Not run.** It needs a real hosted runner, which means a throwaway workflow on a pushed branch, and the swarm rules ask for the orchestrator's yes before any CI job is added. The question was sent on 2026-12-09. Until it is answered the answer to the design's question is **unknown** [unverified]. What the spike would do (about one minute, one job, never merged): print the runner image name and version, then try `launchctl bootstrap gui/$(id -u)` and `launchctl bootstrap user/$(id -u)` with a throwaway label and a plist that runs `/usr/bin/true`, and `bootout` afterwards. A hosted runner has no login session, so the `gui/` domain may not exist there [inferred, not checked].
+**Not run. Needs the owner's OK to push a one-job throwaway workflow.** A hosted runner is the only way to find out, which means a workflow file on a pushed branch, and the owner has allowed exactly one CI file (`release.yml`); anything else needs their word. The orchestrator will ask. Until then the answer to the design's question is **unknown** [unverified]. What the spike would do (about one minute, one job, never merged): print the runner image name and version, then try `launchctl bootstrap gui/$(id -u)` and `launchctl bootstrap user/$(id -u)` with a throwaway label and a plist that runs `/usr/bin/true`, and `bootout` afterwards. A hosted runner has no login session, so the `gui/` domain may not exist there [inferred, not checked].
+
+## What a test seam for `launchctl` would need (recommendation, post-alpha; the owner decides)
+
+No behaviour changes now ([#429](https://github.com/dills122/tadpole/issues/429), [#307](https://github.com/dills122/tadpole/issues/307)). If the owner wants login agents rehearsed, the seam would have to meet these conditions [inferred from `crates/cli/src/launchd.rs`]:
+
+- **Only in test builds.** The override exists behind a compile-time switch (a Cargo feature or `cfg(test)`) that a release build does not contain. **Never an environment variable** a user, a script or an attacker could set in a release build: such a variable would let anyone redirect `launchctl` (the call that loads and unloads programs at login) to a program of their choosing, or point the labels at the real agents.
+- **What it replaces:** the `Host` seam already exists (`RealHost` runs `/bin/launchctl`; tests give a fake). The missing part is a way for a built `tadpole` binary, run by a script, to use a fake host and a throwaway label prefix while still writing its plists under the scratch home. So the test build would take both from a file or an argument that only that build reads.
+- **The labels:** the two labels are constants. A test build would need them as a prefix it can change, so a throwaway label can never equal the real `io.github.dills122.tadpole.service` or `.app`, and the real label would still be refused in a test build when the home is not a scratch one.
+- **A guard against the real account:** the test build must refuse the override unless the home is under the system temporary folder, as the rehearsal script does for itself.
+- **Not enough on its own:** a scratch `HOME` does not give launchd another user. Only a fake host, or a second macOS account, keeps the real agents safe.
+
+Until then the rehearsal skips login agents, and the real calls are checked by hand on a fresh account.
 
 ## Findings
 
