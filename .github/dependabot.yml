@@ -10,6 +10,7 @@
 #   app/             Swift package with no third-party packages (scripts/audit-no-network.sh
 #                    rule 5 keeps it that way). Add a `swift` block when the first one is approved.
 #   vfs/vendor/nfsserve  a patched, vendored copy; it is updated by hand, never by a bot.
+#                    (The /vfs block also ignores the `nfsserve` crate itself: see its `ignore`.)
 #   docs/gates/data/t1c/fixture  a measurement fixture; changing it would change old evidence.
 #
 # Rules this file follows: weekly on Monday morning Toronto time; minor and patch updates are
@@ -52,6 +53,11 @@ updates:
     groups:
       cargo-vfs-minor-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      # vfs/Cargo.toml pins nfsserve =0.11.0 and redirects it to the hand-patched copy in
+      # vfs/vendor/nfsserve with [patch.crates-io]. A bump of the requirement would make the
+      # patch stop applying and silently drop the fix (vfs/DIAGNOSIS.md). Updated by hand only.
+      - dependency-name: "nfsserve"
 
   - package-ecosystem: "cargo"
     directory: "/scripts/census"

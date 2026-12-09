@@ -34,7 +34,7 @@ Shape of the PRs:
 Not covered, on purpose:
 
 - **`app/` (Swift).** It has no third-party packages, and [`scripts/audit-no-network.sh`](../scripts/audit-no-network.sh) rule 5 fails if one appears. Add a `swift` block to the config in the same PR that first approves a package. I could not check offline that Dependabot's Swift support is harmless on a package with no dependencies, so it is left out until it has something to do [unverified].
-- **`vfs/vendor/nfsserve`.** A patched copy kept by hand ([`vfs/DIAGNOSIS.md`](../vfs/DIAGNOSIS.md)). A bot update would silently lose the patch.
+- **`vfs/vendor/nfsserve`.** A patched copy kept by hand ([`vfs/DIAGNOSIS.md`](../vfs/DIAGNOSIS.md)). `vfs/Cargo.toml` asks for `nfsserve =0.11.0` from crates.io and redirects it to the copy with `[patch.crates-io]`, so a bump of that requirement would make the patch stop applying and silently lose the fix. The `/vfs` block therefore has an `ignore` entry for the `nfsserve` crate. If a Dependabot PR ever touches `nfsserve`, close it.
 - **`docs/gates/data/t1c/fixture`.** A measurement fixture; updating it would change old evidence.
 
 ## 2. Dependency PRs are never auto-merged
