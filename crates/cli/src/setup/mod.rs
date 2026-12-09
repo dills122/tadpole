@@ -9,10 +9,10 @@
 
 mod enrol;
 pub(crate) mod manifest;
-mod path_line;
+pub(crate) mod path_line;
 mod preflight;
-#[allow(dead_code)] // used by the `binaries` step (#336); tested now
-mod sha256;
+#[allow(dead_code)] // used by the `binaries` step and `tadpole uninstall`
+pub(crate) mod sha256;
 mod steps_files;
 mod steps_service;
 #[cfg(test)]

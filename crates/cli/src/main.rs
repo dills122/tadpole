@@ -19,6 +19,7 @@ mod service;
 mod setup;
 mod shim;
 mod trust;
+mod uninstall;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -82,6 +83,25 @@ fn agent_env() -> launchd::AgentEnv<'static> {
     launchd::AgentEnv::real(&HOST)
 }
 
+/// Releases a repository and removes its `tadpole/` folder through the service.
+struct RealPurger<'a> {
+    client: &'a Client,
+}
+
+impl uninstall::Purger for RealPurger<'_> {
+    fn release_purge(&self, repo: &std::path::Path) -> Result<(), String> {
+        commands::release(
+            self.client,
+            Some(&repo.display().to_string()),
+            true,
+            true,
+            |_| Ok(false),
+        )
+        .map(|_| ())
+        .map_err(|e| e.human())
+    }
+}
+
 fn run(invocation: &Invocation) -> Result<Output, CliError> {
     let socket = match &invocation.socket {
         Some(s) => s.clone(),
@@ -118,6 +138,35 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
                 yes: *yes,
             };
             setup::run(&mut ctx, opts, std::io::stdin().is_terminal(), &mut ask)
+        }
+        Command::Uninstall {
+            dry_run,
+            yes,
+            purge,
+        } => {
+            use std::io::IsTerminal;
+            let agents = agent_env();
+            let services = setup::RealServices { env: &agents };
+            let purger = RealPurger { client: &client };
+            let home = std::env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map(PathBuf::from)
+                .ok_or_else(|| {
+                    CliError::Usage(
+                        "HOME is not set, so there is no ~/.tadpole to uninstall.".into(),
+                    )
+                })?;
+            let env = uninstall::Env {
+                home,
+                services: &services,
+                purger: &purger,
+            };
+            let opts = uninstall::Options {
+                dry_run: *dry_run,
+                yes: *yes,
+                purge: *purge,
+            };
+            uninstall::run(&env, opts, std::io::stdin().is_terminal(), &mut ask)
         }
         Command::ServiceStart { dir, daemon } => {
             service::start(&agent_env(), dir.as_deref(), daemon.as_deref())

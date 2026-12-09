@@ -68,6 +68,11 @@ commands:
     --from <dir>, --app <path>, --git <path>, --shell zsh|bash|fish
                        Where the programs are, where Tadpole.app is, which real Git to pin, which
                        shell file gets the line. `tadpole setup --help` has the details.
+  uninstall            Undo what setup did, exactly as recorded, and say what it leaves.
+    --dry-run          Show what would be removed and change nothing.
+    --yes              Go ahead without the question.
+    --purge            Also remove the registry and log folders and each enrolled repository's
+                       state folder, after a second question. Never deletes worktrees.
   service start        Start the Tadpole service (runs `tadpoled`): as a background child process,
                        or through its launchd agent once `service install` has been run.
   service stop         Stop it again. Never installs a login item or launchd job by itself.
@@ -110,6 +115,7 @@ pub fn topic_help(words: &[String]) -> Option<&'static str> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     Some(match words.as_slice() {
         ["setup"] => SETUP_HELP,
+        ["uninstall"] => UNINSTALL_HELP,
         ["service", "start"] => SERVICE_START_HELP,
         ["service", "stop"] => SERVICE_STOP_HELP,
         ["service", "status"] => SERVICE_STATUS_HELP,
@@ -154,6 +160,22 @@ or is a link (it is never overwritten).
   --git <path>       The real Git for the shim to pin (default: the first real Git on PATH; kept once chosen).
   --shell <name>     zsh, bash or fish: which shell's file gets the PATH line (default: from $SHELL).
 Undo: `tadpole uninstall` (not in this build yet).";
+
+const UNINSTALL_HELP: &str = "\
+tadpole uninstall [--dry-run] [--yes] [--purge]
+
+Undo what `tadpole setup` did, as recorded in ~/.tadpole/install.json, and nothing else: the PATH line (only
+if it is still exactly that line), the login agents, the service, and the programs and shim setup placed (only
+while they are still the files setup placed). Safe to stop half way and to run again.
+Writes: removes those things and, last, ~/.tadpole/install.json. It leaves your repositories and every
+worktree, the Tadpole app, and (without --purge) the registry in ~/Library/Application Support/Tadpole, the log
+in ~/Library/Logs/Tadpole and each repository's `.git/tadpole` marker; it says so.
+Refuses: when ~/.tadpole/install.json is there but unreadable (nothing is guessed). Without a terminal and
+without --yes nothing runs.
+  --dry-run          Print what would be removed. Changes nothing.
+  --yes              Answer the questions with yes.
+  --purge            Also release and purge the repositories setup enrolled (while the service is up), and, after
+                     a second question naming them, delete the registry and log folders. Worktrees stay.";
 
 const SERVICE_START_HELP: &str = "\
 tadpole service start [--dir <dir>] [--daemon <path>]
@@ -300,6 +322,11 @@ pub enum Command {
     },
     AppInstallLogin,
     AppUninstallLogin,
+    Uninstall {
+        dry_run: bool,
+        yes: bool,
+        purge: bool,
+    },
     Setup {
         dry_run: bool,
         yes: bool,
@@ -557,6 +584,17 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 ));
             };
             Ok(make(Command::Remove { target, yes }))
+        }
+        "uninstall" => {
+            only(&["--yes", "--dry-run", "--purge"])?;
+            if !rest.is_empty() {
+                return Err(CliError::Usage("`uninstall` takes no arguments.".into()));
+            }
+            Ok(make(Command::Uninstall {
+                dry_run,
+                yes,
+                purge,
+            }))
         }
         "setup" => {
             only(&["--yes", "--dry-run", "--repo"])?;
