@@ -283,12 +283,12 @@ Check: `ls "$RB" "$RB/shimbin"` lists the shim, its config, the app clone and th
 **Step 3. Build and install the new binaries.** From the merged `main`, in a clean worktree, in a shell whose `PATH` has no shim directory (`type -a git` shows only `/usr/bin/git`; the shim pins the first Git on `PATH`, [dogfood prep, step 2](../usability/dogfood-prep-1.md)).
 ```sh
 cargo build --release -p tadpole-cli -p tadpole-daemon -p tadpole-git-shim
-mv ~/.tadpole/bin/treepool ~/.tadpole/bin/treepoold "$RB/bin/"     # J: nothing old-named left in bin; a move, not a delete
+mv ~/.tadpole/bin/treepool* ~/.tadpole/bin/TreepoolMenuBar* "$RB/bin/"     # J: nothing old-named left in bin; a move, not a delete. Also takes the owner's treepool.old, treepoold.old, TreepoolMenuBar and TreepoolMenuBar.old (listed 2026-12-08, read only); drop a name from the line if it does not exist (an unmatched glob is an error in zsh and fish)
 (cd "$RB" && find bin shimbin -type f -exec shasum -a 256 {} +) > "$RB/SHA256"
 install -m 755 target/release/tadpole  ~/.tadpole/bin/tadpole.new  && mv ~/.tadpole/bin/tadpole.new  ~/.tadpole/bin/tadpole
 install -m 755 target/release/tadpoled ~/.tadpole/bin/tadpoled.new && mv ~/.tadpole/bin/tadpoled.new ~/.tadpole/bin/tadpoled
 ```
-Checks: `cat "$RB/SHA256"` lists four files (the two old binaries, the old shim and its config) **plus one line for every other old-named file that `mv` moved**: the owner's `bin` also holds `treepool.old`, `treepoold.old`, `TreepoolMenuBar` and `TreepoolMenuBar.old` (listed 2026-12-08, read only), so move those to `$RB/bin` too; `ls ~/.tadpole/bin` prints exactly `tadpole` and `tadpoled`; `~/.tadpole/bin/tadpole --version` prints `tadpole <version> (Tadpole)`; `~/.tadpole/bin/tadpole --help | grep -ci treepool` prints `0`; `shasum -a 256 ~/.tadpole/bin/tadpole target/release/tadpole` agree.
+Checks: `cat "$RB/SHA256"` lists one line per file moved from `bin` (the two old binaries and, on the owner's install, the four extra old-named files above) plus the old shim and its config; `ls ~/.tadpole/bin` prints exactly `tadpole` and `tadpoled`; `~/.tadpole/bin/tadpole --version` prints `tadpole <version> (Tadpole)`; `~/.tadpole/bin/tadpole --help | grep -ci treepool` prints `0`; `shasum -a 256 ~/.tadpole/bin/tadpole target/release/tadpole` agree.
 
 **Step 4. Install the shim.** `~/.tadpole/bin/tadpole shim install --dir ~/.tadpole/shimbin --shim target/release/git` (copies by temp file and rename, pins `real_git`).
 Checks: `cat ~/.tadpole/shimbin/git-shim.conf` still ends `real_git = /usr/bin/git` (or the Git you want) and that path is not the shim (`cmp` differs); `cmp target/release/git ~/.tadpole/shimbin/git`. **From this moment until step 5 finishes, the new shim sees `.git/treepool/` and no `.git/tadpole/`, so every `git worktree add` passes through to plain Git, with no sharing and no failure** (3, rule 3; test 3). Worktrees made in that window are ordinary and show as `missed` or, after the install date, `unmanaged`; keep the window to seconds.
@@ -335,7 +335,7 @@ back "$HOME/Library/Application Support/Tadpole" "$HOME/Library/Application Supp
 back "$R/.git/tadpole" "$R/.git/treepool"                                 # once per repository, and only where .git/tadpole exists
 for f in "$R"/.git/worktrees/*/tadpole-managed; do [ -e "$f" ] && mv "$f" "${f%tadpole-managed}treepool-managed"; done   # 7.1, new worktrees only
 mkdir -p "$RB/new" && mv ~/.tadpole/bin/tadpole ~/.tadpole/bin/tadpoled "$RB/new/"     # keep the new binaries, off any PATH
-cp -p "$RB/bin/treepool" "$RB/bin/treepoold" ~/.tadpole/bin/
+cp -p "$RB"/bin/* ~/.tadpole/bin/                                  # every old-named file step 3 moved
 cp -p "$RB/shimbin/git" "$RB/shimbin/git-shim.conf" ~/.tadpole/shimbin/
 rm -rf ~/.tadpole/Tadpole.app && cp -cR "$RB/Tadpole.app" ~/.tadpole/Tadpole.app
 ~/.tadpole/bin/treepool service start && ~/.tadpole/bin/treepool doctor
