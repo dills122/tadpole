@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import TadpoleClient
+import TadpoleRepos
 
 /// Where the model reads worktrees from. The live one wraps `DaemonClient`; tests use a fake.
 public protocol SpaceSource: Sendable {
@@ -68,7 +69,7 @@ public final class SpaceModel {
             loadError = nil
             rebuild()
         } catch {
-            loadError = "\(error)"
+            loadError = RepoActionWording.failure(error)
         }
     }
 

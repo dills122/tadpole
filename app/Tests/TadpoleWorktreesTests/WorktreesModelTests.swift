@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import XCTest
 import TadpoleClient
+import TadpoleRepos
 @testable import TadpoleWorktrees
 
 /// Serves canned data and counts loads. No daemon, no socket, no launchd.
@@ -75,6 +76,17 @@ final class WorktreesModelTests: XCTestCase {
         await model.refresh()
         XCTAssertEqual(model.presentation.rows.count, 5)
         XCTAssertNotNil(model.loadError)
+    }
+
+    /// #378: a failed read is said in plain words, never as the developer text of the error.
+    func testAFailedRefreshSaysItInPlainWords() async throws {
+        let model = WorktreesModel(
+            repoId: "r", source: FakeWorktreesSource([.success(try goldenWorktrees()), .failure(ClientError.timeout)]))
+        await model.refresh()
+        await model.refresh()
+        XCTAssertEqual(model.loadError, RepoActionWording.failure(ClientError.timeout))
+        XCTAssertEqual(model.loadError, "The Tadpole service did not answer in time. Check the list before trying again.")
+        XCTAssertEqual(model.presentation.rows.count, 5, "the previous list stays on screen")
     }
 
     func testOnlyEventsForThisRepositoryTriggerARefetch() async throws {

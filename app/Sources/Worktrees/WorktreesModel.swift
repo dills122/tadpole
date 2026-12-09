@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import TadpoleClient
+import TadpoleRepos
 
 /// Where the model reads from. The live one wraps `DaemonClient`; tests use a fake.
 public protocol WorktreesSource: Sendable {
@@ -64,7 +65,7 @@ public final class WorktreesModel {
             loadError = nil
             scheduleMeasuringPoll()
         } catch {
-            loadError = "\(error)"
+            loadError = RepoActionWording.failure(error)
         }
     }
 

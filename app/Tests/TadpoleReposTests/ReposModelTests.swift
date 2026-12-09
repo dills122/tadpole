@@ -90,6 +90,17 @@ final class ReposModelTests: XCTestCase {
         XCTAssertNotNil(model.loadError)
     }
 
+    /// #378: a failed read is said in plain words, never as the developer text of the error.
+    func testAFailedRefreshSaysItInPlainWords() async throws {
+        let model = ReposModel(source: FakeReposSource([.success(try stub()), .failure(ClientError.notConnected)]))
+        await model.refresh()
+        await model.refresh()
+        XCTAssertEqual(model.loadError, RepoActionWording.failure(ClientError.notConnected))
+        XCTAssertEqual(model.loadError, "The Tadpole service is not running, so nothing was changed. Start it and try again.")
+        XCTAssertFalse(try XCTUnwrap(model.loadError).contains("daemon not connected"))
+        XCTAssertEqual(model.presentation.groups.count, 2, "the previous list stays on screen")
+    }
+
     func testEventsTriggerARefetchButSettingsChangesDoNot() async throws {
         let source = FakeReposSource([.success(try stub())])
         let model = ReposModel(source: source)

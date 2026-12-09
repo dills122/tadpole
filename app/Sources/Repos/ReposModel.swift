@@ -110,7 +110,7 @@ public final class ReposModel {
             hasLoaded = true
             loadError = nil
         } catch {
-            loadError = "\(error)"
+            loadError = RepoActionWording.failure(error)
         }
     }
 
