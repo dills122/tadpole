@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // One Tadpole menu bar app at a time, and a way to ask it for its window when its icon is
 // hidden (issue #263, docs/design/app-ui.md 4.11). Everything in this file is pure or uses
@@ -9,7 +10,7 @@ import Foundation
 
 /// An exclusive `flock` on a file under `~/Library/Application Support/Tadpole/`. The running
 /// app holds it; the system releases it when the process ends, so it is never stale.
-public final class InstanceLock: @unchecked Sendable {
+public final class InstanceLock: Sendable {
     public enum Outcome {
         case acquired(InstanceLock)
         /// Another copy holds it: it is running.
@@ -55,7 +56,7 @@ public enum ShowWindowMessage: Equatable, Sendable {
 }
 
 /// Keeps a listener alive; cancels it when released.
-public final class ChannelSubscription: @unchecked Sendable {
+public final class ChannelSubscription: Sendable {
     private let onCancel: @Sendable () -> Void
     public init(onCancel: @escaping @Sendable () -> Void) { self.onCancel = onCancel }
     deinit { onCancel() }
@@ -69,18 +70,19 @@ public protocol ShowWindowChannel: Sendable {
 }
 
 /// The running copy's side: answers each request once and asks for the window.
-public final class ShowWindowHost: @unchecked Sendable {
-    private let lock = NSLock()
-    private var handled: Set<String> = []
-    private var subscription: ChannelSubscription?
+public final class ShowWindowHost: Sendable {
+    /// Dropping the host drops the subscription, which stops the listening.
+    private let subscription: ChannelSubscription
 
     public init(channel: ShowWindowChannel, onShowWindow: @escaping @Sendable () -> Void) {
-        subscription = channel.listen { [weak self] message in
-            guard let self, case .request(let nonce) = message else { return }
+        // The handler may run on any thread; the lock is what protects the set.
+        let handled = OSAllocatedUnfairLock(initialState: Set<String>())
+        subscription = channel.listen { message in
+            guard case .request(let nonce) = message else { return }
             // The asking launch repeats itself until it hears back; acknowledge every time,
             // open only once.
             channel.send(.ack(nonce: nonce))
-            let first = self.lock.withLock { self.handled.insert(nonce).inserted }
+            let first = handled.withLock { $0.insert(nonce).inserted }
             if first { onShowWindow() }
         }
     }
@@ -88,13 +90,6 @@ public final class ShowWindowHost: @unchecked Sendable {
 
 /// The second launch's side.
 public enum ShowWindowClient {
-    private final class Flag: @unchecked Sendable {
-        private let lock = NSLock()
-        private var _set = false
-        var isSet: Bool { lock.withLock { _set } }
-        func set() { lock.withLock { _set = true } }
-    }
-
     /// Asks the running copy for its window and waits for its acknowledgement. Repeats the
     /// request every `interval` seconds (the other copy may only just be listening) until
     /// `timeout`. `wait` must let the run loop turn: the real one runs it, because
@@ -103,18 +98,18 @@ public enum ShowWindowClient {
         channel: ShowWindowChannel, nonce: String, timeout: TimeInterval, interval: TimeInterval,
         wait: (TimeInterval) -> Void
     ) -> Bool {
-        let answered = Flag()
+        let answered = OSAllocatedUnfairLock(initialState: false)
         let subscription = channel.listen { message in
-            if case .ack(let n) = message, n == nonce { answered.set() }
+            if case .ack(let n) = message, n == nonce { answered.withLock { $0 = true } }
         }
         defer { _ = subscription }
         var waited: TimeInterval = 0
         while waited < timeout {
             channel.send(.request(nonce: nonce))
-            if answered.isSet { return true }
+            if answered.withLock { $0 } { return true }
             wait(interval)
             waited += interval
-            if answered.isSet { return true }
+            if answered.withLock { $0 } { return true }
         }
         return false
     }

@@ -14,6 +14,7 @@ public enum ConnectFailure: Error, Sendable, Equatable {
 
 /// One newline-delimited connection to the daemon. Blocking POSIX I/O on a reader
 /// thread, surfaced as an AsyncStream of lines. Safe to use from any task.
+// Sendable: `lock` guards `isClosed` and every write to `fd`; `fd`, `lines` and `continuation` never change after init.
 final class UnixSocketConnection: @unchecked Sendable {
     /// Each element is one message line without its trailing newline. Finishes when the
     /// peer closes or `close()` is called.

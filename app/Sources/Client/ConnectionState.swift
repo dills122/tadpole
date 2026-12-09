@@ -66,6 +66,7 @@ public struct ReconnectPolicy: Sendable, Equatable {
 }
 
 /// Fan-out of values to any number of AsyncStream consumers.
+// Sendable: `lock` guards `continuations` and `latest`; `replayLatest` never changes after init.
 final class Broadcaster<Element: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuations: [UUID: AsyncStream<Element>.Continuation] = [:]

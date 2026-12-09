@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import TadpoleClient
 
 /// Where the table's sort is remembered between launches ("The person's choice is remembered",
@@ -9,6 +10,7 @@ public protocol WorktreeSortStore: Sendable {
     func save(_ sorts: [WorktreeSort])
 }
 
+// Sendable: `UserDefaults` is documented as safe to use from any thread; the struct holds only `let` values.
 public struct UserDefaultsWorktreeSortStore: WorktreeSortStore, @unchecked Sendable {
     private let defaults: UserDefaults
     private let key: String
@@ -28,12 +30,11 @@ public struct UserDefaultsWorktreeSortStore: WorktreeSortStore, @unchecked Senda
 }
 
 /// Keeps nothing; for tests and previews.
-public final class MemoryWorktreeSortStore: WorktreeSortStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: [WorktreeSort]?
-    public init(_ value: [WorktreeSort]? = nil) { self.value = value }
-    public func load() -> [WorktreeSort]? { lock.withLock { value } }
-    public func save(_ sorts: [WorktreeSort]) { lock.withLock { value = sorts } }
+public final class MemoryWorktreeSortStore: WorktreeSortStore {
+    private let value: OSAllocatedUnfairLock<[WorktreeSort]?>
+    public init(_ value: [WorktreeSort]? = nil) { self.value = OSAllocatedUnfairLock(initialState: value) }
+    public func load() -> [WorktreeSort]? { value.withLock { $0 } }
+    public func save(_ sorts: [WorktreeSort]) { value.withLock { $0 = sorts } }
 }
 
 /// What the person has done to the table: sort, search, chips, the selected row, the inspector. The
