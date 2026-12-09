@@ -23,7 +23,7 @@ Setup checks all of this before it writes anything and says what is wrong in pla
 | A developer who builds from source | [B: build from source](#4-install-from-source) |
 | Running agents (several at once, in many worktrees) | A or B, then [using it with agents](#7-using-it-with-agents) |
 
-Either way the same thing does the work: `tadpole setup`. The app's first-run window, when it opens, runs the same steps one at a time.
+Either way the same thing does the work: `tadpole setup`. A first-run window in the app that runs the same steps one at a time is planned ([#347](https://github.com/dills122/tadpole/issues/347)); it does not exist yet.
 
 ## 3. Install by download
 
@@ -42,7 +42,7 @@ Either way the same thing does the work: `tadpole setup`. The app's first-run wi
 3. **Open the image** and drag **Tadpole** onto **Applications**. Open it from Applications. macOS says it was downloaded from the Internet: click **Open**.
 
    **[Screenshot S2: the macOS dialog about an app downloaded from the Internet]**
-4. **The Welcome window** [unverified; not built yet, [#347](https://github.com/dills122/tadpole/issues/347)] lists the same steps as `tadpole setup` below, one sentence each, with **Preview** and a switch for each optional one. If you prefer the terminal, run the app's own copy of the command, which does exactly what `tadpole setup` does:
+4. **Run setup.** Until the planned Welcome window exists ([#347](https://github.com/dills122/tadpole/issues/347); it is meant to list the same steps one sentence each, with **Preview** and a switch for each optional one), run the app's own copy of the command in a terminal. It does exactly what `tadpole setup` does:
 
    ```sh
    /Applications/Tadpole.app/Contents/Helpers/tadpole setup

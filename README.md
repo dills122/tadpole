@@ -41,7 +41,7 @@ The saving is disk space, not speed: creating a worktree takes a bit longer than
 
 The full guide, with what each question means, how to check it works, update, uninstall and troubleshooting, is **[docs/install.md](docs/install.md)**. Short version:
 
-- **Download** (once the first release is published; none is yet): open the signed disk image, drag Tadpole to Applications, open it. The app's first-run window runs the setup steps below one at a time.
+- **Download** (once the first release is published; none is yet): open the signed disk image, drag Tadpole to Applications, open it, then run `/Applications/Tadpole.app/Contents/Helpers/tadpole setup` in a terminal. A first-run window that runs the same steps is planned ([#347](https://github.com/dills122/tadpole/issues/347)); it does not exist yet.
 - **Build from source** (macOS 14 or later on Apple silicon, APFS, Rust; Xcode with Swift only for the app):
 
 ```sh
