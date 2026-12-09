@@ -48,6 +48,8 @@ public final class WorktreeTableState {
     public var chips: Set<WorktreeTableQuery.Chip> = []
     public var selection: String?
     public var showsInspector = false
+    /// Bumped by the Find command; the search field takes focus whenever it changes.
+    public private(set) var searchFocusRequest = 0
 
     @ObservationIgnored private let store: WorktreeSortStore
 
@@ -79,6 +81,10 @@ public final class WorktreeTableState {
     public func toggle(_ chip: WorktreeTableQuery.Chip) {
         if chips.contains(chip) { chips.remove(chip) } else { chips.insert(chip) }
     }
+
+    public func requestSearchFocus() { searchFocusRequest += 1 }
+
+    public func toggleInspector() { showsInspector.toggle() }
 
     public func clearFilters() {
         search = ""

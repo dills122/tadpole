@@ -27,10 +27,12 @@ public struct SheetButtonSpec: Equatable, Sendable, Identifiable {
     /// Answers Return. A destructive button never does, whatever is asked for here.
     public let answersReturn: Bool
     public let help: String?
+    /// What VoiceOver reads when it is not the title: a destructive button names what it deletes.
+    public let accessibilityLabel: String?
 
     public init(
         _ id: String, _ title: String, _ kind: Kind, enabled: Bool = true, leading: Bool = false,
-        returnKey: Bool = false, help: String? = nil
+        returnKey: Bool = false, help: String? = nil, accessibilityLabel: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -39,6 +41,7 @@ public struct SheetButtonSpec: Equatable, Sendable, Identifiable {
         self.leading = leading
         self.answersReturn = kind == .destructive ? false : returnKey
         self.help = help
+        self.accessibilityLabel = accessibilityLabel
     }
 
     public var answersEscape: Bool { kind == .cancel }
@@ -141,6 +144,7 @@ struct SheetFooter: View {
         let base = Button(spec.title) { perform(spec.id) }
             .disabled(!spec.isEnabled)
             .help(spec.help ?? "")
+            .accessibilityLabel(spec.accessibilityLabel ?? spec.title)
         switch spec.kind {
         case .cancel:
             base.keyboardShortcut(.cancelAction)
