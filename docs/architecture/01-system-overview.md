@@ -25,7 +25,7 @@ The workspace is declared in `Cargo.toml` (six members, `rust-version = 1.97`, t
 
 ## Technology and why
 
-- **Rust, no async runtime.** Crates depend only on `libc`, `serde_json`, `sha1`/`sha2`, and (daemon only) `rusqlite` with the `bundled` feature. There is no `tokio`. The daemon uses plain threads and blocking Unix sockets. [inferred from `Cargo.toml` files; reason: a small, auditable, dependency-light binary for something that sits in front of every `git` call.]
+- **Rust, no async runtime.** The product crates (core, git-shim, daemon, cli) depend only on `libc`, `serde_json`, `sha1`/`sha2`, and (daemon only) `rusqlite` with the `bundled` feature. The test harness `tadpole-conformance` also uses `serde` (with `derive`) and `toml` for its trace files, and `tadpole-demo` links the harness. There is no `tokio` anywhere in the workspace. The daemon uses plain threads and blocking Unix sockets. [inferred from `Cargo.toml` files; reason: a small, auditable, dependency-light binary for something that sits in front of every `git` call.]
 - **Direct macOS system calls through `libc`**: `clonefile`/`fclonefileat` (APFS clone), `renameatx_np` with `RENAME_EXCL` and `RENAME_SWAP`, `flock`, `F_FULLFSYNC`, libproc (`proc_listpids`, `proc_pidinfo`, `proc_pidfdinfo`) for "is anything using this folder". macOS and APFS only for sharing; on anything else the engine delegates to plain Git.
 - **Real Git as a subprocess, never reimplemented.** Every Git operation is the pinned Git binary, started through the typed wrappers in `crates/core/src/git/`. Tadpole never writes the Git index itself.
 - **SQLite for the registry only**, and only in the daemon (`crates/daemon/src/registry/`). The crash-safety journal is a plain file, deliberately not SQLite (piece 04).
