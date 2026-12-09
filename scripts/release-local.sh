@@ -202,6 +202,21 @@ check_all() {
     if [ "$PUBLISH" = 1 ] && command -v gh >/dev/null 2>&1; then
         gh auth status >/dev/null 2>&1 || problem "--publish-draft needs gh to be signed in to GitHub. Run: gh auth login"
     fi
+    # The draft is attached to the tag GitHub has, so that tag must exist there and must be the
+    # commit being built (an annotated tag lists its commit on a second, peeled line).
+    if [ "$PUBLISH" = 1 ] && [ "$MODE" = tag ]; then
+        local remote_commit
+        if remote_commit="$(gitq ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" 2>/dev/null)"; then
+            remote_commit="$(printf '%s\n' "$remote_commit" | awk 'NF { c = $1 } END { print c }')"
+            if [ -z "$remote_commit" ]; then
+                problem "The tag $TAG is not on GitHub yet, and a draft release needs it there (this script never makes or pushes a tag). Push it yourself, then run again."
+            elif [ "$remote_commit" != "$COMMIT" ]; then
+                problem "The tag $TAG on GitHub points at a different commit (${remote_commit:0:7}) than the one you are building (${COMMIT:0:7}). Find out why before releasing; do not move a release tag."
+            fi
+        else
+            problem "I could not ask GitHub (the 'origin' remote) whether the tag $TAG is there. Check your network and that 'git remote -v' shows origin."
+        fi
+    fi
     if [ -e "$OUT" ] && [ ! -d "$OUT" ]; then problem "$OUT exists and is not a folder."; fi
 }
 
@@ -226,7 +241,7 @@ if [ "$MODE" = main ]; then
     say "    note: this is a build of main for your own testing, not a release. Do not upload it."
 fi
 if [ "$DRY" = 1 ]; then
-    say "==> Plan (dry run: nothing is built, signed, sent to Apple or changed)"
+    say "==> Plan (dry run: nothing is built, signed, uploaded or changed; the checks above only asked Apple and GitHub questions)"
     say "    1. set the version $VERSION in this checkout (undone at the end)"
     say "    2. build the three programs once, in release mode"
     say "    3. make Tadpole.app and sign it with the identity above (hardened runtime, secure timestamp)"
