@@ -1090,6 +1090,8 @@ fn orphan_swap_dirs(rx: &Rx<'_>, records: &[(OpId, RecordState)], handled: &mut 
 
 #[cfg(test)]
 mod tests {
+    mod legacy_names;
+
     use super::*;
     use crate::backend::StorageBackend;
     use crate::clone::backend::tests::{created, noise, raw, snapshot, Fx};

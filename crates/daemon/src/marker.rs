@@ -132,6 +132,15 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn a_marker_is_never_written_next_to_unmoved_old_state() {
+        // R1, CR 3 rule 3: never create against half-moved state.
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("treepool")).unwrap(); // legacy-name: unmoved old state
+        assert!(write(dir.path(), Marker::Enabled).is_err());
+        assert!(!dir.path().join("tadpole").exists());
+    }
+
+    #[test]
     fn write_then_read_round_trips_with_the_exact_bytes() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(read(dir.path()), None, "missing means not enabled");

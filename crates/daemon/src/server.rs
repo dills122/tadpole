@@ -41,6 +41,8 @@ use crate::registry::{Registry, RegistryError, RepoSettingsChange, SettingsChang
 
 #[cfg(test)]
 mod attention_tests;
+#[cfg(test)]
+mod legacy_names_tests;
 mod live;
 pub use live::LiveConfig;
 mod removal;

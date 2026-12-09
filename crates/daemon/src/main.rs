@@ -14,6 +14,8 @@ mod install_epoch;
 mod leave;
 #[allow(dead_code)] // read is for tests and the shim; the daemon only writes.
 mod marker;
+#[allow(dead_code)] // The test-first stub; the next commit wires it into `run`.
+mod migrate;
 mod reconcile;
 mod recovery;
 #[allow(dead_code)] // Wired into the server by item 2.2; handlers use more of it over time.
@@ -119,8 +121,29 @@ fn prepare(
     Ok((listener, registry))
 }
 
-fn run(config: Config) -> Result<(), String> {
-    let (listener, registry) = prepare(&config)?;
+/// Move old-name per-user state first (CR 7.6: only for the default directory), then bind
+/// and open the registry. Split from `run` so tests can start without blocking in `serve`.
+fn start(
+    config: &Config,
+    home: Option<&std::path::Path>,
+) -> Result<(std::os::unix::net::UnixListener, registry::Registry), String> {
+    if let Some(home) = home {
+        match migrate::migrate_if_default(home, &config.socket, &config.database)? {
+            migrate::UserDirMove::Moved => {
+                eprintln!("treepoold: moved the per-user directory to its new name");
+            }
+            migrate::UserDirMove::NothingToDo => {}
+            other => return Err(format!("per-user directory not migrated: {other:?}")),
+        }
+    }
+    prepare(config)
+}
+
+fn run(config: Config, home: Option<PathBuf>) -> Result<(), String> {
+    let (listener, registry) = start(&config, home.as_deref())?;
+    for (repo, why) in migrate::migrate_registered(&registry) {
+        eprintln!("treepoold: repository {repo}: state not migrated: {why}");
+    }
     eprintln!(
         "treepoold: serving {} on {}",
         server::API_VERSION,
@@ -150,14 +173,14 @@ fn run(config: Config) -> Result<(), String> {
 
 fn main() -> std::process::ExitCode {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let config = match parse_args(std::env::args().skip(1), home) {
+    let config = match parse_args(std::env::args().skip(1), home.clone()) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("treepoold: {e}");
             return std::process::ExitCode::from(2);
         }
     };
-    match run(config) {
+    match run(config, home) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("treepoold: {e}");
@@ -165,6 +188,9 @@ fn main() -> std::process::ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod legacy_names_tests;
 
 #[cfg(test)]
 mod tests {

@@ -53,7 +53,10 @@ impl Paths {
 
 /// The per-user service directory. The R1 rename will move this later; keep it in step with
 /// `default_socket` in `main.rs` and the daemon's own default.
-fn resolve_dir_with(given: Option<&str>, home: Option<PathBuf>) -> Result<PathBuf, CliError> {
+pub(crate) fn resolve_dir_with(
+    given: Option<&str>,
+    home: Option<PathBuf>,
+) -> Result<PathBuf, CliError> {
     match given {
         Some(d) => {
             let p = Path::new(d);

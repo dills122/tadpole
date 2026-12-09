@@ -11,6 +11,8 @@ mod deps;
 mod error;
 mod install_epoch;
 mod launchd;
+#[cfg(test)]
+mod legacy_names_tests;
 mod render;
 mod restart;
 mod service;

@@ -29,7 +29,7 @@ expect() { # expect <key> <value>
 
 # A stub executable: compiled hello if a C compiler is there, else a shell script.
 mkdir -p "$D/bin"
-STUB="$D/bin/TreepoolMenuBar"
+STUB="$D/bin/TadpoleMenuBar"
 if command -v cc >/dev/null 2>&1 \
     && printf '#include <stdio.h>\nint main(void){puts("stub-ok");return 0;}\n' > "$D/hello.c" \
     && cc -o "$STUB" "$D/hello.c" >/dev/null 2>&1; then
@@ -40,8 +40,8 @@ else
     echo "stub: shell script"
 fi
 
-mkdir -p "$D/bin/Treepool_TreepoolApp.bundle"
-echo png > "$D/bin/Treepool_TreepoolApp.bundle/brand-mark-light.png"
+mkdir -p "$D/bin/Tadpole_TadpoleApp.bundle"
+echo png > "$D/bin/Tadpole_TadpoleApp.bundle/brand-mark-light.png"
 
 OUT="$D/out"
 LOG="$D/make.log"
@@ -53,15 +53,15 @@ fi
 APP="$OUT/Tadpole.app"
 
 check "bundle directory exists" test -d "$APP"
-check "executable is runnable" test -x "$APP/Contents/MacOS/TreepoolMenuBar"
-if [ "$("$APP/Contents/MacOS/TreepoolMenuBar" 2>&1)" = "stub-ok" ]; then ok "executable runs and prints stub-ok"; else bad "executable runs"; fi
+check "executable is runnable" test -x "$APP/Contents/MacOS/TadpoleMenuBar"
+if [ "$("$APP/Contents/MacOS/TadpoleMenuBar" 2>&1)" = "stub-ok" ]; then ok "executable runs and prints stub-ok"; else bad "executable runs"; fi
 check "Tadpole.icns present" test -s "$APP/Contents/Resources/Tadpole.icns"
 check "icns is the brand icon" cmp "$APP/Contents/Resources/Tadpole.icns" "$ROOT/docs/brand/macos/Tadpole.icns"
 check "Info.plist lints" plutil -lint "$APP/Contents/Info.plist"
 expect CFBundleName Tadpole
 expect CFBundleDisplayName Tadpole
 expect CFBundleIdentifier io.github.dills122.tadpole
-expect CFBundleExecutable TreepoolMenuBar
+expect CFBundleExecutable TadpoleMenuBar
 expect CFBundleIconFile Tadpole
 expect CFBundlePackageType APPL
 expect CFBundleShortVersionString 1.2.3-test
@@ -89,11 +89,11 @@ fi
 check "no stage directory left behind" test -z "$(find "$OUT" -maxdepth 1 -name '.Tadpole.app.stage.*' 2>/dev/null)"
 
 # A resource bundle next to --bin is copied into Contents/Resources (where BrandImages looks).
-mkdir -p "$D/withres/Treepool_TreepoolApp.bundle"
-echo png > "$D/withres/Treepool_TreepoolApp.bundle/brand-mark-light.png"
-cp "$STUB" "$D/withres/TreepoolMenuBar"
-if "$MAKE" --bin "$D/withres/TreepoolMenuBar" --out "$D/out3" >"$LOG" 2>&1 \
-    && [ -f "$D/out3/Tadpole.app/Contents/Resources/Treepool_TreepoolApp.bundle/brand-mark-light.png" ] \
+mkdir -p "$D/withres/Tadpole_TadpoleApp.bundle"
+echo png > "$D/withres/Tadpole_TadpoleApp.bundle/brand-mark-light.png"
+cp "$STUB" "$D/withres/TadpoleMenuBar"
+if "$MAKE" --bin "$D/withres/TadpoleMenuBar" --out "$D/out3" >"$LOG" 2>&1 \
+    && [ -f "$D/out3/Tadpole.app/Contents/Resources/Tadpole_TadpoleApp.bundle/brand-mark-light.png" ] \
     && codesign --verify --deep --strict "$D/out3/Tadpole.app" 2>/dev/null; then
     ok "resource bundle copied into Contents/Resources and the bundle still verifies"
 else
@@ -111,9 +111,9 @@ else
 fi
 # A prebuilt binary without its sibling resource bundle is refused and replaces nothing.
 mkdir -p "$D/nores"
-cp "$STUB" "$D/nores/TreepoolMenuBar"
+cp "$STUB" "$D/nores/TadpoleMenuBar"
 before="$(plist CFBundleShortVersionString)"
-if "$MAKE" --bin "$D/nores/TreepoolMenuBar" --out "$OUT" >"$LOG" 2>&1; then
+if "$MAKE" --bin "$D/nores/TadpoleMenuBar" --out "$OUT" >"$LOG" 2>&1; then
     bad "refuses --bin without a resource bundle"
 elif [ "$(plist CFBundleShortVersionString)" = "$before" ] && codesign --verify --deep --strict "$APP" 2>/dev/null; then
     ok "refuses --bin without a resource bundle (existing app untouched)"
