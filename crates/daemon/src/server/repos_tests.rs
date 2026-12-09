@@ -808,7 +808,7 @@ fn cleanup_candidates_never_waits_for_a_slow_look() {
     // The look is blocked; the cleanup list still answers at once, with the row shown as
     // not looked at (needs review, not selectable), as `worktrees.list` shows it.
     // Asked on its own thread and given a ceiling, not a stopwatch: a call that waited for the
-    // blocked look would not return before the ceiling (the look gives up after 15 s).
+    // blocked look would not return before the ceiling (the look gives up after 10 s).
     let (tx, answered) = std::sync::mpsc::channel();
     let c = std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -1028,9 +1028,9 @@ fn a_blocked_look_in_one_repository_does_not_hold_up_another() {
     let sb = Sandbox::new();
     let (release, mut env) = idle_blocking_only_for_slow();
     env.git_home = Some(sb.root.join("home"));
-    // Waits long enough for a cheap look, short enough that waiting behind a blocked
-    // one would show.
-    let wait = std::time::Duration::from_secs(60);
+    // Long enough for a cheap look to finish; a call queued behind a blocked look returns
+    // at this wait with the row unlooked, which the assertions below catch.
+    let wait = std::time::Duration::from_secs(5);
     let server = sb.server().with_removal_env(env).with_look_wait(wait);
     let slow = sb.repo("slow");
     sb.linked(&slow, "wts/slow-x", "sx");
@@ -1044,8 +1044,9 @@ fn a_blocked_look_in_one_repository_does_not_hold_up_another() {
         .to_owned();
     // The other repository's rows are complete although the slow one's look is still
     // blocked: no queueing behind an unrelated job.
-    // On its own thread with a ceiling: behind the blocked look the call would not return
-    // before the look gives up (15 s), long after the ceiling.
+    // On its own thread with a ceiling. Queued behind the blocked look, the call would come
+    // back only at the look wait (5 s) with the row "not looked at", and the `clean` check
+    // below would fail; the ceiling only turns a hang into a failure.
     let (tx, answered) = std::sync::mpsc::channel();
     let list = std::thread::scope(|scope| {
         scope.spawn(|| {
