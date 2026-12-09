@@ -203,3 +203,89 @@ final class CleanupModelTests: XCTestCase {
         XCTAssertEqual(p.calls.filter { $0 == "candidates all" }.count, 2)
     }
 }
+
+/// UI-5: the show-current toggle, the per-repository idle days and the result lists.
+@MainActor
+final class CleanupScreenModelTests: XCTestCase {
+    func testShowCurrentIsOffUntilTurnedOnAndKeepsTheSelection() async throws {
+        let m = CleanupModel(repoId: nil, performer: try FakePerformer())
+        await m.refresh()
+        XCTAssertFalse(m.showCurrent)
+        m.toggle("wt_feat01")
+        m.setShowCurrent(true)
+        XCTAssertTrue(m.showCurrent)
+        XCTAssertEqual(m.selection, ["wt_feat01"])
+    }
+
+    func testIdleDaysAreReadForARepositoryAndShownAsTheServiceSaidThem() async throws {
+        let p = try FakePerformer()
+        p.idleDaysValue = 14
+        let m = CleanupModel(repoId: "repo_a1b2c3", performer: p)
+        await m.refresh()
+        XCTAssertEqual(m.idleDays, 14)
+    }
+
+    func testNoIdleDaysWithoutARepositoryOrWhenTheReadFails() async throws {
+        let p = try FakePerformer()
+        p.idleDaysValue = 14
+        let all = CleanupModel(repoId: nil, performer: p)
+        await all.refresh()
+        XCTAssertNil(all.idleDays, "the stepper is per repository")
+        let none = CleanupModel(repoId: "repo_a1b2c3", performer: try FakePerformer())
+        await none.refresh()
+        XCTAssertNil(none.idleDays)
+    }
+
+    func testChangingIdleDaysSendsOneChangeThenReloadsTheList() async throws {
+        let p = try FakePerformer()
+        p.idleDaysValue = 30
+        let m = CleanupModel(repoId: "repo_a1b2c3", performer: p)
+        await m.refresh()
+        await m.setIdleDays(14)
+        XCTAssertEqual(p.calls, ["candidates repo_a1b2c3", "idle repo_a1b2c3 14", "candidates repo_a1b2c3"])
+        XCTAssertEqual(m.idleDays, 14)
+    }
+
+    func testIdleDaysBelowOneAreRefusedWithoutAskingTheService() async throws {
+        let p = try FakePerformer()
+        p.idleDaysValue = 30
+        let m = CleanupModel(repoId: "repo_a1b2c3", performer: p)
+        await m.refresh()
+        await m.setIdleDays(0)
+        XCTAssertEqual(p.calls, ["candidates repo_a1b2c3"])
+        XCTAssertEqual(m.idleDays, 30)
+    }
+
+    func testAFailedIdleChangeKeepsTheOldValueAndSaysSo() async throws {
+        let p = try FakePerformer()
+        p.idleDaysValue = 30
+        p.setIdleError = ClientError.notConnected
+        let m = CleanupModel(repoId: "repo_a1b2c3", performer: p)
+        await m.refresh()
+        await m.setIdleDays(14)
+        XCTAssertEqual(m.idleDays, 30)
+        XCTAssertNotNil(m.idleError)
+    }
+
+    func testTheResultListsRemovedSkippedAndFailedSeparately() async throws {
+        let p = try FakePerformer(real: .success(removeResult(
+            dryRun: false,
+            removed: [removal("a", status: "removed", measured: 100_000_000)],
+            skipped: [removal("b", status: "skipped", reason: "busy")],
+            failed: [removal("c", status: "failed", reason: "git_refused")],
+            estimate: 100_000_000, measured: 100_000_000)))
+        let m = CleanupModel(performer: p)
+        await m.refresh()
+        m.toggle("wt_feat01")
+        await m.review()
+        await m.confirm()
+        let lists = try XCTUnwrap(m.resultLists)
+        XCTAssertEqual(lists.removed.map(\.text), ["/w/a"])
+        XCTAssertEqual(lists.skipped.map(\.text), ["/w/b: skipped. A program is using it."])
+        XCTAssertEqual(lists.failed.map(\.text), ["/w/c: failed. Git refused to remove it."])
+        XCTAssertTrue(lists.summary.hasPrefix("Removed 1 worktree, skipped 1, failed 1."), lists.summary)
+        XCTAssertFalse(lists.summary.contains("/w/b"), "the lists carry the paths, the summary does not")
+        await m.dismissOutcome()
+        XCTAssertNil(m.resultLists)
+    }
+}

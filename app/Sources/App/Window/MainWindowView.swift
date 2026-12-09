@@ -37,6 +37,9 @@ public struct MainWindowView: View {
         .navigationTitle(model.section.title)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                if model.section == .cleanup, let cleanup = model.workspace.cleanup {
+                    CleanupToolbarItems(model: cleanup)
+                }
                 Button { Task { await model.refreshAll() } } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
