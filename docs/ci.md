@@ -2,9 +2,44 @@
 
 One workflow, `.github/workflows/ci.yml`, runs on every pull request to `main`, every push to `main`, a nightly schedule and a manual start; a second small workflow, `.github/workflows/ci-retry.yml`, retries a starved macOS job once on `main`. `scripts/check.sh` is the single source of truth for what is checked; CI calls its subcommands.
 
+**2026-12-09 (owner strict request: stable CI, fast PRs, main must work, no queue jam):** `check` is now the **ubuntu verdict** only and a new job `mac` carries the macOS verdict, including an INFRA outcome for a starved runner; see "The two verdicts" next. Evidence and proposals that need the owner (a macOS run on code PRs, a paid runner, the exact ruleset change): [ci-measurements-2026-12-09.md](ci-measurements-2026-12-09.md). Where an older section below says `check` waits for or aggregates the macOS jobs, "The two verdicts" wins.
+
 **Current flow (owner-approved 2026-12-06 "apply it", re-confirmed 2026-12-08 "yes, fix the CI flow with a one-hour cap"):** a pull request runs only cheap ubuntu jobs and no macOS job is required on it; the macOS jobs run on `main`, nightly, on a manual start and on a PR that carries the label `run-mac`. **2026-12-09 (owner request, "get PR runs back to LIGHT"):** the macOS jobs are coalesced on a push to `main`, see "Coalescing the macOS jobs on a push to main" below. See "The flow" next. Everything below that describes macOS jobs on every PR is the earlier design, kept for the measurements, and is superseded where it disagrees with "The flow".
 
+## The two verdicts (2026-12-09)
+
+**Why.** [measured, [ci-measurements-2026-12-09.md](ci-measurements-2026-12-09.md)] On `main` the old `check` waited for both macOS jobs: its commit status was final after a median 24 min (p90 33 min, max 37) and was red whenever a runner starved, though nothing was wrong with the code. A pull request run already takes a median 41 s.
+
+| Job | Runner | Needs | Green means | Final after |
+| --- | --- | --- | --- | --- |
+| `check` | ubuntu | `changes`, `fmt` | `changes` succeeded and `fmt` is `success` when the `code` flag is true, `skipped` when it is false. **Nothing about macOS.** This is the status to require in a ruleset. | about 25 to 40 s |
+| `mac` | ubuntu | `changes`, `rust`, `swift` | each macOS gate is `success` when required (flag true and `mac` true) and `skipped` when not; or the commit was superseded (cancelled, below); or INFRA (below) | when the macOS jobs end |
+
+`rust` and `swift` are unchanged except for their timeouts (30 and 15 min, from the measured runs). The `mac` job only reads their results; a starved or slow macOS runner cannot hold `check` back.
+
+**What `mac` reports for a macOS job.**
+
+| Result of the job | `mac` | Why |
+| --- | --- | --- |
+| `success`, or `skipped` when not required | green | |
+| `failure` | red | a test result |
+| `cancelled` after a step started (its timeout, a hand cancel) | red, never retried | a real result |
+| `cancelled` with zero steps, a newer push to `main` took the job's slot in its concurrency group (positive evidence from the runs API) | cancels its own run, red if the cancel fails | superseded: the commit shows cancelled, `ci-retry.yml` ignores it |
+| `cancelled` with zero steps, attempt 1 | red | starved: `ci-retry.yml` re-runs the cancelled jobs once |
+| `cancelled` with zero steps, attempt 2 or later | **green with a warning `INFRA` and a run summary "macOS tier: INFRA (not run)"** | the runner pool gave no runner twice. Not a test failure and not a pass: the tests did **not** run |
+| jobs API unreadable, any other doubt | red | fail closed |
+
+**INFRA never releases.** `release.yml`'s `verify` job requires `check` green **and** the newest `rust` and `swift` check runs of the tagged commit to be `success` or `skipped` **and** the newest `mac` check run to be `success` (`scripts/ci-mac-gate.sh`). `scripts/release-local.sh --publish-draft` applies the same gate (it fetches the check runs first and refuses when GitHub cannot be asked). An INFRA commit has `rust`/`swift` `cancelled`; a superseded one has `mac` `cancelled`; so the release stops with "start CI again on it". The merge rule below uses `check`; whether a PR also waits for `mac` is the orchestrator's rule (proposal P1 in the measurements page).
+
+**An older run cannot take the tip's slot (2026-12-09, run 885).** The job-level group keeps the newest *arrival*. An older run whose `changes` job was slow used to reach the group after the tip and cancel the tip's pending macOS jobs; the tip had no verdict and its run ended `cancelled`, which `ci-retry.yml` ignored. Now `changes` runs `scripts/ci-newer-slot.sh` for `rust` and `swift` on a push to `main`: if a newer push's job of that name already exists (not skipped), the outputs `stale_rust` / `stale_swift` are true, that gate is skipped, and `mac` treats it as superseded (the table row above). `ci-retry.yml` now also looks at a run that ended `cancelled`. Details and the measured incident: [ci-measurements-2026-12-09.md](ci-measurements-2026-12-09.md#incident-the-tip-of-main-lost-its-macos-jobs-to-an-older-commit-run-885-58242bd-1821-utc).
+
+**Bounded waits.** `timeout-minutes` counts run time only, so it bounds a hang (`rust` 30, `swift` 15) but not the wait for a runner. GitHub cancels a macOS job that gets no runner after about 15 min (902 s, measured four times); that is the bound on the wait and it cannot be shortened from the workflow. A job pending in the push coalescing group waits at most for the one job running in front of it. Worst case is therefore about 30 + 15 min before `mac` is final; `check` never waits.
+
+`scripts/test-ci-changes.sh` runs the real `Ubuntu verdict` and `Aggregate results` steps against matrices of results (a stub `gh` for the API calls); `scripts/test-ci-retry.sh` runs the retry decision and the release gate. Keep the step names and the `run: |` form.
+
 ## The flow (2026-12-08)
+
+(2026-12-09: the `check` column below is the earlier single-aggregate design. Today `check` is the ubuntu part and `mac` is the macOS part, "The two verdicts".)
 
 **Why.** [measured] GitHub's free macOS runner pool starves. On 2026-12-08 five approved PRs (#157, #222, #232, #251, #253) waited 15 to 50+ minutes with their macOS `rust` and `swift` jobs cancelled with zero steps, and the owner merged three by hand. Paid runners, third-party actions and a self-hosted runner are not allowed, so no PR can depend on a macOS job.
 
@@ -63,20 +98,20 @@ Add the label `run-mac` to a PR that is risky for the macOS paths (clone path, v
 
 ### Merge rule
 
-A PR merges when (a) its review is approved on the exact head, (b) `check` is green (cheap jobs only unless `run-mac` was added), and (c) the author's PR body states the local evidence (`scripts/check.sh fast`, and any suite the change needs, with what it printed). The macOS suite then runs on `main` after the merge. **That `main` run must be green, or the author fixes forward the same day** (a failing `main` run is a bug in the merge, not noise). The orchestrator or owner adds `run-mac` before merging when a change is risky enough that it should not wait for `main`.
+A PR merges when (a) its review is approved on the exact head, (b) `check` is green (the ubuntu verdict; add `run-mac` and read `mac` too when the change touches `crates/` or `app/`, see the measurements page), and (c) the author's PR body states the local evidence (`scripts/check.sh fast`, and any suite the change needs, with what it printed). The macOS suite then runs on `main` after the merge. **That `main` run must be green, or the author fixes forward the same day** (a failing `main` run is a bug in the merge, not noise). The orchestrator or owner adds `run-mac` before merging when a change is risky enough that it should not wait for `main`.
 
 ### Runner starvation retry (`ci-retry.yml`)
 
 Only on `main` (pushes, nightly and manual runs on `main`; never on a pull request run). When a `CI` run ends in failure on its first attempt, `.github/workflows/ci-retry.yml` reads the run's jobs and decides with `scripts/ci-retry-decision.sh`:
 
-- it re-runs the failed jobs **once** (`gh run rerun --failed`) only if every job that did not succeed is a `rust` or `swift` job that was cancelled **before it started a single step** (no step has a start time: the pool never gave it a runner), plus `check` failing because of that;
+- it re-runs the failed jobs **once** (`gh run rerun --failed`) only if every job that did not succeed is a `rust` or `swift` job that was cancelled **before it started a single step** (no step has a start time: the pool never gave it a runner), plus `mac` failing because of that (a red `check` is never part of it: that is a real result);
 - a job that started and failed, or started and was then cancelled (for example by its timeout), is a real result: it is **never** retried and `check` stays red;
 - any other non-successful job (`changes`, `fmt`) also stops the retry;
-- the retry fires only for attempt 1, so there is at most one retry; a second starvation leaves `check` red and a person re-runs it.
-- a macOS job that a newer push replaced in its concurrency group (2026-12-09) looks the same in the jobs API (cancelled, no step), but the `check` job of that run cancels the run, so the run's conclusion is `cancelled`, not `failure`, and the workflow's `if` skips it: **superseded cancellations are never retried** (a retry would queue the old commit again and evict the newer waiting one). `scripts/test-ci-retry.sh` has the cases of that shape (rust or swift replaced and `check` cancelled, answer `no`).
+- the retry fires only for attempt 1, so there is at most one retry; a second starvation is reported by `mac` as INFRA ("The two verdicts"), not as a test failure.
+- a macOS job that a newer push replaced in its concurrency group (2026-12-09) looks the same in the jobs API (cancelled, no step), but the `mac` job of that run cancels the run, so the run's conclusion is `cancelled`, not `failure`, and the workflow's `if` skips it: **superseded cancellations are never retried** (a retry would queue the old commit again and evict the newer waiting one). `scripts/test-ci-retry.sh` has the cases of that shape (rust or swift replaced and `mac` cancelled, answer `no`).
 - `CI retry` runs once for every completed `CI` run on `main` (38 runs in the last 150 workflow runs, [measured 2026-12-09]); 12 of them are skipped by the `if` at once, cost no runner and only appear in the list. GitHub offers no trigger filter on the conclusion, so the number of runs cannot be reduced without dropping the workflow; the number that execute its job falls with the coalescing (a superseded commit used to end red and be retried).
 
-The workflow needs `actions: write` (it is the only one that has it), uses only the GitHub CLI already on the runner and no third-party action, and checks out the default branch, never the head of the run it judges. `scripts/test-ci-retry.sh` (19 cases on synthetic jobs-API output) runs in the `changes` job. [unverified] against a real starved run: the first starved run on `main` after this lands is the test; the decision log is in the `retry starved macOS jobs` job.
+The workflow needs `actions: write` (it is the only one that has it), uses only the GitHub CLI already on the runner and no third-party action, and checks out the default branch, never the head of the run it judges. `scripts/test-ci-retry.sh` (cases on synthetic jobs-API output, plus the release gate) runs in the `changes` job. [unverified] against a real starved run: the first starved run on `main` after this lands is the test; the decision log is in the `retry starved macOS jobs` job.
 
 ### Flake report (`ci-flake-report.yml`, #459)
 
@@ -88,7 +123,7 @@ The workflow needs `actions: write` (it is the only one that has it), uses only 
 
 ### Timeouts and concurrency
 
-`rust` has `timeout-minutes: 45` (the full tiers take about 18 min of run time) and `swift` 30 (about 2 min). `timeout-minutes` limits time on a runner; whether GitHub also counts the queue wait against it is [unverified] (the measured cancellations at 15 to 25 min with zero steps look like the pool giving up, not like this limit), so both are sized to cover up to about 25 min of queue plus the run, and starvation is handled by the retry above. Pull request runs share one concurrency group per PR ref and cancel superseded runs. Every other run (push to `main`, nightly, manual) has a workflow-level group of its own (the run id), so the run as a whole is never cancelled and the cheap jobs run for every commit; one shared workflow-level group would cancel the queued older runs of `main` (GitHub keeps only the newest pending run per group). Since 2026-12-09 only the macOS jobs are coalesced, with job-level groups ("Coalescing the macOS jobs on a push to main").
+`rust` has `timeout-minutes: 30` (2026-12-09; was 45; the slowest successful run took 1189 s, median 1095 s) and `swift` 15 (was 30; the slowest took 313 s). `timeout-minutes` limits time on a runner; whether GitHub also counts the queue wait against it is [unverified] (the measured cancellations at 15 to 25 min with zero steps look like the pool giving up, not like this limit), so both are sized to cover up to about 25 min of queue plus the run, and starvation is handled by the retry above. Pull request runs share one concurrency group per PR ref and cancel superseded runs. Every other run (push to `main`, nightly, manual) has a workflow-level group of its own (the run id), so the run as a whole is never cancelled and the cheap jobs run for every commit; one shared workflow-level group would cancel the queued older runs of `main` (GitHub keeps only the newest pending run per group). Since 2026-12-09 only the macOS jobs are coalesced, with job-level groups ("Coalescing the macOS jobs on a push to main").
 
 ### Not in the PR gate, on purpose
 
@@ -115,11 +150,12 @@ Plain `cargo test --workspace` is unchanged and still runs every test: nothing i
 
 | Job | Runner | Does | Runs when |
 | --- | --- | --- | --- |
-| `changes` | ubuntu | Runs `scripts/test-ci-changes.sh`, `scripts/test-ci-tiers.sh` and `scripts/test-ci-retry.sh`, sets the `mac` output (see "The flow"), classifies the diff with `scripts/ci-changes.sh` into three flags (`code`, `rust`, `swift`), and picks the test tiers with `scripts/check.sh pick-tiers`. | always |
+| `changes` | ubuntu | Runs `scripts/test-ci-changes.sh`, `scripts/test-ci-tiers.sh`, `scripts/test-ci-retry.sh` and `scripts/test-ci-flake-report.sh`, sets the `mac` output (see "The flow"), classifies the diff with `scripts/ci-changes.sh` into three flags (`code`, `rust`, `swift`), and picks the test tiers with `scripts/check.sh pick-tiers`. | always |
 | `fmt` | ubuntu | `scripts/check.sh fmt` with the toolchain pinned in `rust-toolchain.toml`. | `code` flag (anything but a docs-only change) |
 | `rust` | macOS | Only when `mac` is true. `scripts/check.sh rust <tiers>` (clippy, build, tier-table check, then the picked test tiers, one shared target directory) with `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` and `Swatinem/rust-cache` (restore on PRs, save on `main`). | `rust` flag |
-| `swift` | macOS | Only when `mac` is true. `scripts/check.sh swift`. No SwiftPM cache: `app/Package.swift` has no external dependencies. | `swift` flag |
-| `check` | ubuntu | Aggregate. Needs all of the above, runs even if they fail or are skipped. | always |
+| `swift` | macOS | Only when `mac` is true. `scripts/check.sh swift`. No SwiftPM cache: `app/Package.swift` has no external dependencies; no cargo cache (a restore was tried and gained nothing, see the comment in `ci.yml`). | `swift` flag |
+| `check` | ubuntu | The ubuntu verdict: needs `changes` and `fmt` only, never a macOS job ("The two verdicts"). | always |
+| `mac` | ubuntu | The macOS verdict: aggregates `rust` and `swift`, handles superseded and INFRA. | always |
 
 The jobs run in parallel, so wall-clock is the slowest job (`rust`) instead of the sum. Only two macOS jobs are used on purpose: macOS runners are scarce and shared by every open PR, and each extra macOS job repeats checkout, toolchain install and a dependency build, so a finer split used more macOS minutes and waited longer (measured below). What this layout buys: docs-only changes use no macOS minutes at all, a change that touches only one side uses only that side's macOS job, `cargo fmt` runs on cheap Linux, and a Swift failure shows up on its own without waiting for the Rust tests. It does not make a code PR faster than the old single job by itself; its wall time is about the `cargo test` time, which was about 13.5 min of the old 14 min `rust` job.
 
@@ -289,7 +325,7 @@ The `extended` tier was not measured on CI (it runs on a push to `main` and nigh
 
 ## The `check` status
 
-(Updated 2026-12-08: the strict rule below now also depends on the `mac` output; "The flow" has the current statement and table. Where this section says a flag that is true needs its gate to succeed, read "a flag that is true and a macOS run that is on".) `check` is the stable status name for merge tooling. It always reports a result, and it is strict in both directions: `changes` must have succeeded, and each gate must be `success` when its flag is true and `skipped` when its flag is false (`fmt` follows `code`, `rust` follows `rust`, `swift` follows `swift`). A failed, cancelled or missing gate, a gate that ran although its flag was false, a gate that was skipped although its flag was true, or a flag that is not exactly `true` or `false` makes it red. Trigger-level `paths-ignore` is deliberately not used, because it would leave docs-only PRs with no `check` status at all. (2026-12-09: a commit whose macOS job was replaced by a newer push to `main` ends `cancelled`, "superseded by `<sha>`", never `success`; see "Coalescing the macOS jobs on a push to main".) `scripts/test-ci-changes.sh` extracts the real `Aggregate results` step from `ci.yml` and runs it against a matrix of results (22 cases), so editing the step cannot silently loosen it; keep the step name and its `run: |` form.
+(Superseded 2026-12-09: `check` no longer includes `rust` and `swift`; read "The two verdicts" for `check` and `mac`. Updated 2026-12-08: the strict rule below now also depends on the `mac` output; "The flow" has the current statement and table. Where this section says a flag that is true needs its gate to succeed, read "a flag that is true and a macOS run that is on".) `check` is the stable status name for merge tooling. It always reports a result, and it is strict in both directions: `changes` must have succeeded, and each gate must be `success` when its flag is true and `skipped` when its flag is false (`fmt` follows `code`, `rust` follows `rust`, `swift` follows `swift`). A failed, cancelled or missing gate, a gate that ran although its flag was false, a gate that was skipped although its flag was true, or a flag that is not exactly `true` or `false` makes it red. Trigger-level `paths-ignore` is deliberately not used, because it would leave docs-only PRs with no `check` status at all. (2026-12-09: a commit whose macOS job was replaced by a newer push to `main` ends `cancelled`, "superseded by `<sha>`", never `success`; see "Coalescing the macOS jobs on a push to main".) `scripts/test-ci-changes.sh` extracts the real `Aggregate results` step from `ci.yml` and runs it against a matrix of results (22 cases), so editing the step cannot silently loosen it; keep the step name and its `run: |` form.
 
 ## Which gates a change needs
 

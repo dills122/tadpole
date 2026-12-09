@@ -25,7 +25,7 @@ earlier_failures() {
     jq -rs --slurpfile final "$final" '
         def jobs: [.[] | (.jobs // [])[]];
         ($final | jobs | map(select(.conclusion == "success") | .name) | unique) as $passed
-        | jobs | map(select(.conclusion == "failure" and .name != "check") | .name) | unique
+        | jobs | map(select(.conclusion == "failure" and .name != "check" and .name != "mac") | .name) | unique
         | map(select(. as $n | $passed | index($n))) | .[]' "$earlier" 2>/dev/null
 }
 

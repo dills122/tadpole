@@ -221,17 +221,26 @@ check_all() {
         fi
     fi
     # The GitHub route refuses a tag that is not on main or whose CI has not passed; so does this one.
-    # (Only a check run named `check` made by GitHub Actions counts, as in the workflow.)
+    # (Only a check run named `check` made by GitHub Actions counts, as in the workflow, and the macOS
+    # verdict must be green too, scripts/ci-mac-gate.sh.)
     if [ "$PUBLISH" = 1 ] && [ "$MODE" = tag ] && command -v gh >/dev/null 2>&1; then
-        local rel_status green
+        local rel_status green mac_rows mac_gate
         if rel_status="$(cd "$ROOT" && gh api "repos/{owner}/{repo}/compare/main...$COMMIT" --jq .status 2>/dev/null)" \
             && green="$(cd "$ROOT" && gh api --paginate "repos/{owner}/{repo}/commits/$COMMIT/check-runs?per_page=100" \
-                --jq '.check_runs[] | select(.name == "check" and .conclusion == "success" and .app.slug == "github-actions") | .id' 2>/dev/null | wc -l | tr -d ' ')"; then
+                --jq '.check_runs[] | select(.name == "check" and .conclusion == "success" and .app.slug == "github-actions") | .id' 2>/dev/null | wc -l | tr -d ' ')" \
+            && mac_rows="$(cd "$ROOT" && gh api --paginate "repos/{owner}/{repo}/commits/$COMMIT/check-runs?per_page=100" \
+                --jq '.check_runs[] | select(.app.slug == "github-actions") | [.name, .id, (.conclusion // "none")] | @tsv' 2>/dev/null)"; then
             case "$rel_status" in
                 identical | behind) ;;
                 *) problem "The commit ${COMMIT:0:7} is not on main (GitHub says: $rel_status). Release tags are made on main only: merge the release changes, then tag main." ;;
             esac
             [ "$green" -ge 1 ] || problem "CI's check has not passed on the commit ${COMMIT:0:7} (GitHub shows no successful 'check' run for it). Wait for CI on main to go green, then tag again."
+            # `check` is the ubuntu verdict only. The macOS tests must have passed on this commit too
+            # (the same test as release.yml: scripts/ci-mac-gate.sh). The rows were fetched first, so
+            # a failed API call is refused above, never read as "no problem".
+            if ! mac_gate="$(printf '%s\n' "$mac_rows" | "$ROOT/scripts/ci-mac-gate.sh")"; then
+                problem "The macOS tests have not passed on the commit ${COMMIT:0:7} ($(printf '%s' "$mac_gate" | tr '\n' ',')). A starved, superseded or failed macOS job is not a pass. Start CI again on it (gh workflow run ci.yml --ref main), wait for the 'mac' check to go green, then run again."
+            fi
         else
             problem "I could not ask GitHub (with gh) whether the commit ${COMMIT:0:7} is on main and passed CI, so I will not draft a release. Check your network and 'gh auth status'."
         fi
