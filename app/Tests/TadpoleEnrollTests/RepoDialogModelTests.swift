@@ -21,13 +21,13 @@ final class RepoDialogModelTests: XCTestCase {
         await m.submitPath("/tmp/some/repo")
         XCTAssertEqual(m.phase, .reviewing)
         XCTAssertEqual(m.confirmation?.title, "Start managing this repository?")
-        XCTAssertEqual(m.coverage?.headline, "2 of 5 worktrees are covered. The rest are not, or are not known to be.")
+        XCTAssertEqual(m.coverage?.headline, "2 of 5 worktrees were made through Tadpole. The rest were not, or Tadpole cannot tell.")
         XCTAssertEqual(actions.calls, [], "review sends nothing")
         await m.confirm()
         XCTAssertEqual(actions.calls, ["enroll /tmp/some/repo"])
         guard case .finished(let outcome, let coverage) = m.phase else { return XCTFail("\(m.phase)") }
         XCTAssertFalse(outcome.isFailure)
-        XCTAssertEqual(coverage.first, "5 worktrees, 2 covered.")
+        XCTAssertEqual(coverage.first, "5 worktrees, 2 made through Tadpole.")
         m.close()
         XCTAssertEqual(m.phase, .closed)
     }
@@ -76,7 +76,7 @@ final class RepoDialogModelTests: XCTestCase {
         XCTAssertEqual(m.guideKind, .removeFromApp)
         XCTAssertTrue(m.confirmation!.doesNot.contains { $0.hasPrefix("Does not delete the repository") })
         XCTAssertTrue(m.otherChoices.contains { $0.kind == .removeWorktree && $0.deletesFiles })
-        XCTAssertEqual(m.coverage?.repoLines.first, "5 worktrees, 2 covered.", "scoped to this repository")
+        XCTAssertEqual(m.coverage?.repoLines.first, "5 worktrees, 2 made through Tadpole.", "scoped to this repository")
         await m.confirm()
         XCTAssertEqual(actions.calls, ["remove repo_a1b2c3"])
         guard case .finished(let o, _) = m.phase else { return XCTFail() }
@@ -161,7 +161,7 @@ final class RepoDialogStaleCoverageTests: XCTestCase {
 
         gate.release(1)  // B answers first
         await b.value
-        XCTAssertEqual(m.coverage?.headline, "0 of 101 worktrees are covered. The rest are not, or are not known to be.",
+        XCTAssertEqual(m.coverage?.headline, "0 of 101 worktrees were made through Tadpole. The rest were not, or Tadpole cannot tell.",
                        "B's answer (call index 1)")
         let shown = m.coverage
 

@@ -24,7 +24,7 @@ public enum MainSection: String, CaseIterable, Identifiable, Sendable, Hashable 
         case .space: return "Space"
         case .cleanup: return "Cleanup"
         case .attention: return "Attention"
-        case .launcherCoverage: return "Launcher coverage"
+        case .launcherCoverage: return "Launchers"
         case .settings: return "Settings"
         }
     }
