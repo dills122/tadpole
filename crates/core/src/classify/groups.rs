@@ -534,7 +534,6 @@ mod tests {
     use crate::git::Git;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     const DAY: i64 = 86_400;
@@ -1121,29 +1120,7 @@ mod tests {
             self.root.join(name)
         }
         fn g(&self, cwd: &Path, args: &[&str]) -> String {
-            let out = Command::new("/usr/bin/git")
-                .current_dir(cwd)
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("HOME", self.root.join("home"))
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_SYSTEM", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .env("GIT_AUTHOR_NAME", "Test")
-                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-                .env("GIT_COMMITTER_NAME", "Test")
-                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-                .env("LC_ALL", "C")
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
+            crate::git::testutil::git_raw_undated(&self.root.join("home"), cwd, args)
         }
         fn commit(&self, repo: &Path, file: &str, msg: &str) -> String {
             fs::write(repo.join(file), msg).unwrap();

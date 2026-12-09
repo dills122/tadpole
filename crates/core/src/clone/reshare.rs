@@ -88,7 +88,7 @@
 //!
 //! No file contents are logged or returned.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
@@ -106,7 +106,6 @@ use sha2::Sha256;
 use crate::clone::backend::{extents, overlap_bytes, span_bytes, FileJournal};
 use crate::clone::idle::{self, Idle, IdlePolicy};
 use crate::clone::primitive::{clone_file, BlobExpect, CloneError, Dir, Oid};
-use crate::git::{Attr, AttrEntry};
 use crate::types::{BackendError, Expectation, JournalState, OpId, SkipReason};
 
 /// Timing of a re-share. Defaults are starting points, not product targets:
@@ -198,56 +197,6 @@ pub(crate) struct Env<'a> {
     pub hook: &'a dyn Fn(Phase, &Path),
     /// Who holds which files. The real scan, or a fake in tests.
     pub scan: &'a dyn Fn(&HashSet<FileId>, bool) -> HolderScan,
-}
-
-/// Attributes that decide whether a checkout writes different bytes than the
-/// blob holds. Same set the eligibility engine reads.
-pub(crate) const CHECKOUT_ATTRS: [&str; 5] =
-    ["text", "eol", "filter", "ident", "working-tree-encoding"];
-
-/// Paths among `attrs` whose checkout is transformed. Mirrors the eligibility
-/// engine's rule: a filter, `ident`, an encoding, or an `eol` other than `lf`
-/// unless the file is binary. Plain `text` and `text=auto` write the blob
-/// unchanged.
-pub(crate) fn transformed_paths(attrs: &[AttrEntry]) -> HashSet<PathBuf> {
-    #[derive(Default)]
-    struct Seen {
-        text: Option<Attr>,
-        eol: Option<Attr>,
-        filter: Option<Attr>,
-        ident: Option<Attr>,
-        encoding: Option<Attr>,
-    }
-    let mut by: HashMap<&Path, Seen> = HashMap::new();
-    for a in attrs {
-        let slot = by.entry(a.path.as_path()).or_default();
-        let v = Some(a.value.clone());
-        match a.attr.as_str() {
-            "text" => slot.text = v,
-            "eol" => slot.eol = v,
-            "filter" => slot.filter = v,
-            "ident" => slot.ident = v,
-            "working-tree-encoding" => slot.encoding = v,
-            _ => {}
-        }
-    }
-    by.into_iter()
-        .filter(|(_, s)| {
-            let un = Attr::Unspecified;
-            let get = |x: &Option<Attr>| x.clone().unwrap_or_else(|| un.clone());
-            let (text, eol) = (get(&s.text), get(&s.eol));
-            let filter = matches!(get(&s.filter), Attr::Set | Attr::Value(_));
-            let ident = get(&s.ident) == Attr::Set;
-            let encoding = matches!(get(&s.encoding), Attr::Set | Attr::Value(_));
-            let eol = match eol {
-                Attr::Value(v) => v != "lf" && text != Attr::Unset,
-                Attr::Set => text != Attr::Unset,
-                Attr::Unset | Attr::Unspecified => false,
-            };
-            filter || ident || encoding || eol
-        })
-        .map(|(p, _)| p.to_path_buf())
-        .collect()
 }
 
 // ---------------------------------------------------------------------------

@@ -1334,57 +1334,23 @@ impl Unmeasurable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::space::testutil::{clone_path, noise, volume_or_skip, write_synced};
     use std::collections::{BTreeSet, HashMap};
-    use std::ffi::CString;
     use std::fs::{self, File, OpenOptions};
     use std::io::{Seek, SeekFrom, Write};
-    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use tadpole_conformance::fixtures::ScratchDir;
     use tadpole_conformance::physical::{
-        cohort, physical_extents, volume_block_size, IsolatedVolume, REQUIRE_VOLUME_ENV,
+        cohort, physical_extents, volume_block_size, IsolatedVolume,
     };
 
     // ---- helpers ----
-
-    /// Deterministic incompressible-looking bytes (xorshift); no real data.
-    fn noise(len: usize, seed: u64) -> Vec<u8> {
-        let mut x = seed | 1;
-        (0..len)
-            .map(|_| {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                (x >> 24) as u8
-            })
-            .collect()
-    }
-
-    fn write_synced(path: &Path, bytes: &[u8]) {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        let mut f = File::create(path).unwrap();
-        f.write_all(bytes).unwrap();
-        f.sync_all().unwrap();
-    }
 
     fn overwrite_at(path: &Path, offset: u64, bytes: &[u8]) {
         let mut f = OpenOptions::new().write(true).open(path).unwrap();
         f.seek(SeekFrom::Start(offset)).unwrap();
         f.write_all(bytes).unwrap();
         f.sync_all().unwrap();
-    }
-
-    fn clone_path(src: &Path, dst: &Path) {
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        let s = CString::new(src.as_os_str().as_bytes()).unwrap();
-        let d = CString::new(dst.as_os_str().as_bytes()).unwrap();
-        // SAFETY: both are valid NUL-terminated paths.
-        let rc = unsafe { libc::clonefile(s.as_ptr(), d.as_ptr(), 0) };
-        assert_eq!(rc, 0, "clonefile: {}", std::io::Error::last_os_error());
     }
 
     fn block() -> u64 {
@@ -2034,21 +2000,6 @@ mod tests {
     }
 
     // ---- ground truth: free space on an isolated image ----
-
-    fn volume_or_skip(test: &str, size_mib: u64) -> Option<IsolatedVolume> {
-        match IsolatedVolume::create(size_mib) {
-            Ok(v) => Some(v),
-            Err(e) => {
-                if std::env::var(REQUIRE_VOLUME_ENV).as_deref() == Ok("1") {
-                    panic!("{test}: isolated APFS image required by {REQUIRE_VOLUME_ENV}=1 but hdiutil failed: {e}");
-                }
-                eprintln!(
-                    "SKIPPED {test}: cannot create isolated APFS image ({e}). Set {REQUIRE_VOLUME_ENV}=1 to make this a failure."
-                );
-                None
-            }
-        }
-    }
 
     #[test]
     fn selected_set_reclaim_matches_the_free_space_delta_on_an_isolated_image() {

@@ -15,7 +15,6 @@
 //! A killed run returns [`Outcome::Killed`] and **does not clean up**, as a dead process
 //! would not; a later [`Engine::sweep`] does.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -948,8 +947,3 @@ fn refuse_findings(f: &hash::Findings) -> Flow<()> {
 
 /// The package managers a seed can be for (kept here so tests can iterate them).
 pub const SUPPORTED: [PmKind; 2] = [PmKind::Npm, PmKind::YarnClassic];
-
-/// The set of dot-entry names this engine knows, for tests.
-pub fn known_dot_entries() -> BTreeSet<&'static str> {
-    KNOWN_DOT_ENTRIES.into_iter().collect()
-}

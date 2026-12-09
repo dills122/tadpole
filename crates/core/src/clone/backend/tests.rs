@@ -20,29 +20,7 @@ static N: AtomicU64 = AtomicU64::new(0);
 
 /// Raw `git` with a clean environment, independent of the code under test.
 pub(crate) fn raw(home: &Path, cwd: &Path, args: &[&str]) -> String {
-    let out = Command::new("/usr/bin/git")
-        .current_dir(cwd)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", home)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_AUTHOR_NAME", "Test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-        .env("LC_ALL", "C")
-        .args(args)
-        .output()
-        .expect("spawn git");
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    crate::git::testutil::git_raw_undated(home, cwd, args)
 }
 
 /// Cheap deterministic incompressible bytes.

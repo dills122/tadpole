@@ -141,30 +141,18 @@ mod tests {
         }
 
         fn g(&self, cwd: &Path, args: &[&str]) {
-            let date = format!("{OLD} +0000");
-            let out = Command::new("/usr/bin/git")
-                .args(args)
-                .current_dir(cwd)
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("HOME", self.root.join("home"))
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_SYSTEM", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_AUTHOR_NAME", "t")
-                .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-                .env("GIT_COMMITTER_NAME", "t")
-                .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-                // Reflog entries take the committer date, so the whole history is old.
-                .env("GIT_AUTHOR_DATE", &date)
-                .env("GIT_COMMITTER_DATE", &date)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+            self.g_at(cwd, args, OLD);
+        }
+
+        /// Raw git with author and committer date `secs`. Reflog entries take the
+        /// committer date, so a repository built at `OLD` is old throughout.
+        fn g_at(&self, cwd: &Path, args: &[&str], secs: i64) {
+            use crate::git::testutil::{checked, git_cmd_undated};
+            let date = format!("{secs} +0000");
+            let mut cmd = git_cmd_undated(&self.root.join("home"), cwd, args);
+            cmd.env("GIT_AUTHOR_DATE", &date)
+                .env("GIT_COMMITTER_DATE", &date);
+            checked(cmd, args);
         }
 
         /// A repository whose commit, reflog, index and file are all dated `OLD`.
@@ -212,24 +200,7 @@ mod tests {
         // A later commit moves the reflog and the commit time together.
         fs::write(repo.join("b.txt"), "b\n").unwrap();
         fx.g(&repo, &["add", "-A"]);
-        let date = format!("{} +0000", OLD + 2000);
-        let out = Command::new("/usr/bin/git")
-            .args(["commit", "-q", "-m", "second"])
-            .current_dir(&repo)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", fx.root.join("home"))
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-            .env("GIT_AUTHOR_DATE", &date)
-            .env("GIT_COMMITTER_DATE", &date)
-            .output()
-            .unwrap();
-        assert!(out.status.success());
+        fx.g_at(&repo, &["commit", "-q", "-m", "second"], OLD + 2000);
         set_mtime(&repo.join("a.txt"), OLD);
         set_mtime(&repo.join("b.txt"), OLD);
         set_mtime(&repo.join(".git/index"), OLD);

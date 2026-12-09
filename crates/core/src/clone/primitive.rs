@@ -911,6 +911,7 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
     use std::process::{Command, Stdio};
+    use tadpole_conformance::physical::IsolatedVolume;
     use tempfile::TempDir;
 
     // ---- helpers ---------------------------------------------------------
@@ -1002,50 +1003,6 @@ mod tests {
             let s = Dir::open(&self.src).unwrap();
             let d = Dir::open(&self.dst).unwrap();
             clone_file_inner(&s, Path::new(rel), &d, expect, hook)
-        }
-    }
-
-    /// A mounted disk image (default APFS is case-insensitive). Detached on drop.
-    struct Image {
-        mount: PathBuf,
-        _dir: TempDir,
-    }
-
-    impl Image {
-        fn apfs() -> Image {
-            let dir = tempfile::Builder::new()
-                .prefix("tp-prim-img-")
-                .tempdir()
-                .unwrap();
-            let img = dir.path().join("vol.dmg");
-            let mount = dir.path().join("mnt");
-            fs::create_dir(&mount).unwrap();
-            let ok = Command::new("hdiutil")
-                .args(["create", "-quiet", "-size", "16m", "-fs", "APFS"])
-                .args(["-volname", "tpprim"])
-                .arg(&img)
-                .status()
-                .unwrap()
-                .success();
-            assert!(ok, "hdiutil create");
-            let ok = Command::new("hdiutil")
-                .args(["attach", "-quiet", "-nobrowse", "-noverify", "-mountpoint"])
-                .arg(&mount)
-                .arg(&img)
-                .status()
-                .unwrap()
-                .success();
-            assert!(ok, "hdiutil attach");
-            Image { mount, _dir: dir }
-        }
-    }
-
-    impl Drop for Image {
-        fn drop(&mut self) {
-            let _ = Command::new("hdiutil")
-                .args(["detach", "-quiet", "-force"])
-                .arg(&self.mount)
-                .status();
         }
     }
 
@@ -1338,14 +1295,15 @@ mod tests {
         ci
     }
 
-    fn image_fx() -> (Image, PathBuf, PathBuf) {
-        let img = Image::apfs();
+    /// A mounted APFS image (default APFS is case-insensitive); detached on drop.
+    fn image_fx() -> (IsolatedVolume, PathBuf, PathBuf) {
+        let img = IsolatedVolume::create(16).expect("hdiutil: isolated APFS image");
         assert!(
-            is_case_insensitive(&img.mount),
+            is_case_insensitive(img.mount_path()),
             "default APFS is case-insensitive"
         );
-        let src = img.mount.join("src");
-        let dst = img.mount.join("dst");
+        let src = img.mount_path().join("src");
+        let dst = img.mount_path().join("dst");
         fs::create_dir(&src).unwrap();
         fs::create_dir(&dst).unwrap();
         fs::set_permissions(&dst, fs::Permissions::from_mode(0o700)).unwrap();

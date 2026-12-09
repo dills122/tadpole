@@ -31,7 +31,7 @@ pub mod launcher;
 mod rev;
 mod status;
 #[cfg(test)]
-mod testutil;
+pub(crate) mod testutil;
 mod tree;
 mod worktree;
 

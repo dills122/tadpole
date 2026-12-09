@@ -39,12 +39,14 @@
 //! in. Git resolves a relative `core.hooksPath` from the top of that worktree,
 //! not from the new one (E26, [measured] in `docs/gates/evidence/e26.md`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::git::{Attr, AttrSource, EffectiveConfig, Git, GitError, ObjectKind, TreeEntry};
+use crate::git::{
+    Attr, AttrEntry, AttrSource, EffectiveConfig, Git, GitError, ObjectKind, TreeEntry,
+};
 use crate::types::{CommitId, CreateRequest, Target};
 
 /// Options of the original `git worktree add` that the clone flow does not
@@ -303,27 +305,10 @@ pub fn gather_facts(
         &CHECKOUT_ATTRS,
         &file_paths,
     )?;
-    let mut by_path: HashMap<&Path, PathAttrs> = HashMap::new();
-    for a in &answers {
-        let slot = by_path
-            .entry(a.path.as_path())
-            .or_insert_with(PathAttrs::new);
-        match a.attr.as_str() {
-            "text" => slot.text = a.value.clone(),
-            "eol" => slot.eol = a.value.clone(),
-            "filter" => slot.filter = a.value.clone(),
-            "ident" => slot.ident = a.value.clone(),
-            "working-tree-encoding" => slot.encoding = a.value.clone(),
-            _ => {}
-        }
-    }
+    let transformed = transformed_paths(&answers);
     let transforming_paths = files
         .iter()
-        .filter(|f| {
-            by_path
-                .get(f.path.as_path())
-                .is_some_and(PathAttrs::transforms)
-        })
+        .filter(|f| transformed.contains(&f.path))
         .map(|f| f.path.clone())
         .collect();
 
@@ -346,8 +331,10 @@ pub fn gather_facts(
 
 const POST_CHECKOUT: &str = "post-checkout";
 
-/// Attributes that can change the bytes a checkout writes.
-const CHECKOUT_ATTRS: [&str; 5] = ["text", "eol", "filter", "ident", "working-tree-encoding"];
+/// Attributes that can change the bytes a checkout writes. The one definition:
+/// creation, its recovery and re-share all ask Git for exactly these.
+pub(crate) const CHECKOUT_ATTRS: [&str; 5] =
+    ["text", "eol", "filter", "ident", "working-tree-encoding"];
 
 fn clone_entry(e: &TreeEntry, mode: FileMode) -> CloneEntry {
     CloneEntry {
@@ -355,6 +342,31 @@ fn clone_entry(e: &TreeEntry, mode: FileMode) -> CloneEntry {
         mode,
         blob: e.oid.clone(),
     }
+}
+
+/// Paths among `attrs` whose checkout is transformed (see
+/// [`PathAttrs::transforms`]). The one copy of this rule: eligibility, creation
+/// recovery and re-share all use it, so they cannot drift apart.
+pub(crate) fn transformed_paths(attrs: &[AttrEntry]) -> HashSet<PathBuf> {
+    let mut by_path: HashMap<&Path, PathAttrs> = HashMap::new();
+    for a in attrs {
+        let slot = by_path
+            .entry(a.path.as_path())
+            .or_insert_with(PathAttrs::new);
+        match a.attr.as_str() {
+            "text" => slot.text = a.value.clone(),
+            "eol" => slot.eol = a.value.clone(),
+            "filter" => slot.filter = a.value.clone(),
+            "ident" => slot.ident = a.value.clone(),
+            "working-tree-encoding" => slot.encoding = a.value.clone(),
+            _ => {}
+        }
+    }
+    by_path
+        .into_iter()
+        .filter(|(_, a)| a.transforms())
+        .map(|(p, _)| p.to_path_buf())
+        .collect()
 }
 
 /// The checkout-relevant attributes of one path.
@@ -549,71 +561,25 @@ mod tests {
     use std::ffi::OsStr;
     use std::fs;
     use std::os::unix::fs::{symlink, PermissionsExt};
-    use std::process::Command;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     // ---- fixtures: tiny repositories built with raw git in disposable dirs ----
 
-    static N: AtomicU64 = AtomicU64::new(0);
+    use crate::git::testutil::{git_raw_undated as raw, Scratch};
 
-    struct Scratch(PathBuf);
-    impl Scratch {
-        fn new(label: &str) -> Self {
-            let p = std::env::temp_dir().join(format!(
-                "tadpole-elig-{label}-{}-{}",
-                std::process::id(),
-                N.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir_all(p.join("home")).unwrap();
-            Self(p.canonicalize().unwrap())
-        }
-        fn home(&self) -> PathBuf {
-            self.0.join("home")
-        }
-    }
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    /// Distinct names for the throwaway worktrees the oracle tests create.
+    static N: AtomicU64 = AtomicU64::new(0);
 
     struct Repo {
         s: Scratch,
         dir: PathBuf,
     }
 
-    fn raw<S: AsRef<OsStr>>(home: &Path, cwd: &Path, args: &[S]) -> String {
-        let out = Command::new("/usr/bin/git")
-            .current_dir(cwd)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", home)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_NAME", "T")
-            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
-            .env("GIT_COMMITTER_NAME", "T")
-            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {:?}: {}",
-            args.iter()
-                .map(|a| a.as_ref().to_string_lossy())
-                .collect::<Vec<_>>(),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
-    }
-
     impl Repo {
         /// Commit with `README`, `src/lib.rs`, an executable `bin/run.sh` and a symlink.
         fn new(label: &str) -> Self {
             let s = Scratch::new(label);
-            let dir = s.0.join("repo");
+            let dir = s.path().join("repo");
             fs::create_dir(&dir).unwrap();
             raw(&s.home(), &dir, &["init", "-q", "-b", "main"]);
             let r = Self { s, dir };
@@ -655,7 +621,7 @@ mod tests {
         fn request(&self) -> CreateRequest {
             CreateRequest {
                 repo: RepoId::new("r"),
-                worktree_path: self.s.0.join("new-wt"),
+                worktree_path: self.s.path().join("new-wt"),
                 target: Target::Detached(self.head()),
             }
         }
@@ -1064,7 +1030,7 @@ mod tests {
     #[test]
     fn submodule_fixture_delegates() {
         let r = Repo::new("submodule");
-        let sub_origin = r.s.0.join("sub-origin");
+        let sub_origin = r.s.path().join("sub-origin");
         fs::create_dir(&sub_origin).unwrap();
         raw(&r.s.home(), &sub_origin, &["init", "-q", "-b", "main"]);
         fs::write(sub_origin.join("lib.txt"), "lib\n").unwrap();
@@ -1106,11 +1072,11 @@ mod tests {
 
         let origin = Repo::new("partial-origin");
         origin.g(&["config", "uploadpack.allowFilter", "true"]);
-        let clone = origin.s.0.join("filtered");
+        let clone = origin.s.path().join("filtered");
         let url = format!("file://{}", origin.dir.display());
         raw(
             &origin.s.home(),
-            &origin.s.0,
+            origin.s.path(),
             &[
                 "clone",
                 "-q",
@@ -1149,7 +1115,7 @@ mod tests {
     #[test]
     fn premise_post_checkout_runs_on_add_but_not_with_no_checkout() {
         let r = Repo::new("hook-premise");
-        let mark = r.s.0.join("ran");
+        let mark = r.s.path().join("ran");
         let h = r.dir.join(".git/hooks/post-checkout");
         fs::write(&h, format!("#!/bin/sh\ntouch '{}'\n", mark.display())).unwrap();
         fs::set_permissions(&h, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1159,7 +1125,7 @@ mod tests {
             "-q",
             "--detach",
             "--no-checkout",
-            r.s.0.join("w1").to_str().unwrap(),
+            r.s.path().join("w1").to_str().unwrap(),
         ]);
         assert!(!mark.exists(), "--no-checkout skips post-checkout");
         r.g(&[
@@ -1167,7 +1133,7 @@ mod tests {
             "add",
             "-q",
             "--detach",
-            r.s.0.join("w2").to_str().unwrap(),
+            r.s.path().join("w2").to_str().unwrap(),
         ]);
         assert!(mark.exists(), "a plain add runs post-checkout");
     }
@@ -1189,7 +1155,7 @@ mod tests {
     fn hooks_path_absolute_is_followed_and_replaces_the_default_dir() {
         let r = Repo::new("hook-abs");
         hook(&r.dir.join(".git/hooks/post-checkout"), true);
-        let other = r.s.0.join("shared hooks");
+        let other = r.s.path().join("shared hooks");
         fs::create_dir_all(&other).unwrap();
         r.g(&["config", "core.hooksPath", other.to_str().unwrap()]);
         assert!(
@@ -1228,7 +1194,7 @@ mod tests {
                 "add",
                 "-q",
                 "--detach",
-                r.s.0
+                r.s.path()
                     .join(format!("oracle-wt-{}", N.fetch_add(1, Ordering::Relaxed)))
                     .to_str()
                     .unwrap(),
@@ -1257,7 +1223,7 @@ mod tests {
         // [measured] on Apple Git 2.50.1, see docs/gates/evidence/e26.md.
         // Husky v9: generated, ignored hooks directory in the invoking worktree.
         let r = Repo::new("hook-premise-rel");
-        let mark = r.s.0.join("ran");
+        let mark = r.s.path().join("ran");
         marking_hook(&r.dir.join(".husky/_/post-checkout"), true, &mark);
         r.write(".husky/pre-commit", "npm test\n");
         r.write(".husky/_/.gitignore", "*\n");
@@ -1269,7 +1235,7 @@ mod tests {
         assert!(plain_git_runs_the_hook(&r, &r.dir, &mark));
         assert!(plain_git_runs_the_hook(&r, &r.dir.join("src"), &mark));
         // From a linked worktree that has no such directory: nothing runs.
-        let linked = r.s.0.join("linked");
+        let linked = r.s.path().join("linked");
         r.g(&[
             "worktree",
             "add",
@@ -1282,7 +1248,7 @@ mod tests {
         // A hook tracked in the target commit but absent from the invoking
         // worktree does not run either.
         let t = Repo::new("hook-premise-tracked-absent");
-        let tmark = t.s.0.join("ran");
+        let tmark = t.s.path().join("ran");
         marking_hook(&t.dir.join("githooks/post-checkout"), true, &tmark);
         t.commit("hooks");
         t.g(&["config", "core.hooksPath", "githooks"]);
@@ -1293,7 +1259,7 @@ mod tests {
     #[test]
     fn husky_v9_generated_ignored_hooks_dir_delegates() {
         let r = Repo::new("hook-husky-v9");
-        let mark = r.s.0.join("ran");
+        let mark = r.s.path().join("ran");
         // Tracked user hooks live in .husky/; the stubs in .husky/_ are
         // generated and ignored by their own `.gitignore`.
         r.write(".husky/pre-commit", "npm test\n");
@@ -1322,13 +1288,13 @@ mod tests {
         ];
         for (i, (cfg, dir, exec, runs)) in cases.iter().enumerate() {
             let r = Repo::new(&format!("hook-rel-{i}"));
-            let mark = r.s.0.join("ran");
+            let mark = r.s.path().join("ran");
             marking_hook(&r.dir.join(dir).join("post-checkout"), *exec, &mark);
             r.g(&["config", "core.hooksPath", cfg]);
             // Untracked, as husky v9 leaves it; committed state is unchanged.
             assert_engine_equals_plain_git(&r, &r.dir, &mark);
             assert_eq!(
-                r.s.0.join("ran").exists(),
+                r.s.path().join("ran").exists(),
                 *runs,
                 "case {i}: core.hooksPath={cfg} dir={dir} exec={exec}"
             );
@@ -1338,7 +1304,7 @@ mod tests {
     #[test]
     fn relative_hooks_path_with_tracked_hook_delegates_and_non_hooks_do_not() {
         let t = Repo::new("hook-rel-tracked");
-        let mark = t.s.0.join("ran");
+        let mark = t.s.path().join("ran");
         marking_hook(&t.dir.join("githooks/post-checkout"), true, &mark);
         t.commit("hooks");
         t.g(&["config", "core.hooksPath", "./githooks"]);
@@ -1357,7 +1323,7 @@ mod tests {
     #[test]
     fn relative_hooks_path_is_read_from_the_invoking_directory_not_the_new_worktree() {
         let r = Repo::new("hook-rel-invoker");
-        let mark = r.s.0.join("ran");
+        let mark = r.s.path().join("ran");
         r.write(".husky/pre-commit", "npm test\n");
         r.write(".husky/_/.gitignore", "*\n");
         r.commit("husky");
@@ -1370,7 +1336,7 @@ mod tests {
         // runs nothing, and the engine, asked from there, says Eligible when
         // no other registered worktree would run it. The main worktree does,
         // and the request cannot name the invoker, so the engine delegates.
-        let linked = r.s.0.join("linked");
+        let linked = r.s.path().join("linked");
         r.g(&[
             "worktree",
             "add",
@@ -1391,8 +1357,8 @@ mod tests {
         // path is checked in every registered worktree that exists. Here only
         // a linked worktree holds the generated directory.
         let r = Repo::new("hook-rel-any");
-        let mark = r.s.0.join("ran");
-        let linked = r.s.0.join("linked");
+        let mark = r.s.path().join("ran");
+        let linked = r.s.path().join("linked");
         r.g(&[
             "worktree",
             "add",
@@ -1449,7 +1415,7 @@ mod tests {
         // A relative path with no worktree to resolve it from (a bare
         // repository) is unknown, not "no hooks".
         let b = Repo::new("hook-unresolved-bare");
-        let bare = b.s.0.join("bare.git");
+        let bare = b.s.path().join("bare.git");
         b.g(&[
             "clone",
             "-q",
@@ -1490,7 +1456,7 @@ mod tests {
     fn linked_worktree_as_the_source_uses_the_shared_hooks_dir() {
         let r = Repo::new("hook-linked");
         hook(&r.dir.join(".git/hooks/post-checkout"), true);
-        let w = r.s.0.join("linked");
+        let w = r.s.path().join("linked");
         r.g(&["worktree", "add", "-q", "--detach", w.to_str().unwrap()]);
         let f = gather_facts(&r.git(), &w, &r.head(), AddFlags::default()).unwrap();
         assert_eq!(
@@ -1504,7 +1470,7 @@ mod tests {
         let s = Scratch::new("none");
         let err = gather_facts(
             &Git::new().scrubbed(s.home()),
-            &s.0,
+            s.path(),
             &CommitId::new("a".repeat(40)),
             AddFlags::default(),
         );
@@ -1551,7 +1517,7 @@ mod tests {
         let mut args: Vec<String> = extra.iter().map(|s| (*s).to_string()).collect();
         args.extend(["worktree", "add", "-q", "--detach"].map(String::from));
         args.push(
-            r.s.0
+            r.s.path()
                 .join(format!("oracle-wt-{}", N.fetch_add(1, Ordering::Relaxed)))
                 .to_str()
                 .unwrap()
@@ -1586,7 +1552,7 @@ mod tests {
         ];
         for (i, (cfg, dir, exec)) in cases.iter().enumerate() {
             let r = Repo::new(&format!("resolve-rel-{i}"));
-            let mark = r.s.0.join("ran");
+            let mark = r.s.path().join("ran");
             marking_hook(&r.dir.join(dir).join("post-checkout"), *exec, &mark);
             if let Some(c) = cfg {
                 r.g(&["config", "core.hooksPath", c]);
@@ -1607,10 +1573,10 @@ mod tests {
     #[test]
     fn resolver_follows_absolute_home_and_dash_c_paths_like_plain_git() {
         let r = Repo::new("resolve-abs");
-        let mark = r.s.0.join("ran");
+        let mark = r.s.path().join("ran");
         let git = r.git();
         // Absolute, in the config.
-        let abs = r.s.0.join("abs hooks");
+        let abs = r.s.path().join("abs hooks");
         marking_hook(&abs.join("post-checkout"), true, &mark);
         r.g(&["config", "core.hooksPath", abs.to_str().unwrap()]);
         assert!(matches!(
@@ -1642,13 +1608,13 @@ mod tests {
     #[test]
     fn resolver_uses_the_invoking_worktree_not_the_others() {
         let r = Repo::new("resolve-invoker");
-        let mark = r.s.0.join("ran");
+        let mark = r.s.path().join("ran");
         r.write(".husky/pre-commit", "npm test\n");
         r.write(".husky/_/.gitignore", "*\n");
         r.commit("husky");
         marking_hook(&r.dir.join(".husky/_/post-checkout"), true, &mark);
         r.g(&["config", "core.hooksPath", ".husky/_"]);
-        let linked = r.s.0.join("linked");
+        let linked = r.s.path().join("linked");
         r.g(&[
             "worktree",
             "add",
@@ -1700,7 +1666,7 @@ mod tests {
         // Not a repository.
         let n = Scratch::new("resolve-none");
         assert_eq!(
-            resolve(&Git::new().scrubbed(n.home()), n.0.as_path()),
+            resolve(&Git::new().scrubbed(n.home()), n.path()),
             HookLookup::Unknown
         );
     }
