@@ -47,6 +47,7 @@ use std::process::Command;
 use serde::Deserialize;
 use tadpole_core::clone::backend::CreateOptions;
 use tadpole_core::clone::eligibility::AddFlags;
+use tadpole_core::clone::post_checkout::{self, run as run_hook, HookLookup, HookRun};
 use tadpole_core::types::{CommitId, CreateRequest, RepoId, Target, ViewHandle};
 
 use crate::clone_arm::{AddResult, CloneArm, Decided};
@@ -1195,7 +1196,30 @@ fn options(case: &ParityCase, arm: &Arm) -> CreateOptions {
         // start point like any other.
         start_point: (!case.add.implicit_head).then(|| typed_start(case, arm)),
         cancel: None,
+        caller_runs_post_checkout: false,
     }
+}
+
+/// Runs the hook the way the shim does, after the clone arm created the
+/// worktree; returns the status `git worktree add` would exit with.
+fn run_post_checkout(
+    arm: &Arm,
+    req: &CreateRequest,
+    opts: &CreateOptions,
+    hook: &Path,
+) -> Result<i32, (Side, String)> {
+    let commit = arm.commit.clone();
+    run_hook(&HookRun {
+        hook,
+        worktree: &req.worktree_path,
+        commit: &commit,
+        git_program: Path::new("/usr/bin/git"),
+        git_config: &opts.git_config,
+        extra_env: &[],
+        cancel: None,
+    })
+    .map(post_checkout::HookStatus::exit_code)
+    .map_err(|e| (Side::Subject, format!("post-checkout hook: {e}")))
 }
 
 fn outcome_of(arm: &Arm, case: &ParityCase, i: u32, out: Option<&Output>) -> Created {
@@ -1247,9 +1271,20 @@ fn create_all(
     };
     let run_subject = |i: u32| -> Subject {
         let req = request(case, subject_ref, i);
-        let opts = options(case, subject_ref);
+        let mut opts = options(case, subject_ref);
+        // Like the shim: resolve `post-checkout` before creating, run it after.
+        let hook = clone
+            .backend()
+            .resolve_post_checkout(&subject_ref.repo, &opts.git_config);
+        opts.caller_runs_post_checkout = hook != HookLookup::Unknown;
         match clone.add(&req, &opts) {
-            AddResult::Created(v) => Ok((outcome_of(subject_ref, case, i, None), Some(v))),
+            AddResult::Created(v) => {
+                let mut created = outcome_of(subject_ref, case, i, None);
+                if let HookLookup::Found(file) = &hook {
+                    created.code = Some(run_post_checkout(subject_ref, &req, &opts, file)?);
+                }
+                Ok((created, Some(v)))
+            }
             AddResult::Delegated(_) | AddResult::Refused(_) => {
                 let out = subject_ref
                     .git(

@@ -40,6 +40,9 @@ public final class ReposModel {
     @ObservationIgnored private let source: ReposSource
     @ObservationIgnored private let actions: RepoActionsPerformer?
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var coalescer: RefreshCoalescer?
+    /// How the window after a read is waited out; tests replace it.
+    @ObservationIgnored var refreshSleeper: RefreshCoalescer.Sleeper = { try? await Task.sleep(for: $0) }
 
     /// `actions` nil means this model is read only (previews, older tests).
     public init(source: ReposSource, actions: RepoActionsPerformer? = nil) {
@@ -115,13 +118,16 @@ public final class ReposModel {
     /// `refreshNow` is false (the client's `.connected` event already triggers one).
     public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
         task?.cancel()
+        coalescer?.cancel()
+        let coalescer = RefreshCoalescer(sleeper: refreshSleeper) { [weak self] in await self?.refresh() }
+        self.coalescer = coalescer
         task = Task { [weak self] in
             if refreshNow { await self?.refresh() }
             for await event in events {
                 switch event {
                 case .connected, .notification(.repoChanged), .notification(.worktreeChanged),
                     .notification(.attentionChanged), .notification(.resync):
-                    await self?.refresh()
+                    coalescer.request()
                 case .notification(.settingsChanged):
                     break
                 }
@@ -132,5 +138,7 @@ public final class ReposModel {
     public func stop() {
         task?.cancel()
         task = nil
+        coalescer?.cancel()
+        coalescer = nil
     }
 }

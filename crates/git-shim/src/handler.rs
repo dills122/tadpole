@@ -78,7 +78,7 @@
 //! the one place that reads it. Any `Delegate`, whatever its reason, means
 //! nothing was changed and plain Git runs with the original arguments.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
@@ -86,6 +86,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use tadpole_core::clone::backend::{CloneBackend, CreateOptions, RepoResolver};
+use tadpole_core::clone::post_checkout::{self, HookLookup, HookRun, HookStatus};
 use tadpole_core::git::Git;
 use tadpole_core::types::{
     BackendError, CommitId, CreateOutcome, CreateRequest, DelegateReason, RepoId, Target,
@@ -333,7 +334,7 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
             None => Target::Detached(commit.clone()),
         },
     };
-    let opts = CreateOptions {
+    let mut opts = CreateOptions {
         git_config: ctx.globals.config.clone(),
         // The typed start point only when there is one; an implicit `HEAD`
         // stays `None`.
@@ -350,6 +351,21 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
         common: common.clone(),
     }))
     .with_git(git);
+
+    // The repository's `post-checkout` hook is ours to run, after the worktree is
+    // complete: ask Git which file it would run from this directory (nothing is
+    // changed yet), and hand the request to plain Git on any doubt.
+    let hook = match backend.resolve_post_checkout(&dir, &ctx.globals.config) {
+        HookLookup::Absent => None,
+        HookLookup::Found(file) => Some(file),
+        HookLookup::Unknown => {
+            rec.note(Outcome::Delegated {
+                reason: "hooks_unresolved",
+            });
+            return None;
+        }
+    };
+    opts.caller_runs_post_checkout = true;
 
     // A creation an earlier process left unfinished (killed, or stopped by a
     // failure) is finished or rolled back before this one starts, so a retry
@@ -374,6 +390,14 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
                 _ => None,
             };
             announce(ctx, &dir, &commit, branch.as_deref(), tracked);
+            // Git runs `post-checkout` after its own lines; a failing hook keeps the
+            // worktree and gives the add its status.
+            if let Some(file) = &hook {
+                let code = run_post_checkout(ctx, file, &worktree_path, commit.as_str());
+                if code != 0 {
+                    return Some(code);
+                }
+            }
             // Tier B (opt-in, off by default): after Git's own lines, never changes them.
             crate::deps_hook::after_create(ctx, &common, &worktree_path);
             Some(0)
@@ -425,6 +449,35 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
                  plain Git was not run over it"
             );
             Some(EXIT_FATAL)
+        }
+    }
+}
+
+/// Runs the hook as `git worktree add` does and returns the status the add exits
+/// with. A hook that cannot be started is Git's `error:` and 255.
+fn run_post_checkout(ctx: &Context, hook: &Path, worktree: &Path, commit: &str) -> u8 {
+    let marker = [
+        (OsString::from(MARKER_ENV), ctx.child_marker.clone()),
+        (OsString::from(LEGACY_MARKER_ENV), ctx.child_marker.clone()),
+    ];
+    let run = HookRun {
+        hook,
+        worktree,
+        commit,
+        git_program: &ctx.real_git,
+        git_config: &ctx.globals.config,
+        extra_env: &marker,
+        cancel: Some(&ctx.cancel),
+    };
+    match post_checkout::run(&run) {
+        Ok(HookStatus::Exited(code)) => u8::try_from(code).unwrap_or(255),
+        Ok(HookStatus::Signaled(sig)) => {
+            eprintln!("error: {} died of signal {sig}", hook.display());
+            u8::try_from(128 + sig).unwrap_or(255)
+        }
+        Err(e) => {
+            eprintln!("error: cannot run {}: {e}", hook.display());
+            255
         }
     }
 }

@@ -23,12 +23,14 @@ public final class WindowWorkspace {
 
     @ObservationIgnored private let client: DaemonClient
     @ObservationIgnored private let cleanupPerformer: CleanupPerformer?
+    @ObservationIgnored private let loginItem: LoginItemControl
     /// The load started by the last `navigate(to:)`, so `open(section:)` can wait for it.
     @ObservationIgnored private var pendingLoad: Task<Void, Never>?
 
-    init(client: DaemonClient, cleanupPerformer: CleanupPerformer? = nil) {
+    init(client: DaemonClient, cleanupPerformer: CleanupPerformer? = nil, loginItem: LoginItemControl = UnavailableLoginItem()) {
         self.client = client
         self.cleanupPerformer = cleanupPerformer
+        self.loginItem = loginItem
     }
 
     /// True while a cleanup removal in the window is running, or its result has not been
@@ -75,7 +77,7 @@ public final class WindowWorkspace {
             }
         case .attention, .settings:
             if settings == nil {
-                let model = SettingsModel(performer: DaemonSettingsPerformer(client: client))
+                let model = SettingsModel(performer: DaemonSettingsPerformer(client: client), login: loginItem)
                 settings = model
                 pendingLoad = Task { await model.refresh() }
             }

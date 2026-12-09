@@ -136,7 +136,7 @@ struct MainSectionContent: View {
             LauncherCoverageView(explanation: model.coverage, showsHeading: false)
         case .settings:
             if let settings = model.workspace.settings {
-                SettingsScreen(model: settings)
+                SettingsScreen(model: settings, onResume: { id in Task { await model.requestRepoAction(.resume, repoId: id) } })
             } else {
                 HStack(spacing: UISpacing.betweenRows) {
                     ProgressView().controlSize(.small)

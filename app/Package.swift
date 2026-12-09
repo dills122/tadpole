@@ -53,7 +53,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "TadpoleMenuBar",
-            dependencies: ["TadpoleApp"],
+            dependencies: ["TadpoleApp", "TadpoleSettings"],
             path: "Sources/App/Main"
         ),
         // Item 0.3, reworked by 3.1: decodes the shared golden files in ../api/golden

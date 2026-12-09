@@ -1,0 +1,82 @@
+import Foundation
+
+/// Whether the Tadpole app opens when the person logs in.
+public enum LoginItemState: Equatable, Sendable {
+    case on
+    case off
+    /// It cannot be changed from here; the text says why in words.
+    case unavailable(String)
+}
+
+public struct LoginItemError: Error, Equatable, Sendable {
+    public let message: String
+    public init(_ message: String) { self.message = message }
+}
+
+/// Turns "open Tadpole at login" on and off. It changes the person's login items, so it is called only
+/// from the toggle in Settings, never at startup. The real one is `CLILoginItem`; tests use a fake and
+/// no test builds the real one (a guard test checks).
+public protocol LoginItemControl: Sendable {
+    func state() -> LoginItemState
+    func setEnabled(_ on: Bool) async throws
+}
+
+/// The default where nothing real is wired (tests, previews): the toggle says it is not available.
+public struct UnavailableLoginItem: LoginItemControl {
+    public init() {}
+    public func state() -> LoginItemState { .unavailable("Start at login is not available here.") }
+    public func setEnabled(_ on: Bool) async throws {}
+}
+
+/// Does what the command line does: runs `tadpole app install-login` or `app uninstall-login`, which write
+/// or delete one launchd user agent file (`~/Library/LaunchAgents`, opt in, no network, nothing started or
+/// quit). Reading the state is a file check. NO TEST may construct this: it edits the person's login items.
+public struct CLILoginItem: LoginItemControl {
+    let home: String
+
+    public init(home: String = NSHomeDirectory()) { self.home = home }
+
+    static let agentLabel = "io.github.dills122.tadpole.app"
+
+    static func plistPath(home: String) -> String { "\(home)/Library/LaunchAgents/\(agentLabel).plist" }
+    static func cliPath(home: String) -> String { "\(home)/.tadpole/bin/tadpole" }
+    static func bundlePath(home: String) -> String { "\(home)/.tadpole/Tadpole.app" }
+    static func arguments(enabling on: Bool) -> [String] { ["app", on ? "install-login" : "uninstall-login"] }
+
+    static func state(home: String, bundleExists: Bool) -> LoginItemState {
+        if FileManager.default.fileExists(atPath: plistPath(home: home)) { return .on }
+        return bundleExists
+            ? .off
+            : .unavailable("There is no Tadpole.app in ~/.tadpole, so there is nothing to open at login. Build it with scripts/make-app-bundle.sh first.")
+    }
+
+    public func state() -> LoginItemState {
+        Self.state(home: home, bundleExists: FileManager.default.fileExists(atPath: Self.bundlePath(home: home)))
+    }
+
+    public func setEnabled(_ on: Bool) async throws {
+        let cli = Self.cliPath(home: home)
+        guard FileManager.default.isExecutableFile(atPath: cli) else {
+            throw LoginItemError(
+                "The tadpole command was not found at ~/.tadpole/bin/tadpole. Nothing was changed. "
+                    + "In a terminal, run `tadpole app \(on ? "install-login" : "uninstall-login")`.")
+        }
+        let args = Self.arguments(enabling: on)
+        let (status, output) = await Task.detached(priority: .userInitiated) { () -> (Int32, String) in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: cli)
+            p.arguments = args
+            let pipe = Pipe()
+            p.standardOutput = pipe
+            p.standardError = pipe
+            do { try p.run() } catch { return (-1, "\(error)") }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+        }.value
+        guard status == 0 else {
+            let first = output.split(separator: "\n").first.map(String.init) ?? "The command failed."
+            throw LoginItemError("\(first) Nothing was changed.")
+        }
+    }
+}

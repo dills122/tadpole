@@ -501,6 +501,38 @@ fn enabled_post_checkout_hook_delegates() {
 }
 
 #[test]
+fn a_caller_that_runs_post_checkout_gets_the_clone_path_and_the_backend_never_runs_it() {
+    let fx = Fx::new("hook-by-caller");
+    let hook = fx.common_dir().join("hooks/post-checkout");
+    let mark = fx.root.join("hook-ran");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        &hook,
+        format!("#!/bin/sh\necho ran > '{}'\n", mark.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let b = fx.backend();
+    // The caller's own lookup finds the file Git would run.
+    assert_eq!(
+        b.resolve_post_checkout(&fx.main, &[]),
+        crate::clone::post_checkout::HookLookup::Found(hook.clone())
+    );
+    let opts = CreateOptions {
+        caller_runs_post_checkout: true,
+        ..CreateOptions::default()
+    };
+    created(b.create(&fx.detached("by-caller"), &opts).unwrap());
+    assert!(!mark.exists(), "the backend must never start a hook");
+    // Without the opt-in the same repository still delegates.
+    assert_eq!(
+        b.create(&fx.detached("default"), &CreateOptions::default())
+            .unwrap(),
+        CreateOutcome::Delegate(DelegateReason::PostCheckoutHook)
+    );
+}
+
+#[test]
 fn forwarded_dash_c_values_reach_the_eligibility_check() {
     let fx = Fx::new("dash-c");
     let req = fx.detached("c1");
