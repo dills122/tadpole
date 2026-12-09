@@ -96,6 +96,10 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
         Command::DepsStatus { path } => deps::status(path.as_deref(), std::time::SystemTime::now()),
         Command::Status => commands::status(&client),
         Command::Inventory { repo } => commands::inventory(&client, repo.as_deref()),
+        Command::Settings { repo } => commands::settings(&client, repo.as_deref()),
+        Command::SettingsSet { key, value, repo } => {
+            commands::settings_set(&client, key, value, repo.as_deref())
+        }
         Command::Coverage => commands::coverage(&client),
         Command::Doctor { shim_dir } => {
             let path = std::env::var_os("PATH");
