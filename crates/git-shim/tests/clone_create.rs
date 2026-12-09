@@ -3371,6 +3371,45 @@ fn track_where_it_changes_what_git_does_is_plain_gits() {
     assert_eq!(plain.code, Some(255), "{plain:?}");
     assert_eq!(shim, plain, "--track at an object id: Git refuses");
     assert_not_ours(&twin.shim, "wt", "--track at an object id");
+    // A remote-tracking ref no remote fetches into: Git refuses `--track`
+    // ("starting point is not a branch"), the default only skips tracking.
+    let twin = Twin::with(&|s| {
+        with_remote(s);
+        s.git(&["remote", "set-branches", "origin", "main"]);
+    });
+    twin.enable();
+    let args = [
+        "worktree",
+        "add",
+        "--track",
+        "-b",
+        "feat",
+        "{root}/wt",
+        "origin/other",
+    ];
+    let (shim, plain) = twin.run_both("repo", &args, &[]);
+    assert_eq!(plain.code, Some(255), "{plain:?}");
+    assert_eq!(shim, plain, "--track at a ref no remote fetches");
+    assert_not_ours(&twin.shim, "wt", "--track at an unmapped ref");
+    // The mapped ref of the same repository is still ours.
+    remote_case(
+        "--track at a mapped ref after set-branches",
+        "repo",
+        &[
+            "worktree",
+            "add",
+            "--track",
+            "-b",
+            "feat",
+            "{root}/wt",
+            "origin/main",
+        ],
+        "feat",
+        true,
+        &|s| {
+            s.git(&["remote", "set-branches", "origin", "main"]);
+        },
+    );
     for value in ["simple", "false"] {
         remote_case(
             &format!("--track with autoSetupMerge={value}"),
