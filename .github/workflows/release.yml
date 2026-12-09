@@ -112,6 +112,9 @@ jobs:
           scripts/set-version.sh --check --version "$VERSION"
 
       - name: Build the programs (one release build)
+        env:
+          # Read at compile time by `tadpole trust`, so it can show which commit this was built from.
+          TADPOLE_BUILD_COMMIT: ${{ github.sha }}
         run: cargo build --release --locked -p tadpole-cli -p tadpole-daemon -p tadpole-git-shim
 
       - name: Make the app, ad hoc signed, and the unsigned image
@@ -171,6 +174,8 @@ jobs:
       contents: read
     env:
       VERSION: ${{ needs.verify.outputs.version }}
+      COMMIT: ${{ github.sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -307,9 +312,25 @@ jobs:
             echo "  every setup step asks first and can be undone."
             echo
             echo "This is a pre-release. Known gaps are in the project's alpha guide."
+            echo
+            echo "Where it came from:"
+            echo "- Tag: ${GITHUB_REF_NAME}"
+            echo "- Commit: $COMMIT"
+            echo "- Built by this workflow run: $RUN_URL"
+            echo "- SHA-256 of the image (the same line is in SHA256SUMS):"
+            sed 's/^/      /' "$out/SHA256SUMS"
+            # TODO(#391, waits for the owner's yes in #387): a build provenance attestation of the
+            # image, SHA256SUMS and the SBOM, and its verify command, `gh attestation verify
+            # <file> --repo <owner>/<repo>`, in these notes.
           } > "$out/RELEASE_NOTES.md"
           scripts/verify-release.sh "$out/Tadpole-$VERSION.dmg"
 
+      # TODO(#390): `scripts/make-sbom.sh` writes a CycloneDX SBOM here and it is attached to the
+      # release. Does not exist yet.
+      # TODO(#391, waits for the owner's yes in #387): attest the final bytes here, after signing
+      # and stapling: `actions/attest` (pinned by commit SHA) with subject-path = the .dmg,
+      # SHA256SUMS and the SBOM; this job then also needs `id-token: write` and `attestations: write`
+      # (this job only; `contents: write` stays in publish).
       - name: Keep the signed release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
