@@ -129,6 +129,7 @@ public final class WindowWorkspace {
         space?.stop()
         space = nil
         cleanup?.cancel()
+        cleanup?.stop()
         cleanup = nil
     }
 }

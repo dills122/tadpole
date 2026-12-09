@@ -1,5 +1,6 @@
 import SwiftUI
 import TadpoleClient
+import TadpoleRepos
 import TadpoleUI
 #if canImport(AppKit)
 import AppKit
@@ -153,29 +154,27 @@ public struct WorktreesTable: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Table(rows, selection: $table.selection, sortOrder: sortOrder) {
-                    TableColumn("Branch", sortUsing: WorktreeComparator(column: .branch)) { NameCell(row: $0) }
-                        .width(min: 150, ideal: 190)
+                    TableColumn("Worktree", sortUsing: WorktreeComparator(column: .path)) { WorktreeCell(row: $0) }
+                        .width(min: 150, ideal: 170)
+                    TableColumn("Branch", sortUsing: WorktreeComparator(column: .branch)) { BranchCell(row: $0) }
+                        .width(min: 90, ideal: 110)
+                    TableColumn("Size", sortUsing: WorktreeComparator(column: .space)) { row in
+                        SpaceCell(space: row.space).dimmed(row)
+                    }
+                    .width(min: 64, ideal: 70)
+                    TableColumn("Last active", sortUsing: WorktreeComparator(column: .lastActive)) { row in
+                        LastActiveCell(activity: row.activity).dimmed(row)
+                    }
+                    .width(min: 90, ideal: 100)
+                    TableColumn("State", sortUsing: WorktreeComparator(column: .changes)) { row in
+                        StatusView(StatusMapping.localChanges(row.changes)).dimmed(row)
+                    }
+                    .width(min: 100, ideal: 110)
                     TableColumn("Coverage", sortUsing: WorktreeComparator(column: .coverage)) { row in
                         StatusView(StatusMapping.coverage(row.coverage.state, kind: row.kind, pendingReason: row.coverage.reason))
                             .dimmed(row)
                     }
-                    .width(min: 110, ideal: 118)
-                    TableColumn("Changes", sortUsing: WorktreeComparator(column: .changes)) { row in
-                        StatusView(StatusMapping.localChanges(row.changes)).dimmed(row)
-                    }
-                    .width(min: 105, ideal: 112)
-                    TableColumn("Cleanup", sortUsing: WorktreeComparator(column: .cleanup)) { row in
-                        StatusView(StatusMapping.cleanup(row.cleanup)).dimmed(row)
-                    }
-                    .width(min: 125, ideal: 134)
-                    TableColumn("Space", sortUsing: WorktreeComparator(column: .space)) { row in
-                        SpaceCell(space: row.space).dimmed(row)
-                    }
-                    .width(min: 72, ideal: 76)
-                    TableColumn("Last active", sortUsing: WorktreeComparator(column: .lastActive)) { row in
-                        StatusView(StatusMapping.activity(row.activity.state, idleDays: row.activity.inactiveDays)).dimmed(row)
-                    }
-                    .width(min: 75, ideal: 85)
+                    .width(min: 110, ideal: 120)
                 }
                 .contextMenu(forSelectionType: String.self) { ids in
                     if let id = ids.first, let row = table.rows.first(where: { $0.id == id }) {
@@ -205,11 +204,10 @@ private extension View {
     func dimmed(_ row: WorktreeTableRow) -> some View { opacity(row.isDimmed ? 0.55 : 1) }
 }
 
-/// The name column, two lines (issue #261: the row says which worktree it is). First the branch, or
-/// for a detached HEAD the folder's name, with a lock for a protected checkout and a chip when the
-/// folder is missing or the disk is offline. Then, in secondary text, a detached row's short commit
-/// and the path with `~` for home, cut at the front so the folder at its end stays.
-struct NameCell: View {
+/// The Worktree column, two lines: the folder's name in bold, then its path in secondary text cut in the
+/// middle (the whole path on hover and in Copy Path). A lock marks a protected checkout and a chip says when the
+/// folder is missing or the disk is offline.
+struct WorktreeCell: View {
     let row: WorktreeTableRow
 
     var body: some View {
@@ -219,22 +217,45 @@ struct NameCell: View {
                     Image(systemName: "lock.fill").font(UIType.font(.subheadline)).foregroundStyle(.secondary)
                         .accessibilityHidden(true)
                 }
-                Text(row.title).font(UIType.font(.body).weight(.medium)).uiPathLine()
+                Text(row.folder).font(UIType.font(.body).weight(.medium)).uiPathLine()
                 if let presence = StatusMapping.presence(row.presence) { StatusView(presence).fixedSize() }
             }
-            HStack(spacing: UISpacing.scale[0]) {
-                if let note = row.detachedNote {
-                    Text(note).font(UIType.font(.subheadline)).foregroundStyle(.secondary).fixedSize()
-                    Text("·").font(UIType.font(.subheadline)).foregroundStyle(.secondary).accessibilityHidden(true)
-                }
-                Text(row.shortPath).font(UIType.font(.subheadline)).foregroundStyle(.secondary).uiPathTail()
-            }
+            Text(row.shortPath).font(UIType.font(.subheadline)).foregroundStyle(.secondary).uiPathLine()
         }
         .padding(.vertical, UISpacing.scale[0] / 2)
         .dimmed(row)
+        .help(row.path)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(row.spokenName)
         .accessibilityValue(row.shortPath)
+    }
+}
+
+/// The Branch column: the branch, or "detached 4f2a91c" in secondary text.
+struct BranchCell: View {
+    let row: WorktreeTableRow
+
+    var body: some View {
+        Text(row.branchText ?? "")
+            .font(UIType.font(.body))
+            .foregroundStyle(row.branch == nil ? .secondary : .primary)
+            .uiPathLine()
+            .dimmed(row)
+            .help(row.branch ?? "This worktree is not on a branch (detached HEAD) at commit \(row.shortHead).")
+    }
+}
+
+/// "3 days ago", with the date on hover; "Unknown" says why on hover.
+struct LastActiveCell: View {
+    let activity: Activity
+
+    var body: some View {
+        let w = PlainWords.lastActive(activity)
+        Text(w.text)
+            .font(UIType.font(.body))
+            .foregroundStyle(w.text == "Unknown" ? .secondary : .primary)
+            .uiWrapping()
+            .help(w.help)
     }
 }
 
@@ -249,6 +270,7 @@ struct SpaceCell: View {
             .foregroundStyle(space.privateBytes == nil ? .secondary : .primary)
             .uiNumeric()
             .frame(maxWidth: .infinity, alignment: .trailing)
+            .help(space.help)
     }
 }
 

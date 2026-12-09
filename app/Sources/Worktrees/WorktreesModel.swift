@@ -54,7 +54,7 @@ public final class WorktreesModel {
         do {
             let worktrees = try await source.load(repoId: repoId)
             presentation = WorktreesPresentation.make(worktrees: worktrees)
-            table.setRows(worktrees.map { WorktreeTableRow.make($0) })
+            table.setRows(worktrees.map { WorktreeTableRow.make($0, measuringGivenUp: polls >= maxPolls) })
             hasLoaded = true
             loadError = nil
             scheduleMeasuringPoll()

@@ -52,7 +52,9 @@ final class WorktreeTableQueryTests: XCTestCase {
 
     // MARK: Default order
 
-    func testDefaultOrderIsCleanupGroupThenOldestActivityFirst() throws {
+    /// Owner feedback 2026-12-08 (issue #330): Last active is the default sort, oldest first. The Cleanup group is
+    /// no longer a column of this table, so it no longer leads the order.
+    func testDefaultOrderIsOldestActivityFirst() throws {
         let all = rows([
             try worktree("current-old", group: "current", lastObserved: "2026-01-01T00:00:00Z"),
             try worktree("review", group: "needs_review", lastObserved: "2026-06-01T00:00:00Z"),
@@ -61,7 +63,8 @@ final class WorktreeTableQueryTests: XCTestCase {
             try worktree("current-new", group: "current", lastObserved: "2026-12-01T00:00:00Z"),
         ])
         XCTAssertEqual(ids(WorktreeTableQuery.sorted(all, by: [])),
-                       ["ready-old", "ready-new", "review", "current-old", "current-new"])
+                       ["current-old", "ready-old", "review", "ready-new", "current-new"])
+        XCTAssertEqual(WorktreeSort.defaultOrder, [WorktreeSort(.lastActive)])
         XCTAssertEqual(WorktreeTableQuery.sorted(all, by: WorktreeSort.defaultOrder), WorktreeTableQuery.sorted(all, by: []))
     }
 
@@ -217,7 +220,21 @@ final class WorktreeTableQueryTests: XCTestCase {
         let r = WorktreeTableRow.make(try worktree("n", privateBytes: 0, shared: 0, reclaim: 0, files: 3), home: "/")
         XCTAssertEqual(r.space, .notMeasured(files: 3))
         XCTAssertFalse(r.space.isMeasuring, "nothing will arrive: the daemon already looked")
-        XCTAssertEqual(r.space.cellText, "Not measured")
+        XCTAssertEqual(r.space.cellText, "Unknown", "owner feedback 2026-12-08: never 'not measured' as a final state")
+        XCTAssertEqual(r.space.help, "3 files could not be measured.")
+    }
+
+    func testOnceTheAppHasStoppedAskingAnUnmeasuredWorktreeIsUnknownWithAReason() throws {
+        let r = WorktreeTableRow.make(try worktree("g", privateBytes: 0, shared: 0, reclaim: 0, files: 0), home: "/", measuringGivenUp: true)
+        XCTAssertFalse(r.space.isMeasuring)
+        XCTAssertEqual(r.space.cellText, "Unknown")
+        XCTAssertEqual(r.space.help, "The Tadpole service has not measured this worktree's size.")
+    }
+
+    func testTheRowNamesTheFolderAndTheBranchSeparately() throws {
+        let r = WorktreeTableRow.make(try worktree("f", privateBytes: 1), home: "/")
+        XCTAssertEqual(r.folder, URL(fileURLWithPath: r.path).lastPathComponent)
+        XCTAssertEqual(r.branchText, r.branch ?? r.detachedNote)
     }
 
     func testMeasuredSpaceShowsBytesAndAMainCheckoutsZeroSharedIsARealAnswer() throws {

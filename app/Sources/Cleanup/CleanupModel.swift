@@ -167,6 +167,8 @@ public final class CleanupModel {
     public private(set) var presentation: CleanupPresentation
     /// Current worktrees are listed only when asked for (docs/design/app-ui.md 4.6.5).
     public private(set) var showCurrent = false
+    /// How the rows of each group are ordered. Oldest activity first until the person picks a column.
+    public private(set) var sort = CleanupSort()
     /// The idle days the service applies to this repository, nil for all repositories or when unknown.
     public private(set) var idleDays: Int?
     public private(set) var idleError: String?
@@ -176,10 +178,20 @@ public final class CleanupModel {
     @ObservationIgnored private let performer: CleanupPerformer
     /// Bumped on every phase change away from the list; a stale answer is dropped.
     @ObservationIgnored private var session = 0
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private let pollInterval: Duration
+    @ObservationIgnored private let maxPolls: Int
+    @ObservationIgnored private var polls = 0
 
-    public init(repoId: String? = nil, performer: CleanupPerformer) {
+    /// `pollInterval` and `maxPolls` bound how long the model keeps asking for sizes the service has not
+    /// measured yet; after that the size is said to be unknown.
+    public init(
+        repoId: String? = nil, performer: CleanupPerformer, pollInterval: Duration = .seconds(3), maxPolls: Int = 10
+    ) {
         self.repoId = repoId
         self.performer = performer
+        self.pollInterval = pollInterval
+        self.maxPolls = maxPolls
         self.presentation = .empty
     }
 
@@ -191,10 +203,46 @@ public final class CleanupModel {
             hasLoaded = true
             loadError = nil
             rebuild()
+            scheduleMeasuringPoll()
         } catch {
             loadError = RepoActionWording.failure(error)
         }
         await refreshIdleDays()
+    }
+
+    private var hasRowsMeasuring: Bool {
+        (candidates?.candidates ?? []).contains { PlainWords.isUnmeasured($0.worktree.space) && $0.worktree.space.unmeasurable.files == 0 }
+    }
+
+    /// While a size is not measured yet, asks again after a short wait, a bounded number of times. The list on
+    /// screen is replaced only by an answer, never cleared.
+    private func scheduleMeasuringPoll() {
+        pollTask?.cancel()
+        guard hasRowsMeasuring else { polls = 0; return }
+        guard polls < maxPolls else { return }
+        polls += 1
+        let wait = pollInterval
+        pollTask = Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled else { return }
+            await self?.refresh()
+        }
+    }
+
+    public func stop() {
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    /// A header was clicked: that column leads. Clicking it again reverses it. A first click on Size shows the
+    /// largest first, on Last active the oldest first.
+    public func sortBy(_ column: CleanupColumn) {
+        if sort.column == column {
+            sort.ascending.toggle()
+        } else {
+            sort = CleanupSort(column, ascending: column != .size)
+        }
+        rebuild()
     }
 
     private func refreshIdleDays() async {
@@ -310,6 +358,8 @@ public final class CleanupModel {
     }
 
     private func rebuild() {
-        presentation = candidates.map { .make($0, selection: selection, showCurrent: showCurrent) } ?? .empty
+        presentation = candidates.map {
+            .make($0, selection: selection, showCurrent: showCurrent, sort: sort, measuring: polls < maxPolls)
+        } ?? .empty
     }
 }

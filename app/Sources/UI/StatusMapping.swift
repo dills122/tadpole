@@ -64,9 +64,12 @@ public enum StatusMapping {
 
     public static func localChanges(_ state: ChangeState) -> StatusDescriptor {
         switch state {
-        case .clean: return .init("Clean")
-        case .changes: return .init("Has changes", symbol: "pencil.circle", tone: .caution, style: .chip)
-        case .unknown: return .init("Changes unknown", symbol: unknownSymbol)
+        case .clean: return .init("Clean", symbol: "checkmark.circle", help: "No uncommitted changes.")
+        case .changes:
+            return .init("Has changes", symbol: "pencil.circle", tone: .caution, style: .chip,
+                         help: "Files changed or added here that are not committed.")
+        case .unknown:
+            return .init("Can't tell", symbol: unknownSymbol, help: "Tadpole could not check this worktree for uncommitted changes.")
         }
     }
 

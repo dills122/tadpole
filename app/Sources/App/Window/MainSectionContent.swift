@@ -65,7 +65,8 @@ struct MainSectionContent: View {
                         sectionBody
                     }
                     .padding(UISpacing.windowInset)
-                    .frame(maxWidth: Self.contentMaxWidth, alignment: .topLeading)
+                    // The cleanup table needs the width of the window; text screens stay at a readable width.
+                    .frame(maxWidth: model.section == .cleanup ? .infinity : Self.contentMaxWidth, alignment: .topLeading)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
             }

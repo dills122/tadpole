@@ -43,7 +43,7 @@ final class WorktreeTableStateTests: XCTestCase {
         let t = WorktreeTableState(store: store)
         t.sortBy(.space)
         XCTAssertEqual(t.sort.first, WorktreeSort(.space, ascending: true))
-        XCTAssertEqual(t.sort.dropFirst().map(\.column), [.cleanup, .lastActive], "the old order stays as the tie-break")
+        XCTAssertEqual(t.sort.dropFirst().map(\.column), [.lastActive], "the old order stays as the tie-break")
         t.sortBy(.space)
         XCTAssertEqual(t.sort.first, WorktreeSort(.space, ascending: false))
         t.sortBy(.cleanup)
@@ -133,7 +133,8 @@ final class WorktreeTableStateTests: XCTestCase {
         await model.refresh()
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(source.loads, 1 + 3, "one load and three polls, then it stops asking")
-        XCTAssertTrue(model.table.hasRowsMeasuring, "still says Measuring…, never 0")
+        XCTAssertFalse(model.table.hasRowsMeasuring, "after the last ask it says Unknown with a reason, not Measuring… forever")
+        XCTAssertEqual(model.table.rows.map(\.space.cellText), Array(repeating: "Unknown", count: model.table.rows.count))
         model.stop()
     }
 

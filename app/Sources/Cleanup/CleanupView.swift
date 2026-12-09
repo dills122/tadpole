@@ -28,7 +28,8 @@ public struct CleanupView: View {
                 if model.hasLoaded {
                     CleanupListView(
                         presentation: readyOnly ? model.presentation.readyOnly : model.presentation,
-                        showCurrent: model.showCurrent, idleDays: model.idleDays, idleError: model.idleError,
+                        showCurrent: model.showCurrent, idleDays: model.idleDays, idleError: model.idleError, sort: model.sort,
+                        onSort: { model.sortBy($0) },
                         onToggle: { model.toggle($0) }, onSelectGroup: { model.selectGroup($0) },
                         onShowCurrent: { model.setShowCurrent($0) },
                         onIdleDays: { days in Task { await model.setIdleDays(days) } })
@@ -85,13 +86,16 @@ public struct CleanupListView: View {
     let showCurrent: Bool
     let idleDays: Int?
     let idleError: String?
+    let sort: CleanupSort
+    let onSort: (CleanupColumn) -> Void
     let onToggle: (String) -> Void
     let onSelectGroup: (CleanupGroup) -> Void
     let onShowCurrent: (Bool) -> Void
     let onIdleDays: (Int) -> Void
 
     public init(
-        presentation: CleanupPresentation, showCurrent: Bool = false, idleDays: Int? = nil, idleError: String? = nil,
+        presentation: CleanupPresentation, showCurrent: Bool = false, idleDays: Int? = nil, idleError: String? = nil, sort: CleanupSort = CleanupSort(),
+        onSort: @escaping (CleanupColumn) -> Void = { _ in },
         onToggle: @escaping (String) -> Void = { _ in }, onSelectGroup: @escaping (CleanupGroup) -> Void = { _ in },
         onShowCurrent: @escaping (Bool) -> Void = { _ in }, onIdleDays: @escaping (Int) -> Void = { _ in }
     ) {
@@ -99,6 +103,8 @@ public struct CleanupListView: View {
         self.showCurrent = showCurrent
         self.idleDays = idleDays
         self.idleError = idleError
+        self.sort = sort
+        self.onSort = onSort
         self.onToggle = onToggle
         self.onSelectGroup = onSelectGroup
         self.onShowCurrent = onShowCurrent
@@ -112,6 +118,7 @@ public struct CleanupListView: View {
                 Text(presentation.emptyText).uiExplanation()
             } else {
                 Text(presentation.totalText).font(UIType.font(.body)).uiWrapping().frame(maxWidth: .infinity, alignment: .leading)
+                CleanupHeaderRow(sort: sort, onSort: onSort)
                 ForEach(presentation.groups) { g in
                     VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
                         HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
@@ -151,26 +158,89 @@ public struct CleanupListView: View {
     }
 }
 
+/// Column widths of the cleanup table, so the header and every row line up.
+enum CleanupColumns {
+    static let check: CGFloat = 24
+    static let branch: CGFloat = 120
+    static let size: CGFloat = 84
+    static let lastActive: CGFloat = 104
+    static let state: CGFloat = 112
+}
+
+/// The header: the columns, each a button that orders the rows of every group by it.
+struct CleanupHeaderRow: View {
+    let sort: CleanupSort
+    let onSort: (CleanupColumn) -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+            Color.clear.frame(width: CleanupColumns.check, height: 1)
+            header("Worktree", .worktree).frame(maxWidth: .infinity, alignment: .leading)
+            header("Branch", .branch).frame(width: CleanupColumns.branch, alignment: .leading)
+            header("Size", .size).frame(width: CleanupColumns.size, alignment: .trailing)
+            header("Last active", .lastActive).frame(width: CleanupColumns.lastActive, alignment: .leading)
+            header("State", .state).frame(width: CleanupColumns.state, alignment: .leading)
+        }
+        .font(UIType.font(.subheadline).weight(.medium))
+        .foregroundStyle(.secondary)
+        .padding(.vertical, UISpacing.scale[0])
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private func header(_ title: String, _ column: CleanupColumn) -> some View {
+        Button { onSort(column) } label: {
+            HStack(spacing: UISpacing.scale[0]) {
+                Text(title)
+                if sort.column == column {
+                    Image(systemName: sort.ascending ? "chevron.up" : "chevron.down").imageScale(.small).accessibilityHidden(true)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .uiPointer()
+        .accessibilityLabel("Sort by \(title)")
+        .accessibilityAddTraits(sort.column == column ? .isSelected : [])
+    }
+}
+
+/// One worktree: a checkbox, the folder (bold) with its path, one plain line saying why, then its branch, size,
+/// last active and state. A worktree that cannot be selected says why in words. The raw evidence is under Details.
 struct CleanupRowView: View {
     let row: CleanupPresentation.Row
     let onToggle: (String) -> Void
+    @State private var showsDetails = false
 
     var body: some View {
         HStack(alignment: .top, spacing: UISpacing.betweenRows) {
             Toggle("", isOn: Binding(get: { row.isSelected }, set: { _ in onToggle(row.id) }))
                 .labelsHidden().disabled(!row.selectable)
-                .accessibilityLabel("Select \(row.title)")
-                .frame(width: UIShape.iconColumn, alignment: .center)
+                .accessibilityLabel("Select \(row.folder)")
+                .frame(width: CleanupColumns.check, alignment: .center)
             VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
-                Text(row.title).font(UIType.font(.body).weight(.medium)).uiPathLine()
-                Text(row.path).font(UIType.font(.path)).foregroundStyle(.secondary).uiPathLine()
-                Text(row.reasonsText).font(UIType.font(.callout)).foregroundStyle(.secondary).uiWrapping()
-                Text(row.reclaimText).font(UIType.font(.callout)).uiWrapping()
-                if let n = row.selectionNote { Text(n).font(UIType.font(.callout)).foregroundStyle(.orange).uiWrapping() }
+                Text(row.folder).font(UIType.font(.body).weight(.medium)).uiPathLine().help(row.path)
+                Text(row.path).font(UIType.font(.path)).foregroundStyle(.secondary).uiPathLine().help(row.path)
+                Text(row.why).font(UIType.font(.callout)).uiWrapping()
+                if let n = row.selectionNote {
+                    Label(n, systemImage: "hand.raised").font(UIType.font(.callout)).foregroundStyle(.orange).uiWrapping()
+                }
+                DisclosureGroup("Details", isExpanded: $showsDetails) {
+                    Text(row.detailsText).uiExplanation().textSelection(.enabled)
+                }
+                .font(UIType.font(.subheadline)).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            Text(row.branchText).font(UIType.font(.body)).uiPathLine()
+                .frame(width: CleanupColumns.branch, alignment: .leading)
+            Text(row.sizeText).font(UIType.font(.body)).uiNumeric()
+                .foregroundStyle(row.sizeBytes == nil ? .secondary : .primary)
+                .frame(width: CleanupColumns.size, alignment: .trailing).help(row.sizeHelp)
+            Text(row.lastActiveText).font(UIType.font(.body)).uiWrapping()
+                .foregroundStyle(row.lastActiveText == "Unknown" ? .secondary : .primary)
+                .frame(width: CleanupColumns.lastActive, alignment: .leading).help(row.lastActiveHelp)
+            StatusView(row.state).help(row.state.help ?? "").frame(width: CleanupColumns.state, alignment: .leading)
         }
         .padding(.vertical, UISpacing.scale[0])
+        .accessibilityElement(children: .contain)
     }
 }
 
