@@ -1,82 +1,147 @@
 import XCTest
 @testable import TadpoleClient
 
+/// No test here depends on elapsed time: the window is waited out by a sleeper the test
+/// releases by hand, and a read can be held open by a gate. The tests wait on conditions
+/// (yielding to the main actor), never on a clock.
 @MainActor
 final class RefreshCoalescerTests: XCTestCase {
-    func waitUntil(_ what: String, _ condition: @escaping () -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !condition() {
-            if ContinuousClock.now > deadline { return XCTFail("timed out: \(what)") }
-            try? await Task.sleep(for: .milliseconds(5))
+    /// A sleeper that returns only when the test says so.
+    @MainActor final class ManualSleeper {
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        private(set) var started = 0
+
+        var sleeper: RefreshCoalescer.Sleeper {
+            { [self] _ in
+                started += 1
+                await withCheckedContinuation { waiting.append($0) }
+            }
+        }
+
+        var isWaiting: Bool { !waiting.isEmpty }
+
+        /// Wakes only the sleep that began first.
+        func releaseOldest() {
+            guard !waiting.isEmpty else { return }
+            waiting.removeFirst().resume()
+        }
+
+        func release() {
+            let all = waiting
+            waiting = []
+            for c in all { c.resume() }
         }
     }
 
-    func testAnIdleRequestRunsAtOnce() async {
-        var runs = 0
-        let c = RefreshCoalescer(delay: .milliseconds(200)) { runs += 1 }
-        c.request()
-        await waitUntil("first run") { runs == 1 }
-        // No delay for the first one: it ran long before the 200 ms window.
-        XCTAssertEqual(runs, 1)
-    }
+    /// A read that finishes when the test says so (or at once when `open`).
+    @MainActor final class ReadGate {
+        var open: Bool
+        private(set) var runs = 0
+        private var held: [CheckedContinuation<Void, Never>] = []
 
-    func testABurstBecomesTheFirstRunAndOneMore() async {
-        var runs = 0
-        let c = RefreshCoalescer(delay: .milliseconds(20)) {
+        init(open: Bool = true) { self.open = open }
+
+        func read() async {
             runs += 1
-            try? await Task.sleep(for: .milliseconds(60))
+            if open { return }
+            await withCheckedContinuation { held.append($0) }
         }
-        for _ in 0..<40 {
-            c.request()
-            try? await Task.sleep(for: .milliseconds(1))
+
+        var isHeld: Bool { !held.isEmpty }
+
+        func finish() {
+            let all = held
+            held = []
+            for c in all { c.resume() }
         }
-        await waitUntil("settled") { runs >= 2 }
-        try? await Task.sleep(for: .milliseconds(300))
-        // 40 hints over about 50 ms: the run in progress, then one for everything after it.
-        XCTAssertGreaterThanOrEqual(runs, 2)
-        XCTAssertLessThanOrEqual(runs, 3, "a burst of 40 hints must not mean 40 reads")
     }
 
-    func testHintsAfterAFastReadButInsideTheWindowAreFoldedToo() async {
-        var runs = 0
-        let c = RefreshCoalescer(delay: .milliseconds(300)) { runs += 1 }  // the read itself is instant
-        c.request()
-        await waitUntil("first run") { runs == 1 }
-        // The read is long done; these arrive inside the 300 ms window after it.
-        for _ in 0..<10 {
-            try? await Task.sleep(for: .milliseconds(5))
-            c.request()
+    /// Yields until `condition` holds. A bounded number of turns, so a bug fails, not hangs.
+    func settle(_ what: String, _ condition: @escaping () -> Bool) async {
+        for _ in 0..<10_000 {
+            if condition() { return }
+            await Task.yield()
         }
-        try? await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(runs, 1, "no new read inside the window")
-        await waitUntil("one folded read after the window") { runs == 2 }
-        try? await Task.sleep(for: .milliseconds(400))
-        XCTAssertEqual(runs, 2, "the ten hints became one read")
+        XCTFail("never became true: \(what)")
     }
 
-    func testTheLastHintIsNeverLost() async {
-        var runs = 0
-        let c = RefreshCoalescer(delay: .milliseconds(10)) {
-            runs += 1
-            try? await Task.sleep(for: .milliseconds(80))
-        }
+    /// Lets everything that can run, run.
+    func quiesce() async {
+        for _ in 0..<200 { await Task.yield() }
+    }
+
+    func testAnIdleRequestRunsAtOnceAndThenHoldsTheWindowOpen() async {
+        let gate = ReadGate()
+        let clock = ManualSleeper()
+        let c = RefreshCoalescer(sleeper: clock.sleeper) { await gate.read() }
+        XCTAssertTrue(c.isIdle)
         c.request()
-        await waitUntil("started") { runs == 1 }
+        await settle("first read") { gate.runs == 1 }
+        await settle("window open") { clock.isWaiting }
+        XCTAssertFalse(c.isIdle)
+        clock.release()
+        await settle("idle again") { c.isIdle }
+        XCTAssertEqual(gate.runs, 1, "no hint came, so no second read")
+    }
+
+    func testAnyNumberOfHintsInsideTheWindowBecomeOneMoreRead() async {
+        let gate = ReadGate()
+        let clock = ManualSleeper()
+        let c = RefreshCoalescer(sleeper: clock.sleeper) { await gate.read() }
+        c.request()
+        await settle("window open") { clock.isWaiting }
+        // The read is done; these all arrive inside the window.
+        for _ in 0..<40 { c.request() }
+        await quiesce()
+        XCTAssertEqual(gate.runs, 1, "nothing runs while the window is open")
+        clock.release()
+        await settle("the folded read") { gate.runs == 2 }
+        await settle("its window") { clock.started == 2 && clock.isWaiting }
+        clock.release()
+        await settle("idle again") { c.isIdle }
+        XCTAssertEqual(gate.runs, 2, "forty hints made one read")
+    }
+
+    func testAHintDuringAReadIsNeverLost() async {
+        let gate = ReadGate(open: false)
+        let clock = ManualSleeper()
+        let c = RefreshCoalescer(sleeper: clock.sleeper) { await gate.read() }
+        c.request()
+        await settle("read started") { gate.isHeld }
         c.request()  // arrives while the first read runs
-        await waitUntil("follow-up") { runs == 2 }
+        c.request()
+        gate.open = true
+        gate.finish()
+        await settle("window") { clock.isWaiting }
+        clock.release()
+        await settle("the follow-up read") { gate.runs == 2 }
+        await settle("its window") { clock.started == 2 && clock.isWaiting }
+        clock.release()
+        await settle("idle again") { c.isIdle }
+        XCTAssertEqual(gate.runs, 2)
     }
 
-    func testCancelStopsFurtherRuns() async {
-        var runs = 0
-        let c = RefreshCoalescer(delay: .milliseconds(10)) {
-            runs += 1
-            try? await Task.sleep(for: .milliseconds(50))
-        }
+    func testCancelStopsFurtherRunsAndALateWakeUpDoesNotDisturbANewOne() async {
+        let gate = ReadGate()
+        let clock = ManualSleeper()
+        let c = RefreshCoalescer(sleeper: clock.sleeper) { await gate.read() }
         c.request()
-        await waitUntil("started") { runs == 1 }
+        await settle("window open") { clock.isWaiting }
         c.request()
         c.cancel()
-        try? await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(runs, 1)
+        XCTAssertTrue(c.isIdle)
+        // A new request after the cancel starts its own read at once.
+        c.request()
+        await settle("new read") { gate.runs == 2 }
+        // The cancelled task wakes up late: it must neither read again nor mark the new
+        // task finished. (Its sleep began first, so it is the oldest.)
+        await settle("both windows open") { clock.started == 2 }
+        clock.releaseOldest()
+        await quiesce()
+        XCTAssertEqual(gate.runs, 2)
+        XCTAssertFalse(c.isIdle, "the new task's window is still open")
+        clock.releaseOldest()
+        await settle("idle again") { c.isIdle }
+        XCTAssertEqual(gate.runs, 2)
     }
 }

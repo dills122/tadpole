@@ -41,6 +41,8 @@ public final class ReposModel {
     @ObservationIgnored private let actions: RepoActionsPerformer?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var coalescer: RefreshCoalescer?
+    /// How the window after a read is waited out; tests replace it.
+    @ObservationIgnored var refreshSleeper: RefreshCoalescer.Sleeper = { try? await Task.sleep(for: $0) }
 
     /// `actions` nil means this model is read only (previews, older tests).
     public init(source: ReposSource, actions: RepoActionsPerformer? = nil) {
@@ -117,7 +119,7 @@ public final class ReposModel {
     public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
         task?.cancel()
         coalescer?.cancel()
-        let coalescer = RefreshCoalescer { [weak self] in await self?.refresh() }
+        let coalescer = RefreshCoalescer(sleeper: refreshSleeper) { [weak self] in await self?.refresh() }
         self.coalescer = coalescer
         task = Task { [weak self] in
             if refreshNow { await self?.refresh() }

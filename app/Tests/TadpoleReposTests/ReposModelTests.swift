@@ -28,6 +28,21 @@ final class FakeReposSource: ReposSource, @unchecked Sendable {
 
 struct SourceDown: Error {}
 
+/// A sleeper that returns only when the test closes the window.
+@MainActor
+final class HeldWindow {
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    var isOpen: Bool { !waiting.isEmpty }
+    var sleeper: RefreshCoalescer.Sleeper {
+        { [self] _ in await withCheckedContinuation { waiting.append($0) } }
+    }
+    func close() {
+        let all = waiting
+        waiting = []
+        for c in all { c.resume() }
+    }
+}
+
 @MainActor
 final class ReposModelTests: XCTestCase {
     func stub() throws -> (list: ReposListResult, attention: [AttentionItem]) {
@@ -97,18 +112,28 @@ final class ReposModelTests: XCTestCase {
         model.stop()
     }
 
-    func testABurstOfEventsIsFewRefetchesNotOnePerEvent() async throws {
+    func testABurstOfEventsIsOneRefetchPlusOneNotOnePerEvent() async throws {
         let source = FakeReposSource([.success(try stub())])
         let model = ReposModel(source: source)
+        // The window after a read is held open until the test releases it: no clock involved.
+        let window = HeldWindow()
+        model.refreshSleeper = window.sleeper
         let (events, continuation) = AsyncStream<ClientEvent>.makeStream()
         model.observe(events)
         await waitUntil("initial load") { source.loads == 1 }
         let repoChanged = try notification(RepoChanged.self, "events.repoChanged.notification.json")
         for _ in 0..<30 { continuation.yield(.notification(.repoChanged(repoChanged))) }
-        await waitUntil("a refetch") { source.loads >= 2 }
-        try? await Task.sleep(for: .milliseconds(500))
-        // One read per 150 ms window at most, however the test host is loaded; never one per event.
-        XCTAssertLessThanOrEqual(source.loads, 10, "30 events must not mean 30 reads")
+        await waitUntil("a refetch") { source.loads == 2 }
+        await waitUntil("its window is open") { window.isOpen }
+        // Let the rest of the burst be consumed; none of it may start a read inside the window.
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertEqual(source.loads, 2, "30 events must not mean 30 reads")
+        window.close()
+        await waitUntil("the folded read") { source.loads == 3 }
+        await waitUntil("its window is open") { window.isOpen }
+        window.close()
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertEqual(source.loads, 3)
         model.stop()
     }
 
