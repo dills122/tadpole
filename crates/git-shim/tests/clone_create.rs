@@ -2586,8 +2586,9 @@ fn tracking_forms_the_shim_cannot_word_exactly_are_left_to_plain_git() {
     assert_eq!(shim, plain);
     assert!(!twin.shim.root.join("wt").exists());
     assert_not_ours(&twin.shim, "wt", "bogus autoSetupMerge");
-    // Explicit --track and --no-track stay Git's.
-    for flag in ["--track", "--no-track"] {
+    // Explicit --no-track stays Git's (`--track` where Git tracks anyway is
+    // taken over, issue #199; the other `--track` cases are tested below).
+    for flag in ["--no-track"] {
         remote_case(
             flag,
             "repo",
