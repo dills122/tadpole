@@ -286,7 +286,7 @@ Measured 2026-12-07 on the worker machine (Apple Silicon, macOS, `nice -n 10`), 
 | --- | ---: | --- | --- | --- |
 | `husky_v9_hooks_path_delegates_and_equals_plain_git` | 4.7 | real Git + clones | relative core.hooksPath parity (E26) | clone |
 | `hooks_dir_with_a_non_executable_hook_is_cloned_and_equals_plain_git` | 4.6 | real Git + clones | relative core.hooksPath parity (E26) | clone |
-| `the_trace_expects_a_post_checkout_delegation` | 0.0 | real Git + clones | relative core.hooksPath parity (E26) | fast |
+| `the_trace_expects_the_clone_path_and_reads_the_hook_log` | 0.0 | real Git + clones | relative core.hooksPath parity (E26) | fast |
 
 ## conformance test:indexer
 

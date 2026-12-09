@@ -5,15 +5,15 @@ case = "hooks-path"
 scenario = "S1"
 fixture = "small_files"
 scale = "tiny"
-expect = "delegate"
-reason = "post-checkout"
+expect = "created"
 
 # Husky v9 layout: core.hooksPath is relative and names a generated directory
 # that Git ignores, so the new worktree will not have it. Plain Git resolves a
 # relative core.hooksPath from the top of the worktree it is invoked in
-# ([measured] in docs/gates/evidence/e26.md) and runs the hook there, so the
-# clone flow, which registers with --no-checkout and skips post-checkout, must
-# delegate. The hook runs in the new worktree (out/task with space) and writes
+# ([measured] in docs/gates/evidence/e26.md) and runs the hook there. The clone
+# path, which registers with --no-checkout, now resolves the file with Git from
+# the invoking directory and runs it itself after the worktree is complete. The
+# hook runs in the new worktree (out/task with space) and writes
 # two levels up, to the arm directory: the untracked hook file itself must have
 # the same bytes in both arms, so it carries no arm path. Both arms must show the
 # same line, and the same status.

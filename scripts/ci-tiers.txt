@@ -64,7 +64,7 @@ target tadpole-conformance test:g1_space extended
 target tadpole-conformance test:g1b_space extended
 
 target tadpole-conformance test:hooks_path clone
-override fast the_trace_expects_a_post_checkout_delegation
+override fast the_trace_expects_the_clone_path_and_reads_the_hook_log
 
 target tadpole-conformance test:indexer extended
 
