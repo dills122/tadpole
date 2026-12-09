@@ -60,6 +60,35 @@ Pushing the tag also starts the GitHub **Release** workflow. If you have not set
 
 **What it never does:** read or print a secret (the signing key stays in your keychain and the notary credential in its profile), turn on command tracing, make or push a tag, publish a release (only a draft; every release command carries `--draft`), or change a setting outside this checkout and `dist/`.
 
+## If notarization fails
+
+A first-run helper for [Sign on your own Mac](#sign-on-your-own-mac). `scripts/release-local.sh` stops at the first problem, says what stopped and leaves nothing published; running it again is safe (it replaces its own files in `dist/` and puts the version back each time). The full beginner list, with Apple's pages, is [checklist Part 8](release/owner-signing-checklist.md#8-if-notarization-fails); this is the short path, in the order to try.
+
+1. **Read what was printed.** When Apple's answer is anything but Accepted, the script prints the submission id and Apple's list of issues (a message and a path each). Nothing was stapled and nothing went to GitHub.
+2. **Get Apple's full log** if the list is not enough. The id is in the output; `history` lists recent ones:
+
+   ```sh
+   xcrun notarytool history --keychain-profile "tadpole-notary"
+   xcrun notarytool log <the id> --keychain-profile "tadpole-notary"
+   ```
+
+3. **Match the message.** The script always signs with a Developer ID Application identity, the hardened runtime and a secure timestamp, so the usual causes below are the ones left [inferred from the script; not seen on a real Mac]:
+
+   | Apple's message | Most likely cause here | What to do |
+   |---|---|---|
+   | The signature does not include a secure timestamp. | The Mac could not reach Apple's timestamp service while signing | Check the internet connection and run the script again |
+   | The signature of the binary is invalid. | A file changed after it was signed | Run the script again; never repackage a signed app by hand |
+   | The binary is not signed with a valid Developer ID certificate. | Not expected: the script refuses any other identity type | Run `security find-identity -v -p codesigning`; send the message and path below |
+   | The executable does not have the hardened runtime enabled, or requests `com.apple.security.get-task-allow`. | Not expected from a release build | Send the message and path below |
+
+   The rest of Apple's list is in [checklist Part 8](release/owner-signing-checklist.md#8-if-notarization-fails).
+4. **A credential error** (a 401, "invalid credentials", "could not find the profile"). The script checks the profile before it builds, so this means the key was revoked or expired in the meantime. Fix the stored credential: make a new API key if needed ([checklist Part 3](release/owner-signing-checklist.md#3-create-the-notarization-credential-an-app-store-connect-api-key)), store it again with `xcrun notarytool store-credentials "tadpole-notary" ...` (command 1 above), and run the script again.
+5. **A long wait.** Apple says most submissions finish in minutes and "typically less than an hour". Wait; do not stop and start again at once. If you do press Ctrl-C, the submission carries on at Apple's end and the script's next run makes a new one; that costs only time.
+6. **Gatekeeper (`spctl`) refuses after Apple said Accepted.** Run `spctl -a -vvv -t exec dist/Tadpole.app` and send its output [unverified: what it prints in this case].
+7. **A password prompt when signing** [unverified on a real Mac]. macOS may ask to let `codesign` use the private key in your login keychain. Enter your Mac password and choose Always Allow. If the script says the key is not available, unlock the login keychain in Keychain Access and run again.
+
+If the cause is not in this list, send the orchestrator the **message and path** of each issue, and nothing else: no key file, Key ID, Issuer ID, password or token.
+
 ## 1. Rehearse without any secret (a manual run)
 
 This builds an **unsigned** image and keeps it as a workflow artifact. It does not sign, does not read a secret and does not create a release.
@@ -196,6 +225,7 @@ scripts/verify-release.sh Tadpole-<version>.dmg
 | `verify`: "CI's check has not passed" | CI has not finished or failed on that commit | Wait for CI on `main`, fix if red, then tag again (new tag name if the old one was pushed) |
 | `sign`: "These secrets are missing" | Part 6 of the checklist is not finished | Add the named secrets; nothing was published |
 | `notarize.sh`: "Apple's answer was 'Invalid'" | Apple rejected a file; the issues list is printed below it | Read the issues; the common ones are in checklist Part 8 [Apple's list] |
+| `release-local.sh`: "STOPPED. Apple did not accept ..." | Apple rejected a file when signing on your own Mac | [If notarization fails](#if-notarization-fails) |
 | `verify-release.sh`: FAIL on `signature` | A program was changed after signing, or a program is unsigned | Rebuild; never repackage a signed app by hand |
 | `verify-release.sh`: FAIL "unsigned ... named" | An unsigned app is under a release name | Do not publish; find why the image was built without `--identity` |
 

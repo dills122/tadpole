@@ -213,6 +213,8 @@ This is the optional GitHub route. On your own Mac, see [Sign on your own Mac](#
 
 ## 8. If notarization fails
 
+**On your own Mac,** start with the short first-run helper in [`docs/release.md`](../release.md#if-notarization-fails); it points back here for Apple's full list.
+
 First get the log; do it even when a run succeeds, because warnings show up there [verified: A-notary]:
 
 ```sh
