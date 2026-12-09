@@ -139,6 +139,11 @@ chmod 755 "$REPO"/scripts/*.sh
 G add -A && G commit -q -m "fixture"
 G tag v0.1.0-alpha.1
 
+# A bare "origin" that holds the tag, so --publish-draft can confirm the tag is on GitHub.
+env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git init -q --bare "$D/origin.git"
+G remote add origin "$D/origin.git"
+G push -q origin main v0.1.0-alpha.1 2>/dev/null
+
 HOME_D="$D/home"; mkdir -p "$HOME_D"
 export FAKE_IDENTITIES="$D/ids-one.txt"
 # Run the script in the fixture repo with the fake tools first on PATH and a scratch HOME. XENV holds
@@ -267,6 +272,20 @@ case "$GH" in *" --verify-tag"*) ok "  ...without making a tag" ;; *) bad "  ...
 case "$GH" in *Tadpole-0.1.0-alpha.1.dmg*SHA256SUMS*sbom*|*Tadpole-0.1.0-alpha.1.dmg*sbom*SHA256SUMS*) ok "  ...with the image, the checksums and the bill of materials" ;; *) bad "  ...with the files: $GH" ;; esac
 case "$GH" in *unsigned*) bad "  ...and no unsigned file: $GH" ;; *) ok "  ...and no unsigned file" ;; esac
 has "the summary says to look at the draft and publish by hand" "publish" "$D/out.log"
+# The tag on GitHub must be the commit that was built, and must be there at all.
+reset_repo
+G tag v0.1.0-alpha.2
+refuses "--publish-draft with a tag that is not on GitHub is refused" "not on GitHub" -- --tag v0.1.0-alpha.2 --publish-draft
+G tag -d v0.1.0-alpha.2 >/dev/null
+reset_repo
+G commit -q --allow-empty -m "the commit GitHub's tag does not point at"; G tag v0.1.0-alpha.3
+G push -q origin v0.1.0-alpha.3 2>/dev/null
+G tag -f v0.1.0-alpha.3 HEAD~1 >/dev/null 2>&1
+G checkout -q --detach v0.1.0-alpha.3
+refuses "--publish-draft with a GitHub tag on another commit is refused" "different commit" -- --tag v0.1.0-alpha.3 --publish-draft
+G checkout -q main; G tag -d v0.1.0-alpha.3 >/dev/null
+reset_repo
+if rel --dry-run --publish-draft; then ok "--dry-run with --publish-draft checks the tag against GitHub and passes when it matches"; else bad "--dry-run with --publish-draft passes when the tag matches"; fi
 reset_repo
 FAKE_STATUS=Invalid rel --publish-draft
 eq "a failed run never reaches gh" "$(grep -c '^gh release' "$FAKE_LOG")" "0"
