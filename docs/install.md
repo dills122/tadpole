@@ -228,6 +228,8 @@ Existing worktrees are untouched.
   9 upgrade-verify done          version 0.0.0 runs, and what was there before is still there
 ```
 
+**If Tadpole is open when you update**, add `--keep-app` (`tadpole setup --keep-app`): the update is the same, but setup does not ask the open app to quit, and its plan ends with `The app stays open (--keep-app); restart it when this is done.` [measured: that plan line, on a throwaway home with no app open; an open app staying open is unverified on a real Mac].
+
 **Updating from inside the app** is a design proposal, not built: [design/updates.md](design/updates.md) (check, verify, guided install, automatic rollback). Until the owner decides, the steps here are the way.
 
 **Roll back** [measured]:

@@ -2443,3 +2443,154 @@ fn doctor_says_when_the_installed_programs_differ_from_the_ones_in_the_app() {
     }
     assert_eq!(upgrade::programs_differ(home.path()), None);
 }
+
+// ---- --keep-app (#435) ---------------------------------------------------------------------------
+
+/// A scratch HOME with Tadpole installed and a recorded app, ready for an upgrade. The
+/// flags it returns name that app, as the app does when it starts setup itself. What the
+/// install itself did to the service is forgotten, so a test sees only the next run's calls.
+fn installed_with_app(s: &Scratch, host: &Fake) -> Flags {
+    let app = s.home.path().join("Applications/Tadpole.app");
+    std::fs::create_dir_all(&app).unwrap();
+    let flags = Flags {
+        app: Some(app.display().to_string()),
+        ..Flags::default()
+    };
+    assert_eq!(
+        run_as(s, host, "1.2.3", flags.clone(), yes()).code,
+        exit::OK
+    );
+    host.calls.borrow_mut().clear();
+    flags
+}
+
+#[test]
+fn an_upgrade_asks_the_recorded_app_to_quit_before_the_service_is_stopped() {
+    let s = scratch();
+    let host = Fake::good();
+    let flags = installed_with_app(&s, &host);
+    new_build(&s, "v2");
+    // The plan says so, and a dry run does nothing.
+    let dry = run_as(
+        &s,
+        &host,
+        "1.3.0",
+        flags.clone(),
+        Options {
+            dry_run: true,
+            yes: false,
+        },
+    );
+    assert_eq!(status_of(&dry, "upgrade-prep"), "would_do", "{}", dry.text);
+    assert!(
+        detail_of(&dry, "upgrade-prep")
+            .starts_with("upgrade from 1.2.3 to 1.3.0: stop the app and the service"),
+        "{}",
+        dry.text
+    );
+    assert!(host.calls.borrow().is_empty(), "{:?}", host.calls.borrow());
+    // The run itself: the app is asked to quit first, before the service is stopped.
+    let out = run_as(&s, &host, "1.3.0", flags, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    let calls = host.calls.borrow().clone();
+    let quit = calls
+        .iter()
+        .position(|c| c.starts_with("quit_app "))
+        .expect("the app is asked to quit");
+    let stop = calls
+        .iter()
+        .position(|c| c == "stop_service")
+        .expect("the service is stopped");
+    assert!(quit < stop, "{calls:?}");
+    assert_eq!(status_of(&out, "upgrade-prep"), "done", "{}", out.text);
+}
+
+#[test]
+fn keep_app_leaves_the_app_open_through_an_upgrade_and_changes_nothing_else() {
+    let s = scratch();
+    let host = Fake::good();
+    let flags = installed_with_app(&s, &host);
+    let tad = s.home.path().join(".tadpole");
+    let old = bytes(&tad.join("bin/tadpole"));
+    new_build(&s, "v2");
+    let keep = Flags {
+        keep_app: true,
+        ..flags
+    };
+    // The plan says the app stays open.
+    let dry = run_as(
+        &s,
+        &host,
+        "1.3.0",
+        keep.clone(),
+        Options {
+            dry_run: true,
+            yes: false,
+        },
+    );
+    assert_eq!(status_of(&dry, "upgrade-prep"), "would_do", "{}", dry.text);
+    let plan = detail_of(&dry, "upgrade-prep");
+    assert!(
+        plan.contains("The app stays open (--keep-app); restart it when this is done"),
+        "{plan}"
+    );
+    assert!(!plan.contains("stop the app"), "{plan}");
+
+    let out = run_as(&s, &host, "1.3.0", keep, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    let calls = host.calls.borrow().clone();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("quit_app")),
+        "the app is not asked to quit: {calls:?}"
+    );
+    let stop = calls
+        .iter()
+        .position(|c| c == "stop_service")
+        .expect("stopped");
+    let start = calls
+        .iter()
+        .position(|c| c.starts_with("start_plain"))
+        .expect("started");
+    assert!(
+        stop < start,
+        "the service is still stopped first: {calls:?}"
+    );
+    assert_eq!(status_of(&out, "upgrade-prep"), "done", "{}", out.text);
+    assert_eq!(status_of(&out, "upgrade-verify"), "done", "{}", out.text);
+    assert!(
+        detail_of(&out, "upgrade-prep").contains("The app stays open (--keep-app)"),
+        "{}",
+        out.text
+    );
+    assert_ne!(
+        bytes(&tad.join("bin/tadpole")),
+        old,
+        "the programs are replaced"
+    );
+    assert_eq!(
+        bytes(&tad.join("previous/1.2.3/bin/tadpole")),
+        old,
+        "the old version is kept"
+    );
+}
+
+#[test]
+fn keep_app_changes_nothing_when_there_is_no_upgrade() {
+    let s = scratch();
+    let host = Fake::good();
+    let flags = installed_with_app(&s, &host);
+    let keep = Flags {
+        keep_app: true,
+        ..flags
+    };
+    let out = run_as(&s, &host, "1.2.3", keep, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(status_of(&out, "upgrade-prep"), "ok", "{}", out.text);
+    assert_eq!(
+        detail_of(&out, "upgrade-prep"),
+        "not an upgrade: nothing to keep"
+    );
+    assert!(out.text.contains("Nothing to do"), "{}", out.text);
+    assert!(!s.home.path().join(".tadpole/previous").exists());
+    assert!(host.calls.borrow().is_empty(), "{:?}", host.calls.borrow());
+}

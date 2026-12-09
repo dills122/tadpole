@@ -56,6 +56,21 @@ fn read(p: &Path) -> Vec<u8> {
     std::fs::read(p).unwrap()
 }
 
+/// The status and the sentence of the `upgrade-prep` step in a `--json` run.
+fn upgrade_prep(run: &support::Run) -> (String, String) {
+    let steps = run.json()["steps"].clone();
+    let prep = steps
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "upgrade-prep")
+        .unwrap();
+    (
+        prep["status"].as_str().unwrap().to_string(),
+        prep["detail"].as_str().unwrap().to_string(),
+    )
+}
+
 #[test]
 fn a_newer_build_replaces_the_programs_keeps_one_previous_version_and_rollback_restores_it() {
     let home = Home::new();
@@ -149,6 +164,70 @@ fn the_same_programs_again_are_not_an_upgrade() {
     assert_eq!(again.code, 0, "{}{}", again.stdout, again.stderr);
     assert!(again.stdout.contains("Nothing to do"), "{}", again.stdout);
     assert!(!home.path().join(".tadpole/previous").exists());
+}
+
+#[test]
+fn keep_app_leaves_an_open_app_alone_and_the_plan_says_so() {
+    // #435: setup started from inside the app must not ask that app to quit. Without the
+    // flag this test only ever does a dry run, so no app is asked to quit here either.
+    let home = Home::new();
+    let app = home.path().join("Applications/Tadpole.app");
+    std::fs::create_dir_all(&app).unwrap();
+    let app = app.display().to_string();
+    assert_eq!(home.setup(&["--app", &app]).code, 0);
+    let tad = home.path().join(".tadpole");
+    let old_cli = read(&tad.join("bin/tadpole"));
+    stub(home.stubs.path(), "v2");
+    let from = home.stubs.path().display().to_string();
+    let plan = |extra: &[&str]| {
+        let mut line = vec![
+            "setup",
+            "--from",
+            &from,
+            "--app",
+            &app,
+            "--no-service",
+            "--dry-run",
+            "--json",
+        ];
+        line.extend_from_slice(extra);
+        let run = home.tadpole(&line);
+        assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+        let (status, detail) = upgrade_prep(&run);
+        assert_eq!(status, "would_do", "{}", run.stdout);
+        detail
+    };
+    // Without the flag the plan is as before: the app is asked to quit first.
+    let plain = plan(&[]);
+    assert!(
+        plain.contains(": stop the app and the service, keep the old programs"),
+        "{plain}"
+    );
+    // With it the plan says the app stays open.
+    let kept = plan(&["--keep-app"]);
+    assert!(
+        kept.contains("The app stays open (--keep-app); restart it when this is done"),
+        "{kept}"
+    );
+    assert!(!kept.contains("stop the app"), "{kept}");
+    assert_eq!(
+        read(&tad.join("bin/tadpole")),
+        old_cli,
+        "a dry run changes nothing"
+    );
+    // The real thing with the flag: the programs are replaced and the old version kept.
+    let up = home.setup(&["--app", &app, "--keep-app", "--json"]);
+    assert_eq!(up.code, 0, "{}{}", up.stdout, up.stderr);
+    assert_eq!(upgrade_prep(&up).0, "done", "{}", up.stdout);
+    assert_ne!(read(&tad.join("bin/tadpole")), old_cli);
+    let kept: Vec<String> = std::fs::read_dir(tad.join("previous"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| read(&p.join("bin/tadpole")) == old_cli)
+        .map(|p| p.display().to_string())
+        .collect();
+    assert_eq!(kept.len(), 1, "the old version is kept whole: {kept:?}");
 }
 
 #[test]
