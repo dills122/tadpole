@@ -53,11 +53,14 @@ public final class SettingsModel {
 
     public func refresh() async {
         do {
-            let s = try await performer.status()
-            let got = try await performer.settings()
+            // The three reads are independent: ask for them together.
+            async let statusCall = performer.status()
+            async let settingsCall = performer.settings()
+            async let reposCall = performer.repos()
+            let (s, got, listed) = try await (statusCall, settingsCall, reposCall)
             app = got.app
             overrides = got.repoOverrides
-            repos = try await performer.repos()
+            repos = listed
             status = s
             serviceDown = false
             loadError = nil
