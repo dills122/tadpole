@@ -66,3 +66,17 @@ final class ForceSheetSpecTests: XCTestCase {
         XCTAssertEqual(ForceRemoveSheet.width, 560)
     }
 }
+
+/// UI-10 (docs/design/app-ui.md 4.10): a destructive button says, to VoiceOver, what it deletes.
+@MainActor
+final class ForceSheetAccessibilityTests: XCTestCase {
+    func testTheForceButtonIsReadWithThePathItRemoves() async throws {
+        let m = ForceRemoveModel(performer: try FakeForce())
+        await m.open(worktreeId: "wt_feat01")
+        m.typed = reviewedPath
+        let spec = ForceRemoveSheet.spec(phase: m.phase, canConfirm: m.canConfirm)
+        let button = try XCTUnwrap(spec.buttons.first { $0.id == "confirm" })
+        XCTAssertEqual(button.accessibilityLabel, "Force remove worktree \(reviewedPath)")
+        XCTAssertEqual(button.title, "Force Remove", "the words on screen are unchanged")
+    }
+}

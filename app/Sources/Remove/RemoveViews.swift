@@ -23,7 +23,8 @@ public enum ForceRemoveSheet {
             return SheetSpec(title: ForceWarning.make(review).headline, isWarning: true, buttons: [
                 SheetButtonSpec("cancel", "Cancel", .cancel),
                 SheetButtonSpec("confirm", "Force Remove", .destructive, enabled: canConfirm && review.canConfirm,
-                                help: canConfirm ? nil : "Type the full path first."),
+                                help: canConfirm ? nil : "Type the full path first.",
+                                accessibilityLabel: "Force remove worktree \(review.path)"),
             ])
         case .removing:
             return SheetSpec(title: "Force remove this worktree?", isWarning: true, buttons: [

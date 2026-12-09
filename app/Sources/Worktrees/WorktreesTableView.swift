@@ -60,6 +60,8 @@ public struct WorktreesTable: View {
         self.onForceRemove = onForceRemove
     }
 
+    @FocusState private var searchFocused: Bool
+
     /// The width the inspector is offered (docs/design/app-ui.md 4.2).
     static let inspectorWidth: (min: CGFloat, ideal: CGFloat, max: CGFloat) = (280, 320, 420)
 
@@ -71,6 +73,9 @@ public struct WorktreesTable: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.scale[2]) {
+            // The Find command (Cmd-F) asks for the search field; each request is a new value.
+            Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+                .onChange(of: table.searchFocusRequest) { _, _ in searchFocused = true }
             if let loadError {
                 InlineBanner(tone: .caution, message: "Could not refresh: \(loadError)")
             }
@@ -103,6 +108,7 @@ public struct WorktreesTable: View {
                 HStack(spacing: UISpacing.scale[0]) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                     TextField("Search branch, folder or commit", text: $table.search)
+                        .focused($searchFocused)
                         .textFieldStyle(.plain)
                         .font(UIType.font(.body))
                         .accessibilityLabel("Search worktrees")
