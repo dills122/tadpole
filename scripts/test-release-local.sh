@@ -78,6 +78,12 @@ FAKE
 cat > "$FAKEBIN/gh" <<'FAKE'
 #!/bin/bash
 echo "gh $*" >> "$FAKE_LOG"
+if [ "$1" = api ]; then
+    case "$*" in
+        *compare*) [ "${FAKE_API_FAIL:-0}" = 1 ] && exit 1; echo "${FAKE_COMPARE_STATUS:-identical}" ;;
+        *check-runs*) [ "${FAKE_API_FAIL:-0}" = 1 ] && exit 1; n="${FAKE_CHECK_COUNT:-1}"; i=0; while [ "$i" -lt "$n" ]; do echo "1000$i"; i=$((i + 1)); done ;;
+    esac
+fi
 exit 0
 FAKE
 chmod 755 "$FAKEBIN"/*
@@ -100,6 +106,12 @@ cat > "$D/ids-none.txt" <<'IDS'
 IDS
 two_ids
 echo "     0 valid identities found" > "$D/ids-empty.txt"
+# One name, two certificates (a renewal made before the old one expired).
+cat > "$D/ids-same.txt" <<'IDS'
+  1) 1111111111111111111111111111111111111111 "Developer ID Application: Test One (AAAAAAAAAA)"
+  2) 4444444444444444444444444444444444444444 "Developer ID Application: Test One (AAAAAAAAAA)"
+     2 valid identities found
+IDS
 
 # --- a throwaway repository ---------------------------------------------------------------------
 REPO="$D/repo"
@@ -173,6 +185,9 @@ reset_repo
 refuses "several Developer ID identities are refused" "pass --identity" FAKE_IDENTITIES="$D/ids-two.txt" --
 has "  ...and both names are listed" "Test Two (BBBBBBBBBB)" "$D/out.log"
 has "  ...and the first is listed too" "Test One (AAAAAAAAAA)" "$D/out.log"
+refuses "two certificates with the SAME name are refused (codesign would call the name ambiguous)" "pass --identity" FAKE_IDENTITIES="$D/ids-same.txt" --
+has "  ...and both hashes are shown, so one can be chosen" "4444444444444444444444444444444444444444" "$D/out.log"
+refuses "the shared name given to --identity is refused too" "more than one" FAKE_IDENTITIES="$D/ids-same.txt" -- --identity "Developer ID Application: Test One (AAAAAAAAAA)"
 refuses "no Developer ID identity is refused" "Developer ID Application" FAKE_IDENTITIES="$D/ids-none.txt" --
 refuses "no identity at all is refused" "Developer ID Application" FAKE_IDENTITIES="$D/ids-empty.txt" --
 refuses "an --identity that is not in the keychain is refused" "not one of" -- --identity "Developer ID Application: Nobody (ZZZZZZZZZZ)"
@@ -236,6 +251,14 @@ eq "and the manifest is back to its development version" "$(grep '^version' "$RE
 hasnt "no secret from the environment is in the output" "$CANARY" "$D/out.log"
 hasnt "and none is in anything the script wrote" "$CANARY" "$DIST/SHA256SUMS"
 eq "and none is in any file under dist" "$(grep -rl "$CANARY" "$DIST" 2>/dev/null | wc -l | tr -d ' ')" "0"
+
+# A hash settles a shared name, and the hash (not the name) is what codesign is given.
+reset_repo
+XENV=(FAKE_IDENTITIES="$D/ids-same.txt")
+rel --identity 4444444444444444444444444444444444444444; rc=$?; XENV=()
+eq "a hash chooses between two certificates with one name" "$rc" "0"
+has "  ...and the hash is what signs" "--identity 4444444444444444444444444444444444444444" "$FAKE_LOG"
+has "  ...and the image is signed with the hash too" "codesign --force --timestamp --sign 4444444444444444444444444444444444444444" "$FAKE_LOG"
 
 # The identity named by the environment settles a choice between several.
 reset_repo
@@ -307,6 +330,16 @@ if rel --dry-run --publish-draft; then ok "--dry-run with --publish-draft checks
 reset_repo
 FAKE_STATUS=Invalid rel --publish-draft
 eq "a failed run never reaches gh" "$(grep -c '^gh release' "$FAKE_LOG")" "0"
+# The draft route keeps the workflow's own guard: the commit is on main and CI's check passed.
+reset_repo
+refuses "--publish-draft for a commit that is not on main is refused" "not on main" FAKE_COMPARE_STATUS=ahead -- --publish-draft
+refuses "--publish-draft for a commit that diverged from main is refused" "not on main" FAKE_COMPARE_STATUS=diverged -- --publish-draft
+refuses "--publish-draft when CI's check has not passed is refused" "CI" FAKE_CHECK_COUNT=0 -- --publish-draft
+refuses "--publish-draft when GitHub cannot be asked is refused" "could not ask GitHub" FAKE_API_FAIL=1 -- --publish-draft
+: > "$FAKE_LOG"; XENV=(FAKE_COMPARE_STATUS=behind); rel --dry-run --publish-draft; rc=$?; XENV=()
+eq "a tagged commit that is behind main (main moved on) is accepted" "$rc" "0"
+has "  ...the check-runs of exactly that commit were asked" "check-runs" "$FAKE_LOG"
+reset_repo
 # A build that is not on a tag has no tag to attach a release to.
 reset_repo
 G commit -q --allow-empty -m "later work on main"
