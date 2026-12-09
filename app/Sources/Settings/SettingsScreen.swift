@@ -34,10 +34,7 @@ public struct SettingsScreen: View {
                     onMode: { m in Task { await model.setLowSpaceMode(m) } },
                     onMinimum: { id, g in Task { await model.setMinimum(volumeId: id, gigabytes: g) } })
             } else if model.loadError == nil {
-                HStack(spacing: UISpacing.betweenRows) {
-                    ProgressView().controlSize(.small)
-                    Text("Loading settings").font(UIType.font(.body)).foregroundStyle(.secondary)
-                }
+                LoadingRow("Loading settings")
             }
             // About is always reachable, even while the service is down and the form could not load.
             if let onAbout {

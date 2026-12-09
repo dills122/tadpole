@@ -108,7 +108,7 @@ public struct MenuBarContentView: View {
                 .textCase(.uppercase)
                 .accessibilityAddTraits(.isHeader)
             if let refreshError = summary.refreshError {
-                InlineBanner(tone: .caution, message: "Could not refresh: \(refreshError)")
+                RefreshFailedBanner(refreshError)
             }
             switch summary.body {
             case .serviceDown:
@@ -119,7 +119,7 @@ public struct MenuBarContentView: View {
                     Text("Reading repositories…").font(UIType.font(.body)).foregroundStyle(.secondary)
                 }
             case .failed(let error):
-                InlineBanner(tone: .caution, message: "Could not refresh: \(error)")
+                RefreshFailedBanner(error)
             case .empty:
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
                     Text("No repositories yet").font(UIType.font(.headline))
