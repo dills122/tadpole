@@ -53,21 +53,26 @@ public final class AppModel {
     @ObservationIgnored private let cleanupPerformer: CleanupPerformer?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
 
-    public convenience init(client: DaemonClient, registrar: LaunchAgentRegistrar) {
-        self.init(client: client, registrar: registrar, firstLaunch: UserDefaultsFirstLaunchStore())
+    /// `loginItem` is the real "open at login" control in the app and a stand-in that says it is not
+    /// available everywhere else (tests, previews).
+    public convenience init(
+        client: DaemonClient, registrar: LaunchAgentRegistrar, loginItem: LoginItemControl = UnavailableLoginItem()
+    ) {
+        self.init(client: client, registrar: registrar, firstLaunch: UserDefaultsFirstLaunchStore(), loginItem: loginItem)
     }
 
     /// `repos` and `cleanupPerformer` replace the daemon-backed ones in tests.
     init(
         client: DaemonClient, registrar: LaunchAgentRegistrar, firstLaunch: FirstLaunchStore,
-        repos: ReposModel? = nil, cleanupPerformer: CleanupPerformer? = nil
+        repos: ReposModel? = nil, cleanupPerformer: CleanupPerformer? = nil,
+        loginItem: LoginItemControl = UnavailableLoginItem()
     ) {
         self.client = client
         self.registrar = registrar
         self.firstLaunch = firstLaunch
         self.firstLaunchDecided = firstLaunch.hasDecided
         self.cleanupPerformer = cleanupPerformer
-        self.workspace = WindowWorkspace(client: client, cleanupPerformer: cleanupPerformer)
+        self.workspace = WindowWorkspace(client: client, cleanupPerformer: cleanupPerformer, loginItem: loginItem)
         self.repos = repos ?? ReposModel(
             source: DaemonReposSource(client: client), actions: DaemonRepoActions(client: client))
         self.repoDialog = RepoDialogModel(

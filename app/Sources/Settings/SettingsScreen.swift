@@ -2,11 +2,15 @@ import SwiftUI
 import TadpoleClient
 import TadpoleUI
 
-/// Settings and attention. Attention comes first: those are the things to act on.
+/// Settings: a grouped form (docs/design/app-ui.md 4.6.9). What needs a look is on the Attention screen.
 public struct SettingsScreen: View {
     let model: SettingsModel
+    let onResume: (String) -> Void
 
-    public init(model: SettingsModel) { self.model = model }
+    public init(model: SettingsModel, onResume: @escaping (String) -> Void = { _ in }) {
+        self.model = model
+        self.onResume = onResume
+    }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
@@ -16,9 +20,13 @@ public struct SettingsScreen: View {
             if let e = model.changeError {
                 InlineBanner(tone: .caution, message: e)
             }
+            if let e = model.loginError {
+                InlineBanner(tone: .caution, message: e)
+            }
             if model.hasLoaded {
                 SettingsContentView(
-                    presentation: model.presentation,
+                    presentation: model.presentation, saved: model.saved,
+                    onResume: onResume, onStartAtLogin: { on in Task { await model.setStartAtLogin(on) } },
                     onInactivityDays: { d in Task { await model.setInactivityDays(d) } },
                     onMode: { m in Task { await model.setLowSpaceMode(m) } },
                     onMinimum: { id, g in Task { await model.setMinimum(volumeId: id, gigabytes: g) } })
@@ -39,21 +47,27 @@ public struct SettingsContentView: View {
     static let maxWidth: CGFloat = 640
 
     let presentation: SettingsPresentation
+    let saved: SettingsField?
+    let onResume: (String) -> Void
+    let onStartAtLogin: (Bool) -> Void
     let onInactivityDays: (Int) -> Void
     let onMode: (LowSpaceMode) -> Void
     let onMinimum: (String, Int?) -> Void
 
-    /// What is typed. A field starts with the saved value in it, so it reads as editable; its button
-    /// is enabled only when the text differs from what is saved and is a whole number.
-    @State private var daysText: String?
+    /// What is typed in a minimum field. A field starts with the saved value in it, so it reads as editable;
+    /// its button is enabled only when the text differs from what is saved and is a whole number.
     @State private var minimumText: [String: String] = [:]
 
     public init(
-        presentation: SettingsPresentation,
+        presentation: SettingsPresentation, saved: SettingsField? = nil,
+        onResume: @escaping (String) -> Void = { _ in }, onStartAtLogin: @escaping (Bool) -> Void = { _ in },
         onInactivityDays: @escaping (Int) -> Void = { _ in }, onMode: @escaping (LowSpaceMode) -> Void = { _ in },
         onMinimum: @escaping (String, Int?) -> Void = { _, _ in }
     ) {
         self.presentation = presentation
+        self.saved = saved
+        self.onResume = onResume
+        self.onStartAtLogin = onStartAtLogin
         self.onInactivityDays = onInactivityDays
         self.onMode = onMode
         self.onMinimum = onMinimum
@@ -61,15 +75,15 @@ public struct SettingsContentView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
-            attention
+            cleanup
             Divider()
             lowSpace
             Divider()
-            inactivity
+            paused
             Divider()
-            section("Paused repositories", presentation.pausedText)
+            startup
             Divider()
-            section("Git shim", presentation.shimText)
+            section("Git shim", presentation.shimText + " " + SettingsPresentation.shimCaveat)
             if presentation.isServiceDown {
                 Divider()
                 section("Tadpole service", ServiceGuidance.start + " " + ServiceGuidance.stop)
@@ -83,19 +97,10 @@ public struct SettingsContentView: View {
         UISection(title) { Text(text).uiExplanation().textSelection(.enabled) }
     }
 
-    private var attention: some View {
-        UISection(presentation.attention.isEmpty ? "Nothing needs your attention." : "Needs your attention") {
-            ForEach(presentation.attention) { a in
-                HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
-                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                        .frame(width: UIShape.iconColumn).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
-                        Text(a.title).font(UIType.font(.body).weight(.medium)).uiWrapping()
-                        Text(a.detail).uiExplanation().textSelection(.enabled)
-                    }
-                }
-                .accessibilityElement(children: .combine)
-            }
+    /// "Saved" beside the control the service last accepted a change for.
+    @ViewBuilder private func savedMark(_ field: SettingsField) -> some View {
+        if saved == field {
+            Label("Saved", systemImage: "checkmark").font(UIType.font(.subheadline)).foregroundStyle(.green)
         }
     }
 
@@ -106,27 +111,59 @@ public struct SettingsContentView: View {
         return value != saved
     }
 
-    // MARK: Inactivity
+    // MARK: Cleanup
 
-    private var days: String { daysText ?? String(presentation.inactivityDays) }
-    private var daysValue: Int? { Int(days.trimmingCharacters(in: .whitespaces)) }
-    private var canSaveDays: Bool { Self.canSave(days, saved: presentation.inactivityDays) }
-
-    private func saveDays() {
-        guard canSaveDays, let value = daysValue else { return }
-        onInactivityDays(value)
-        daysText = nil
+    private var cleanup: some View {
+        UISection("Cleanup") {
+            if let days = presentation.inactivityDays {
+                HStack(spacing: UISpacing.betweenRows) {
+                    Stepper(
+                        "Flag a worktree as idle after \(days) day\(days == 1 ? "" : "s")",
+                        value: Binding(get: { days }, set: { onInactivityDays($0) }), in: 1...3650)
+                    savedMark(.inactivityDays)
+                    Spacer(minLength: 0)
+                }
+                Text(presentation.inactivityText).uiExplanation()
+            } else {
+                Text("Waiting for the Tadpole service to say how many days.").uiExplanation()
+            }
+        }
     }
 
-    private var inactivity: some View {
-        UISection("Inactivity") {
+    // MARK: Paused repositories
+
+    private var paused: some View {
+        UISection("Paused repositories") {
+            if presentation.pausedRows.isEmpty {
+                Text(presentation.pausedText).uiExplanation()
+            } else {
+                Text("New worktrees in these repositories use plain Git. Existing ones keep working.").uiExplanation()
+                ForEach(presentation.pausedRows) { r in
+                    HStack(spacing: UISpacing.betweenRows) {
+                        Text(r.name).font(UIType.font(.body).weight(.medium)).uiPathLine()
+                        Spacer(minLength: UISpacing.betweenRows)
+                        Button("Resume…") { onResume(r.id) }
+                            .accessibilityLabel("Resume \(r.name)")
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Start at login
+
+    private var startup: some View {
+        UISection("Startup") {
             HStack(spacing: UISpacing.betweenRows) {
-                UINumberField("Inactivity days", text: Binding(get: { days }, set: { daysText = $0 }),
-                              placeholder: "\(presentation.inactivityDays)", unit: "days", onSubmit: saveDays)
-                Button("Save", action: saveDays).disabled(!canSaveDays)
+                Toggle(
+                    "Start Tadpole at login",
+                    isOn: Binding(get: { presentation.startup.isOn }, set: { onStartAtLogin($0) }))
+                    .toggleStyle(.switch)
+                    .disabled(!presentation.startup.canChange)
+                savedMark(.startAtLogin)
                 Spacer(minLength: 0)
             }
-            Text(presentation.inactivityText).uiExplanation()
+            Text(presentation.startup.text).uiExplanation()
         }
     }
 
@@ -157,6 +194,7 @@ public struct SettingsContentView: View {
                 Text("Decline new worktrees").tag(LowSpaceMode.decline)
             }
             .pickerStyle(.segmented).labelsHidden().accessibilityLabel("When space is low")
+            savedMark(.lowSpaceMode)
             Text(presentation.lowSpaceText).uiExplanation()
             ForEach(presentation.volumes) { v in
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
@@ -172,6 +210,7 @@ public struct SettingsContentView: View {
                         if v.minimumGB != nil {
                             Button("Clear") { onMinimum(v.id, nil); minimumText[v.id] = nil }
                         }
+                        savedMark(.minimum(volumeId: v.id))
                         Spacer(minLength: 0)
                     }
                 }

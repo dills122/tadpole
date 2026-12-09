@@ -35,12 +35,16 @@ public struct SettingsPresentation: Equatable, Sendable {
         public let isBelowMinimum: Bool
     }
 
-    public let inactivityDays: Int
+    /// Nil until the service has answered: no number of our own is shown in its place.
+    public let inactivityDays: Int?
     public let inactivityText: String
     public let lowSpaceMode: LowSpaceMode
     public let lowSpaceText: String
     public let volumes: [VolumeRow]
     public let pausedRepos: [String]
+    /// The same repositories with their ids, so a row can offer Resume.
+    public let pausedRows: [PausedRow]
+    public let startup: StartupRow
     public let pausedText: String
     public let shimText: String
     public let attention: [AttentionLine]
@@ -48,18 +52,43 @@ public struct SettingsPresentation: Equatable, Sendable {
     public var attentionCount: Int { attention.count }
     public var isServiceDown: Bool { attention.contains { $0.source == .serviceDown } }
 
+    public struct PausedRow: Equatable, Sendable, Identifiable {
+        public let id: String
+        public let name: String
+    }
+
+    /// "Start Tadpole at login": the toggle's state and the sentence under it.
+    public struct StartupRow: Equatable, Sendable {
+        public let isOn: Bool
+        public let canChange: Bool
+        public let text: String
+
+        static func make(_ s: LoginItemState) -> StartupRow {
+            switch s {
+            case .on:
+                return StartupRow(isOn: true, canChange: true, text: "Tadpole opens when you log in. Turn this off to remove the login item.")
+            case .off:
+                return StartupRow(
+                    isOn: false, canChange: true,
+                    text: "Tadpole does not open when you log in. Turn this on to add a login item; it takes effect at your next login.")
+            case .unavailable(let why):
+                return StartupRow(isOn: false, canChange: false, text: why)
+            }
+        }
+    }
+
     /// The state before anything has loaded.
     public static let empty = SettingsPresentation(
-        inactivityDays: 30, inactivityText: "", lowSpaceMode: .warn, lowSpaceText: "", volumes: [],
-        pausedRepos: [], pausedText: "", shimText: "", attention: [])
+        inactivityDays: nil, inactivityText: "", lowSpaceMode: .warn, lowSpaceText: "", volumes: [],
+        pausedRepos: [], pausedRows: [], startup: .make(.unavailable("")), pausedText: "", shimText: "", attention: [])
 
     public static let bytesPerGB = 1_000_000_000
 
     public static func make(
         app: AppSettings?, overrides: [RepoOverride], status: StatusResult?, repos: [Repo], shim: ShimState,
-        serviceDown: Bool
+        serviceDown: Bool, login: LoginItemState = .unavailable("Start at login is not available here.")
     ) -> SettingsPresentation {
-        let days = app?.inactivityDays ?? 30
+        let days = app?.inactivityDays
         let mode = app?.lowSpace.mode ?? .warn
         let minimums = Dictionary(
             (app?.lowSpace.volumeMinimums ?? []).map { ($0.volumeId, $0.minimumFreeBytes) }, uniquingKeysWith: { a, _ in a })
@@ -75,14 +104,19 @@ public struct SettingsPresentation: Equatable, Sendable {
                 isBelowMinimum: below)
         }
 
-        let paused = repos.filter { $0.management == .paused }.map(\.displayName).sorted()
+        let pausedRepos = repos.filter { $0.management == .paused }.sorted { $0.displayName < $1.displayName }
+        let paused = pausedRepos.map(\.displayName)
         let overrides = overrides.filter { $0.inactivityDays != nil }.count
+        let inactivityText: String = {
+            guard let d = days else { return "" }
+            return "A worktree with no activity for \(d) day\(d == 1 ? "" : "s") counts as idle."
+                + (overrides > 0 ? " \(overrides) repositor\(overrides == 1 ? "y uses its" : "ies use their") own number." : "")
+                + " Idle alone never makes a worktree ready to remove."
+        }()
 
         return SettingsPresentation(
             inactivityDays: days,
-            inactivityText: "A worktree with no activity for \(days) day\(days == 1 ? "" : "s") counts as idle."
-                + (overrides > 0 ? " \(overrides) repositor\(overrides == 1 ? "y uses its" : "ies use their") own number." : "")
-                + " Idle alone never makes a worktree ready to remove.",
+            inactivityText: inactivityText,
             lowSpaceMode: mode,
             lowSpaceText: mode == .warn
                 ? "Warn only: low free space shows a warning and nothing is blocked."
@@ -90,6 +124,8 @@ public struct SettingsPresentation: Equatable, Sendable {
                     + "Running tasks and existing worktrees are untouched. A volume with no minimum set only warns.",
             volumes: volumes,
             pausedRepos: paused,
+            pausedRows: pausedRepos.map { PausedRow(id: $0.id, name: $0.displayName) },
+            startup: .make(login),
             pausedText: paused.isEmpty
                 ? "No repository is paused."
                 : "Paused: new worktrees in \(paused.joined(separator: ", ")) use plain Git. Resume them from the repository list.",
