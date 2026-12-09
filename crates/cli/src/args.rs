@@ -53,11 +53,19 @@ commands:
                        Copy the Tadpole git shim into <dir> as `git`, pin the real Git, and
                        print the one `export PATH=...` line for this terminal. Never touches PATH.
     --shim <path>      The shim binary to copy (default: the `git` next to this program).
-  setup                Put Tadpole in place: checks this Mac, then records what it did in
+  setup                Put Tadpole in place: checks this Mac, copies the programs and the Git shim
+                       to ~/.tadpole, starts the service, and records what it did in
                        ~/.tadpole/install.json. Shows every step first and asks before changing
                        anything.
     --dry-run          Show the steps and change nothing.
     --yes              Go ahead without the question (needed when there is no terminal).
+    --add-path-line    Also add one PATH line to your shell file (never done on a plain yes).
+    --login-service    Also make the service start at every login.
+    --login-app        Also open the app at every login.
+    --no-service       Do not start the service.
+    --from <dir>, --app <path>, --git <path>, --shell zsh|bash|fish
+                       Where the programs are, where Tadpole.app is, which real Git to pin, which
+                       shell file gets the line. `tadpole setup --help` has the details.
   service start        Start the Tadpole service (runs `tadpoled`): as a background child process,
                        or through its launchd agent once `service install` has been run.
   service stop         Stop it again. Never installs a login item or launchd job by itself.
@@ -117,12 +125,24 @@ tadpole setup [--dry-run] [--yes]
 Check this Mac and put Tadpole in place, one step at a time. It prints every step first and asks
 before it changes anything; it never uses sudo and never downloads anything. Safe to repeat: a step
 that is already done says so, and a run that stopped half way is finished by the next one.
-Writes: ~/.tadpole/install.json, the record of what setup did (so it can be undone). It writes nothing else yet.
+Writes: ~/.tadpole/install.json (the record of what setup did, so it can be undone), the programs in ~/.tadpole/bin and
+the Git shim in ~/.tadpole/shimbin (with the real Git pinned), and starts the service. Only with their own flag or a
+yes: one PATH line in your shell file, a launchd agent for the service at login, a launchd agent for the app at login.
 Refuses: as root, off macOS or before macOS 14, on a Mac without Apple silicon, when the home folder
 is not on APFS, when there is no real Git, and when ~/.tadpole/install.json is there but unreadable
 or is a link (it is never overwritten).
   --dry-run          Print the steps and what each would do. Changes nothing.
   --yes              Answer the question with yes. Without a terminal and without --yes, nothing runs.
+                     It never adds the PATH line or a login agent by itself; those need their own flag below.
+  --add-path-line    Add one line to ~/.zprofile (zsh), ~/.bash_profile (bash) or ~/.config/fish/config.fish (fish).
+                     `tadpole uninstall` removes exactly that line. Other shells: setup prints the line, edits nothing.
+  --login-service    Make the service start at every login (launchd agent, runs ~/.tadpole/bin/tadpoled).
+  --login-app        Open the app at every login (launchd agent, opens the recorded Tadpole.app).
+  --no-service       Do not start the service.
+  --from <dir>       The folder holding tadpole, tadpoled and the shim (default: where this program is).
+  --app <path>       Where Tadpole.app is (default: the app this program is inside, else ~/.tadpole/Tadpole.app).
+  --git <path>       The real Git for the shim to pin (default: the first real Git on PATH; kept once chosen).
+  --shell <name>     zsh, bash or fish: which shell's file gets the PATH line (default: from $SHELL).
 Undo: `tadpole uninstall` (not in this build yet).";
 
 const SERVICE_START_HELP: &str = "\
@@ -273,6 +293,7 @@ pub enum Command {
     Setup {
         dry_run: bool,
         yes: bool,
+        flags: crate::setup::Flags,
     },
     Help,
     /// `--help` after one of the commands that has its own text (see [`topic_help`]).
@@ -330,6 +351,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
     let mut dry_run = false;
     let mut yes = false;
     let mut paths = false;
+    let mut setup = crate::setup::Flags::default();
+    // The first setup-only option given, to refuse it on any other command.
+    let mut setup_given: Option<&'static str> = None;
     let mut help = false;
     let mut version = false;
     let mut args = args.into_iter();
@@ -352,6 +376,29 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             "--dry-run" => dry_run = true,
             "--yes" | "-y" => yes = true,
             "--paths" => paths = true,
+            "--add-path-line" | "--login-service" | "--login-app" | "--no-service" => {
+                let (name, slot): (&'static str, &mut bool) = match arg.as_str() {
+                    "--add-path-line" => ("--add-path-line", &mut setup.add_path_line),
+                    "--login-service" => ("--login-service", &mut setup.login_service),
+                    "--login-app" => ("--login-app", &mut setup.login_app),
+                    _ => ("--no-service", &mut setup.no_service),
+                };
+                *slot = true;
+                setup_given.get_or_insert(name);
+            }
+            "--from" | "--app" | "--git" | "--shell" => {
+                let v = args
+                    .next()
+                    .ok_or_else(|| CliError::Usage(format!("{arg} needs a value.")))?;
+                let (name, slot): (&'static str, &mut Option<String>) = match arg.as_str() {
+                    "--from" => ("--from", &mut setup.from),
+                    "--app" => ("--app", &mut setup.app),
+                    "--git" => ("--git", &mut setup.git),
+                    _ => ("--shell", &mut setup.shell),
+                };
+                *slot = Some(v);
+                setup_given.get_or_insert(name);
+            }
             "--dir" | "--shim" | "--daemon" | "--shim-dir" | "--repo" => {
                 let v = args
                     .next()
@@ -402,6 +449,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             ("--yes", yes),
             ("--paths", paths),
         ];
+        if name != "setup" {
+            if let Some(flag) = setup_given {
+                return Err(CliError::Usage(format!(
+                    "`{flag}` does not apply to `{name}`."
+                )));
+            }
+        }
         match given
             .iter()
             .find(|(flag, set)| *set && !allowed.contains(flag))
@@ -492,7 +546,18 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             if !rest.is_empty() {
                 return Err(CliError::Usage("`setup` takes no arguments.".into()));
             }
-            Ok(make(Command::Setup { dry_run, yes }))
+            if let Some(shell) = &setup.shell {
+                if !matches!(shell.as_str(), "zsh" | "bash" | "fish") {
+                    return Err(CliError::Usage(format!(
+                        "`--shell {shell}` is not one setup edits. Use zsh, bash or fish, or leave it out and add the line to your shell file yourself."
+                    )));
+                }
+            }
+            Ok(make(Command::Setup {
+                dry_run,
+                yes,
+                flags: setup,
+            }))
         }
         "inventory" => {
             only(&[])?;

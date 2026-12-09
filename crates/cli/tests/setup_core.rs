@@ -6,6 +6,7 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use support::tadpole_with;
@@ -32,24 +33,46 @@ fn listing(root: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
-fn setup(home: &Path, args: &[&str]) -> support::Run {
-    let socket = home.join("none.sock");
-    let mut line = vec!["setup"];
+/// A scratch HOME, and a folder of stand-in programs for setup to copy (`--from`).
+struct Home {
+    dir: tempfile::TempDir,
+    stubs: tempfile::TempDir,
+}
+
+impl Home {
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+fn setup(home: &Home, args: &[&str]) -> support::Run {
+    let socket = home.path().join("none.sock");
+    let from = home.stubs.path().display().to_string();
+    // Never start a service from a test: `--no-service`. The programs come from the stand-ins.
+    let mut line = vec!["setup", "--from", &from, "--no-service"];
     line.extend_from_slice(args);
     tadpole_with(
         &socket,
         &line,
         None,
-        &[("HOME", home.as_os_str() as &OsStr)],
+        &[("HOME", home.path().as_os_str() as &OsStr)],
         None,
     )
 }
 
-fn scratch_home() -> tempfile::TempDir {
-    let home = tempfile::tempdir().unwrap();
+fn scratch_home() -> Home {
+    let home = Home {
+        dir: tempfile::tempdir().unwrap(),
+        stubs: tempfile::tempdir().unwrap(),
+    };
     // A few unrelated files that setup must leave alone.
     std::fs::write(home.path().join(".zprofile"), "export A=1\n").unwrap();
     std::fs::create_dir_all(home.path().join("Library/LaunchAgents")).unwrap();
+    for name in ["tadpole", "tadpoled", "tadpole-git-shim"] {
+        let path = home.stubs.path().join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n# stand-in {name}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     home
 }
 
@@ -57,7 +80,7 @@ fn scratch_home() -> tempfile::TempDir {
 fn dry_run_prints_every_step_and_changes_nothing() {
     let home = scratch_home();
     let before = listing(home.path());
-    let run = setup(home.path(), &["--dry-run"]);
+    let run = setup(&home, &["--dry-run"]);
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
     assert_eq!(listing(home.path()), before, "a dry run wrote something");
     for step in ["preflight", "manifest"] {
@@ -74,7 +97,7 @@ fn dry_run_prints_every_step_and_changes_nothing() {
 #[test]
 fn dry_run_json_lists_the_steps_in_order() {
     let home = scratch_home();
-    let run = setup(home.path(), &["--dry-run", "--json"]);
+    let run = setup(&home, &["--dry-run", "--json"]);
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
     let doc = run.json();
     assert_eq!(doc["dry_run"], true);
@@ -86,7 +109,20 @@ fn dry_run_json_lists_the_steps_in_order() {
         .iter()
         .map(|s| s["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["preflight", "manifest"]);
+    assert_eq!(
+        ids,
+        [
+            "preflight",
+            "manifest",
+            "binaries",
+            "shim",
+            "path-line",
+            "service-login",
+            "service",
+            "app",
+            "app-login"
+        ]
+    );
     assert_eq!(doc["steps"][1]["status"], "would_do");
 }
 
@@ -94,7 +130,7 @@ fn dry_run_json_lists_the_steps_in_order() {
 fn without_a_terminal_and_without_yes_nothing_runs_and_it_says_so() {
     let home = scratch_home();
     let before = listing(home.path());
-    let run = setup(home.path(), &[]);
+    let run = setup(&home, &[]);
     assert_eq!(run.code, 2, "{}{}", run.stdout, run.stderr);
     assert!(run.stderr.contains("--yes"), "{}", run.stderr);
     assert!(run.stderr.contains("Nothing was changed"), "{}", run.stderr);
@@ -104,7 +140,7 @@ fn without_a_terminal_and_without_yes_nothing_runs_and_it_says_so() {
 #[test]
 fn a_real_run_writes_the_manifest_and_a_second_run_has_nothing_to_do() {
     let home = scratch_home();
-    let run = setup(home.path(), &["--yes", "--json"]);
+    let run = setup(&home, &["--yes", "--json"]);
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
     assert_eq!(run.json()["outcome"], "done");
     let manifest_path = home.path().join(".tadpole/install.json");
@@ -112,25 +148,51 @@ fn a_real_run_writes_the_manifest_and_a_second_run_has_nothing_to_do() {
     let doc: serde_json::Value = serde_json::from_slice(&first).unwrap();
     assert_eq!(doc["schema"], 1);
     assert_eq!(doc["version"], env!("CARGO_PKG_VERSION"));
-    // It lists only what was done: setup placed no program yet, wrote no PATH line, no agent.
-    assert_eq!(doc["files"], serde_json::json!([]));
+    // It lists only what was done: the programs and the shim, but no PATH line, no agent (none
+    // was asked for) and no app.
+    let mut files: Vec<String> = doc["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            f["path"]
+                .as_str()
+                .unwrap()
+                .rsplit(".tadpole/")
+                .next()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "bin/tadpole",
+            "bin/tadpoled",
+            "shimbin/git",
+            "shimbin/git-shim.conf"
+        ]
+    );
+    assert!(doc["files"][0]["sha256"].as_str().unwrap().len() == 64);
     assert_eq!(doc["agents"], serde_json::json!([]));
+    assert!(doc["app_path"].is_null());
     assert!(doc["path_line"].is_null());
     assert!(doc["created_at"].as_str().unwrap().ends_with('Z'));
-    // The write was atomic: no temporary file is left behind.
-    let leftovers: Vec<_> = std::fs::read_dir(home.path().join(".tadpole"))
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(leftovers, ["install.json"]);
+    // The writes were atomic: no temporary file is left behind anywhere under ~/.tadpole.
+    for dir in [".tadpole", ".tadpole/bin", ".tadpole/shimbin"] {
+        for e in std::fs::read_dir(home.path().join(dir)).unwrap().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            assert!(!name.contains("tmp"), "{dir}/{name}");
+        }
+    }
     // Other files of the account are untouched.
     assert_eq!(
         std::fs::read_to_string(home.path().join(".zprofile")).unwrap(),
         "export A=1\n"
     );
 
-    let again = setup(home.path(), &["--yes"]);
+    let again = setup(&home, &["--yes"]);
     assert_eq!(again.code, 0, "{}{}", again.stdout, again.stderr);
     assert!(again.stdout.contains("Nothing to do"), "{}", again.stdout);
     assert!(again.stdout.contains("already done"), "{}", again.stdout);
@@ -140,8 +202,8 @@ fn a_real_run_writes_the_manifest_and_a_second_run_has_nothing_to_do() {
 #[test]
 fn a_finished_install_needs_no_terminal_and_no_yes() {
     let home = scratch_home();
-    assert_eq!(setup(home.path(), &["--yes"]).code, 0);
-    let run = setup(home.path(), &[]);
+    assert_eq!(setup(&home, &["--yes"]).code, 0);
+    let run = setup(&home, &[]);
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
     assert!(run.stdout.contains("Nothing to do"), "{}", run.stdout);
 }
@@ -152,7 +214,7 @@ fn a_manifest_it_cannot_read_is_refused_and_left_alone() {
     std::fs::create_dir_all(home.path().join(".tadpole")).unwrap();
     std::fs::write(home.path().join(".tadpole/install.json"), "{ not json").unwrap();
     let before = listing(home.path());
-    let run = setup(home.path(), &["--yes"]);
+    let run = setup(&home, &["--yes"]);
     assert_eq!(run.code, 4, "{}{}", run.stdout, run.stderr);
     assert!(run.stdout.contains("install.json"), "{}", run.stdout);
     assert!(run.stdout.contains("How to fix"), "{}", run.stdout);
@@ -170,7 +232,7 @@ fn a_link_where_the_manifest_goes_is_refused_before_anything_is_written() {
     )
     .unwrap();
     let before = listing(home.path());
-    let run = setup(home.path(), &["--yes"]);
+    let run = setup(&home, &["--yes"]);
     assert_eq!(run.code, 4, "{}{}", run.stdout, run.stderr);
     assert!(run.stdout.contains("link"), "{}", run.stdout);
     assert_eq!(listing(home.path()), before);
@@ -180,7 +242,7 @@ fn a_link_where_the_manifest_goes_is_refused_before_anything_is_written() {
 fn setup_has_its_own_help_and_writes_nothing() {
     let home = scratch_home();
     let before = listing(home.path());
-    let run = setup(home.path(), &["--help"]);
+    let run = setup(&home, &["--help"]);
     assert_eq!(run.code, 0);
     for word in ["Writes:", "Refuses:", "--dry-run", "--yes"] {
         assert!(run.stdout.contains(word), "{word}: {}", run.stdout);

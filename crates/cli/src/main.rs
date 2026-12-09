@@ -96,10 +96,16 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
             let path = std::env::var_os("PATH");
             shim::install(dir, shim.as_deref(), path.as_deref())
         }
-        Command::Setup { dry_run, yes } => {
+        Command::Setup {
+            dry_run,
+            yes,
+            flags,
+        } => {
             use std::io::IsTerminal;
             let host = setup::RealHost;
-            let mut ctx = setup::Ctx::real(&host);
+            let agents = agent_env();
+            let services = setup::RealServices { env: &agents };
+            let mut ctx = setup::Ctx::real(&host, &services, flags.clone());
             let opts = setup::Options {
                 dry_run: *dry_run,
                 yes: *yes,
@@ -115,7 +121,7 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
             service::install(&agent_env(), dir.as_deref(), daemon.as_deref())
         }
         Command::ServiceUninstall { dir } => service::uninstall(&agent_env(), dir.as_deref()),
-        Command::AppInstallLogin => app_login::install_login(&agent_env()),
+        Command::AppInstallLogin => app_login::install_login(&agent_env(), None),
         Command::AppUninstallLogin => app_login::uninstall_login(&agent_env()),
         Command::Enroll { path } => commands::enroll(&client, path.as_deref()),
         Command::Pause { repo } => commands::pause(&client, repo.as_deref()),

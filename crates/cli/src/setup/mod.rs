@@ -7,10 +7,13 @@
 //! the run and is not recorded; the next run picks up where this one stopped. Setup never
 //! downloads anything and never uses `sudo`.
 
-mod manifest;
+pub(crate) mod manifest;
+mod path_line;
 mod preflight;
 #[allow(dead_code)] // used by the `binaries` step (#336); tested now
 mod sha256;
+mod steps_files;
+mod steps_service;
 #[cfg(test)]
 mod tests;
 
@@ -24,12 +27,31 @@ use crate::commands::Output;
 use crate::error::{exit, CliError};
 use manifest::Manifest;
 pub use preflight::{RealHost, SetupHost};
+pub use steps_service::RealServices;
 
 /// What the user asked for on the command line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Options {
     pub dry_run: bool,
     pub yes: bool,
+}
+
+/// The options that choose or allow things. A step that changes something outside `~/.tadpole`
+/// (the PATH line, the login agents) only runs without a question when its own flag is given.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Flags {
+    /// The folder holding `tadpole` and `tadpoled` (and the shim), instead of this program's own.
+    pub from: Option<String>,
+    /// Where `Tadpole.app` is.
+    pub app: Option<String>,
+    /// The real Git to pin, instead of the first one found.
+    pub git: Option<String>,
+    /// The shell whose startup file gets the PATH line (`zsh`, `bash` or `fish`).
+    pub shell: Option<String>,
+    pub add_path_line: bool,
+    pub login_service: bool,
+    pub login_app: bool,
+    pub no_service: bool,
 }
 
 /// What is wrong, and what to do about it, in plain words.
@@ -50,6 +72,46 @@ pub enum Check {
     Todo(String),
     /// Cannot go ahead. Nothing has been written.
     Refuse(Problem),
+    /// Left out, and why: the user's own choice or something this Mac does not have.
+    Skip(String),
+}
+
+/// Whether a step needs more than the overall yes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Consent {
+    /// The overall yes covers it.
+    Default,
+    /// It changes something the user owns outside `~/.tadpole`. Without its own flag it is asked
+    /// about in a terminal, and left out (with `skipped_note`) everywhere else, `--yes` included.
+    Own {
+        granted: bool,
+        question: String,
+        skipped_note: String,
+    },
+}
+
+/// The service and the login agents, as setup sees them. The real one drives the existing
+/// `service` and `app` commands; tests use a fake so no real service or launchd is touched.
+pub trait Services {
+    /// Does something answer on the service socket?
+    fn answers(&self) -> bool;
+    /// Is a plain-process service (not the launchd agent) running?
+    fn manual_running(&self) -> bool;
+    fn stop_manual(&self) -> Result<(), String>;
+    /// Is our service agent installed, loaded, and recording exactly this program?
+    fn agent_runs(&self, daemon: &Path) -> bool;
+    fn install_agent(&self, daemon: &Path) -> Result<(), String>;
+    fn start_plain(&self, daemon: &Path) -> Result<(), String>;
+    /// Does our app login agent open exactly this app?
+    fn app_login_installed(&self, app: &Path) -> bool;
+    fn install_app_login(&self, app: &Path) -> Result<(), String>;
+    /// The three undo calls, for `tadpole uninstall` (#339).
+    #[allow(dead_code)]
+    fn uninstall_agent(&self) -> Result<(), String>;
+    #[allow(dead_code)]
+    fn stop_service(&self) -> Result<(), String>;
+    #[allow(dead_code)]
+    fn uninstall_app_login(&self) -> Result<(), String>;
 }
 
 /// Everything a step may look at or change.
@@ -57,6 +119,12 @@ pub struct Ctx<'a> {
     pub home: Option<PathBuf>,
     pub path_env: Option<OsString>,
     pub host: &'a dyn SetupHost,
+    pub services: &'a dyn Services,
+    pub flags: Flags,
+    /// The folder this program runs from (`Tadpole.app/Contents/Helpers` or `target/release`).
+    pub exe_dir: Option<PathBuf>,
+    /// `$SHELL`.
+    pub shell_env: Option<String>,
     pub version: &'a str,
     /// The record being built. Written to disk by the `manifest` step and after each later step.
     pub manifest: Manifest,
@@ -66,7 +134,7 @@ pub struct Ctx<'a> {
 
 impl<'a> Ctx<'a> {
     /// This account, this machine. Only `main.rs` calls it.
-    pub fn real(host: &'a RealHost) -> Ctx<'a> {
+    pub fn real(host: &'a RealHost, services: &'a dyn Services, flags: Flags) -> Ctx<'a> {
         let now = SystemTime::now();
         Ctx {
             home: std::env::var_os("HOME")
@@ -74,6 +142,12 @@ impl<'a> Ctx<'a> {
                 .map(PathBuf::from),
             path_env: std::env::var_os("PATH"),
             host,
+            services,
+            flags,
+            exe_dir: std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(Path::to_path_buf)),
+            shell_env: std::env::var("SHELL").ok().filter(|s| !s.is_empty()),
             version: env!("CARGO_PKG_VERSION"),
             manifest: Manifest::new(env!("CARGO_PKG_VERSION"), now),
             manifest_on_disk: false,
@@ -101,6 +175,10 @@ pub trait Step {
     fn id(&self) -> &'static str;
     /// Is it already true, and if not what would applying do? Reads only.
     fn check(&self, ctx: &Ctx<'_>) -> Check;
+    /// What this step needs beyond the overall yes.
+    fn consent(&self, _ctx: &Ctx<'_>) -> Consent {
+        Consent::Default
+    }
     /// Do it. Returns a short sentence on what was done.
     fn apply(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem>;
     /// Read the result back.
@@ -194,7 +272,17 @@ impl Step for ManifestStep {
 
 /// The steps, in the order they run. New steps are added here.
 fn steps() -> Vec<Box<dyn Step>> {
-    vec![Box::new(preflight::Preflight), Box::new(ManifestStep)]
+    vec![
+        Box::new(preflight::Preflight),
+        Box::new(ManifestStep),
+        Box::new(steps_files::Binaries),
+        Box::new(steps_files::Shim),
+        Box::new(path_line::PathLine),
+        Box::new(steps_service::ServiceLogin),
+        Box::new(steps_service::ServiceNow),
+        Box::new(steps_service::AppPath),
+        Box::new(steps_service::AppLogin),
+    ]
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -206,6 +294,7 @@ enum Status {
     Refused,
     Failed,
     NotChecked,
+    Skipped,
 }
 
 impl Status {
@@ -218,6 +307,7 @@ impl Status {
             Status::Refused => "refused",
             Status::Failed => "failed",
             Status::NotChecked => "not_checked",
+            Status::Skipped => "skipped",
         }
     }
     fn word(self) -> &'static str {
@@ -229,6 +319,7 @@ impl Status {
             Status::Refused => "REFUSED",
             Status::Failed => "FAILED",
             Status::NotChecked => "not checked",
+            Status::Skipped => "skipped",
         }
     }
 }
@@ -268,6 +359,7 @@ fn run_steps(
     // 1. Look at every step first. Nothing is written until all of them have been looked at.
     let mut lines: Vec<Line> = Vec::new();
     let mut checks: Vec<Check> = Vec::new();
+    let mut asks: Vec<bool> = Vec::new();
     let mut refused = false;
     for step in steps {
         if refused {
@@ -278,9 +370,26 @@ fn run_steps(
                 fix: None,
             });
             checks.push(Check::Ok(String::new()));
+            asks.push(false);
             continue;
         }
-        let check = step.check(ctx);
+        let mut check = step.check(ctx);
+        let mut ask_first = false;
+        if matches!(check, Check::Todo(_)) {
+            if let Consent::Own {
+                granted: false,
+                skipped_note,
+                ..
+            } = step.consent(ctx)
+            {
+                if opts.yes || !interactive {
+                    check = Check::Skip(skipped_note);
+                } else {
+                    ask_first = true;
+                }
+            }
+        }
+        asks.push(ask_first);
         lines.push(match &check {
             Check::Ok(d) => Line {
                 id: step.id(),
@@ -297,6 +406,16 @@ fn run_steps(
             Check::Todo(d) => Line {
                 id: step.id(),
                 status: Status::WouldDo,
+                detail: if ask_first {
+                    format!("{d} (asks first)")
+                } else {
+                    d.clone()
+                },
+                fix: None,
+            },
+            Check::Skip(d) => Line {
+                id: step.id(),
+                status: Status::Skipped,
                 detail: d.clone(),
                 fix: None,
             },
@@ -398,6 +517,15 @@ fn run_steps(
         if !matches!(check, Check::Todo(_)) {
             continue;
         }
+        if asks[n] {
+            if let Consent::Own { question, .. } = step.consent(ctx) {
+                if !ask(&question)? {
+                    lines[n].status = Status::Skipped;
+                    lines[n].detail = "left out, as you answered".into();
+                    continue;
+                }
+            }
+        }
         let before = ctx.manifest.clone();
         let outcome = step
             .apply(ctx)
@@ -476,14 +604,14 @@ fn report(
     text.push('\n');
     for (n, l) in lines.iter().enumerate() {
         text.push_str(&format!(
-            "  {} {:<10} {:<13} {}\n",
+            "  {} {:<13} {:<13} {}\n",
             n + 1,
             l.id,
             l.status.word(),
             l.detail
         ));
         if let Some(fix) = &l.fix {
-            text.push_str(&format!("{:>29}How to fix: {fix}\n", ""));
+            text.push_str(&format!("{:>35}How to fix: {fix}\n", ""));
         }
     }
     if !tail.is_empty() {
