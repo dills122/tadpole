@@ -22,5 +22,11 @@ enum AppShortcuts {
     /// Opens the review sheet; it never deletes by itself.
     static let removeWorktree = AppShortcut(id: .removeWorktree, title: "Remove Worktree…", key: .delete, modifiers: .command)
 
+    /// Remove Worktree… acts on a selected worktree and only when no dialog is open: a menu command is not
+    /// stopped by the window's modal sheet, so each dialog is checked here.
+    static func removeWorktreeEnabled(hasSelection: Bool, removeFlowOpen: Bool, cleanupSheetOpen: Bool, repoDialogOpen: Bool) -> Bool {
+        hasSelection && !removeFlowOpen && !cleanupSheetOpen && !repoDialogOpen
+    }
+
     static let all = [settings, refresh, enroll, find, inspector, removeWorktree]
 }

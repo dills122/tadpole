@@ -66,7 +66,9 @@ struct TadpoleCommands: Commands {
                 if let id = table?.selection { Task { await model.requestRemoveWorktree(worktreeId: id) } }
             }
             .keyboardShortcut(AppShortcuts.removeWorktree.key, modifiers: AppShortcuts.removeWorktree.modifiers)
-            .disabled(table?.selection == nil || model.removeFlow.isOpen || model.cleanupSheetOpen)
+            .disabled(!AppShortcuts.removeWorktreeEnabled(
+                hasSelection: table?.selection != nil, removeFlowOpen: model.removeFlow.isOpen,
+                cleanupSheetOpen: model.cleanupSheetOpen, repoDialogOpen: model.repoDialog.isOpen))
         }
         CommandMenu("Go") {
             ForEach(MainSection.sidebar.filter { $0 != .settings }) { section in

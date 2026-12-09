@@ -38,3 +38,16 @@ final class ShortcutTableTests: XCTestCase {
             [MainSection.overview, .attention, .cleanup, .launcherCoverage].map(\.shortcut), ["1", "2", "3", "4"])
     }
 }
+
+/// Review of #329: a menu command bypasses the window's modal sheet, so Remove Worktree… is off whenever
+/// any dialog is open.
+final class RemoveCommandStateTests: XCTestCase {
+    func testOnlyWithASelectionAndNoDialogOpen() {
+        XCTAssertTrue(AppShortcuts.removeWorktreeEnabled(hasSelection: true, removeFlowOpen: false, cleanupSheetOpen: false, repoDialogOpen: false))
+        XCTAssertFalse(AppShortcuts.removeWorktreeEnabled(hasSelection: false, removeFlowOpen: false, cleanupSheetOpen: false, repoDialogOpen: false))
+        XCTAssertFalse(AppShortcuts.removeWorktreeEnabled(hasSelection: true, removeFlowOpen: true, cleanupSheetOpen: false, repoDialogOpen: false))
+        XCTAssertFalse(AppShortcuts.removeWorktreeEnabled(hasSelection: true, removeFlowOpen: false, cleanupSheetOpen: true, repoDialogOpen: false))
+        XCTAssertFalse(AppShortcuts.removeWorktreeEnabled(hasSelection: true, removeFlowOpen: false, cleanupSheetOpen: false, repoDialogOpen: true),
+                       "the Enroll or Pause dialog is open")
+    }
+}
