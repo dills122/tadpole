@@ -167,7 +167,7 @@ Every step is written to `~/.tadpole/updates/swap.json` (flushed to disk) **befo
 Triggered inside the swap by any **hard** failure at steps 4 to 8 (and by a failure to start at step 5). It is the order `adopt-alpha-live.sh rollback` uses [inferred from the script]:
 
 1. Check the backup is intact (`shasum -a 256 -c SHA256`); if it is not, **refuse to roll back from a damaged backup** and say what to do by hand (below).
-2. Stop the tray, both agents and any stray daemon; prove nothing answers.
+2. **Write `phase: frozen` first** (a rollback can start from step 8, where the phase is `reopening`; without this a hand-opened app would stay open during the restore). Then stop the tray and any app opened since, both agents and any stray daemon; prove nothing answers and no tray is left.
 3. Restore the programs and shim by temp file and rename, the tray app folder, both plists, `install.json` (or remove the one the update wrote if there was none).
 4. Restore the state snapshot **only** under the rule in [5.4](#54-state-and-version-compatibility); the current folder is moved aside as `*.after-update.<time>`, never deleted.
 5. Compare restored files to the backup byte for byte; start the old service through launchd; wait for the socket; set `phase: reopening` and open the old app (so it stays open and shows the result); `status`, exactly one `tadpoled` and one tray; run `doctor`.
