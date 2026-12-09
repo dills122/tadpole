@@ -240,3 +240,31 @@ fn json_output_carries_the_preview_and_the_result() {
         "{doc}"
     );
 }
+
+#[test]
+fn a_bare_folder_name_from_the_parent_folder_finds_the_worktree() {
+    let parent = tempfile::tempdir().unwrap();
+    let wt = parent.path().join("fix-login");
+    std::fs::create_dir_all(wt.join("src")).unwrap();
+    let d = Daemon::start();
+    let mut list = golden("worktrees.list.response")["result"].clone();
+    list["worktrees"][1]["path"] = json!(wt.to_str().unwrap());
+    d.override_result("worktrees.list", list);
+    let run = tadpole_with(
+        &d.socket,
+        &["remove", "fix-login"],
+        Some(parent.path()),
+        &[],
+        None,
+    );
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    assert_eq!(removals(&d), vec![(json!("wt_feat01"), json!(true))]);
+    // The same name from inside the worktree is a folder inside it, not the worktree.
+    let d = Daemon::start();
+    let mut list = golden("worktrees.list.response")["result"].clone();
+    list["worktrees"][1]["path"] = json!(wt.to_str().unwrap());
+    d.override_result("worktrees.list", list);
+    let run = tadpole_with(&d.socket, &["remove", "src"], Some(&wt), &[], None);
+    assert_eq!(run.code, 4, "{}{}", run.stdout, run.stderr);
+    assert!(removals(&d).is_empty());
+}

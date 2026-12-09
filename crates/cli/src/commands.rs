@@ -532,11 +532,9 @@ fn find_worktree(client: &Client, target: &str) -> Result<Value, CliError> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let wanted = if looks_like_path(target) {
-        spellings(&absolute(target)?)
-    } else {
-        Vec::new()
-    };
+    // Not an id: the folder, as given, resolved against the current directory (so a bare
+    // `fix-login` run from the parent folder works). Only a worktree's own root matches.
+    let wanted = spellings(&absolute(target)?);
     all.into_iter()
         .find(|w| {
             str_of(w, "id") == target
