@@ -4,7 +4,12 @@ name: CI retry
 # starved (cancelled before it started a single step). A job that started and
 # failed is never retried. Runs after the `CI` workflow completes (a run cannot
 # be re-run while it is still in progress, so this is a separate workflow), and
-# only for the first attempt, so there is at most one retry. docs/ci.md,
+# only for the first attempt, so there is at most one retry. A macOS job that a
+# newer push to main replaced in its concurrency group (docs/ci.md, "Coalescing
+# the macOS jobs on a push to main") is NOT retried: the `check` job of that run
+# detects it and cancels the run, so its conclusion is `cancelled` and the `if`
+# below (conclusion == 'failure') skips it. A retry would only queue the old
+# commit again and evict the newer pending one. docs/ci.md,
 # "Runner starvation retry". No third-party actions: the GitHub CLI on the
 # runner and scripts/ci-retry-decision.sh.
 on:

@@ -397,6 +397,141 @@ aggm "mac on, starved (cancelled) rust" fail true success true true true success
 aggm "mac on, starved (cancelled) swift" fail true success true true true success success cancelled
 aggm "mac on, rust-only code, swift skipped" pass true success true true false success success skipped
 
+# The `check` aggregate on a push to main whose macOS jobs were cancelled by the job-level
+# concurrency group (docs/ci.md, "Coalescing the macOS jobs on a push to main"). A cancelled macOS
+# job is "superseded" only on positive evidence: a newer CI push run on main whose same-named job
+# was not skipped. Then the step asks GitHub to cancel its own run (so the commit shows cancelled,
+# not failed) and still never exits 0: a superseded commit must not get a successful `check`
+# (release.yml needs one on the tagged commit). GitHub is replaced by a stub `gh` on PATH that
+# serves canned JSON and logs every call.
+echo "-- the check aggregate on superseded pushes (stub gh)"
+STUB_DIR="$(safe_tmp_dir ci-check-stub)" || exit 2
+TMPS+=("$STUB_DIR")
+mkdir -p "$STUB_DIR/bin"
+cat >"$STUB_DIR/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE_DIR/gh.log"
+[ "${FAKE_API_FAIL:-}" = 1 ] && exit 1
+if [ "$1" = run ] && [ "$2" = cancel ]; then exit 0; fi
+if [ "$1" = api ]; then
+    case "$2" in
+    */actions/runs\?*) cat "$FAKE_DIR/runs.json" ;;
+    */actions/runs/*/jobs*)
+        id="${2#*/actions/runs/}"
+        id="${id%%/*}"
+        cat "$FAKE_DIR/jobs-$id.json" || exit 1
+        ;;
+    *) exit 1 ;;
+    esac
+    exit 0
+fi
+exit 1
+STUB
+chmod +x "$STUB_DIR/bin/gh"
+
+# jobs_json <name:conclusion>...: a jobs-API page ("null" is a job not finished yet)
+jobs_json() {
+    local out="" j n c
+    for j in "$@"; do
+        n="${j%%:*}"
+        c="${j#*:}"
+        [ "$c" = null ] || c="\"$c\""
+        out="${out:+$out,}{\"name\":\"$n\",\"conclusion\":$c}"
+    done
+    printf '{"jobs":[%s]}' "$out"
+}
+# runs_json <id:run_number:sha>...: the runs list of the push events on main
+runs_json() {
+    local out="" r id num sha
+    for r in "$@"; do
+        id="${r%%:*}"
+        num="${r#*:}"
+        sha="${num#*:}"
+        num="${num%%:*}"
+        out="${out:+$out,}{\"id\":$id,\"name\":\"CI\",\"run_number\":$num,\"head_sha\":\"$sha\",\"event\":\"push\"}"
+    done
+    printf '{"workflow_runs":[%s]}' "$out"
+}
+# sup <name> <superseded|plain|pass> <rust> <swift> [fmt]: a push to main, run number 100, a code
+# change needing both macOS gates. "superseded": the step must fail, request a cancel of its own
+# run and cite the newer sha. "plain": it must fail and leave the run alone. "pass": all green.
+# The superseded path never exits 0. Fixtures: $FAKE_DIR/runs.json and jobs-<id>.json.
+sup() {
+    local name="$1" want="$2" rust="$3" swift="$4" fmt="${5:-success}" out got=pass cancelled=nocancel
+    rm -f "$FAKE_DIR/gh.log"
+    out="$(PATH="$STUB_DIR/bin:$PATH" FAKE_DIR="$FAKE_DIR" EVENT_NAME="${SUP_EVENT:-push}" REF="${SUP_REF:-refs/heads/main}" \
+        REPO=o/r RUN_ID=1001 RUN_NUMBER=100 SUPERSEDE_WAIT=0 GH_TOKEN=x \
+        MAC=true CHANGES=success CODE=true RUST_FLAG=true SWIFT_FLAG=true FMT="$fmt" RUST="$rust" SWIFT="$swift" \
+        bash -c "$AGG" 2>&1)" || got=fail
+    if [ -f "$FAKE_DIR/gh.log" ] && grep -q '^run cancel 1001 ' "$FAKE_DIR/gh.log"; then cancelled=cancel; fi
+    if [ "$want" = superseded ]; then
+        report "superseded: $name (never exits 0)" "$got" fail
+        report "superseded: $name (cancels its own run)" "$cancelled" cancel
+        case "$out" in
+        *"superseded by newsha"*) report "superseded: $name (names the newer sha)" ok ok ;;
+        *) report "superseded: $name (names the newer sha)" "no" ok ;;
+        esac
+    elif [ "$want" = pass ]; then
+        report "superseded: $name" "$got/$cancelled" pass/nocancel
+    else
+        report "superseded: $name (fails, run left alone)" "$got/$cancelled" fail/nocancel
+    fi
+}
+FAKE_DIR="$(safe_tmp_dir ci-check-fake)" || exit 2
+TMPS+=("$FAKE_DIR")
+NEWER="$(runs_json 1002:101:newsha 1001:100:oldsha 999:99:older)"
+printf '%s' "$NEWER" >"$FAKE_DIR/runs.json"
+jobs_json changes:success fmt:success rust:null swift:null check:null >"$FAKE_DIR/jobs-1002.json"
+sup "rust replaced while pending, newer run took the slot" superseded cancelled success
+sup "swift replaced while pending, newer run took the slot" superseded success cancelled
+sup "both replaced, newer run holds both" superseded cancelled cancelled
+jobs_json changes:success fmt:success rust:success swift:skipped check:null >"$FAKE_DIR/jobs-1002.json"
+sup "rust replaced, newer run ran rust (swift skipped there)" superseded cancelled success
+sup "both replaced but the newer run skipped swift" plain cancelled cancelled
+jobs_json changes:success fmt:skipped rust:skipped swift:skipped check:success >"$FAKE_DIR/jobs-1002.json"
+sup "rust cancelled, newer run was docs-only (macOS skipped): a real starvation" plain cancelled success
+jobs_json changes:success fmt:success rust:null swift:null >"$FAKE_DIR/jobs-1002.json"
+sup "rust started and failed (not a cancel)" plain failure success
+sup "rust cancelled and fmt failed too" plain cancelled success failure
+sup "all green: plain pass" pass success success
+printf '%s' "$(runs_json 1001:100:oldsha 999:99:older)" >"$FAKE_DIR/runs.json"
+sup "rust cancelled, no newer run (starved, not superseded)" plain cancelled success
+printf '%s' "$NEWER" >"$FAKE_DIR/runs.json"
+rm -f "$FAKE_DIR/jobs-1002.json"
+sup "rust cancelled, newer run's jobs unreadable: fail closed" plain cancelled success
+jobs_json changes:success rust:null swift:null >"$FAKE_DIR/jobs-1002.json"
+FAKE_API_FAIL=1 sup "rust cancelled, GitHub API down: fail closed" plain cancelled success
+SUP_EVENT=schedule sup "nightly, rust cancelled: never superseded" plain cancelled success
+SUP_EVENT=workflow_dispatch sup "manual, rust cancelled: never superseded" plain cancelled success
+SUP_EVENT=pull_request sup "run-mac PR, rust cancelled: never superseded" plain cancelled success
+SUP_REF=refs/heads/other sup "push to another ref, rust cancelled" plain cancelled success
+
+# Structure of ci.yml: the job list (a PR run starts only changes, fmt and check; rust and swift
+# are skipped by their `if` unless the run-mac label is on), and the macOS coalescing groups.
+echo "-- ci.yml structure (jobs, coalescing groups)"
+CI_YML="$ROOT/.github/workflows/ci.yml"
+JOBS="$(awk '/^jobs:/ { in_jobs = 1; next } in_jobs && /^  [a-z][a-z-]*:[[:space:]]*$/ { sub(/:.*/, ""); gsub(/ /, ""); printf "%s ", $0 }' "$CI_YML")"
+report "jobs in ci.yml (no new job)" "$JOBS" "changes fmt rust swift check "
+# job_field <job> <regex>: the first line of that job's block matching the regex
+job_field() {
+    awk -v job="$1" -v re="$2" '
+        $0 ~ "^  " job ":[[:space:]]*$" { in_job = 1; next }
+        in_job && /^  [a-z][a-z-]*:[[:space:]]*$/ { exit }
+        in_job && $0 ~ re { print; exit }' "$CI_YML"
+}
+RG="$(job_field rust '^      group:')"
+SG="$(job_field swift '^      group:')"
+case "$RG" in *"ci-mac-rust-"*"github.event_name == 'push'"*"'main'"*"github.run_id"*) report "rust has its own coalescing group, push only" ok ok ;; *) report "rust has its own coalescing group, push only" "$RG" ok ;; esac
+case "$SG" in *"ci-mac-swift-"*"github.event_name == 'push'"*"'main'"*"github.run_id"*) report "swift has its own coalescing group, push only" ok ok ;; *) report "swift has its own coalescing group, push only" "$SG" ok ;; esac
+report "rust and swift groups differ (else they would replace each other)" "$([ "$RG" != "$SG" ] && echo differ)" differ
+report "rust never cancels a running job" "$(job_field rust '^      cancel-in-progress:' | tr -d ' ')" "cancel-in-progress:false"
+report "swift never cancels a running job" "$(job_field swift '^      cancel-in-progress:' | tr -d ' ')" "cancel-in-progress:false"
+report "fmt is not coalesced (every commit gets it)" "$(job_field fmt '^    concurrency:')" ""
+report "changes is not coalesced" "$(job_field changes '^    concurrency:')" ""
+report "check is not coalesced" "$(job_field check '^    concurrency:')" ""
+report "rust still needs mac=true (a plain PR skips it)" "$(job_field rust '^    if:' | grep -c "outputs.mac == 'true'")" 1
+report "swift still needs mac=true (a plain PR skips it)" "$(job_field swift '^    if:' | grep -c "outputs.mac == 'true'")" 1
+
 if [ "$FAILS" -ne 0 ]; then
     echo "$FAILS classifier check(s) failed" >&2
     exit 1

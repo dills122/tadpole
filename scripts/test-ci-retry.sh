@@ -56,6 +56,11 @@ expect "check failed alone" no "$(page "$CH" "$FM" "$(job rust success started)"
 expect "everything succeeded" no "$(page "$CH" "$FM" "$(job rust success started)" "$(job swift success started)" "$CK_OK")"
 expect "docs-only run (all skipped)" no "$(page "$CH" "$(job fmt skipped emptysteps)" "$(job rust skipped emptysteps)" "$(job swift skipped emptysteps)" "$CK_OK")"
 expect "check cancelled, rust starved" no "$(page "$CH" "$FM" "$(job rust cancelled emptysteps)" "$(job check cancelled emptysteps)")"
+# A superseded commit on main (replaced in the concurrency group by a newer push): check cancels
+# its own run, so the jobs end cancelled and never retry, whatever else ran.
+expect "superseded: rust replaced (no step), swift ok, check cancelled" no "$(page "$CH" "$FM" "$(job rust cancelled emptysteps)" "$(job swift success started)" "$(job check cancelled started)")"
+expect "superseded: both replaced, check cancelled" no "$(page "$CH" "$FM" "$(job rust cancelled emptysteps)" "$(job swift cancelled emptysteps)" "$(job check cancelled started)")"
+expect "superseded: rust ran and passed, swift replaced, check cancelled" no "$(page "$CH" "$FM" "$(job rust success started)" "$(job swift cancelled nostep)" "$(job check cancelled started)")"
 expect "job with null conclusion (still running)" no "$(page "$CH" "$FM" "$(job rust null started)" "$CK_FAIL")"
 expect "no jobs at all" no '{"total_count":0,"jobs":[]}'
 expect "empty input" no ''
