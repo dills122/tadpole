@@ -1,6 +1,6 @@
 # CI flake audit: tests that touch the environment (#459)
 
-2026-12-09 · worker `treepool-230` · [#459](https://github.com/dills122/tadpole/issues/459), [#457](https://github.com/dills122/tadpole/issues/457). Source tree: `main` at `4c4085f9`.
+2026-12-09 · worker session 230 · [#459](https://github.com/dills122/tadpole/issues/459), [#457](https://github.com/dills122/tadpole/issues/457). Source tree: `main` at `4c4085f9`.
 
 **How this was made.** [measured] the six #457 failures and the two flaky-run causes, from `gh run view --log-failed` of runs 48237823348, 48241783550, 48242279760, 48242543152, 48244088054 and 48249203384. [inferred] everything else: a `git ls-files` + `grep` inventory of every Rust and Swift file that names `hdiutil` or `IsolatedVolume`, sleeps, sockets, `launchctl`, `HOME`, clocks and load averages, with the matching lines read for the groups below. **Not every test body was read.** A group marked "not read" is classified from its imports and the lines the grep found; a file with no match is not listed and is [unverified] to be free of environment use. The count of grep hits per file is in the commands at the end.
 
