@@ -39,12 +39,14 @@
 //! in. Git resolves a relative `core.hooksPath` from the top of that worktree,
 //! not from the new one (E26, [measured] in `docs/gates/evidence/e26.md`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::git::{Attr, AttrSource, EffectiveConfig, Git, GitError, ObjectKind, TreeEntry};
+use crate::git::{
+    Attr, AttrEntry, AttrSource, EffectiveConfig, Git, GitError, ObjectKind, TreeEntry,
+};
 use crate::types::{CommitId, CreateRequest, Target};
 
 /// Options of the original `git worktree add` that the clone flow does not
@@ -303,27 +305,10 @@ pub fn gather_facts(
         &CHECKOUT_ATTRS,
         &file_paths,
     )?;
-    let mut by_path: HashMap<&Path, PathAttrs> = HashMap::new();
-    for a in &answers {
-        let slot = by_path
-            .entry(a.path.as_path())
-            .or_insert_with(PathAttrs::new);
-        match a.attr.as_str() {
-            "text" => slot.text = a.value.clone(),
-            "eol" => slot.eol = a.value.clone(),
-            "filter" => slot.filter = a.value.clone(),
-            "ident" => slot.ident = a.value.clone(),
-            "working-tree-encoding" => slot.encoding = a.value.clone(),
-            _ => {}
-        }
-    }
+    let transformed = transformed_paths(&answers);
     let transforming_paths = files
         .iter()
-        .filter(|f| {
-            by_path
-                .get(f.path.as_path())
-                .is_some_and(PathAttrs::transforms)
-        })
+        .filter(|f| transformed.contains(&f.path))
         .map(|f| f.path.clone())
         .collect();
 
@@ -346,8 +331,10 @@ pub fn gather_facts(
 
 const POST_CHECKOUT: &str = "post-checkout";
 
-/// Attributes that can change the bytes a checkout writes.
-const CHECKOUT_ATTRS: [&str; 5] = ["text", "eol", "filter", "ident", "working-tree-encoding"];
+/// Attributes that can change the bytes a checkout writes. The one definition:
+/// creation, its recovery and re-share all ask Git for exactly these.
+pub(crate) const CHECKOUT_ATTRS: [&str; 5] =
+    ["text", "eol", "filter", "ident", "working-tree-encoding"];
 
 fn clone_entry(e: &TreeEntry, mode: FileMode) -> CloneEntry {
     CloneEntry {
@@ -355,6 +342,31 @@ fn clone_entry(e: &TreeEntry, mode: FileMode) -> CloneEntry {
         mode,
         blob: e.oid.clone(),
     }
+}
+
+/// Paths among `attrs` whose checkout is transformed (see
+/// [`PathAttrs::transforms`]). The one copy of this rule: eligibility, creation
+/// recovery and re-share all use it, so they cannot drift apart.
+pub(crate) fn transformed_paths(attrs: &[AttrEntry]) -> HashSet<PathBuf> {
+    let mut by_path: HashMap<&Path, PathAttrs> = HashMap::new();
+    for a in attrs {
+        let slot = by_path
+            .entry(a.path.as_path())
+            .or_insert_with(PathAttrs::new);
+        match a.attr.as_str() {
+            "text" => slot.text = a.value.clone(),
+            "eol" => slot.eol = a.value.clone(),
+            "filter" => slot.filter = a.value.clone(),
+            "ident" => slot.ident = a.value.clone(),
+            "working-tree-encoding" => slot.encoding = a.value.clone(),
+            _ => {}
+        }
+    }
+    by_path
+        .into_iter()
+        .filter(|(_, a)| a.transforms())
+        .map(|(p, _)| p.to_path_buf())
+        .collect()
 }
 
 /// The checkout-relevant attributes of one path.

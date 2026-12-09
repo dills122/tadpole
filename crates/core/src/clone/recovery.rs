@@ -99,12 +99,13 @@ use crate::backend::JournalReader;
 use crate::clone::backend::{
     anchor_of, canon, exists, git_dir_of, is_enospc, run_git, RepoLock, RunError, RunOut, MARKER,
 };
+use crate::clone::eligibility;
 use crate::clone::journal::{
     classify, ensure_state_dirs, read_failure_cause, remove_failure_cause, remove_op_record,
     scan_op_records, state_dir, write_durable, FileJournal, OpRecord, RecordState,
 };
 use crate::clone::publish;
-use crate::clone::reshare::{self, FileId, HolderScan};
+use crate::clone::reshare::{FileId, HolderScan};
 use crate::git::{Git, Worktree};
 use crate::types::{BackendError, JournalEntry, JournalState, OpId, RecoveryReport};
 
@@ -826,9 +827,9 @@ fn complete_files(rx: &Rx<'_>, tree: &Path) -> Step<()> {
         let attrs = rx
             .env
             .git
-            .check_attr_cached(tree, &reshare::CHECKOUT_ATTRS, &missing)
+            .check_attr_cached(tree, &eligibility::CHECKOUT_ATTRS, &missing)
             .map_err(|e| fail(format!("read attributes: {e}")))?;
-        if transforms || !reshare::transformed_paths(&attrs).is_empty() {
+        if transforms || !eligibility::transformed_paths(&attrs).is_empty() {
             return Err(Reason::Transformed.into());
         }
         let mut list = Vec::new();

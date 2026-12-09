@@ -94,7 +94,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::backend::{JournalReader, StorageBackend};
-use crate::clone::eligibility::{decide, gather_facts, AddFlags, CloneEntry, Decision, FileMode};
+use crate::clone::eligibility::{
+    self, decide, gather_facts, AddFlags, CloneEntry, Decision, FileMode,
+};
 use crate::clone::journal::{
     classify, ensure_state_dirs, in_progress_paths, new_op_id, op_record, read_failure_cause,
     remove_op_record, scan_op_records, state_dir, write_durable, write_failure_cause,
@@ -579,9 +581,9 @@ impl CloneBackend {
             let paths: Vec<PathBuf> = tryable.iter().map(|&i| items[i].0.clone()).collect();
             let attrs = self
                 .git
-                .check_attr_cached(&view.path, &reshare::CHECKOUT_ATTRS, &paths)
+                .check_attr_cached(&view.path, &eligibility::CHECKOUT_ATTRS, &paths)
                 .map_err(|e| map_git("read attributes", &e))?;
-            let transformed = reshare::transformed_paths(&attrs);
+            let transformed = eligibility::transformed_paths(&attrs);
             tryable.retain(|&i| {
                 if transformed.contains(&items[i].0) {
                     results[i] = Some(skipped(SkipReason::Transformed));
