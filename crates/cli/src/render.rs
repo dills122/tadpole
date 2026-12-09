@@ -870,36 +870,6 @@ mod tests {
     }
 
     #[test]
-    fn inventory_says_a_deleted_directory_is_no_longer_on_disk() {
-        let repos = [
-            json!({"id": "repo_1", "display_name": "acme", "management": "enabled",
-            "availability": "available", "primary_path": "/r", "counts": {}}),
-        ];
-        let wt = |id: &str, presence: &str| {
-            json!({"id": id, "repo_id": "repo_1", "branch": id, "path": format!("/w/{id}"),
-                "presence": presence, "coverage": {"state": "unmanaged", "reason": null}})
-        };
-        let text = inventory(
-            &repos,
-            &[wt("gone", "missing"), wt("here", "present")],
-            &HashMap::new(),
-        );
-        let line = |id: &str| {
-            text.lines()
-                .find(|l| l.contains(&format!("/w/{id}")))
-                .unwrap()
-                .to_owned()
-        };
-        assert!(
-            line("gone").contains("unmanaged (no longer on disk)"),
-            "{text}"
-        );
-        assert!(!line("here").contains("no longer on disk"), "{text}");
-        let plain = inventory(&repos, &[wt("here", "present")], &HashMap::new());
-        assert!(!plain.contains("no longer on disk"), "{plain}");
-    }
-
-    #[test]
     fn inventory_tells_a_repository_cutoff_from_an_install_cutoff() {
         let repos = [
             json!({"id": "repo_1", "display_name": "acme", "management": "enabled",

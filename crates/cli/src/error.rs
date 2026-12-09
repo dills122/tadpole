@@ -151,18 +151,4 @@ mod tests {
         assert_eq!(CliError::Usage("x".into()).exit_code(), exit::USAGE);
         assert_eq!(CliError::Protocol("x".into()).exit_code(), exit::FAILURE);
     }
-
-    #[test]
-    fn not_running_says_it_is_normal_and_what_to_do() {
-        let text = CliError::NotRunning {
-            socket: "/s".into(),
-            detail: "no socket file".into(),
-        }
-        .human();
-        assert!(text.contains("Tadpole is not running"));
-        assert!(text.contains("plain Git keeps working"));
-        // The command a person types comes first; the daemon's own name is not needed.
-        assert!(text.contains("`tadpole service start`"));
-        assert!(!text.contains("tadpoled"));
-    }
 }

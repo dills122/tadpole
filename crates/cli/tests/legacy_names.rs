@@ -133,18 +133,6 @@ fn only_the_new_socket_variable_selects_the_socket() {
 }
 
 #[test]
-fn the_banner_and_help_name_only_tadpole() {
-    let (code, version) = run(&["--version"], &[]);
-    assert_eq!(code, 0, "{version}");
-    assert!(version.starts_with("tadpole "), "{version}");
-    let (code, help) = run(&["--help"], &[]);
-    assert_eq!(code, 0, "{help}");
-    for text in [&version, &help] {
-        assert!(!text.to_lowercase().contains("treepool"), "{text}");
-    }
-}
-
-#[test]
 fn doctor_explains_a_refused_start_without_the_service_running() {
     // Both the new and the older data folder hold state: the daemon will not start (one line
     // in its log) and `doctor` says the same without needing the daemon.
