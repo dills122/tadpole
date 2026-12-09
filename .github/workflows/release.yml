@@ -1,0 +1,337 @@
+name: Release
+
+# Tag to build to (optional) sign and notarize to a DRAFT pre-release. Design:
+# docs/design/install-and-setup.md section 7; how to run it and what the owner does: docs/release.md.
+#
+# - A pushed tag `v*` runs everything. Nothing is published: the last job makes a draft that the
+#   owner publishes by hand. There is no path that publishes an unsigned image.
+# - A manual run (Actions, Run workflow, on any branch) builds an UNSIGNED image and uploads it as
+#   a workflow artifact for the owner's own testing. It never signs, never touches a secret and
+#   never creates a release.
+# - Never runs on a pull request or on a fork.
+# - Signing and notarizing run only in the protected environment `release`: the owner approves the
+#   run before the secrets are exposed. The six secret names are in docs/release.md.
+# - No third-party actions; the first-party ones are pinned by commit SHA, as in ci.yml.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run per ref, never cancelled half way (a cancelled signing run leaves a keychain behind
+# only on a runner that is thrown away anyway, but a half-made release is confusing).
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Ubuntu, no secrets. For a tag: the tag is a version, the commit is on main and CI's `check`
+  # was green on that exact commit (the full suite is not run again). Decides the one version
+  # text every later step uses.
+  verify:
+    name: verify
+    if: ${{ !github.event.repository.fork }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide the version, and for a tag check it
+        id: v
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if [ "$EVENT" = push ] && [ "$REF_TYPE" = tag ]; then
+            # set-version.sh refuses a tag that is not v<number>... (nothing odd becomes a version).
+            version="$(scripts/set-version.sh --print --tag "$REF_NAME")"
+            if ! git merge-base --is-ancestor "$SHA" origin/main; then
+              echo "::error::The tagged commit is not on main. Release tags are made on main only."
+              exit 1
+            fi
+            green="$(gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
+              --jq '[.check_runs[] | select(.name == "check" and .conclusion == "success")] | length')"
+            if [ "$green" -lt 1 ]; then
+              echo "::error::CI's check has not passed on the tagged commit. Wait for CI on main, then tag again."
+              exit 1
+            fi
+            release=true
+          else
+            # A manual run: the unsigned rehearsal. The text says it is not on a tag.
+            version="$(scripts/set-version.sh --print)"
+            release=false
+          fi
+          echo "Version: $version (release run: $release)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
+  # One release build. Makes the ad hoc signed bundle and the unsigned image, checks them
+  # (scripts/verify-release.sh, with the smoke test) and uploads them as a workflow artifact.
+  # For a tag it also hands the compiled programs to the signing job so nothing is built twice.
+  build:
+    name: build
+    needs: verify
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      RELEASE: ${{ needs.verify.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the bundle's build number is the commit count.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+
+      - name: Set the version everywhere (workspace, pins, lock) and check it
+        run: |
+          set -eu
+          scripts/set-version.sh --version "$VERSION"
+          scripts/set-version.sh --check --version "$VERSION"
+
+      - name: Build the programs (one release build)
+        run: cargo build --release --locked -p tadpole-cli -p tadpole-daemon -p tadpole-git-shim
+
+      - name: Make the app, ad hoc signed, and the unsigned image
+        run: |
+          set -eu
+          out="$RUNNER_TEMP/unsigned"
+          scripts/make-app-bundle.sh --helpers target/release --out "$out" --version "$VERSION"
+          scripts/make-dmg.sh --app "$out/Tadpole.app" --out "$out"
+          (cd "$out" && shasum -a 256 "Tadpole-$VERSION-unsigned.dmg" > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Check the image (checksum, layout, versions, signatures, smoke test)
+        run: scripts/verify-release.sh "$RUNNER_TEMP/unsigned/Tadpole-$VERSION-unsigned.dmg"
+
+      - name: Keep the unsigned image as a workflow artifact (for the owner's own testing only)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-image
+          path: |
+            ${{ runner.temp }}/unsigned/Tadpole-*-unsigned.dmg
+            ${{ runner.temp }}/unsigned/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Hand the compiled programs to the signing job (tags only)
+        if: env.RELEASE == 'true'
+        run: |
+          set -eu
+          in="$RUNNER_TEMP/inputs"
+          mkdir -p "$in/helpers" "$in/appbin"
+          cp target/release/tadpole target/release/tadpoled target/release/git "$in/helpers/"
+          bin_dir="$(cd app && swift build -c release --show-bin-path)"
+          cp -R "$bin_dir/TadpoleMenuBar" "$bin_dir/Tadpole_TadpoleApp.bundle" "$in/appbin/"
+          tar czf "$RUNNER_TEMP/build-inputs.tgz" -C "$in" .
+
+      - name: Upload the compiled programs (tags only)
+        if: env.RELEASE == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-inputs
+          path: ${{ runner.temp }}/build-inputs.tgz
+          if-no-files-found: error
+          retention-days: 3
+
+  # Tags only. Waits for the owner's approval (environment `release`), checks the secrets exist
+  # (names only), signs, notarizes and staples the app, makes and signs the image, notarizes and
+  # staples it, checks it with the Developer ID checks on, writes SHA256SUMS and the notes. The
+  # temporary keychain is deleted in a step that always runs. No secret is printed: decoded files
+  # live only in the runner's temp folder, and only the steps that need a secret get it.
+  sign:
+    name: sign
+    needs: [verify, build]
+    if: ${{ needs.verify.outputs.release == 'true' }}
+    runs-on: macos-latest
+    environment: release
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the signing secrets exist (names only)
+        env:
+          APPLE_DEVELOPER_ID_CERT_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12_BASE64 }}
+          APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -u
+          missing=""
+          for name in APPLE_DEVELOPER_ID_CERT_P12_BASE64 APPLE_DEVELOPER_ID_CERT_PASSWORD APPLE_TEAM_ID \
+                      APPLE_NOTARY_KEY_P8_BASE64 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::These secrets are missing from the release environment:$missing. Nothing was signed and nothing is published. See docs/release.md."
+            exit 1
+          fi
+          echo "All six signing secrets are present."
+
+      - name: Import the certificate into a temporary keychain
+        env:
+          CERT_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -eu
+          keychain="$RUNNER_TEMP/tadpole-release.keychain-db"
+          # Recorded first, so the always-run cleanup step can delete it however this step ends.
+          echo "KEYCHAIN_PATH=$keychain" >> "$GITHUB_ENV"
+          password="$(uuidgen)"
+          echo "::add-mask::$password"
+          printf '%s' "$CERT_P12_BASE64" | base64 -D > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain" >/dev/null
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          # codesign looks identities up through the search list: put the temporary keychain first.
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          # The identity is named by its hash, so no name is printed anywhere.
+          identity="$(security find-identity -v -p codesigning "$keychain" \
+            | grep 'Developer ID Application' | grep "($TEAM_ID)" | head -1 | awk '{print $2}')"
+          if [ -z "$identity" ]; then
+            echo "::error::No Developer ID Application identity for the given Team ID is in the imported certificate."
+            exit 1
+          fi
+          echo "IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "Imported the signing identity into a temporary keychain."
+
+      - name: Fetch the compiled programs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build-inputs
+          path: ${{ runner.temp }}/dl
+
+      - name: Make the signed app (programs first, then the app; hardened runtime)
+        run: |
+          set -eu
+          in="$RUNNER_TEMP/inputs"
+          mkdir -p "$in"
+          tar xzf "$RUNNER_TEMP/dl/build-inputs.tgz" -C "$in"
+          scripts/make-app-bundle.sh --bin "$in/appbin/TadpoleMenuBar" --helpers "$in/helpers" \
+            --out "$RUNNER_TEMP/signed" --version "$VERSION" --identity "$IDENTITY"
+
+      - name: Notarize and staple the app
+        env:
+          NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -eu
+          printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 -D > "$RUNNER_TEMP/notary-key.p8"
+          chmod 600 "$RUNNER_TEMP/notary-key.p8"
+          scripts/notarize.sh "$RUNNER_TEMP/signed/Tadpole.app" \
+            --key "$RUNNER_TEMP/notary-key.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID"
+
+      - name: Make, sign, notarize and staple the image
+        env:
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -eu
+          out="$RUNNER_TEMP/signed"
+          scripts/make-dmg.sh --app "$out/Tadpole.app" --out "$out" --identity "$IDENTITY"
+          scripts/notarize.sh "$out/Tadpole-$VERSION.dmg" \
+            --key "$RUNNER_TEMP/notary-key.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID"
+          rm -f "$RUNNER_TEMP/notary-key.p8"
+
+      - name: Write SHA256SUMS and the release notes, then check the image
+        run: |
+          set -eu
+          out="$RUNNER_TEMP/signed"
+          (cd "$out" && shasum -a 256 "Tadpole-$VERSION.dmg" > SHA256SUMS && cat SHA256SUMS)
+          {
+            echo "Tadpole $VERSION, an early alpha for testers."
+            echo
+            echo "- Download Tadpole-$VERSION.dmg, open it and drag Tadpole to Applications."
+            echo "- The image is signed with a Developer ID and notarized by Apple; the checks in the"
+            echo "  release workflow (scripts/verify-release.sh) passed on exactly this file."
+            echo "- Check your download: put SHA256SUMS next to it and run: shasum -a 256 -c SHA256SUMS"
+            echo "- Apple silicon Macs, macOS 14 or later. Nothing is installed outside your own folders;"
+            echo "  every setup step asks first and can be undone."
+            echo
+            echo "This is a pre-release. Known gaps are in the project's alpha guide."
+          } > "$out/RELEASE_NOTES.md"
+          scripts/verify-release.sh "$out/Tadpole-$VERSION.dmg"
+
+      - name: Keep the signed release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-release
+          path: |
+            ${{ runner.temp }}/signed/Tadpole-*.dmg
+            ${{ runner.temp }}/signed/SHA256SUMS
+            ${{ runner.temp }}/signed/RELEASE_NOTES.md
+          if-no-files-found: error
+          retention-days: 14
+
+      # Always runs, also after a failure or a cancel.
+      - name: Delete the temporary keychain and decoded files
+        if: ${{ always() }}
+        run: |
+          if [ -n "${KEYCHAIN_PATH:-}" ]; then security delete-keychain "$KEYCHAIN_PATH" >/dev/null 2>&1 || true; fi
+          security list-keychains -d user -s "$HOME/Library/Keychains/login.keychain-db" >/dev/null 2>&1 || true
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary-key.p8"
+          echo "Temporary keychain and decoded files removed."
+
+  # The only job that can write to the repository. Runs only after `sign` succeeded, so a draft
+  # always holds a signed, notarized image. Creates a DRAFT pre-release; the owner reads it and
+  # clicks Publish.
+  publish:
+    name: publish
+    needs: [verify, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the signed release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-release
+          path: release-files
+
+      - name: Create the draft pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -eu
+          gh release create "$TAG" release-files/Tadpole-*.dmg release-files/SHA256SUMS \
+            --repo "$REPO" --verify-tag --draft --prerelease \
+            --title "Tadpole $VERSION" --notes-file release-files/RELEASE_NOTES.md

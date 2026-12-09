@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Checks for scripts/verify-release.sh. Builds a small release from stub programs in a throwaway
+# directory (bundle, image, SHA256SUMS), verifies it, then breaks it in turn and checks each break
+# is reported. The signed branch (Developer ID checks) runs with a fake codesign, spctl and stapler
+# that record their calls: no certificate, no network. Images are mounted read-only at private
+# mount points and always detached. Never touches ~/.tadpole or the real app. The smoke step
+# (scripts/alpha-smoke.sh against the real programs) is not run here: the stubs are not programs.
+# Needs macOS. Exits 1 on any mismatch.
+#
+#   scripts/test-verify-release.sh
+set -u
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+VERIFY="$ROOT/scripts/verify-release.sh"
+FAILS=0
+# shellcheck source=lib-safe-tmp.sh
+. "$ROOT/scripts/lib-safe-tmp.sh"
+D="$(safe_tmp_dir verify-release-test)" || exit 2
+cleanup() {
+    # Never leave an image mounted: detach anything still attached under the scratch directory.
+    for m in "$D"/*/mnt* "$D"/mnt*; do [ -d "$m" ] && hdiutil detach "$m" -force >/dev/null 2>&1; done
+    safe_rm_rf "$D"
+}
+trap cleanup EXIT
+
+ok() { echo "PASS: $1"; }
+bad() { echo "FAIL: $1" >&2; FAILS=$((FAILS + 1)); }
+eq() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: got '$2', want '$3'"; fi; }
+
+if [ "$(uname -s)" != "Darwin" ]; then echo "SKIP: needs macOS"; exit 0; fi
+command -v cc >/dev/null 2>&1 || { echo "SKIP: needs a C compiler for the stub programs"; exit 0; }
+
+VER="0.1.0-alpha.1"
+# Stub programs. `tadpole --version` prints what the real one prints; the others just run.
+mkhelpers() { # mkhelpers <dir> <version printed by tadpole --version>
+    mkdir -p "$1"
+    printf '#include <stdio.h>\n#include <string.h>\nint main(int c,char**v){if(c>1&&!strcmp(v[1],"--version")){puts("tadpole %s (Tadpole)");return 0;}puts("stub");return 0;}\n' "$2" > "$D/t.c"
+    cc -o "$1/tadpole" "$D/t.c" || exit 2
+    printf '#include <stdio.h>\nint main(void){puts("stub");return 0;}\n' > "$D/o.c"
+    cc -o "$1/tadpoled" "$D/o.c" || exit 2
+    cc -o "$1/git" "$D/o.c" || exit 2
+}
+mkdir -p "$D/bin/Tadpole_TadpoleApp.bundle"; echo png > "$D/bin/Tadpole_TadpoleApp.bundle/x.png"
+printf '#include <stdio.h>\nint main(void){puts("app");return 0;}\n' > "$D/a.c"; cc -o "$D/bin/TadpoleMenuBar" "$D/a.c" || exit 2
+
+# Fake tools for the signed branch.
+FAKEBIN="$D/fakebin"; mkdir -p "$FAKEBIN"; export FAKE_LOG="$D/fake.log"; : > "$FAKE_LOG"
+cat > "$FAKEBIN/codesign" <<'FAKE'
+#!/bin/bash
+echo "codesign $*" >> "$FAKE_LOG"
+args=(); skip=0; dv=0
+for a in "$@"; do
+    if [ "$skip" = 1 ]; then args+=("-"); skip=0; continue; fi
+    case "$a" in --timestamp) ;; --sign) args+=("$a"); skip=1 ;; -dvv) dv=1; args+=("$a") ;; *) args+=("$a") ;; esac
+done
+if [ "$dv" = 1 ] && [ -n "${FAKE_AUTHORITY:-}" ]; then /usr/bin/codesign "${args[@]}" 2>&1; rc=$?; echo "Authority=$FAKE_AUTHORITY" >&2; exit $rc; fi
+exec /usr/bin/codesign "${args[@]}"
+FAKE
+printf '#!/bin/bash\necho "spctl $*" >> "$FAKE_LOG"\nexit 0\n' > "$FAKEBIN/spctl"
+printf '#!/bin/bash\necho "stapler $*" >> "$FAKE_LOG"\nexit 0\n' > "$FAKEBIN/stapler"
+chmod 755 "$FAKEBIN/codesign" "$FAKEBIN/spctl" "$FAKEBIN/stapler"
+
+# build <dir> <identity-or-empty> <tadpole-version>: bundle + image + SHA256SUMS in <dir>
+build() {
+    local dir="$1" ident="$2" tv="$3" hv="$D/helpers-$3"
+    [ -d "$hv" ] || mkhelpers "$hv" "$tv"
+    mkdir -p "$dir"
+    local args=(--bin "$D/bin/TadpoleMenuBar" --out "$dir" --version "$VER" --helpers "$hv")
+    local dargs=(--app "$dir/Tadpole.app" --out "$dir")
+    if [ -n "$ident" ]; then args+=(--identity "$ident"); dargs+=(--identity "$ident"); fi
+    PATH="$FAKEBIN:$PATH" "$ROOT/scripts/make-app-bundle.sh" "${args[@]}" >"$dir/build.log" 2>&1 || { cat "$dir/build.log" >&2; return 1; }
+    PATH="$FAKEBIN:$PATH" "$ROOT/scripts/make-dmg.sh" "${dargs[@]}" >>"$dir/build.log" 2>&1 || { cat "$dir/build.log" >&2; return 1; }
+    (cd "$dir" && shasum -a 256 Tadpole-*.dmg > SHA256SUMS)
+}
+run() { # run <dmg> [verify args...]: output in $D/v.out, status returned
+    local dmg="$1"; shift
+    PATH="$FAKEBIN:$PATH" "$VERIFY" "$dmg" --no-smoke "$@" >"$D/v.out" 2>&1
+}
+expect_fail() { # expect_fail <description> <dmg> <text the report must show> [verify args...]
+    local d="$1" dmg="$2" text="$3"; shift 3
+    if run "$dmg" "$@"; then bad "$d (it passed)"; return; fi
+    if grep -q "FAIL.*$text" "$D/v.out"; then ok "$d"; else bad "$d (no FAIL line mentioning '$text')"; sed 's/^/  | /' "$D/v.out" >&2; fi
+}
+
+# 1. A good unsigned release passes, says what it skipped and why, and leaves nothing mounted.
+build "$D/u" "" "$VER" || exit 2
+if run "$D/u/Tadpole-$VER-unsigned.dmg"; then ok "a good unsigned image passes"; else bad "a good unsigned image passes"; sed 's/^/  | /' "$D/v.out" >&2; fi
+for what in "checksum" "layout" "version" "signature"; do
+    if grep -qi "PASS.*$what" "$D/v.out"; then ok "report has a PASS for $what"; else bad "report has a PASS for $what"; fi
+done
+if grep -q "SKIP.*spctl.*not signed\|SKIP.*not signed.*spctl" "$D/v.out"; then ok "spctl is skipped with the reason"; else bad "spctl is skipped with the reason"; fi
+if grep -q "SKIP.*stapler.*not signed\|SKIP.*not signed.*stapler" "$D/v.out"; then ok "stapler is skipped with the reason"; else bad "stapler is skipped with the reason"; fi
+if grep -q "SKIP.*smoke" "$D/v.out"; then ok "smoke is skipped when asked"; else bad "smoke is skipped when asked"; fi
+eq "no image is left mounted" "$(hdiutil info 2>/dev/null | grep -c "$D")" "0"
+
+# 2. Each break is reported.
+cp -R "$D/u" "$D/bad-sum"; echo "0000000000000000000000000000000000000000000000000000000000000000  Tadpole-$VER-unsigned.dmg" > "$D/bad-sum/SHA256SUMS"
+expect_fail "a wrong checksum fails" "$D/bad-sum/Tadpole-$VER-unsigned.dmg" "checksum"
+rm -f "$D/bad-sum/SHA256SUMS"
+expect_fail "a missing SHA256SUMS fails" "$D/bad-sum/Tadpole-$VER-unsigned.dmg" "checksum"
+
+mkdir -p "$D/signedname"; cp "$D/u/Tadpole-$VER-unsigned.dmg" "$D/signedname/Tadpole-$VER.dmg"
+(cd "$D/signedname" && shasum -a 256 Tadpole-$VER.dmg > SHA256SUMS)
+expect_fail "an unsigned app under a signed name fails" "$D/signedname/Tadpole-$VER.dmg" "unsigned"
+
+# No helpers in the bundle.
+mkdir -p "$D/nohelp"
+PATH="$FAKEBIN:$PATH" "$ROOT/scripts/make-app-bundle.sh" --bin "$D/bin/TadpoleMenuBar" --out "$D/nohelp" --version "$VER" >/dev/null 2>&1
+"$ROOT/scripts/make-dmg.sh" --app "$D/nohelp/Tadpole.app" --out "$D/nohelp" >/dev/null 2>&1
+(cd "$D/nohelp" && shasum -a 256 Tadpole-*.dmg > SHA256SUMS)
+expect_fail "a bundle without Helpers fails the layout check" "$D/nohelp/Tadpole-$VER-unsigned.dmg" "layout"
+
+# tadpole --version disagrees with the bundle.
+build "$D/wrongver" "" "9.9.9" || exit 2
+expect_fail "a program that reports another version fails" "$D/wrongver/Tadpole-$VER-unsigned.dmg" "version"
+
+# A program changed after signing.
+mkdir -p "$D/tamper"; cp -R "$D/u/Tadpole.app" "$D/tamper/Tadpole.app"; echo x >> "$D/tamper/Tadpole.app/Contents/Helpers/tadpoled"
+"$ROOT/scripts/make-dmg.sh" --app "$D/tamper/Tadpole.app" --out "$D/tamper" >/dev/null 2>&1
+(cd "$D/tamper" && shasum -a 256 Tadpole-*.dmg > SHA256SUMS)
+expect_fail "a program changed after signing fails the signature check" "$D/tamper/Tadpole-$VER-unsigned.dmg" "signature"
+
+# Not an image / not there.
+echo junk > "$D/junk.dmg"; (cd "$D" && shasum -a 256 junk.dmg > SHA256SUMS.junk)
+expect_fail "a file that is not an image fails" "$D/junk.dmg" "mount" --sums "$D/SHA256SUMS.junk"
+if "$VERIFY" "$D/none.dmg" --no-smoke >/dev/null 2>&1; then bad "a missing file fails"; else ok "a missing file fails"; fi
+
+# 3. The signed branch: Developer ID checks run (fake tools record them).
+FAKE_AUTHORITY="Developer ID Application: Fake (TEAM123456)" build "$D/s" "Fake Identity (TEAM123456)" "$VER" || exit 2
+: > "$FAKE_LOG"
+if FAKE_AUTHORITY="Developer ID Application: Fake (TEAM123456)" run "$D/s/Tadpole-$VER.dmg"; then ok "a good signed image passes (fake tools)"; else bad "a good signed image passes (fake tools)"; sed 's/^/  | /' "$D/v.out" >&2; fi
+if grep -q "^spctl .*Tadpole.app" "$FAKE_LOG"; then ok "spctl assessed the app"; else bad "spctl assessed the app"; fi
+if grep -q "^spctl .*\.dmg" "$FAKE_LOG"; then ok "spctl assessed the image"; else bad "spctl assessed the image"; fi
+eq "stapler validated the app and the image" "$(grep -c '^stapler validate' "$FAKE_LOG")" "2"
+if grep -q "SKIP.*not signed" "$D/v.out"; then bad "a signed image skips nothing for being unsigned"; else ok "a signed image skips nothing for being unsigned"; fi
+# Signed with something that is not Developer ID Application.
+if FAKE_AUTHORITY="Apple Development: Fake (TEAM123456)" run "$D/s/Tadpole-$VER.dmg"; then bad "a non-Developer-ID signature fails"; else
+    if grep -q "FAIL.*Developer ID" "$D/v.out"; then ok "a non-Developer-ID signature fails"; else bad "a non-Developer-ID signature fails (no matching FAIL line)"; fi
+fi
+eq "no image is left mounted at the end" "$(hdiutil info 2>/dev/null | grep -c "$D")" "0"
+
+if [ "$FAILS" -gt 0 ]; then echo "$FAILS check(s) failed" >&2; exit 1; fi
+echo "all checks passed"
