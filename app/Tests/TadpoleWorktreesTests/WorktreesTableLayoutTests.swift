@@ -63,7 +63,7 @@ final class WorktreesTableLayoutTests: XCTestCase {
         let h = host(state(try golden().map { WorktreeTableRow.make($0) }), width: 880)
         let tableView = try XCTUnwrap(all(NSTableView.self, in: h).first)
         let titles = tableView.tableColumns.map(\.title)
-        XCTAssertEqual(titles, ["Branch", "Coverage", "Changes", "Cleanup", "Space", "Last active"])
+        XCTAssertEqual(titles, ["Worktree", "Branch", "Size", "Last active", "State", "Coverage"])
         XCTAssertNotNil(tableView.enclosingScrollView)
     }
 

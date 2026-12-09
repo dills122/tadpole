@@ -41,9 +41,9 @@ final class StatusMappingTests: XCTestCase {
     }
 
     func testLocalChangesRows() {
-        check(StatusMapping.localChanges(.clean), words: "Clean", symbol: nil, tone: .neutral, style: .plain)
+        check(StatusMapping.localChanges(.clean), words: "Clean", symbol: "checkmark.circle", tone: .neutral, style: .plain)
         check(StatusMapping.localChanges(.changes), words: "Has changes", symbol: "pencil.circle", tone: .caution, style: .chip)
-        check(StatusMapping.localChanges(.unknown), words: "Changes unknown", symbol: "questionmark.circle", tone: .neutral, style: .plain)
+        check(StatusMapping.localChanges(.unknown), words: "Can't tell", symbol: "questionmark.circle", tone: .neutral, style: .plain)
     }
 
     func testCleanupRows() {

@@ -10,12 +10,13 @@ public enum SpaceDisplay: Equatable, Sendable {
     case measured(privateBytes: Int, sharedBytes: Int, reclaimableBytes: Int, unmeasurableFiles: Int)
     /// All zeros and no files that could not be measured: not measured yet.
     case measuring
-    /// All zeros, but some files could not be measured: the daemon looked and could not tell.
+    /// All zeros and nothing more will come: some files could not be measured (the daemon looked and could
+    /// not tell), or the app has stopped asking. Worded "Unknown", with the reason on hover.
     case notMeasured(files: Int)
 
-    public static func make(_ s: WorktreeSpace) -> SpaceDisplay {
+    public static func make(_ s: WorktreeSpace, gaveUp: Bool = false) -> SpaceDisplay {
         if WorktreesPresentation.isUnmeasured(s) {
-            return s.unmeasurable.files > 0 ? .notMeasured(files: s.unmeasurable.files) : .measuring
+            return s.unmeasurable.files > 0 || gaveUp ? .notMeasured(files: s.unmeasurable.files) : .measuring
         }
         return .measured(
             privateBytes: s.privateBytes, sharedBytes: s.sharedBytes, reclaimableBytes: s.estimatedReclaimableBytes,
@@ -29,7 +30,19 @@ public enum SpaceDisplay: Equatable, Sendable {
         switch self {
         case .measured(let p, _, _, _): return ByteFormat.string(p)
         case .measuring: return Self.measuringWords
-        case .notMeasured: return "Not measured"
+        case .notMeasured: return "Unknown"
+        }
+    }
+
+    /// The hover sentence of the size cell.
+    public var help: String {
+        switch self {
+        case .measured: return "Disk space used by only this worktree. Files shared with other worktrees are not counted here."
+        case .measuring: return "The Tadpole service is measuring this worktree."
+        case .notMeasured(let files):
+            return files > 0
+                ? "\(files) file\(files == 1 ? "" : "s") could not be measured."
+                : "The Tadpole service has not measured this worktree's size."
         }
     }
 
@@ -37,7 +50,7 @@ public enum SpaceDisplay: Equatable, Sendable {
         switch self {
         case .measured(_, _, let r, _): return r > 0 ? ByteFormat.string(r) : "None"
         case .measuring: return Self.measuringWords
-        case .notMeasured: return "Not measured"
+        case .notMeasured: return "Unknown"
         }
     }
 
@@ -61,6 +74,8 @@ public struct WorktreeTableRow: Equatable, Identifiable, Sendable {
     public let id: String
     /// The branch, or for a detached HEAD the folder's name (issue #261: the row says which worktree it is).
     public let title: String
+    /// The worktree's folder name, in bold in the Worktree column.
+    public let folder: String
     /// "detached 4f2a91c" for a detached HEAD, otherwise nil.
     public let detachedNote: String?
     public let branch: String?
@@ -81,6 +96,9 @@ public struct WorktreeTableRow: Equatable, Identifiable, Sendable {
     public let space: SpaceDisplay
     /// The words and details the inspector shows (`WorktreesPresentation.Detail`, unchanged).
     public let details: [WorktreesPresentation.Detail]
+
+    /// The Branch column: the branch, or "detached 4f2a91c".
+    public var branchText: String? { branch ?? detachedNote }
 
     public var isProtected: Bool { !protections.isEmpty }
     public var isMainCheckout: Bool { kind == .main }
@@ -114,18 +132,20 @@ public struct WorktreeTableRow: Equatable, Identifiable, Sendable {
         [branch, title, path, shortHead].compactMap { $0 }.joined(separator: "\n").lowercased()
     }
 
-    public static func make(_ w: Worktree, home: String = NSHomeDirectory()) -> WorktreeTableRow {
+    /// `measuringGivenUp`: the app has stopped asking for sizes, so an unmeasured one is "Unknown".
+    public static func make(_ w: Worktree, home: String = NSHomeDirectory(), measuringGivenUp: Bool = false) -> WorktreeTableRow {
         let short = String(w.head.prefix(7))
         let folder = URL(fileURLWithPath: w.path).lastPathComponent
         let presentation = WorktreesPresentation.make(worktrees: [w]).rows[0]
         return WorktreeTableRow(
             id: w.id,
             title: w.branch ?? (folder.isEmpty ? w.path : folder),
+            folder: folder.isEmpty ? w.path : folder,
             detachedNote: w.branch == nil ? "detached \(short)" : nil,
             branch: w.branch, path: w.path, shortPath: Self.shorten(w.path, home: home),
             head: w.head, shortHead: short, kind: w.kind, protections: w.protections, presence: w.presence,
             coverage: w.coverage, changes: w.localChanges.state, cleanup: w.cleanup.group, merge: w.merge,
-            activity: w.activity, lastActive: Self.date(w.activity.lastObserved), space: .make(w.space),
+            activity: w.activity, lastActive: Self.date(w.activity.lastObserved), space: .make(w.space, gaveUp: measuringGivenUp),
             details: presentation.details)
     }
 
