@@ -2,13 +2,14 @@
 
 2026-12-09 · how a Tadpole release is built, checked and published · the design is [install and setup, section 7](design/install-and-setup.md#7-release-pipeline); the owner's one-time Apple and GitHub setup is the [owner signing checklist](release/owner-signing-checklist.md). Evidence labels as in the [swarm charter](swarm-charter.md): [measured], [inferred], [unverified].
 
-**The rule (owner decision 7): signed from day one.** A release is published only as a signed, notarized disk image. The workflow signs and notarizes only when the owner has added the signing secrets behind the approval gate described below. An unsigned image is a build for the owner's own testing; nothing publishes it. No certificate, key or password is ever stored in this repository; only the secret **names** appear here.
+**The rule (owner decision 7): signed from day one.** A release is published only as a signed, notarized disk image. **The easy way to sign is on your own Mac** with one script and your own keychain ([Sign on your own Mac](#sign-on-your-own-mac)); it needs no GitHub secret. The GitHub workflow can also sign and notarize, but only when the owner has added the signing secrets behind the approval gate described in section 2, which is now an optional, later route. An unsigned image is a build for the owner's own testing; nothing publishes it. No certificate, key or password is ever stored in this repository; only the secret **names** appear here.
 
 ## What is where
 
 | Piece | What it does |
 |---|---|
 | `.github/workflows/release.yml` | The release workflow: tag to build, optional sign and notarize, disk image, checksums, **draft** pre-release |
+| `scripts/release-local.sh` | **The sign-on-my-Mac route**: one command that checks what it needs, then builds, signs, notarizes, staples, checksums and checks a release on your own Mac and leaves it in `dist/`; with `--publish-draft` it also makes a **draft** pre-release (see [Sign on your own Mac](#sign-on-your-own-mac)). It calls the scripts below; it does not repeat them |
 | `scripts/set-version.sh` | One version for every program, from the tag (`v0.1.0-alpha.1` gives `0.1.0-alpha.1`); off a tag the text is `0.1.0-alpha.1+<short hash>` |
 | `scripts/make-app-bundle.sh` | Builds `Tadpole.app`; `--helpers` adds `tadpole`, `tadpoled` and the shim (as `tadpole-git-shim`) under `Contents/Helpers`; `--identity` signs for distribution (programs first, then the app, hardened runtime, no `--deep`) |
 | `scripts/make-dmg.sh` | Makes `Tadpole-<version>.dmg` (the app, a link to Applications, a short Read Me); without `--identity` the file is named `-unsigned` |
@@ -16,6 +17,48 @@
 | build commit | The workflow builds the programs with `TADPOLE_BUILD_COMMIT` set to the commit, so `tadpole trust` can show which commit a build came from. By hand, set it yourself: `TADPOLE_BUILD_COMMIT=$(git rev-parse HEAD) cargo build --release ...` (section 3) |
 | `scripts/make-sbom.sh` | Writes `tadpole-<version>.sbom.cdx.json`, a CycloneDX 1.5 bill of materials: the three programs and every crate they link, with the versions and SHA-256 checksums from `Cargo.lock`. Offline; fails if the Swift app ever gains a package. The workflow runs it after the build, checksums it in `SHA256SUMS` and attaches it to the release |
 | `scripts/verify-release.sh` | Checks a finished image: checksum, mount, layout, versions, signatures, Developer ID checks when signed, then the alpha smoke test on the programs inside |
+
+## Sign on your own Mac
+
+2026-12-09 · owner request (relayed by the orchestrator; kept outside Git): signing through GitHub, an environment plus six secrets, is too much to set up. This is the way to a signed release that needs only your Mac. Nothing here needs a GitHub secret, and no secret is ever read, printed or written by the script. The GitHub route (section 2) stays documented as an optional, later way. Evidence: the script's own test passes with fake signing tools [measured, one Mac]; a real signature, a real notarization and the first open on another Mac have **not** been seen [unverified on a real Mac].
+
+**You need two things on this Mac**, both made once ([checklist](release/owner-signing-checklist.md), Parts 1, 3 and 4):
+
+- the **Developer ID Application** certificate with its private key in your login keychain. Check: `security find-identity -v -p codesigning` shows one line starting `Developer ID Application:`.
+- an App Store Connect **API key**, stored in your keychain under the name `tadpole-notary` (command 1).
+
+**The three commands**
+
+1. **Once:** store the notary credential. Use your own key file path, Key ID and Issuer ID; Apple checks them before they are saved, and the key file is read by Apple's tool only.
+
+   ```sh
+   xcrun notarytool store-credentials "tadpole-notary" --key /path/to/AuthKey_KEYID.p8 --key-id KEYID --issuer ISSUER-UUID
+   ```
+
+2. **Release day:** from a clean checkout of the release tag (the tag has to be on GitHub already: tagging and pushing it is your own step, `git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1`), run the script. `--dry-run` first is free: it checks everything, prints the plan and changes nothing.
+
+   ```sh
+   git checkout v0.1.0-alpha.1
+   scripts/release-local.sh --dry-run
+   scripts/release-local.sh --publish-draft
+   ```
+
+3. **Check the draft:** the release is only a **draft** pre-release, so nobody can see it yet.
+
+   ```sh
+   gh release list --limit 3                                      # the new entry shows Draft and Pre-release [the wording of this list is unverified]
+   (cd dist && shasum -a 256 -c SHA256SUMS && xcrun stapler validate Tadpole-*.dmg)
+   ```
+
+   Then open the Releases page, open the draft, read the notes, keep **Set as a pre-release** ticked and click **Publish release** only when you are happy. That click is the only thing that makes it public, and the script never makes it. Run the clean-account walkthrough ([#351](https://github.com/dills122/tadpole/issues/351)) on the downloaded image before telling testers.
+
+Pushing the tag also starts the GitHub **Release** workflow. If you have not set up its environment and secrets (the optional route), its `sign` job stops with "These secrets are missing" and nothing is signed or published; that red run is expected. If you ever turn the GitHub route on, do the environment steps of checklist Part 6 first.
+
+**What the script checks first** (it lists everything that is wrong at once, in plain words, with the fix, and changes nothing until all of it is right): this is a Mac with the needed tools; exactly one `Developer ID Application` identity is in the keychain (zero or several is refused unless you pass `--identity "<full name>"` or set `TADPOLE_SIGN_IDENTITY`); `xcrun notarytool history --keychain-profile tadpole-notary` works; the Git checkout is clean and is on a tag (a build of `main` is allowed for your own testing and says it is not a release; it refuses `--publish-draft`); the version comes from the tag through `scripts/set-version.sh`; at least 5 GB are free; no `~/.tadpole/` folder is on `PATH`.
+
+**What it does**, with the scripts you already know: sets the version, one release build, `scripts/make-app-bundle.sh` (programs first, then the app, hardened runtime, secure timestamp), `scripts/notarize.sh` on the app, `scripts/make-dmg.sh`, `scripts/notarize.sh` on the image, `scripts/make-sbom.sh`, `SHA256SUMS`, then `stapler validate`, `spctl` and `scripts/verify-release.sh`. It puts the development version back, leaves everything in `dist/` and ends with a short summary of what was made and what passed. `--out DIR` puts the files elsewhere.
+
+**What it never does:** read or print a secret (the signing key stays in your keychain and the notary credential in its profile), turn on command tracing, make or push a tag, publish a release (only a draft; every release command carries `--draft`), or change a setting outside this checkout and `dist/`.
 
 ## 1. Rehearse without any secret (a manual run)
 
@@ -27,9 +70,11 @@ This builds an **unsigned** image and keeps it as a workflow artifact. It does n
 
 The same steps run on a tag too, so a tag run also leaves an `unsigned-image` artifact; only the signed files are ever attached to a release.
 
-## 2. Release day (the signed route)
+## 2. Release day on GitHub (optional, later)
 
-One-time setup first: [owner signing checklist](release/owner-signing-checklist.md), Parts 1 to 6. The first alpha is not published before that is done.
+**This is the optional route.** The easy way is [Sign on your own Mac](#sign-on-your-own-mac), which needs none of the GitHub setup below. Use this route only if you later want GitHub to sign for you. The first alpha is not published unsigned on either route.
+
+One-time setup first: [owner signing checklist](release/owner-signing-checklist.md), Parts 1 to 6 (Part 6 is the GitHub environment and the six secrets).
 
 1. Merge the release changes and confirm CI on `main` is green.
 2. Tag `main` and push the tag (a worker or the orchestrator never pushes a release tag; this is the owner's step):
@@ -62,7 +107,7 @@ How the workflow keeps them out of logs: only the steps that need a secret recei
 
 ## 3. Signing and notarizing by hand
 
-This route needs no GitHub secrets. Use it for a first rehearsal with your own credentials, or if the workflow is unavailable. Either credential works with a keychain profile (checklist Part 4): an API key (`xcrun notarytool store-credentials "tadpole-notary" --key … --key-id … --issuer …`) or an app-specific password (`xcrun notarytool store-credentials "tadpole-notary" --apple-id … --team-id …`, which asks for the password at a prompt).
+This route needs no GitHub secrets. **`scripts/release-local.sh` ([Sign on your own Mac](#sign-on-your-own-mac)) runs exactly these steps for you, with checks first;** the commands below are the same steps written out, for a first rehearsal or if you want to run them one at a time. Either credential works with a keychain profile (checklist Part 4): an API key (`xcrun notarytool store-credentials "tadpole-notary" --key … --key-id … --issuer …`) or an app-specific password (`xcrun notarytool store-credentials "tadpole-notary" --apple-id … --team-id …`, which asks for the password at a prompt).
 
 From a clean checkout of the tag, on your Mac:
 
@@ -158,5 +203,6 @@ scripts/verify-release.sh Tadpole-<version>.dmg
 
 - [measured, 2026-12-09, one Mac] The unsigned path end to end on a scratch folder: version set from a tag, one release build (about 26 seconds of compiling, programs only), bundle and image built, and `verify-release.sh` printed PASS for checksum, mount, layout, version and signature, SKIP for the Developer ID checks, and PASS for the smoke test once the live shim folder was kept off the search path (with it on the path, 4 of 73 smoke steps failed, which is why `verify-release.sh` now leaves it out).
 - [measured] Each script's own test (`scripts/test-set-version.sh`, `test-make-app-bundle.sh`, `test-make-dmg.sh`, `test-notarize.sh`, `test-verify-release.sh`) passes, using fake `codesign`, `xcrun`, `spctl` and `stapler`; no certificate and no network.
-- [unverified] A real Developer ID signature, a real notarization, stapling, `spctl` acceptance, the first-open experience on another Mac, and the workflow's `sign` and `publish` jobs. They cannot run until the owner has added the six secrets and the environment. The first real tag run is the test; read its log once.
+- [measured, 2026-12-09, one Mac] `scripts/test-release-local.sh` (fake `codesign`, `xcrun`, `spctl`, `security`, `cargo` and `gh`, a throwaway repository, a scratch `HOME`) passes: it refuses several identities, no identity, no working profile, a dirty tree, a shim folder on `PATH`, low free space and a build off a tag with `--publish-draft`; `--dry-run` changes nothing; a full run leaves the image, `SHA256SUMS` and the bill of materials; a canary secret in the environment never reaches the output or `dist/`; the only release command carries `--draft`.
+- [unverified] A real Developer ID signature, a real notarization, stapling, `spctl` acceptance, the first-open experience on another Mac, and the workflow's `sign` and `publish` jobs. The GitHub jobs cannot run until the owner has added the six secrets and the environment, and the sign-on-your-own-mac run needs the owner's keychain and Apple credentials; neither has been run. The first real run is the test; read its output once. Also unverified for `scripts/release-local.sh`: the exact text `security find-identity` prints on the owner's Mac, and `gh release create --verify-tag` against the real repository.
 - [measured, 2026-12-09] The manual run on a free `macos-latest` runner (run 48252199086, branch `main`, no secrets): `verify` and `build` succeeded, `sign` and `publish` were skipped as designed, and the `unsigned-image` artifact (about 5.6 MB) was kept. The whole run took 2 minutes 24 seconds: about 39 seconds for the release build and about 65 seconds for the app, image and Swift build. `verify-release.sh` printed PASS for checksum, mount, layout, version, signature and the smoke test, and SKIP for the Developer ID checks. The version text on that run was `0.0.0+<short hash>`, as designed for a build that is not on a tag.
