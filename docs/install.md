@@ -202,6 +202,12 @@ Launchers (who ran `git worktree add`):
   A launcher stays `missed` until Tadpole sees it use the shim.
 ```
 
+`missed` here means "not seen in the last 7 days", not "bypassed": a launcher that has not run `git worktree add` since the shim was installed also reads `missed`.
+
+**Codex desktop and other apps started from the Dock** [measured on 2026-12-09: a Dock-started app showed `PATH=/usr/bin:/bin:/usr/sbin:/sbin`; a Codex relaunch has not been run, [unverified] on a real Mac]. They do not see `~/.tadpole/shimbin`, so their Git is the real one and the launcher stays `missed`. To bring one in, quit it and start it again with the shim first on its `PATH` and its name set, for example `open --env PATH="$HOME/.tadpole/shimbin:/usr/bin:/bin:/usr/sbin:/sbin" --env TADPOLE_LAUNCHER=codex_desktop -a <app>`. The name matters: Tadpole cannot tell a Codex desktop process from any other node or Electron program by its parent process alone. Tadpole changes neither the app nor your login settings; the relaunch is yours to do.
+
+**Claude Code** is named by its program name. Claude Code installs as `~/.local/share/claude/versions/<version>` behind a `claude` link, and the shim reads that resolved name [measured: live process paths on 2026-12-09]. Shims built before this change record the version number instead, so `claude_cli` stays `missed`; reinstall the shim (`tadpole shim install`) to pick up the fix. Git calls that Claude Code makes through its shell are named `plain_terminal`; `claude_cli` turns `managed` when Claude Code itself runs `git worktree add`, for example `claude --worktree <name>`.
+
 `missed` means plain Git made the worktree in an enrolled repository, because the shim was not in the way or the request used a form Tadpole leaves to Git (for example `-q`). `tadpole pause` is the off switch for new worktrees: they use plain Git until `tadpole resume` [measured]:
 
 ```
