@@ -849,7 +849,9 @@ fn a_look_that_fails_drops_the_old_look_and_says_so() {
     let server = sb
         .server()
         .with_removal_env(env)
-        .with_look_wait(std::time::Duration::ZERO);
+        .with_look_wait(std::time::Duration::ZERO)
+        // This test is about the retry itself, so it asks for one at once.
+        .with_failed_look_retry(std::time::Duration::ZERO);
     let id = ok(&server, "repos.enroll", json!({"path": s(&main)}))["repo"]["id"]
         .as_str()
         .unwrap()

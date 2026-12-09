@@ -122,6 +122,10 @@ pub(super) struct RemovalState {
     /// The classifications `worktrees.list` showed lately, by worktree path. See
     /// [`Server::classify_into`].
     glances: Arc<Mutex<HashMap<PathBuf, Glance>>>,
+    /// When a look at a worktree last failed (Git did not list it, say), by path. Kept as
+    /// long as a good look is, so a worktree nobody can look at is not queued and waited
+    /// for again on every call.
+    failed: Arc<Mutex<HashMap<PathBuf, Instant>>>,
     /// What a list last showed for each worktree, so the worker announces a look only when
     /// it changes what somebody was shown.
     served: Arc<Mutex<HashMap<PathBuf, Value>>>,
@@ -133,6 +137,8 @@ pub(super) struct RemovalState {
     /// have never been made. Longer than that, the rows show "not looked at yet" and the
     /// worker's `events.worktreeChanged` fills them in.
     wait: Duration,
+    /// How long after a failed look the next one is not started (see `failed`).
+    retry_failed: Duration,
 }
 
 impl Default for RemovalState {
@@ -141,9 +147,11 @@ impl Default for RemovalState {
             env: RemovalEnv::default(),
             kept: Mutex::default(),
             glances: Arc::default(),
+            failed: Arc::default(),
             served: Arc::default(),
             looks: Arc::default(),
             settled: Arc::default(),
+            retry_failed: FAILED_LOOK_RETRY,
             // Tests drive small repositories and want each first call to be complete, so
             // they wait long; the daemon waits a second (owner bug report 2026-12-08).
             wait: if cfg!(test) {
@@ -197,6 +205,12 @@ pub(super) enum Look {
 /// a screen. Short, so a label is never old news; removal and cleanup never use it.
 const GLANCE_TTL: Duration = Duration::from_secs(30);
 
+/// How long after a look failed the next one is left alone. A failure (Git does not list the
+/// path, as for a volume that is not mounted) is kept for this long, so a screen that
+/// refreshes at every event does not start a failing Git call each time, and no call
+/// waits for one. Short, so a worktree that comes back is looked at soon.
+const FAILED_LOOK_RETRY: Duration = Duration::from_secs(10);
+
 /// One look at a worktree, kept for [`GLANCE_TTL`].
 #[derive(Clone)]
 pub(super) struct Glance {
@@ -238,6 +252,13 @@ impl RemovalState {
             env,
             ..Self::default()
         }
+    }
+
+    /// How long a failed look is left alone before the next one (tests).
+    #[cfg(test)]
+    pub(super) fn with_failed_retry(mut self, after: Duration) -> Self {
+        self.retry_failed = after;
+        self
     }
 
     /// How long a call waits for looks never made before (tests).
@@ -650,6 +671,7 @@ pub(super) struct LookWorker {
     repo: String,
     env: RemovalEnv,
     glances: Arc<Mutex<HashMap<PathBuf, Glance>>>,
+    failed: Arc<Mutex<HashMap<PathBuf, Instant>>>,
     served: Arc<Mutex<HashMap<PathBuf, Value>>>,
     looks: Arc<Mutex<Looks>>,
     settled: Arc<(Mutex<u64>, Condvar)>,
@@ -696,9 +718,13 @@ impl LookWorker {
                 .get(&job.w.path)
                 .is_some_and(|was| *was != shown(kind, after.as_ref()));
             match after {
-                Some(g) => store_glance(&self.glances, &job.w.path, g),
+                Some(g) => {
+                    lock(&self.failed).remove(&job.w.path);
+                    store_glance(&self.glances, &job.w.path, g);
+                }
                 None => {
                     lock(&self.glances).remove(&job.w.path);
+                    lock(&self.failed).insert(job.w.path.clone(), Instant::now());
                 }
             }
             changed
@@ -945,6 +971,7 @@ impl Server {
         }
         let Look::Cached { wait_until } = how else {
             let glance = take_look(&self.removal.env, repo, w, settings, now)?;
+            lock(&self.removal.failed).remove(&w.path);
             store_glance(&self.removal.glances, &w.path, glance.clone());
             return Some(glance);
         };
@@ -975,6 +1002,17 @@ impl Server {
         if current.as_ref().is_some_and(is_current) {
             return serve();
         }
+        // A look that failed lately is not waited for and not repeated yet: the row says
+        // "not looked at", and the retry after the cache time runs in the background.
+        let failed_at = lock(&self.removal.failed).get(&w.path).copied();
+        if current.is_none() {
+            if let Some(at) = failed_at {
+                if at.elapsed() >= self.removal.retry_failed {
+                    self.queue_look(repo, w, settings);
+                }
+                return serve();
+            }
+        }
         self.queue_look(repo, w, settings);
         if current.is_some() {
             return serve(); // stale, and being refreshed
@@ -1001,11 +1039,18 @@ impl Server {
         }
     }
 
+    /// How many background looks have finished, whatever their outcome. For tests.
+    #[cfg(test)]
+    pub(super) fn looks_finished(&self) -> u64 {
+        *lock(&self.removal.settled.0)
+    }
+
     pub(super) fn look_worker(&self, repo: &RepoId) -> LookWorker {
         LookWorker {
             repo: repo.as_str().to_owned(),
             env: self.removal.env.clone(),
             glances: Arc::clone(&self.removal.glances),
+            failed: Arc::clone(&self.removal.failed),
             served: Arc::clone(&self.removal.served),
             looks: Arc::clone(&self.removal.looks),
             settled: Arc::clone(&self.removal.settled),

@@ -763,6 +763,15 @@ impl Server {
         self
     }
 
+    /// How long a failed look is left alone before the next one starts (default ten
+    /// seconds). Tests that model a failure followed by a retry ask for none.
+    #[must_use]
+    #[cfg(test)]
+    pub fn with_failed_look_retry(mut self, after: std::time::Duration) -> Self {
+        self.removal = std::mem::take(&mut self.removal).with_failed_retry(after);
+        self
+    }
+
     /// Keep the read-only dates file at `path` up to date (see `install_epoch::export`).
     #[must_use]
     pub fn with_epochs_file(mut self, path: PathBuf) -> Self {
