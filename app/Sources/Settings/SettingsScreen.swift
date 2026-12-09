@@ -25,7 +25,7 @@ public struct SettingsScreen: View {
             }
             if model.hasLoaded {
                 SettingsContentView(
-                    presentation: model.presentation, saved: model.saved,
+                    presentation: model.presentation, saved: model.saved, isSaving: model.isSaving,
                     onResume: onResume, onStartAtLogin: { on in Task { await model.setStartAtLogin(on) } },
                     onInactivityDays: { d in Task { await model.setInactivityDays(d) } },
                     onMode: { m in Task { await model.setLowSpaceMode(m) } },
@@ -48,6 +48,8 @@ public struct SettingsContentView: View {
 
     let presentation: SettingsPresentation
     let saved: SettingsField?
+    /// A change is on its way to the service. The stepper waits: a click made now would be dropped.
+    let isSaving: Bool
     let onResume: (String) -> Void
     let onStartAtLogin: (Bool) -> Void
     let onInactivityDays: (Int) -> Void
@@ -59,13 +61,14 @@ public struct SettingsContentView: View {
     @State private var minimumText: [String: String] = [:]
 
     public init(
-        presentation: SettingsPresentation, saved: SettingsField? = nil,
+        presentation: SettingsPresentation, saved: SettingsField? = nil, isSaving: Bool = false,
         onResume: @escaping (String) -> Void = { _ in }, onStartAtLogin: @escaping (Bool) -> Void = { _ in },
         onInactivityDays: @escaping (Int) -> Void = { _ in }, onMode: @escaping (LowSpaceMode) -> Void = { _ in },
         onMinimum: @escaping (String, Int?) -> Void = { _, _ in }
     ) {
         self.presentation = presentation
         self.saved = saved
+        self.isSaving = isSaving
         self.onResume = onResume
         self.onStartAtLogin = onStartAtLogin
         self.onInactivityDays = onInactivityDays
@@ -120,6 +123,7 @@ public struct SettingsContentView: View {
                     Stepper(
                         "Flag a worktree as idle after \(days) day\(days == 1 ? "" : "s")",
                         value: Binding(get: { days }, set: { onInactivityDays($0) }), in: 1...3650)
+                        .disabled(isSaving)
                     savedMark(.inactivityDays)
                     Spacer(minLength: 0)
                 }
