@@ -86,7 +86,7 @@ public struct SettingsContentView: View {
             Divider()
             startup
             Divider()
-            section("Git shim", presentation.shimText + " " + SettingsPresentation.shimCaveat)
+            section("Git shim", presentation.shimText)
             if presentation.isServiceDown {
                 Divider()
                 section("Tadpole service", ServiceGuidance.start + " " + ServiceGuidance.stop)
