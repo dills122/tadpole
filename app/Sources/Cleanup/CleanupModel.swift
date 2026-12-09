@@ -96,18 +96,7 @@ enum CleanupWording {
     static let noiseFloorBytes = 64 * 1024 * 1024
 
     static func line(_ r: RemovalResult) -> String {
-        "\(r.path): \(r.status.rawValue). \(reason(r.reason))"
-    }
-
-    static func reason(_ r: RemovalReason?) -> String {
-        switch r {
-        case .protected?: return "It is the main checkout or is locked."
-        case .busy?: return "A program is using it."
-        case .changed?: return "It changed since it was reviewed. Review it again."
-        case .unavailable?: return "It could not be reached."
-        case .gitRefused?: return "Git refused to remove it."
-        case .error?, nil: return "Something went wrong."
-        }
+        "\(r.path): \(r.status.rawValue). \(RepoActionWording.removalReason(r.reason))"
     }
 
     static func outcome(_ r: CleanupRemoveResult) -> RepoActionOutcome {

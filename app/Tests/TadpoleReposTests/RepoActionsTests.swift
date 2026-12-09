@@ -227,3 +227,22 @@ final class RepoActionsTests: XCTestCase {
         }
     }
 }
+
+/// Characterization of the shared removal sentences. The three removal screens (remove, force
+/// remove, cleanup) used to carry identical private copies; the wording must not drift.
+final class RemovalReasonWordingTests: XCTestCase {
+    func testEveryReasonKeepsItsSentence() {
+        let expected: [(RemovalReason?, String)] = [
+            (.protected, "It is the main checkout or is locked."),
+            (.busy, "A program is using it."),
+            (.changed, "It changed since it was reviewed. Review it again."),
+            (.unavailable, "It could not be reached."),
+            (.gitRefused, "Git refused to remove it."),
+            (.error, "Something went wrong."),
+            (nil, "Something went wrong."),
+        ]
+        for (reason, text) in expected {
+            XCTAssertEqual(RepoActionWording.removalReason(reason), text)
+        }
+    }
+}

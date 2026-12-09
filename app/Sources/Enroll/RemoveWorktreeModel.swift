@@ -170,14 +170,7 @@ public final class RemoveWorktreeModel {
     /// not parse, or it is in the future.
     private func idleMinutes(_ w: Worktree?) -> Int? {
         guard let seen = w?.activity.lastObserved else { return nil }
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        var date = f.date(from: seen)
-        if date == nil {
-            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            date = f.date(from: seen)
-        }
-        guard let date else { return nil }
+        guard let date = PlainWords.date(seen) else { return nil }
         let minutes = Int(now().timeIntervalSince(date) / 60)
         return minutes >= 1 ? minutes : nil
     }
@@ -209,20 +202,9 @@ public final class RemoveWorktreeModel {
         case .removed:
             return .done("\(path) was removed.")
         case .skipped:
-            return .failed("\(path) was not removed. \(reasonText(result.reason)) Nothing was deleted.")
+            return .failed("\(path) was not removed. \(RepoActionWording.removalReason(result.reason)) Nothing was deleted.")
         case .failed:
-            return .failed("Removing \(path) failed. \(reasonText(result.reason)) Check the folder before trying again.")
-        }
-    }
-
-    static func reasonText(_ r: RemovalReason?) -> String {
-        switch r {
-        case .protected?: return "It is the main checkout or is locked."
-        case .busy?: return "A program is using it."
-        case .changed?: return "It changed since it was reviewed. Review it again."
-        case .unavailable?: return "It could not be reached."
-        case .gitRefused?: return "Git refused to remove it."
-        case .error?, nil: return "Something went wrong."
+            return .failed("Removing \(path) failed. \(RepoActionWording.removalReason(result.reason)) Check the folder before trying again.")
         }
     }
 

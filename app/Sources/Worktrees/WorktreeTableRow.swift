@@ -158,11 +158,6 @@ public struct WorktreeTableRow: Equatable, Identifiable, Sendable {
     }
 
     static func date(_ iso: String?) -> Date? {
-        guard let iso else { return nil }
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime]
-        if let d = parser.date(from: iso) { return d }
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return parser.date(from: iso)
+        iso.flatMap(PlainWords.date)
     }
 }

@@ -144,20 +144,9 @@ public final class ForceRemoveModel {
         case .removed:
             return .done("\(path) was force removed. Its branch was kept.")
         case .skipped:
-            return .failed("\(path) was not removed. \(reasonText(r.reason)) Nothing was deleted.")
+            return .failed("\(path) was not removed. \(RepoActionWording.removalReason(r.reason)) Nothing was deleted.")
         case .failed:
-            return .failed("Removing \(path) failed. \(reasonText(r.reason)) Check the folder before trying again.")
-        }
-    }
-
-    static func reasonText(_ r: RemovalReason?) -> String {
-        switch r {
-        case .protected?: return "It is the main checkout or is locked."
-        case .busy?: return "A program is using it."
-        case .changed?: return "It changed since it was reviewed. Review it again."
-        case .unavailable?: return "It could not be reached."
-        case .gitRefused?: return "Git refused to remove it."
-        case .error?, nil: return "Something went wrong."
+            return .failed("Removing \(path) failed. \(RepoActionWording.removalReason(r.reason)) Check the folder before trying again.")
         }
     }
 

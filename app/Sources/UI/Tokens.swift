@@ -100,7 +100,6 @@ public enum UIType {
 }
 
 public extension View {
-    func uiFont(_ role: UIType.Role) -> some View { font(UIType.font(role)) }
     /// Digits of equal width, so sizes and counts line up in columns.
     func uiNumeric() -> some View { monospacedDigit() }
 }
