@@ -78,6 +78,37 @@ final class ScannerTests: XCTestCase {
         XCTAssertNil(b.stats, "never reached: no numbers, not zeros")
     }
 
+    /// #313: a stopped walk ends early and says so, like a walk that ran out of budget.
+    func testACancelledWalkStopsAtOnceAndIsNotComplete() throws {
+        for i in 0..<20 { try write("a/f\(i)", bytes: 10) }
+        let scan = FileSystemIgnoredScanner.scanSync(
+            worktreePath: root.path, lister: Lister(paths: ["a/"]), limits: ScanLimits(), isCancelled: { true })
+        XCTAssertFalse(scan.isComplete)
+        let a = try XCTUnwrap(scan.directories.first { $0.name == "a" }?.stats)
+        XCTAssertTrue(a.truncated)
+        XCTAssertLessThan(a.files, 20)
+    }
+
+    func testCancellingTheTaskStopsTheAsyncScan() async throws {
+        for i in 0..<20 { try write("a/f\(i)", bytes: 10) }
+        let scanner = FileSystemIgnoredScanner(lister: Lister(paths: ["a/"]), homePath: root.path)
+        let path = root.path
+        let task = Task { () -> IgnoredScan in
+            while !Task.isCancelled { await Task.yield() }
+            return await scanner.scan(worktreePath: path)
+        }
+        task.cancel()
+        let scan = await task.value
+        XCTAssertFalse(scan.isComplete, "a scan started after Stop reads nothing")
+    }
+
+    func testAnUncancelledWalkIsStillComplete() throws {
+        for i in 0..<20 { try write("a/f\(i)", bytes: 10) }
+        let scan = FileSystemIgnoredScanner.scanSync(
+            worktreePath: root.path, lister: Lister(paths: ["a/"]), limits: ScanLimits(), isCancelled: { false })
+        XCTAssertTrue(scan.isComplete)
+    }
+
     func testListerFailureIsReportedAsUnavailable() {
         let scan = FileSystemIgnoredScanner.scanSync(
             worktreePath: root.path, lister: Lister(paths: [], fail: "not a git repository"), limits: ScanLimits())

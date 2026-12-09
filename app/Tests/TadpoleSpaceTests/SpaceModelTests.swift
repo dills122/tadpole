@@ -144,6 +144,66 @@ final class FlakySource: SpaceSource, @unchecked Sendable {
     }
 }
 
+/// Runs until it is cancelled, so a test can stop it without waiting on the clock.
+struct UntilCancelledScanner: IgnoredScanner {
+    let log: ScanLog
+    func scan(worktreePath: String) async -> IgnoredScan {
+        await log.add(worktreePath)
+        while !Task.isCancelled { await Task.yield() }
+        return IgnoredScan(directories: [], looseFiles: nil, packageManagers: [])
+    }
+}
+
+/// #313: Stop ends a running scan and keeps nothing from it.
+@MainActor
+final class StopScanTests: XCTestCase {
+    func waitUntilScanning(_ m: SpaceModel) async {
+        for _ in 0..<10_000 where !m.presentation.canStop { await Task.yield() }
+    }
+
+    func testStopEndsTheRunningScanAndKeepsNoNumbers() async throws {
+        let ws = try worktrees(space: ["shared_bytes": 1, "private_bytes": 2, "estimated_reclaimable_bytes": 0])
+        let m = SpaceModel(repoId: "r", source: FakeSource(list: ws), scanner: UntilCancelledScanner(log: ScanLog()))
+        await m.refresh()
+        XCTAssertFalse(m.presentation.canStop, "nothing to stop before a scan")
+        let running = Task { await m.scan(worktreeId: ws[0].id) }
+        await waitUntilScanning(m)
+        XCTAssertTrue(m.presentation.canStop)
+        m.stopScans()
+        XCTAssertFalse(m.presentation.canStop)
+        XCTAssertEqual(m.presentation.sections.first { $0.id == ws[0].id }?.scanText, "Ignored folders not scanned yet")
+        await running.value
+        XCTAssertEqual(m.presentation.sections.first { $0.id == ws[0].id }?.scanText, "Ignored folders not scanned yet",
+                       "the stopped scan's answer is dropped, not shown as done")
+        XCTAssertTrue(m.presentation.sections.allSatisfy(\.canScan), "the worktree can be scanned again")
+    }
+
+    func testStopAlsoEndsScanAllBeforeTheNextWorktree() async throws {
+        let ws = try worktrees(spaces: [["shared_bytes": 1, "private_bytes": 2, "estimated_reclaimable_bytes": 0],
+                                         ["shared_bytes": 1, "private_bytes": 3, "estimated_reclaimable_bytes": 0]])
+        let log = ScanLog()
+        let m = SpaceModel(repoId: "r", source: FakeSource(list: ws), scanner: UntilCancelledScanner(log: log))
+        await m.refresh()
+        let all = Task { await m.scanAll() }
+        await waitUntilScanning(m)
+        m.stopScans()
+        await all.value
+        let count = await log.paths.count
+        XCTAssertEqual(count, 1, "the second worktree is never started")
+        XCTAssertFalse(m.presentation.canStop)
+        XCTAssertTrue(m.presentation.sections.allSatisfy { $0.scanText == "Ignored folders not scanned yet" })
+    }
+
+    func testStopWithNothingRunningChangesNothing() async throws {
+        let ws = try worktrees(space: ["shared_bytes": 1, "private_bytes": 2, "estimated_reclaimable_bytes": 0])
+        let m = SpaceModel(repoId: "r", source: FakeSource(list: ws), scanner: UntilCancelledScanner(log: ScanLog()))
+        await m.refresh()
+        let before = m.presentation
+        m.stopScans()
+        XCTAssertEqual(m.presentation, before)
+    }
+}
+
 /// UI-6: "Scan all" walks each present worktree once, one after the other, and never one that is gone.
 @MainActor
 final class ScanAllTests: XCTestCase {

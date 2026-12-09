@@ -13,7 +13,8 @@ public struct SpaceView: View {
             presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError,
             isFromLastTime: model.isFromLastTime,
             onScan: { id in Task { await model.scan(worktreeId: id) } },
-            onScanAll: { Task { await model.scanAll() } })
+            onScanAll: { Task { await model.scanAll() } },
+            onStop: { model.stopScans() })
     }
 }
 
@@ -33,12 +34,14 @@ public struct SpaceContentView: View {
     let isFromLastTime: Bool
     let onScan: (String) -> Void
     let onScanAll: () -> Void
+    let onStop: () -> Void
     @State private var showsNotice = false
     @State private var expanded: Set<String> = []
 
     public init(
         presentation: SpacePresentation, hasLoaded: Bool = true, loadError: String? = nil, isFromLastTime: Bool = false,
-        onScan: @escaping (String) -> Void = { _ in }, onScanAll: @escaping () -> Void = {}
+        onScan: @escaping (String) -> Void = { _ in }, onScanAll: @escaping () -> Void = {},
+        onStop: @escaping () -> Void = {}
     ) {
         self.presentation = presentation
         self.hasLoaded = hasLoaded
@@ -46,6 +49,7 @@ public struct SpaceContentView: View {
         self.isFromLastTime = isFromLastTime
         self.onScan = onScan
         self.onScanAll = onScanAll
+        self.onStop = onStop
     }
 
     public var body: some View {
@@ -101,6 +105,10 @@ public struct SpaceContentView: View {
             Button("Scan all") { onScanAll() }
                 .disabled(!presentation.canScanAll)
                 .help("Measure the folders Git ignores in every worktree, one after the other. Changes no file.")
+            Button("Stop") { onStop() }
+                .disabled(!presentation.canStop)
+                .accessibilityLabel("Stop scanning ignored folders")
+                .help("Stop the scan. Nothing from a stopped scan is kept; changes no file.")
         }
     }
 
