@@ -68,6 +68,14 @@ public final class SpaceModel {
         rebuild()
     }
 
+    /// Scans every worktree that can be scanned, one after the other. The walk reads the disk and
+    /// changes nothing, so it is bounded to one at a time.
+    public func scanAll() async {
+        for section in presentation.sections where section.canScan {
+            await scan(worktreeId: section.id)
+        }
+    }
+
     private func rebuild() {
         presentation = SpacePresentation.make(worktrees: worktrees, scans: scans)
     }

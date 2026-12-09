@@ -143,3 +143,22 @@ final class FlakySource: SpaceSource, @unchecked Sendable {
         return list
     }
 }
+
+/// UI-6: "Scan all" walks each present worktree once, one after the other, and never one that is gone.
+@MainActor
+final class ScanAllTests: XCTestCase {
+    func testScanAllScansEveryPresentWorktreeOnceAndSkipsOthers() async throws {
+        var ws = try worktrees(spaces: [["shared_bytes": 1, "private_bytes": 2, "estimated_reclaimable_bytes": 0],
+                                         ["shared_bytes": 1, "private_bytes": 3, "estimated_reclaimable_bytes": 0]])
+        ws.append(contentsOf: try worktrees(space: ["shared_bytes": 1, "private_bytes": 1, "estimated_reclaimable_bytes": 0], presence: "missing").prefix(1))
+        let log = ScanLog()
+        let scan = IgnoredScan(directories: [], looseFiles: nil, packageManagers: [])
+        let m = SpaceModel(repoId: "r", source: FakeSource(list: ws), scanner: FakeScanner(log: log, result: scan))
+        await m.refresh()
+        await m.scanAll()
+        let paths = await log.paths
+        XCTAssertEqual(paths.count, 2, "the missing folder is not scanned")
+        XCTAssertTrue(m.presentation.sections.filter(\.canScan).isEmpty == false, "scanned rows can be scanned again")
+        XCTAssertEqual(m.presentation.sections.filter { $0.foldersText == "Nothing ignored by Git" }.count, 2)
+    }
+}

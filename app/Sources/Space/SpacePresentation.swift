@@ -45,10 +45,35 @@ public struct SpacePresentation: Equatable, Sendable {
         /// BO-6: the Cargo warning and the per-ecosystem advice, text and a docs link each.
         public let buildAdvice: [BuildAdviceItem]
         public let canScan: Bool
+        /// The table's columns (docs/design/app-ui.md 4.6.4). Private bytes sort the table; an unmeasured
+        /// row says so in words and has an empty bar.
+        public let isMeasured: Bool
+        public let privateBytes: Int
+        public let privateText: String
+        public let sharedText: String
+        public let reclaimableText: String
+        /// The ignored-folders column: not scanned, scanning, or the largest folder named.
+        public let foldersText: String
+        /// 0 to 1, scaled to the largest row (`barFraction(bytes:largest:)`). A picture only.
+        public internal(set) var barFraction: Double
     }
 
     public let notice: [String]
     public let sections: [Section]
+    /// Whether "Scan all" has anything to scan.
+    public var canScanAll: Bool { sections.contains(where: \.canScan) }
+
+    /// Shown under the table and in the (i) popover, not part of `noticeLines`. The owner's decision of
+    /// 2026-12-08 on issue #210: the real-snapshot check has not run, so "freed" is not promised.
+    public static let snapshotCaveat =
+        "On a Mac with Time Machine local snapshots, the space actually freed by a removal can be lower than these numbers."
+
+    /// How long a bar is, 0 to 1, against the largest row. Zero, negative and "no largest" are empty;
+    /// a number is never above full.
+    public static func barFraction(bytes: Int, largest: Int) -> Double {
+        guard bytes > 0, largest > 0 else { return 0 }
+        return min(1, Double(bytes) / Double(largest))
+    }
 
     public static let noticeLines = [
         "Logical size is the sum of file sizes. It counts bytes shared with other worktrees in full.",
@@ -60,9 +85,16 @@ public struct SpacePresentation: Equatable, Sendable {
     public static func make(
         worktrees: [Worktree], scans: [String: ScanState], advice settings: BuildAdviceSettings = .shipped
     ) -> SpacePresentation {
-        SpacePresentation(
+        // Largest private bytes first, unmeasured last; the stable sort keeps the service's order on ties.
+        let sorted = worktrees.map { section($0, scans[$0.id] ?? .notScanned, count: worktrees.count, settings) }
+            .enumerated().sorted { a, b in
+                a.element.privateBytes != b.element.privateBytes
+                    ? a.element.privateBytes > b.element.privateBytes : a.offset < b.offset
+            }.map(\.element)
+        let largest = sorted.map(\.privateBytes).max() ?? 0
+        return SpacePresentation(
             notice: noticeLines,
-            sections: worktrees.map { section($0, scans[$0.id] ?? .notScanned, count: worktrees.count, settings) })
+            sections: sorted.map { var r = $0; r.barFraction = barFraction(bytes: r.privateBytes, largest: largest); return r })
     }
 
     // MARK: Section
@@ -73,6 +105,8 @@ public struct SpacePresentation: Equatable, Sendable {
         let scan: IgnoredScan? = { if case .done(let s) = state { return s } else { return nil } }()
         let usable = scan?.unavailableReason == nil ? scan : nil
         let (blocked, canScanState) = scanability(w.presence, state)
+        let sp = w.space
+        let measured = !(sp.sharedBytes == 0 && sp.privateBytes == 0 && sp.estimatedReclaimableBytes == 0)
         return Section(
             id: w.id,
             title: w.branch ?? "detached at \(w.head.prefix(7))",
@@ -84,7 +118,31 @@ public struct SpacePresentation: Equatable, Sendable {
             looseFilesText: usable?.looseFiles.map(loose),
             advice: usable.map(advice) ?? [],
             buildAdvice: usable.map { BuildAdvice.items(evidence: $0.build, worktreeCount: count, settings: settings) } ?? [],
-            canScan: canScanState)
+            canScan: canScanState,
+            isMeasured: measured, privateBytes: measured ? w.space.privateBytes : 0,
+            privateText: measured ? ByteFormat.string(w.space.privateBytes) : "Space not measured",
+            sharedText: measured ? ByteFormat.string(w.space.sharedBytes) : "",
+            reclaimableText: measured ? "about \(ByteFormat.string(w.space.estimatedReclaimableBytes))" : "",
+            foldersText: blocked ?? foldersText(state),
+            barFraction: 0)
+    }
+
+    private static func foldersText(_ s: ScanState) -> String {
+        switch s {
+        case .notScanned: return "Ignored folders not scanned"
+        case .scanning: return "Scanning ignored folders…"
+        case .failed: return "Could not scan ignored folders"
+        case .done(let scan):
+            if scan.unavailableReason != nil { return "Git could not list ignored folders" }
+            let sized = scan.directories.compactMap { d in d.stats.map { (d.name, $0) } }
+                .sorted { $0.1.logicalBytes > $1.1.logicalBytes }
+            guard let (name, stats) = sized.first else {
+                return scan.directories.isEmpty ? "Nothing ignored by Git" : "Ignored folders not measured (scan limit reached)"
+            }
+            let more = scan.directories.count - 1
+            return "\(name) \(ByteFormat.string(stats.logicalBytes))" + (stats.truncated ? " (at least)" : "")
+                + (more > 0 ? ", \(more) more" : "")
+        }
     }
 
     private static func scanability(_ p: Presence, _ state: ScanState) -> (blocked: String?, can: Bool) {
