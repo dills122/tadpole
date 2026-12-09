@@ -10,15 +10,29 @@ import Foundation
 /// the last hint is never lost.
 @MainActor
 public final class RefreshCoalescer {
+    /// How the window is waited out. The real one sleeps; tests pass one they release by hand.
+    public typealias Sleeper = @MainActor (Duration) async -> Void
+
     private let delay: Duration
     private let action: @MainActor () async -> Void
+    private let sleeper: Sleeper
     private var task: Task<Void, Never>?
+    /// Tells a task that was cancelled from the one that replaced it.
+    private var generation = 0
     private var again = false
 
-    public init(delay: Duration = .milliseconds(150), action: @escaping @MainActor () async -> Void) {
+    public init(
+        delay: Duration = .milliseconds(150),
+        sleeper: @escaping Sleeper = { try? await Task.sleep(for: $0) },
+        action: @escaping @MainActor () async -> Void
+    ) {
         self.delay = delay
+        self.sleeper = sleeper
         self.action = action
     }
+
+    /// True when no read is running and no window is open.
+    public var isIdle: Bool { task == nil }
 
     /// Asks for a read. Returns at once.
     public func request() {
@@ -26,15 +40,17 @@ public final class RefreshCoalescer {
             again = true
             return
         }
+        generation += 1
+        let mine = generation
         task = Task { [weak self] in
             while let self, !Task.isCancelled {
                 self.again = false
                 await self.action()
                 // The window stays open after the read, whether or not a hint has arrived yet.
-                try? await Task.sleep(for: self.delay)
-                guard self.again else { break }
+                await self.sleeper(self.delay)
+                guard self.again, !Task.isCancelled else { break }
             }
-            self?.task = nil
+            if let self, self.generation == mine { self.task = nil }
         }
     }
 
@@ -43,5 +59,6 @@ public final class RefreshCoalescer {
         task?.cancel()
         task = nil
         again = false
+        generation += 1
     }
 }
