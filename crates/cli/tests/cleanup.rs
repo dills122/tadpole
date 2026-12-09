@@ -50,6 +50,25 @@ fn cleanup_lists_candidates_and_previews_but_removes_nothing() {
 }
 
 #[test]
+fn the_apply_hint_keeps_the_repository_the_dry_run_was_for() {
+    let d = Daemon::start();
+    let run = tadpole(&d.socket, &["cleanup", "acme-web"], None);
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    assert!(
+        run.stdout.contains("`tadpole cleanup --apply repo_a1b2c3`"),
+        "{}",
+        run.stdout
+    );
+    let d = Daemon::start();
+    let run = tadpole(&d.socket, &["cleanup"], None);
+    assert!(
+        run.stdout.contains("`tadpole cleanup --apply`"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
 fn cleanup_dry_run_flag_is_the_same_as_no_flag() {
     let d = Daemon::start();
     let run = tadpole(&d.socket, &["cleanup", "--dry-run", "acme-web"], None);
@@ -96,6 +115,20 @@ fn only_the_typed_phrase_confirms() {
         "the run removes exactly what the dry run said it would"
     );
     assert!(run.stdout.contains("Removed 1"), "{}", run.stdout);
+    // The candidate list and the dry run are on screen before the question is read, so the
+    // person confirms what they were shown (they go to standard error with the question).
+    let before_question = run.stderr.split("Type `remove 1`").next().unwrap();
+    for want in [
+        "wt_feat01",
+        "acme-web-worktrees/fix-login",
+        "A dry run would remove 1",
+    ] {
+        assert!(
+            before_question.contains(want),
+            "missing {want:?} before the question:\n{}",
+            run.stderr
+        );
+    }
     assert!(
         run.stdout.contains("wt_feat02"),
         "the skipped one is reported: {}",

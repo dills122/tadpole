@@ -542,8 +542,12 @@ pub fn cleanup(
     yes: bool,
     mut confirm: impl FnMut(&str, &str) -> Result<bool, CliError>,
 ) -> Result<Output, CliError> {
-    let params = match reference {
-        Some(_) => json!({ "repo_id": str_of(&resolve_repo(client, reference)?, "id") }),
+    let repo_id: Option<String> = match reference {
+        Some(_) => Some(str_of(&resolve_repo(client, reference)?, "id").to_string()),
+        None => None,
+    };
+    let params = match &repo_id {
+        Some(id) => json!({ "repo_id": id }),
         None => json!({}),
     };
     let listed = client.call("cleanup.candidates", params)?;
@@ -570,31 +574,47 @@ pub fn cleanup(
     text.push_str("\n\n");
     text.push_str(&render::cleanup_preview(&preview));
     let would = result_ids(&preview, "removed");
+    // The hint keeps the repository the list was for: a bare `--apply` would cover every
+    // enrolled repository.
+    let scope = match &repo_id {
+        Some(id) => format!(" {id}"),
+        None => String::new(),
+    };
     if !apply {
-        text.push_str("\nNothing was removed. To remove them, run `tadpole cleanup --apply`.");
+        text.push_str(&format!(
+            "\nNothing was removed. To remove them, run `tadpole cleanup --apply{scope}`."
+        ));
         return Ok(Output::ok(doc(Some(&preview), None, false), text));
     }
     if would.is_empty() {
         text.push_str("\nNothing would be removed, so nothing was changed.");
         return Ok(Output::ok(doc(Some(&preview), None, false), text));
     }
+    // What the person confirms is on screen with the question: the list and the dry run are
+    // part of it, and only the result follows once they answer.
+    let mut shown_before = false;
     if !yes {
         let n = would.len();
         let phrase = format!("remove {n}");
         let question = format!(
-            "\n{n} worktree{} will be removed. Their branches stay. Type `{phrase}` to confirm: ",
+            "\n{text}\n\n{n} worktree{} will be removed. Their branches stay. Type `{phrase}` to confirm: ",
             if n == 1 { "" } else { "s" }
         );
         if !confirm(&question, &phrase)? {
             text.push_str("\nNothing was changed.");
             return Ok(Output::ok(doc(Some(&preview), None, false), text));
         }
+        shown_before = true;
     }
     let result = client.call(
         "cleanup.remove",
         json!({ "worktree_ids": would, "dry_run": false }),
     )?;
-    text.push_str("\n\n");
+    if shown_before {
+        text.clear();
+    } else {
+        text.push_str("\n\n");
+    }
     text.push_str(&render::cleanup_result(&result));
     Ok(Output::ok(doc(Some(&preview), Some(&result), true), text))
 }
