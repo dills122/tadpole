@@ -5,8 +5,9 @@
 //! every request so tests can compare what the CLI sent with the golden request.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -16,6 +17,42 @@ use serde_json::{json, Value};
 
 pub fn golden_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../api/golden")
+}
+
+/// Write `text` to `path` (parents created) and make it executable.
+pub fn executable(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Executable stand-ins for the three programs `setup --from <dir>` copies.
+pub fn stand_in_programs(dir: &Path) {
+    for name in ["tadpole", "tadpoled", "tadpole-git-shim"] {
+        executable(&dir.join(name), &format!("#!/bin/sh\n# stand-in {name}\n"));
+    }
+}
+
+/// Every path under `root` with its bytes (directories end in `/`, links read `<link>`).
+pub fn listing(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            let rel = path.strip_prefix(root).unwrap().display().to_string();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                out.insert(format!("{rel}/"), Vec::new());
+                walk(&path, root, out);
+            } else if meta.is_file() {
+                out.insert(rel, std::fs::read(&path).unwrap());
+            } else {
+                out.insert(rel, b"<link>".to_vec());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
 }
 
 pub fn golden(name: &str) -> Value {

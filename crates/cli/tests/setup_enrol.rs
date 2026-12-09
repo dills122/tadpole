@@ -5,7 +5,6 @@
 mod support;
 
 use std::ffi::OsStr;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -23,11 +22,7 @@ impl Home {
             dir: tempfile::tempdir().unwrap(),
             stubs: tempfile::tempdir().unwrap(),
         };
-        for name in ["tadpole", "tadpoled", "tadpole-git-shim"] {
-            let path = home.stubs.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n# stand-in {name}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        support::stand_in_programs(home.stubs.path());
         home
     }
     fn path(&self) -> &Path {

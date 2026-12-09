@@ -10,18 +10,11 @@ mod support;
 
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use serde_json::json;
-use support::{golden, tadpole, tadpole_with, Daemon};
-
-fn executable(path: &Path, text: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
+use support::{executable, golden, tadpole, tadpole_with, Daemon};
 
 /// A temporary home with a Tadpole shim folder (`git` and `git-shim.conf`) and a tray bundle.
 struct Home {

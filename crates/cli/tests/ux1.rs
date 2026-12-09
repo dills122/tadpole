@@ -13,13 +13,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use support::{golden, tadpole, tadpole_with, Daemon, Run};
-
-fn executable(path: &Path, text: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
+use support::{executable, golden, tadpole, tadpole_with, Daemon, Run};
 
 /// A throwaway world: a fake real Git, a fake shim binary, an empty home.
 struct World {
