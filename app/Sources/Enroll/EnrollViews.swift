@@ -125,7 +125,8 @@ public enum RemoveWorktreeSheet {
         case .reviewing(let review):
             return SheetSpec(title: title, buttons: [
                 SheetButtonSpec("cancel", "Cancel", .cancel),
-                SheetButtonSpec("confirm", "Remove Worktree", .destructive, enabled: review.canConfirm),
+                SheetButtonSpec("confirm", "Remove Worktree", .destructive, enabled: review.canConfirm,
+                                accessibilityLabel: "Remove worktree \(review.path)"),
             ])
         case .removing:
             return SheetSpec(title: title, buttons: [

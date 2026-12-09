@@ -249,6 +249,33 @@ pub fn app_plist(bundle: &Path) -> String {
     )
 }
 
+/// The strings of the `ProgramArguments` array, unescaped. Reads only the plists this
+/// program writes (one `<string>` per line); anything else gives an empty list.
+pub fn program_arguments(plist: &str) -> Vec<String> {
+    let Some(start) = plist.find("<key>ProgramArguments</key>") else {
+        return Vec::new();
+    };
+    let rest = &plist[start..];
+    let Some(end) = rest.find("</array>") else {
+        return Vec::new();
+    };
+    rest[..end]
+        .split("<string>")
+        .skip(1)
+        .filter_map(|chunk| chunk.split("</string>").next())
+        .map(|raw| {
+            raw.replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&")
+        })
+        .collect()
+}
+
+/// Was this plist written before the rename (it carries the old owner line)?
+pub fn is_legacy(plist: &str) -> bool {
+    plist.contains(LEGACY_OWNER_MARK) && !plist.contains(OWNER_MARK)
+}
+
 // ---- files ----------------------------------------------------------------------------
 
 /// Is there a plist of ours at `path`? `Ok(None)` if no file; `Err` text if a file we did

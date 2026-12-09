@@ -36,8 +36,9 @@ final class PresentationTests: XCTestCase {
         let p = CleanupPresentation.make(try golden("cleanup.candidates"), selection: [])
         let row = p.groups[1].rows[0]
         XCTAssertFalse(row.selectable)
+        // The raw evidence is kept for the Details line; the row itself says why in plain words.
         XCTAssertEqual(row.reasonsText, "idle beyond threshold, integration not confirmed, local data, protected")
-        XCTAssertEqual(row.selectionNote, "Cannot be selected here")
+        XCTAssertEqual(row.selectionNote, "Locked, has uncommitted changes")
     }
 
     func testUnmeasuredSpaceIsNotZeroBytes() throws {
@@ -50,8 +51,9 @@ final class PresentationTests: XCTestCase {
             r["candidates"] = list
             r["combined_estimate_bytes"] = 0
         }
-        let p = CleanupPresentation.make(c, selection: [])
-        XCTAssertEqual(p.groups[0].rows[0].reclaimText, "space not measured")
+        let p = CleanupPresentation.make(c, selection: [], measuring: false)
+        XCTAssertEqual(p.groups[0].rows[0].reclaimText, "unknown")
+        XCTAssertEqual(p.groups[0].rows[0].sizeText, "Unknown", "never 'space not measured' as a final state")
         XCTAssertEqual(p.totalText, "All candidates together: no estimate")
     }
 
@@ -140,5 +142,121 @@ final class CleanupIdleTextTests: XCTestCase {
     func testTheIdleStepperLabelCountsDays() {
         XCTAssertEqual(CleanupPresentation.idleText(days: 14), "Flag after 14 days idle")
         XCTAssertEqual(CleanupPresentation.idleText(days: 1), "Flag after 1 day idle")
+    }
+}
+
+/// The table of the Cleanup screen in plain words (owner feedback 2026-12-08, issue #330): folder, branch,
+/// size, last active and a clean-or-changes state per row, one plain "why" line, and a plain reason for a row
+/// that cannot be selected. The safety rules (what is selectable, previews, confirmation) are the service's and
+/// are not touched here.
+final class CleanupTableWordsTests: XCTestCase {
+    func rows(_ edit: (inout [String: Any]) -> Void = { _ in }, sort: CleanupSort = CleanupSort(), measuring: Bool = false) throws -> [CleanupPresentation.Row] {
+        let c: CandidatesResult = try golden("cleanup.candidates", edit: edit)
+        return CleanupPresentation.make(c, selection: [], sort: sort, measuring: measuring).groups.flatMap(\.rows)
+    }
+
+    func testARowNamesTheFolderBranchSizeLastActiveAndState() throws {
+        let r = try rows()[0]
+        XCTAssertEqual(r.folder, "fix-login")
+        XCTAssertEqual(r.branchText, "fix-login")
+        XCTAssertEqual(r.path, "/Users/dev/code/acme-web-worktrees/fix-login")
+        XCTAssertEqual(r.sizeText, "48.0 MB")
+        XCTAssertEqual(r.lastActiveDate, ISO8601DateFormatter().date(from: "2026-10-20T09:00:00Z"))
+        XCTAssertFalse(r.lastActiveText.isEmpty)
+        XCTAssertEqual(r.state.words, "Clean")
+        XCTAssertNotNil(r.state.symbol, "colour is never the only cue")
+    }
+
+    func testWhyIsOnePlainLine() throws {
+        XCTAssertEqual(try rows()[0].why, "Merged into main, clean, idle 46 days")
+    }
+
+    func testWhyForARowThatIsNotMergedAndHasChanges() throws {
+        XCTAssertEqual(try rows()[1].why, "Not merged into main, has uncommitted changes, idle 65 days")
+    }
+
+    func testPlainReasonsForRowsThatCannotBeSelected() throws {
+        func note(_ reasons: [String], protections: [String] = [], changes: String = "clean", merge: String = "included") throws -> String? {
+            try rows({ r in
+                var list = r["candidates"] as! [[String: Any]]
+                var w = list[1]["worktree"] as! [String: Any]
+                var c = w["cleanup"] as! [String: Any]
+                c["reasons"] = reasons
+                w["cleanup"] = c
+                w["protections"] = protections
+                var lc = w["local_changes"] as! [String: Any]; lc["state"] = changes; w["local_changes"] = lc
+                var m = w["merge"] as! [String: Any]; m["state"] = merge; w["merge"] = m
+                list[1]["worktree"] = w
+                r["candidates"] = list
+            })[1].selectionNote
+        }
+        XCTAssertEqual(try note(["protected"], protections: ["main"]), "Main checkout")
+        XCTAssertEqual(try note(["busy"]), "A program is using it")
+        XCTAssertEqual(try note(["local_data"], changes: "changes"), "Has uncommitted changes")
+        XCTAssertEqual(try note(["recently_active"]), "Used recently")
+        XCTAssertEqual(try note(["integration_unconfirmed"], merge: "not_confirmed"), "Not merged into main")
+        XCTAssertEqual(try note(["integration_unknown"], merge: "unknown"), "Can't tell if it is merged")
+        XCTAssertEqual(try note(["activity_unknown"]), "Can't tell when it was last used")
+        XCTAssertEqual(try note(["commits_at_risk"]), "Has commits that exist nowhere else")
+        XCTAssertEqual(try note(["unavailable"]), "Its folder cannot be reached")
+        XCTAssertEqual(try note(["new_branch_at_old_commit"]), "New branch with no work of its own yet")
+        XCTAssertEqual(try note([]), "Not ready to remove")
+        XCTAssertEqual(try note(["recently_active", "integration_unconfirmed", "busy"], merge: "not_confirmed"), "A program is using it, used recently", "at most two, most important first")
+    }
+
+    func testNoJargonIsOnTheRowOnlyInDetails() throws {
+        for r in try rows() {
+            let shown = [r.why, r.selectionNote ?? "", r.sizeText, r.lastActiveText, r.state.words].joined(separator: " ").lowercased()
+            for jargon in ["integration", "threshold", "local data", "not measured", "cannot be selected here"] {
+                XCTAssertFalse(shown.contains(jargon), "\(jargon) in: \(shown)")
+            }
+            XCTAssertTrue(r.detailsText.contains("idle beyond threshold"), "the raw evidence stays behind Details")
+        }
+    }
+
+    func testSizeIsMeasuringOnlyWhileTheAppIsStillAsking() throws {
+        let zero: (inout [String: Any]) -> Void = { r in
+            var list = r["candidates"] as! [[String: Any]]
+            var w = list[0]["worktree"] as! [String: Any]
+            w["space"] = ["shared_bytes": 0, "private_bytes": 0, "estimated_reclaimable_bytes": 0,
+                          "unmeasurable": ["files": 0, "allocated_upper_bound_bytes": 0]]
+            list[0]["worktree"] = w
+            r["candidates"] = list
+        }
+        XCTAssertEqual(try rows(zero, measuring: true)[0].sizeText, "Measuring…")
+        XCTAssertEqual(try rows(zero, measuring: false)[0].sizeText, "Unknown")
+        XCTAssertEqual(try rows(zero, measuring: false)[0].sizeHelp, "The Tadpole service has not measured this worktree's size.")
+    }
+
+    func testSortsBySizeAndByLastActiveWithinAGroupAndUnknownGoesLast() throws {
+        let c: CandidatesResult = try golden("cleanup.candidates") { r in
+            var list = r["candidates"] as! [[String: Any]]
+            for (i, (days, size)) in [(10, 5_000), (50, 90_000), (30, 700_000)].enumerated() {
+                var item = list[0]
+                var w = item["worktree"] as! [String: Any]
+                w["id"] = "w\(i)"; w["branch"] = "b\(i)"; w["path"] = "/p/dir\(i)"
+                w["activity"] = ["state": "idle", "last_observed": ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: 1_800_000_000 - Double(days) * 86_400)), "inactive_days": days]
+                w["space"] = ["shared_bytes": 1, "private_bytes": size, "estimated_reclaimable_bytes": size, "unmeasurable": ["files": 0, "allocated_upper_bound_bytes": 0]]
+                item["worktree"] = w
+                list.append(item)
+            }
+            list.removeFirst(2)
+            r["candidates"] = list
+        }
+        func ids(_ s: CleanupSort) -> [String] { CleanupPresentation.make(c, selection: [], sort: s).groups[0].rows.map(\.id) }
+        XCTAssertEqual(ids(CleanupSort(.lastActive, ascending: true)), ["w1", "w2", "w0"], "oldest first is the default")
+        XCTAssertEqual(ids(CleanupSort(.lastActive, ascending: false)), ["w0", "w2", "w1"])
+        XCTAssertEqual(ids(CleanupSort(.size, ascending: false)), ["w2", "w1", "w0"], "largest first")
+        XCTAssertEqual(ids(CleanupSort(.size, ascending: true)), ["w0", "w1", "w2"])
+        XCTAssertEqual(CleanupSort().column, .lastActive)
+        XCTAssertTrue(CleanupSort().ascending)
+    }
+
+    func testTheSelectionAndGroupsAreNotChangedByTheSort() throws {
+        let c: CandidatesResult = try golden("cleanup.candidates")
+        let a = CleanupPresentation.make(c, selection: ["wt_feat01"], sort: CleanupSort(.size, ascending: false))
+        XCTAssertEqual(a.groups.map(\.title), ["Ready to remove", "Needs review"])
+        XCTAssertEqual(a.selectionText, "1 selected")
+        XCTAssertFalse(a.groups[1].rows[0].selectable)
     }
 }

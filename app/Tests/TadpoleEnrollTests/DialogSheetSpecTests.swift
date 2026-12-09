@@ -125,3 +125,16 @@ final class DialogSheetSpecTests: XCTestCase {
         XCTAssertFalse(RemoveWorktreeSheet.spec(phase: m.phase, canEscalate: true).buttons.contains { $0.id == "force" })
     }
 }
+
+/// UI-10 (docs/design/app-ui.md 4.10): "Remove Worktree" is read with the worktree it removes.
+final class RemoveSheetAccessibilityTests: XCTestCase {
+    func testTheRemoveButtonIsReadWithThePathItRemoves() {
+        let review = RemovalReview(
+            worktreeId: "wt_1", path: "/Users/a/code/feature-login", atRisk: [], nested: [], blockers: [], reclaimText: nil)
+        let spec = RemoveWorktreeSheet.spec(phase: .reviewing(review))
+        let confirm = spec.buttons.first { $0.id == "confirm" }
+        XCTAssertEqual(confirm?.accessibilityLabel, "Remove worktree /Users/a/code/feature-login")
+        XCTAssertEqual(confirm?.title, "Remove Worktree")
+        XCTAssertNil(spec.buttons.first { $0.id == "cancel" }?.accessibilityLabel, "only a destructive button is renamed")
+    }
+}

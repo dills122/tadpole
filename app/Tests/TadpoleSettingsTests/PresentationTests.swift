@@ -171,7 +171,14 @@ final class AttentionGroupingTests: XCTestCase {
 
     func testTheShimLineHasACopyButtonOnlyWhenItKnowsTheDirectory() throws {
         let missing = try present([], shim: .notFound(firstGit: nil))
-        XCTAssertEqual(missing.attention[0].title, "No Tadpole shim was found on PATH")
+        XCTAssertEqual(missing.attention[0].title, "No Tadpole shim is installed")
         XCTAssertEqual(missing.attention[0].actions, [])
+    }
+
+    func testAnInstalledShimRaisesNoAttentionAndIsSaidToBeInstalled() throws {
+        let p = try present([], shim: .installed(dir: "/Users/a/.tadpole/shimbin"))
+        XCTAssertNil(p.attention.first { $0.source == .shim }, "no line for a shim that is installed")
+        XCTAssertTrue(p.shimText.contains("installed in /Users/a/.tadpole/shimbin"), p.shimText)
+        XCTAssertFalse(p.shimText.contains("checks its own PATH"), "the app's PATH is not what was judged")
     }
 }

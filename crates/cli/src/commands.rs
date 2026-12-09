@@ -473,7 +473,11 @@ pub fn status(client: &Client) -> Result<Output, CliError> {
     Ok(Output::ok(result, text))
 }
 
-pub fn inventory(client: &Client, reference: Option<&str>) -> Result<Output, CliError> {
+/// The repositories and the worktrees of one repository (`reference`) or of all of them.
+fn repos_and_worktrees(
+    client: &Client,
+    reference: Option<&str>,
+) -> Result<(Vec<Value>, Vec<Value>), CliError> {
     let (repos, worktrees) = if reference.is_some() {
         let repo = resolve_repo(client, reference)?;
         let result = client.call("worktrees.list", json!({ "repo_id": str_of(&repo, "id") }))?;
@@ -487,6 +491,26 @@ pub fn inventory(client: &Client, reference: Option<&str>) -> Result<Output, Cli
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    Ok((repos, worktrees))
+}
+
+/// `tadpole space [<repo>]`: what each worktree uses and what removing it could free.
+/// Reads only.
+pub fn space(client: &Client, reference: Option<&str>) -> Result<Output, CliError> {
+    let (repos, worktrees) = repos_and_worktrees(client, reference)?;
+    let could_free_bytes: u64 = repos
+        .iter()
+        .map(|r| render::could_free(&worktrees, str_of(r, "id")).0)
+        .sum();
+    let text = render::space_report(&repos, &worktrees);
+    Ok(Output::ok(
+        json!({ "repos": repos, "worktrees": worktrees, "could_free_bytes": could_free_bytes }),
+        text,
+    ))
+}
+
+pub fn inventory(client: &Client, reference: Option<&str>) -> Result<Output, CliError> {
+    let (repos, worktrees) = repos_and_worktrees(client, reference)?;
     // The service decides what is unmanaged; the words for "created before Tadpole was
     // installed" come from the install date in its directory.
     let legacy = service_epochs(client)
