@@ -257,6 +257,14 @@ fn run_steps(
     interactive: bool,
     ask: &mut dyn FnMut(&str) -> Result<bool, CliError>,
 ) -> Result<Output, CliError> {
+    // 0. Start from the record already on disk, so later steps see what earlier runs did and
+    //    add to it. A missing or unreadable file is left to the `manifest` step, which reports it.
+    if let Some(path) = ctx.manifest_path() {
+        if let Ok(Some(existing)) = Manifest::load(&path) {
+            ctx.manifest = existing;
+            ctx.manifest_on_disk = true;
+        }
+    }
     // 1. Look at every step first. Nothing is written until all of them have been looked at.
     let mut lines: Vec<Line> = Vec::new();
     let mut checks: Vec<Check> = Vec::new();

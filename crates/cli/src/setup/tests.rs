@@ -579,3 +579,38 @@ fn undo_of_the_manifest_step_removes_the_file() {
     ManifestStep.undo(&mut c).unwrap();
     assert!(!s.home.path().join(".tadpole/install.json").exists());
 }
+
+#[test]
+fn a_second_run_loads_the_manifest_so_later_steps_see_and_extend_it() {
+    // Review of #385: a fresh context over an existing install.json, nothing set by hand.
+    let s = scratch();
+    let host = Fake::good();
+    let yes = Options {
+        dry_run: false,
+        yes: true,
+    };
+    // First run stops at step 4, leaving "one" recorded.
+    let mut c = ctx(&s, &host);
+    run_steps(&with_places(true), &mut c, yes, false, &mut no_questions()).unwrap();
+    // Second run: a brand-new context, as `Ctx::real` builds it.
+    let mut c = ctx(&s, &host);
+    let out = run_steps(&with_places(false), &mut c, yes, false, &mut no_questions()).unwrap();
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    let statuses: Vec<_> = out.json["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        statuses,
+        ["ok", "already_done", "already_done", "done", "done"]
+    );
+    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        m.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+        ["one", "two", "three"]
+    );
+}
