@@ -29,7 +29,8 @@
 //!
 //! # What is handled, what passes through
 //!
-//! Handled: the forms the parser admits (`-b <branch> <path> [<commit>]`,
+//! Handled: the forms the parser admits, with `-q`, `--lock [--reason]` and
+//! `--track` (`-b <branch> <path> [<commit>]`,
 //! `--detach <path> [<commit>]` and `<path>`; the commit-ish may be a
 //! remote-tracking branch, see below), when the clone backend's own eligibility says
 //! yes. Passed through, nothing changed:
@@ -44,7 +45,7 @@
 //!   other than unset, `true`,
 //!   `always`, `false` or `simple`, any `branch.autoSetupRebase`, tracking
 //!   settings already present for the new branch name, or a Git older than
-//!   [`MIN_TRACKING_WORDING_GIT`]. (`--track` and `--no-track` are never parsed.)
+//!   [`MIN_TRACKING_WORDING_GIT`]. (`--track` is taken only where Git already tracks, see [`tracks_by_default`]; `--no-track` is never parsed.)
 //!   For a remote-tracking start point outside those, the clone backend gives
 //!   Git the start point as typed, so Git writes `branch.<new>.remote`,
 //!   `branch.<new>.merge` and the branch reflog itself; the shim then prints
@@ -240,6 +241,30 @@ impl<'a> Rec<'a> {
     }
 }
 
+/// Whether `branch.autoSetupMerge` leaves Git tracking a remote-tracking start
+/// point without `--track`: unset, `true` or `always`.
+fn tracks_by_default(ctx: &Context, dir: &Path) -> bool {
+    let mut cmd = git_read(ctx, dir);
+    cmd.args(["config", "--get", "branch.autoSetupMerge"]);
+    match run_read(ctx, cmd) {
+        Some((Some(1), _)) => true,
+        Some((Some(0), value)) => matches!(
+            value.strip_suffix(b"\n").unwrap_or(&value),
+            b"true" | b"always"
+        ),
+        _ => false,
+    }
+}
+
+/// Locks `path` with the reason Git uses for `--lock` when none is given.
+fn lock_worktree(ctx: &Context, dir: &Path, path: &Path, reason: Option<&OsStr>) -> bool {
+    let mut cmd = git_read(ctx, dir);
+    cmd.args(["worktree", "lock", "--reason"])
+        .arg(reason.unwrap_or_else(|| OsStr::new("added with --lock")))
+        .arg(path);
+    matches!(run_read(ctx, cmd), Some((Some(0), _)))
+}
+
 /// `Some(exit status)` when this process finished the request, `None` to pass
 /// through. Nothing is changed before a `None`.
 fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
@@ -323,6 +348,12 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
             None => return rec.decline("tracking_unknown"),
         }
     }
+    // `--track` equals the default only where Git already tracks a remote-tracking
+    // start point; anywhere else (a local branch, an object id, `simple` or
+    // `false`) it changes what Git does, and plain Git does it.
+    if add.track && !(matches!(tracking, Tracking::Remote { .. }) && tracks_by_default(ctx, &dir)) {
+        return rec.decline("track_flag");
+    }
     let req = CreateRequest {
         repo: RepoId::new(common.to_string_lossy()),
         worktree_path: worktree_path.clone(),
@@ -389,7 +420,20 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
                 }
                 _ => None,
             };
-            announce(ctx, &dir, &commit, branch.as_deref(), tracked);
+            if !add.quiet {
+                announce(ctx, &dir, &commit, branch.as_deref(), tracked);
+            }
+            // `--lock`: Git writes the lock file during the add; `worktree lock`
+            // writes the same file once the worktree is in place.
+            if let Some(reason) = &add.lock {
+                if !lock_worktree(ctx, &dir, &worktree_path, reason.as_deref()) {
+                    eprintln!(
+                        "fatal: could not lock the worktree '{}'",
+                        Path::new(&add.path).display()
+                    );
+                    return Some(EXIT_FATAL);
+                }
+            }
             // Git runs `post-checkout` after its own lines; a failing hook keeps the
             // worktree and gives the add its status.
             if let Some(file) = &hook {
