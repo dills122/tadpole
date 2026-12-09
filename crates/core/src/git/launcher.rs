@@ -322,7 +322,7 @@ mod tests {
     }
 
     /// Per-call cost of the launcher and the resolved binary. Records only.
-    /// `cargo test -p treepool-core --lib launcher::tests::bench -- --ignored --nocapture`
+    /// `cargo test -p tadpole-core --lib launcher::tests::bench -- --ignored --nocapture`
     #[test]
     #[ignore = "microbenchmark: records per-call time, asserts nothing"]
     fn bench_per_call_launcher_vs_resolved() {

@@ -41,7 +41,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
-use treepool_core::types::{Coverage, RepoId};
+use tadpole_core::types::{Coverage, RepoId};
 
 use crate::registry::{Registry, RegistryError, WorktreeRecord};
 
@@ -117,7 +117,7 @@ pub fn ensure(
         // loses protection against a rebuild.
         if let Err(e) = write_sidecar(db, at) {
             eprintln!(
-                "treepoold: install date file {}: {e}",
+                "tadpoled: install date file {}: {e}",
                 sidecar_path(db).display()
             );
         }
@@ -254,7 +254,7 @@ pub fn export(reg: &Registry, path: &Path) -> Result<(), RegistryError> {
     };
     if let Err(e) = write() {
         // A failed export only leaves the CLI without the words; never a service error.
-        eprintln!("treepoold: {}: {e}", path.display());
+        eprintln!("tadpoled: {}: {e}", path.display());
     }
     Ok(())
 }

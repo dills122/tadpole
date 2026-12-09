@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::{Duration, Instant};
-use treepool_core::clone::idle::{Idle, IdlePolicy};
-use treepool_core::types::{Capability, Coverage, Support, VolumeId};
+use tadpole_core::clone::idle::{Idle, IdlePolicy};
+use tadpole_core::types::{Capability, Coverage, Support, VolumeId};
 
 use crate::enroll::Enroller;
 use crate::registry::{Availability, WorktreeId};
@@ -99,7 +99,7 @@ impl Sandbox {
 
     fn server_with_idle(&self, idle: IdleFn) -> Server {
         let enroller = Enroller::with_probe(
-            treepool_core::git::Git::new().scrubbed(self.home()),
+            tadpole_core::git::Git::new().scrubbed(self.home()),
             Box::new(|p| {
                 Ok(Capability {
                     volume: VolumeId(std::fs::metadata(p).unwrap().dev()),
@@ -122,7 +122,7 @@ impl Sandbox {
 }
 
 fn req(id: i64, method: &str, params: Value) -> String {
-    json!({"jsonrpc": "2.0", "treepool": API_VERSION, "id": id, "method": method, "params": params})
+    json!({"jsonrpc": "2.0", "tadpole": API_VERSION, "id": id, "method": method, "params": params})
         .to_string()
 }
 
@@ -574,7 +574,7 @@ fn the_live_daemon_publishes_attention_after_a_pass_and_not_on_every_pass() {
             reconcile_every: Duration::from_millis(100),
             spool_every: Duration::from_millis(50),
         },
-        treepool_core::git::Git::new().scrubbed(sb.home()),
+        tadpole_core::git::Git::new().scrubbed(sb.home()),
     );
     let repo = enroll(&server, &main);
     let (_conn, rx) = subscribe_attention(&server);
@@ -692,7 +692,7 @@ fn a_worktree_whose_directory_is_gone_is_never_missed_or_an_attention_item() {
     // Deleted by hand; the reconcile pass notices the directory is gone.
     std::fs::remove_dir_all(&wt).unwrap();
     {
-        let git = treepool_core::git::Git::new().scrubbed(sb.home());
+        let git = tadpole_core::git::Git::new().scrubbed(sb.home());
         let mut reg = server.registry();
         crate::reconcile::Reconciler::new(git)
             .reconcile_all(&mut reg)
@@ -753,7 +753,7 @@ fn mark_as_made_by_tadpole(main: &Path, name: &str) {
     std::fs::write(
         main.join(".git/worktrees")
             .join(name)
-            .join("treepool-managed"),
+            .join("tadpole-managed"),
         "backend=clone\nop=op1\n",
     )
     .unwrap();
@@ -943,7 +943,7 @@ fn the_live_loop_reports_daemon_trouble_when_passes_keep_failing() {
             reconcile_every: Duration::from_millis(50),
             spool_every: Duration::from_millis(50),
         },
-        treepool_core::git::Git::new().scrubbed(sb.home()),
+        tadpole_core::git::Git::new().scrubbed(sb.home()),
     );
     let (_conn, rx) = subscribe_attention(&server);
     let wait = |what: &str| -> Value {

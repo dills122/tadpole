@@ -1,3 +1,5 @@
+> **Names note (2026-12-08, R1).** Product, program, crate and file names in this document are as of its date. The product, the programs and the crates are now called Tadpole (`tadpole`, `tadpoled`, `tadpole-*`); the current names are in [naming.md](../naming.md).
+
 # Build-output adapters: public sources
 
 2026-12-08 · supports [build-output-adapters.md](build-output-adapters.md). **Every row was reached through a web-search result, not by opening the page** (the worker had search and no page fetch). A claim that rests only on a row here is therefore labelled **[documented]** in the design with the words "search snippet" and is the weakest kind of documented claim: it says what the search result's text said, nothing more. Nothing below was run or installed. Repository measurements are in the design and in the gate files, not here.

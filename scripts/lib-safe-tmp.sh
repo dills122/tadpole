@@ -16,7 +16,7 @@
 #     that is NOT inside a Git work tree or Git directory; mktemp succeeded and printed something;
 #     the result is absolute, exists, is a directory strictly inside the root, and is empty; and
 #     the result is not inside a Git work tree either. Then writes the marker file
-#     .treepool-scratch, which says "this script made this directory".
+#     .tadpole-scratch, which says "this script made this directory".
 # safe_stage_dir <prefix> <root>
 #     The same checks, except that the root may be inside a Git work tree (a staging directory
 #     next to the output of a build). Still marked.
@@ -27,7 +27,7 @@
 # The Git calls ignore GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE: a script that exports one of them
 # must not make every directory look like a work tree (or like none).
 
-SAFE_TMP_MARKER=".treepool-scratch"
+SAFE_TMP_MARKER=".tadpole-scratch"
 
 _safe_tmp_err() { echo "safe-tmp: $*" >&2; }
 

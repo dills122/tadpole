@@ -2,7 +2,7 @@
 //!
 //! # Authority (answers U10)
 //!
-//! `<common>/treepool/journal.log` and `<common>/treepool/ops/<op id>` are the
+//! `<common>/tadpole/journal.log` and `<common>/tadpole/ops/<op id>` are the
 //! authority for every operation the shim or the library runs, with or without
 //! the daemon. The daemon's SQLite `journal` table is a **mirror**: it copies
 //! entries in file order, keyed by operation id, and is never read to decide
@@ -61,13 +61,13 @@ use crate::types::{BackendError, JournalEntry, JournalState, OpId, RecoveryRepor
 
 static OP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// `<common>/treepool`, invisible to Git.
+/// `<common>/tadpole`, invisible to Git.
 pub(crate) fn state_dir(common: &Path) -> PathBuf {
-    common.join("treepool")
+    common.join("tadpole")
 }
 
 /// The append-only, file-backed journal of one repository
-/// (`<common>/treepool/journal.log`): one `op_id TAB step TAB state` line per
+/// (`<common>/tadpole/journal.log`): one `op_id TAB step TAB state` line per
 /// entry. Ids, step names and states only.
 #[derive(Debug, Clone)]
 pub struct FileJournal {
@@ -313,7 +313,7 @@ pub(crate) fn remove_op_record(common: &Path, op: &OpId) -> io::Result<()> {
     sync_parent(&target, "ops-dir")
 }
 
-/// `<common>/treepool/failures/<op id>`: why an operation stopped, in words.
+/// `<common>/tadpole/failures/<op id>`: why an operation stopped, in words.
 /// Diagnostic only. Nothing reads it to decide what to do; a missing or odd
 /// file changes nothing. It is written when an operation fails after it
 /// registered a worktree and removed when recovery settles the operation.
@@ -354,7 +354,7 @@ pub(crate) fn remove_failure_cause(common: &Path, op: &OpId) {
     let _ = fs::remove_file(failure_path(common, op));
 }
 
-/// Creates `<common>/treepool/ops` and flushes the new directories' names.
+/// Creates `<common>/tadpole/ops` and flushes the new directories' names.
 pub(crate) fn ensure_state_dirs(common: &Path) -> io::Result<()> {
     let ops = state_dir(common).join("ops");
     if ops.is_dir() {

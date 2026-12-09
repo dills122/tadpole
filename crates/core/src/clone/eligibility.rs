@@ -548,7 +548,7 @@ mod tests {
     impl Scratch {
         fn new(label: &str) -> Self {
             let p = std::env::temp_dir().join(format!(
-                "treepool-elig-{label}-{}-{}",
+                "tadpole-elig-{label}-{}-{}",
                 std::process::id(),
                 N.fetch_add(1, Ordering::Relaxed)
             ));

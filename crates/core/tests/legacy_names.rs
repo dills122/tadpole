@@ -5,9 +5,9 @@
 
 use std::collections::BTreeMap;
 
-use treepool_core::deps::key::DepsKey;
-use treepool_core::deps::pm::PmKind;
-use treepool_core::deps::scripts::ScriptsPolicy;
+use tadpole_core::deps::key::DepsKey;
+use tadpole_core::deps::pm::PmKind;
+use tadpole_core::deps::scripts::ScriptsPolicy;
 
 fn fixed_key() -> DepsKey {
     let mut config = BTreeMap::new();

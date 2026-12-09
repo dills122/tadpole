@@ -571,8 +571,13 @@ fn create_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Acti
     let Some(name) = final_path.file_name() else {
         return Err(Reason::UnreadableRecord.into());
     };
-    let want = format!(".treepool-stage-{op}");
-    if op_dir.file_name() != Some(OsStr::new(&want)) || op_dir.parent() != final_path.parent() {
+    // An operation record an old build wrote names the stage directory with the old prefix; the daemon's
+    // migration moved the record without rewriting it (R1 change request 3, rule 5).
+    let want = format!(".tadpole-stage-{op}");
+    let want_old = format!(".treepool-stage-{op}"); // legacy-name: temp directory of an old operation
+    let named = op_dir.file_name() == Some(OsStr::new(&want))
+        || op_dir.file_name() == Some(OsStr::new(&want_old));
+    if !named || op_dir.parent() != final_path.parent() {
         return Err(Reason::UnreadableRecord.into());
     }
     let holder = op_dir.join("tree");
@@ -726,9 +731,11 @@ fn drop_scaffolding(op_dir: &Path, hidden_tree: &Path) -> io::Result<()> {
 /// it must equal `HEAD` to be treated as ours.
 fn build_index(rx: &Rx<'_>, op: &OpId, tree: &Path, admin: &Path, fill_done: bool) -> Step<()> {
     let index = admin.join("index");
-    let private = admin.join(format!("index.treepool-{op}"));
-    // Named for this operation, derived from `HEAD`, never read by anyone.
+    let private = admin.join(format!("index.tadpole-{op}"));
+    // Named for this operation, derived from `HEAD`, never read by anyone. One an old build
+    // left (the old prefix) is ours too and goes the same way.
     let _ = fs::remove_file(&private);
+    let _ = fs::remove_file(admin.join(format!("index.treepool-{op}"))); // legacy-name: private index of an old operation
     if !exists(&index) {
         if fill_done {
             return Err(fail("index missing after fill"));
@@ -1207,7 +1214,7 @@ mod tests {
         }
 
         fn records(&self) -> Vec<String> {
-            let dir = self.common().join("treepool/ops");
+            let dir = self.common().join("tadpole/ops");
             let mut v: Vec<String> = fs::read_dir(dir)
                 .map(|rd| {
                     rd.flatten()
@@ -1237,7 +1244,7 @@ mod tests {
         }
 
         fn journal_lines(&self) -> Vec<String> {
-            fs::read_to_string(self.common().join("treepool/journal.log"))
+            fs::read_to_string(self.common().join("tadpole/journal.log"))
                 .unwrap_or_default()
                 .lines()
                 .map(str::to_owned)
@@ -1459,7 +1466,7 @@ mod tests {
                 assert!(
                     !e.file_name()
                         .to_string_lossy()
-                        .starts_with(".treepool-stage-"),
+                        .starts_with(".tadpole-stage-"),
                     "scaffolding left: {:?}",
                     e.file_name()
                 );
@@ -2063,7 +2070,7 @@ mod tests {
         let op = last_op(&ctx, &b);
         // Cut the last line: the marker is written and the record removed, but
         // `finish` was never journaled `Done`.
-        let journal = ctx.common().join("treepool/journal.log");
+        let journal = ctx.common().join("tadpole/journal.log");
         let text = fs::read_to_string(&journal).unwrap();
         let cut = text.trim_end_matches('\n').rfind('\n').unwrap() + 1;
         fs::write(&journal, &text[..cut]).unwrap();
@@ -2105,7 +2112,7 @@ mod tests {
         let common = ctx.common();
         crate::clone::journal::ensure_state_dirs(&common).unwrap();
         let wt = ctx.wt("never");
-        let stage = ctx.root.join("wts").join(format!(".treepool-stage-{id}"));
+        let stage = ctx.root.join("wts").join(format!(".tadpole-stage-{id}"));
         write_op_record(&common, &op, &wt, &stage, "create", &[Path::new("README")]).unwrap();
         FileJournal::at(state_dir(&common).join("journal.log"))
             .append(&op, "register", JournalState::Intent)
@@ -2255,7 +2262,7 @@ mod tests {
         assert_eq!(r.report, RecoveryReport::default());
         assert!(r.handled.is_empty());
         assert!(
-            !ctx.common().join("treepool").exists(),
+            !ctx.common().join("tadpole").exists(),
             "nothing was created"
         );
     }
@@ -2265,7 +2272,7 @@ mod tests {
         let fx = Fx::new("s8-damaged");
         let ctx = Ctx::of(&fx);
         kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
-        let journal = ctx.common().join("treepool/journal.log");
+        let journal = ctx.common().join("tadpole/journal.log");
         let mut text = fs::read_to_string(&journal).unwrap();
         text = text.replacen('\n', "\ngarbage\n", 1);
         fs::write(&journal, &text).unwrap();
@@ -2325,7 +2332,7 @@ mod tests {
         }
 
         fn swap_dir(&self, op: &OpId) -> PathBuf {
-            self.ctx.common().join("treepool/swap").join(op.as_str())
+            self.ctx.common().join("tadpole/swap").join(op.as_str())
         }
 
         fn path(&self, rel: &str) -> PathBuf {
@@ -2613,7 +2620,7 @@ mod tests {
         };
         assert_eq!(rec.files, vec![PathBuf::from(A), PathBuf::from(B)]);
         assert_eq!(
-            read_op_record(&s.ctx.common().join("treepool/ops").join(op.as_str())),
+            read_op_record(&s.ctx.common().join("tadpole/ops").join(op.as_str())),
             RecordState::Known(rec.clone())
         );
         let _ = s.fx;

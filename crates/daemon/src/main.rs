@@ -1,4 +1,4 @@
-//! The `treepoold` background service.
+//! The `tadpoled` background service.
 
 #[allow(dead_code)] // The live loop uses refresh and to_value; the rest is for tests.
 mod adopt;
@@ -14,7 +14,6 @@ mod install_epoch;
 mod leave;
 #[allow(dead_code)] // read is for tests and the shim; the daemon only writes.
 mod marker;
-#[allow(dead_code)] // The test-first stub; the next commit wires it into `run`.
 mod migrate;
 mod reconcile;
 mod recovery;
@@ -39,13 +38,13 @@ struct Config {
     live: server::LiveConfig,
 }
 
-const USAGE: &str = "usage: treepoold [--socket <path>] [--db <path>] \
+const USAGE: &str = "usage: tadpoled [--socket <path>] [--db <path>] \
 [--reconcile-secs <n>] [--spool-ms <n>]";
 
-/// `~/Library/Application Support/Treepool`, the per-user location the API docs show.
+/// `~/Library/Application Support/Tadpole`, the per-user location the API docs show.
 fn default_dir(home: Option<PathBuf>) -> Result<PathBuf, String> {
     let home = home.ok_or("HOME is not set; pass --socket and --db")?;
-    Ok(home.join("Library/Application Support/Treepool"))
+    Ok(home.join("Library/Application Support/Tadpole"))
 }
 
 fn positive(v: &std::path::Path) -> Result<u64, String> {
@@ -79,7 +78,7 @@ fn parse_args(
     Ok(Config {
         socket: match socket {
             Some(s) => s,
-            None => defaults()?.join("treepool.sock"),
+            None => defaults()?.join("tadpole.sock"),
         },
         database: match database {
             Some(d) => d,
@@ -116,7 +115,7 @@ fn prepare(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
     if let Err(e) = install_epoch::ensure(&config.database, &mut registry, now, prior_birth) {
-        eprintln!("treepoold: install date not recorded: {e}");
+        eprintln!("tadpoled: install date not recorded: {e}");
     }
     Ok((listener, registry))
 }
@@ -130,10 +129,14 @@ fn start(
     if let Some(home) = home {
         match migrate::migrate_if_default(home, &config.socket, &config.database)? {
             migrate::UserDirMove::Moved => {
-                eprintln!("treepoold: moved the per-user directory to its new name");
+                eprintln!("tadpoled: moved the per-user directory to its new name");
             }
             migrate::UserDirMove::NothingToDo => {}
-            other => return Err(format!("per-user directory not migrated: {other:?}")),
+            migrate::UserDirMove::Refused(why) | migrate::UserDirMove::NeedsAttention(why) => {
+                return Err(format!(
+                    "not starting, the old per-user directory was not moved: {why}"
+                ));
+            }
         }
     }
     prepare(config)
@@ -142,10 +145,10 @@ fn start(
 fn run(config: Config, home: Option<PathBuf>) -> Result<(), String> {
     let (listener, registry) = start(&config, home.as_deref())?;
     for (repo, why) in migrate::migrate_registered(&registry) {
-        eprintln!("treepoold: repository {repo}: state not migrated: {why}");
+        eprintln!("tadpoled: repository {repo}: state not migrated: {why}");
     }
     eprintln!(
-        "treepoold: serving {} on {}",
+        "tadpoled: serving {} on {}",
         server::API_VERSION,
         config.socket.display()
     );
@@ -154,7 +157,7 @@ fn run(config: Config, home: Option<PathBuf>) -> Result<(), String> {
     // Settle anything a crash or a kill left half-done (item 2.8) before serving: the
     // backend finishes or rolls back from the journal and the disk, and keeps what it
     // cannot prove safe to remove. One line of counts is logged if anything happened.
-    recovery::at_startup(&registry, &treepool_core::git::Git::new());
+    recovery::at_startup(&registry, &tadpole_core::git::Git::new());
     let server = server::Server::new(registry)
         .with_socket_path(socket.clone())
         .with_epochs_file(install_epoch::export_path(&socket));
@@ -162,11 +165,11 @@ fn run(config: Config, home: Option<PathBuf>) -> Result<(), String> {
     // Make every repository's shim marker agree with the registry before serving.
     let failed = server.sync_markers();
     if failed > 0 {
-        eprintln!("treepoold: {failed} repository marker(s) could not be written");
+        eprintln!("tadpoled: {failed} repository marker(s) could not be written");
     }
     // The reconcile loop and the spool watcher: worktrees the shim makes show up without
     // a pause and resume, and coverage is settled.
-    server.start_live(config.live, treepool_core::git::Git::new());
+    server.start_live(config.live, tadpole_core::git::Git::new());
     Arc::new(server).serve(listener);
     Ok(())
 }
@@ -176,14 +179,14 @@ fn main() -> std::process::ExitCode {
     let config = match parse_args(std::env::args().skip(1), home.clone()) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("treepoold: {e}");
+            eprintln!("tadpoled: {e}");
             return std::process::ExitCode::from(2);
         }
     };
     match run(config, home) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("treepoold: {e}");
+            eprintln!("tadpoled: {e}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -212,9 +215,9 @@ mod tests {
         let c = parse_args(args(&[]), Some(PathBuf::from("/Users/u"))).unwrap();
         assert_eq!(
             c.socket,
-            PathBuf::from("/Users/u/Library/Application Support/Treepool/treepool.sock")
+            PathBuf::from("/Users/u/Library/Application Support/Tadpole/tadpole.sock")
         );
-        assert!(c.database.ends_with("Treepool/registry.db"));
+        assert!(c.database.ends_with("Tadpole/registry.db"));
     }
 
     #[test]

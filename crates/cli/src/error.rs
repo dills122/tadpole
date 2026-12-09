@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-/// Process exit codes. Documented in `docs/gates/evidence/2.5.md` and `treepool --help`.
+/// Process exit codes. Documented in `docs/gates/evidence/2.5.md` and `tadpole --help`.
 pub mod exit {
     /// The command did what was asked.
     pub const OK: u8 = 0;
@@ -63,11 +63,11 @@ impl CliError {
     /// Plain-language text for people.
     pub fn human(&self) -> String {
         match self {
-            Self::Usage(m) => format!("{m}\nRun `treepool --help` for the commands."),
+            Self::Usage(m) => format!("{m}\nRun `tadpole --help` for the commands."),
             Self::NotRunning { socket, detail } => format!(
                 "Tadpole is not running ({detail}).\n\
                  Nothing is wrong with your repositories: plain Git keeps working.\n\
-                 Start the Tadpole background service with `treepool service start`, then run this again.\n\
+                 Start the Tadpole background service with `tadpole service start`, then run this again.\n\
                  Looked for the service at {socket}."
             ),
             Self::SocketDenied { socket } => format!(
@@ -94,7 +94,7 @@ impl CliError {
             }
             Self::Protocol(m) => format!(
                 "The Tadpole service did not answer as expected: {m}.\n\
-                 Run `treepool doctor` to check it."
+                 Run `tadpole doctor` to check it."
             ),
             Self::Local(m) => m.clone(),
         }
@@ -122,11 +122,11 @@ fn hint(kind: &str) -> Option<&'static str> {
         "volume_unavailable" => "Reconnect the volume the repository lives on, then try again.",
         "volume_unsupported" => "Tadpole needs the repository on an APFS volume.",
         "not_a_repository" => "Give a path inside a Git repository.",
-        "repo_not_found" => "Run `treepool inventory` to see the repositories Tadpole knows.",
-        "registry_unavailable" => "The service cannot read its registry. Run `treepool doctor`.",
+        "repo_not_found" => "Run `tadpole inventory` to see the repositories Tadpole knows.",
+        "registry_unavailable" => "The service cannot read its registry. Run `tadpole doctor`.",
         "not_implemented" => "This version of the Tadpole service does not support that yet.",
         "unsupported_version" => "The command line and the service speak different protocol versions. Update the older one.",
-        "internal_error" => "The service hit an internal error. Run `treepool doctor`.",
+        "internal_error" => "The service hit an internal error. Run `tadpole doctor`.",
         _ => return None,
     })
 }
@@ -162,7 +162,7 @@ mod tests {
         assert!(text.contains("Tadpole is not running"));
         assert!(text.contains("plain Git keeps working"));
         // The command a person types comes first; the daemon's own name is not needed.
-        assert!(text.contains("`treepool service start`"));
-        assert!(!text.contains("treepoold"));
+        assert!(text.contains("`tadpole service start`"));
+        assert!(!text.contains("tadpoled"));
     }
 }

@@ -10,7 +10,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use treepool_conformance::physical::{cohort, IsolatedVolume, REQUIRE_VOLUME_ENV};
+use tadpole_conformance::physical::{cohort, IsolatedVolume, REQUIRE_VOLUME_ENV};
 
 static N: AtomicU64 = AtomicU64::new(0);
 
@@ -71,7 +71,7 @@ pub(crate) struct Fx {
 impl Fx {
     pub(crate) fn new(label: &str) -> Self {
         let tmp = tempfile::Builder::new()
-            .prefix(&format!("treepool-clone-{label}-"))
+            .prefix(&format!("tadpole-clone-{label}-"))
             .tempdir()
             .expect("tempdir");
         let root = tmp.path().canonicalize().expect("canonicalize");
@@ -174,7 +174,7 @@ impl Fx {
     }
 
     pub(crate) fn journal_text(&self) -> String {
-        fs::read_to_string(self.common_dir().join("treepool/journal.log")).unwrap_or_default()
+        fs::read_to_string(self.common_dir().join("tadpole/journal.log")).unwrap_or_default()
     }
 }
 
@@ -256,12 +256,12 @@ fn assert_no_leftovers(fx: &Fx) {
         for e in rd {
             let name = e.unwrap().file_name();
             assert!(
-                !name.to_string_lossy().starts_with(".treepool-stage-"),
+                !name.to_string_lossy().starts_with(".tadpole-stage-"),
                 "staging left behind: {name:?}"
             );
         }
     }
-    let ops = fx.common_dir().join("treepool/ops");
+    let ops = fx.common_dir().join("tadpole/ops");
     if let Ok(rd) = fs::read_dir(&ops) {
         assert_eq!(rd.count(), 0, "operation records left behind");
     }
@@ -431,8 +431,8 @@ fn assert_untouched_after_delegate(fx: &Fx, req: &CreateRequest, before: &[PathB
     );
     assert_eq!(&fx.listed(), before, "delegate must not register anything");
     assert!(
-        !fx.common_dir().join("treepool/ops").exists()
-            || fs::read_dir(fx.common_dir().join("treepool/ops"))
+        !fx.common_dir().join("tadpole/ops").exists()
+            || fs::read_dir(fx.common_dir().join("tadpole/ops"))
                 .unwrap()
                 .count()
                 == 0
@@ -807,7 +807,7 @@ fn a_start_point_that_moves_during_registration_is_taken_back_and_delegated() {
                 == 1,
             "{mode:?}"
         );
-        let ops = fx.common_dir().join("treepool/ops");
+        let ops = fx.common_dir().join("tadpole/ops");
         assert!(
             fs::read_dir(&ops)
                 .map(|mut d| d.next().is_none())
@@ -926,7 +926,7 @@ fn registration_gives_up_on_a_ref_lock_that_stays_and_leaves_nothing_behind() {
         assert!(text.contains("cannot lock ref"), "{mode:?}: {text}");
         assert!(!req.worktree_path.exists(), "{mode:?}");
         assert_eq!(fx.listed(), vec![fx.main.clone()], "{mode:?}");
-        let ops = fx.common_dir().join("treepool/ops");
+        let ops = fx.common_dir().join("tadpole/ops");
         assert!(
             fs::read_dir(&ops)
                 .map(|mut d| d.next().is_none())
@@ -1044,7 +1044,7 @@ fn a_burst_of_distinct_requests_all_succeed_and_equal_plain_git_in(mode: Publica
 
 #[test]
 fn a_half_built_worktree_is_never_chosen_as_a_clone_source() {
-    use treepool_conformance::physical::physical_extents;
+    use tadpole_conformance::physical::physical_extents;
     let fx = Fx::new("source");
     let b = fx.backend();
     // Main moves on, so a worktree at the target commit would rank first.
@@ -1069,7 +1069,7 @@ fn a_half_built_worktree_is_never_chosen_as_a_clone_source() {
     );
     fs::create_dir_all(half.join("src")).unwrap();
     fs::write(half.join("src/a.txt"), noise(1, 70_000)).unwrap();
-    let ops = fx.common_dir().join("treepool/ops");
+    let ops = fx.common_dir().join("tadpole/ops");
     fs::create_dir_all(&ops).unwrap();
     fs::write(
         ops.join("op-half"),
@@ -1834,11 +1834,11 @@ impl Fx {
     }
 
     fn ops_dir(&self) -> PathBuf {
-        self.common_dir().join("treepool/ops")
+        self.common_dir().join("tadpole/ops")
     }
 
     fn journal_path(&self) -> PathBuf {
-        self.common_dir().join("treepool/journal.log")
+        self.common_dir().join("tadpole/journal.log")
     }
 }
 
@@ -2784,7 +2784,7 @@ fn a_process_killed_at_any_step_of_a_hidden_creation_leaves_a_recoverable_state(
                         .parent()
                         .and_then(Path::parent)
                         .and_then(|d| d.file_name())
-                        .is_some_and(|n| n.to_string_lossy().starts_with(".treepool-stage-")),
+                        .is_some_and(|n| n.to_string_lossy().starts_with(".tadpole-stage-")),
                     "{tag}: {hidden:?}"
                 );
                 assert_eq!(
@@ -2848,8 +2848,8 @@ fn a_process_killed_at_any_step_of_a_hidden_creation_leaves_a_recoverable_state(
 
 #[test]
 fn the_early_writer_trace_parses_and_both_modes_equal_plain_git_after_the_edits() {
-    use treepool_conformance::clone_arm::CloneArm;
-    use treepool_conformance::parity::{run_parity, ParityCase};
+    use tadpole_conformance::clone_arm::CloneArm;
+    use tadpole_conformance::parity::{run_parity, ParityCase};
     let case = ParityCase::from_toml_str(include_str!(
         "../../../../conformance/traces/parity/early-writer.toml"
     ))
@@ -3068,7 +3068,7 @@ fn colliding_names_of_different_sizes_or_kinds_equal_plain_git() {
 /// A fixture with `n` extra small files in a few directories, committed.
 fn fx_many(label: &str, n: usize) -> Fx {
     let tmp = tempfile::Builder::new()
-        .prefix(&format!("treepool-clone-{label}-"))
+        .prefix(&format!("tadpole-clone-{label}-"))
         .tempdir()
         .expect("tempdir");
     let root = tmp.path().canonicalize().expect("canonicalize");
@@ -3271,7 +3271,7 @@ fn a_rejected_clone_that_cannot_be_removed_never_travels_with_its_directory() {
             None,
             {
                 let tmp = tempfile::Builder::new()
-                    .prefix("treepool-clone-uchg-")
+                    .prefix("tadpole-clone-uchg-")
                     .tempdir()
                     .unwrap();
                 let root = tmp.path().canonicalize().unwrap();
@@ -3301,7 +3301,7 @@ fn a_rejected_clone_that_cannot_be_removed_never_travels_with_its_directory() {
         let any_copy = all.iter().any(|(k, (bytes, _))| {
             k.starts_with(b"wts/")
                 && bytes.as_slice() == b"bad2\n"
-                && !String::from_utf8_lossy(k).contains(".treepool-stage-")
+                && !String::from_utf8_lossy(k).contains(".tadpole-stage-")
         });
         let _ = fs::remove_dir_all(&root);
         assert!(leaked.is_none(), "{mode:?}: dirty bytes were published");

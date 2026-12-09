@@ -43,7 +43,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path as FsPath, PathBuf};
 
 use serde_json::{json, Value};
-use treepool_core::types::VolumeId;
+use tadpole_core::types::VolumeId;
 
 /// How the stored setting reacts below a minimum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

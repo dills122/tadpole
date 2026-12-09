@@ -4,7 +4,7 @@
 //! FSEvents daemon and any other process, from outside, with `ps` as the
 //! current user (no `sudo`, no `powermetrics`), while the 1.8r burst runs on
 //! the clone arm and on plain Git. The burst is the harness's own
-//! (`treepool_conformance::swarm`), not a copy of it.
+//! (`tadpole_conformance::swarm`), not a copy of it.
 //!
 //! Two locations: an isolated APFS image mounted with `-nobrowse` (the 1.8r
 //! setup) and a disposable directory on the user's data volume. Each is run
@@ -14,7 +14,7 @@
 //!
 //! ```text
 //! TREEPOOL_E15_OUT=docs/gates/data/e15 \
-//!   cargo test --release -p treepool-conformance --test indexer record_e15 -- --ignored --nocapture --test-threads=1
+//!   cargo test --release -p tadpole-conformance --test indexer record_e15 -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! What this cannot see, on purpose: processes that start and exit between two
@@ -33,15 +33,15 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use treepool_conformance::fixtures::{FixtureKind, Scale};
-use treepool_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
-use treepool_conformance::runner::{FixtureName, ScaleName};
-use treepool_conformance::swarm::{
+use tadpole_conformance::fixtures::{FixtureKind, Scale};
+use tadpole_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
+use tadpole_conformance::runner::{FixtureName, ScaleName};
+use tadpole_conformance::swarm::{
     clone_backend, median, run_s3_with, Arm, ArmMetrics, ArmOrder, ArmVolumes, BurstSpec,
     ScenarioReport,
 };
-use treepool_core::backend::{JournalReader, StorageBackend};
-use treepool_core::types::{
+use tadpole_core::backend::{JournalReader, StorageBackend};
+use tadpole_core::types::{
     BackendError, BackendId, Candidate, Capability, CreateOutcome, CreateRequest, Expectation,
     ReclaimEstimate, RecoveryReport, ReleaseReport, ReshareOutcome, ViewHandle, ViewReport,
 };
@@ -770,7 +770,7 @@ fn one_run(
                 } else {
                     fs::canonicalize(std::env::temp_dir()).expect("temp dir")
                 };
-                let dir = base.join(format!("treepool-e15-{}-{seq}", std::process::id()));
+                let dir = base.join(format!("tadpole-e15-{}-{seq}", std::process::id()));
                 fs::create_dir_all(&dir).expect("scratch dir");
                 let scratch = Scratch(dir.clone());
                 if marker {
@@ -1067,7 +1067,7 @@ fn probe_cell(
             _ => {
                 let home = PathBuf::from(std::env::var("HOME").expect("HOME"));
                 let name = format!(
-                    "treepool-e15probe-{}-{rep}{}",
+                    "tadpole-e15probe-{}-{rep}{}",
                     std::process::id(),
                     if noindex_folder { ".noindex" } else { "" }
                 );

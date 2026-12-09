@@ -1,3 +1,5 @@
+> **Names note (2026-12-08, R1).** Product, program, crate and file names in this document are as of its date. The product, the programs and the crates are now called Tadpole (`tadpole`, `tadpoled`, `tadpole-*`); the current names are in [naming.md](../naming.md).
+
 # Node dependency sharing: a pinned pnpm engine in compatibility mode
 
 2026-12-07 · worker NP-1, revision 2 · **a design note, not a build: nothing here is implemented** · authority: the owner's request of 2026-12-07 and two owner scope inputs relayed the same day (the spine below; "the bar is that the app installs, builds, runs and its tests pass; obscure features may fail and fall back"; the opt-in setup command) · related: [Tier B design](tier-b-dependency-sharing.md) (seed clone, parked), [Gate 1c](../gates/gate-1c.md), [node dependency spike](../gates/evidence/node-deps-spike.md).

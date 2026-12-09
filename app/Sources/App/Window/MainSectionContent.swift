@@ -1,13 +1,13 @@
 import AppKit
 import SwiftUI
-import TreepoolCleanup
-import TreepoolClient
-import TreepoolEnroll
-import TreepoolRepos
-import TreepoolSettings
-import TreepoolSpace
-import TreepoolUI
-import TreepoolWorktrees
+import TadpoleCleanup
+import TadpoleClient
+import TadpoleEnroll
+import TadpoleRepos
+import TadpoleSettings
+import TadpoleSpace
+import TadpoleUI
+import TadpoleWorktrees
 
 extension AppModel {
     /// The service banner's button: the same two actions as the menu bar window's.
@@ -143,7 +143,7 @@ struct MainSectionContent: View {
         }
     }
 
-    /// "4 worktrees in treepool were made without Tadpole" and a Review button, above the repositories
+    /// "4 worktrees in tadpole were made without Tadpole" and a Review button, above the repositories
     /// (docs/design/app-ui.md 4.6.2). The same grouped words as the popover's card.
     @ViewBuilder private var attentionBanner: some View {
         if let status = model.status,

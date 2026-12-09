@@ -1,6 +1,6 @@
 import SwiftUI
-import TreepoolClient
-import TreepoolUI
+import TadpoleClient
+import TadpoleUI
 #if canImport(AppKit)
 import AppKit
 #endif
@@ -20,7 +20,7 @@ public struct ReposView: View {
     /// `onSelect` receives a repository id when its row is clicked. Nil leaves rows inert.
     ///
     /// `onEnroll` and `onRowRequest` hand the enroll button and the row menu to the caller,
-    /// which is how the menu bar window uses the full dialogs (`TreepoolEnroll`, which this
+    /// which is how the menu bar window uses the full dialogs (`TadpoleEnroll`, which this
     /// target cannot import). Left nil, the view keeps its own inline confirmations.
     public init(
         model: ReposModel, onSelect: ((String) -> Void)? = nil,

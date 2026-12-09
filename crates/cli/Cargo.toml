@@ -1,6 +1,6 @@
 [package]
-name = "treepool-cli"
-description = "Treepool command line interface"
+name = "tadpole-cli"
+description = "Tadpole command line interface"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "treepool"
+name = "tadpole"
 path = "src/main.rs"
 
 [lints]
@@ -16,7 +16,7 @@ workspace = true
 
 [dependencies]
 serde_json = "1"
-treepool-core = { version = "0.0.0", path = "../core" }
+tadpole-core = { version = "0.0.0", path = "../core" }
 
 [dev-dependencies]
 tempfile = "3"

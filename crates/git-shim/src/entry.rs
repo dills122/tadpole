@@ -6,12 +6,12 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use treepool_core::git::launcher;
+use tadpole_core::git::launcher;
 
 use crate::config::{config_path, Config, CONFIG_ENV};
 use crate::dispatch::{decide, explain, AddHandler, Decision, Pinned};
 use crate::fallback::{self, is_runnable, is_same_file};
-use crate::guard::{Guard, MARKER_ENV};
+use crate::guard::{Guard, LEGACY_MARKER_ENV, MARKER_ENV};
 use crate::report::{explain_enabled, explain_line, Outcome, Report, EXPLAIN_ENV};
 use crate::signals::{self, CancelToken};
 
@@ -40,9 +40,12 @@ pub fn run(handler: &dyn AddHandler) -> ExitCode {
 /// handler ran, the process ends by that signal after the handler returned,
 /// whether the handler finished, failed or declined.
 pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
-    let guard = Guard::from_marker(std::env::var_os(MARKER_ENV).as_deref());
+    let guard = Guard::from_markers(
+        std::env::var_os(MARKER_ENV).as_deref(),
+        std::env::var_os(LEGACY_MARKER_ENV).as_deref(),
+    );
     if guard.too_deep() {
-        return fail(EXIT_TOO_DEEP, "treepool git shim nested too deeply");
+        return fail(EXIT_TOO_DEEP, "tadpole git shim nested too deeply");
     }
 
     // Without a usable pin the shim fails open: the next real Git runs, so a
@@ -59,7 +62,7 @@ pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
 
     // Apple's /usr/bin/git launcher costs an extra process per call. When the
     // pinned Git is the launcher, run the real Git behind it (same version, see
-    // `treepool_core::git::launcher`); anything uncertain keeps the pin as is.
+    // `tadpole_core::git::launcher`); anything uncertain keeps the pin as is.
     // Done after the self-check above, once, and used for every Git this run starts.
     let real_git = launcher::resolve_unverified(&real_git);
 
@@ -105,6 +108,7 @@ pub fn run_args(args: Vec<OsString>, handler: &dyn AddHandler) -> ExitCode {
     let err = Command::new(&real_git)
         .args(&args)
         .env(MARKER_ENV, guard.child_marker())
+        .env(LEGACY_MARKER_ENV, guard.child_marker())
         .exec();
     // The pin passed the checks above but cannot be run (removed since, or not
     // executable): open the same way as for a bad config.
@@ -159,6 +163,7 @@ fn fail_open(
         Command::new(git)
             .args(args)
             .env(MARKER_ENV, guard.child_marker())
+            .env(LEGACY_MARKER_ENV, guard.child_marker())
             .exec()
     });
     fail(
@@ -167,7 +172,7 @@ fn fail_open(
     )
 }
 
-/// The explain line (opt-in, `TREEPOOL_GIT_SHIM_EXPLAIN=1`): one line on stderr.
+/// The explain line (opt-in, `TADPOLE_GIT_SHIM_EXPLAIN=1`): one line on stderr.
 fn print_explain(report: &Report) {
     let outcome = report
         .get()

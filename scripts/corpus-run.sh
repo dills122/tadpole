@@ -39,7 +39,7 @@ while [ $# -gt 0 ]; do
 done
 OUT_ARGS=(); [ -n "$OUT" ] && OUT_ARGS=(--out "$OUT")
 
-BIN=$(CARGO_BUILD_JOBS=2 nice -n 15 cargo test -p treepool-conformance --test corpus_census --no-run --message-format=json 2>/dev/null \
+BIN=$(CARGO_BUILD_JOBS=2 nice -n 15 cargo test -p tadpole-conformance --test corpus_census --no-run --message-format=json 2>/dev/null \
   | python3 -I -c "
 import json, sys
 for l in sys.stdin:

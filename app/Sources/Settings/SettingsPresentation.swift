@@ -1,12 +1,12 @@
 import Foundation
-import TreepoolClient
-import TreepoolRepos
+import TadpoleClient
+import TadpoleRepos
 
-/// Words for the service guidance. `treepool service start` is the supported way to run
+/// Words for the service guidance. `tadpole service start` is the supported way to run
 /// the service; the background program's own name is never shown to the person.
 public enum ServiceGuidance {
-    public static let start = "Run `treepool service start` in a terminal to start the Tadpole service."
-    public static let stop = "Run `treepool service stop` to stop it."
+    public static let start = "Run `tadpole service start` in a terminal to start the Tadpole service."
+    public static let stop = "Run `tadpole service stop` to stop it."
 }
 
 /// One thing the person has to act on.
@@ -158,7 +158,7 @@ public struct SettingsPresentation: Equatable, Sendable {
         case .notFound:
             out.append(AttentionLine(
                 id: "shim", source: .shim, title: "No Tadpole shim was found on PATH.",
-                detail: "Install it with `treepool shim install --dir <dir>` and put that directory first on PATH. " + shimCaveat))
+                detail: "Install it with `tadpole shim install --dir <dir>` and put that directory first on PATH. " + shimCaveat))
         }
         return out
     }

@@ -1,19 +1,19 @@
 //! Collection of worktrees that left Git (backlog item 5.4; scenarios S10 and S12, review
 //! focus 4 and 5), and the E13 lock for worktrees on removable volumes.
 //!
-//! When a worktree is removed outside Treepool (`git worktree remove`, an editor, a
-//! shell), Treepool's own bookkeeping for it becomes unused. This module decides **when
+//! When a worktree is removed outside Tadpole (`git worktree remove`, an editor, a
+//! shell), Tadpole's own bookkeeping for it becomes unused. This module decides **when
 //! that is certain enough to collect it** and collects only that. It sits next to the
 //! removal engine ([`crate::remove`], item 5.1), which removes worktrees on the user's
 //! request; this module never removes one.
 //!
 //! # What is collected
 //!
-//! Only data Treepool owns and nothing else uses: the registry's pending-adoption entry
+//! Only data Tadpole owns and nothing else uses: the registry's pending-adoption entry
 //! for the path ([`Registry::resolve_pending_adoption`]). The registry's worktree row is
 //! dropped by the reconcile pass (item 2.4) under its own volume checks; this module
 //! leaves it alone. Never collected: a directory, a branch, a ref, a lock the user set,
-//! the conflict copies and kept originals under `<common>/treepool`.
+//! the conflict copies and kept originals under `<common>/tadpole`.
 //!
 //! # Rules
 //!
@@ -44,8 +44,8 @@
 //!
 //! - Internal volumes and the primary checkout are never locked.
 //! - The lock is taken only when Git shows none. A user's lock is left as it is
-//!   ([`Guarded::UserLocked`]) and is never unlocked by Treepool.
-//! - Treepool's lock carries the reason [`LOCK_REASON`]. [`Collector::unlock_own`] removes
+//!   ([`Guarded::UserLocked`]) and is never unlocked by Tadpole.
+//! - Tadpole's lock carries the reason [`LOCK_REASON`]. [`Collector::unlock_own`] removes
 //!   a lock only if its reason starts with that text. The removal paths call it before
 //!   [`crate::remove`], which refuses locked worktrees.
 //! - A lock is not a write guard (E13 section 4.3). It is not used for busy checks.
@@ -69,14 +69,23 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use treepool_core::git::{Git, Marker, Worktree, REPO_ENV_VARS};
-use treepool_core::types::RepoId;
+use tadpole_core::git::{Git, Marker, Worktree, REPO_ENV_VARS};
+use tadpole_core::types::RepoId;
 
 use crate::registry::{Registry, RegistryError};
 
-/// The reason on every lock Treepool takes. Only a lock whose reason starts with this is
-/// ever removed by Treepool.
-pub const LOCK_REASON: &str = "treepool: removable volume";
+/// The reason on every lock Tadpole takes. Only a lock whose reason starts with this is
+/// ever removed by Tadpole.
+pub const LOCK_REASON: &str = "tadpole: removable volume";
+
+/// The reason an old build wrote into Git's own lock file. Such a lock is still ours to
+/// recognise and remove; nothing writes this reason any more (R1 change request 1.7).
+const LEGACY_LOCK_REASON: &str = "treepool: removable volume"; // legacy-name: locks taken before the rename
+
+/// Whether a lock reason is one Tadpole wrote (now or before the rename).
+pub(crate) fn is_own_lock_reason(reason: &str) -> bool {
+    reason.starts_with(LOCK_REASON) || reason.starts_with(LEGACY_LOCK_REASON)
+}
 
 /// Most characters of Git's stderr kept in a failure.
 const DETAIL_MAX: usize = 300;
@@ -131,7 +140,7 @@ pub enum Keep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     /// Git does not list it, the directory is missing, the volume is internal and mounted:
-    /// an external removal. Treepool's own data for it may be collected.
+    /// an external removal. Tadpole's own data for it may be collected.
     Collectable,
     Keep(Keep),
 }
@@ -151,11 +160,11 @@ pub enum Collected {
 pub enum Guarded {
     /// Internal volume, or the primary checkout: no lock is wanted.
     NotNeeded,
-    /// Treepool locked it just now.
+    /// Tadpole locked it just now.
     Locked,
-    /// Treepool's lock was already there.
+    /// Tadpole's lock was already there.
     AlreadyLocked,
-    /// Someone else's lock. Left as it is; Treepool records "user-locked".
+    /// Someone else's lock. Left as it is; Tadpole records "user-locked".
     UserLocked(Option<String>),
     /// Git does not list the path, so there is nothing to lock.
     NotRegistered,
@@ -168,7 +177,7 @@ pub enum Guarded {
 pub enum Released {
     Unlocked,
     NotLocked,
-    /// A lock that is not Treepool's. Never removed.
+    /// A lock that is not Tadpole's. Never removed.
     UserLock(Option<String>),
     NotRegistered,
     Failed(String),
@@ -178,7 +187,7 @@ pub enum Released {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Lock {
     None,
-    Treepool,
+    Tadpole,
     User(Option<String>),
 }
 
@@ -207,7 +216,7 @@ impl Collector {
         }
     }
 
-    /// A fresh, read-only look: may Treepool's data for this worktree be collected?
+    /// A fresh, read-only look: may Tadpole's data for this worktree be collected?
     pub fn assess(&self, req: &Request<'_>) -> Verdict {
         let list = match self.git.worktree_list(req.repo_dir) {
             Ok(list) => list,
@@ -238,7 +247,7 @@ impl Collector {
         }
     }
 
-    /// Looks again and, only for a [`Verdict::Collectable`] worktree, drops Treepool's
+    /// Looks again and, only for a [`Verdict::Collectable`] worktree, drops Tadpole's
     /// pending-adoption entry for the path. Touches no directory, branch, ref, lock or
     /// registry row.
     pub fn collect(
@@ -272,7 +281,7 @@ impl Collector {
             return Guarded::NotNeeded; // the primary checkout
         }
         match lock_of(&list[index]) {
-            Lock::Treepool => return Guarded::AlreadyLocked,
+            Lock::Tadpole => return Guarded::AlreadyLocked,
             Lock::User(reason) => return Guarded::UserLocked(reason),
             Lock::None => {}
         }
@@ -281,7 +290,7 @@ impl Collector {
         }
         // Plain Git is the oracle: believe the listing, not the exit code.
         match self.current_lock(req) {
-            Some(Lock::Treepool) => Guarded::Locked,
+            Some(Lock::Tadpole) => Guarded::Locked,
             Some(Lock::User(reason)) => Guarded::UserLocked(reason),
             Some(Lock::None) => {
                 Guarded::Failed("Git reported success but the lock is not there".into())
@@ -290,8 +299,8 @@ impl Collector {
         }
     }
 
-    /// Removes Treepool's own lock, before a removal that needs the worktree unlocked.
-    /// A lock Treepool did not take is never removed.
+    /// Removes Tadpole's own lock, before a removal that needs the worktree unlocked.
+    /// A lock Tadpole did not take is never removed.
     pub fn unlock_own(&self, req: &Request<'_>) -> Released {
         let list = match self.git.worktree_list(req.repo_dir) {
             Ok(list) => list,
@@ -303,7 +312,7 @@ impl Collector {
         match lock_of(&list[index]) {
             Lock::None => return Released::NotLocked,
             Lock::User(reason) => return Released::UserLock(reason),
-            Lock::Treepool => {}
+            Lock::Tadpole => {}
         }
         if let Err(detail) = self.git_write(req.repo_dir, &unlock_args(&list[index].path)) {
             return Released::Failed(detail);
@@ -390,7 +399,7 @@ fn lock_of(w: &Worktree) -> Lock {
         None => Lock::None,
         Some(Marker {
             reason: Some(reason),
-        }) if reason.starts_with(LOCK_REASON) => Lock::Treepool,
+        }) if is_own_lock_reason(reason) => Lock::Tadpole,
         Some(Marker { reason }) => Lock::User(reason.clone()),
     }
 }
@@ -423,10 +432,10 @@ mod tests {
 
     use super::*;
     use crate::registry::{Availability, Management, RepoRecord};
-    use treepool_core::classify::activity::ManualClock;
-    use treepool_core::classify::groups::Protection;
-    use treepool_core::clone::idle::Idle;
-    use treepool_core::types::{BackendId, PendingReason, VolumeId};
+    use tadpole_core::classify::activity::ManualClock;
+    use tadpole_core::classify::groups::Protection;
+    use tadpole_core::clone::idle::Idle;
+    use tadpole_core::types::{BackendId, PendingReason, VolumeId};
 
     use crate::remove::{self, Remover};
 
@@ -694,7 +703,7 @@ mod tests {
         reg.add_pending_adoption(&repo, &other, PendingReason::Settling, None)
             .unwrap();
         let tip = branch_tip(&fx, &main);
-        fx.git(&main, &["worktree", "remove", wt.to_str().unwrap()]); // outside Treepool
+        fx.git(&main, &["worktree", "remove", wt.to_str().unwrap()]); // outside Tadpole
 
         let c = fx.collector();
         assert_eq!(c.assess(&req(&main, &wt, INTERNAL)), Verdict::Collectable);
@@ -796,7 +805,7 @@ mod tests {
     }
 
     #[test]
-    fn unlock_own_removes_only_the_lock_treepool_took() {
+    fn unlock_own_removes_only_the_lock_tadpole_took() {
         let fx = Fx::new();
         let (main, wt) = fx.pair();
         let c = fx.collector();
@@ -820,7 +829,7 @@ mod tests {
     }
 
     #[test]
-    fn the_removal_engine_refuses_a_locked_worktree_until_treepool_unlocks_its_own() {
+    fn the_removal_engine_refuses_a_locked_worktree_until_tadpole_unlocks_its_own() {
         let fx = Fx::new();
         let (main, wt) = fx.pair();
         let c = fx.collector();

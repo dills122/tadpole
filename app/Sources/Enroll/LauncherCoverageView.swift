@@ -1,6 +1,6 @@
 import SwiftUI
-import TreepoolClient
-import TreepoolUI
+import TadpoleClient
+import TadpoleUI
 
 /// The launcher coverage screen: which programs Tadpole has seen create worktrees through
 /// its Git shim, what it handed to plain Git and why, and what "covered" means. No logic of

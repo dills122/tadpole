@@ -699,7 +699,7 @@ mod tests {
         fn new(label: &str) -> Self {
             let n = N.fetch_add(1, Ordering::Relaxed);
             let root = std::env::temp_dir()
-                .join(format!("treepool-merge-{label}-{}-{n}", std::process::id()));
+                .join(format!("tadpole-merge-{label}-{}-{n}", std::process::id()));
             fs::create_dir_all(root.join("home")).unwrap();
             Self {
                 root: root.canonicalize().unwrap(),

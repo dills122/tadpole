@@ -49,7 +49,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use treepool_core::space::measure::{measure, MeasureOptions, SpaceState, Tree};
+use tadpole_core::space::measure::{measure, MeasureOptions, SpaceState, Tree};
 
 use crate::remove::{Changed, Confirmation, Outcome, Preview, Refused, Removed, Remover, Request};
 
@@ -327,9 +327,9 @@ mod tests {
     use std::fs;
     use std::process::Command;
     use std::sync::{Arc, Mutex};
-    use treepool_core::classify::activity::{Clock, ManualClock};
-    use treepool_core::classify::groups::{Group, Protection, Reason};
-    use treepool_core::clone::idle::{Busy, Idle};
+    use tadpole_core::classify::activity::{Clock, ManualClock};
+    use tadpole_core::classify::groups::{Group, Protection, Reason};
+    use tadpole_core::clone::idle::{Busy, Idle};
 
     const T0: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
@@ -558,8 +558,8 @@ mod tests {
 
     use crate::remove::Settings;
     use std::time::Duration;
-    use treepool_core::classify::activity::DEFAULT_SETTLE;
-    use treepool_core::classify::groups::{Classification, LocalItem};
+    use tadpole_core::classify::activity::DEFAULT_SETTLE;
+    use tadpole_core::classify::groups::{Classification, LocalItem};
 
     /// Real time plus `days`, so file and reflog times made by the fixture (now) are that
     /// old to the engine's clock.
@@ -748,7 +748,7 @@ mod tests {
         };
         assert_ne!(c.group, Group::ReadyToRemove);
         assert!(c.reasons.contains(&Reason::ActivityUnknown(Some(
-            treepool_core::classify::activity::UnknownCause::NoRecord
+            tadpole_core::classify::activity::UnknownCause::NoRecord
         ))));
         assert!(!c
             .reasons
@@ -769,7 +769,7 @@ mod tests {
     // ---- the lenient idle policy for bulk cleanup (owner decision 2026-12-08) -------
 
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use treepool_core::clone::idle::{IdlePolicy, UnknownReason};
+    use tadpole_core::clone::idle::{IdlePolicy, UnknownReason};
 
     fn lenient_settings(settle: Duration) -> Settings {
         Settings {

@@ -1,3 +1,5 @@
+> **Names note (2026-12-08, R1).** Product, program, crate and file names in this document are as of its date. The product, the programs and the crates are now called Tadpole (`tadpole`, `tadpoled`, `tadpole-*`); the current names are in [naming.md](../naming.md).
+
 > **Header note (added 2026-12-06).** This is a **greenfield proposal**, copied unchanged below this note from an orchestrator artifact kept outside Git. It was written without reading the repository's measured design. **Where it conflicts with [docs/design/tech-design.md](tech-design.md), the tech design wins**: the protocol stays JSON-RPC `treepool/0` over a Unix socket (not REST `/v1` routes), the clone backend has no mount, unmount, lease, overlay or materialize steps, and a worktree is called a worktree. The owner adopted the name and a subset of the vocabulary only; see [docs/naming.md](../naming.md) for what is adopted, what is not, and what is worth taking later. Nothing in this file is a decision, a plan or a measurement.
 
 ---

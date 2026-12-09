@@ -147,7 +147,7 @@ fn shim_source(given: Option<&str>) -> Result<PathBuf, CliError> {
     if !is_executable_file(&path) {
         return Err(refuse(format!(
             "There is no shim program at {}.\n\
-             Build it with `cargo build --release -p treepool-git-shim` (it is built under the name `git`)\n\
+             Build it with `cargo build --release -p tadpole-git-shim` (it is built under the name `git`)\n\
              or pass --shim <path> to a built one.",
             path.display()
         )));
@@ -167,7 +167,7 @@ fn write_atomic(target: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     result
 }
 
-/// `treepool shim install --dir <dir> [--shim <path>]`. `path` is the PATH to look for the
+/// `tadpole shim install --dir <dir> [--shim <path>]`. `path` is the PATH to look for the
 /// real Git in (the process's own, passed in so tests can control it).
 pub fn install(dir: &str, shim: Option<&str>, path: Option<&OsStr>) -> Result<Output, CliError> {
     let dir = absolute(dir)?;
@@ -222,7 +222,7 @@ pub fn install(dir: &str, shim: Option<&str>, path: Option<&OsStr>) -> Result<Ou
     write_atomic(&installed, &bytes, 0o755)
         .map_err(|e| refuse(format!("Cannot write {}: {e}.", installed.display())))?;
     let conf_text = format!(
-        "# Written by `treepool shim install`. The real Git the Tadpole shim hands requests to.\n\
+        "# Written by `tadpole shim install`. The real Git the Tadpole shim hands requests to.\n\
          real_git = {}\n",
         real_git.display()
     );
@@ -250,7 +250,7 @@ pub fn install(dir: &str, shim: Option<&str>, path: Option<&OsStr>) -> Result<Ou
          \n\
          Tadpole changed nothing else: not your PATH, your shell profile or your Git configuration.\n\
          A new terminal has no shim. To remove it: rm -r {quoted}\n\
-         Check the setup any time with `treepool doctor`.",
+         Check the setup any time with `tadpole doctor`.",
         dir = dir.display(),
         shim = installed.display(),
         conf = conf.display(),
@@ -342,9 +342,9 @@ pub fn doctor_checks(path: Option<&OsStr>, shim_dir: Option<&str>) -> Vec<Check>
     let Some((dir, named)) = located.filter(|(d, _)| has_shim_conf(d)) else {
         let detail = match shim_dir {
             Some(d) => format!(
-                "no Tadpole shim in {d} (it needs both `git` and `git-shim.conf`). Fix: run `treepool shim install --dir {d}`."
+                "no Tadpole shim in {d} (it needs both `git` and `git-shim.conf`). Fix: run `tadpole shim install --dir {d}`."
             ),
-            None => "no Tadpole shim is on this terminal's PATH, so `git worktree add` runs plain Git. Fix: run `treepool shim install --dir <a directory you choose>`, then the export line it prints.".to_string(),
+            None => "no Tadpole shim is on this terminal's PATH, so `git worktree add` runs plain Git. Fix: run `tadpole shim install --dir <a directory you choose>`, then the export line it prints.".to_string(),
         };
         return vec![Check::warn("shim installed", detail)];
     };
@@ -398,7 +398,7 @@ pub fn doctor_checks(path: Option<&OsStr>, shim_dir: Option<&str>) -> Vec<Check>
         .ok()
         .and_then(|t| conf_real_git(&t));
     let reinstall = format!(
-        "Fix: run `treepool shim install --dir {}` again.",
+        "Fix: run `tadpole shim install --dir {}` again.",
         dir.display()
     );
     checks.push(match real {

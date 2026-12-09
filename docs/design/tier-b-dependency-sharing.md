@@ -1,3 +1,5 @@
+> **Names note (2026-12-08, R1).** Product, program, crate and file names in this document are as of its date. The product, the programs and the crates are now called Tadpole (`tadpole`, `tadpoled`, `tadpole-*`); the current names are in [naming.md](../naming.md).
+
 # Tier B: dependency sharing for npm and yarn classic
 
 2026-12-07 · worker PLAN-1 · **a plan, not a build: nothing here is implemented** · authority: the owner's decision of 2026-12-07 that Tier B is an MVP item for npm and yarn classic ([brief entry](../brief.md#2026-12-07-gate-1-owner-answers-and-tier-b-scoped-as-an-mvp-item)) · backlog items: [backlog v2, Tier B items](../superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#tier-b-dependency-sharing-items-added-2026-12-07)

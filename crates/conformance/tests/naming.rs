@@ -106,7 +106,7 @@ const ALLOW_LEN: usize = 19;
 /// readers of section 3 and 7 (state directory, user directory, socket name, guard variable,
 /// managed marker, lock reason, plist mark, two temp-name prefixes, hash domain). Counted, so
 /// tagging cannot become a blanket.
-const MAX_TAGGED_IN_SOURCE: usize = 40;
+const MAX_TAGGED_IN_SOURCE: usize = 14;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -442,37 +442,67 @@ fn nothing_the_binaries_print_carries_the_old_name() {
     );
 }
 
-/// The old-name strings that remain inside the built binaries are exactly the compatibility
-/// names of the change request. A new one fails; so does one that disappeared (the pin must
-/// stay true).
-const PINNED_BINARY_STRINGS: &[&str] = &["PINNED_LATER"];
+/// The long old-name strings that remain inside the built binaries: the compatibility names of
+/// the change request (sections 3, 7.1 to 7.3). Rust string literals sit back to back in a
+/// binary, so the test removes these exact strings and looks at what is left. (The old lock
+/// reason is not listed: the collector that uses it is not linked into a binary yet.)
+const PINNED_BINARY_STRINGS: &[&str] = &[
+    "treepool-deps-key/1",
+    "treepool-managed",
+    "TREEPOOL_GIT_SHIM_ACTIVE",
+    ".treepool-stage-",
+    "index.treepool-",
+    "treepool.sock",
+    "Written by `treepool` (Tadpole). Remove with `treepool",
+];
+
+/// After the long strings are removed, only the two bare directory names may remain (the
+/// old state directory `treepool` and the old per-user directory `Treepool`), a few times.
+const MAX_BARE_NAMES_PER_BINARY: usize = 4;
 
 #[test]
 fn the_old_name_strings_inside_the_binaries_are_the_pinned_compatibility_names() {
     let bins = bin_dir();
-    let mut found = BTreeSet::new();
+    let mut seen_long = BTreeSet::new();
     for name in ["tadpole", "tadpoled", "tadpole-stub", "git"] {
         let out = Command::new("strings")
             .arg("-a")
             .arg(bins.join(name))
             .output()
             .expect("strings");
-        for token in String::from_utf8_lossy(&out.stdout)
-            .split(|c: char| !(c.is_ascii_alphanumeric() || "_-./`$:".contains(c)))
-        {
-            let lower = token.to_ascii_lowercase();
-            // Absolute paths are the build machine's own (checkout directory, registry).
-            if lower.contains("treepool") && !token.starts_with('/') && !token.contains("/Users/") {
-                found.insert(token.to_owned());
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        // Absolute paths are the build machine's own (checkout directory, registry).
+        text = text
+            .lines()
+            .filter(|l| !l.contains("/Users/") && !l.starts_with('/'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for pinned in PINNED_BINARY_STRINGS {
+            if text.contains(pinned) {
+                seen_long.insert(*pinned);
             }
+            text = text.replace(pinned, "");
         }
+        let lower = text.to_ascii_lowercase();
+        let bare: Vec<&str> = text
+            .match_indices("treepool")
+            .map(|(_, m)| m)
+            .chain(text.match_indices("Treepool").map(|(_, m)| m))
+            .collect();
+        assert_eq!(
+            bare.len(),
+            lower.matches("treepool").count(),
+            "{name}: an old-name string that is not a pinned compatibility name (or has other case)"
+        );
+        assert!(
+            bare.len() <= MAX_BARE_NAMES_PER_BINARY,
+            "{name}: {} bare old names, at most {MAX_BARE_NAMES_PER_BINARY}",
+            bare.len()
+        );
     }
-    let pinned: BTreeSet<String> = PINNED_BINARY_STRINGS
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
+    let pinned: BTreeSet<&str> = PINNED_BINARY_STRINGS.iter().copied().collect();
     assert_eq!(
-        found, pinned,
-        "old-name strings in the binaries differ from the pinned list"
+        seen_long, pinned,
+        "a pinned compatibility string is no longer in any binary"
     );
 }

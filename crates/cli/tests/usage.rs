@@ -2,7 +2,7 @@
 
 mod support;
 
-use support::treepool;
+use support::tadpole;
 
 #[test]
 fn usage_errors_exit_2_without_touching_the_socket() {
@@ -15,10 +15,10 @@ fn usage_errors_exit_2_without_touching_the_socket() {
         &["pause", "a", "b"],
         &["--bogus", "status"],
     ] {
-        let run = treepool(&socket, args, None);
+        let run = tadpole(&socket, args, None);
         assert_eq!(run.code, 2, "{args:?}");
         assert!(
-            run.stderr.contains("treepool --help"),
+            run.stderr.contains("tadpole --help"),
             "{args:?}: {}",
             run.stderr
         );
@@ -28,7 +28,7 @@ fn usage_errors_exit_2_without_touching_the_socket() {
 #[test]
 fn help_lists_every_command_and_exit_code() {
     let dir = tempfile::tempdir().unwrap();
-    let run = treepool(&dir.path().join("x"), &["--help"], None);
+    let run = tadpole(&dir.path().join("x"), &["--help"], None);
     assert_eq!(run.code, 0);
     for word in [
         "enroll",
@@ -54,7 +54,7 @@ fn help_lists_every_command_and_exit_code() {
 #[test]
 fn version_names_the_product() {
     let dir = tempfile::tempdir().unwrap();
-    let run = treepool(&dir.path().join("x"), &["--version"], None);
+    let run = tadpole(&dir.path().join("x"), &["--version"], None);
     assert_eq!(run.code, 0);
-    assert!(run.stdout.starts_with("treepool 0.0.0 (Tadpole)"));
+    assert!(run.stdout.starts_with("tadpole 0.0.0 (Tadpole)"));
 }

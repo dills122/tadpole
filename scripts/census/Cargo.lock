@@ -245,18 +245,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "treepool-census"
+name = "tadpole-census"
 version = "0.0.0"
 dependencies = [
  "libc",
  "serde_json",
  "sha2",
  "tempfile",
- "treepool-core",
+ "tadpole-core",
 ]
 
 [[package]]
-name = "treepool-core"
+name = "tadpole-core"
 version = "0.0.0"
 dependencies = [
  "libc",

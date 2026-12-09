@@ -1,7 +1,7 @@
 //! Alpha round 2, item UX-1: unmeasured space, `shim install`, the doctor's shim and marker
 //! checks, `service start|stop`, `release --purge` and `coverage`.
 //!
-//! Everything runs in temp directories against the golden-replay daemon or a fake `treepoold`
+//! Everything runs in temp directories against the golden-replay daemon or a fake `tadpoled`
 //! script. Nothing is installed, no PATH or Git config is touched outside the child process
 //! under test, and every service started is stopped (also when a test fails).
 
@@ -13,7 +13,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use support::{golden, treepool, treepool_with, Daemon, Run};
+use support::{golden, tadpole, tadpole_with, Daemon, Run};
 
 fn executable(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -55,10 +55,10 @@ impl World {
     fn path(&self, dirs: &[&Path]) -> OsString {
         std::env::join_paths(dirs).unwrap()
     }
-    /// Run `treepool` with this world's PATH and home and no daemon.
+    /// Run `tadpole` with this world's PATH and home and no daemon.
     fn run(&self, path: &OsString, args: &[&str]) -> Run {
         let none = self.root().join("none.sock");
-        treepool_with(
+        tadpole_with(
             &none,
             args,
             None,
@@ -108,7 +108,7 @@ fn all_zero_space_is_not_measured_not_zero_bytes() {
         json!({"shared_bytes": 0, "private_bytes": 0, "estimated_reclaimable_bytes": 0,
                "unmeasurable": {"files": 0, "allocated_upper_bound_bytes": 0}}),
     );
-    let run = treepool(&d.socket, &["inventory", "acme-web"], None);
+    let run = tadpole(&d.socket, &["inventory", "acme-web"], None);
     assert_eq!(run.code, 0, "{}", run.stderr);
     let line = worktree_line(&run, "wt_feat01");
     assert!(line.contains("not measured"), "{line}");
@@ -119,7 +119,7 @@ fn all_zero_space_is_not_measured_not_zero_bytes() {
         run.stdout
     );
     // The documents for programs are untouched.
-    let json = treepool(&d.socket, &["--json", "inventory", "acme-web"], None).json();
+    let json = tadpole(&d.socket, &["--json", "inventory", "acme-web"], None).json();
     assert_eq!(json["worktrees"][1]["space"]["private_bytes"], 0);
 }
 
@@ -133,7 +133,7 @@ fn measured_space_shows_shared_private_and_the_unmeasurable_column() {
                "estimated_reclaimable_bytes": 48_000_000,
                "unmeasurable": {"files": 3, "allocated_upper_bound_bytes": 12_000}}),
     );
-    let run = treepool(&d.socket, &["inventory", "acme-web"], None);
+    let run = tadpole(&d.socket, &["inventory", "acme-web"], None);
     let header = run
         .stdout
         .lines()
@@ -156,7 +156,7 @@ fn measured_space_shows_shared_private_and_the_unmeasurable_column() {
 #[test]
 fn a_measured_row_with_nothing_unmeasurable_says_none() {
     let d = Daemon::start();
-    let run = treepool(&d.socket, &["inventory", "acme-web"], None);
+    let run = tadpole(&d.socket, &["inventory", "acme-web"], None);
     // wt_feat01 in the golden answer is measured: 2.1 GB shared, 48 MB private.
     let line = worktree_line(&run, "wt_feat01");
     assert!(line.contains("none"), "{line}");
@@ -373,7 +373,7 @@ fn doctor_says_when_no_shim_is_installed_and_how_to_fix_it() {
         .find(|l| l.contains("shim installed"))
         .unwrap();
     assert!(line.starts_with("[look]"), "{line}");
-    assert!(line.contains("treepool shim install --dir"), "{line}");
+    assert!(line.contains("tadpole shim install --dir"), "{line}");
 }
 
 #[test]
@@ -437,7 +437,7 @@ fn doctor_fails_a_real_git_that_is_the_shim_or_missing() {
     let run = doctor(&w, &path, &[]);
     let line = run.stdout.lines().find(|l| l.contains("real git")).unwrap();
     assert!(line.contains("no usable `real_git"), "{line}");
-    assert!(line.contains("treepool shim install"), "{line}");
+    assert!(line.contains("tadpole shim install"), "{line}");
 }
 
 /// A repository record from the golden list, pointing its Git directory at `common`.
@@ -464,9 +464,9 @@ fn doctor_checks_that_each_marker_matches_the_registry() {
     let d = Daemon::start();
     healthy_status(&d);
     let common = w.root().join("repo/.git");
-    fs::create_dir_all(common.join("treepool")).unwrap();
+    fs::create_dir_all(common.join("tadpole")).unwrap();
     let run_doctor = |d: &Daemon| {
-        treepool_with(
+        tadpole_with(
             &d.socket,
             &["doctor"],
             None,
@@ -476,7 +476,7 @@ fn doctor_checks_that_each_marker_matches_the_registry() {
     };
 
     // Matching marker: everything passes, exit 0.
-    fs::write(common.join("treepool/enabled"), "enabled\n").unwrap();
+    fs::write(common.join("tadpole/enabled"), "enabled\n").unwrap();
     with_repo_at(&d, &common, "enabled");
     let run = run_doctor(&d);
     assert_eq!(run.code, 0, "{}", run.stdout);
@@ -484,7 +484,7 @@ fn doctor_checks_that_each_marker_matches_the_registry() {
     assert!(run.stdout.contains("Everything checks out."));
 
     // The marker says paused while the service says enabled.
-    fs::write(common.join("treepool/enabled"), "paused\n").unwrap();
+    fs::write(common.join("tadpole/enabled"), "paused\n").unwrap();
     let run = run_doctor(&d);
     assert_eq!(run.code, 5, "{}", run.stdout);
     let line = run.stdout.lines().find(|l| l.contains("markers")).unwrap();
@@ -493,10 +493,10 @@ fn doctor_checks_that_each_marker_matches_the_registry() {
         line.contains("service says enabled but the marker says `paused`"),
         "{line}"
     );
-    assert!(line.contains("treepool resume acme-web"), "{line}");
+    assert!(line.contains("tadpole resume acme-web"), "{line}");
 
     // No marker at all.
-    fs::remove_file(common.join("treepool/enabled")).unwrap();
+    fs::remove_file(common.join("tadpole/enabled")).unwrap();
     let run = run_doctor(&d);
     let line = run.stdout.lines().find(|l| l.contains("markers")).unwrap();
     assert!(line.contains("no marker"), "{line}");
@@ -511,9 +511,9 @@ fn fake_repo(w: &World) -> PathBuf {
     let common = w.root().join("repo/.git");
     fs::create_dir_all(common.join("objects")).unwrap();
     fs::write(common.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-    fs::create_dir_all(common.join("treepool")).unwrap();
-    fs::write(common.join("treepool/enabled"), "enabled\n").unwrap();
-    fs::write(common.join("treepool/journal.log"), "x\n").unwrap();
+    fs::create_dir_all(common.join("tadpole")).unwrap();
+    fs::write(common.join("tadpole/enabled"), "enabled\n").unwrap();
+    fs::write(common.join("tadpole/journal.log"), "x\n").unwrap();
     fs::write(w.root().join("repo/worktree-file.txt"), "keep me\n").unwrap();
     common
 }
@@ -521,7 +521,7 @@ fn fake_repo(w: &World) -> PathBuf {
 fn purge(d: &Daemon, args: &[&str], stdin: Option<&str>) -> Run {
     let mut a = vec!["release", "acme-web"];
     a.extend(args);
-    treepool_with(&d.socket, &a, None, &[], stdin)
+    tadpole_with(&d.socket, &a, None, &[], stdin)
 }
 
 #[test]
@@ -532,7 +532,7 @@ fn plain_release_keeps_the_state_directory() {
     with_repo_at(&d, &common, "enabled");
     let run = purge(&d, &[], None);
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert!(common.join("treepool/journal.log").exists());
+    assert!(common.join("tadpole/journal.log").exists());
     assert!(!run.stdout.contains("Removed"));
 }
 
@@ -545,7 +545,7 @@ fn purge_with_yes_removes_only_the_state_directory() {
     let run = purge(&d, &["--purge", "--yes"], None);
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
     assert!(run.stdout.contains("Removed"), "{}", run.stdout);
-    assert!(!common.join("treepool").exists());
+    assert!(!common.join("tadpole").exists());
     // The repository and the worktree are untouched.
     assert!(common.join("HEAD").is_file() && common.join("objects").is_dir());
     assert!(w.root().join("repo/worktree-file.txt").is_file());
@@ -563,7 +563,7 @@ fn purge_asks_first_and_a_no_changes_nothing() {
         assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
         assert!(run.stderr.contains("Remove it? [y/N]"), "{}", run.stderr);
         assert!(run.stdout.contains("Nothing was changed"), "{}", run.stdout);
-        assert!(common.join("treepool/journal.log").exists());
+        assert!(common.join("tadpole/journal.log").exists());
     }
     assert!(
         !d.seen_methods().contains(&"repos.remove".to_string()),
@@ -572,7 +572,7 @@ fn purge_asks_first_and_a_no_changes_nothing() {
     // A yes goes ahead.
     let run = purge(&d, &["--purge"], Some("yes\n"));
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
-    assert!(!common.join("treepool").exists());
+    assert!(!common.join("tadpole").exists());
 }
 
 #[test]
@@ -584,15 +584,15 @@ fn purge_does_nothing_when_the_service_refuses_the_release() {
     d.force_error("repos.remove", "repos.remove.error.busy");
     let run = purge(&d, &["--purge", "--yes"], None);
     assert_eq!(run.code, 4, "{}{}", run.stdout, run.stderr);
-    assert!(common.join("treepool/journal.log").exists());
+    assert!(common.join("tadpole/journal.log").exists());
 }
 
 #[test]
 fn purge_refuses_a_directory_that_is_not_a_git_directory() {
     let w = World::new();
     let not_git = w.root().join("precious");
-    fs::create_dir_all(not_git.join("treepool")).unwrap();
-    fs::write(not_git.join("treepool/data"), "x").unwrap();
+    fs::create_dir_all(not_git.join("tadpole")).unwrap();
+    fs::write(not_git.join("tadpole/data"), "x").unwrap();
     let d = Daemon::start();
     with_repo_at(&d, &not_git, "enabled");
     let run = purge(&d, &["--purge", "--yes"], None);
@@ -602,7 +602,7 @@ fn purge_refuses_a_directory_that_is_not_a_git_directory() {
         "{}",
         run.stderr
     );
-    assert!(not_git.join("treepool/data").exists());
+    assert!(not_git.join("tadpole/data").exists());
     assert!(!d.seen_methods().contains(&"repos.remove".to_string()));
 }
 
@@ -610,15 +610,15 @@ fn purge_refuses_a_directory_that_is_not_a_git_directory() {
 fn purge_keeps_unfinished_operation_records() {
     let w = World::new();
     let common = fake_repo(&w);
-    fs::create_dir_all(common.join("treepool/ops")).unwrap();
-    fs::write(common.join("treepool/ops/op1"), "unfinished").unwrap();
+    fs::create_dir_all(common.join("tadpole/ops")).unwrap();
+    fs::write(common.join("tadpole/ops/op1"), "unfinished").unwrap();
     let d = Daemon::start();
     with_repo_at(&d, &common, "enabled");
     let run = purge(&d, &["--purge", "--yes"], None);
     assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
     assert!(run.stderr.contains("unfinished"), "{}", run.stderr);
     assert!(run.stderr.contains("Nothing was changed"), "{}", run.stderr);
-    assert!(common.join("treepool/ops/op1").exists());
+    assert!(common.join("tadpole/ops/op1").exists());
     assert!(
         !d.seen_methods().contains(&"repos.remove".to_string()),
         "refused before releasing"
@@ -631,7 +631,7 @@ fn purge_keeps_the_only_copy_of_a_conflicted_file() {
     for sub in ["conflicts/op1/0-notes.txt", "swap/op2/0-data.bin"] {
         let w = World::new();
         let common = fake_repo(&w);
-        let kept = common.join("treepool").join(sub);
+        let kept = common.join("tadpole").join(sub);
         fs::create_dir_all(kept.parent().unwrap()).unwrap();
         fs::write(&kept, "the only copy").unwrap();
         let d = Daemon::start();
@@ -656,13 +656,13 @@ fn purge_keeps_the_only_copy_of_a_conflicted_file() {
 fn purge_ignores_empty_conflict_and_swap_directories() {
     let w = World::new();
     let common = fake_repo(&w);
-    fs::create_dir_all(common.join("treepool/conflicts/op1")).unwrap();
-    fs::create_dir_all(common.join("treepool/swap")).unwrap();
+    fs::create_dir_all(common.join("tadpole/conflicts/op1")).unwrap();
+    fs::create_dir_all(common.join("tadpole/swap")).unwrap();
     let d = Daemon::start();
     with_repo_at(&d, &common, "enabled");
     let run = purge(&d, &["--purge", "--yes"], None);
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
-    assert!(!common.join("treepool").exists());
+    assert!(!common.join("tadpole").exists());
 }
 
 #[test]
@@ -672,8 +672,8 @@ fn purge_will_not_follow_a_symlinked_state_directory() {
     let elsewhere = w.root().join("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
     fs::write(elsewhere.join("keep"), "x").unwrap();
-    fs::remove_dir_all(common.join("treepool")).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, common.join("treepool")).unwrap();
+    fs::remove_dir_all(common.join("tadpole")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, common.join("tadpole")).unwrap();
     let d = Daemon::start();
     with_repo_at(&d, &common, "enabled");
     let run = purge(&d, &["--purge", "--yes"], None);
@@ -686,7 +686,7 @@ fn purge_will_not_follow_a_symlinked_state_directory() {
 #[test]
 fn coverage_reports_counts_launchers_and_delegations() {
     let d = Daemon::start();
-    let run = treepool(&d.socket, &["coverage"], None);
+    let run = tadpole(&d.socket, &["coverage"], None);
     assert_eq!(run.code, 0, "{}", run.stderr);
     for want in [
         "managed 2   pending 1   missed 1   unmanaged 1   unknown 0",
@@ -696,9 +696,9 @@ fn coverage_reports_counts_launchers_and_delegations() {
         "repository repo_a1b2c3",
         "no source",
         "missed coverage, repository repo_a1b2c3, worktree wt_feat04",
-        "treepool doctor",
+        "tadpole doctor",
         "-q or --lock",
-        "TREEPOOL_GIT_SHIM_EXPLAIN=1",
+        "TADPOLE_GIT_SHIM_EXPLAIN=1",
     ] {
         assert!(
             run.stdout.contains(want),
@@ -707,7 +707,7 @@ fn coverage_reports_counts_launchers_and_delegations() {
         );
     }
     assert_eq!(d.seen_methods(), vec!["diagnostics.status"]);
-    let json = treepool(&d.socket, &["--json", "coverage"], None).json();
+    let json = tadpole(&d.socket, &["--json", "coverage"], None).json();
     assert_eq!(json, golden("diagnostics.status.response")["result"]);
 }
 
@@ -719,7 +719,7 @@ fn coverage_is_honest_when_nothing_was_observed() {
     status["delegations"] = json!([]);
     status["attention"] = json!([]);
     d.override_result("diagnostics.status", status);
-    let run = treepool(&d.socket, &["coverage"], None);
+    let run = tadpole(&d.socket, &["coverage"], None);
     assert!(
         run.stdout.contains("Launchers: none reported"),
         "{}",
@@ -735,7 +735,7 @@ fn coverage_is_honest_when_nothing_was_observed() {
 
 // ---- service start|stop ------------------------------------------------------------------
 
-/// A fake `treepoold`: records its arguments, then waits to be told to stop.
+/// A fake `tadpoled`: records its arguments, then waits to be told to stop.
 const FAKE_DAEMON: &str = "#!/bin/sh\n\
     echo \"$@\" > \"$(dirname \"$0\")/args\"\n\
     sleep 60 &\n\
@@ -748,7 +748,7 @@ struct StopOnDrop(PathBuf);
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
         let none = self.0.join("none.sock");
-        let _ = treepool(
+        let _ = tadpole(
             &none,
             &["service", "stop", "--dir", self.0.to_str().unwrap()],
             None,
@@ -787,14 +787,14 @@ fn pid_alive(pid: u32) -> bool {
 fn service_start_runs_the_daemon_as_a_child_with_explained_paths_and_stop_ends_it() {
     let w = World::new();
     let bin = w.root().join("bin");
-    executable(&bin.join("treepoold"), FAKE_DAEMON);
+    executable(&bin.join("tadpoled"), FAKE_DAEMON);
     let dir = w.root().join("svc");
     let _guard = StopOnDrop(dir.clone());
-    pretend_to_listen(&bin, dir.join("treepool.sock"));
+    pretend_to_listen(&bin, dir.join("tadpole.sock"));
     let none = w.root().join("none.sock");
-    let (dir_s, daemon_s) = (dir.to_str().unwrap(), bin.join("treepoold"));
+    let (dir_s, daemon_s) = (dir.to_str().unwrap(), bin.join("tadpoled"));
 
-    let run = treepool(
+    let run = tadpole(
         &none,
         &[
             "service",
@@ -810,11 +810,11 @@ fn service_start_runs_the_daemon_as_a_child_with_explained_paths_and_stop_ends_i
     for want in [
         "Started the Tadpole service",
         &format!("directory: {dir_s}"),
-        &format!("socket:    {dir_s}/treepool.sock"),
+        &format!("socket:    {dir_s}/tadpole.sock"),
         &format!("registry:  {dir_s}/registry.db"),
-        &format!("log:       {dir_s}/treepoold.log"),
+        &format!("log:       {dir_s}/tadpoled.log"),
         "not a login item and not a launchd job",
-        &format!("export TREEPOOL_SOCKET='{dir_s}/treepool.sock'"),
+        &format!("export TADPOLE_SOCKET='{dir_s}/tadpole.sock'"),
     ] {
         assert!(
             run.stdout.contains(want),
@@ -825,16 +825,16 @@ fn service_start_runs_the_daemon_as_a_child_with_explained_paths_and_stop_ends_i
     // The daemon got exactly the socket and registry in that directory.
     assert_eq!(
         fs::read_to_string(bin.join("args")).unwrap().trim(),
-        format!("--socket {dir_s}/treepool.sock --db {dir_s}/registry.db")
+        format!("--socket {dir_s}/tadpole.sock --db {dir_s}/registry.db")
     );
-    let pid: u32 = fs::read_to_string(dir.join("treepoold.pid"))
+    let pid: u32 = fs::read_to_string(dir.join("tadpoled.pid"))
         .unwrap()
         .trim()
         .parse()
         .unwrap();
     assert!(pid_alive(pid), "the daemon outlives the command");
     assert_eq!(
-        fs::metadata(dir.join("treepoold.log"))
+        fs::metadata(dir.join("tadpoled.log"))
             .unwrap()
             .permissions()
             .mode()
@@ -843,7 +843,7 @@ fn service_start_runs_the_daemon_as_a_child_with_explained_paths_and_stop_ends_i
     );
 
     // Starting again changes nothing.
-    let again = treepool(
+    let again = tadpole(
         &none,
         &[
             "service",
@@ -864,16 +864,16 @@ fn service_start_runs_the_daemon_as_a_child_with_explained_paths_and_stop_ends_i
         again.stdout
     );
 
-    let stop = treepool(&none, &["service", "stop", "--dir", dir_s], None);
+    let stop = tadpole(&none, &["service", "stop", "--dir", dir_s], None);
     assert_eq!(stop.code, 0, "{}{}", stop.stdout, stop.stderr);
     assert!(stop
         .stdout
         .contains(&format!("Stopped the Tadpole service (process {pid})")));
     assert!(stop.stdout.contains("plain Git keeps working"));
     assert!(!pid_alive(pid));
-    assert!(!dir.join("treepoold.pid").exists());
+    assert!(!dir.join("tadpoled.pid").exists());
 
-    let again = treepool(&none, &["--json", "service", "stop", "--dir", dir_s], None);
+    let again = tadpole(&none, &["--json", "service", "stop", "--dir", dir_s], None);
     assert_eq!(again.code, 0);
     assert_eq!(again.json()["state"], "not_running");
 }
@@ -883,12 +883,12 @@ fn service_start_reports_a_daemon_that_exits_at_once() {
     let w = World::new();
     let bin = w.root().join("bin");
     executable(
-        &bin.join("treepoold"),
+        &bin.join("tadpoled"),
         "#!/bin/sh\necho 'boom: cannot open registry' >&2\nexit 3\n",
     );
     let dir = w.root().join("svc");
     let none = w.root().join("none.sock");
-    let run = treepool(
+    let run = tadpole(
         &none,
         &[
             "service",
@@ -896,7 +896,7 @@ fn service_start_reports_a_daemon_that_exits_at_once() {
             "--dir",
             dir.to_str().unwrap(),
             "--daemon",
-            bin.join("treepoold").to_str().unwrap(),
+            bin.join("tadpoled").to_str().unwrap(),
         ],
         None,
     );
@@ -907,7 +907,7 @@ fn service_start_reports_a_daemon_that_exits_at_once() {
         "{}",
         run.stderr
     );
-    assert!(!dir.join("treepoold.pid").exists());
+    assert!(!dir.join("tadpoled.pid").exists());
 }
 
 #[test]
@@ -915,7 +915,7 @@ fn service_start_explains_a_missing_daemon_and_a_too_long_directory() {
     let w = World::new();
     let none = w.root().join("none.sock");
     let dir = w.root().join("svc");
-    let run = treepool(
+    let run = tadpole(
         &none,
         &[
             "service",
@@ -923,13 +923,13 @@ fn service_start_explains_a_missing_daemon_and_a_too_long_directory() {
             "--dir",
             dir.to_str().unwrap(),
             "--daemon",
-            "/nonexistent/treepoold",
+            "/nonexistent/tadpoled",
         ],
         None,
     );
     assert_eq!(run.code, 1);
     assert!(
-        run.stderr.contains("There is no `treepoold`"),
+        run.stderr.contains("There is no `tadpoled`"),
         "{}",
         run.stderr
     );
@@ -939,7 +939,7 @@ fn service_start_explains_a_missing_daemon_and_a_too_long_directory() {
     );
 
     let long = w.root().join("x".repeat(120));
-    let run = treepool(
+    let run = tadpole(
         &none,
         &["service", "start", "--dir", long.to_str().unwrap()],
         None,
@@ -954,7 +954,7 @@ fn service_start_explains_a_missing_daemon_and_a_too_long_directory() {
 
 #[test]
 fn service_stop_leaves_a_stranger_alone() {
-    // A pid file naming a live process that is not a treepoold must never be signalled.
+    // A pid file naming a live process that is not a tadpoled must never be signalled.
     let w = World::new();
     let dir = w.root().join("svc");
     fs::create_dir_all(&dir).unwrap();
@@ -962,9 +962,9 @@ fn service_stop_leaves_a_stranger_alone() {
         .arg("30")
         .spawn()
         .unwrap();
-    fs::write(dir.join("treepoold.pid"), format!("{}\n", sleeper.id())).unwrap();
+    fs::write(dir.join("tadpoled.pid"), format!("{}\n", sleeper.id())).unwrap();
     let none = w.root().join("none.sock");
-    let run = treepool(
+    let run = tadpole(
         &none,
         &["service", "stop", "--dir", dir.to_str().unwrap()],
         None,
@@ -990,8 +990,8 @@ fn released_repo(w: &World, d: &Daemon) -> PathBuf {
         .output()
         .unwrap();
     assert!(init.status.success());
-    fs::create_dir_all(repo.join(".git/treepool")).unwrap();
-    fs::write(repo.join(".git/treepool/journal.log"), "x\n").unwrap();
+    fs::create_dir_all(repo.join(".git/tadpole")).unwrap();
+    fs::write(repo.join(".git/tadpole/journal.log"), "x\n").unwrap();
     fs::write(repo.join("worktree-file.txt"), "keep me\n").unwrap();
     let mut list = golden("repos.list.response")["result"].clone();
     list["repos"] = json!([]);
@@ -1006,7 +1006,7 @@ fn purge_after_a_plain_release_removes_the_leftover_state_directory() {
     let d = Daemon::start();
     let repo = released_repo(&w, &d);
     let path = repo.to_str().unwrap();
-    let run = treepool_with(
+    let run = tadpole_with(
         &d.socket,
         &["release", "--purge", "--yes", path],
         None,
@@ -1015,7 +1015,7 @@ fn purge_after_a_plain_release_removes_the_leftover_state_directory() {
     );
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
     assert!(run.stdout.contains("Removed"), "{}", run.stdout);
-    assert!(!repo.join(".git/treepool").exists());
+    assert!(!repo.join(".git/tadpole").exists());
     // The repository and its files are untouched, and nothing was released again.
     assert!(repo.join(".git/HEAD").is_file() && repo.join("worktree-file.txt").is_file());
     assert!(!d.seen_methods().contains(&"repos.remove".to_string()));
@@ -1027,7 +1027,7 @@ fn purge_after_a_release_asks_first_and_a_no_changes_nothing() {
     let d = Daemon::start();
     let repo = released_repo(&w, &d);
     let path = repo.to_str().unwrap();
-    let run = treepool_with(
+    let run = tadpole_with(
         &d.socket,
         &["release", "--purge", path],
         None,
@@ -1036,7 +1036,7 @@ fn purge_after_a_release_asks_first_and_a_no_changes_nothing() {
     );
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
     assert!(run.stderr.contains("Remove it? [y/N]"), "{}", run.stderr);
-    assert!(repo.join(".git/treepool/journal.log").exists());
+    assert!(repo.join(".git/tadpole/journal.log").exists());
 }
 
 #[test]
@@ -1044,9 +1044,9 @@ fn purge_of_an_unknown_path_with_nothing_to_remove_says_so() {
     let w = World::new();
     let d = Daemon::start();
     let repo = released_repo(&w, &d);
-    fs::remove_dir_all(repo.join(".git/treepool")).unwrap();
+    fs::remove_dir_all(repo.join(".git/tadpole")).unwrap();
     let path = repo.to_str().unwrap();
-    let run = treepool_with(
+    let run = tadpole_with(
         &d.socket,
         &["release", "--purge", "--yes", path],
         None,
@@ -1062,10 +1062,10 @@ fn purge_after_a_release_still_keeps_unfinished_records() {
     let w = World::new();
     let d = Daemon::start();
     let repo = released_repo(&w, &d);
-    fs::create_dir_all(repo.join(".git/treepool/ops")).unwrap();
-    fs::write(repo.join(".git/treepool/ops/op1"), "unfinished").unwrap();
+    fs::create_dir_all(repo.join(".git/tadpole/ops")).unwrap();
+    fs::write(repo.join(".git/tadpole/ops/op1"), "unfinished").unwrap();
     let path = repo.to_str().unwrap();
-    let run = treepool_with(
+    let run = tadpole_with(
         &d.socket,
         &["release", "--purge", "--yes", path],
         None,
@@ -1073,7 +1073,7 @@ fn purge_after_a_release_still_keeps_unfinished_records() {
         None,
     );
     assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
-    assert!(repo.join(".git/treepool/ops/op1").exists());
+    assert!(repo.join(".git/tadpole/ops/op1").exists());
 }
 
 #[test]
@@ -1107,7 +1107,7 @@ fn a_path_inside_a_linked_worktree_is_resolved_by_git_without_listing_worktrees(
     let common = repo.join(".git").canonicalize().unwrap();
     with_repo_at(&d, &common, "enabled");
 
-    let run = treepool_with(
+    let run = tadpole_with(
         &d.socket,
         &["pause", linked.to_str().unwrap()],
         None,
@@ -1134,7 +1134,7 @@ const EPOCHS: &str = r#"{"installed_at": 1796736120, "repos": [
 fn status_shows_the_install_date_once_and_managed_since_per_repository() {
     let d = Daemon::start();
     write_epochs(&d, EPOCHS);
-    let run = treepool(&d.socket, &["status"], None);
+    let run = tadpole(&d.socket, &["status"], None);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout
@@ -1155,14 +1155,14 @@ fn status_shows_the_install_date_once_and_managed_since_per_repository() {
         run.stdout
     );
     // The documents for programs are untouched.
-    let json = treepool(&d.socket, &["--json", "status"], None).json();
+    let json = tadpole(&d.socket, &["--json", "status"], None).json();
     assert!(json.get("installed_at").is_none());
 }
 
 #[test]
 fn status_without_the_dates_file_says_nothing_extra() {
     let d = Daemon::start();
-    let run = treepool(&d.socket, &["status"], None);
+    let run = tadpole(&d.socket, &["status"], None);
     assert!(!run.stdout.contains("Tadpole installed"), "{}", run.stdout);
 }
 
@@ -1175,10 +1175,10 @@ fn doctor_shows_the_dates_as_information_not_a_warning() {
     healthy_status(&d);
     write_epochs(&d, EPOCHS);
     let common = w.root().join("repo/.git");
-    fs::create_dir_all(common.join("treepool")).unwrap();
-    fs::write(common.join("treepool/enabled"), "enabled\n").unwrap();
+    fs::create_dir_all(common.join("tadpole")).unwrap();
+    fs::write(common.join("tadpole/enabled"), "enabled\n").unwrap();
     with_repo_at(&d, &common, "enabled");
-    let run = treepool_with(
+    let run = tadpole_with(
         &d.socket,
         &["doctor"],
         None,
@@ -1238,7 +1238,7 @@ fn inventory_explains_a_legacy_worktree_with_a_relative_gitdir_from_any_working_
     );
     // The test binary runs in the CLI crate directory, unrelated to the worktree: a
     // pointer resolved against it would find nothing and the explanation would be missing.
-    let run = treepool(&d.socket, &["inventory", "acme-web"], None);
+    let run = tadpole(&d.socket, &["inventory", "acme-web"], None);
     assert_eq!(run.code, 0, "{}", run.stderr);
     let line = worktree_line(&run, "wt_feat04");
     assert!(
@@ -1262,7 +1262,7 @@ fn a_stale_dates_file_is_not_mistaken_for_the_services() {
         r#"{"installed_at": 4102444800, "repos": []}"#,
     )
     .unwrap();
-    let run = treepool(&d.socket, &["inventory", "acme-web"], None);
+    let run = tadpole(&d.socket, &["inventory", "acme-web"], None);
     assert!(
         !worktree_line(&run, "wt_feat04").contains("created before"),
         "{}",

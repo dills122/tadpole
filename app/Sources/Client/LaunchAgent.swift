@@ -25,13 +25,13 @@ public protocol LaunchAgentRegistrar: Sendable {
 /// Where the daemon socket lives. Matches `socket_path` in diagnostics.status.
 public enum SocketLocator {
     /// Environment override, for pointing a development build at a stub daemon.
-    public static let environmentKey = "TREEPOOL_SOCKET"
+    public static let environmentKey = "TADPOLE_SOCKET"
 
     public static func defaultPath(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         home: String = NSHomeDirectory()
     ) -> String {
         if let override = environment[environmentKey], !override.isEmpty { return override }
-        return home + "/Library/Application Support/Treepool/treepool.sock"
+        return home + "/Library/Application Support/Tadpole/tadpole.sock"
     }
 }

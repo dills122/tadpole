@@ -42,7 +42,7 @@
 //!
 //! ```text
 //! TREEPOOL_G1E_PRIVATE=/outside/git/private/jvm \
-//!   cargo test --release -p treepool-conformance --test g1e_jvm record_g1e_jvm_fetch -- --ignored --nocapture --test-threads=1
+//!   cargo test --release -p tadpole-conformance --test g1e_jvm record_g1e_jvm_fetch -- --ignored --nocapture --test-threads=1
 //! ... record_g1e_jvm_preflight (plain arm, 2 worktrees), then record_g1e_jvm (3 pairs, one run)
 //! ```
 
@@ -56,11 +56,11 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use treepool_conformance::physical::{cohort, IsolatedVolume};
-use treepool_conformance::runner::PlainGit;
-use treepool_conformance::swarm::ArmOrder;
-use treepool_core::backend::StorageBackend;
-use treepool_core::types::{CommitId, CreateOutcome, CreateRequest, RepoId, Target};
+use tadpole_conformance::physical::{cohort, IsolatedVolume};
+use tadpole_conformance::runner::PlainGit;
+use tadpole_conformance::swarm::ArmOrder;
+use tadpole_core::backend::StorageBackend;
+use tadpole_core::types::{CommitId, CreateOutcome, CreateRequest, RepoId, Target};
 
 const MIB: u64 = 1024 * 1024;
 /// The pre-registered J-1 line: a fall of at least 30% in disk or time.
@@ -602,9 +602,9 @@ fn git_run(home: &Path, cwd: &Path, args: &[&str]) -> Result<String, String> {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true")
         .env("GIT_PAGER", "cat")
-        .env("GIT_AUTHOR_NAME", "Treepool G1d")
+        .env("GIT_AUTHOR_NAME", "Tadpole G1d")
         .env("GIT_AUTHOR_EMAIL", "g1d@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Treepool G1d")
+        .env("GIT_COMMITTER_NAME", "Tadpole G1d")
         .env("GIT_COMMITTER_EMAIL", "g1d@example.invalid")
         .stdin(Stdio::null())
         .output()

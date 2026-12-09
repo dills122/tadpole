@@ -30,7 +30,7 @@
 //!
 //! ```text
 //! TREEPOOL_BUILD_OUT=$PWD/docs/gates/data/1.12 \
-//!   cargo test --release -p treepool-conformance --test build record_1_12 -- --ignored --nocapture --test-threads=1
+//!   cargo test --release -p tadpole-conformance --test build record_1_12 -- --ignored --nocapture --test-threads=1
 //! ```
 
 use std::collections::{BTreeMap, HashMap};
@@ -45,13 +45,13 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use treepool_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
-use treepool_conformance::physical::{cohort, CohortReport, IsolatedVolume, REQUIRE_VOLUME_ENV};
-use treepool_conformance::runner::PlainGit;
-use treepool_conformance::swarm::{clone_backend, Arm};
-use treepool_core::backend::StorageBackend;
-use treepool_core::clone::backend::{CreateOptions, CreateOutcome};
-use treepool_core::types::{CommitId, CreateRequest, RepoId, Target};
+use tadpole_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
+use tadpole_conformance::physical::{cohort, CohortReport, IsolatedVolume, REQUIRE_VOLUME_ENV};
+use tadpole_conformance::runner::PlainGit;
+use tadpole_conformance::swarm::{clone_backend, Arm};
+use tadpole_core::backend::StorageBackend;
+use tadpole_core::clone::backend::{CreateOptions, CreateOutcome};
+use tadpole_core::types::{CommitId, CreateRequest, RepoId, Target};
 
 const WRAPPER: &str = include_str!("../traces/build/rustc-cache.sh");
 const BINARY: &str = "target/release/fixture-build";

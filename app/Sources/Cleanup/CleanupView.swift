@@ -1,6 +1,6 @@
 import SwiftUI
-import TreepoolClient
-import TreepoolUI
+import TadpoleClient
+import TadpoleUI
 
 /// The cleanup screen. Selecting and previewing delete nothing; only the confirm button
 /// in the review step does, and it says so.

@@ -50,11 +50,11 @@ pub fn steps(i: &Inputs) -> Vec<Step> {
         out.push(Step {
             id: "service",
             say: "The Tadpole service is not running, so coverage, inventory and the app are blind (plain Git and the shim keep working).".into(),
-            command: "treepool service start".into(),
+            command: "tadpole service start".into(),
             then: if i.service_agent_installed {
                 vec!["It goes through the launchd agent you installed.".into()]
             } else {
-                vec!["To make it start by itself after a restart: `treepool service install` (undo: `treepool service uninstall`).".into()]
+                vec!["To make it start by itself after a restart: `tadpole service install` (undo: `tadpole service uninstall`).".into()]
             },
         });
     }
@@ -81,7 +81,7 @@ pub fn steps(i: &Inputs) -> Vec<Step> {
             then: if i.app_login_installed {
                 vec!["It is set to open at login, so this only happens when it was quit or the login has not happened yet.".into()]
             } else {
-                vec!["To open it at every login: `treepool app install-login` (undo: `treepool app uninstall-login`).".into()]
+                vec!["To open it at every login: `tadpole app install-login` (undo: `tadpole app uninstall-login`).".into()]
             },
         });
     }
@@ -89,7 +89,7 @@ pub fn steps(i: &Inputs) -> Vec<Step> {
         out.push(Step {
             id: "unfinished",
             say: "A worktree creation did not finish (details in the `unfinished` line above). Tadpole settles it by itself the next time the service starts.".into(),
-            command: "treepool service stop && treepool service start".into(),
+            command: "tadpole service stop && tadpole service start".into(),
             then: vec![],
         });
     }
@@ -105,12 +105,12 @@ pub fn automatic_line(i: &Inputs) -> String {
     let service = if i.service_agent_installed {
         "the service starts at login (launchd agent installed)"
     } else {
-        "the service does not start by itself (`treepool service install` would make it)"
+        "the service does not start by itself (`tadpole service install` would make it)"
     };
     let app = match (i.app, i.app_login_installed) {
         (App::NoBundle, _) => "there is no tray app bundle yet",
         (_, true) => "the tray app opens at login",
-        (_, false) => "the tray app does not open by itself (`treepool app install-login` would)",
+        (_, false) => "the tray app does not open by itself (`tadpole app install-login` would)",
     };
     format!(
         "Already automatic after a restart: plain Git and the shim keep working with or without the service (they fail open); {service}; {app}."
@@ -156,7 +156,7 @@ pub struct Probe<'a> {
 /// folder's, tray never counts).
 pub fn app_running(home: &Path, bundle: &Path) -> bool {
     let pattern = format!(
-        "({}/Contents/MacOS/|{}/)TreepoolMenuBar",
+        "({}/Contents/MacOS/|{}/)TadpoleMenuBar",
         regex_escape(&bundle.display().to_string()),
         regex_escape(&home.join(".tadpole/bin").display().to_string()),
     );
@@ -259,8 +259,8 @@ mod tests {
         i.unfinished = true;
         assert_eq!(ids(&i), ["service", "shim", "app", "unfinished"]);
         let s = steps(&i);
-        assert_eq!(s[0].command, "treepool service start");
-        assert!(s[0].then[0].contains("treepool service install"));
+        assert_eq!(s[0].command, "tadpole service start");
+        assert!(s[0].then[0].contains("tadpole service install"));
         assert_eq!(
             s[1].command,
             "export PATH='/Users/a/.tadpole/shimbin':\"$PATH\""
@@ -270,7 +270,7 @@ mod tests {
             "~/.config/fish/config.fish instead: fish_add_path --global --move --prepend '/Users/a/.tadpole/shimbin'"
         )));
         assert_eq!(s[2].command, "open '/Users/a/.tadpole/Tadpole.app'");
-        assert!(s[2].then[0].contains("treepool app install-login"));
+        assert!(s[2].then[0].contains("tadpole app install-login"));
         let text = render(&i, &s);
         let at = |needle: &str| {
             text.find(needle)

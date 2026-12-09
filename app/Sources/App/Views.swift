@@ -1,13 +1,13 @@
 import SwiftUI
-import TreepoolCleanup
-import TreepoolClient
-import TreepoolEnroll
-import TreepoolRemove
-import TreepoolRepos
-import TreepoolSettings
-import TreepoolSpace
-import TreepoolUI
-import TreepoolWorktrees
+import TadpoleCleanup
+import TadpoleClient
+import TadpoleEnroll
+import TadpoleRemove
+import TadpoleRepos
+import TadpoleSettings
+import TadpoleSpace
+import TadpoleUI
+import TadpoleWorktrees
 
 public struct ConnectionBannerView: View {
     let banner: ConnectionBanner
@@ -62,7 +62,7 @@ public struct ConnectionBannerView: View {
 
 /// The menu bar scene. The executable target owns `@main` and injects the real client
 /// and registrar; tests build `AppModel` with fakes and never create a scene.
-public struct TreepoolMenuBarScene: Scene {
+public struct TadpoleMenuBarScene: Scene {
     let model: AppModel
     let lifecycle: WindowLifecycle?
 

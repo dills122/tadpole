@@ -9,8 +9,11 @@ public final class DistributedShowWindowChannel: ShowWindowChannel, @unchecked S
     private let requestName: Notification.Name
     private let ackName: Notification.Name
 
+    /// The distributed-notification namespace of the real app (not a bundle id).
+    public static let defaultNamespace = "io.github.dills122.tadpole.showWindow"
+
     /// `namespace` is for tests: a unique one means a real running Tadpole never hears them.
-    public init(namespace: String = "dev.treepool.tadpole.showWindow") {
+    public init(namespace: String = DistributedShowWindowChannel.defaultNamespace) {
         requestName = Notification.Name(namespace + ".request")
         ackName = Notification.Name(namespace + ".ack")
     }
@@ -54,7 +57,10 @@ public final class DistributedShowWindowChannel: ShowWindowChannel, @unchecked S
 extension StartupEnvironment {
     /// The real environment: the real lock, the real channel, stdout and stderr, and a run loop
     /// that turns while it waits.
-    public static func real(program: String = "TreepoolMenuBar") -> StartupEnvironment {
+    /// The process name Activity Monitor shows; the bundle's `CFBundleExecutable`.
+    public static let defaultProgram = "TadpoleMenuBar"
+
+    public static func real(program: String = StartupEnvironment.defaultProgram) -> StartupEnvironment {
         StartupEnvironment(
             program: program, acquireLock: { InstanceLock.acquire() }, channel: DistributedShowWindowChannel(),
             out: { FileHandle.standardOutput.write(Data($0.utf8)) },

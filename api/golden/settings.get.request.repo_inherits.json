@@ -1,6 +1,6 @@
 {
   "jsonrpc": "2.0",
-  "treepool": "treepool/0",
+  "tadpole": "tadpole/0",
   "id": 12,
   "method": "settings.get",
   "params": {

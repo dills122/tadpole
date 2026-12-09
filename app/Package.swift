@@ -2,47 +2,47 @@
 import PackageDescription
 
 let package = Package(
-    name: "Treepool",
+    name: "Tadpole",
     platforms: [.macOS(.v14)],
     products: [
-        .library(name: "TreepoolClient", targets: ["TreepoolClient"]),
-        .library(name: "TreepoolRepos", targets: ["TreepoolRepos"]),
-        .library(name: "TreepoolWorktrees", targets: ["TreepoolWorktrees"]),
-        .library(name: "TreepoolEnroll", targets: ["TreepoolEnroll"]),
-        .library(name: "TreepoolSpace", targets: ["TreepoolSpace"]),
-        .library(name: "TreepoolCleanup", targets: ["TreepoolCleanup"]),
-        .library(name: "TreepoolRemove", targets: ["TreepoolRemove"]),
-        .library(name: "TreepoolSettings", targets: ["TreepoolSettings"]),
-        .library(name: "TreepoolUI", targets: ["TreepoolUI"]),
-        .library(name: "TreepoolApp", targets: ["TreepoolApp"]),
-        .executable(name: "TreepoolMenuBar", targets: ["TreepoolMenuBar"]),
+        .library(name: "TadpoleClient", targets: ["TadpoleClient"]),
+        .library(name: "TadpoleRepos", targets: ["TadpoleRepos"]),
+        .library(name: "TadpoleWorktrees", targets: ["TadpoleWorktrees"]),
+        .library(name: "TadpoleEnroll", targets: ["TadpoleEnroll"]),
+        .library(name: "TadpoleSpace", targets: ["TadpoleSpace"]),
+        .library(name: "TadpoleCleanup", targets: ["TadpoleCleanup"]),
+        .library(name: "TadpoleRemove", targets: ["TadpoleRemove"]),
+        .library(name: "TadpoleSettings", targets: ["TadpoleSettings"]),
+        .library(name: "TadpoleUI", targets: ["TadpoleUI"]),
+        .library(name: "TadpoleApp", targets: ["TadpoleApp"]),
+        .executable(name: "TadpoleMenuBar", targets: ["TadpoleMenuBar"]),
     ],
     targets: [
         // Item 3.1: models, daemon client and launch agent registration (no UI).
-        .target(name: "TreepoolClient", path: "Sources/Client"),
+        .target(name: "TadpoleClient", path: "Sources/Client"),
         // Item 3.2: All repositories view and its presentation model.
-        .target(name: "TreepoolRepos", dependencies: ["TreepoolClient", "TreepoolUI"], path: "Sources/Repos"),
+        .target(name: "TadpoleRepos", dependencies: ["TadpoleClient", "TadpoleUI"], path: "Sources/Repos"),
         // Item 3.3: repository and worktree view and its presentation model.
-        .target(name: "TreepoolWorktrees", dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolUI"], path: "Sources/Worktrees"),
+        .target(name: "TadpoleWorktrees", dependencies: ["TadpoleClient", "TadpoleRepos", "TadpoleUI"], path: "Sources/Worktrees"),
         // Item 3.4: enroll, pause, resume, remove dialogs and honest launcher coverage wording.
-        .target(name: "TreepoolEnroll", dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolUI"], path: "Sources/Enroll"),
+        .target(name: "TadpoleEnroll", dependencies: ["TadpoleClient", "TadpoleRepos", "TadpoleUI"], path: "Sources/Enroll"),
         // Item 4.6: space screen (ignored bytes by directory, package manager detection).
-        .target(name: "TreepoolSpace", dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolUI"], path: "Sources/Space"),
+        .target(name: "TadpoleSpace", dependencies: ["TadpoleClient", "TadpoleRepos", "TadpoleUI"], path: "Sources/Space"),
         // Item 4.6: cleanup screen over cleanup.candidates and cleanup.remove.
-        .target(name: "TreepoolCleanup", dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolUI"], path: "Sources/Cleanup"),
+        .target(name: "TadpoleCleanup", dependencies: ["TadpoleClient", "TadpoleRepos", "TadpoleUI"], path: "Sources/Cleanup"),
         // Item 5.5: removal screens, the single-worktree flow and the separate force flow.
-        .target(name: "TreepoolRemove", dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolEnroll", "TreepoolUI"], path: "Sources/Remove"),
+        .target(name: "TadpoleRemove", dependencies: ["TadpoleClient", "TadpoleRepos", "TadpoleEnroll", "TadpoleUI"], path: "Sources/Remove"),
         // Item 3.5: settings and attention (low space, inactivity, paused, service and shim guidance).
-        .target(name: "TreepoolSettings", dependencies: ["TreepoolClient", "TreepoolRepos", "TreepoolUI"], path: "Sources/Settings"),
+        .target(name: "TadpoleSettings", dependencies: ["TadpoleClient", "TadpoleRepos", "TadpoleUI"], path: "Sources/Settings"),
         // Item UI-0: type styles, spacing, status chips, empty state and banner shared by every
         // screen (docs/design/app-ui.md 4.3 and 4.4). Reads the daemon enums, owns no state.
-        .target(name: "TreepoolUI", dependencies: ["TreepoolClient"], path: "Sources/UI"),
+        .target(name: "TadpoleUI", dependencies: ["TadpoleClient"], path: "Sources/UI"),
         // Item 3.1: SwiftUI views and the app model. Main/ is the executable below.
         .target(
-            name: "TreepoolApp",
+            name: "TadpoleApp",
             dependencies: [
-                "TreepoolClient", "TreepoolRepos", "TreepoolWorktrees", "TreepoolEnroll",
-                "TreepoolSpace", "TreepoolCleanup", "TreepoolRemove", "TreepoolSettings", "TreepoolUI",
+                "TadpoleClient", "TadpoleRepos", "TadpoleWorktrees", "TadpoleEnroll",
+                "TadpoleSpace", "TadpoleCleanup", "TadpoleRemove", "TadpoleSettings", "TadpoleUI",
             ],
             path: "Sources/App",
             exclude: ["Main"],
@@ -52,74 +52,74 @@ let package = Package(
             resources: [.process("Resources")]
         ),
         .executableTarget(
-            name: "TreepoolMenuBar",
-            dependencies: ["TreepoolApp"],
+            name: "TadpoleMenuBar",
+            dependencies: ["TadpoleApp"],
             path: "Sources/App/Main"
         ),
         // Item 0.3, reworked by 3.1: decodes the shared golden files in ../api/golden
         // with the real client models.
         .testTarget(
-            name: "TreepoolAPITests",
-            dependencies: ["TreepoolClient"],
-            path: "Tests/TreepoolAPITests"
+            name: "TadpoleAPITests",
+            dependencies: ["TadpoleClient"],
+            path: "Tests/TadpoleAPITests"
         ),
         .testTarget(
-            name: "TreepoolClientTests",
-            // TreepoolApp and TreepoolRepos: AppWiringTests drives AppModel end to end
+            name: "TadpoleClientTests",
+            // TadpoleApp and TadpoleRepos: AppWiringTests drives AppModel end to end
             // against the golden-serving TestDaemon that lives in this target.
             dependencies: [
-                "TreepoolClient", "TreepoolApp", "TreepoolRepos", "TreepoolWorktrees", "TreepoolEnroll",
-                "TreepoolSpace", "TreepoolCleanup", "TreepoolRemove", "TreepoolSettings",
+                "TadpoleClient", "TadpoleApp", "TadpoleRepos", "TadpoleWorktrees", "TadpoleEnroll",
+                "TadpoleSpace", "TadpoleCleanup", "TadpoleRemove", "TadpoleSettings",
             ],
-            path: "Tests/TreepoolClientTests"
+            path: "Tests/TadpoleClientTests"
         ),
         .testTarget(
-            name: "TreepoolReposTests",
-            dependencies: ["TreepoolRepos", "TreepoolClient", "TreepoolUI"],
-            path: "Tests/TreepoolReposTests",
+            name: "TadpoleReposTests",
+            dependencies: ["TadpoleRepos", "TadpoleClient", "TadpoleUI"],
+            path: "Tests/TadpoleReposTests",
             exclude: ["Snapshots"]
         ),
         .testTarget(
-            name: "TreepoolWorktreesTests",
-            dependencies: ["TreepoolWorktrees", "TreepoolClient", "TreepoolUI"],
-            path: "Tests/TreepoolWorktreesTests",
+            name: "TadpoleWorktreesTests",
+            dependencies: ["TadpoleWorktrees", "TadpoleClient", "TadpoleUI"],
+            path: "Tests/TadpoleWorktreesTests",
             exclude: ["Snapshots"]
         ),
         .testTarget(
-            name: "TreepoolEnrollTests",
-            dependencies: ["TreepoolEnroll", "TreepoolRepos", "TreepoolClient", "TreepoolUI"],
-            path: "Tests/TreepoolEnrollTests"
+            name: "TadpoleEnrollTests",
+            dependencies: ["TadpoleEnroll", "TadpoleRepos", "TadpoleClient", "TadpoleUI"],
+            path: "Tests/TadpoleEnrollTests"
         ),
         .testTarget(
-            name: "TreepoolSpaceTests",
-            dependencies: ["TreepoolSpace", "TreepoolClient"],
-            path: "Tests/TreepoolSpaceTests"
+            name: "TadpoleSpaceTests",
+            dependencies: ["TadpoleSpace", "TadpoleClient"],
+            path: "Tests/TadpoleSpaceTests"
         ),
         .testTarget(
-            name: "TreepoolCleanupTests",
-            dependencies: ["TreepoolCleanup", "TreepoolClient", "TreepoolUI"],
-            path: "Tests/TreepoolCleanupTests"
+            name: "TadpoleCleanupTests",
+            dependencies: ["TadpoleCleanup", "TadpoleClient", "TadpoleUI"],
+            path: "Tests/TadpoleCleanupTests"
         ),
         .testTarget(
-            name: "TreepoolRemoveTests",
-            dependencies: ["TreepoolRemove", "TreepoolEnroll", "TreepoolClient", "TreepoolUI"],
-            path: "Tests/TreepoolRemoveTests"
+            name: "TadpoleRemoveTests",
+            dependencies: ["TadpoleRemove", "TadpoleEnroll", "TadpoleClient", "TadpoleUI"],
+            path: "Tests/TadpoleRemoveTests"
         ),
         .testTarget(
-            name: "TreepoolSettingsTests",
-            dependencies: ["TreepoolSettings", "TreepoolClient"],
-            path: "Tests/TreepoolSettingsTests"
+            name: "TadpoleSettingsTests",
+            dependencies: ["TadpoleSettings", "TadpoleClient"],
+            path: "Tests/TadpoleSettingsTests"
         ),
         .testTarget(
-            name: "TreepoolUITests",
-            dependencies: ["TreepoolUI", "TreepoolClient"],
-            path: "Tests/TreepoolUITests"
+            name: "TadpoleUITests",
+            dependencies: ["TadpoleUI", "TadpoleClient"],
+            path: "Tests/TadpoleUITests"
         ),
         .testTarget(
-            name: "TreepoolAppTests",
+            name: "TadpoleAppTests",
             // Repos and Cleanup: the window navigation tests feed AppModel fake sources.
-            dependencies: ["TreepoolApp", "TreepoolClient", "TreepoolRepos", "TreepoolCleanup", "TreepoolUI"],
-            path: "Tests/TreepoolAppTests"
+            dependencies: ["TadpoleApp", "TadpoleClient", "TadpoleRepos", "TadpoleCleanup", "TadpoleUI"],
+            path: "Tests/TadpoleAppTests"
         ),
     ]
 )

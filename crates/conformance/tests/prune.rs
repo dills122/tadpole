@@ -19,7 +19,7 @@
 //!
 //! ```text
 //! TREEPOOL_E13_OUT=docs/gates/data/e13 \
-//!   cargo test -p treepool-conformance --test prune -- --test-threads=1
+//!   cargo test -p tadpole-conformance --test prune -- --test-threads=1
 //! ```
 //!
 //! Expiry margins: Git's `3.months.ago` is a calendar offset of about 89 to 92
@@ -33,8 +33,8 @@ use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
-use treepool_conformance::fixtures::ScratchDir;
-use treepool_conformance::physical::REQUIRE_VOLUME_ENV;
+use tadpole_conformance::fixtures::ScratchDir;
+use tadpole_conformance::physical::REQUIRE_VOLUME_ENV;
 
 const OUT_ENV: &str = "TREEPOOL_E13_OUT";
 const DAY: Duration = Duration::from_secs(86_400);
@@ -640,7 +640,7 @@ fn a_user_lock_survives_a_second_lock_and_its_reason_is_readable() {
         "worktree",
         "lock",
         "--reason",
-        "treepool: removable volume",
+        "tadpole: removable volume",
         mine.to_str().unwrap(),
     ]);
     assert_ne!(again.rc, 0);
@@ -915,7 +915,7 @@ impl Image {
                 "-fs",
                 "APFS",
                 "-volname",
-                "treepool-e13",
+                "tadpole-e13",
             ])
             .args(["-type", "SPARSE"])
             .arg(&image)
@@ -964,7 +964,7 @@ impl Image {
     /// Detached through the shared helper: the mount is gone and `hdiutil info` no longer
     /// lists the image (CI run 47873334162, PR #114 review).
     fn detach(&mut self) -> Result<(), String> {
-        treepool_conformance::physical::detach_and_confirm(&self.mount, &self.image())?;
+        tadpole_conformance::physical::detach_and_confirm(&self.mount, &self.image())?;
         self.attached = false;
         Ok(())
     }

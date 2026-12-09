@@ -1,4 +1,4 @@
-import TreepoolClient
+import TadpoleClient
 
 /// What the connection-state banner says. A pure function of the connection and
 /// launch agent state, so it is tested without any UI.
@@ -48,7 +48,7 @@ public struct ConnectionBanner: Equatable, Sendable {
             let have = supported.isEmpty ? "" : " It supports \(supported.joined(separator: ", "))."
             return ConnectionBanner(
                 severity: .error, title: "Service version mismatch",
-                message: "This app speaks \(treepoolAPIVersion).\(have) Update Tadpole.")
+                message: "This app speaks \(tadpoleAPIVersion).\(have) Update Tadpole.")
         case .daemonDown(let reason, _):
             return ConnectionBanner(
                 severity: .error, title: "Tadpole service is not running",
@@ -61,7 +61,7 @@ public struct ConnectionBanner: Equatable, Sendable {
     static func howToStart(_ agent: LaunchAgentStatus) -> String {
         let git = "Git keeps working normally in the meantime."
         // The by-hand way, named once: the CLI's service command, not the daemon's own name.
-        let byHand = "run `treepool service start` in a terminal"
+        let byHand = "run `tadpole service start` in a terminal"
         switch agent {
         case .notRegistered: return "\(git) Choose Start service to run it at login, or start it yourself: \(byHand)."
         case .requiresApproval: return "\(git) Approve it in System Settings, or start it yourself: \(byHand)."

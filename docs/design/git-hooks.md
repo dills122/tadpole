@@ -1,3 +1,5 @@
+> **Names note (2026-12-08, R1).** Product, program, crate and file names in this document are as of its date. The product, the programs and the crates are now called Tadpole (`tadpole`, `tadpoled`, `tadpole-*`); the current names are in [naming.md](../naming.md).
+
 # Git hooks: letting repositories that have them share storage
 
 2026-12-08 · worker W7-hooks, session treepool-187 · **Status: approved by the owner 2026-12-08 (D-H1 = yes); build queued after the R1 rename; nothing here is built** (see [Owner decision](#7-owner-decision)). The text below was written as a proposal and is kept as written · request: the owner's "we need to look into how we can support repos with git hooks, they are way too common to not support" (relayed by the coordinating orchestrator, 2026-12-08) · issue [#183](https://github.com/dills122/tadpole/issues/183)

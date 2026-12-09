@@ -21,7 +21,7 @@ impl Scratch {
     pub fn new(label: &str) -> Self {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path =
-            std::env::temp_dir().join(format!("treepool-git-{label}-{}-{n}", std::process::id()));
+            std::env::temp_dir().join(format!("tadpole-git-{label}-{}-{n}", std::process::id()));
         fs::create_dir_all(&path).expect("create scratch dir");
         // Git prints real paths; /var is a symlink to /private/var on macOS.
         let path = path.canonicalize().expect("canonicalize scratch dir");

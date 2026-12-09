@@ -16,7 +16,7 @@
 //!
 //! ```text
 //! TREEPOOL_G1E_OUT=$PWD/docs/gates/data/g1e \
-//!   cargo test --release -p treepool-conformance --test g1e_cpp record_g1e_cpp_prerequisite -- --ignored --nocapture
+//!   cargo test --release -p tadpole-conformance --test g1e_cpp record_g1e_cpp_prerequisite -- --ignored --nocapture
 //! ```
 
 use std::fs;

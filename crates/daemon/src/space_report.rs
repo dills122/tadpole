@@ -2,7 +2,7 @@
 //!
 //! The daemon used to answer `0` for every space field, which a reader cannot tell from
 //! "no bytes". This module measures with the E24 extent inventory
-//! (`treepool_core::space::measure`) and keeps the work cheap:
+//! (`tadpole_core::space::measure`) and keeps the work cheap:
 //!
 //! - **On demand, per repository.** A measurement covers all worktrees of one repository
 //!   in one scan (the main checkout must be scanned or every clone looks externally
@@ -23,7 +23,7 @@
 //!   [design choice]; beyond that every worktree of the repository is not measured. A
 //!   scan runs at background I/O priority.
 //! - **Dependencies (Tier B, T2b).** When the repository has seed directories under
-//!   `<git common dir>/treepool/deps/seeds`, they are one more owner in the same scan (so
+//!   `<git common dir>/tadpole/deps/seeds`, they are one more owner in the same scan (so
 //!   cloned `node_modules` read as shared) and the file budget grows by an allowance worked
 //!   out from the seed markers, capped at `deps_report::DEP_FILES_CAP`. See [`crate::deps_report`].
 //! - **Contained.** Only below each worktree's own root; symlinks are neither followed
@@ -48,7 +48,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use treepool_core::space::measure::{measure, MeasureOptions, NotMeasured, SpaceState, Tree};
+use tadpole_core::space::measure::{measure, MeasureOptions, NotMeasured, SpaceState, Tree};
 
 use crate::deps_report;
 use crate::registry::{RepoRecord, WorktreeRecord};
@@ -228,7 +228,7 @@ impl SpaceReporter {
             let key = plan.common_dir.clone();
             // The spawn closure owns `plan` and `notify`; on a failed spawn they are dropped.
             let spawned = std::thread::Builder::new()
-                .name("treepool-space-scan".into())
+                .name("tadpole-space-scan".into())
                 .spawn(move || {
                     // Cleared even if the scan panics, so the repository can be scanned again.
                     let clear = Inflight {
@@ -380,7 +380,7 @@ pub(crate) mod controlled {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc::{channel, Receiver, Sender};
-    use treepool_core::space::measure::Measured;
+    use tadpole_core::space::measure::Measured;
 
     pub(crate) struct Control {
         /// One `()` per scan that has started.
@@ -476,8 +476,8 @@ pub(crate) mod controlled {
 mod tests {
     use super::*;
     use crate::registry::{Availability, Head, Management, Presence, WorktreeId};
-    use treepool_core::space::measure::Measured;
-    use treepool_core::types::{BackendId, CommitId, Coverage, RepoId, VolumeId};
+    use tadpole_core::space::measure::Measured;
+    use tadpole_core::types::{BackendId, CommitId, Coverage, RepoId, VolumeId};
 
     fn wt(id: &str, path: &std::path::Path) -> WorktreeRecord {
         WorktreeRecord {
@@ -839,7 +839,7 @@ mod tests {
     // ---- Tier B (T2b): seeds in the scan and the dependency file budget ----
 
     fn write_seed(common: &std::path::Path, key: &str, entries: u64) -> PathBuf {
-        let store = treepool_core::deps::stage::Store::new(common);
+        let store = tadpole_core::deps::stage::Store::new(common);
         store.ensure().unwrap();
         let dir = store.seed_dir(key);
         std::fs::create_dir_all(dir.join("tree")).unwrap();
@@ -1012,7 +1012,7 @@ mod tests {
 
     /// How long does a scan of dependency-sized trees take? Run by hand, once, to set
     /// `deps_report::DEP_FILES_CAP` (the numbers are in that constant's documentation):
-    /// `cargo test --release -p treepool-daemon scan_rate -- --ignored --nocapture`.
+    /// `cargo test --release -p tadpole-daemon scan_rate -- --ignored --nocapture`.
     #[test]
     #[ignore = "measurement, creates 100,000 files"]
     fn scan_rate_of_dependency_files() {

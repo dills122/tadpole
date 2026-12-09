@@ -8,15 +8,15 @@
 //! **The hook can never change what Git showed the caller.** It prints nothing (no `print!`,
 //! no `eprint!`, no `exit`; a test greps this file for them), returns `()`, and its panics are
 //! caught with the panic message silenced. Its outcome goes to
-//! `<git common dir>/treepool/deps/events`, written by `treepool_core::deps`, not to the
+//! `<git common dir>/tadpole/deps/events`, written by `tadpole_core::deps`, not to the
 //! spool, the explain line, stdout or stderr. A signal (SIGINT, SIGTERM) sets the shim's
 //! cancel flag, which stops a running package-manager process group and the engine at its next
 //! step; the shim then ends as it does today.
 //!
 //! # The opt-in marker
 //!
-//! `<git common dir>/treepool/deps-share`, read exactly like the `enabled` marker (the
-//! `treepool` directory is not a symlink; the file is a regular file, not a symlink, of at
+//! `<git common dir>/tadpole/deps-share`, read exactly like the `enabled` marker (the
+//! `tadpole` directory is not a symlink; the file is a regular file, not a symlink, of at
 //! most [`MARKER_MAX_LEN`] bytes). After dropping **one** trailing `\n` the content must be
 //! exactly `auto`. Everything else (missing, `Auto`, `auto\n\n`, `auto `, 17 bytes, a symlink,
 //! a directory, unreadable) is [`DepsShare::Off`], the default. The hook also needs the
@@ -24,7 +24,7 @@
 //!
 //! # What runs
 //!
-//! `treepool_core::deps::seed::Engine::run` with the real filesystem, the real idle detector
+//! `tadpole_core::deps::seed::Engine::run` with the real filesystem, the real idle detector
 //! and `git check-ignore`, and a package-manager runner ([`HookRunner`]) that starts nothing
 //! but `node --version`, `<pm> --version` and the one read-only check, in a cleaned
 //! environment, honouring the cancel flag and the time budget ([`BUDGET`]).
@@ -46,20 +46,20 @@ use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use treepool_core::clone::idle::Idle;
-use treepool_core::deps::events::{self, Event, Kind};
-use treepool_core::deps::pm::{PmCommand, PmOutput, PmRunner, SystemRunner};
-use treepool_core::deps::seed::{Engine, IdleCheck, Points};
-use treepool_core::deps::stage::Store;
-use treepool_core::git::Git;
+use tadpole_core::clone::idle::Idle;
+use tadpole_core::deps::events::{self, Event, Kind};
+use tadpole_core::deps::pm::{PmCommand, PmOutput, PmRunner, SystemRunner};
+use tadpole_core::deps::seed::{Engine, IdleCheck, Points};
+use tadpole_core::deps::stage::Store;
+use tadpole_core::git::Git;
 
 use crate::dispatch::Context;
-use crate::guard::MARKER_ENV;
+use crate::guard::{LEGACY_MARKER_ENV, MARKER_ENV};
 
 /// Largest `deps-share` marker the shim reads. `auto\n` is 5 bytes.
 pub const MARKER_MAX_LEN: u64 = 16;
 
-/// The marker's file name under `<git common dir>/treepool/`.
+/// The marker's file name under `<git common dir>/tadpole/`.
 pub const MARKER_FILE: &str = "deps-share";
 
 /// The whole hook's time budget (design 6.1: PROPOSED 30 s, not yet set from a measurement).
@@ -80,9 +80,9 @@ pub enum DepsShare {
     Off,
 }
 
-/// Reads `<common>/treepool/deps-share`. See the module docs for the format.
+/// Reads `<common>/tadpole/deps-share`. See the module docs for the format.
 pub fn read_deps_share(common: &Path) -> DepsShare {
-    let dir = common.join("treepool");
+    let dir = common.join("tadpole");
     let Ok(dir_meta) = std::fs::symlink_metadata(&dir) else {
         return DepsShare::Off;
     };
@@ -157,7 +157,7 @@ fn options() -> Options {
         .unwrap_or_default()
 }
 
-/// The hook. Does nothing unless `<common>/treepool/deps-share` says `auto`. Returns `()`,
+/// The hook. Does nothing unless `<common>/tadpole/deps-share` says `auto`. Returns `()`,
 /// prints nothing, and never lets a panic out.
 pub fn after_create(ctx: &Context, common: &Path, worktree: &Path) {
     if read_deps_share(common) != DepsShare::Auto {
@@ -251,11 +251,12 @@ fn worktrees(ctx: &Context, common: &Path) -> Vec<PathBuf> {
     let git = Git::new()
         .program(&ctx.real_git)
         .env(MARKER_ENV, &ctx.child_marker)
+        .env(LEGACY_MARKER_ENV, &ctx.child_marker)
         .with_cancel(ctx.cancel.clone());
     match git.worktree_list(common) {
         Ok(list) => list
             .into_iter()
-            .filter(|w| !matches!(w.head, treepool_core::git::WorktreeHead::Bare))
+            .filter(|w| !matches!(w.head, tadpole_core::git::WorktreeHead::Bare))
             .map(|w| w.path)
             .collect(),
         Err(_) => Vec::new(),

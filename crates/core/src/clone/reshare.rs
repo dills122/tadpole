@@ -39,7 +39,7 @@
 //!    | no, not held | yes (edited, replaced, deleted) | drop the original, which is a stale duplicate. `ChangedDuringSwap` |
 //!    | no, held | yes | keep the original beside as a conflict copy |
 //!    | yes | deleted | put the original back. `ChangedDuringSwap` |
-//!    | yes | yes | **conflict**: the newer copy (by mtime) stays at the path, the other is kept beside it as `<name>.treepool-conflict-<op>-<n>`, and `Conflict` is reported |
+//!    | yes | yes | **conflict**: the newer copy (by mtime) stays at the path, the other is kept beside it as `<name>.tadpole-conflict-<op>-<n>`, and `Conflict` is reported |
 //!
 //!    A scan that could not see everything (a process of this user that libproc
 //!    refused to describe) counts every file as held. Processes of other users
@@ -83,7 +83,7 @@
 //! Each batch is journaled as `swap` and `verify` steps (`Intent`, then `Done`)
 //! and has an operation record (`kind` `reshare`) that makes the view `Pending`.
 //! A crash leaves, per file, either the original in place, or the new copy at
-//! the path with the original beside it as `.treepool-swap-<op>-<n>`. Both hold
+//! the path with the original beside it as `.tadpole-swap-<op>-<n>`. Both hold
 //! all the data. Rolling forward or back is item 1.11.
 //!
 //! No file contents are logged or returned.
@@ -188,7 +188,7 @@ pub(crate) enum Outcome {
 
 pub(crate) struct Env<'a> {
     pub wt: &'a Path,
-    /// `<common>/treepool`: where kept originals and conflict copies live, out
+    /// `<common>/tadpole`: where kept originals and conflict copies live, out
     /// of reach of anything that sweeps the worktree.
     pub state: &'a Path,
     pub cfg: ReshareConfig,

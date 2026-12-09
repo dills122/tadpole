@@ -1,3 +1,5 @@
+> **Names note (2026-12-08, R1).** Product, program, crate and file names in this document are as of its date. The product, the programs and the crates are now called Tadpole (`tadpole`, `tadpoled`, `tadpole-*`); the current names are in [naming.md](../naming.md).
+
 # Build-output adapters: one seed engine, an adapter per ecosystem
 
 2026-12-08 · worker BO-0 (design only) · **a design note, not a build: nothing here is implemented and no code or measurement was added** · authority: the owner's order of 2026-12-08, "node we seem to have figured out for enough users, but for rust and other languages we only save the file space, not deps or build output" · builds on: [Tier B](tier-b-dependency-sharing.md) (the seed store, merged under `crates/core/src/deps/`), [SPIKE-RUST](../gates/evidence/rust-target.md), [Gate 1d](../gates/gate-1d.md) · public sources: [build-output-sources.md](build-output-sources.md)

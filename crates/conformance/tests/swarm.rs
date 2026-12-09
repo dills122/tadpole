@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! TREEPOOL_SWARM_OUT=docs/gates/data/1.8r \
-//!   cargo test -p treepool-conformance --test swarm record_1_8r -- --ignored --nocapture --test-threads=1
+//!   cargo test -p tadpole-conformance --test swarm record_1_8r -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! Timing runs have the observer off (`poll_interval_ms = 0`). Correctness
@@ -21,18 +21,18 @@ use std::process::Command;
 use std::sync::{Arc, Barrier};
 
 use serde_json::json;
-use treepool_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
-use treepool_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
-use treepool_conformance::runner::{FixtureName, PlainGit, ScaleName};
-use treepool_conformance::swarm::{
+use tadpole_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
+use tadpole_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
+use tadpole_conformance::runner::{FixtureName, PlainGit, ScaleName};
+use tadpole_conformance::swarm::{
     clone_backend, run_s3, run_s3_paired, run_s4, run_s5, summarize, AgentSpec, Arm, ArmOrder,
     BurstSpec, HalfBuiltPolicy, ScenarioReport, Temperature, WritersSpec,
 };
-use treepool_core::backend::backend_contract::{self, ContractFixture, ContractOptions};
-use treepool_core::backend::StorageBackend;
-use treepool_core::clone::backend::{CloneBackend, PathRepoResolver};
-use treepool_core::git::Git;
-use treepool_core::types::{BackendError, CommitId, CreateOutcome, CreateRequest, RepoId, Target};
+use tadpole_core::backend::backend_contract::{self, ContractFixture, ContractOptions};
+use tadpole_core::backend::StorageBackend;
+use tadpole_core::clone::backend::{CloneBackend, PathRepoResolver};
+use tadpole_core::git::Git;
+use tadpole_core::types::{BackendError, CommitId, CreateOutcome, CreateRequest, RepoId, Target};
 
 // ---------------------------------------------------------------------------
 // backend_contract on the real backend
@@ -234,7 +234,7 @@ fn rivals_round(round: usize) -> serde_json::Value {
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        if names.iter().any(|n| n.starts_with(".treepool")) {
+        if names.iter().any(|n| n.starts_with(".tadpole")) {
             problems.push(format!("staging directories left behind: {names:?}"));
         }
     }

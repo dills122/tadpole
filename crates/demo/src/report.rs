@@ -344,7 +344,7 @@ pub fn cleanup_command(root: &std::path::Path) -> String {
         && root
             .parent()
             .and_then(|p| p.file_name())
-            .is_some_and(|n| n.to_string_lossy().starts_with("treepool-volume-"));
+            .is_some_and(|n| n.to_string_lossy().starts_with("tadpole-volume-"));
     match (is_image, root.parent()) {
         (true, Some(dir)) => image_cleanup(root, dir),
         _ => format!("rm -rf '{}'", root.display()),
@@ -617,7 +617,7 @@ mod tests {
 
     #[test]
     fn cleanup_commands() {
-        let img = std::path::Path::new("/tmp/treepool-volume-1-2-3/mnt");
+        let img = std::path::Path::new("/tmp/tadpole-volume-1-2-3/mnt");
         let printed = cleanup_command(img);
         // Printed for pasting into any interactive shell (fish included): one `sh -c '...'`
         // word, with every inner single quote written as `'\''`.
@@ -630,25 +630,25 @@ mod tests {
         // Every step names the mount point and the directory exactly, and the
         // `rm -rf` is guarded by the mount check; behaviour is in tests/demo.rs.
         assert!(
-            c.starts_with("( m() { [ -d '/tmp/treepool-volume-1-2-3/mnt' ]"),
+            c.starts_with("( m() { [ -d '/tmp/tadpole-volume-1-2-3/mnt' ]"),
             "{c}"
         );
         assert!(
-            c.contains("hdiutil detach '/tmp/treepool-volume-1-2-3/mnt'"),
+            c.contains("hdiutil detach '/tmp/tadpole-volume-1-2-3/mnt'"),
             "{c}"
         );
         assert!(
-            c.contains("hdiutil detach -force '/tmp/treepool-volume-1-2-3/mnt'"),
+            c.contains("hdiutil detach -force '/tmp/tadpole-volume-1-2-3/mnt'"),
             "{c}"
         );
         assert!(
-            c.contains("else rm -rf '/tmp/treepool-volume-1-2-3'; fi )"),
+            c.contains("else rm -rf '/tmp/tadpole-volume-1-2-3'; fi )"),
             "{c}"
         );
-        assert!(c.contains(r#"index($0,"treepool-volume-1-2-3")"#), "{c}");
+        assert!(c.contains(r#"index($0,"tadpole-volume-1-2-3")"#), "{c}");
         // The `rm` is reached only after `hdiutil info` was read a second time, and the
         // eject is plain before forced.
-        let rm = c.find("rm -rf '/tmp/treepool-volume-1-2-3'").unwrap();
+        let rm = c.find("rm -rf '/tmp/tadpole-volume-1-2-3'").unwrap();
         assert_eq!(c[..rm].matches("d=$(dev)").count(), 2, "{c}");
         assert!(
             c.contains(r#"hdiutil detach "$d" || hdiutil detach -force "$d""#),
@@ -656,10 +656,10 @@ mod tests {
         );
         assert!(!c.contains(r#"detach "$d" -force;"#), "{c}");
         assert!(!c.contains("&& rm -rf"), "{c}");
-        let scratch = std::path::Path::new("/tmp/treepool-demo-arena-1");
+        let scratch = std::path::Path::new("/tmp/tadpole-demo-arena-1");
         assert_eq!(
             cleanup_command(scratch),
-            "rm -rf '/tmp/treepool-demo-arena-1'"
+            "rm -rf '/tmp/tadpole-demo-arena-1'"
         );
     }
 }

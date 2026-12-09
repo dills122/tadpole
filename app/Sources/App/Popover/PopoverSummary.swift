@@ -1,7 +1,7 @@
 import Foundation
-import TreepoolClient
-import TreepoolRepos
-import TreepoolUI
+import TadpoleClient
+import TadpoleRepos
+import TadpoleUI
 
 /// What the summary popover shows (docs/design/app-ui.md 4.6.1), as plain values. A pure function
 /// of what the daemon reported and the screen's height; no view and no model in it, so the grouped

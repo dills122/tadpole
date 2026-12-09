@@ -266,7 +266,7 @@ impl IndexCopy {
     fn new(worktree: &Path) -> Result<Self, OracleError> {
         // `--git-path index` would echo GIT_INDEX_FILE back, so build the path
         // from the git directory (per worktree for linked worktrees).
-        let probe = std::env::temp_dir().join("treepool-oracle-probe-index");
+        let probe = std::env::temp_dir().join("tadpole-oracle-probe-index");
         let git_dir = text(&run_git(
             worktree,
             &probe,
@@ -277,7 +277,7 @@ impl IndexCopy {
         let real = Path::new(&git_dir).join("index");
         let n = INDEX_COPIES.fetch_add(1, Ordering::Relaxed);
         let path =
-            std::env::temp_dir().join(format!("treepool-oracle-index-{}-{n}", std::process::id()));
+            std::env::temp_dir().join(format!("tadpole-oracle-index-{}-{n}", std::process::id()));
         match std::fs::copy(&real, &path) {
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

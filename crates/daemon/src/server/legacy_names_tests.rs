@@ -82,8 +82,8 @@ fn a_repository_whose_old_state_could_not_be_moved_is_daemon_trouble_for_that_re
         display_name: "r".into(),
         common_dir: common.clone(),
         primary_path: common.parent().unwrap().to_path_buf(),
-        volume: treepool_core::types::VolumeId(7),
-        backend: treepool_core::types::BackendId::new("clone"),
+        volume: tadpole_core::types::VolumeId(7),
+        backend: tadpole_core::types::BackendId::new("clone"),
         management: crate::registry::Management::Enabled,
         availability: crate::registry::Availability::Available,
     };

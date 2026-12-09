@@ -168,7 +168,7 @@ mod tests {
     use std::io::Write;
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
-    use treepool_conformance::physical::{
+    use tadpole_conformance::physical::{
         cohort, volume_block_size, IsolatedVolume, REQUIRE_VOLUME_ENV,
     };
 
@@ -345,7 +345,7 @@ mod tests {
 
     #[test]
     fn a_symlink_root_is_not_measured() {
-        let scratch = treepool_conformance::fixtures::ScratchDir::new("sp-symroot").unwrap();
+        let scratch = tadpole_conformance::fixtures::ScratchDir::new("sp-symroot").unwrap();
         let real = scratch.path().join("real");
         fs::create_dir_all(&real).unwrap();
         std::os::unix::fs::symlink(&real, scratch.path().join("link")).unwrap();
@@ -377,7 +377,7 @@ mod tests {
 
     #[test]
     fn over_the_file_budget_nothing_is_reported_as_zero() {
-        let scratch = treepool_conformance::fixtures::ScratchDir::new("sp-budget").unwrap();
+        let scratch = tadpole_conformance::fixtures::ScratchDir::new("sp-budget").unwrap();
         for i in 0..5 {
             write_synced(&scratch.path().join(format!("wt/f{i}")), b"x");
         }
@@ -401,7 +401,7 @@ mod tests {
 
     #[test]
     fn empty_files_are_counted_unmeasurable_not_as_measured_zero() {
-        let scratch = treepool_conformance::fixtures::ScratchDir::new("sp-empty").unwrap();
+        let scratch = tadpole_conformance::fixtures::ScratchDir::new("sp-empty").unwrap();
         write_synced(&scratch.path().join("wt/empty"), b"");
         let got = measure(
             &[tree("wt", &scratch.path().join("wt"))],

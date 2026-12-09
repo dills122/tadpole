@@ -21,19 +21,19 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tempfile::TempDir;
-use treepool_core::backend::{JournalReader, StorageBackend};
-use treepool_core::clone::backend::{
+use tadpole_core::backend::{JournalReader, StorageBackend};
+use tadpole_core::clone::backend::{
     CloneBackend, CreateOptions, CreateOutcome, FileJournal, PathRepoResolver,
 };
-use treepool_core::git::Git;
-use treepool_core::types::{
+use tadpole_core::git::Git;
+use tadpole_core::types::{
     BackendError, CommitId, Coverage, CreateRequest, JournalState, PendingReason, RepoId, Target,
     ViewHandle,
 };
-use treepool_git_shim::dispatch::{AddHandler, Context, Dispatch};
-use treepool_git_shim::parse::{AddTarget, WorktreeAdd};
-use treepool_git_shim::signals::CancelToken;
+use tadpole_git_shim::dispatch::{AddHandler, Context, Dispatch};
+use tadpole_git_shim::parse::{AddTarget, WorktreeAdd};
+use tadpole_git_shim::signals::CancelToken;
+use tempfile::TempDir;
 
 const REAL_GIT: &str = "/usr/bin/git";
 const SHIM: &str = env!("CARGO_BIN_EXE_git");
@@ -122,7 +122,7 @@ fn child_probe() {
             std::env::var_os("TREEPOOL_E22_COMMIT").unwrap(),
         ])
         .collect();
-    let code = treepool_git_shim::entry::run_args(args, &handler);
+    let code = tadpole_git_shim::entry::run_args(args, &handler);
     // Only reached when no signal arrived: a signalled shim dies by the signal.
     std::process::exit(if code == std::process::ExitCode::SUCCESS {
         0
@@ -186,7 +186,7 @@ struct Fx {
 impl Fx {
     fn new(stall_at: Option<u32>) -> Self {
         let tmp = tempfile::Builder::new()
-            .prefix("treepool-e22-")
+            .prefix("tadpole-e22-")
             .tempdir()
             .unwrap();
         let work = tmp.path().canonicalize().unwrap();
@@ -261,7 +261,7 @@ exec {REAL_GIT} "$@"
     }
 
     fn journal(&self) -> FileJournal {
-        FileJournal::at(self.main.join(".git/treepool/journal.log"))
+        FileJournal::at(self.main.join(".git/tadpole/journal.log"))
     }
 
     fn spawn_shim(&self) -> Probe {
@@ -278,7 +278,7 @@ exec {REAL_GIT} "$@"
                 .env("TREEPOOL_E22_PATH", &self.wt)
                 .env("TREEPOOL_E22_COMMIT", &self.commit)
                 .env(
-                    treepool_git_shim::config::CONFIG_ENV,
+                    tadpole_git_shim::config::CONFIG_ENV,
                     self.work.join("shim.conf"),
                 )
                 .stdin(Stdio::null())
@@ -513,7 +513,7 @@ fn a_signal_at_every_journal_step_leaves_a_recoverable_state() {
         let mut child = fx.spawn_shim();
         let needle = format!("\t{step}\tintent");
         wait_until(&format!("{step} Intent"), Duration::from_secs(60), || {
-            fs::read_to_string(fx.main.join(".git/treepool/journal.log"))
+            fs::read_to_string(fx.main.join(".git/tadpole/journal.log"))
                 .is_ok_and(|t| t.contains(&needle))
         });
         let pid = i32::try_from(child.id()).unwrap();
@@ -549,7 +549,7 @@ fn passthrough_signal_status_and_output_equal_real_git() {
             .env("HOME", &home)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env(treepool_git_shim::config::CONFIG_ENV, &conf)
+            .env(tadpole_git_shim::config::CONFIG_ENV, &conf)
             .args(["-c", "alias.slow=!exec sleep 30", "slow"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -593,7 +593,7 @@ fn survivors(ignore: &[libc::c_int]) -> (Option<i32>, String) {
     cmd.current_dir(dir.path())
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .env(treepool_git_shim::config::CONFIG_ENV, &conf)
+        .env(tadpole_git_shim::config::CONFIG_ENV, &conf)
         .args(["worktree", "add", "--detach", "wt", "abc123"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

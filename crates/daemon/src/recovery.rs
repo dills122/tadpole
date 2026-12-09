@@ -1,6 +1,6 @@
 //! Restart recovery (backlog item 2.8, scenario S8).
 //!
-//! When `treepoold` starts it must find nothing half-done from the last run. The shim
+//! When `tadpoled` starts it must find nothing half-done from the last run. The shim
 //! creates worktrees through the clone backend, and a kill (crash, `SIGKILL`, a reboot) can
 //! land at any step. The backend already knows how to settle one repository's interrupted
 //! creations and re-share batches from its file journal and the disk
@@ -48,10 +48,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use treepool_core::clone::backend::{CloneBackend, RepoResolver};
-use treepool_core::clone::recovery::{Action, Recovered};
-use treepool_core::git::Git;
-use treepool_core::types::{BackendError, OpId, RepoId};
+use tadpole_core::clone::backend::{CloneBackend, RepoResolver};
+use tadpole_core::clone::recovery::{Action, Recovered};
+use tadpole_core::git::Git;
+use tadpole_core::types::{BackendError, OpId, RepoId};
 
 use crate::registry::{Management, Registry, RegistryError, RepoRecord};
 
@@ -147,7 +147,7 @@ impl Summary {
             return None;
         }
         Some(format!(
-            "treepoold: restart recovery: {} operation(s) settled, {} need attention, {} \
+            "tadpoled: restart recovery: {} operation(s) settled, {} need attention, {} \
 repositor{} could not be checked",
             self.settled(),
             self.needs_attention().len(),
@@ -237,7 +237,7 @@ pub fn at_startup(reg: &Registry, git: &Git) -> Summary {
             summary
         }
         Err(e) => {
-            eprintln!("treepoold: restart recovery: {e}");
+            eprintln!("tadpoled: restart recovery: {e}");
             Summary::default()
         }
     }
@@ -263,9 +263,9 @@ mod tests {
     use std::path::Path;
     use std::process::{Command, Stdio};
 
-    use treepool_core::clone::backend::{CreateOptions, PathRepoResolver};
-    use treepool_core::clone::publish::Publication;
-    use treepool_core::types::{Capability, CommitId, CreateRequest, Support, Target, VolumeId};
+    use tadpole_core::clone::backend::{CreateOptions, PathRepoResolver};
+    use tadpole_core::clone::publish::Publication;
+    use tadpole_core::types::{Capability, CommitId, CreateRequest, Support, Target, VolumeId};
 
     use crate::enroll::{EnrollOutcome, Enroller};
 
@@ -515,11 +515,11 @@ mod tests {
         let mut v = Vec::new();
         for e in fs::read_dir(sb.root.join("wts")).unwrap().flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
-            if n.starts_with(".treepool-") {
+            if n.starts_with(".tadpole-") {
                 v.push(format!("wts/{n}"));
             }
         }
-        let ops = main.join(".git/treepool/ops");
+        let ops = main.join(".git/tadpole/ops");
         for e in fs::read_dir(ops).into_iter().flatten().flatten() {
             v.push(format!("ops/{}", e.file_name().to_string_lossy()));
         }
@@ -549,7 +549,7 @@ mod tests {
                 fs::read_dir(main.join(".git/worktrees"))
                     .unwrap()
                     .flatten()
-                    .any(|e| e.path().join("treepool-managed").exists()),
+                    .any(|e| e.path().join("tadpole-managed").exists()),
                 "{what}: finished worktree has no managed marker"
             );
             if !deep {
@@ -686,7 +686,7 @@ mod tests {
         reg.set_management(&repo.id, Management::Paused).unwrap();
         let state = |sb: &Sandbox| {
             let mut v = snapshot(&sb.root.join("wts"));
-            v.extend(snapshot(&main.join(".git/treepool")));
+            v.extend(snapshot(&main.join(".git/tadpole")));
             v
         };
         let before = state(&sb);
@@ -726,7 +726,7 @@ mod tests {
         assert!(child("create", &sb, 9, Publication::InPlace, "a", "wa"));
         assert!(child("create", &sb, 9, Publication::InPlace, "b", "wb"));
         // Damage the middle of repository a's journal: the backend refuses to guess.
-        let journal = a.join(".git/treepool/journal.log");
+        let journal = a.join(".git/tadpole/journal.log");
         let text = fs::read_to_string(&journal).unwrap();
         let mut lines: Vec<&str> = text.lines().collect();
         assert!(!lines.is_empty(), "{lines:?}");

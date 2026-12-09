@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
-import TreepoolClient
-import TreepoolRepos
-import TreepoolUI
+import TadpoleClient
+import TadpoleRepos
+import TadpoleUI
 
 /// The menu bar popover: a summary and four actions (item UI-2, docs/design/app-ui.md 4.6.1).
 /// It shows what the service says and sends the person to the window for everything else: a row
@@ -157,7 +157,7 @@ public struct MenuBarContentView: View {
     }
 }
 
-/// "7 worktrees in treepool were made without Tadpole", up to three kinds, and a Review button.
+/// "7 worktrees in tadpole were made without Tadpole", up to three kinds, and a Review button.
 struct AttentionCardView: View {
     let card: PopoverSummary.AttentionCard
     let onReview: () -> Void

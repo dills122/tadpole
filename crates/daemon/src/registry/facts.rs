@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use treepool_core::types::VolumeId;
+use tadpole_core::types::VolumeId;
 
 use super::{Availability, Head, Presence, RegistryError};
 

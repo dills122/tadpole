@@ -1,10 +1,10 @@
 import Foundation
 import Observation
-import TreepoolCleanup
-import TreepoolClient
-import TreepoolSettings
-import TreepoolSpace
-import TreepoolWorktrees
+import TadpoleCleanup
+import TadpoleClient
+import TadpoleSettings
+import TadpoleSpace
+import TadpoleWorktrees
 
 /// What the main window shows: its selected section and its own models for the open
 /// repository. The menu bar popover is a summary with no screens of its own (item UI-2), so

@@ -1,7 +1,7 @@
 //! After a restart: the doctor's ordered "After a restart" section, the refusals of the launchd
 //! commands, and stale-state cleanup in `service start`.
 //!
-//! SAFETY: every test runs the real `treepool` binary with HOME pointing into a temporary
+//! SAFETY: every test runs the real `tadpole` binary with HOME pointing into a temporary
 //! directory, and only on paths that refuse or only read before any launchctl call. Nothing
 //! here installs an agent or talks to the real launchd, and nothing reads the real
 //! LaunchAgents folder.
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use serde_json::json;
-use support::{golden, treepool, treepool_with, Daemon};
+use support::{golden, tadpole, tadpole_with, Daemon};
 
 fn executable(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -67,7 +67,7 @@ impl Home {
             args.push("--json");
         }
         args.push("doctor");
-        treepool_with(
+        tadpole_with(
             socket,
             &args,
             None,
@@ -78,7 +78,7 @@ impl Home {
     /// A running process whose command line names the bundle's executable (a script that waits
     /// to be told to stop; a copy of a system binary would be killed by code signing).
     fn run_the_tray(&self) -> Child {
-        let exe = self.bundle().join("Contents/MacOS/TreepoolMenuBar");
+        let exe = self.bundle().join("Contents/MacOS/TadpoleMenuBar");
         executable(
             &exe,
             "#!/bin/sh\nsleep 30 &\npid=$!\ntrap 'kill $pid 2>/dev/null; exit 0' TERM\nwait\n",
@@ -108,8 +108,8 @@ fn healthy(d: &Daemon, home: &Home) {
     status["volumes"] = json!([status["volumes"][0].clone()]);
     d.override_result("diagnostics.status", status);
     let common = home.path().join("repo/.git");
-    fs::create_dir_all(common.join("treepool")).unwrap();
-    fs::write(common.join("treepool/enabled"), "enabled\n").unwrap();
+    fs::create_dir_all(common.join("tadpole")).unwrap();
+    fs::write(common.join("tadpole/enabled"), "enabled\n").unwrap();
     let mut list = golden("repos.list.response")["result"].clone();
     let mut repo = list["repos"][0].clone();
     repo["common_dir"] = json!(common.display().to_string());
@@ -133,8 +133,8 @@ fn after_a_simulated_reboot_doctor_lists_the_three_things_in_order_and_exits_non
     assert!(at("After a restart, in this order:") < at("1. The Tadpole service is not running"));
     assert!(at("1. The Tadpole service") < at("2. The shim is not first"));
     assert!(at("2. The shim") < at("3. The Tadpole tray app is not running"));
-    assert!(out.contains("Run: treepool service start"), "{out}");
-    assert!(out.contains("treepool service install"), "{out}");
+    assert!(out.contains("Run: tadpole service start"), "{out}");
+    assert!(out.contains("tadpole service install"), "{out}");
     let shimbin = home.shimbin();
     assert!(
         out.contains(&format!(
@@ -155,7 +155,7 @@ fn after_a_simulated_reboot_doctor_lists_the_three_things_in_order_and_exits_non
         out.contains(&format!("Run: open '{}'", home.bundle().display())),
         "{out}"
     );
-    assert!(out.contains("treepool app install-login"), "{out}");
+    assert!(out.contains("tadpole app install-login"), "{out}");
     assert!(out.contains("Already automatic"), "{out}");
     // The same, as JSON.
     let doc = home.doctor(&none, false, true).json();
@@ -230,7 +230,7 @@ fn a_shim_that_is_not_first_on_path_is_the_only_step_when_the_rest_is_fine() {
 fn no_tray_bundle_and_no_shim_is_not_a_restart_problem() {
     let t = tempfile::tempdir().unwrap();
     let d = Daemon::start();
-    let run = treepool_with(
+    let run = tadpole_with(
         &d.socket,
         &["doctor"],
         None,
@@ -257,7 +257,7 @@ fn no_tray_bundle_and_no_shim_is_not_a_restart_problem() {
 #[test]
 fn service_install_refuses_when_the_binary_is_missing_and_writes_nothing() {
     let t = tempfile::tempdir().unwrap();
-    let run = treepool_with(
+    let run = tadpole_with(
         &t.path().join("x.sock"),
         &[
             "service",
@@ -265,7 +265,7 @@ fn service_install_refuses_when_the_binary_is_missing_and_writes_nothing() {
             "--dir",
             "/tmp/tadpole-restart-test-never-created",
             "--daemon",
-            "/nonexistent/treepoold",
+            "/nonexistent/tadpoled",
         ],
         None,
         &[("HOME", t.path().as_os_str())],
@@ -274,7 +274,7 @@ fn service_install_refuses_when_the_binary_is_missing_and_writes_nothing() {
     assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
     assert!(
         run.stderr
-            .contains("There is no `treepoold` at /nonexistent/treepoold"),
+            .contains("There is no `tadpoled` at /nonexistent/tadpoled"),
         "{}",
         run.stderr
     );
@@ -284,7 +284,7 @@ fn service_install_refuses_when_the_binary_is_missing_and_writes_nothing() {
 #[test]
 fn app_install_login_refuses_without_the_bundle_and_says_how_to_build_it() {
     let t = tempfile::tempdir().unwrap();
-    let run = treepool_with(
+    let run = tadpole_with(
         &t.path().join("x.sock"),
         &["app", "install-login"],
         None,
@@ -303,7 +303,7 @@ fn app_install_login_refuses_without_the_bundle_and_says_how_to_build_it() {
 #[test]
 fn service_status_with_nothing_running_exits_3_and_says_the_agent_is_not_installed() {
     let t = tempfile::tempdir().unwrap();
-    let run = treepool_with(
+    let run = tadpole_with(
         &t.path().join("x.sock"),
         &[
             "service",
@@ -322,7 +322,7 @@ fn service_status_with_nothing_running_exits_3_and_says_the_agent_is_not_install
 
 // ---- stale state in `service start` ------------------------------------------------------------
 
-/// A fake `treepoold`: records its arguments, then waits to be told to stop.
+/// A fake `tadpoled`: records its arguments, then waits to be told to stop.
 const FAKE_DAEMON: &str = "#!/bin/sh\n\
     echo \"$@\" > \"$(dirname \"$0\")/args\"\n\
     sleep 60 &\n\
@@ -333,7 +333,7 @@ const FAKE_DAEMON: &str = "#!/bin/sh\n\
 struct StopOnDrop(PathBuf);
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
-        let _ = treepool(
+        let _ = tadpole(
             &self.0.join("none.sock"),
             &["service", "stop", "--dir", self.0.to_str().unwrap()],
             None,
@@ -361,19 +361,19 @@ fn pretend_to_listen(bin_dir: &Path, socket: PathBuf) {
 fn service_start_removes_a_dead_sockets_and_a_stale_pid_file_and_says_so() {
     let t = tempfile::tempdir().unwrap();
     let bin = t.path().join("bin");
-    executable(&bin.join("treepoold"), FAKE_DAEMON);
+    executable(&bin.join("tadpoled"), FAKE_DAEMON);
     let dir = t.path().join("svc");
     let _guard = StopOnDrop(dir.clone());
     fs::create_dir_all(&dir).unwrap();
     // What a restart leaves: a socket file nobody listens on and a pid file of a gone process.
-    drop(std::os::unix::net::UnixListener::bind(dir.join("treepool.sock")).unwrap());
+    drop(std::os::unix::net::UnixListener::bind(dir.join("tadpole.sock")).unwrap());
     let mut gone = Command::new("true").spawn().unwrap();
     let gone_pid = gone.id();
     gone.wait().unwrap();
-    fs::write(dir.join("treepoold.pid"), format!("{gone_pid}\n")).unwrap();
-    pretend_to_listen(&bin, dir.join("treepool.sock"));
+    fs::write(dir.join("tadpoled.pid"), format!("{gone_pid}\n")).unwrap();
+    pretend_to_listen(&bin, dir.join("tadpole.sock"));
 
-    let run = treepool_with(
+    let run = tadpole_with(
         &t.path().join("none.sock"),
         &[
             "service",
@@ -381,7 +381,7 @@ fn service_start_removes_a_dead_sockets_and_a_stale_pid_file_and_says_so() {
             "--dir",
             dir.to_str().unwrap(),
             "--daemon",
-            bin.join("treepoold").to_str().unwrap(),
+            bin.join("tadpoled").to_str().unwrap(),
         ],
         None,
         &[("HOME", t.path().as_os_str())],
@@ -403,7 +403,7 @@ fn service_start_removes_a_dead_sockets_and_a_stale_pid_file_and_says_so() {
         "{}",
         run.stdout
     );
-    let new_pid: u32 = fs::read_to_string(dir.join("treepoold.pid"))
+    let new_pid: u32 = fs::read_to_string(dir.join("tadpoled.pid"))
         .unwrap()
         .trim()
         .parse()
@@ -415,11 +415,11 @@ fn service_start_removes_a_dead_sockets_and_a_stale_pid_file_and_says_so() {
 fn service_start_leaves_a_file_that_is_not_a_socket_alone() {
     let t = tempfile::tempdir().unwrap();
     let bin = t.path().join("bin");
-    executable(&bin.join("treepoold"), FAKE_DAEMON);
+    executable(&bin.join("tadpoled"), FAKE_DAEMON);
     let dir = t.path().join("svc");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("treepool.sock"), "precious").unwrap();
-    let run = treepool_with(
+    fs::write(dir.join("tadpole.sock"), "precious").unwrap();
+    let run = tadpole_with(
         &t.path().join("none.sock"),
         &[
             "service",
@@ -427,7 +427,7 @@ fn service_start_leaves_a_file_that_is_not_a_socket_alone() {
             "--dir",
             dir.to_str().unwrap(),
             "--daemon",
-            bin.join("treepoold").to_str().unwrap(),
+            bin.join("tadpoled").to_str().unwrap(),
         ],
         None,
         &[("HOME", t.path().as_os_str())],
@@ -436,7 +436,7 @@ fn service_start_leaves_a_file_that_is_not_a_socket_alone() {
     assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
     assert!(run.stderr.contains("not a socket"), "{}", run.stderr);
     assert_eq!(
-        fs::read_to_string(dir.join("treepool.sock")).unwrap(),
+        fs::read_to_string(dir.join("tadpole.sock")).unwrap(),
         "precious"
     );
     assert!(!bin.join("args").exists(), "no daemon was started");

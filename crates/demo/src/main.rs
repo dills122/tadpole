@@ -1,10 +1,10 @@
-//! `treepool-demo`: see `treepool_demo` (the library) and docs/demo.md.
+//! `tadpole-demo`: see `tadpole_demo` (the library) and docs/demo.md.
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use treepool_demo::args::{self, Command, USAGE};
-use treepool_demo::{report, run, DemoError};
+use tadpole_demo::args::{self, Command, USAGE};
+use tadpole_demo::{report, run, DemoError};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -56,6 +56,6 @@ fn main() -> ExitCode {
 }
 
 fn fail(e: &DemoError) -> ExitCode {
-    eprintln!("treepool-demo: {e}");
+    eprintln!("tadpole-demo: {e}");
     ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(1))
 }

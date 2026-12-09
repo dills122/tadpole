@@ -11,8 +11,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Command;
 
-use treepool_core::git::Git;
-use treepool_core::types::{Capability, Support, VolumeId};
+use tadpole_core::git::Git;
+use tadpole_core::types::{Capability, Support, VolumeId};
 
 use crate::enroll::{EnrollOutcome, Enroller};
 use crate::reconcile::Reconciler;
@@ -534,7 +534,7 @@ fn the_module_never_calls_reshare_or_writes_files() {
     let code = code.split("#[cfg(test)]").next().unwrap();
     for banned in [
         "reshare::",
-        "treepool_core::clone",
+        "tadpole_core::clone",
         "fs::write",
         "fs::remove",
         "fs::rename",

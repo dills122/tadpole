@@ -1,5 +1,5 @@
 import Foundation
-import TreepoolClient
+import TadpoleClient
 
 /// What the dialogs say about launcher coverage. A pure function of `diagnostics.status`
 /// (and, for one repository, its `Repo.counts`). It decides nothing: the daemon reports

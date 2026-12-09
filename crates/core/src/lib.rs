@@ -1,4 +1,4 @@
-//! Treepool core: domain types and storage backends.
+//! Tadpole core: domain types and storage backends.
 
 pub mod backend;
 pub mod classify;
@@ -9,7 +9,7 @@ pub mod space;
 pub mod types;
 
 /// Crate name, used by the scaffold smoke test until real types land (item 0.2).
-pub const CRATE_NAME: &str = "treepool-core";
+pub const CRATE_NAME: &str = "tadpole-core";
 
 #[cfg(test)]
 mod tests {
@@ -17,6 +17,6 @@ mod tests {
 
     #[test]
     fn crate_name_is_stable() {
-        assert_eq!(CRATE_NAME, "treepool-core");
+        assert_eq!(CRATE_NAME, "tadpole-core");
     }
 }

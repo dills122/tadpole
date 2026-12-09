@@ -1,5 +1,5 @@
 import Foundation
-import TreepoolClient
+import TadpoleClient
 
 /// A column of the worktrees table (docs/design/app-ui.md 4.6.3). Every one sorts.
 public enum WorktreeColumn: String, CaseIterable, Sendable, Codable {

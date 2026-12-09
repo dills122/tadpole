@@ -30,7 +30,7 @@
 //!
 //! ```text
 //! TREEPOOL_E6_OUT=$PWD/docs/gates/data/e6-lite \
-//!   cargo test --release -p treepool-conformance --test metadata_scale record_e6_lite -- --ignored --nocapture --test-threads=1
+//!   cargo test --release -p tadpole-conformance --test metadata_scale record_e6_lite -- --ignored --nocapture --test-threads=1
 //! ```
 
 use std::fs;
@@ -41,13 +41,13 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use treepool_conformance::physical::{cohort, IsolatedVolume, REQUIRE_VOLUME_ENV};
-use treepool_conformance::runner::PlainGit;
-use treepool_conformance::swarm::{ArmOrder, GitEnv};
-use treepool_core::backend::StorageBackend;
-use treepool_core::clone::backend::{CloneBackend, CreateOptions, CreateOutcome, PathRepoResolver};
-use treepool_core::git::Git;
-use treepool_core::types::{CommitId, CreateRequest, RepoId, Target};
+use tadpole_conformance::physical::{cohort, IsolatedVolume, REQUIRE_VOLUME_ENV};
+use tadpole_conformance::runner::PlainGit;
+use tadpole_conformance::swarm::{ArmOrder, GitEnv};
+use tadpole_core::backend::StorageBackend;
+use tadpole_core::clone::backend::{CloneBackend, CreateOptions, CreateOutcome, PathRepoResolver};
+use tadpole_core::git::Git;
+use tadpole_core::types::{CommitId, CreateRequest, RepoId, Target};
 
 /// The noise floor for a claimed free-space number: 64 MiB, decided
 /// 2026-12-06 [S88] (tech design, "A noise floor for freed X").

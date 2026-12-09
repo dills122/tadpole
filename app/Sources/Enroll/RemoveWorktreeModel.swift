@@ -1,7 +1,7 @@
 import Foundation
 import Observation
-import TreepoolClient
-import TreepoolRepos
+import TadpoleClient
+import TadpoleRepos
 
 /// `worktrees.remove`. The live one wraps `DaemonClient`; tests use a fake or the stub.
 public protocol WorktreeRemovalPerformer: Sendable {

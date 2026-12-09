@@ -91,7 +91,7 @@ fn history_is_secret_free_and_uses_a_fixed_identity() {
         for line in who.lines() {
             assert_eq!(
                 line,
-                "Treepool Fixture <fixture@example.invalid> Treepool Fixture <fixture@example.invalid>"
+                "Tadpole Fixture <fixture@example.invalid> Tadpole Fixture <fixture@example.invalid>"
             );
         }
         let files = f.git(&["ls-files", "-z"]).unwrap();

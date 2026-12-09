@@ -1,5 +1,5 @@
 import Foundation
-import TreepoolClient
+import TadpoleClient
 
 /// The main window's sidebar items, in sidebar order (docs/design/app-ui.md 4.5, item UI-1).
 /// The raw value is the id used in menus and tests.

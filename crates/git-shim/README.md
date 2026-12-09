@@ -1,4 +1,4 @@
-# treepool-git-shim
+# tadpole-git-shim
 
 A binary named `git` (backlog item 1.6). Standard library only.
 
@@ -39,7 +39,7 @@ mutates anything.
 ## Configuration
 
 `real_git = /absolute/path/to/git` in `git-shim.conf` next to the binary, or in
-the file named by `TREEPOOL_GIT_SHIM_CONFIG`.
+the file named by `TADPOLE_GIT_SHIM_CONFIG`.
 
 The shim fails open. If the config is missing, unreadable or invalid, or the pin
 is missing, not runnable, or the shim itself, it runs the next `git` on `PATH`
@@ -49,13 +49,13 @@ not the shim, with argv, environment and stdio unchanged and nothing printed.
 A candidate that exists but cannot start (for example a script whose interpreter is
 gone) is skipped for the next one, as is a pin that already failed to start. Only
 when no such Git exists or none can run does it print
-`git: treepool git shim is not configured ... and no other git was found on PATH`
+`git: tadpole git shim is not configured ... and no other git was found on PATH`
 (or `... could be run (<each failure>)`) and exit 127. A copy of the shim with its own inode is not recognised; the
 recursion guard below ends that chain with exit 126.
 
 ## Recursion guard
 
-The shim sets `TREEPOOL_GIT_SHIM_ACTIVE=<depth>` for the Git it executes. A
+The shim sets `TADPOLE_GIT_SHIM_ACTIVE=<depth>` for the Git it executes. A
 shim that finds the marker (a hook or alias calling `git` through `PATH`) does
 not parse or dispatch; it executes the pinned Git. A pin that resolves to the
 shim itself counts as no pin (fail open, above), and a chain deeper than 16 stops with exit
@@ -68,7 +68,7 @@ would without it. When a supported `worktree add` goes to a handler, the shim
 installs SIGINT and SIGTERM handlers and hands the handler a cancel token
 (`Context::cancel`, the clone backend's `CancelToken`). A signal sets the token.
 The handler gives the same token to its Git runner (`Git::with_cancel` in
-`treepool-core`), which runs each Git child in its own process group and, on
+`tadpole-core`), which runs each Git child in its own process group and, on
 cancel, sends the group SIGTERM, then SIGKILL after two seconds. The backend
 keeps what exists, journaled, so a retry sees Pending and `PathExists`, never a
 finished-looking path. When the handler returns, the shim dies by the same
@@ -80,7 +80,7 @@ drives `entry::run_args` with a handler that runs the clone backend.
 
 ## Tests
 
-`cargo test -p treepool-git-shim`. Unit tests cover parsing, dispatch, config
+`cargo test -p tadpole-git-shim`. Unit tests cover parsing, dispatch, config
 and guard. `tests/shim.rs` runs the built binary against real Git on twin
 temporary repositories and compares exit status and output on every
 passthrough, using the argument shapes in `docs/launcher-check.md`.
@@ -89,12 +89,12 @@ runner's subject-arm Git.
 
 ## Explain and the spool
 
-- `TREEPOOL_GIT_SHIM_EXPLAIN=1` (exactly `1`) prints one `treepool-shim: ...`
+- `TADPOLE_GIT_SHIM_EXPLAIN=1` (exactly `1`) prints one `tadpole-shim: ...`
   line to stderr saying why the shim passed through or that it created the
   worktree. Off by default; the default output is plain Git's byte for byte.
 - In an **enabled** repository the shim appends one JSON line per
-  `worktree add` event to `<git common dir>/treepool/spool/events.jsonl`, for
+  `worktree add` event to `<git common dir>/tadpole/spool/events.jsonl`, for
   the daemon to read. Best effort, never blocks or fails Git, size capped, no
   repository contents. Format and reading rules:
   [docs/gates/evidence/shim-spool.md](../../docs/gates/evidence/shim-spool.md).
-  `TREEPOOL_LAUNCHER=<name>` names the caller in those lines.
+  `TADPOLE_LAUNCHER=<name>` names the caller in those lines.

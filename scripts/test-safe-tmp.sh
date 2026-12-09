@@ -74,7 +74,7 @@ path) printf '%s\n' "$FAKE_MKTEMP_PATH"; exit 0 ;;
 esac
 SH
 chmod 755 "$FAKEBIN/mktemp"
-for b in treepool treepoold git; do
+for b in tadpole tadpoled git; do
     printf '#!/bin/sh\nexit 0\n' >"$STUBS/$b"
     chmod 755 "$STUBS/$b"
 done
@@ -99,7 +99,7 @@ else
     . "$LIB"
 
     d="$(safe_tmp_dir unit "$SB" 2>/dev/null)"
-    if [ -d "$d" ] && [ -f "$d/.treepool-scratch" ] && case "$d" in "$SB"/unit.*) true ;; *) false ;; esac; then
+    if [ -d "$d" ] && [ -f "$d/.tadpole-scratch" ] && case "$d" in "$SB"/unit.*) true ;; *) false ;; esac; then
         ok "safe_tmp_dir makes a marked directory under the root"
     else
         bad "safe_tmp_dir makes a marked directory under the root (got '$d')"

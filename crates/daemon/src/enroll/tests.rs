@@ -4,8 +4,8 @@
 use super::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use treepool_core::git::Git;
-use treepool_core::types::{
+use tadpole_core::git::Git;
+use tadpole_core::types::{
     BackendError, Capability, Coverage, Support, UnsupportedReason, VolumeId,
 };
 
@@ -327,7 +327,7 @@ fn the_real_volume_probe_accepts_a_repository_on_this_volume() {
     let leftovers: Vec<_> = std::fs::read_dir(main.join(".git"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n.contains("probe") || n.contains("treepool"))
+        .filter(|n| n.contains("probe") || n.contains("tadpole"))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
@@ -483,7 +483,7 @@ fn a_repository_on_an_offline_volume_is_never_called_moved() {
         common_dir: sb.root.join("Work/lib/.git"),
         primary_path: sb.root.join("Work/lib"),
         volume: VolumeId(4_242_424),
-        backend: treepool_core::types::BackendId::new("clone"),
+        backend: tadpole_core::types::BackendId::new("clone"),
         management: Management::Enabled,
         availability: Availability::Available,
     };
@@ -517,7 +517,7 @@ fn pause_stops_new_enrollment_and_adoption_and_nothing_else() {
     reg.add_pending_adoption(
         &id,
         Path::new("/x/y"),
-        treepool_core::types::PendingReason::Settling,
+        tadpole_core::types::PendingReason::Settling,
         None,
     )
     .unwrap();
@@ -648,7 +648,7 @@ fn resume_of_an_offline_volume_changes_nothing() {
         common_dir: sb.root.join("ext/lib/.git"),
         primary_path: sb.root.join("ext/lib"),
         volume: VolumeId(4_242_424),
-        backend: treepool_core::types::BackendId::new("clone"),
+        backend: tadpole_core::types::BackendId::new("clone"),
         management: Management::Paused,
         availability: Availability::VolumeOffline,
     };

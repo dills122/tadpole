@@ -1,6 +1,6 @@
 [package]
-name = "treepool-core"
-description = "Treepool domain types and storage backends"
+name = "tadpole-core"
+description = "Tadpole domain types and storage backends"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,4 +18,4 @@ sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
-treepool-conformance = { path = "../conformance" }
+tadpole-conformance = { path = "../conformance" }

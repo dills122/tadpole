@@ -2,14 +2,14 @@
   "jsonrpc": "2.0",
   "id": 14,
   "result": {
-    "api_version": "treepool/0",
+    "api_version": "tadpole/0",
     "daemon": {
       "version": "0.0.0",
       "pid": 4242,
       "started_at": "2026-12-05T08:00:00Z",
       "uptime_seconds": 23400
     },
-    "socket_path": "/Users/dev/Library/Application Support/Treepool/treepool.sock",
+    "socket_path": "/Users/dev/Library/Application Support/Tadpole/tadpole.sock",
     "registry": {
       "state": "ok",
       "schema_version": 1

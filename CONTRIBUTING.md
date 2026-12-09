@@ -14,7 +14,7 @@ This is the single check command: `cargo fmt --check`, `cargo clippy --workspace
 
 ## How work is organised
 
-Work is planned in [backlog v2](docs/superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md) and run under the [swarm charter](docs/swarm-charter.md): one item per pull request, branched from `main`, touching only the paths that item owns, with no edits to the frozen contract files the charter lists. Tests come first for behaviour, and an existing test is never weakened or skipped. Plain Git is the oracle: a behaviour that differs from plain Git is a bug. Numbers carry an evidence label ([measured], [modeled], [inferred] or [unverified]) as the charter describes. A maintainer merges after review and green CI.
+Work is planned in [backlog v2](docs/superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md) and run under the [swarm charter](docs/swarm-charter.md): one item per pull request, branched from `main`, touching only the paths that item owns, with no edits to the frozen contract files the charter lists. Tests come first for behaviour, and an existing test is never weakened or skipped. Plain Git is the oracle: a behaviour that differs from plain Git is a bug. Numbers carry an evidence label ([measured], [modeled], [inferred] or [unverified]) as the charter describes. A maintainer merges after review and green CI. <!-- legacy-name: the link target is a historical file whose name is kept -->
 
 ## Scope: MVP only
 

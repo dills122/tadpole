@@ -135,7 +135,7 @@ fn clone_test(dir: &Path) -> Option<bool> {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let name = format!(
-        ".treepool-probe-{}-{}-{}",
+        ".tadpole-probe-{}-{}-{}",
         std::process::id(),
         nanos,
         COUNTER.fetch_add(1, Ordering::Relaxed)

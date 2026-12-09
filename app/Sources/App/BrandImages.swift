@@ -26,7 +26,7 @@ enum BrandImages {
     /// path baked in at compile time, and it calls `fatalError` if both miss. A packaged
     /// `Tadpole.app` (scripts/make-app-bundle.sh) keeps it in `Contents/Resources`, so look
     /// there first and touch `Bundle.module` only when that misses (`swift run`, tests).
-    static let resourceBundleName = "Treepool_TreepoolApp"
+    static let resourceBundleName = "Tadpole_TadpoleApp"
 
     static func appResourceBundle(resourceURL: URL? = Bundle.main.resourceURL) -> Bundle? {
         guard let url = resourceURL?.appendingPathComponent("\(resourceBundleName).bundle", isDirectory: true)

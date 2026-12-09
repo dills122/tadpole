@@ -1,5 +1,5 @@
 import Foundation
-import TreepoolClient
+import TadpoleClient
 
 /// A repository named in a confirmation, as the list shows it.
 public struct RepoRef: Equatable, Sendable {
@@ -44,7 +44,7 @@ public struct ActionConfirmation: Equatable, Sendable {
                 does: [
                     "Adds \(path) to Tadpole.",
                     "New worktrees created in it can use copy-on-write clones when that is safe, and plain Git otherwise.",
-                    "Writes one small marker file inside its .git folder (treepool/enabled) so Git knows it is managed.",
+                    "Writes one small marker file inside its .git folder (tadpole/enabled) so Git knows it is managed.",
                 ],
                 doesNot: [
                     "Does not change, move or delete any file in your working tree.",

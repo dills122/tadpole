@@ -1,5 +1,5 @@
 import SwiftUI
-import TreepoolUI
+import TadpoleUI
 
 /// The space screen of one repository: what is estimated, then one section per worktree.
 /// Read only. The scan button walks the disk; it never changes a file.

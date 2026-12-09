@@ -1,8 +1,8 @@
 import SwiftUI
-import TreepoolCleanup
-import TreepoolEnroll
-import TreepoolRemove
-import TreepoolUI
+import TadpoleCleanup
+import TadpoleEnroll
+import TadpoleRemove
+import TadpoleUI
 
 /// The main window: a sidebar of sections and the screen of the selected one, a toolbar, and
 /// the dialogs as sheets (item UI-1, docs/design/app-ui.md 4.1, 4.2 and 4.5). The content area

@@ -31,8 +31,8 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
-use treepool_core::backend::JournalReader;
-use treepool_core::types::{
+use tadpole_core::backend::JournalReader;
+use tadpole_core::types::{
     BackendError, BackendId, CommitId, Coverage, JournalEntry, JournalState, OpId, PendingReason,
     RepoId, VolumeId,
 };

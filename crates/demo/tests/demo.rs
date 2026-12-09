@@ -12,13 +12,13 @@ use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use treepool_conformance::fixtures::{
+use tadpole_conformance::fixtures::{
     Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir, DEFAULT_SEED,
 };
-use treepool_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
-use treepool_demo::arm::Measure;
-use treepool_demo::report::{cleanup_command, to_json, to_text};
-use treepool_demo::{run, DemoError, Options};
+use tadpole_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
+use tadpole_demo::arm::Measure;
+use tadpole_demo::report::{cleanup_command, to_json, to_text};
+use tadpole_demo::{run, DemoError, Options};
 
 static LOCK: Mutex<()> = Mutex::new(());
 /// Demo temp entries that existed when the current test took the lock.
@@ -64,10 +64,10 @@ fn image_or_skip(test: &str) -> bool {
 fn demo_entries() -> Vec<String> {
     let pid = std::process::id();
     let prefixes = [
-        format!("treepool-volume-{pid}-"),
-        format!("treepool-demo-home-{pid}-"),
-        format!("treepool-demo-arena-{pid}-"),
-        format!("treepool-clone-arm-home-{pid}-"),
+        format!("tadpole-volume-{pid}-"),
+        format!("tadpole-demo-home-{pid}-"),
+        format!("tadpole-demo-arena-{pid}-"),
+        format!("tadpole-clone-arm-home-{pid}-"),
     ];
     std::fs::read_dir(std::env::temp_dir())
         .unwrap()
@@ -401,7 +401,7 @@ fn the_printed_cleanup_keeps_the_directory_when_the_device_will_not_eject() {
 /// also leave the directory of an image that is unmounted but still attached.
 #[test]
 fn the_leftover_backstop_never_removes_the_directory_of_an_attached_image() {
-    use treepool_demo::arm::remove_dir_if_unmounted;
+    use tadpole_demo::arm::remove_dir_if_unmounted;
     let _g = serial();
     let Some(v) = keep_volume_or_skip("the_leftover_backstop_never_removes") else {
         return;
@@ -474,7 +474,7 @@ fn the_printed_cleanup_works_when_pasted_into_any_interactive_shell() {
 /// `'\\''`, so that no interactive shell has to parse the script itself.
 #[test]
 fn the_printed_cleanup_is_one_sh_c_word_with_no_unescaped_quote() {
-    let mnt = Path::new("/private/var/folders/x y/T/treepool-volume-12-3-456/mnt");
+    let mnt = Path::new("/private/var/folders/x y/T/tadpole-volume-12-3-456/mnt");
     let printed = cleanup_command(mnt);
     let inner = printed
         .strip_prefix("sh -c '")
@@ -487,8 +487,8 @@ fn the_printed_cleanup_is_one_sh_c_word_with_no_unescaped_quote() {
     assert!(!printed.starts_with('('), "{printed}");
     // A scratch arm is a plain `rm -rf`, unchanged.
     assert_eq!(
-        cleanup_command(Path::new("/tmp/treepool-demo-arena-9")),
-        "rm -rf '/tmp/treepool-demo-arena-9'"
+        cleanup_command(Path::new("/tmp/tadpole-demo-arena-9")),
+        "rm -rf '/tmp/tadpole-demo-arena-9'"
     );
 }
 
@@ -512,7 +512,7 @@ fn refuses_a_path_that_is_not_a_repository() {
     let e = run(&opts(dir.path(), 2), &never()).unwrap_err();
     assert!(matches!(e, DemoError::Refused(_)), "{e}");
     assert!(e.to_string().contains("not a Git repository"), "{e}");
-    let e = run(&opts(Path::new("/nonexistent/treepool-demo"), 2), &never()).unwrap_err();
+    let e = run(&opts(Path::new("/nonexistent/tadpole-demo"), 2), &never()).unwrap_err();
     assert!(matches!(e, DemoError::Refused(_)), "{e}");
     assert!(leftovers().is_empty());
 }
@@ -594,7 +594,7 @@ fn a_run_never_changes_global_git_config_or_path() {
 fn checkout_is_sized_from_head_not_from_the_working_files() {
     let _g = serial();
     let (_dir, fx) = fixture(FixtureKind::SmallFiles);
-    let git = treepool_demo::gitcmd::PlainGit::new(std::env::temp_dir());
+    let git = tadpole_demo::gitcmd::PlainGit::new(std::env::temp_dir());
     let listed = git.run_bytes(&fx.root, &["ls-files", "-z"]).unwrap();
     let mut logical = 0u64;
     for rel in listed.split(|b| *b == 0).filter(|r| !r.is_empty()) {
@@ -611,7 +611,7 @@ fn checkout_is_sized_from_head_not_from_the_working_files() {
     for rel in listed.split(|b| *b == 0).filter(|r| !r.is_empty()) {
         let _ = std::fs::remove_file(fx.root.join(std::ffi::OsStr::from_bytes(rel)));
     }
-    let src = treepool_demo::source::inspect(&git, &fx.root, true).unwrap();
+    let src = tadpole_demo::source::inspect(&git, &fx.root, true).unwrap();
     assert!(
         src.tracked_alloc_bytes >= logical,
         "sized {} bytes for a HEAD checkout of at least {logical}",
@@ -620,7 +620,7 @@ fn checkout_is_sized_from_head_not_from_the_working_files() {
     assert!(src.tracked_files > 0);
     // And the plan, which feeds both the image size and the host-space guard
     // (with or without an image), grows with it.
-    let plan = treepool_demo::plan_space(src.repo_bytes(), src.tracked_alloc_bytes, 5, false);
+    let plan = tadpole_demo::plan_space(src.repo_bytes(), src.tracked_alloc_bytes, 5, false);
     assert!(plan.required_bytes >= 2 * src.repo_bytes());
 }
 
@@ -701,11 +701,11 @@ fn refuses_a_partial_clone_without_fetching_anything() {
 
 #[test]
 fn leftover_directory_of_a_detached_image_is_removed_but_a_mounted_one_never() {
-    use treepool_demo::arm::remove_dir_if_unmounted;
+    use tadpole_demo::arm::remove_dir_if_unmounted;
     let _g = serial();
     // Detached: a directory shaped like ours with nothing mounted.
     let base = ScratchDir::new("demo-test-leftover").unwrap();
-    let dir = base.path().join("treepool-volume-1-2-3");
+    let dir = base.path().join("tadpole-volume-1-2-3");
     std::fs::create_dir_all(dir.join("mnt")).unwrap();
     std::fs::write(dir.join("vol.sparseimage"), b"x").unwrap();
     assert!(remove_dir_if_unmounted(&dir.join("mnt"), &dir));
@@ -719,7 +719,7 @@ fn leftover_directory_of_a_detached_image_is_removed_but_a_mounted_one_never() {
     std::fs::create_dir_all(other.join("mnt")).unwrap();
     assert!(!remove_dir_if_unmounted(&other.join("mnt"), &other));
     assert!(other.exists());
-    let odd = base.path().join("treepool-volume-9");
+    let odd = base.path().join("tadpole-volume-9");
     std::fs::create_dir_all(odd.join("elsewhere")).unwrap();
     assert!(!remove_dir_if_unmounted(&odd.join("elsewhere"), &odd));
     assert!(odd.exists());

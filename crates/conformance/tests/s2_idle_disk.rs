@@ -26,7 +26,7 @@
 //! that the measurement works and that no file was damaged.
 //!
 //! Run the recorder (slow, needs `hdiutil`):
-//! `TREEPOOL_S2_OUT=docs/gates/data/s2-idle-disk cargo test -p treepool-conformance --test s2_idle_disk record_s2_idle_disk -- --ignored --nocapture`
+//! `TREEPOOL_S2_OUT=docs/gates/data/s2-idle-disk cargo test -p tadpole-conformance --test s2_idle_disk record_s2_idle_disk -- --ignored --nocapture`
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -37,14 +37,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use treepool_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale};
-use treepool_conformance::physical::{cohort, IsolatedVolume, REQUIRE_VOLUME_ENV};
-use treepool_core::backend::StorageBackend;
-use treepool_core::clone::backend::{CloneBackend, CreateOptions, CreateOutcome, PathRepoResolver};
-use treepool_core::clone::idle::{is_idle_with_policy, Idle, IdlePolicy};
-use treepool_core::clone::reshare::{lenient_idle, ReshareConfig};
-use treepool_core::git::Git;
-use treepool_core::types::{
+use tadpole_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale};
+use tadpole_conformance::physical::{cohort, IsolatedVolume, REQUIRE_VOLUME_ENV};
+use tadpole_core::backend::StorageBackend;
+use tadpole_core::clone::backend::{CloneBackend, CreateOptions, CreateOutcome, PathRepoResolver};
+use tadpole_core::clone::idle::{is_idle_with_policy, Idle, IdlePolicy};
+use tadpole_core::clone::reshare::{lenient_idle, ReshareConfig};
+use tadpole_core::git::Git;
+use tadpole_core::types::{
     CommitId, CreateRequest, RepoId, ReshareOutcome, SkipReason, Target, ViewHandle,
 };
 

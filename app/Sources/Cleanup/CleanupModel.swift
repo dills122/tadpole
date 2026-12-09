@@ -1,7 +1,7 @@
 import Foundation
 import Observation
-import TreepoolClient
-import TreepoolRepos
+import TadpoleClient
+import TadpoleRepos
 
 /// `cleanup.candidates` and `cleanup.remove`. The live one wraps `DaemonClient`; tests use a fake.
 public protocol CleanupPerformer: Sendable {

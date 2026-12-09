@@ -1,6 +1,6 @@
 //! Stub daemon (backlog item 0.3).
 //!
-//! Answers every `treepool/0` JSON-RPC method from the golden files in
+//! Answers every `tadpole/0` JSON-RPC method from the golden files in
 //! `api/golden/`, so the app and CLI can be built before the real daemon exists.
 //! It also hosts the schema-validation test that pins `api/schema.json` and the
 //! golden files together. The Swift test in `app/Tests` decodes the same files.
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 /// Wire version string. Must equal `x-version` in `api/schema.json`.
-pub const API_VERSION: &str = "treepool/0";
+pub const API_VERSION: &str = "tadpole/0";
 
 /// Directory holding the golden files, relative to the repository checkout.
 pub fn default_golden_dir() -> PathBuf {
@@ -75,7 +75,7 @@ pub fn parse_name(file: &str) -> Option<(String, Kind)> {
     None
 }
 
-/// Answers `treepool/0` requests from golden files. It checks the envelope and the
+/// Answers `tadpole/0` requests from golden files. It checks the envelope and the
 /// version, then returns the golden for the method. It does not interpret params,
 /// except that params equal to a variant request golden select that variant's reply.
 pub struct Stub {
@@ -181,9 +181,9 @@ impl Stub {
             return reply(self.error_reply("rpc", "invalid_request", &Value::Null));
         };
         let Some(id) = id else { return Vec::new() };
-        if msg.get("treepool") != Some(&json!(API_VERSION)) {
+        if msg.get("tadpole") != Some(&json!(API_VERSION)) {
             let mut doc = self.error_reply("rpc", "unsupported_version", &id);
-            if let Some(v) = msg.get("treepool").filter(|v| v.is_string()) {
+            if let Some(v) = msg.get("tadpole").filter(|v| v.is_string()) {
                 doc["error"]["data"]["details"]["requested"] = v.clone();
             }
             return reply(doc);
@@ -246,7 +246,7 @@ impl Stub {
 }
 
 fn usage() -> std::process::ExitCode {
-    eprintln!("usage: treepool-stub --socket <path> [--golden <dir>]");
+    eprintln!("usage: tadpole-stub --socket <path> [--golden <dir>]");
     std::process::ExitCode::from(2)
 }
 
@@ -266,7 +266,7 @@ fn main() -> std::process::ExitCode {
     let stub = match Stub::load(&golden) {
         Ok(s) => Arc::new(s),
         Err(e) => {
-            eprintln!("treepool-stub: {e}");
+            eprintln!("tadpole-stub: {e}");
             return std::process::ExitCode::FAILURE;
         }
     };
@@ -279,13 +279,13 @@ fn main() -> std::process::ExitCode {
     let listener = match UnixListener::bind(&socket) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("treepool-stub: cannot bind {}: {e}", socket.display());
+            eprintln!("tadpole-stub: cannot bind {}: {e}", socket.display());
             return std::process::ExitCode::FAILURE;
         }
     };
     let _ = std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600));
     eprintln!(
-        "treepool-stub: serving {API_VERSION} on {}",
+        "tadpole-stub: serving {API_VERSION} on {}",
         socket.display()
     );
     stub.serve(listener);
@@ -458,11 +458,11 @@ mod tests {
         };
 
         let mut m = get("repos.list", Kind::Request);
-        m["treepool"] = json!("treepool/1");
+        m["tadpole"] = json!("tadpole/1");
         bad("repos.list", Kind::Request, m, "wrong version");
 
         let mut m = get("repos.list", Kind::Request);
-        m.as_object_mut().unwrap().remove("treepool");
+        m.as_object_mut().unwrap().remove("tadpole");
         bad("repos.list", Kind::Request, m, "missing version");
 
         let mut m = get("repos.list", Kind::Request);
@@ -594,7 +594,7 @@ mod tests {
             let req = &g[&(method.to_string(), Kind::Request)];
             let resp = &g[&(method.to_string(), Kind::Response)];
             assert_eq!(req["id"], resp["id"], "{method}: id mismatch");
-            assert_eq!(req["treepool"], API_VERSION, "{method}: request version");
+            assert_eq!(req["tadpole"], API_VERSION, "{method}: request version");
         }
     }
 
@@ -613,8 +613,8 @@ mod tests {
     /// The wire name of each `DelegateReason`. The `match` has no wildcard, so a
     /// new core variant fails compilation here until it is given a wire name
     /// (and then the schema enum test below fails until the schema has it).
-    fn wire_name(r: treepool_core::types::DelegateReason) -> &'static str {
-        use treepool_core::types::DelegateReason as R;
+    fn wire_name(r: tadpole_core::types::DelegateReason) -> &'static str {
+        use tadpole_core::types::DelegateReason as R;
         match r {
             R::ForceFlag => "force_flag",
             R::ResetBranchFlag => "reset_branch_flag",
@@ -638,7 +638,7 @@ mod tests {
 
     #[test]
     fn delegate_reason_wire_names_equal_the_schema_enum() {
-        use treepool_core::types::DelegateReason as R;
+        use tadpole_core::types::DelegateReason as R;
         let all = [
             R::ForceFlag,
             R::ResetBranchFlag,
@@ -743,7 +743,7 @@ mod tests {
     fn stub_refuses_a_wrong_or_missing_version_with_a_typed_error() {
         let stub = stub();
         let reply = one(stub.handle(
-            r#"{"jsonrpc":"2.0","treepool":"treepool/9","id":7,"method":"repos.list","params":{}}"#,
+            r#"{"jsonrpc":"2.0","tadpole":"tadpole/9","id":7,"method":"repos.list","params":{}}"#,
         ));
         assert_eq!(reply["id"], 7);
         assert_eq!(reply["error"]["data"]["kind"], "unsupported_version");
@@ -763,7 +763,8 @@ mod tests {
             one(stub.handle("[1,2]"))["error"]["data"]["kind"],
             "invalid_request"
         );
-        let unknown = r#"{"jsonrpc":"2.0","treepool":"treepool/0","id":3,"method":"nope.nothing","params":{}}"#;
+        let unknown =
+            r#"{"jsonrpc":"2.0","tadpole":"tadpole/0","id":3,"method":"nope.nothing","params":{}}"#;
         let reply = one(stub.handle(unknown));
         assert_eq!(reply["error"]["data"]["kind"], "method_not_found");
         assert_eq!(reply["id"], 3);
@@ -772,14 +773,14 @@ mod tests {
     #[test]
     fn stub_never_answers_a_notification() {
         let stub = stub();
-        let line = r#"{"jsonrpc":"2.0","treepool":"treepool/0","method":"repos.list","params":{}}"#;
+        let line = r#"{"jsonrpc":"2.0","tadpole":"tadpole/0","method":"repos.list","params":{}}"#;
         assert!(stub.handle(line).is_empty());
     }
 
     #[test]
     fn stub_error_member_selects_a_method_error_golden() {
         let stub = stub();
-        let line = r#"{"jsonrpc":"2.0","treepool":"treepool/0","id":5,"method":"repos.remove","params":{"repo_id":"repo_a1b2c3"},"stub_error":"busy"}"#;
+        let line = r#"{"jsonrpc":"2.0","tadpole":"tadpole/0","id":5,"method":"repos.remove","params":{"repo_id":"repo_a1b2c3"},"stub_error":"busy"}"#;
         let reply = one(stub.handle(line));
         assert_eq!(reply["id"], 5);
         assert_eq!(reply["error"]["data"]["kind"], "busy");
@@ -803,7 +804,7 @@ mod tests {
                 "{method}"
             );
         }
-        let line = r#"{"jsonrpc":"2.0","treepool":"treepool/0","id":6,"method":"settings.set","params":{"repo_override":{"repo_id":"repo_zzzzzz"}},"stub_error":"repo_not_found"}"#;
+        let line = r#"{"jsonrpc":"2.0","tadpole":"tadpole/0","id":6,"method":"settings.set","params":{"repo_override":{"repo_id":"repo_zzzzzz"}},"stub_error":"repo_not_found"}"#;
         let reply = one(stub().handle(line));
         assert_eq!(reply["id"], 6);
         assert_eq!(reply["error"]["data"]["kind"], "repo_not_found");
@@ -907,7 +908,7 @@ mod tests {
         }
         assert_eq!(
             one(stub.handle(
-                &json!({"jsonrpc":"2.0","treepool":"treepool/0","id":78,
+                &json!({"jsonrpc":"2.0","tadpole":"tadpole/0","id":78,
                         "method":"settings.get","params":{"repo_id":"repo_zzzzzz"}})
                 .to_string()
             ))["error"]["data"]["kind"],

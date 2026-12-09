@@ -1340,8 +1340,8 @@ mod tests {
     use std::io::{Seek, SeekFrom, Write};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
-    use treepool_conformance::fixtures::ScratchDir;
-    use treepool_conformance::physical::{
+    use tadpole_conformance::fixtures::ScratchDir;
+    use tadpole_conformance::physical::{
         cohort, physical_extents, volume_block_size, IsolatedVolume, REQUIRE_VOLUME_ENV,
     };
 
@@ -1426,7 +1426,7 @@ mod tests {
         }
     }
 
-    /// `base` plus four views made the ways Treepool makes them, then
+    /// `base` plus four views made the ways Tadpole makes them, then
     /// diverged: partial CoW edit, delete plus unique file, rename, and hard
     /// links within and across owners. Also a zero-length file everywhere.
     fn build_world() -> World {
@@ -2102,7 +2102,7 @@ mod tests {
     //
     // Run in release, one process per configuration:
     //   TREEPOOL_E24_VIEWS=10 TREEPOOL_E24_OUT=<jsonl> cargo test --release \
-    //     -p treepool-core space::inventory::tests::bench_e24 -- --ignored --nocapture
+    //     -p tadpole-core space::inventory::tests::bench_e24 -- --ignored --nocapture
     // Raw lines go to the file named by TREEPOOL_E24_OUT; docs/gates/evidence/e24.md
     // explains them. Not part of `cargo test` because it needs minutes, an
     // isolated image and a quiet host.

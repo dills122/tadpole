@@ -1,11 +1,11 @@
-//! `treepool service start|stop|status|install|uninstall`.
+//! `tadpole service start|stop|status|install|uninstall`.
 //!
-//! By default `start` runs `treepoold` as an ordinary background child process: no launchd, no
+//! By default `start` runs `tadpoled` as an ordinary background child process: no launchd, no
 //! login item, never started on its own. Only after the owner opts in with `service install`
 //! (a launchd user agent, see `launchd.rs`) do `start` and `stop` go through that agent, and
 //! they say so. Everything the service
 //! writes lives in one directory the user can see and delete: its socket, registry, log and
-//! the pid file this module keeps. The default directory is `~/Library/Application Support/Treepool`,
+//! the pid file this module keeps. The default directory is `~/Library/Application Support/Tadpole`,
 //! the same place the CLI and the app look for the socket, so `status` finds a service started
 //! without `--dir`. `--dir` still picks another directory (tests and disposable runs).
 
@@ -23,7 +23,7 @@ use crate::commands::Output;
 use crate::error::{exit, CliError};
 use crate::launchd::{self, AgentEnv, SERVICE_LABEL};
 
-const DAEMON_NAME: &str = "treepoold";
+const DAEMON_NAME: &str = "tadpoled";
 /// Longest Unix socket path macOS accepts is 103 bytes plus the terminator.
 const MAX_SOCKET_PATH: usize = 100;
 const READY_WAIT: Duration = Duration::from_secs(10);
@@ -42,16 +42,16 @@ pub struct Paths {
 impl Paths {
     pub fn new(dir: PathBuf) -> Paths {
         Paths {
-            socket: dir.join("treepool.sock"),
+            socket: dir.join("tadpole.sock"),
             db: dir.join("registry.db"),
-            log: dir.join("treepoold.log"),
-            pid: dir.join("treepoold.pid"),
+            log: dir.join("tadpoled.log"),
+            pid: dir.join("tadpoled.pid"),
             dir,
         }
     }
 }
 
-/// The per-user service directory. The R1 rename will move this later; keep it in step with
+/// The per-user service directory. Keep it in step with
 /// `default_socket` in `main.rs` and the daemon's own default.
 pub(crate) fn resolve_dir_with(
     given: Option<&str>,
@@ -76,7 +76,7 @@ pub(crate) fn resolve_dir_with(
                         .into(),
                 )
             })?;
-            Ok(home.join("Library/Application Support/Treepool"))
+            Ok(home.join("Library/Application Support/Tadpole"))
         }
     }
 }
@@ -89,13 +89,13 @@ fn can_connect(socket: &Path) -> bool {
     UnixStream::connect(socket).is_ok()
 }
 
-/// The process ids in the pid file that are alive and are a `treepoold`.
+/// The process ids in the pid file that are alive and are a `tadpoled`.
 fn running_pid(paths: &Paths) -> Option<u32> {
     let pid: u32 = fs::read_to_string(&paths.pid).ok()?.trim().parse().ok()?;
     is_our_daemon(pid).then_some(pid)
 }
 
-/// Is `pid` alive and a `treepoold`? Checked by name so a recycled pid is never signalled.
+/// Is `pid` alive and a `tadpoled`? Checked by name so a recycled pid is never signalled.
 fn is_our_daemon(pid: u32) -> bool {
     Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "command="])
@@ -133,8 +133,8 @@ fn daemon_binary(given: Option<&str>) -> Result<PathBuf, CliError> {
     };
     if !path.is_file() {
         return Err(local(format!(
-            "There is no `treepoold` at {}.\n\
-             Build it with `cargo build --release -p treepool-daemon`, or pass --daemon <path>.",
+            "There is no `tadpoled` at {}.\n\
+             Build it with `cargo build --release -p tadpole-daemon`, or pass --daemon <path>.",
             path.display()
         )));
     }
@@ -160,10 +160,10 @@ fn explain(paths: &Paths) -> String {
 /// app already look there.
 fn use_line(paths: &Paths, default_dir: bool) -> String {
     if default_dir {
-        return "`treepool status` and the Tadpole app find it without any setting. Stop it with `treepool service stop`.".to_string();
+        return "`tadpole status` and the Tadpole app find it without any setting. Stop it with `tadpole service stop`.".to_string();
     }
     format!(
-        "In a terminal where you want to use it, run:\n  export TREEPOOL_SOCKET='{}'\n(or pass --socket to each command). Stop it with `treepool service stop --dir '{}'`.",
+        "In a terminal where you want to use it, run:\n  export TADPOLE_SOCKET='{}'\n(or pass --socket to each command). Stop it with `tadpole service stop --dir '{}'`.",
         paths.socket.display(),
         paths.dir.display()
     )
@@ -298,7 +298,7 @@ pub fn start(env: &AgentEnv, dir: Option<&str>, daemon: Option<&str>) -> Result<
     let text = format!(
         "{}Started the Tadpole service (process {pid}) as a background process.\n{}\n\
          It is not a login item and not a launchd job: it ends when you stop it or restart the Mac.\n\
-         To have it start by itself after a restart, run `treepool service install` (undo: `treepool service uninstall`).\n{}",
+         To have it start by itself after a restart, run `tadpole service install` (undo: `tadpole service uninstall`).\n{}",
         cleaned_lines(&cleaned),
         explain(&paths),
         use_line(&paths, dir.is_none())
@@ -337,8 +337,8 @@ pub fn stop(env: &AgentEnv, dir: Option<&str>) -> Result<Output, CliError> {
             out,
             format!(
                 "Stopped the Tadpole service through its launchd agent.\n\
-                 The agent stays installed: the service starts again at your next login, or now with `treepool service start`.\n\
-                 To remove the agent, run `treepool service uninstall`.\n\
+                 The agent stays installed: the service starts again at your next login, or now with `tadpole service start`.\n\
+                 To remove the agent, run `tadpole service uninstall`.\n\
                  Its files stay in {} (registry, log); repositories are untouched; plain Git keeps working.",
                 paths.dir.display()
             ),
@@ -348,7 +348,7 @@ pub fn stop(env: &AgentEnv, dir: Option<&str>) -> Result<Output, CliError> {
         let _ = fs::remove_file(&paths.pid);
         let note = if can_connect(&paths.socket) {
             format!(
-                "A service answers on {} but this command did not start it (no pid file for a treepoold here), so it left it alone.",
+                "A service answers on {} but this command did not start it (no pid file for a tadpoled here), so it left it alone.",
                 paths.socket.display()
             )
         } else {
@@ -403,7 +403,7 @@ fn cleaned_lines(cleaned: &[String]) -> String {
 }
 
 /// Remove what a service that died left behind: a socket nobody listens on and a pid file
-/// that names no running `treepoold`. A live socket or a live daemon's pid file is never
+/// that names no running `tadpoled`. A live socket or a live daemon's pid file is never
 /// touched, and neither is anything that is not a socket. Returns what it removed.
 fn clean_stale(paths: &Paths) -> Result<Vec<String>, CliError> {
     let mut cleaned = Vec::new();
@@ -507,7 +507,7 @@ fn start_through_agent(
         "Asked launchd to start the Tadpole service, but it is not answering yet".to_string()
     };
     let text = format!(
-        "{}{head}{}.\n{}\nIt is the launchd agent that runs it, so it also starts at login. Stop it with `treepool service stop`; remove the agent with `treepool service uninstall`.{}",
+        "{}{head}{}.\n{}\nIt is the launchd agent that runs it, so it also starts at login. Stop it with `tadpole service stop`; remove the agent with `tadpole service uninstall`.{}",
         cleaned_lines(&cleaned),
         pid.map(|p| format!(" (process {p})")).unwrap_or_default(),
         explain(paths),
@@ -558,7 +558,7 @@ fn what_stays(paths: &Paths, log: &Path) -> String {
     )
 }
 
-/// `treepool service install`: write the launchd user agent and load it. Opt-in; `uninstall`
+/// `tadpole service install`: write the launchd user agent and load it. Opt-in; `uninstall`
 /// undoes exactly this.
 pub fn install(
     env: &AgentEnv,
@@ -592,7 +592,7 @@ pub fn install(
             return Ok(Output::ok(
                 json_of("already_installed", job.pid),
                 format!(
-                    "The Tadpole service agent is already installed and loaded. Nothing changed.\n  agent file: {}\n  runs:       {}\n  log:        {}\nUndo: `treepool service uninstall`.",
+                    "The Tadpole service agent is already installed and loaded. Nothing changed.\n  agent file: {}\n  runs:       {}\n  log:        {}\nUndo: `tadpole service uninstall`.",
                     plist_path.display(),
                     daemon.display(),
                     log.display()
@@ -603,7 +603,7 @@ pub fn install(
     if loaded.is_none() && (running_pid(&paths).is_some() || can_connect(&paths.socket)) {
         return Err(local(
             "A Tadpole service is already running as an ordinary process, and a second one cannot use the same socket.\n\
-             Run `treepool service stop`, then `treepool service install` again. Nothing was changed."
+             Run `tadpole service stop`, then `tadpole service install` again. Nothing was changed."
                 .into(),
         ));
     }
@@ -623,7 +623,7 @@ pub fn install(
     }
     env.host.bootstrap(&domain, &plist_path).map_err(|e| {
         local(format!(
-            "The agent file was written to {} but launchd would not load it: {e}\nUndo: `treepool service uninstall`.",
+            "The agent file was written to {} but launchd would not load it: {e}\nUndo: `tadpole service uninstall`.",
             plist_path.display()
         ))
     })?;
@@ -646,8 +646,8 @@ pub fn install(
         json_of(if answers { "installed" } else { "installed_not_answering" }, pid),
         format!(
             "Installed the Tadpole service agent and loaded it. {state_line}\n  agent file: {}\n  runs:       {}\n  log:        {}\n\
-             It starts at every login and restarts only if it fails. If you move or rebuild the program, run `treepool service install` again.{pinned}\n\
-             Undo: `treepool service uninstall` (the manual `treepool service start` and `stop` keep working).",
+             It starts at every login and restarts only if it fails. If you move or rebuild the program, run `tadpole service install` again.{pinned}\n\
+             Undo: `tadpole service uninstall` (the manual `tadpole service start` and `stop` keep working).",
             plist_path.display(),
             daemon.display(),
             log.display()
@@ -655,7 +655,7 @@ pub fn install(
     ))
 }
 
-/// `treepool service uninstall`: unload the agent and remove the plist this program wrote.
+/// `tadpole service uninstall`: unload the agent and remove the plist this program wrote.
 pub fn uninstall(env: &AgentEnv, dir: Option<&str>) -> Result<Output, CliError> {
     env.guard()?;
     let paths = Paths::new(resolve_dir_with(dir, env.home.clone())?);
@@ -692,7 +692,7 @@ pub fn uninstall(env: &AgentEnv, dir: Option<&str>) -> Result<Output, CliError> 
     Ok(Output::ok(
         json_of("uninstalled"),
         format!(
-            "Removed the Tadpole service agent{}{}. The service no longer starts at login and was stopped.\n{}\nStart it by hand with `treepool service start`.",
+            "Removed the Tadpole service agent{}{}. The service no longer starts at login and was stopped.\n{}\nStart it by hand with `tadpole service start`.",
             if loaded { ": unloaded it" } else { "" },
             if ours.is_some() {
                 format!(" and deleted {}", plist_path.display())
@@ -704,7 +704,7 @@ pub fn uninstall(env: &AgentEnv, dir: Option<&str>) -> Result<Output, CliError> 
     ))
 }
 
-/// `treepool service status`: is it running, how, and since when.
+/// `tadpole service status`: is it running, how, and since when.
 pub fn status(env: &AgentEnv, dir: Option<&str>) -> Result<Output, CliError> {
     let paths = Paths::new(resolve_dir_with(dir, env.home.clone())?);
     let agent = agent_for(env, &paths).is_some();
@@ -713,8 +713,8 @@ pub fn status(env: &AgentEnv, dir: Option<&str>) -> Result<Output, CliError> {
         .flatten();
     let agent_line = match (agent, &job) {
         (true, Some(_)) => "launchd agent: installed and loaded (starts at login)".to_string(),
-        (true, None) => "launchd agent: installed but not loaded (after `treepool service stop`; it loads at your next login, or run `treepool service start`)".to_string(),
-        _ => "launchd agent: not installed (`treepool service install` makes the service start by itself after a restart)".to_string(),
+        (true, None) => "launchd agent: installed but not loaded (after `tadpole service stop`; it loads at your next login, or run `tadpole service start`)".to_string(),
+        _ => "launchd agent: not installed (`tadpole service install` makes the service start by itself after a restart)".to_string(),
     };
     let (running, how, pid, note): (bool, &str, Option<u32>, String) =
         if let Some(pid) = job.as_ref().and_then(|j| j.pid) {
@@ -724,7 +724,7 @@ pub fn status(env: &AgentEnv, dir: Option<&str>) -> Result<Output, CliError> {
                 true,
                 "manual",
                 Some(pid),
-                "a manual background process (`treepool service start` without the agent)".into(),
+                "a manual background process (`tadpole service start` without the agent)".into(),
             )
         } else if can_connect(&paths.socket) {
             (
@@ -749,7 +749,7 @@ pub fn status(env: &AgentEnv, dir: Option<&str>) -> Result<Output, CliError> {
         )
     } else {
         format!(
-            "The Tadpole service is not running. Plain Git keeps working; coverage, inventory and the app are blind until it runs.\nStart it with `treepool service start`.\n{agent_line}\n{}",
+            "The Tadpole service is not running. Plain Git keeps working; coverage, inventory and the app are blind until it runs.\nStart it with `tadpole service start`.\n{agent_line}\n{}",
             explain(&paths)
         )
     };
@@ -783,11 +783,11 @@ mod tests {
     fn default_dir_is_the_per_user_location_the_cli_and_app_use() {
         let home = PathBuf::from("/Users/a");
         let d = resolve_dir_with(None, Some(home.clone())).unwrap();
-        assert_eq!(d, home.join("Library/Application Support/Treepool"));
+        assert_eq!(d, home.join("Library/Application Support/Tadpole"));
         // The socket the service opens is the one `default_socket` in main.rs looks for.
         assert_eq!(
             Paths::new(d).socket,
-            home.join("Library/Application Support/Treepool/treepool.sock")
+            home.join("Library/Application Support/Tadpole/tadpole.sock")
         );
     }
 
@@ -818,7 +818,7 @@ mod tests {
     fn fixture() -> Fixture {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("svc");
-        let daemon = home.path().join("bin/treepoold");
+        let daemon = home.path().join("bin/tadpoled");
         fs::create_dir_all(daemon.parent().unwrap()).unwrap();
         fs::write(&daemon, "#!/bin/sh\n").unwrap();
         Fixture {
@@ -852,7 +852,7 @@ mod tests {
         assert!(text.contains(&format!("<string>{}</string>", f.daemon.display())));
         assert!(text.contains(&format!(
             "<string>{}</string>",
-            f.dir.join("treepool.sock").display()
+            f.dir.join("tadpole.sock").display()
         )));
         assert!(text.contains("Library/Logs/Tadpole/service.log"));
         assert!(f.home.path().join("Library/Logs/Tadpole").is_dir());
@@ -871,7 +871,7 @@ mod tests {
     fn install_with_a_different_binary_reloads_the_agent() {
         let f = fixture();
         f.install().unwrap();
-        let other = f.home.path().join("bin/other-treepoold");
+        let other = f.home.path().join("bin/other-tadpoled");
         fs::write(&other, "#!/bin/sh\n").unwrap();
         install(&f.env(), f.dir.to_str(), other.to_str()).unwrap();
         let calls = f.host.calls();
@@ -879,7 +879,7 @@ mod tests {
         assert_eq!(calls[1], format!("bootout gui/501/{SERVICE_LABEL}"));
         assert!(fs::read_to_string(f.plist())
             .unwrap()
-            .contains("other-treepoold"));
+            .contains("other-tadpoled"));
     }
 
     #[test]
@@ -898,11 +898,11 @@ mod tests {
             .human()
             .contains("macOS"));
         env.is_macos = true;
-        let err = install(&env, f.dir.to_str(), Some("/nonexistent/treepoold"))
+        let err = install(&env, f.dir.to_str(), Some("/nonexistent/tadpoled"))
             .unwrap_err()
             .human();
         assert!(
-            err.contains("There is no `treepoold` at /nonexistent/treepoold"),
+            err.contains("There is no `tadpoled` at /nonexistent/tadpoled"),
             "{err}"
         );
         assert!(!f.home.path().join("Library").exists());
@@ -927,9 +927,9 @@ mod tests {
         let _serial = serial();
         let f = fixture();
         fs::create_dir_all(&f.dir).unwrap();
-        let _live = UnixListener::bind(f.dir.join("treepool.sock")).unwrap();
+        let _live = UnixListener::bind(f.dir.join("tadpole.sock")).unwrap();
         let err = f.install().unwrap_err().human();
-        assert!(err.contains("treepool service stop"), "{err}");
+        assert!(err.contains("tadpole service stop"), "{err}");
         assert!(!f.plist().exists());
         assert!(f.host.calls().is_empty());
     }
@@ -954,7 +954,7 @@ mod tests {
             "service.log",
             "git shim",
             "repositories",
-            "treepool service start",
+            "tadpole service start",
         ] {
             assert!(out.text.contains(word), "{word}: {}", out.text);
         }
@@ -1056,7 +1056,7 @@ mod tests {
         );
         // Something answers that this command did not start.
         fs::create_dir_all(&f.dir).unwrap();
-        let _live = UnixListener::bind(f.dir.join("treepool.sock")).unwrap();
+        let _live = UnixListener::bind(f.dir.join("tadpole.sock")).unwrap();
         let out = status(&f.env(), f.dir.to_str()).unwrap();
         assert_eq!(out.json["how"], "unknown");
     }
@@ -1124,7 +1124,7 @@ mod tests {
         let cleaned = clean_stale(&p).unwrap();
         assert!(!p.pid.exists());
         assert!(cleaned[0].contains("stale pid file"), "{cleaned:?}");
-        // This test process is alive but is not a `treepoold`: the file is stale, the process
+        // This test process is alive but is not a `tadpoled`: the file is stale, the process
         // is left alone (nothing is signalled).
         fs::write(&p.pid, format!("{}\n", std::process::id())).unwrap();
         clean_stale(&p).unwrap();
@@ -1132,8 +1132,8 @@ mod tests {
         // Junk.
         fs::write(&p.pid, "not a number").unwrap();
         assert!(clean_stale(&p).unwrap()[0].contains("no process number"));
-        // A live `treepoold`: a script named treepoold sleeping.
-        let bin = t.path().join("treepoold");
+        // A live `tadpoled`: a script named tadpoled sleeping.
+        let bin = t.path().join("tadpoled");
         fs::write(&bin, "#!/bin/sh\nsleep 30\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();

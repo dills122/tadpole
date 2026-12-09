@@ -12,7 +12,7 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
-use treepool_core::types::{
+use tadpole_core::types::{
     BackendId, CommitId, Coverage, JournalEntry, JournalState, OpId, PendingReason, VolumeId,
 };
 
@@ -510,4 +510,18 @@ fn a_crash_between_the_two_renames_is_repeated_from_the_start() {
         "log"
     );
     assert_eq!(registry_dump(&h.new_dir().join("registry.db")), before);
+}
+
+// ---------------------------------------------------------------------------
+// Names stored in places an old build already wrote (CR 1.7, test 13)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_old_lock_reason_is_still_recognised_as_ours_and_a_strangers_is_not() {
+    use crate::collect::{is_own_lock_reason, LOCK_REASON};
+    assert!(is_own_lock_reason(LOCK_REASON));
+    assert!(is_own_lock_reason("treepool: removable volume")); // legacy-name: a lock an old build took
+    assert!(is_own_lock_reason("treepool: removable volume (extra)")); // legacy-name
+    assert!(!is_own_lock_reason("mine"));
+    assert!(!is_own_lock_reason(""));
 }

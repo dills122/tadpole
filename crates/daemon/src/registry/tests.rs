@@ -5,8 +5,8 @@ use serde_json::json;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use treepool_core::backend::JournalReader;
-use treepool_core::types::{
+use tadpole_core::backend::JournalReader;
+use tadpole_core::types::{
     BackendId, CommitId, Coverage, JournalEntry, JournalState, OpId, PendingReason, RepoId,
     VolumeId,
 };
@@ -506,7 +506,7 @@ fn journal_read_failure_is_an_error_not_an_empty_list() {
     reg.break_journal_for_test();
     assert!(matches!(
         JournalReader::entries(&reg),
-        Err(treepool_core::types::BackendError::Journal(_))
+        Err(tadpole_core::types::BackendError::Journal(_))
     ));
 }
 

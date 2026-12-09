@@ -1,10 +1,10 @@
 import Foundation
 
 /// The API version string this client speaks. Sent on every request.
-public let treepoolAPIVersion = "treepool/0"
+public let tadpoleAPIVersion = "tadpole/0"
 
 /// Wire coding: snake_case keys on the wire, camelCase in Swift.
-public enum TreepoolCoding {
+public enum TadpoleCoding {
     public static func makeDecoder() -> JSONDecoder {
         let d = JSONDecoder()
         d.keyDecodingStrategy = .convertFromSnakeCase
@@ -44,14 +44,14 @@ public enum RequestId: Codable, Sendable, Hashable {
 
 public struct RPCRequest<P: Codable & Sendable>: Codable, Sendable {
     public let jsonrpc: String
-    public let treepool: String
+    public let tadpole: String
     public let id: RequestId
     public let method: String
     public let params: P
 
     public init(id: RequestId, method: String, params: P) {
         self.jsonrpc = "2.0"
-        self.treepool = treepoolAPIVersion
+        self.tadpole = tadpoleAPIVersion
         self.id = id
         self.method = method
         self.params = params

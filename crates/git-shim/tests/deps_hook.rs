@@ -21,13 +21,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use tempfile::TempDir;
-use treepool_core::clone::idle::{Busy, Idle};
-use treepool_git_shim::deps_hook::{
+use tadpole_core::clone::idle::{Busy, Idle};
+use tadpole_git_shim::deps_hook::{
     parse_deps_share, read_deps_share, safe_path, set_test_options, DepsShare, Options,
     MARKER_FILE, MARKER_MAX_LEN,
 };
-use treepool_git_shim::handler::CloneHandler;
+use tadpole_git_shim::handler::CloneHandler;
+use tempfile::TempDir;
 
 const REAL_GIT: &str = "/usr/bin/git";
 const SHIM: &str = env!("CARGO_BIN_EXE_git");
@@ -62,8 +62,8 @@ fn the_marker_format_is_exact() {
 
 fn common_with(file: impl FnOnce(&Path)) -> TempDir {
     let tmp = TempDir::new().unwrap();
-    fs::create_dir_all(tmp.path().join("treepool")).unwrap();
-    file(&tmp.path().join("treepool").join(MARKER_FILE));
+    fs::create_dir_all(tmp.path().join("tadpole")).unwrap();
+    file(&tmp.path().join("tadpole").join(MARKER_FILE));
     tmp
 }
 
@@ -72,7 +72,7 @@ fn the_marker_is_read_only_from_a_plain_file_of_at_most_16_bytes() {
     // missing
     let missing = common_with(|_| {});
     assert_eq!(read_deps_share(missing.path()), DepsShare::Off);
-    // no treepool directory at all
+    // no tadpole directory at all
     let bare = TempDir::new().unwrap();
     assert_eq!(read_deps_share(bare.path()), DepsShare::Off);
     // `auto`, `auto\n`
@@ -107,15 +107,15 @@ fn the_marker_is_read_only_from_a_plain_file_of_at_most_16_bytes() {
         fs::write(p, "auto\n").unwrap();
         fs::set_permissions(p, fs::Permissions::from_mode(0o000)).unwrap();
     });
-    if fs::File::open(c.path().join("treepool").join(MARKER_FILE)).is_err() {
+    if fs::File::open(c.path().join("tadpole").join(MARKER_FILE)).is_err() {
         assert_eq!(read_deps_share(c.path()), DepsShare::Off, "unreadable");
     }
-    // the `treepool` directory is a symlink
+    // the `tadpole` directory is a symlink
     let tmp = TempDir::new().unwrap();
     let real = tmp.path().join("elsewhere");
     fs::create_dir_all(&real).unwrap();
     fs::write(real.join(MARKER_FILE), "auto\n").unwrap();
-    symlink(&real, tmp.path().join("treepool")).unwrap();
+    symlink(&real, tmp.path().join("tadpole")).unwrap();
     assert_eq!(read_deps_share(tmp.path()), DepsShare::Off, "dir symlink");
 }
 
@@ -461,19 +461,19 @@ impl Side {
     }
 
     fn enable(&self) {
-        let dir = self.common().join("treepool");
+        let dir = self.common().join("tadpole");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("enabled"), "enabled\n").unwrap();
     }
 
     fn deps_share(&self, content: &str) {
-        let dir = self.common().join("treepool");
+        let dir = self.common().join("tadpole");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(MARKER_FILE), content).unwrap();
     }
 
     fn events(&self) -> Vec<serde_json::Value> {
-        fs::read_to_string(self.common().join("treepool/deps/events"))
+        fs::read_to_string(self.common().join("tadpole/deps/events"))
             .map(|t| {
                 t.lines()
                     .filter_map(|l| serde_json::from_str(l).ok())
@@ -504,7 +504,7 @@ impl Side {
             &self.root.join("home"),
             &self.path_env(),
         )
-        .env("TREEPOOL_GIT_SHIM_CONFIG", self.root.join("shim.conf"))
+        .env("TADPOLE_GIT_SHIM_CONFIG", self.root.join("shim.conf"))
         .args(self.add_args(form, name))
         .output()
         .unwrap();
@@ -527,7 +527,7 @@ impl Side {
                 "TREEPOOL_T2A_ARGS",
                 self.add_args(form, name).join("\u{1f}"),
             )
-            .env("TREEPOOL_GIT_SHIM_CONFIG", self.root.join("shim.conf"));
+            .env("TADPOLE_GIT_SHIM_CONFIG", self.root.join("shim.conf"));
         cmd
     }
 
@@ -620,12 +620,12 @@ impl Side {
     }
 
     fn stage_is_clean(&self) {
-        let stage = self.common().join("treepool/deps/stage");
+        let stage = self.common().join("tadpole/deps/stage");
         let left: Vec<_> = fs::read_dir(&stage)
             .map(|r| r.flatten().map(|e| e.file_name()).collect())
             .unwrap_or_default();
         assert!(left.is_empty(), "stage directories left behind: {left:?}");
-        let seeds = self.common().join("treepool/deps/seeds");
+        let seeds = self.common().join("tadpole/deps/seeds");
         if let Ok(r) = fs::read_dir(&seeds) {
             for e in r.flatten() {
                 assert!(
@@ -905,7 +905,7 @@ fn every_refusal_leaves_plain_creation_and_changes_nothing_git_shows() {
                 twin.on.events()
             ),
             None => assert!(
-                !twin.on.common().join("treepool/deps").exists(),
+                !twin.on.common().join("tadpole/deps").exists(),
                 "{label}: nothing should be created without an install"
             ),
         }
@@ -936,7 +936,7 @@ fn never_ran(side: &Side, label: &str) {
         "{label}: a package manager was started"
     );
     assert!(
-        !side.common().join("treepool/deps").exists(),
+        !side.common().join("tadpole/deps").exists(),
         "{label}: the deps directory was created"
     );
 }
@@ -949,7 +949,7 @@ fn the_hook_never_runs_for_passthrough_delegate_declined_or_failed() {
         on.deps_share("auto\n");
         if let Some(text) = enabled {
             for s in [&on, &off] {
-                let dir = s.common().join("treepool");
+                let dir = s.common().join("tadpole");
                 fs::create_dir_all(&dir).unwrap();
                 fs::write(dir.join("enabled"), text).unwrap();
             }
@@ -1132,7 +1132,7 @@ fn child_probe() {
         .split('\u{1f}')
         .map(Into::into)
         .collect();
-    let code = treepool_git_shim::entry::run_args(args, &CloneHandler);
+    let code = tadpole_git_shim::entry::run_args(args, &CloneHandler);
     std::process::exit(if code == std::process::ExitCode::SUCCESS {
         0
     } else {

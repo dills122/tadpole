@@ -5,7 +5,7 @@
 //! The mapping from repo numbers to repositories lives outside Git.
 //!
 //! - [`repo`]: tracked and ignored bytes, worktree count and the eligibility
-//!   engine's decision (the real `gather_facts` and `decide` from `treepool-core`)
+//!   engine's decision (the real `gather_facts` and `decide` from `tadpole-core`)
 //!   sampled across history.
 //! - [`dup`]: read-only measure of byte-identical duplication across the existing
 //!   worktrees of one repository.

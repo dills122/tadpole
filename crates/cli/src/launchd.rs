@@ -1,6 +1,6 @@
 //! launchd user agents for Tadpole: the one that keeps the service running after a restart
-//! (`treepool service install`) and the one that opens the tray app at login
-//! (`treepool app install-login`).
+//! (`tadpole service install`) and the one that opens the tray app at login
+//! (`tadpole app install-login`).
 //!
 //! Both are opt-in and fully reversible. Everything that touches the machine goes through
 //! two seams so tests never reach the real LaunchAgents folder or the real launchd domain:
@@ -22,7 +22,11 @@ pub const APP_LABEL: &str = "io.github.dills122.tadpole.app";
 
 /// A line inside every plist this program writes. `uninstall` removes only a file that
 /// carries it, so a plist someone else put at the same path is never deleted.
-pub const OWNER_MARK: &str = "Written by `treepool` (Tadpole). Remove with `treepool";
+pub const OWNER_MARK: &str = "Written by `tadpole` (Tadpole). Remove with `tadpole";
+
+/// The line plists written before the rename carry. Still ours to read, rewrite and remove:
+/// `service install` rewrites such a plist and `uninstall` removes it (R1 change request 7.2).
+const LEGACY_OWNER_MARK: &str = "Written by `treepool` (Tadpole). Remove with `treepool"; // legacy-name: plists written before the rename
 
 /// What `launchctl print` says about a loaded job.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -194,7 +198,7 @@ fn strings(items: &[String]) -> String {
 const PLIST_HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n";
 
-/// The service agent: the same command line `treepool service start` runs (pinned binary,
+/// The service agent: the same command line `tadpole service start` runs (pinned binary,
 /// socket and registry), started at login, restarted only if it fails. No secrets and a
 /// minimal PATH.
 pub fn service_plist(daemon: &Path, socket: &Path, db: &Path, log: &Path) -> String {
@@ -251,7 +255,7 @@ pub fn app_plist(bundle: &Path) -> String {
 /// not write is there.
 pub fn read_ours(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
-        Ok(text) if text.contains(OWNER_MARK) => Ok(Some(text)),
+        Ok(text) if text.contains(OWNER_MARK) || text.contains(LEGACY_OWNER_MARK) => Ok(Some(text)),
         Ok(_) => Err(format!(
             "{} exists but Tadpole did not write it, so it was left alone.",
             path.display()
@@ -374,17 +378,17 @@ mod tests {
     #[test]
     fn service_plist_runs_the_same_command_line_as_service_start() {
         let text = service_plist(
-            Path::new("/Users/a/.tadpole/bin/treepoold"),
-            Path::new("/Users/a/Library/Application Support/Treepool/treepool.sock"),
-            Path::new("/Users/a/Library/Application Support/Treepool/registry.db"),
+            Path::new("/Users/a/.tadpole/bin/tadpoled"),
+            Path::new("/Users/a/Library/Application Support/Tadpole/tadpole.sock"),
+            Path::new("/Users/a/Library/Application Support/Tadpole/registry.db"),
             Path::new("/Users/a/Library/Logs/Tadpole/service.log"),
         );
         let order = [
-            "<string>/Users/a/.tadpole/bin/treepoold</string>",
+            "<string>/Users/a/.tadpole/bin/tadpoled</string>",
             "<string>--socket</string>",
-            "<string>/Users/a/Library/Application Support/Treepool/treepool.sock</string>",
+            "<string>/Users/a/Library/Application Support/Tadpole/tadpole.sock</string>",
             "<string>--db</string>",
-            "<string>/Users/a/Library/Application Support/Treepool/registry.db</string>",
+            "<string>/Users/a/Library/Application Support/Tadpole/registry.db</string>",
         ];
         let mut from = 0;
         for want in order {
@@ -496,7 +500,7 @@ mod tests {
     /// The ONE test that talks to real launchd. Ignored by default. It uses a unique
     /// throwaway label, a plist in a temporary folder (never ~/Library/LaunchAgents) that
     /// runs /usr/bin/true, and removes the job in a drop guard even if an assertion fails.
-    /// Run: `cargo test -p treepool-cli -- --ignored real_launchd_round_trip`.
+    /// Run: `cargo test -p tadpole-cli -- --ignored real_launchd_round_trip`.
     #[test]
     #[ignore = "talks to the real launchd of the account running the test"]
     fn real_launchd_round_trip() {

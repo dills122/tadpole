@@ -13,7 +13,7 @@
 //! - [`IsolatedVolume`]: a fixed-size APFS disk image, so free space can be
 //!   compared with `distinct_bytes` without unrelated activity.
 //!
-//! Deliberately independent of `treepool-core`: this is a test oracle, and
+//! Deliberately independent of `tadpole-core`: this is a test oracle, and
 //! production space accounting is a separate item (4.1).
 //!
 //! Scope and limits:
@@ -584,7 +584,7 @@ impl IsolatedVolume {
                 "-fs".as_ref(),
                 "APFS".as_ref(),
                 "-volname".as_ref(),
-                "treepool-oracle".as_ref(),
+                "tadpole-oracle".as_ref(),
                 "-type".as_ref(),
                 "SPARSE".as_ref(),
                 image.as_os_str(),
@@ -865,7 +865,7 @@ impl Drop for IsolatedVolume {
         ) {
             // Never delete a directory that may still hold a live mount or an attached image.
             eprintln!(
-                "treepool physical: could not detach {} ({why}); leaving {} for manual cleanup. Holding it: {}",
+                "tadpole physical: could not detach {} ({why}); leaving {} for manual cleanup. Holding it: {}",
                 self.mount.display(),
                 self.dir.display(),
                 holders_of(&self.mount)
@@ -877,12 +877,12 @@ impl Drop for IsolatedVolume {
 // ---- the images of dead test processes ----
 
 /// The start of the name of the directory that holds one test image (`<prefix><n>-<nanos>`,
-/// or `<prefix><random>` for a `tempfile` builder): `treepool-volume-<pid>-`. The pid is the
+/// or `<prefix><random>` for a `tempfile` builder): `tadpole-volume-<pid>-`. The pid is the
 /// owner's marker. A process that is killed (a timeout, a signal, a crash with `panic=abort`)
 /// never runs `Drop`, and its image stays attached; the next run reads the pid back from the
 /// name and, when that process is gone, detaches the image ([`sweep_orphaned_volumes`]).
 pub fn volume_dir_prefix(pid: u32) -> String {
-    format!("treepool-volume-{pid}-")
+    format!("tadpole-volume-{pid}-")
 }
 
 /// An image in `hdiutil info` whose directory carries a process marker.
@@ -895,13 +895,13 @@ struct OwnedImage {
 
 /// The owning pid in the name of a directory made by [`volume_dir_prefix`].
 fn pid_of_volume_dir(name: &str) -> Option<u32> {
-    let rest = name.strip_prefix("treepool-volume-")?;
+    let rest = name.strip_prefix("tadpole-volume-")?;
     let (pid, _) = rest.split_once('-')?;
     pid.parse().ok()
 }
 
 /// Every image `hdiutil info` lists as `<dir>/vol.sparseimage`, where `<dir>` is named
-/// `treepool-volume-<pid>-...`. Any other image (another tool's, another name, a pid that is
+/// `tadpole-volume-<pid>-...`. Any other image (another tool's, another name, a pid that is
 /// not a number) is not ours and is not returned.
 fn volume_images(info: &str) -> Vec<OwnedImage> {
     info.lines()
@@ -990,7 +990,7 @@ fn sweep_orphans_with(
     report
 }
 
-/// Detach the images that dead test processes left attached (the `treepool-volume-<pid>-`
+/// Detach the images that dead test processes left attached (the `tadpole-volume-<pid>-`
 /// directories whose pid is no longer running) and delete their directories. Runs once per
 /// process; called by [`IsolatedVolume::create`], and by test helpers that make their own
 /// volumes under [`volume_dir_prefix`]. Never fails: a sweep that cannot run says so on
@@ -1002,13 +1002,13 @@ pub fn sweep_orphaned_volumes() {
             Ok(o) if o.status.success() => o,
             Ok(o) => {
                 eprintln!(
-                    "treepool physical: orphan sweep skipped, hdiutil info failed ({})",
+                    "tadpole physical: orphan sweep skipped, hdiutil info failed ({})",
                     o.status
                 );
                 return;
             }
             Err(e) => {
-                eprintln!("treepool physical: orphan sweep skipped, cannot run hdiutil: {e}");
+                eprintln!("tadpole physical: orphan sweep skipped, cannot run hdiutil: {e}");
                 return;
             }
         };
@@ -1019,13 +1019,13 @@ pub fn sweep_orphaned_volumes() {
         );
         for image in &report.swept {
             eprintln!(
-                "treepool physical: detached {} (its process is gone)",
+                "tadpole physical: detached {} (its process is gone)",
                 image.display()
             );
         }
         for (image, why) in &report.failed {
             eprintln!(
-                "treepool physical: could not detach {} ({why})",
+                "tadpole physical: could not detach {} ({why})",
                 image.display()
             );
         }
@@ -2063,20 +2063,20 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
     /// number, and a second image of the dead process.
     const INFO_WITH_ORPHANS: &str = "framework       : 600\n\
         ================================================\n\
-        image-path      : /private/var/T/treepool-volume-4000000-0-111/vol.sparseimage\n\
+        image-path      : /private/var/T/tadpole-volume-4000000-0-111/vol.sparseimage\n\
         /dev/disk7          \tGUID_partition_scheme\t\n/dev/disk7s1        \tApple_APFS\t\n\
-        /dev/disk8          \tEF57347C-0000-11AA-AA11-0030654\t/private/var/T/treepool-volume-4000000-0-111/mnt\n\
+        /dev/disk8          \tEF57347C-0000-11AA-AA11-0030654\t/private/var/T/tadpole-volume-4000000-0-111/mnt\n\
         ================================================\n\
-        image-path      : /private/var/T/treepool-volume-77-3-222/vol.sparseimage\n\
+        image-path      : /private/var/T/tadpole-volume-77-3-222/vol.sparseimage\n\
         /dev/disk9          \tGUID_partition_scheme\t\n\
         ================================================\n\
         image-path      : /private/var/T/.tmpAbC123/vol.sparseimage\n\
         /dev/disk10         \tGUID_partition_scheme\t\n\
         ================================================\n\
-        image-path      : /private/var/T/treepool-volume-notapid-1-2/vol.sparseimage\n\
+        image-path      : /private/var/T/tadpole-volume-notapid-1-2/vol.sparseimage\n\
         /dev/disk11         \tGUID_partition_scheme\t\n\
         ================================================\n\
-        image-path      : /private/var/T/treepool-volume-4000000-5-333/vol.sparseimage\n\
+        image-path      : /private/var/T/tadpole-volume-4000000-5-333/vol.sparseimage\n\
         /dev/disk12         \tGUID_partition_scheme\t\n";
 
     #[test]
@@ -2086,11 +2086,11 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         assert_eq!(pids, vec![4_000_000, 77, 4_000_000], "{found:?}");
         assert_eq!(
             found[0].image,
-            Path::new("/private/var/T/treepool-volume-4000000-0-111/vol.sparseimage")
+            Path::new("/private/var/T/tadpole-volume-4000000-0-111/vol.sparseimage")
         );
         assert_eq!(
             found[0].dir,
-            Path::new("/private/var/T/treepool-volume-4000000-0-111")
+            Path::new("/private/var/T/tadpole-volume-4000000-0-111")
         );
     }
 
@@ -2104,8 +2104,8 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         assert_eq!(
             released,
             vec![
-                PathBuf::from("/private/var/T/treepool-volume-4000000-0-111/vol.sparseimage"),
-                PathBuf::from("/private/var/T/treepool-volume-4000000-5-333/vol.sparseimage"),
+                PathBuf::from("/private/var/T/tadpole-volume-4000000-0-111/vol.sparseimage"),
+                PathBuf::from("/private/var/T/tadpole-volume-4000000-5-333/vol.sparseimage"),
             ],
             "a live process's image, an unmarked image and an unreadable name are left alone"
         );
@@ -2144,7 +2144,7 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
     #[test]
     fn the_real_release_deletes_the_directory_only_after_the_eject_is_confirmed() {
         let base = ScratchDir::new("phys-sweep-release").unwrap();
-        let marked = base.path().join("treepool-volume-4000000-0-1");
+        let marked = base.path().join("tadpole-volume-4000000-0-1");
         fs::create_dir_all(marked.join("mnt")).unwrap();
         fs::write(marked.join("vol.sparseimage"), b"x").unwrap();
         let img = OwnedImage {

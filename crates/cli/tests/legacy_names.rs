@@ -13,7 +13,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 fn tadpole() -> &'static str {
-    option_env!("CARGO_BIN_EXE_tadpole").expect("the CLI binary must be named `tadpole`")
+    env!("CARGO_BIN_EXE_tadpole")
 }
 
 /// A daemon that answers as the build before the rename does: only `treepool/0` is spoken,

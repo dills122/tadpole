@@ -1,6 +1,6 @@
 import Foundation
-import TreepoolClient
-import TreepoolRepos
+import TadpoleClient
+import TadpoleRepos
 
 /// What the cleanup screen shows for `cleanup.candidates`. Display only: the daemon
 /// decides which group a worktree is in, whether it is selectable and what it would free.

@@ -53,7 +53,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{json, Value};
-use treepool_core::types::{Coverage, PendingReason, RepoId};
+use tadpole_core::types::{Coverage, PendingReason, RepoId};
 
 use crate::registry::{Availability, Management, Presence, Registry, RegistryError, WorktreeId};
 

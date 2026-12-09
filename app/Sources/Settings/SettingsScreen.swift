@@ -1,6 +1,6 @@
 import SwiftUI
-import TreepoolClient
-import TreepoolUI
+import TadpoleClient
+import TadpoleUI
 
 /// Settings and attention. Attention comes first: those are the things to act on.
 public struct SettingsScreen: View {

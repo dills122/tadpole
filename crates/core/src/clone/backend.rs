@@ -18,7 +18,7 @@
 //!    created and the caller runs plain Git. So are "no checkout to share with",
 //!    "volume cannot clone" and "start point moved".
 //! 2. **Register** with `git worktree add --no-checkout` under the
-//!    per-repository lock (an `flock` on `<common>/treepool/lock`, so it holds
+//!    per-repository lock (an `flock` on `<common>/tadpole/lock`, so it holds
 //!    across threads and processes). The branch name and path are re-checked
 //!    under the lock: one of several racing requests wins, the rest get
 //!    `BranchInUse` or `PathExists`. An operation record is written first, so a
@@ -48,7 +48,7 @@
 //! # Interruption and failure
 //!
 //! Every step is journaled `Intent` then `Done` through [`FileJournal`]
-//! (`<common>/treepool/journal.log`), written as it happens. A failure or a
+//! (`<common>/tadpole/journal.log`), written as it happens. A failure or a
 //! [`CancelToken`] after registration stops running Git children, keeps the
 //! worktree, staging and operation record, and returns `NeedsRecovery`
 //! (`NoSpace` when the disk is full). The view then reports
@@ -758,7 +758,7 @@ impl CloneBackend {
             .ok_or_else(not_found)?;
         let admin = admin_dir(&wt.path, &common).ok_or_else(not_found)?;
         let scan = scan_op_records(&common);
-        let managed = admin.join(MARKER).is_file();
+        let managed = existing_marker(&admin).is_some();
         // An operation record that cannot be read may belong to this very
         // worktree. Until it is dealt with, an unmarked worktree is pending,
         // never "not ours".
@@ -952,7 +952,7 @@ impl StorageBackend for CloneBackend {
         let op = new_op_id();
         let journal = FileJournal::at(state_dir(&l.common).join("journal.log"));
         journal.append(&op, "release", JournalState::Intent)?;
-        fs::remove_file(l.admin.join(MARKER)).map_err(|e| BackendError::Io {
+        remove_marker(&l.admin).map_err(|e| BackendError::Io {
             kind: e.kind(),
             context: "remove managed marker".into(),
         })?;
@@ -984,7 +984,36 @@ impl StorageBackend for CloneBackend {
 // Operation context and steps
 // ---------------------------------------------------------------------------
 
-pub(crate) const MARKER: &str = "treepool-managed";
+pub(crate) const MARKER: &str = "tadpole-managed";
+
+/// What worktrees made before the rename carry in Git's admin directory. Readers accept both
+/// names; nothing writes this one; removal deletes whichever exists (R1 change request 7.1).
+pub const LEGACY_MARKER: &str = "treepool-managed"; // legacy-name: worktrees made before the rename carry it
+
+/// The marker file of this worktree's admin directory, whichever name it has (new first).
+pub fn existing_marker(admin: &Path) -> Option<PathBuf> {
+    [MARKER, LEGACY_MARKER]
+        .into_iter()
+        .map(|n| admin.join(n))
+        .find(|p| p.is_file())
+}
+
+/// Delete the marker, whichever name it has. `NotFound` only when neither exists.
+pub fn remove_marker(admin: &Path) -> io::Result<()> {
+    let mut removed = false;
+    let mut missing = None;
+    for name in [MARKER, LEGACY_MARKER] {
+        match fs::remove_file(admin.join(name)) {
+            Ok(()) => removed = true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => missing = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    match (removed, missing) {
+        (false, Some(e)) => Err(e),
+        _ => Ok(()),
+    }
+}
 
 /// Why a step after registration stopped.
 #[derive(Debug)]
@@ -1726,7 +1755,7 @@ impl Cx<'_> {
         sizes: &HashMap<PathBuf, u64>,
     ) -> Result<(), Fail> {
         let admin = git_dir_of(wt).ok_or_else(|| Fail::Other("worktree .git unreadable".into()))?;
-        let private = admin.join(format!("index.treepool-{}", self.op));
+        let private = admin.join(format!("index.tadpole-{}", self.op));
         let _ = fs::remove_file(&private);
         let git = self.git.clone().env("GIT_INDEX_FILE", &private);
         let built = self
@@ -2179,7 +2208,7 @@ fn settled(
     if idx == 0 || !scan.has_unknown() {
         return true;
     }
-    admin_dir(&w.path, common).is_some_and(|a| a.join(MARKER).is_file())
+    admin_dir(&w.path, common).is_some_and(|a| existing_marker(&a).is_some())
 }
 
 /// Whether `path` lies inside the scratch directory of an unfinished operation.

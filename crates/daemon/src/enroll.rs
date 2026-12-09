@@ -1,7 +1,7 @@
 //! Enrollment, pause and resume (backlog item 2.3).
 //!
 //! [`Enroller`] turns a path the owner points at into one registry entry per repository,
-//! using the Git inspector (`treepool_core::git`) for facts and the registry (item 2.1)
+//! using the Git inspector (`tadpole_core::git`) for facts and the registry (item 2.1)
 //! for storage. It does not talk RPC: `repos.enroll`, `repos.pause` and `repos.resume`
 //! call it from `server/repos.rs` (item 2.2b), which also writes the shim marker
 //! (`crate::marker`). Errors are typed to map onto the schema's error kinds.
@@ -32,8 +32,8 @@ use std::fmt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use treepool_core::git::{Git, GitError, Worktree, WorktreeHead};
-use treepool_core::types::{
+use tadpole_core::git::{Git, GitError, Worktree, WorktreeHead};
+use tadpole_core::types::{
     BackendError, BackendId, Capability, CommitId, RepoId, Support, UnsupportedReason, VolumeId,
 };
 
@@ -366,7 +366,7 @@ fn system_clock() -> i64 {
 impl Enroller {
     /// Uses the real volume probe and the clone backend.
     pub fn new(git: Git) -> Self {
-        Self::with_probe(git, Box::new(treepool_core::clone::probe::probe))
+        Self::with_probe(git, Box::new(tadpole_core::clone::probe::probe))
     }
 
     /// Like [`Enroller::new`] with a chosen probe, for tests and other backends.
