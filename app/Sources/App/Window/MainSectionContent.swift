@@ -145,10 +145,7 @@ struct MainSectionContent: View {
                     model: settings, onResume: { id in Task { await model.requestRepoAction(.resume, repoId: id) } },
                     onAbout: { model.about.open() })
             } else {
-                HStack(spacing: UISpacing.betweenRows) {
-                    ProgressView().controlSize(.small)
-                    Text("Loading settings").font(UIType.font(.body)).foregroundStyle(.secondary)
-                }
+                LoadingRow("Loading settings")
             }
         }
     }
@@ -272,9 +269,6 @@ private struct AttentionList: View {
     }
 
     private var loading: some View {
-        HStack(spacing: UISpacing.betweenRows) {
-            ProgressView().controlSize(.small)
-            Text("Loading").font(UIType.font(.body)).foregroundStyle(.secondary)
-        }
+        LoadingRow("Loading")
     }
 }

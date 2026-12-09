@@ -13,25 +13,8 @@ import TadpoleApp
 /// golden-serving stub on a temp socket; nothing here touches launchd or the real daemon.
 @MainActor
 final class MenuBarScreensWiringTests: XCTestCase {
-    final class NoLaunchd: LaunchAgentRegistrar, @unchecked Sendable {
-        func status() -> LaunchAgentStatus { .notFound }
-        func register() throws { XCTFail("tests must never register") }
-        func unregister() throws { XCTFail("tests must never unregister") }
-    }
-
     func started(_ daemon: TestDaemon) async throws -> AppModel {
-        try daemon.start()
-        let client = DaemonClient(
-            socketPath: daemon.path,
-            policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
-        let model = AppModel(client: client, registrar: NoLaunchd())
-        model.start()
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !model.repos.hasLoaded || model.status == nil {
-            if ContinuousClock.now > deadline { XCTFail("never loaded"); break }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        return model
+        try await connectedAppModel(daemon, waitForStatus: true)
     }
 
     /// Opens the first repository in the window, on `section`, and waits for that screen's first load.

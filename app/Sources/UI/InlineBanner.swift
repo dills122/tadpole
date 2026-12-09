@@ -43,3 +43,24 @@ public struct InlineBanner: View {
         .accessibilityElement(children: .contain)
     }
 }
+
+/// A small spinner with a line of words, for a screen that has not loaded yet.
+public struct LoadingRow: View {
+    private let text: String
+    public init(_ text: String) { self.text = text }
+
+    public var body: some View {
+        HStack(spacing: UISpacing.betweenRows) {
+            ProgressView().controlSize(.small)
+            Text(text).font(UIType.font(.body)).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The notice above content that is still shown from the last good read: "Could not refresh: ...".
+public struct RefreshFailedBanner: View {
+    private let reason: String
+    public init(_ reason: String) { self.reason = reason }
+
+    public var body: some View { InlineBanner(tone: .caution, message: "Could not refresh: \(reason)") }
+}

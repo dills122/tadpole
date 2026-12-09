@@ -130,6 +130,19 @@ public struct DaemonRepoActions: RepoActionsPerformer {
 
 /// Words results and errors. Pure, so each sentence is tested.
 public enum RepoActionWording {
+    /// Why a removal did not happen, in one plain sentence. One copy, shared by remove,
+    /// force remove and cleanup so the three screens never say different things.
+    public static func removalReason(_ r: RemovalReason?) -> String {
+        switch r {
+        case .protected?: return "It is the main checkout or is locked."
+        case .busy?: return "A program is using it."
+        case .changed?: return "It changed since it was reviewed. Review it again."
+        case .unavailable?: return "It could not be reached."
+        case .gitRefused?: return "Git refused to remove it."
+        case .error?, nil: return "Something went wrong."
+        }
+    }
+
     public static func success(_ r: EnrollResult) -> String {
         if r.repo.availability == .moved {
             return "\(r.repo.displayName) is already enrolled but has moved. Nothing new was added; "

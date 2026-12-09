@@ -3,20 +3,6 @@ import Observation
 import TadpoleClient
 import TadpoleRepos
 
-/// Where the model reads worktrees from. The live one wraps `DaemonClient`; tests use a fake.
-public protocol SpaceSource: Sendable {
-    func load(repoId: String) async throws -> [Worktree]
-}
-
-public struct DaemonSpaceSource: SpaceSource {
-    let client: DaemonClient
-    public init(client: DaemonClient) { self.client = client }
-
-    public func load(repoId: String) async throws -> [Worktree] {
-        try await client.worktreesList(repoId: repoId).worktrees
-    }
-}
-
 /// The space screen of one repository. The service's numbers refresh on events; the
 /// ignored-folder scan walks the disk, so it runs only when the person asks, one worktree
 /// at a time.
@@ -29,7 +15,7 @@ public final class SpaceModel {
     /// Set when the last refresh failed. The previous list stays on screen.
     public private(set) var loadError: String?
 
-    @ObservationIgnored private let source: SpaceSource
+    @ObservationIgnored private let source: WorktreesSource
     @ObservationIgnored private let scanner: IgnoredScanner
     @ObservationIgnored private var worktrees: [Worktree] = []
     @ObservationIgnored private var scans: [String: ScanState] = [:]
@@ -45,7 +31,7 @@ public final class SpaceModel {
         let before: ScanState?
     }
 
-    public init(repoId: String, source: SpaceSource, scanner: IgnoredScanner = FileSystemIgnoredScanner()) {
+    public init(repoId: String, source: WorktreesSource, scanner: IgnoredScanner = FileSystemIgnoredScanner()) {
         self.repoId = repoId
         self.source = source
         self.scanner = scanner

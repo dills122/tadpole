@@ -60,6 +60,8 @@ let package = Package(
             dependencies: ["TadpoleApp", "TadpoleSettings", "TadpoleSetup"],
             path: "Sources/App/Main"
         ),
+        // Test-only helpers shared by the test targets (golden files, call log, fixtures). Not a product.
+        .target(name: "TadpoleTestSupport", dependencies: ["TadpoleClient"], path: "Tests/TadpoleTestSupport"),
         // Item 0.3, reworked by 3.1: decodes the shared golden files in ../api/golden
         // with the real client models.
         .testTarget(
@@ -79,7 +81,7 @@ let package = Package(
         ),
         .testTarget(
             name: "TadpoleReposTests",
-            dependencies: ["TadpoleRepos", "TadpoleClient", "TadpoleUI"],
+            dependencies: ["TadpoleRepos", "TadpoleClient", "TadpoleUI", "TadpoleTestSupport"],
             path: "Tests/TadpoleReposTests",
             exclude: ["Snapshots"]
         ),
@@ -91,27 +93,27 @@ let package = Package(
         ),
         .testTarget(
             name: "TadpoleEnrollTests",
-            dependencies: ["TadpoleEnroll", "TadpoleRepos", "TadpoleClient", "TadpoleUI"],
+            dependencies: ["TadpoleEnroll", "TadpoleRepos", "TadpoleClient", "TadpoleUI", "TadpoleTestSupport"],
             path: "Tests/TadpoleEnrollTests"
         ),
         .testTarget(
             name: "TadpoleSpaceTests",
-            dependencies: ["TadpoleSpace", "TadpoleClient"],
+            dependencies: ["TadpoleSpace", "TadpoleRepos", "TadpoleClient", "TadpoleTestSupport"],
             path: "Tests/TadpoleSpaceTests"
         ),
         .testTarget(
             name: "TadpoleCleanupTests",
-            dependencies: ["TadpoleCleanup", "TadpoleClient", "TadpoleUI"],
+            dependencies: ["TadpoleCleanup", "TadpoleClient", "TadpoleUI", "TadpoleTestSupport"],
             path: "Tests/TadpoleCleanupTests"
         ),
         .testTarget(
             name: "TadpoleRemoveTests",
-            dependencies: ["TadpoleRemove", "TadpoleEnroll", "TadpoleClient", "TadpoleUI"],
+            dependencies: ["TadpoleRemove", "TadpoleEnroll", "TadpoleClient", "TadpoleUI", "TadpoleTestSupport"],
             path: "Tests/TadpoleRemoveTests"
         ),
         .testTarget(
             name: "TadpoleSettingsTests",
-            dependencies: ["TadpoleSettings", "TadpoleClient"],
+            dependencies: ["TadpoleSettings", "TadpoleClient", "TadpoleTestSupport"],
             path: "Tests/TadpoleSettingsTests"
         ),
         .testTarget(

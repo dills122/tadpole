@@ -144,13 +144,10 @@ public struct ReposListView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             if let loadError {
-                InlineBanner(tone: .caution, message: "Could not refresh: \(loadError)")
+                RefreshFailedBanner(loadError)
             }
             if !hasLoaded {
-                HStack(spacing: UISpacing.betweenRows) {
-                    ProgressView().controlSize(.small)
-                    Text("Loading repositories").font(UIType.font(.body)).foregroundStyle(.secondary)
-                }
+                LoadingRow("Loading repositories")
             } else if presentation.isEmpty {
                 // docs/design/app-ui.md 4.7: the empty state, with the one button that fixes it.
                 EmptyStateView(

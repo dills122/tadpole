@@ -78,13 +78,10 @@ public struct WorktreesTable: View {
             Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
                 .onChange(of: table.searchFocusRequest) { _, _ in searchFocused = true }
             if let loadError {
-                InlineBanner(tone: .caution, message: "Could not refresh: \(loadError)")
+                RefreshFailedBanner(loadError)
             }
             if !hasLoaded {
-                HStack(spacing: UISpacing.betweenRows) {
-                    ProgressView().controlSize(.small)
-                    Text("Loading worktrees").font(UIType.font(.body)).foregroundStyle(.secondary)
-                }
+                LoadingRow("Loading worktrees")
             } else if table.rows.isEmpty {
                 Text("No worktrees").font(UIType.font(.body)).foregroundStyle(.secondary)
             } else {

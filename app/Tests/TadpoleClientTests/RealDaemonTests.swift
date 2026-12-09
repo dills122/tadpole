@@ -12,12 +12,6 @@ import TadpoleApp
 /// daemon's, not canned. No launchd, no login item, no files outside the temp directory.
 @MainActor
 final class RealDaemonTests: XCTestCase {
-    final class NoLaunchd: LaunchAgentRegistrar, @unchecked Sendable {
-        func status() -> LaunchAgentStatus { .notFound }
-        func register() throws { XCTFail("tests must never register") }
-        func unregister() throws { XCTFail("tests must never unregister") }
-    }
-
     var daemon: RealDaemon!
     var model: AppModel!
 

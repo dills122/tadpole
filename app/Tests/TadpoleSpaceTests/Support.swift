@@ -1,11 +1,6 @@
 import Foundation
 import TadpoleClient
-
-func goldenURL(_ name: String, from file: String = #filePath) -> URL {
-    var root = URL(fileURLWithPath: file)
-    for _ in 0..<4 { root.deleteLastPathComponent() }
-    return root.appendingPathComponent("api/golden/\(name)")
-}
+import TadpoleTestSupport
 
 /// The golden worktrees, with `space` and `presence` replaced, decoded with the real models.
 func worktrees(

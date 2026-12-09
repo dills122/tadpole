@@ -78,7 +78,7 @@ public final class AppModel {
     init(
         client: DaemonClient, registrar: LaunchAgentRegistrar, firstLaunch: FirstLaunchStore,
         repos: ReposModel? = nil, cleanupPerformer: CleanupPerformer? = nil,
-        loginItem: LoginItemControl = UnavailableLoginItem(), spaceSource: SpaceSource? = nil,
+        loginItem: LoginItemControl = UnavailableLoginItem(), spaceSource: WorktreesSource? = nil,
         setup: SetupModel = .unavailable, aboutSource: AboutSource = .none
     ) {
         self.setup = setup

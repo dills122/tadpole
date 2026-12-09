@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import XCTest
 import TadpoleClient
+import TadpoleTestSupport
 @testable import TadpoleRepos
 
 /// Records what the model sends and answers with the real golden results. No daemon.
@@ -33,22 +34,6 @@ final class FakePerformer: RepoActionsPerformer, @unchecked Sendable {
         if let failure { throw failure }
         return try golden("repos.remove")
     }
-}
-
-func goldenURL(_ name: String, from file: String = #filePath) -> URL {
-    var root = URL(fileURLWithPath: file)
-    for _ in 0..<4 { root.deleteLastPathComponent() }
-    return root.appendingPathComponent("api/golden/\(name)")
-}
-
-func golden<R: Codable & Sendable>(_ method: String) throws -> R {
-    try TadpoleCoding.makeDecoder().decode(
-        RPCResponse<R>.self, from: Data(contentsOf: goldenURL("\(method).response.json"))).result
-}
-
-func goldenError(_ name: String) throws -> RPCError {
-    try TadpoleCoding.makeDecoder().decode(
-        ErrorResponse.self, from: Data(contentsOf: goldenURL("\(name).json"))).error
 }
 
 @MainActor
@@ -224,6 +209,25 @@ final class RepoActionsTests: XCTestCase {
             let renderer = ImageRenderer(content: view.frame(width: 320))
             renderer.scale = 1
             XCTAssertGreaterThan(try XCTUnwrap(renderer.cgImage).height, 10)
+        }
+    }
+}
+
+/// Characterization of the shared removal sentences. The three removal screens (remove, force
+/// remove, cleanup) used to carry identical private copies; the wording must not drift.
+final class RemovalReasonWordingTests: XCTestCase {
+    func testEveryReasonKeepsItsSentence() {
+        let expected: [(RemovalReason?, String)] = [
+            (.protected, "It is the main checkout or is locked."),
+            (.busy, "A program is using it."),
+            (.changed, "It changed since it was reviewed. Review it again."),
+            (.unavailable, "It could not be reached."),
+            (.gitRefused, "Git refused to remove it."),
+            (.error, "Something went wrong."),
+            (nil, "Something went wrong."),
+        ]
+        for (reason, text) in expected {
+            XCTAssertEqual(RepoActionWording.removalReason(reason), text)
         }
     }
 }

@@ -83,7 +83,7 @@ public enum PlainWords {
 
     // MARK: Dates
 
-    static func date(_ iso: String) -> Date? {
+    public static func date(_ iso: String) -> Date? {
         let parser = ISO8601DateFormatter()
         parser.formatOptions = [.withInternetDateTime]
         if let d = parser.date(from: iso) { return d }
@@ -92,7 +92,7 @@ public enum PlainWords {
     }
 
     /// "2026-12-05 14:30 UTC": fixed, so it does not change with the person's locale or zone.
-    static func utc(_ d: Date) -> String {
+    public static func utc(_ d: Date) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = TimeZone(identifier: "UTC")

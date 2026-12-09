@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import TadpoleCleanup
 import TadpoleClient
+import TadpoleRepos
 import TadpoleSettings
 import TadpoleSpace
 import TadpoleWorktrees
@@ -23,7 +24,7 @@ public final class WindowWorkspace {
 
     @ObservationIgnored private let client: DaemonClient
     @ObservationIgnored private let cleanupPerformer: CleanupPerformer?
-    @ObservationIgnored private let spaceSource: SpaceSource?
+    @ObservationIgnored private let spaceSource: WorktreesSource?
     @ObservationIgnored private let loginItem: LoginItemControl
     /// The last result of each repository screen, so the next open paints at once and refreshes behind it.
     @ObservationIgnored private var spaceSnapshots: [String: [Worktree]] = [:]
@@ -32,7 +33,7 @@ public final class WindowWorkspace {
     @ObservationIgnored private var pendingLoad: Task<Void, Never>?
 
     init(
-        client: DaemonClient, cleanupPerformer: CleanupPerformer? = nil, spaceSource: SpaceSource? = nil,
+        client: DaemonClient, cleanupPerformer: CleanupPerformer? = nil, spaceSource: WorktreesSource? = nil,
         loginItem: LoginItemControl = UnavailableLoginItem()
     ) {
         self.client = client
@@ -70,7 +71,7 @@ public final class WindowWorkspace {
         case .space:
             if let repoId = worktrees?.repoId, space == nil {
                 closeRepoScreens()
-                let model = SpaceModel(repoId: repoId, source: spaceSource ?? DaemonSpaceSource(client: client))
+                let model = SpaceModel(repoId: repoId, source: spaceSource ?? DaemonWorktreesSource(client: client))
                 // Subscribe before the first fetch so no event between the two is missed.
                 model.observe(client.eventUpdates())
                 if let last = spaceSnapshots[repoId] { model.seed(last) }

@@ -55,17 +55,14 @@ public struct SpaceContentView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             if let loadError {
-                InlineBanner(tone: .caution, message: "Could not refresh: \(loadError)")
+                RefreshFailedBanner(loadError)
             }
             if isFromLastTime, loadError == nil {
                 InlineBanner(tone: .neutral, message: "This is the list from the last time you looked. Refreshing…")
             }
             toolbarRow
             if !hasLoaded {
-                HStack(spacing: UISpacing.betweenRows) {
-                    ProgressView().controlSize(.small)
-                    Text("Loading worktrees").font(UIType.font(.body)).foregroundStyle(.secondary)
-                }
+                LoadingRow("Loading worktrees")
             } else if presentation.sections.isEmpty {
                 Text("No worktrees").font(UIType.font(.body)).foregroundStyle(.secondary)
             } else {
