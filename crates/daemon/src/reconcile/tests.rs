@@ -666,49 +666,21 @@ impl Image {
             .map_err(|e| e.to_string())?;
         let image = dir.path().join("vol.sparseimage");
         std::fs::create_dir_all(mount).map_err(|e| e.to_string())?;
-        let out = Command::new("hdiutil")
-            .args([
-                "create",
-                "-size",
-                "32m",
-                "-fs",
-                "APFS",
-                "-volname",
-                "tp-reconcile",
-            ])
-            .args(["-type", "SPARSE"])
-            .arg(&image)
-            .output()
-            .map_err(|e| format!("hdiutil create: {e}"))?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-        }
-        let mut img = Image {
+        // Through the shared helper: one create at a time, and a busy answer is waited out
+        // (#457: a raw `hdiutil create` here failed at the first "Resource busy").
+        tadpole_conformance::physical::create_and_attach_image(&image, mount, 32, "tp-reconcile")
+            .map_err(|e| e.to_string())?;
+        Ok(Image {
             _dir: Some(dir),
             image,
             mount: mount.to_path_buf(),
-            attached: false,
-        };
-        img.attach()?;
-        Ok(img)
+            attached: true,
+        })
     }
 
     fn attach(&mut self) -> Result<(), String> {
-        let out = Command::new("hdiutil")
-            .args([
-                "attach",
-                "-nobrowse",
-                "-noverify",
-                "-noautoopen",
-                "-mountpoint",
-            ])
-            .arg(&self.mount)
-            .arg(&self.image)
-            .output()
-            .map_err(|e| format!("hdiutil attach: {e}"))?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-        }
+        tadpole_conformance::physical::attach_image(&self.image, &self.mount)
+            .map_err(|e| e.to_string())?;
         self.attached = true;
         Ok(())
     }
@@ -767,12 +739,7 @@ fn detaching_a_volume_that_is_already_gone_is_done_not_an_error() {
         return;
     };
     // Gone behind its back, as the earlier attempt or another process would.
-    let st = Command::new("hdiutil")
-        .arg("detach")
-        .arg(&img.mount)
-        .status()
-        .unwrap();
-    assert!(st.success());
+    tadpole_conformance::physical::detach_mount(&img.mount).expect("detach behind its back");
     // The result is the behaviour: the old loop retried a detach that can never succeed
     // and returned the last error. That it makes no retry at all is proved without a
     // wall clock, on a virtual one, in conformance's `physical` tests.

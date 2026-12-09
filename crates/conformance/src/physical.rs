@@ -497,6 +497,113 @@ fn disk_image_processes() -> String {
     }
 }
 
+/// Create the sparse APFS image `image` of `size_mib` MiB and attach it at `mount`, with the
+/// patience and the one-at-a-time rule of [`IsolatedVolume::create`]: a "Resource busy"
+/// answer is asked again for up to 30 s and only one create or attach runs per process at a
+/// time. For test helpers that need their own image (a volume they detach and attach again
+/// on purpose); they must not call `hdiutil create` themselves, which has neither (#457: the
+/// daemon's reconcile tests did, and failed on a busy runner at the first refusal). On
+/// failure nothing is left attached; the caller owns the directory of `image`.
+pub fn create_and_attach_image(
+    image: &Path,
+    mount: &Path,
+    size_mib: u64,
+    volname: &str,
+) -> Result<(), VolumeError> {
+    create_and_attach_timed(
+        "hdiutil",
+        image,
+        mount,
+        size_mib,
+        volname,
+        CREATE_BUDGET,
+        CREATE_PAUSE,
+        &RealClock::new(),
+    )
+}
+
+/// Attach an existing image at `mount` (after a [`detach_and_confirm`]), with the patience
+/// of [`create_and_attach_image`].
+pub fn attach_image(image: &Path, mount: &Path) -> Result<(), VolumeError> {
+    let _one_setup_at_a_time = SETUP
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    attach_timed(
+        "hdiutil",
+        image,
+        mount,
+        CREATE_BUDGET,
+        CREATE_PAUSE,
+        &RealClock::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_and_attach_timed(
+    tool: &str,
+    image: &Path,
+    mount: &Path,
+    size_mib: u64,
+    volname: &str,
+    budget: Duration,
+    pause: Duration,
+    clock: &dyn Clock,
+) -> Result<(), VolumeError> {
+    let size = format!("{size_mib}m");
+    let _one_setup_at_a_time = SETUP
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    hdiutil_while_busy(
+        tool,
+        &[
+            "create".as_ref(),
+            "-size".as_ref(),
+            size.as_ref(),
+            "-fs".as_ref(),
+            "APFS".as_ref(),
+            "-volname".as_ref(),
+            volname.as_ref(),
+            "-type".as_ref(),
+            "SPARSE".as_ref(),
+            image.as_os_str(),
+        ],
+        budget,
+        pause,
+        || {
+            // A create that failed half way may have left its file.
+            let _ = fs::remove_file(image);
+        },
+        clock,
+    )?;
+    attach_timed(tool, image, mount, budget, pause, clock)
+}
+
+fn attach_timed(
+    tool: &str,
+    image: &Path,
+    mount: &Path,
+    budget: Duration,
+    pause: Duration,
+    clock: &dyn Clock,
+) -> Result<(), VolumeError> {
+    hdiutil_while_busy(
+        tool,
+        &[
+            "attach".as_ref(),
+            "-nobrowse".as_ref(),
+            "-noverify".as_ref(),
+            "-noautoopen".as_ref(),
+            "-mountpoint".as_ref(),
+            mount.as_os_str(),
+            image.as_os_str(),
+        ],
+        budget,
+        pause,
+        || {},
+        clock,
+    )
+}
+
 /// A fixed-size APFS volume in a disk image, mounted without root. Detached
 /// and deleted on drop, including during a panic.
 ///
@@ -571,46 +678,14 @@ impl IsolatedVolume {
             mount: PathBuf::new(),
         };
         fs::create_dir_all(&mount).map_err(|e| VolumeError(format!("{}: {e}", mount.display())))?;
-        let size = format!("{size_mib}m");
-        let _one_setup_at_a_time = SETUP
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        hdiutil_while_busy(
+        create_and_attach_timed(
             tool,
-            &[
-                "create".as_ref(),
-                "-size".as_ref(),
-                size.as_ref(),
-                "-fs".as_ref(),
-                "APFS".as_ref(),
-                "-volname".as_ref(),
-                "tadpole-oracle".as_ref(),
-                "-type".as_ref(),
-                "SPARSE".as_ref(),
-                image.as_os_str(),
-            ],
+            &image,
+            &mount,
+            size_mib,
+            "tadpole-oracle",
             budget,
             pause,
-            || {
-                // A create that failed half way may have left its file.
-                let _ = fs::remove_file(&image);
-            },
-            clock,
-        )?;
-        hdiutil_while_busy(
-            tool,
-            &[
-                "attach".as_ref(),
-                "-nobrowse".as_ref(),
-                "-noverify".as_ref(),
-                "-noautoopen".as_ref(),
-                "-mountpoint".as_ref(),
-                mount.as_os_str(),
-                image.as_os_str(),
-            ],
-            budget,
-            pause,
-            || {},
             clock,
         )?;
         vol.mount = mount;
@@ -715,6 +790,27 @@ pub fn image_attached(image: &Path) -> Result<bool, String> {
 /// `hdiutil info`, read again after the last attempt, no longer lists the image. Anything
 /// else, including an unreadable `info`, is an error and the caller must keep the image.
 fn eject_confirmed(tool: &str, image: &Path) -> Result<(), String> {
+    eject_confirmed_within(tool, image, DETACH_BUDGET, DETACH_PAUSE, &RealClock::new())
+}
+
+/// [`eject_confirmed`] with the patience made explicit, on a given clock.
+///
+/// A device that answers "Resource busy" is asked again every `pause` until `budget` is
+/// spent: plain for the first half, then `-force`. Until #457 this made exactly one plain and
+/// one forced attempt back to back, so a device that `diskarbitrationd` or `diskimages-helper`
+/// still held for a moment after the unmount failed the whole release (CI runs 48244088054
+/// and 47743533105: `couldn't eject "disk7" - Resource busy`, then the directory was kept,
+/// which is right, and the test asserting its removal failed). The unmount side
+/// ([`detach_within`]) already waited 20 s; the eject side now waits the same. Nothing about
+/// the safety rule changed: `Ok` is returned only when `hdiutil info` no longer lists the
+/// image, and a device that stays attached is an error whatever was tried.
+fn eject_confirmed_within(
+    tool: &str,
+    image: &Path,
+    budget: Duration,
+    pause: Duration,
+    clock: &dyn Clock,
+) -> Result<(), String> {
     let device_of = || -> Result<Option<String>, String> {
         let out = Command::new(tool)
             .arg("info")
@@ -735,24 +831,38 @@ fn eject_confirmed(tool: &str, image: &Path) -> Result<(), String> {
     let Some(dev) = device_of()? else {
         return Ok(());
     };
+    let began = clock.now();
+    let elapsed = || clock.now() - began;
+    let mut attempts = 0_u32;
     let mut last = String::new();
-    for force in [false, true] {
+    loop {
+        // The first attempt is always plain. Later ones go to `-force` for the second half of
+        // the budget, and the last one the budget allows is always forced.
+        let force = attempts > 0 && (elapsed() * 2 >= budget || elapsed() + pause >= budget);
         let mut args = vec!["detach".to_string(), dev.clone()];
         if force {
             args.push("-force".to_string());
         }
+        attempts += 1;
         match Command::new(tool).args(&args).output() {
             Ok(o) if o.status.success() => {}
             Ok(o) => last = String::from_utf8_lossy(&o.stderr).trim().to_string(),
             Err(e) => last = format!("cannot run {tool}: {e}"),
         }
+        // Another process may have ejected it between our attempt and this read: that is
+        // gone, too.
         if device_of()?.is_none() {
             return Ok(());
         }
+        if elapsed() + pause >= budget && force {
+            break;
+        }
+        clock.wait(pause);
     }
     Err(format!(
-        "{} is still attached as {dev} after a plain and a forced detach ({last})",
-        image.display()
+        "{} is still attached as {dev} after {attempts} attempts in {:.1} s, the last forced ({last})",
+        image.display(),
+        elapsed().as_secs_f64()
     ))
 }
 
@@ -842,7 +952,7 @@ impl IsolatedVolume {
         // An image that was never created has nothing to eject.
         let image = self.dir.join("vol.sparseimage");
         if image.exists() {
-            eject_confirmed(tool, &image)?;
+            eject_confirmed_within(tool, &image, budget, pause, clock)?;
         }
         // Already gone (an earlier `release`) is as good as removed.
         match fs::remove_dir_all(&self.dir) {
@@ -1857,15 +1967,110 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         let image = dir.path().join("vol.sparseimage");
         let (tool, log, info) = fake_eject_tool(dir.path(), false, None);
         fs::write(&info, attached_info(&image)).unwrap();
-        let err =
-            eject_confirmed(tool.to_str().unwrap(), &image).expect_err("must not claim success");
+        let clock = VirtualClock::new();
+        let err = eject_confirmed_within(
+            tool.to_str().unwrap(),
+            &image,
+            Duration::from_secs(2),
+            Duration::from_millis(250),
+            &clock,
+        )
+        .expect_err("must not claim success");
         assert!(err.contains("still attached"), "{err}");
         let calls = fs::read_to_string(&log).unwrap();
         let detaches: Vec<&str> = calls.lines().filter(|l| l.starts_with("detach")).collect();
+        // Plain first, forced last, and every plain attempt before the first forced one.
+        assert_eq!(detaches.first(), Some(&"detach /dev/disk99"), "{calls}");
         assert_eq!(
-            detaches,
-            ["detach /dev/disk99", "detach /dev/disk99 -force"],
+            detaches.last(),
+            Some(&"detach /dev/disk99 -force"),
             "{calls}"
+        );
+        let first_force = detaches.iter().position(|l| l.ends_with("-force")).unwrap();
+        assert!(first_force >= 1, "{calls}");
+        assert!(
+            detaches[first_force..]
+                .iter()
+                .all(|l| l.ends_with("-force")),
+            "{calls}"
+        );
+        assert!(detaches.len() > 2, "it kept asking: {calls}");
+    }
+
+    /// A stand-in `hdiutil` whose device answers "Resource busy" to the first `busy`
+    /// detaches (plain or forced) and then lets go, as `diskarbitrationd` does when it
+    /// finishes with the volume. `info` lists the device until a detach succeeds.
+    fn fake_busy_then_free_eject_tool(dir: &Path, busy: usize) -> (PathBuf, PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let (log, info) = (dir.join("calls.log"), dir.join("info.txt"));
+        let script = dir.join("fake-hdiutil");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{log}'\ncase \"$1\" in\n  info) cat '{info}' 2>/dev/null; exit 0;;\n  detach) n=$(grep -c '^detach' '{log}')\n    if [ \"$n\" -le {busy} ]; then echo 'hdiutil: couldn'\\''t eject \"disk99\" - Resource busy' >&2; exit 16; fi\n    rm -f '{info}'; exit 0;;\nesac\nexit 0\n",
+                log = log.display(),
+                info = info.display(),
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        (script, log, info)
+    }
+
+    /// The CI failure of #457: the first plain and the first forced eject both said
+    /// "Resource busy" a moment after the unmount, and the release gave up. A device that is
+    /// busy for a few attempts and then lets go must be ejected, confirmed, and not by force
+    /// when plain attempts are still within the budget.
+    #[test]
+    fn a_device_that_is_busy_for_a_while_is_ejected_when_it_lets_go() {
+        let dir = ScratchDir::new("phys-eject-busy-then-free").unwrap();
+        let image = dir.path().join("vol.sparseimage");
+        let (tool, log, info) = fake_busy_then_free_eject_tool(dir.path(), 3);
+        fs::write(&info, attached_info(&image)).unwrap();
+        let clock = VirtualClock::new();
+        eject_confirmed_within(
+            tool.to_str().unwrap(),
+            &image,
+            Duration::from_secs(20),
+            Duration::from_millis(250),
+            &clock,
+        )
+        .expect("a busy device that lets go is ejected");
+        assert!(!info.exists(), "the device is gone");
+        let calls = fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().filter(|l| l.starts_with("detach")).count(), 4);
+        assert!(
+            !calls.contains("-force"),
+            "plain attempts were enough: {calls}"
+        );
+        assert_eq!(clock.waits(), 3);
+    }
+
+    /// The budget is a ceiling, and the image stays listed (so its directory is kept by the
+    /// caller) when the device never lets go: nothing is reported ejected that is not.
+    #[test]
+    fn a_device_that_stays_busy_is_an_error_after_its_budget_not_a_success() {
+        let dir = ScratchDir::new("phys-eject-busy-forever").unwrap();
+        let image = dir.path().join("vol.sparseimage");
+        let (tool, _log, info) = fake_busy_then_free_eject_tool(dir.path(), usize::MAX / 2);
+        fs::write(&info, attached_info(&image)).unwrap();
+        let clock = VirtualClock::new();
+        let err = eject_confirmed_within(
+            tool.to_str().unwrap(),
+            &image,
+            Duration::from_secs(20),
+            Duration::from_millis(250),
+            &clock,
+        )
+        .expect_err("a device that never lets go is not ejected");
+        assert!(
+            err.contains("still attached") && err.contains("Resource busy"),
+            "{err}"
+        );
+        assert!(info.exists(), "still listed");
+        assert!(
+            clock.now() <= Duration::from_secs(21),
+            "bounded by its budget"
         );
     }
 
@@ -1885,7 +2090,14 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         let image = dir.path().join("vol.sparseimage");
         let (tool, _log, info) = fake_eject_tool(dir.path(), false, Some(true));
         fs::write(&info, attached_info(&image)).unwrap();
-        eject_confirmed(tool.to_str().unwrap(), &image).expect("force works");
+        eject_confirmed_within(
+            tool.to_str().unwrap(),
+            &image,
+            Duration::from_secs(2),
+            Duration::from_millis(250),
+            &VirtualClock::new(),
+        )
+        .expect("force works");
         assert!(!info.exists(), "the device should be gone");
     }
 
@@ -1894,7 +2106,14 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         let dir = ScratchDir::new("phys-eject-info").unwrap();
         let image = dir.path().join("vol.sparseimage");
         let (tool, _log, _info) = fake_eject_tool(dir.path(), true, Some(false));
-        let err = eject_confirmed(tool.to_str().unwrap(), &image).expect_err("cannot confirm");
+        let err = eject_confirmed_within(
+            tool.to_str().unwrap(),
+            &image,
+            Duration::from_secs(2),
+            Duration::from_millis(250),
+            &VirtualClock::new(),
+        )
+        .expect_err("cannot confirm");
         assert!(err.contains("info"), "{err}");
     }
 
@@ -2187,26 +2406,10 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
         let mount = dir.join("mnt");
         let image = dir.join("vol.sparseimage");
         fs::create_dir_all(&mount).unwrap();
-        let made = Command::new("hdiutil")
-            .args(["create", "-size", "16m", "-fs", "APFS", "-type", "SPARSE"])
-            .arg(&image)
-            .output()
-            .unwrap();
-        let attached = made.status.success()
-            && Command::new("hdiutil")
-                .args([
-                    "attach",
-                    "-nobrowse",
-                    "-noverify",
-                    "-noautoopen",
-                    "-mountpoint",
-                ])
-                .arg(&mount)
-                .arg(&image)
-                .output()
-                .unwrap()
-                .status
-                .success();
+        // Through the shared helper, like `IsolatedVolume::create`: a raw `hdiutil create` here
+        // failed at the first "Resource busy" on a shared runner (#457, runs 48242543152 and
+        // 48249203384) and the test then failed for want of a volume it never got.
+        let attached = create_and_attach_image(&image, &mount, 16, "tadpole-oracle").is_ok();
         if !attached {
             let _ = fs::remove_dir_all(&dir);
             assert!(
