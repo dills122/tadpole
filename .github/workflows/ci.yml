@@ -276,9 +276,9 @@ jobs:
       cancel-in-progress: false
     # macOS only: the SwiftUI app. No SwiftPM cache: app/Package.swift has no
     # external dependencies (nothing to fetch), and a cached .build adds
-    # stale-artifact risk for little gain. The Swift tests build the real daemon with cargo
-    # (RealDaemon.swift), so this job restores the cargo cache that `rust` saved on main
-    # (restore only: it never saves) instead of compiling every dependency cold.
+    # stale-artifact risk for little gain. [measured 2026-12-09, dispatch run 48377004522] A cargo
+    # cache restore plus toolchain install was tried here: 4 min 17 s with it against a 4 min 11 s
+    # median without, and about 21 s of extra steps, so it was removed.
     runs-on: macos-latest
     # [measured 2026-12-09] 251 s median, 313 s slowest successful run (49 runs). 15 min is three
     # times that; the wait for a runner is not counted (see `rust`).
@@ -287,15 +287,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      # The toolchain `rust` uses, so the restored cache matches the compiler.
-      - name: Install Rust toolchain from rust-toolchain.toml
-        run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: check
-          save-if: "false"
 
       - name: scripts/check.sh swift
         run: scripts/check.sh swift

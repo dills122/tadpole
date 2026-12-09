@@ -15,7 +15,7 @@ One workflow, `.github/workflows/ci.yml`, runs on every pull request to `main`, 
 | `check` | ubuntu | `changes`, `fmt` | `changes` succeeded and `fmt` is `success` when the `code` flag is true, `skipped` when it is false. **Nothing about macOS.** This is the status to require in a ruleset. | about 25 to 40 s |
 | `mac` | ubuntu | `changes`, `rust`, `swift` | each macOS gate is `success` when required (flag true and `mac` true) and `skipped` when not; or the commit was superseded (cancelled, below); or INFRA (below) | when the macOS jobs end |
 
-`rust` and `swift` are unchanged except for their timeouts (30 and 15 min, from the measured runs) and `swift` restoring the cargo cache `rust` saves. The `mac` job only reads their results; a starved or slow macOS runner cannot hold `check` back.
+`rust` and `swift` are unchanged except for their timeouts (30 and 15 min, from the measured runs). The `mac` job only reads their results; a starved or slow macOS runner cannot hold `check` back.
 
 **What `mac` reports for a macOS job.**
 
@@ -153,7 +153,7 @@ Plain `cargo test --workspace` is unchanged and still runs every test: nothing i
 | `changes` | ubuntu | Runs `scripts/test-ci-changes.sh`, `scripts/test-ci-tiers.sh`, `scripts/test-ci-retry.sh` and `scripts/test-ci-flake-report.sh`, sets the `mac` output (see "The flow"), classifies the diff with `scripts/ci-changes.sh` into three flags (`code`, `rust`, `swift`), and picks the test tiers with `scripts/check.sh pick-tiers`. | always |
 | `fmt` | ubuntu | `scripts/check.sh fmt` with the toolchain pinned in `rust-toolchain.toml`. | `code` flag (anything but a docs-only change) |
 | `rust` | macOS | Only when `mac` is true. `scripts/check.sh rust <tiers>` (clippy, build, tier-table check, then the picked test tiers, one shared target directory) with `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` and `Swatinem/rust-cache` (restore on PRs, save on `main`). | `rust` flag |
-| `swift` | macOS | Only when `mac` is true. `scripts/check.sh swift`. No SwiftPM cache: `app/Package.swift` has no external dependencies; it restores (never saves) the cargo cache `rust` saved, because its tests build the real daemon. | `swift` flag |
+| `swift` | macOS | Only when `mac` is true. `scripts/check.sh swift`. No SwiftPM cache: `app/Package.swift` has no external dependencies; no cargo cache (a restore was tried and gained nothing, see the comment in `ci.yml`). | `swift` flag |
 | `check` | ubuntu | The ubuntu verdict: needs `changes` and `fmt` only, never a macOS job ("The two verdicts"). | always |
 | `mac` | ubuntu | The macOS verdict: aggregates `rust` and `swift`, handles superseded and INFRA. | always |
 

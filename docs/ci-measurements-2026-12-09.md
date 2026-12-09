@@ -46,7 +46,7 @@ All in one PR (see [ci.md](ci.md#the-two-verdicts-2026-12-09)):
 2. A new job `mac` is the **macOS verdict**. A superseded commit is still cancelled, never red. A job that never got a runner is red on attempt 1 (so `ci-retry.yml` retries it once) and **INFRA** on attempt 2 or later: the job exits 0 with a warning and a run summary that says the macOS tests did not run. A job cancelled after a step started (a timeout) is a real result and stays red.
 3. `release.yml` no longer takes `check` alone as proof: it also requires the newest `rust` and `swift` check runs of the tagged commit to be `success` or `skipped` and the newest `mac` check run to be `success` (`scripts/ci-mac-gate.sh`), so an INFRA or superseded commit cannot be released.
 4. Bounded waits: `rust` `timeout-minutes` 45 to 30 (slowest cold successful run 1189 s), `swift` 30 to 15 (slowest 313 s). GitHub itself gives up on an unassigned macOS job after about 15 min (902 s measured, four times); that bound is not configurable from the workflow.
-5. `swift` restores the cargo cache that `rust` saves (restore only, `shared-key: check`) and installs the same toolchain: it builds the real daemon in its tests and used to compile every dependency cold [inferred; the saving is [unverified] until a run shows it].
+5. Tried and removed: a cargo cache restore in `swift` (dispatch run 48377004522: cache hit, `swift` 4 min 17 s against a 4 min 11 s median, plus about 21 s of extra steps). Live check of the rest on that run: `check` was green 43 s after the start while `rust` and `swift` ran for 6 min, and `mac` went red (not `check`) when `rust` failed on the old-name guard line that #470 fixes.
 6. Not changed, on purpose: the `extended` tier stays on a push to `main`. It is 2 min 48 s of 12 min 36 s and includes `prune`, `swarm` and `demo`, which exercise removal and recovery behaviour; moving them to nightly would weaken the main gate for a 22% saving. `measure` is already nightly-only.
 
 Tests: `scripts/test-ci-changes.sh` (189 ok lines: the `mac` matrix, 9 INFRA cases with a stub `gh`, 10 ubuntu-verdict cases), `scripts/test-ci-retry.sh` (retry decision with `mac`, 11 release-gate cases), `scripts/test-ci-flake-report.sh`. They run in the `changes` job.
@@ -112,4 +112,4 @@ If the owner wants GitHub, not only the orchestrator, to refuse a red PR, add to
 | Starved macOS job | `check` red for ever after one retry | attempt 2: INFRA, run summary says the tests did not run; release refuses the commit |
 | Release gate | `check` | `check` + newest `rust`/`swift` check runs green |
 | `rust` / `swift` timeout | 45 / 30 min | 30 / 15 min |
-| Main macOS run time | 12.6 min warm (3 tiers) | unchanged (no tier moved); `swift` expected faster from the cache restore |
+| Main macOS run time | 12.6 min warm (3 tiers) | unchanged (no tier moved, no cache change) |
