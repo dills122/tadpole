@@ -261,11 +261,34 @@ fi
 
 # ---- 3. the run ----------------------------------------------------------------------------------
 VERSION_SET=0
+EDITED_LIST=""      # "<file>\t<hash of its text right after set-version.sh wrote it>", one per line
+# Put the development version back: only the files set-version.sh rewrote (the manifests and the
+# lockfile), and only if each is still exactly as it left it. A file you edited during the run, or any
+# other file, is never touched.
 restore_version() {
-    if [ "$VERSION_SET" = 1 ]; then
-        VERSION_SET=0
-        gitq checkout -- Cargo.toml Cargo.lock crates >/dev/null 2>&1 || say "release-local: could not put the development version back; run: git checkout -- Cargo.toml Cargo.lock crates" >&2
-    fi
+    [ "$VERSION_SET" = 1 ] || return 0
+    VERSION_SET=0
+    local f want now
+    while IFS="$(printf '\t')" read -r f want; do
+        [ -n "$f" ] || continue
+        now="$(gitq hash-object -- "$f" 2>/dev/null || true)"
+        if [ "$now" = "$want" ]; then
+            gitq checkout -- "$f" >/dev/null 2>&1 || say "release-local: could not put $f back; run: git checkout -- $f" >&2
+        else
+            say "release-local: $f was changed while the script ran, so it was left alone. 'git diff $f' shows the version text to undo." >&2
+        fi
+    done <<EOF_LIST
+$EDITED_LIST
+EOF_LIST
+}
+note_version_files() { # after set-version.sh: remember what it wrote, to restore exactly that
+    local f
+    for f in Cargo.toml Cargo.lock $(gitq ls-files -- 'crates/*/Cargo.toml'); do
+        [ -f "$ROOT/$f" ] || continue
+        gitq diff --quiet -- "$f" 2>/dev/null && continue
+        EDITED_LIST="$EDITED_LIST$f$(printf '\t')$(gitq hash-object -- "$f")
+"
+    done
 }
 trap restore_version EXIT
 trap 'restore_version; exit 130' INT TERM
@@ -287,7 +310,8 @@ rm -f "$OUT/SHA256SUMS" "$OUT/RELEASE_NOTES.md"
 
 step "Setting the version $VERSION in this checkout (it is put back at the end)"
 VERSION_SET=1
-"$ROOT/scripts/set-version.sh" --root "$ROOT" --version "$VERSION" || fail "Could not set the version." "Run scripts/set-version.sh --help."
+"$ROOT/scripts/set-version.sh" --root "$ROOT" --version "$VERSION" || { note_version_files; fail "Could not set the version." "Run scripts/set-version.sh --help."; }
+note_version_files
 
 step "Building the three programs (one release build)"
 ( cd "$ROOT" && TADPOLE_BUILD_COMMIT="$COMMIT" cargo build --release --locked -p tadpole-cli -p tadpole-daemon -p tadpole-git-shim ) \
