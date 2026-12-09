@@ -499,6 +499,106 @@ pub fn inventory(client: &Client, reference: Option<&str>) -> Result<Output, Cli
     ))
 }
 
+/// The ids of the candidates the service offers for removal: selectable and ready.
+fn ready_ids(candidates: &[Value]) -> Vec<String> {
+    candidates
+        .iter()
+        .filter(|c| c.get("selectable").and_then(Value::as_bool) == Some(true))
+        .filter_map(|c| c.get("worktree"))
+        .filter(|w| {
+            w.get("cleanup")
+                .and_then(|c| c.get("group"))
+                .and_then(Value::as_str)
+                == Some("ready_to_remove")
+        })
+        .map(|w| str_of(w, "id").to_string())
+        .collect()
+}
+
+/// The `worktree_id`s of one list (`removed`, `skipped`, `failed`) of a `cleanup.remove` answer.
+fn result_ids(answer: &Value, list: &str) -> Vec<String> {
+    answer
+        .get(list)
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|r| str_of(r, "worktree_id").to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `tadpole cleanup [<repo>] [--dry-run | --apply [--yes]]`.
+///
+/// Lists what the service offers, asks it for a dry run over the candidates it marks selectable
+/// and ready, and shows that. Only with `--apply`, and only after the typed answer
+/// `remove <n>` (or `--yes`), does it send the real request, carrying exactly the worktrees the
+/// dry run said it would remove. The service keeps its own review of each worktree and
+/// withdraws a removal whose worktree changed since the dry run. Branches stay.
+pub fn cleanup(
+    client: &Client,
+    reference: Option<&str>,
+    apply: bool,
+    yes: bool,
+    mut confirm: impl FnMut(&str, &str) -> Result<bool, CliError>,
+) -> Result<Output, CliError> {
+    let params = match reference {
+        Some(_) => json!({ "repo_id": str_of(&resolve_repo(client, reference)?, "id") }),
+        None => json!({}),
+    };
+    let listed = client.call("cleanup.candidates", params)?;
+    let candidates: Vec<Value> = listed
+        .get("candidates")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut text = render::cleanup_list(&candidates);
+    let ids = ready_ids(&candidates);
+    let doc = |preview: Option<&Value>, result: Option<&Value>, applied: bool| {
+        json!({
+            "candidates": candidates, "preview": preview, "result": result, "applied": applied,
+        })
+    };
+    if ids.is_empty() {
+        text.push_str("\nNothing is ready to remove. Nothing was changed.");
+        return Ok(Output::ok(doc(None, None, false), text));
+    }
+    let preview = client.call(
+        "cleanup.remove",
+        json!({ "worktree_ids": ids, "dry_run": true }),
+    )?;
+    text.push_str("\n\n");
+    text.push_str(&render::cleanup_preview(&preview));
+    let would = result_ids(&preview, "removed");
+    if !apply {
+        text.push_str("\nNothing was removed. To remove them, run `tadpole cleanup --apply`.");
+        return Ok(Output::ok(doc(Some(&preview), None, false), text));
+    }
+    if would.is_empty() {
+        text.push_str("\nNothing would be removed, so nothing was changed.");
+        return Ok(Output::ok(doc(Some(&preview), None, false), text));
+    }
+    if !yes {
+        let n = would.len();
+        let phrase = format!("remove {n}");
+        let question = format!(
+            "\n{n} worktree{} will be removed. Their branches stay. Type `{phrase}` to confirm: ",
+            if n == 1 { "" } else { "s" }
+        );
+        if !confirm(&question, &phrase)? {
+            text.push_str("\nNothing was changed.");
+            return Ok(Output::ok(doc(Some(&preview), None, false), text));
+        }
+    }
+    let result = client.call(
+        "cleanup.remove",
+        json!({ "worktree_ids": would, "dry_run": false }),
+    )?;
+    text.push_str("\n\n");
+    text.push_str(&render::cleanup_result(&result));
+    Ok(Output::ok(doc(Some(&preview), Some(&result), true), text))
+}
+
 /// One line of the doctor report.
 pub(crate) struct Check {
     pub name: &'static str,

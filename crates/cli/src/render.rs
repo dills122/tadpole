@@ -502,6 +502,126 @@ pub fn inventory(
     blocks.join("\n\n")
 }
 
+/// What removing a candidate could free, or why that is not known.
+fn cleanup_free_cell(w: &Value) -> String {
+    match space_view(w.get("space")) {
+        SpaceView::Unknown => "unknown".into(),
+        SpaceView::NotMeasured => "not measured".into(),
+        SpaceView::Measured { .. } => bytes_field(
+            w.get("space")
+                .and_then(|v| v.get("estimated_reclaimable_bytes")),
+        ),
+    }
+}
+
+/// The candidates `cleanup.candidates` offered, one row each.
+pub fn cleanup_list(candidates: &[Value]) -> String {
+    if candidates.is_empty() {
+        return "No worktrees are candidates for cleanup.".into();
+    }
+    let mut rows = vec![["id", "branch", "group", "why", "could free", "path"]
+        .map(String::from)
+        .to_vec()];
+    for c in candidates {
+        let w = c.get("worktree").unwrap_or(&Value::Null);
+        let cleanup = w.get("cleanup").unwrap_or(&Value::Null);
+        let why = cleanup
+            .get("reasons")
+            .and_then(Value::as_array)
+            .map(|r| {
+                r.iter()
+                    .filter_map(Value::as_str)
+                    .map(words)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        let group = words(s(cleanup, "group"));
+        rows.push(vec![
+            s(w, "id").to_string(),
+            w.get("branch")
+                .and_then(Value::as_str)
+                .unwrap_or("(detached)")
+                .to_string(),
+            if c.get("selectable").and_then(Value::as_bool) == Some(true) {
+                group
+            } else {
+                format!("{group} (not selectable)")
+            },
+            why,
+            cleanup_free_cell(w),
+            s(w, "path").to_string(),
+        ]);
+    }
+    table(&rows)
+}
+
+fn removal_lines(list: Option<&Value>, mark: &str) -> Vec<String> {
+    list.and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|r| {
+                    let reason = r
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .map(|x| format!(" ({})", words(x)))
+                        .unwrap_or_default();
+                    format!("  {mark} {}  {}{reason}", s(r, "worktree_id"), s(r, "path"))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What a dry run `cleanup.remove` says it would do.
+pub fn cleanup_preview(answer: &Value) -> String {
+    let removed = answer
+        .get("removed")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let mut lines = vec![format!(
+        "A dry run would remove {removed} worktree{}, freeing about {} (an estimate):",
+        if removed == 1 { "" } else { "s" },
+        bytes_field(answer.get("combined_estimate_bytes"))
+    )];
+    lines.extend(removal_lines(answer.get("removed"), "remove"));
+    let skipped = removal_lines(answer.get("skipped"), "skip  ");
+    if !skipped.is_empty() {
+        lines.push("It would skip, and leave alone:".into());
+        lines.extend(skipped);
+    }
+    let failed = removal_lines(answer.get("failed"), "fail  ");
+    if !failed.is_empty() {
+        lines.push("It could not check:".into());
+        lines.extend(failed);
+    }
+    lines.join("\n")
+}
+
+/// What the real `cleanup.remove` did.
+pub fn cleanup_result(answer: &Value) -> String {
+    let count = |k: &str| answer.get(k).and_then(Value::as_array).map_or(0, Vec::len);
+    let removed = count("removed");
+    let mut lines = vec![format!(
+        "Removed {removed} worktree{}; branches were left in place. Measured freed: {} (the estimate was {}).",
+        if removed == 1 { "" } else { "s" },
+        bytes_field(answer.get("measured_reclaimed_bytes")),
+        bytes_field(answer.get("combined_estimate_bytes"))
+    )];
+    lines.extend(removal_lines(answer.get("removed"), "removed"));
+    let skipped = removal_lines(answer.get("skipped"), "skipped");
+    if !skipped.is_empty() {
+        lines.push("Left alone (nothing was deleted for these):".into());
+        lines.extend(skipped);
+    }
+    let failed = removal_lines(answer.get("failed"), "failed ");
+    if !failed.is_empty() {
+        lines.push("Failed:".into());
+        lines.extend(failed);
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

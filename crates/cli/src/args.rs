@@ -15,6 +15,11 @@ commands:
   resume [<repo>]      Start again after a pause.
   status               Show the service, volumes, coverage and anything needing attention.
   inventory [<repo>]   List repositories and their worktrees.
+  cleanup [<repo>] [--dry-run | --apply]
+                       List the worktrees Tadpole thinks are done with and say what a cleanup would
+                       remove. Without --apply nothing is removed (the default is --dry-run).
+    --apply            Remove exactly what the dry run said it would, after you type
+                       `remove <n>`. Branches stay. Add --yes to skip the question in a script.
   release [<repo>]     Take a repository out of Tadpole. Deletes nothing.
     --purge            Also remove the repository's `tadpole/` state directory
                        (journal, marker). Refuses while kept copies of files
@@ -85,6 +90,12 @@ pub enum Command {
     Inventory {
         repo: Option<String>,
     },
+    /// `cleanup [<repo>] [--dry-run | --apply [--yes]]`.
+    Cleanup {
+        repo: Option<String>,
+        apply: bool,
+        yes: bool,
+    },
     Coverage,
     Doctor {
         shim_dir: Option<String>,
@@ -136,6 +147,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
     let mut daemon = None;
     let mut shim_dir = None;
     let mut purge = false;
+    let mut apply = false;
+    let mut dry_run = false;
     let mut yes = false;
     let mut help = false;
     let mut version = false;
@@ -155,6 +168,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 socket = Some(PathBuf::from(&other["--socket=".len()..]));
             }
             "--purge" => purge = true,
+            "--apply" => apply = true,
+            "--dry-run" => dry_run = true,
             "--yes" | "-y" => yes = true,
             "--dir" | "--shim" | "--daemon" | "--shim-dir" => {
                 let v = args
@@ -197,6 +212,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             ("--daemon", daemon.is_some()),
             ("--shim-dir", shim_dir.is_some()),
             ("--purge", purge),
+            ("--apply", apply),
+            ("--dry-run", dry_run),
             ("--yes", yes),
         ];
         match given
@@ -253,6 +270,24 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             Ok(make(Command::Release {
                 repo: one_optional(&rest)?,
                 purge,
+                yes,
+            }))
+        }
+        "cleanup" => {
+            only(&["--apply", "--dry-run", "--yes"])?;
+            if apply && dry_run {
+                return Err(CliError::Usage(
+                    "Use either --dry-run (the default: show what would be removed) or --apply, not both.".into(),
+                ));
+            }
+            if yes && !apply {
+                return Err(CliError::Usage(
+                    "`--yes` only answers the question `--apply` asks.".into(),
+                ));
+            }
+            Ok(make(Command::Cleanup {
+                repo: one_optional(&rest)?,
+                apply,
                 yes,
             }))
         }
