@@ -309,6 +309,11 @@ hasnt "the script reads no secret: no password, token, APPLE_ variable, base64 o
 hasnt "the script does not call git tag or git push" "git tag\|git push\|tag -a" "$SCRIPT"
 hasnt "the script does not touch the global Git config or system settings" "config --global\|sudo \|defaults write\|spctl --master" "$SCRIPT"
 [ -x "$SCRIPT" ] && ok "the script is executable" || bad "the script is executable"
+# The help the script sends people to must exist: the heading it names, and Part 8 it reuses.
+has "docs/release.md has the section the script points to" "^## If notarization fails" "$ROOT/docs/release.md"
+has "  ...and it links the checklist's Part 8 (not a copy of it)" "owner-signing-checklist.md#8-if-notarization-fails" "$ROOT/docs/release.md"
+has "  ...and the checklist still has Part 8" "^## 8. If notarization fails" "$ROOT/docs/release/owner-signing-checklist.md"
+has "  ...and the script names that section" "If notarization fails" "$SCRIPT"
 
 if [ "$FAILS" -gt 0 ]; then echo "$FAILS check(s) failed" >&2; exit 1; fi
 echo "all checks passed"
