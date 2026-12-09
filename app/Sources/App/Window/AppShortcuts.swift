@@ -4,7 +4,7 @@ import SwiftUI
 /// built from one table and a test can read it. There is none for force remove, by design.
 struct AppShortcut: Equatable {
     enum ID: String, CaseIterable {
-        case settings, refresh, enroll, find, inspector
+        case settings, refresh, enroll, find, inspector, sidebar
     }
 
     let id: ID
@@ -19,6 +19,8 @@ enum AppShortcuts {
     static let enroll = AppShortcut(id: .enroll, title: "Enroll Repository…", key: "e", modifiers: [.command, .shift])
     static let find = AppShortcut(id: .find, title: "Find Worktree", key: "f", modifiers: .command)
     static let inspector = AppShortcut(id: .inspector, title: "Show or Hide Inspector", key: "i", modifiers: [.command, .option])
+    /// The View menu's sidebar item. Its title changes with the state (`SidebarState.menuTitle`); the key is the standard one.
+    static let sidebar = AppShortcut(id: .sidebar, title: "Show or Hide Sidebar", key: "s", modifiers: [.command, .control])
     /// The menu item "Remove Worktree…" has no key equivalent on purpose: removal is never one stray keypress
     /// away (a shortcut such as Cmd-Delete is also text editing). It opens the review sheet and is off unless the
     /// selected row can be removed from here and no dialog is open.
@@ -30,5 +32,5 @@ enum AppShortcuts {
         selectedRowRemovable && !removeFlowOpen && !cleanupSheetOpen && !repoDialogOpen
     }
 
-    static let all = [settings, refresh, enroll, find, inspector]
+    static let all = [settings, refresh, enroll, find, inspector, sidebar]
 }

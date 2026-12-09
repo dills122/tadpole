@@ -36,6 +36,8 @@ public final class AppModel {
 
     /// The main window's own screens and selected section (item UI-1, docs/design/app-ui.md 4.5).
     @ObservationIgnored public let workspace: WindowWorkspace
+    /// Whether the main window's sidebar is shown (the View menu item and the window share it).
+    @ObservationIgnored public let sidebar = SidebarState()
     /// True once the first-launch decision has been taken (this run or an earlier one).
     public private(set) var firstLaunchDecided: Bool
 
@@ -243,6 +245,9 @@ public final class AppModel {
     }
 
     private func refreshStatus() async {
-        if let s = try? await client.status() { status = s }
+        do { status = try await client.status() } catch {
+            // The previous status stays on screen; the banner already says when the daemon is away.
+            AppLog.daemon.error("Could not refresh the status: \(AppLog.kind(error), privacy: .public)")
+        }
     }
 }

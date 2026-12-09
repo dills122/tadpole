@@ -19,6 +19,9 @@ final class ShortcutTableTests: XCTestCase {
         XCTAssertEqual(try find(.find).modifiers, .command)
         XCTAssertEqual(try find(.inspector).key, "i")
         XCTAssertEqual(try find(.inspector).modifiers, [.command, .option])
+        // #379: the standard macOS key for the sidebar, in the View menu.
+        XCTAssertEqual(try find(.sidebar).key, "s")
+        XCTAssertEqual(try find(.sidebar).modifiers, [.command, .control])
     }
 
     func testNoTwoCommandsShareAShortcutAndNoneIsForForceRemove() {

@@ -20,7 +20,8 @@ public struct MainWindowView: View {
     }
 
     public var body: some View {
-        NavigationSplitView {
+        @Bindable var sidebar = model.sidebar
+        return NavigationSplitView(columnVisibility: $sidebar.columnVisibility) {
             List(MainSection.sidebar, selection: selection) { section in
                 Label(section.title, systemImage: section.symbol)
                     .badge(section == .attention ? model.attentionGroupCount : 0)
