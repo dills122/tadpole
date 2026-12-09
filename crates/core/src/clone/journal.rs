@@ -88,12 +88,7 @@ impl FileJournal {
     /// torn tail (a crash or a full disk left an unterminated line) is removed
     /// first, so the new entry never glues onto it. A full volume is
     /// `BackendError::NoSpace`.
-    pub(crate) fn append(
-        &self,
-        op: &OpId,
-        step: &str,
-        state: JournalState,
-    ) -> Result<(), BackendError> {
+    pub fn append(&self, op: &OpId, step: &str, state: JournalState) -> Result<(), BackendError> {
         let word = match state {
             JournalState::Intent => "intent",
             JournalState::Done => "done",
@@ -233,7 +228,8 @@ impl FileJournal {
     }
 }
 
-pub(crate) fn new_op_id() -> OpId {
+/// A fresh operation id: process id, time and a counter, so two operations never share one.
+pub fn new_op_id() -> OpId {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());

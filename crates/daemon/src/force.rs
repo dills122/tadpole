@@ -64,6 +64,7 @@ use tadpole_core::clone::idle::{Idle, IdlePolicy};
 use tadpole_core::git::{Git, REPO_ENV_VARS};
 use tadpole_core::types::CommitId;
 
+use crate::removal_journal::Entry;
 use crate::remove::{self, Listing, Preview, Remover, Request, Settings};
 
 /// Most characters of Git's stderr kept in a failure.
@@ -303,14 +304,27 @@ impl<'a> ForceRemover<'a> {
         }
 
         let detached_commit = now.at_risk.detached_head.clone();
-        if let Err(detail) = self.git_force_remove(req.repo_dir, &now.path) {
+        // Journal before acting (tenet 3): no line on disk, no removal.
+        let entry = match Entry::begin(&self.git, req.repo_dir, "force-remove") {
+            Ok(entry) => entry,
+            Err(detail) => {
+                return Outcome::Failed {
+                    detail,
+                    still_registered: None,
+                };
+            }
+        };
+        let git_result = self.git_force_remove(req.repo_dir, &now.path);
+        // Plain Git is the oracle: believe the listing, not the exit code.
+        let registered = self.is_registered(req.repo_dir, &now.path);
+        entry.settle(registered);
+        if let Err(detail) = git_result {
             return Outcome::Failed {
                 detail,
-                still_registered: self.is_registered(req.repo_dir, &now.path),
+                still_registered: registered,
             };
         }
-        // Plain Git is the oracle: believe the listing, not the exit code.
-        match self.is_registered(req.repo_dir, &now.path) {
+        match registered {
             Some(false) => {}
             Some(true) => {
                 return Outcome::Failed {
@@ -1153,6 +1167,44 @@ mod tests {
         assert!(!fx
             .git(&main, &["rev-parse", "--verify", "refs/heads/feat"])
             .is_empty());
+    }
+
+    #[test]
+    fn a_forced_removal_is_journaled_as_intent_then_done() {
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+        let review = r.review(&rq).unwrap();
+        assert!(matches!(
+            r.force_remove(&rq, &typed(&review)),
+            Outcome::Removed(_)
+        ));
+        let text = fs::read_to_string(main.join(".git/tadpole/removals.log")).unwrap();
+        let lines: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert_eq!(lines[0][0], lines[1][0], "one operation id");
+        assert_eq!(lines[0][1..], ["force-remove", "intent"]);
+        assert_eq!(lines[1][1..], ["force-remove", "done"]);
+    }
+
+    #[test]
+    fn nothing_is_force_removed_when_the_journal_cannot_be_written() {
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+        let review = r.review(&rq).unwrap();
+        fs::create_dir_all(main.join(".git/tadpole/removals.log")).unwrap();
+        match r.force_remove(&rq, &typed(&review)) {
+            Outcome::Failed { detail, .. } => {
+                assert!(detail.contains("nothing was removed"), "{detail}")
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+        assert!(wt.exists() && registered(&fx, &main, &wt));
     }
 
     #[test]
