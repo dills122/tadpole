@@ -16,6 +16,7 @@ mod legacy_names_tests;
 mod render;
 mod restart;
 mod service;
+mod setup;
 mod shim;
 
 use std::ffi::OsString;
@@ -93,6 +94,16 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
         Command::ShimInstall { dir, shim } => {
             let path = std::env::var_os("PATH");
             shim::install(dir, shim.as_deref(), path.as_deref())
+        }
+        Command::Setup { dry_run, yes } => {
+            use std::io::IsTerminal;
+            let host = setup::RealHost;
+            let mut ctx = setup::Ctx::real(&host);
+            let opts = setup::Options {
+                dry_run: *dry_run,
+                yes: *yes,
+            };
+            setup::run(&mut ctx, opts, std::io::stdin().is_terminal(), &mut ask)
         }
         Command::ServiceStart { dir, daemon } => {
             service::start(&agent_env(), dir.as_deref(), daemon.as_deref())

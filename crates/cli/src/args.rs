@@ -44,6 +44,11 @@ commands:
                        Copy the Tadpole git shim into <dir> as `git`, pin the real Git, and
                        print the one `export PATH=...` line for this terminal. Never touches PATH.
     --shim <path>      The shim binary to copy (default: the `git` next to this program).
+  setup                Put Tadpole in place: checks this Mac, then records what it did in
+                       ~/.tadpole/install.json. Shows every step first and asks before changing
+                       anything.
+    --dry-run          Show the steps and change nothing.
+    --yes              Go ahead without the question (needed when there is no terminal).
   service start        Start the Tadpole service (runs `tadpoled`): as a background child process,
                        or through its launchd agent once `service install` has been run.
   service stop         Stop it again. Never installs a login item or launchd job by itself.
@@ -85,6 +90,7 @@ exit codes:
 pub fn topic_help(words: &[String]) -> Option<&'static str> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     Some(match words.as_slice() {
+        ["setup"] => SETUP_HELP,
         ["service", "start"] => SERVICE_START_HELP,
         ["service", "stop"] => SERVICE_STOP_HELP,
         ["service", "status"] => SERVICE_STATUS_HELP,
@@ -95,6 +101,20 @@ pub fn topic_help(words: &[String]) -> Option<&'static str> {
         _ => return None,
     })
 }
+
+const SETUP_HELP: &str = "\
+tadpole setup [--dry-run] [--yes]
+
+Check this Mac and put Tadpole in place, one step at a time. It prints every step first and asks
+before it changes anything; it never uses sudo and never downloads anything. Safe to repeat: a step
+that is already done says so, and a run that stopped half way is finished by the next one.
+Writes: ~/.tadpole/install.json, the record of what setup did (so it can be undone). It writes nothing else yet.
+Refuses: as root, off macOS or before macOS 14, on a Mac without Apple silicon, when the home folder
+is not on APFS, when there is no real Git, and when ~/.tadpole/install.json is there but unreadable
+or is a link (it is never overwritten).
+  --dry-run          Print the steps and what each would do. Changes nothing.
+  --yes              Answer the question with yes. Without a terminal and without --yes, nothing runs.
+Undo: `tadpole uninstall` (not in this build yet).";
 
 const SERVICE_START_HELP: &str = "\
 tadpole service start [--dir <dir>] [--daemon <path>]
@@ -231,6 +251,10 @@ pub enum Command {
     },
     AppInstallLogin,
     AppUninstallLogin,
+    Setup {
+        dry_run: bool,
+        yes: bool,
+    },
     Help,
     /// `--help` after one of the commands that has its own text (see [`topic_help`]).
     HelpTopic(&'static str),
@@ -284,6 +308,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
     let mut repo_opt = None;
     let mut purge = false;
     let mut yes = false;
+    let mut dry_run = false;
     let mut help = false;
     let mut version = false;
     let mut args = args.into_iter();
@@ -303,6 +328,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             }
             "--purge" => purge = true,
             "--yes" | "-y" => yes = true,
+            "--dry-run" => dry_run = true,
             "--dir" | "--shim" | "--daemon" | "--shim-dir" | "--repo" => {
                 let v = args
                     .next()
@@ -349,6 +375,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             ("--repo", repo_opt.is_some()),
             ("--purge", purge),
             ("--yes", yes),
+            ("--dry-run", dry_run),
         ];
         match given
             .iter()
@@ -416,6 +443,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 ));
             };
             Ok(make(Command::Remove { target, yes }))
+        }
+        "setup" => {
+            only(&["--yes", "--dry-run"])?;
+            if !rest.is_empty() {
+                return Err(CliError::Usage("`setup` takes no arguments.".into()));
+            }
+            Ok(make(Command::Setup { dry_run, yes }))
         }
         "inventory" => {
             only(&[])?;

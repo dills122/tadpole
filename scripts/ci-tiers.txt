@@ -30,6 +30,8 @@ target tadpole-cli test:commands fast
 
 target tadpole-cli test:not_running fast
 
+target tadpole-cli test:setup_core fast
+
 target tadpole-cli test:usage fast
 
 target tadpole-cli test:ux1 fast
