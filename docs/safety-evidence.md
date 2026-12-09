@@ -54,7 +54,6 @@ How to read it:
 |---|---|---|---|
 | "Space freed" figures are shown as estimates, with a Time Machine caveat. | [inferred]; the real-snapshot test never ran, see section 2 | [tenet 7](standards/core-tenets.md); [ui-6](usability/ui-6/README.md); [E7 evidence](gates/evidence/e7.md) | n/a |
 | Tests never touch a user's machine (no real login item, no live service). | [inferred] | [tenet 15](standards/core-tenets.md); the guard comments in [`LoginItem.swift`](../app/Sources/Settings/LoginItem.swift) | n/a |
-| No stale old product name remains in tracked files. A brand hygiene test, **not** a safety proof. | [inferred] (the test exists; its CI result was not looked up here) | [`naming.rs`](../crates/conformance/tests/naming.rs) | `cargo test -p tadpole-conformance --test naming` |
 
 ### 1.7 What the measurements say about the saving, and how changes are gated
 

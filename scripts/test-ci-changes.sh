@@ -7,9 +7,8 @@
 #   scripts/test-ci-changes.sh
 #
 # The classifier answers none | rust | swift | both (code=, rust=, swift=). The
-# first fixture reuses the repository's real crates/conformance/tests/parity.rs,
-# so the check fails if that file stops being recognised as reading
-# docs/spikes/parity.py. The last fixture is a copy of the real working tree:
+# first fixture is a small tree with stand-in readers of docs files (a conformance
+# test reading docs/spikes/parity.py among them). The last fixture is a copy of the real working tree:
 # a docs-only change there must classify as none, so the classifier cannot match
 # its own files or any other file in the repository by accident, and the Swift
 # gate must cover every crate the daemon depends on.
@@ -55,12 +54,10 @@ build_main_fixture() {
         "$d/crates/cli/src" "$d/crates/git-shim/src" "$d/crates/demo/src" "$d/app/Sources" \
         "$d/api/golden" "$d/scripts" "$d/.github/workflows" "$d/vfs" "$d/docs/spikes" \
         "$d/docs/brand" "$d/docs/images" "$d/docs/gates/data" "$d/src"
-    if [ -f "$ROOT/crates/conformance/tests/parity.rs" ]; then
-        cp "$ROOT/crates/conformance/tests/parity.rs" "$d/crates/conformance/tests/parity.rs"
-    else
-        echo 'const P: &str = include_str!("../../../docs/spikes/parity.py");' \
-            >"$d/crates/conformance/tests/parity.rs"
-    fi
+    # A stand-in for a test that compiles a docs file in. The real parity.rs stopped reading
+    # docs/spikes/parity.py on 2026-12-09 (docs/test-prune.md), so the fixture no longer copies it.
+    echo 'const P: &str = include_str!("../../../docs/spikes/parity.py");' \
+        >"$d/crates/conformance/tests/parity.rs"
     # core reads README.md and a docs file through includes (one multi-line).
     cat >"$d/crates/core/src/lib.rs" <<'RS'
 const A: &str = include_str!("../../../README.md");
@@ -259,7 +256,7 @@ check "$R" "real tree: LICENSE and NOTICE" none 'echo x >>LICENSE; echo x >>NOTI
 check "$R" "real tree: CONTRIBUTING.md and SECURITY.md" none 'echo x >>CONTRIBUTING.md; echo x >>SECURITY.md'
 check "$R" "real tree: docs/brand png" none 'echo x >docs/brand/new-card.png'
 check "$R" "real tree: several Markdown files" none 'echo x >>docs/ci.md; echo x >>docs/brief.md; echo x >>AGENTS.md'
-check "$R" "real tree: parity.py (read by parity.rs)" rust 'echo x >>docs/spikes/parity.py'
+check "$R" "real tree: parity.py (no test reads it any more; an unread docs file fails closed)" both 'echo x >>docs/spikes/parity.py'
 check "$R" "real tree: a docs data file" both 'echo x >>docs/gates/data/e0/dup.jsonl'
 check "$R" "real tree: workflow file" both 'echo x >>.github/workflows/ci.yml'
 check "$R" "real tree: scripts/check.sh" both 'echo x >>scripts/check.sh'

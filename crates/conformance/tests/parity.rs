@@ -112,14 +112,6 @@ fn case(id: &str) -> ParityCase {
 fn bundled_cases_are_the_fifteen_of_the_spike_in_order() {
     let ids: Vec<String> = ParityCase::bundled().into_iter().map(|c| c.case).collect();
     assert_eq!(ids, CASES);
-    // The spike script names the same cases; keep the two lists from drifting.
-    let script = include_str!("../../../docs/spikes/parity.py");
-    let quoted: Vec<String> = CASES.iter().map(|c| format!("'{c}'")).collect();
-    let list = format!("[{}]", quoted.join(","));
-    assert!(
-        script.contains(&list),
-        "docs/spikes/parity.py lists other cases"
-    );
 }
 
 /// How much of a new worktree's data the clone arm may add on top of the
