@@ -498,7 +498,9 @@ impl Reconciler {
     /// - `Present`: a directory holding a `.git` entry.
     /// - `Missing`: the path is gone and the nearest directory that still exists is on
     ///   the volume the worktree was on, so the volume is mounted and the directory is
-    ///   deleted.
+    ///   deleted. Also the path is gone from a live parent directory (see
+    ///   [`parent_is_live`]) on another device: an online volume that is not the
+    ///   repository's own.
     /// - `VolumeOffline`: the path is gone and what is left is on another device than
     ///   the worktree was seen on (an unmounted volume and its leftover mount point).
     /// - `Unknown`: anything else, including an unreadable path and a directory without
@@ -520,6 +522,10 @@ impl Reconciler {
                     .unwrap_or(repo_volume.0);
                 match nearest_existing_dev(path) {
                     Some(dev) if dev == expected => Presence::Missing,
+                    // Another device: either an unmounted volume's leftover mount point
+                    // or a mounted volume that is not the repository's own (a restart
+                    // forgot the device, #289). A live parent tells them apart.
+                    Some(_) if parent_is_live(path) => Presence::Missing,
                     Some(_) => Presence::VolumeOffline,
                     None => Presence::Unknown,
                 }
@@ -532,8 +538,10 @@ impl Reconciler {
     /// run saw the worktree on a device that is still the one the path resolves to (then
     /// the volume is mounted and the directory was deleted), or, with no such memory
     /// (after a restart), when the parent directory holds other entries on the
-    /// repository's own device. An empty parent on that device may be the mount point an
-    /// unmounted volume leaves behind, which says nothing about the directory.
+    /// repository's own device, or is itself a live directory on another device
+    /// ([`parent_is_live`]: the root of a mounted volume, or one with entries). An empty
+    /// parent that is not a mount root may be the mount point an unmounted volume leaves
+    /// behind, which says nothing about the directory.
     fn vouches_for_missing(&self, path: &Path, repo_volume: VolumeId) -> bool {
         if lock(&self.seen_devices).contains_key(path) {
             return true;
@@ -542,7 +550,8 @@ impl Reconciler {
             return false;
         };
         let same_device = fs::metadata(parent).is_ok_and(|m| m.dev() == repo_volume.0);
-        same_device && fs::read_dir(parent).is_ok_and(|mut entries| entries.next().is_some())
+        let populated = fs::read_dir(parent).is_ok_and(|mut entries| entries.next().is_some());
+        (same_device && populated) || parent_is_live(path)
     }
 
     // ---- loop -------------------------------------------------------------
@@ -675,6 +684,27 @@ fn repo_reach(repo: &RepoRecord) -> Reach {
 }
 
 /// Device of the nearest ancestor of `path` that exists and can be inspected.
+/// Whether the directory `path` should be in exists and is evidence of an online volume:
+/// it is the root of a mounted volume (its device differs from its own parent's), or it
+/// holds entries. The empty mount point an unmounted volume leaves behind is neither: it
+/// is a plain empty directory on its parent's device.
+fn parent_is_live(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Ok(meta) = fs::metadata(parent) else {
+        return false;
+    };
+    if !meta.is_dir() {
+        return false;
+    }
+    let mount_root = parent
+        .parent()
+        .and_then(|gp| fs::metadata(gp).ok())
+        .is_some_and(|g| g.dev() != meta.dev());
+    mount_root || fs::read_dir(parent).is_ok_and(|mut entries| entries.next().is_some())
+}
+
 fn nearest_existing_dev(path: &Path) -> Option<u64> {
     let mut dir = path.parent();
     while let Some(d) = dir {

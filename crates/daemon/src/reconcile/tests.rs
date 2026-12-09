@@ -963,6 +963,40 @@ fn after_a_restart_a_sole_child_git_removed_lingers_as_unknown_by_design() {
 }
 
 #[test]
+fn after_a_restart_a_checkout_deleted_on_an_online_other_volume_is_dropped_not_offline() {
+    // #289: the checkout lives on a mounted volume that is not the repository's own
+    // (think the system temp directory next to a repository elsewhere). After a restart
+    // nothing remembers its device, so the old rule read "other device" as "offline".
+    // The mounted volume is online, so a deleted checkout there is gone.
+    for sole_child in [false, true] {
+        let sb = Sandbox::new();
+        let Some(img) = image_or_skip(&sb, "mnt5") else {
+            return;
+        };
+        let mut reg = sb.registry();
+        let main = sb.repo("proj");
+        let wt = sb.linked_at(&main, &img.mount.join("wt"), "tmpco");
+        if !sole_child {
+            std::fs::write(img.mount.join("other.txt"), "x").unwrap();
+        }
+        let repo = sb.enroll(&mut reg, &main);
+        sb.run(&main, &["worktree", "remove", wt.to_str().unwrap()]);
+        let restarted = sb.reconciler(); // no device memory
+        let report = restarted.reconcile_all(&mut reg).unwrap();
+        let o = outcome(&report, &repo);
+        assert_eq!(
+            o.removed.len(),
+            1,
+            "sole_child={sole_child}: the volume is online, the row is gone: {o:?}"
+        );
+        assert!(
+            row_at(&reg, &repo, &wt).is_none(),
+            "sole_child={sole_child}"
+        );
+    }
+}
+
+#[test]
 fn a_repository_on_an_unmounted_volume_is_volume_offline_and_comes_back() {
     let sb = Sandbox::new();
     let Some(mut img) = image_or_skip(&sb, "mnt2") else {
