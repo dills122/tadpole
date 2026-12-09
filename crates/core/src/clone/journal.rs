@@ -570,6 +570,13 @@ pub(crate) fn full_sync(f: &File, kind: &'static str) -> io::Result<()> {
     }
 }
 
+/// Flushes the directory `dir` itself (the names inside it) to stable storage, with the
+/// same `F_FULLFSYNC` the journal uses. `create_dir_all` alone does not make a new
+/// directory's name survive power loss: the directory that holds it must be flushed.
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    full_sync(&File::open(dir)?, "dir")
+}
+
 /// Flushes the directory that holds `path`, so the name survives power loss.
 fn sync_parent(path: &Path, kind: &'static str) -> io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));

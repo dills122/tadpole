@@ -1900,6 +1900,41 @@ mod tests {
     }
 
     #[test]
+    fn a_repository_with_only_removal_journal_lines_recovers_as_nothing_to_do() {
+        // The daemon creates `<common>/tadpole` for its removal journal (`removals.log`),
+        // so the "no state directory" shortcut no longer applies to such a repository.
+        // Recovery must still find nothing, change nothing and leave the file alone.
+        let fx = Fx::new("s8-removals-only");
+        let ctx = Ctx::of(&fx);
+        let b = ctx.backend(Publication::InPlace);
+        let dir = state_dir(&ctx.common());
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("removals.log");
+        std::fs::write(
+            &log,
+            "op-1\tremove\tintent\nop-1\tremove\tdone\nop-2\tforce-remove\tintent\n",
+        )
+        .unwrap();
+        let before = std::fs::read(&log).unwrap();
+        for _ in 0..2 {
+            let r = b.recover_repo(&ctx.repo()).unwrap();
+            assert!(r.handled.is_empty(), "{r:?}");
+            assert_eq!(r.report, RecoveryReport::default(), "{r:?}");
+        }
+        assert!(b.settle_unfinished(&ctx.repo()).unwrap().is_none());
+        assert_eq!(
+            std::fs::read(&log).unwrap(),
+            before,
+            "the removal journal is untouched"
+        );
+        assert!(
+            !dir.join("journal.log").exists(),
+            "no creation journal appears"
+        );
+        assert_eq!(ctx.listed().len(), 1, "the repository is as it was");
+    }
+
+    #[test]
     fn git_worktree_remove_outside_the_service_leaves_nothing_to_recover() {
         // Review focus 4: removal by plain Git while a creation is unfinished.
         for mode in [Publication::InPlace, Publication::Hidden] {
