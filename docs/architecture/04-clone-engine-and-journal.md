@@ -24,7 +24,7 @@ All in `crates/core/src/`:
 | `clone/idle.rs`, `clone/reshare.rs` | idle detector and reversible re-share (built, dormant, see below) |
 | `git/` | typed wrappers over the pinned Git (`Git`, `launcher`, `worktree`, `status`, `attr`, `config`, `rev`, `tree`) |
 
-Tests: `clone/backend/tests.rs`, `clone/recovery.rs` kill matrix, `clone/reshare/tests.rs`, `crates/git-shim/tests/clone_create.rs`, and the conformance parity tests (piece 13, later PR).
+Tests: `clone/backend/tests.rs`, `clone/recovery.rs` kill matrix, `clone/reshare/tests.rs`, `crates/git-shim/tests/clone_create.rs`, and the conformance parity tests ([piece 13](13-testing-and-ci.md)).
 
 ## Technology and patterns
 
@@ -130,7 +130,7 @@ stateDiagram-v2
   NeedsAttention --> Recovering: person resolves it
 ```
 
-*View coverage while an operation is unfinished is `Pending(OperationInProgress)`; a finished one is `Managed` (piece 07, later PR).*
+*View coverage while an operation is unfinished is `Pending(OperationInProgress)`; a finished one is `Managed` ([piece 07](07-reconcile-coverage-and-looks.md)).*
 
 ## Recovery
 
@@ -154,7 +154,7 @@ Rules (from `recovery.rs`):
 
 ## Other operations on a view
 
-- **`inspect`** reports `ViewReport { coverage, shared_bytes, private_bytes, unmeasurable }` for tracked regular files against the same path in the other worktrees; ignored and untracked files are not counted here (space accounting for those is piece 08, later PR). Files whose extents cannot be mapped are in the `unmeasurable` slot only, never in another number.
+- **`inspect`** reports `ViewReport { coverage, shared_bytes, private_bytes, unmeasurable }` for tracked regular files against the same path in the other worktrees; ignored and untracked files are not counted here (space accounting for those is [piece 08](08-space-cleanup-removal.md)). Files whose extents cannot be mapped are in the `unmeasurable` slot only, never in another number.
 - **`estimate_reclaim`**: private bytes, "bytes the volume would regain if this view were removed now", never a promise.
 - **`release`**: clones are ordinary files, so nothing moves. It journals `release Intent`, removes the managed marker, verifies `HEAD` is readable, journals `release Done`. The worktree stays registered.
 - **Re-share** (`reshare.rs`, `idle.rs`): a reversible swap turning a private duplicate back into a clone, using the strict idle detector (libproc scan of working directories, open files, writable mappings; `Unknown` never means yes), `renameatx_np(RENAME_SWAP)`, a grace period and a final holder scan; a conflict keeps both copies: the newer one stays at the path and the other is kept beside nothing the worktree can see, under `<common>/tadpole/conflicts/<op>/<idx>-<name>` (the module comment of `reshare.rs` still names `<name>.tadpole-conflict-<op>-<n>`; the code does not produce that name, so the comment is stale). It is built and tested, but **no shipped program calls it** (only `crates/core`, `crates/conformance` and `crates/git-shim/tests` reference it). The trait method `reshare` does call the real engine (`reshare_many`); the module comment at the top of `clone/backend.rs` that says it "declines until item 1.10" is stale. The owner's decision of 2026-12-06 was that adopting existing worktrees is unavailable while re-share is off. See the note in piece 07 on the daemon's detect-and-report `adopt` module.
