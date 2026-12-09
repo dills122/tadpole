@@ -17,6 +17,7 @@ mod steps_files;
 mod steps_service;
 #[cfg(test)]
 mod tests;
+pub(crate) mod upgrade;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,7 @@ pub use enrol::{Enroller, RealEnroller};
 use manifest::Manifest;
 pub use preflight::{RealHost, SetupHost};
 pub use steps_service::RealServices;
+pub use upgrade::{RealUpgrader, Upgrader};
 
 /// What the user asked for on the command line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -58,6 +60,8 @@ pub struct Flags {
     pub repos: Vec<String>,
     /// Run the throwaway self-test.
     pub self_test: bool,
+    /// Put the previous version back (`--rollback`).
+    pub rollback: bool,
 }
 
 /// What is wrong, and what to do about it, in plain words.
@@ -118,6 +122,8 @@ pub trait Services {
     fn stop_service(&self) -> Result<(), String>;
     #[allow(dead_code)]
     fn uninstall_app_login(&self) -> Result<(), String>;
+    /// Ask the app to quit, only when it is running (never starts it).
+    fn quit_app(&self, app: &Path) -> Result<(), String>;
 }
 
 /// Everything a step may look at or change.
@@ -127,6 +133,7 @@ pub struct Ctx<'a> {
     pub host: &'a dyn SetupHost,
     pub services: &'a dyn Services,
     pub enroller: &'a dyn Enroller,
+    pub upgrader: &'a dyn Upgrader,
     pub flags: Flags,
     /// The folder setup was started in.
     pub cwd: Option<PathBuf>,
@@ -147,6 +154,7 @@ impl<'a> Ctx<'a> {
         host: &'a RealHost,
         services: &'a dyn Services,
         enroller: &'a dyn Enroller,
+        upgrader: &'a dyn Upgrader,
         flags: Flags,
     ) -> Ctx<'a> {
         let now = SystemTime::now();
@@ -158,6 +166,7 @@ impl<'a> Ctx<'a> {
             host,
             services,
             enroller,
+            upgrader,
             flags,
             cwd: std::env::current_dir().ok(),
             exe_dir: std::env::current_exe()
@@ -291,11 +300,13 @@ fn steps() -> Vec<Box<dyn Step>> {
     vec![
         Box::new(preflight::Preflight),
         Box::new(ManifestStep),
+        Box::new(upgrade::UpgradePrep),
         Box::new(steps_files::Binaries),
         Box::new(steps_files::Shim),
         Box::new(path_line::PathLine),
         Box::new(steps_service::ServiceLogin),
         Box::new(steps_service::ServiceNow),
+        Box::new(upgrade::UpgradeVerify),
         Box::new(enrol::Enrol),
         Box::new(enrol::SelfTest),
         Box::new(steps_service::AppPath),
@@ -356,6 +367,9 @@ pub fn run(
     interactive: bool,
     ask: &mut dyn FnMut(&str) -> Result<bool, CliError>,
 ) -> Result<Output, CliError> {
+    if ctx.flags.rollback {
+        return upgrade::rollback(ctx, opts.yes, opts.dry_run, interactive, ask);
+    }
     run_steps(&steps(), ctx, opts, interactive, ask)
 }
 

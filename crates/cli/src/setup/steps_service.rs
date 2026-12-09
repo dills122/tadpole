@@ -130,6 +130,25 @@ impl Services for RealServices<'_> {
     fn uninstall_app_login(&self) -> Result<(), String> {
         text(app_login::uninstall_login(self.env))
     }
+    fn quit_app(&self, app: &Path) -> Result<(), String> {
+        let Some(home) = self.env.home.as_deref() else {
+            return Ok(());
+        };
+        // Only a running app is asked to quit: telling a closed app to quit could open it.
+        if !crate::restart::app_running(home, app) {
+            return Ok(());
+        }
+        let script = format!("tell application \"{}\" to quit", app.display());
+        let out = std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .output()
+            .map_err(|e| format!("cannot ask the app to quit: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
 }
 
 // ---- service-login --------------------------------------------------------------------------
@@ -150,6 +169,14 @@ impl Step for ServiceLogin {
                 "Run setup from a normal terminal.",
             ));
         };
+        let recorded = ctx.manifest.agents.iter().any(|a| a.label == SERVICE_LABEL);
+        if recorded && super::upgrade::upgrade_pending(ctx) {
+            // The upgrade stops the service and with it the agent: load it again afterwards.
+            return Check::Todo(format!(
+                "load the service agent again after the upgrade, running {}",
+                ctx.tilde(&daemon)
+            ));
+        }
         if ctx.services.agent_runs(&daemon) {
             return Check::Done(format!(
                 "the service agent is loaded and runs {}",
@@ -167,6 +194,11 @@ impl Step for ServiceLogin {
         ))
     }
     fn consent(&self, ctx: &Ctx<'_>) -> Consent {
+        // The user chose this agent on an earlier run (it is in the record): reloading it after
+        // an upgrade is not a new choice.
+        if ctx.manifest.agents.iter().any(|a| a.label == SERVICE_LABEL) {
+            return Consent::Default;
+        }
         let daemon = daemon_path(ctx).map(|d| ctx.tilde(&d)).unwrap_or_default();
         Consent::Own {
             granted: ctx.flags.login_service,
@@ -236,7 +268,10 @@ impl Step for ServiceNow {
         if ctx.flags.no_service {
             return Check::Skip("left out by --no-service".into());
         }
-        if ctx.services.answers() {
+        if super::upgrade::upgrade_pending(ctx) {
+            // The upgrade stops the service first; this starts the new one.
+            Check::Todo("start the service again with the new version".into())
+        } else if ctx.services.answers() {
             Check::Done("the service answers".into())
         } else {
             Check::Todo(

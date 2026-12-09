@@ -6,6 +6,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use super::enrol::{self, RepoFacts, SelfTestService};
 use super::manifest::{rfc3339_utc, AgentEntry, FileEntry, Manifest, PathLine};
+use super::upgrade::{self, Snapshot, Upgrader};
 use super::*;
 
 // ---- sha256: the FIPS 180-4 / NIST vectors ------------------------------------------------
@@ -129,6 +130,17 @@ struct Fake {
     agent: RefCell<Option<PathBuf>>,
     app_login: RefCell<Option<PathBuf>>,
     calls: RefCell<Vec<String>>,
+    // The upgrade checks (the `Upgrader` side of this fake).
+    freeze: RefCell<Vec<String>>,
+    snapshot: RefCell<Option<Snapshot>>,
+    /// What the service reports once it has been stopped and started again (the new version).
+    snapshot_after_stop: RefCell<Option<Snapshot>>,
+    doctor_failing: RefCell<Vec<String>>,
+    /// Make the next `start_plain` fail (the old programs refusing a newer state).
+    fail_next_start: Cell<bool>,
+    /// A file to read at the moment the service is stopped (proves what is still in place then).
+    watch: RefCell<Option<PathBuf>>,
+    seen_at_stop: RefCell<Option<Vec<u8>>>,
     // Repositories, as the enrol steps see them (the `Enroller` side of this fake).
     repos: RefCell<Vec<RepoFacts>>,
     enrolled: RefCell<Vec<PathBuf>>,
@@ -152,6 +164,13 @@ impl Fake {
             agent: RefCell::new(None),
             app_login: RefCell::new(None),
             calls: RefCell::new(Vec::new()),
+            freeze: RefCell::new(Vec::new()),
+            snapshot: RefCell::new(None),
+            snapshot_after_stop: RefCell::new(None),
+            doctor_failing: RefCell::new(Vec::new()),
+            fail_next_start: Cell::new(false),
+            watch: RefCell::new(None),
+            seen_at_stop: RefCell::new(None),
             repos: RefCell::new(Vec::new()),
             enrolled: RefCell::new(Vec::new()),
             service_up: Cell::new(true),
@@ -186,6 +205,18 @@ impl SetupHost for Fake {
     }
 }
 
+impl Upgrader for Fake {
+    fn freeze_problems(&self) -> Vec<String> {
+        self.freeze.borrow().clone()
+    }
+    fn snapshot(&self) -> Option<Snapshot> {
+        self.snapshot.borrow().clone()
+    }
+    fn doctor_failures(&self) -> Vec<String> {
+        self.doctor_failing.borrow().clone()
+    }
+}
+
 impl Services for Fake {
     fn answers(&self) -> bool {
         self.answers.get()
@@ -214,6 +245,9 @@ impl Services for Fake {
         self.calls
             .borrow_mut()
             .push(format!("start_plain {}", daemon.display()));
+        if self.fail_next_start.replace(false) {
+            return Err("the registry is newer than this version".into());
+        }
         self.answers.set(true);
         Ok(())
     }
@@ -234,12 +268,24 @@ impl Services for Fake {
     }
     fn stop_service(&self) -> Result<(), String> {
         self.calls.borrow_mut().push("stop_service".into());
+        if let Some(p) = self.watch.borrow().as_ref() {
+            *self.seen_at_stop.borrow_mut() = std::fs::read(p).ok();
+        }
+        if let Some(snap) = self.snapshot_after_stop.borrow_mut().take() {
+            *self.snapshot.borrow_mut() = Some(snap);
+        }
         self.answers.set(false);
         Ok(())
     }
     fn uninstall_app_login(&self) -> Result<(), String> {
         self.calls.borrow_mut().push("uninstall_app_login".into());
         *self.app_login.borrow_mut() = None;
+        Ok(())
+    }
+    fn quit_app(&self, app: &Path) -> Result<(), String> {
+        self.calls
+            .borrow_mut()
+            .push(format!("quit_app {}", app.display()));
         Ok(())
     }
 }
@@ -355,6 +401,7 @@ fn ctx<'a>(s: &Scratch, host: &'a Fake) -> Ctx<'a> {
         host,
         services: host,
         enroller: host,
+        upgrader: host,
         flags: Flags::default(),
         cwd: None,
         exe_dir: Some(s.src.path().to_path_buf()),
@@ -2009,4 +2056,390 @@ fn standing_in_a_repository_on_another_kind_of_disk_does_not_block_the_install()
     c.flags.repos = vec![root.display().to_string()];
     let out = setup_run(&mut c, yes());
     assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+}
+
+// ---- upgrade and rollback (#340) -------------------------------------------------------------------
+
+/// Run setup as version `v`, with `src` as the folder the programs come from.
+fn run_as(s: &Scratch, host: &Fake, v: &'static str, flags: Flags, opts: Options) -> Output {
+    let mut c = ctx(s, host);
+    c.version = v;
+    c.flags = flags;
+    setup_run(&mut c, opts)
+}
+
+/// A new build in the source folder: different bytes, same names.
+fn new_build(s: &Scratch, tag: &str) {
+    for name in ["tadpole", "tadpoled", "tadpole-git-shim"] {
+        executable(
+            &s.src.path().join(name),
+            &format!("#!/bin/sh\n# {name} {tag}\n"),
+        );
+    }
+}
+
+fn state_dir_of(s: &Scratch) -> PathBuf {
+    s.home.path().join("Library/Application Support/Tadpole")
+}
+
+fn put_state(s: &Scratch) {
+    let dir = state_dir_of(s);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("registry.db"), "registry v1").unwrap();
+    std::fs::write(dir.join("installed_at"), "2026-12-01T00:00:00Z").unwrap();
+    std::fs::write(dir.join("tadpole.sock"), "").unwrap();
+    std::fs::write(dir.join("tadpoled.pid"), "1234").unwrap();
+}
+
+fn snap(repos: u64, worktrees: u64) -> Snapshot {
+    Snapshot {
+        repos: Some(repos),
+        worktrees: Some(worktrees),
+        installed_at: Some("2026-12-01T00:00:00Z".into()),
+        markers: [("/r/.git/tadpole/enabled".to_string(), "aa".to_string())].into(),
+    }
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+fn bytes(p: &Path) -> Vec<u8> {
+    std::fs::read(p).unwrap()
+}
+
+#[test]
+fn an_upgrade_stops_the_service_keeps_one_previous_version_replaces_and_verifies() {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    *host.snapshot.borrow_mut() = Some(snap(2, 7));
+    assert_eq!(
+        run_as(&s, &host, "1.2.3", Flags::default(), yes()).code,
+        exit::OK
+    );
+    let tad = s.home.path().join(".tadpole");
+    let old_tadpole = bytes(&tad.join("bin/tadpole"));
+    let old_shim = bytes(&tad.join("shimbin/git"));
+    let old_conf = bytes(&tad.join("shimbin/git-shim.conf"));
+    assert!(host.answers.get(), "the first install started the service");
+    host.calls.borrow_mut().clear();
+
+    new_build(&s, "v2");
+    *host.watch.borrow_mut() = Some(tad.join("bin/tadpole"));
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(
+        host.seen_at_stop.borrow().as_deref(),
+        Some(&old_tadpole[..]),
+        "the service is stopped BEFORE the programs are replaced"
+    );
+    assert_eq!(status_of(&out, "upgrade-prep"), "done", "{}", out.text);
+    assert_eq!(status_of(&out, "upgrade-verify"), "done", "{}", out.text);
+    // Stopped BEFORE anything was replaced, started after.
+    let calls = host.calls.borrow().clone();
+    let stop = calls
+        .iter()
+        .position(|c| c == "stop_service")
+        .expect("stopped");
+    let start = calls
+        .iter()
+        .position(|c| c.starts_with("start_plain"))
+        .expect("started");
+    assert!(stop < start, "{calls:?}");
+    // The old version is kept whole: programs, shim, config, and a copy of the state files.
+    let prev = tad.join("previous/1.2.3");
+    assert_eq!(bytes(&prev.join("bin/tadpole")), old_tadpole);
+    assert_eq!(bytes(&prev.join("shimbin/git")), old_shim);
+    assert_eq!(bytes(&prev.join("shimbin/git-shim.conf")), old_conf);
+    assert_eq!(bytes(&prev.join("state/registry.db")), b"registry v1");
+    assert!(!prev.join("state/tadpole.sock").exists() && !prev.join("state/tadpoled.pid").exists());
+    // The new programs are in place, the pinned Git is the same, the state is untouched.
+    assert_ne!(bytes(&tad.join("bin/tadpole")), old_tadpole);
+    assert_eq!(
+        bytes(&tad.join("shimbin/git-shim.conf")),
+        old_conf,
+        "the pin was kept"
+    );
+    assert_eq!(bytes(&state_dir_of(&s).join("registry.db")), b"registry v1");
+    assert_eq!(
+        bytes(&state_dir_of(&s).join("installed_at")),
+        b"2026-12-01T00:00:00Z"
+    );
+    let m = Manifest::load(&tad.join("install.json")).unwrap().unwrap();
+    assert_eq!(m.version, "1.3.0");
+    // Everything that was recorded matches what is on disk.
+    for f in &m.files {
+        assert_eq!(sha_file(Path::new(&f.path)), f.sha256, "{}", f.path);
+    }
+}
+
+#[test]
+fn a_later_upgrade_keeps_only_one_previous_version() {
+    let s = scratch();
+    let host = Fake::good();
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    new_build(&s, "v3");
+    let out = run_as(&s, &host, "1.4.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    let kept = names_in(&s.home.path().join(".tadpole/previous"));
+    assert_eq!(kept, ["1.3.0"], "only the version just replaced is kept");
+}
+
+#[test]
+fn programs_that_are_the_same_are_not_an_upgrade() {
+    let s = scratch();
+    let host = Fake::good();
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let again = run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    assert_eq!(status_of(&again, "upgrade-prep"), "ok");
+    assert_eq!(status_of(&again, "upgrade-verify"), "ok");
+    assert!(!s.home.path().join(".tadpole/previous").exists());
+    assert!(again.text.contains("Nothing to do"), "{}", again.text);
+}
+
+#[test]
+fn an_upgrade_is_refused_before_anything_is_stopped_while_a_creation_is_unfinished() {
+    let s = scratch();
+    let host = Fake::good();
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    host.calls.borrow_mut().clear();
+    new_build(&s, "v2");
+    *host.freeze.borrow_mut() = vec!["a worktree creation in acme did not finish".into()];
+    let before = bytes(&s.home.path().join(".tadpole/bin/tadpole"));
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert!(
+        out.text.contains("did not finish") && out.text.contains("Nothing was changed"),
+        "{}",
+        out.text
+    );
+    assert!(
+        host.calls.borrow().is_empty(),
+        "nothing was stopped: {:?}",
+        host.calls.borrow()
+    );
+    assert_eq!(bytes(&s.home.path().join(".tadpole/bin/tadpole")), before);
+    assert!(!s.home.path().join(".tadpole/previous").exists());
+}
+
+#[test]
+fn a_failed_check_stops_with_the_rollback_command_and_rollback_puts_the_old_version_back() {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    *host.snapshot.borrow_mut() = Some(snap(2, 7));
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let tad = s.home.path().join(".tadpole");
+    let old_tadpole = bytes(&tad.join("bin/tadpole"));
+    let old_shim = bytes(&tad.join("shimbin/git"));
+    new_build(&s, "v2");
+    // After the upgrade the new service sees one worktree fewer than before.
+    *host.snapshot_after_stop.borrow_mut() = Some(snap(2, 6));
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+    assert!(
+        out.text.contains("tadpole setup --rollback"),
+        "{}",
+        out.text
+    );
+    assert!(
+        out.text.contains("number of worktrees was 7 and is now 6"),
+        "{}",
+        out.text
+    );
+    assert_eq!(status_of(&out, "upgrade-verify"), "failed");
+    let m = Manifest::load(&tad.join("install.json")).unwrap().unwrap();
+    assert_eq!(
+        m.version, "1.2.3",
+        "an unverified upgrade is not recorded as done"
+    );
+
+    // The way back.
+    host.calls.borrow_mut().clear();
+    let mut c = ctx(&s, &host);
+    c.version = "1.3.0";
+    c.flags.rollback = true;
+    let back = setup_run(&mut c, yes());
+    assert_eq!(back.code, exit::OK, "{}", back.text);
+    assert!(
+        back.text.contains("Rolled back to version 1.2.3"),
+        "{}",
+        back.text
+    );
+    assert_eq!(bytes(&tad.join("bin/tadpole")), old_tadpole);
+    assert_eq!(bytes(&tad.join("shimbin/git")), old_shim);
+    let calls = host.calls.borrow().clone();
+    assert!(
+        calls.iter().any(|c| c == "stop_service")
+            && calls.iter().any(|c| c.starts_with("start_plain")),
+        "{calls:?}"
+    );
+    let m = Manifest::load(&tad.join("install.json")).unwrap().unwrap();
+    assert_eq!(m.version, "1.2.3");
+    for f in &m.files {
+        assert_eq!(sha_file(Path::new(&f.path)), f.sha256, "{}", f.path);
+    }
+    assert!(host.answers.get());
+}
+
+#[test]
+fn a_doctor_failure_after_the_upgrade_stops_it_too() {
+    let s = scratch();
+    let host = Fake::good();
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    *host.doctor_failing.borrow_mut() = vec!["registry: cannot be read".into()];
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::FAILURE);
+    assert!(
+        out.text.contains("registry: cannot be read") && out.text.contains("--rollback"),
+        "{}",
+        out.text
+    );
+}
+
+#[test]
+fn rollback_puts_the_saved_state_back_only_when_the_old_version_cannot_start_without_it() {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    // The new service migrated the registry; the old programs refuse it.
+    std::fs::write(
+        state_dir_of(&s).join("registry.db"),
+        "registry v2 (migrated)",
+    )
+    .unwrap();
+    host.fail_next_start.set(true);
+    let mut c = ctx(&s, &host);
+    c.flags.rollback = true;
+    let back = setup_run(&mut c, yes());
+    assert_eq!(back.code, exit::OK, "{}", back.text);
+    assert!(
+        back.text.contains("saved state was put back"),
+        "{}",
+        back.text
+    );
+    assert_eq!(bytes(&state_dir_of(&s).join("registry.db")), b"registry v1");
+
+    // When the old programs start fine, the state is left as it is.
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    std::fs::write(
+        state_dir_of(&s).join("registry.db"),
+        "registry v2 (migrated)",
+    )
+    .unwrap();
+    let mut c = ctx(&s, &host);
+    c.flags.rollback = true;
+    let back = setup_run(&mut c, yes());
+    assert!(
+        !back.text.contains("saved state was put back"),
+        "{}",
+        back.text
+    );
+    assert_eq!(
+        bytes(&state_dir_of(&s).join("registry.db")),
+        b"registry v2 (migrated)"
+    );
+}
+
+#[test]
+fn rollback_without_a_previous_version_or_without_consent_changes_nothing() {
+    let s = scratch();
+    let host = Fake::good();
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let mut c = ctx(&s, &host);
+    c.flags.rollback = true;
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert!(out.text.contains("no previous version"), "{}", out.text);
+
+    new_build(&s, "v2");
+    run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    let tad = s.home.path().join(".tadpole");
+    let now = bytes(&tad.join("bin/tadpole"));
+    host.calls.borrow_mut().clear();
+    // A dry run, or no terminal and no --yes: nothing happens.
+    let mut c = ctx(&s, &host);
+    c.flags.rollback = true;
+    let dry = run(
+        &mut c,
+        Options {
+            dry_run: true,
+            yes: false,
+        },
+        false,
+        &mut no_questions(),
+    )
+    .unwrap();
+    assert!(
+        dry.text.contains("Roll back to version 1.2.3") && dry.text.contains("Nothing was changed"),
+        "{}",
+        dry.text
+    );
+    let err = run(&mut c, Options::default(), false, &mut no_questions()).unwrap_err();
+    assert!(matches!(err, CliError::Usage(m) if m.contains("--yes")));
+    assert_eq!(bytes(&tad.join("bin/tadpole")), now);
+    assert!(host.calls.borrow().is_empty());
+}
+
+#[test]
+fn the_login_agent_chosen_earlier_is_reloaded_after_an_upgrade_without_asking_again() {
+    let s = scratch();
+    let host = Fake::good();
+    let flags = Flags {
+        login_service: true,
+        ..Flags::default()
+    };
+    run_as(&s, &host, "1.2.3", flags, yes());
+    assert!(host.agent_runs(&s.home.path().join(".tadpole/bin/tadpoled")));
+    // The upgrade's stop unloads the agent; the next run, without the flag, loads it again.
+    *host.agent.borrow_mut() = None;
+    new_build(&s, "v2");
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(status_of(&out, "service-login"), "done", "{}", out.text);
+    assert!(host.agent_runs(&s.home.path().join(".tadpole/bin/tadpoled")));
+}
+
+#[test]
+fn doctor_says_when_the_installed_programs_differ_from_the_ones_in_the_app() {
+    let home = tempfile::tempdir().unwrap();
+    let app = home.path().join("Applications/Tadpole.app");
+    let helpers = app.join("Contents/Helpers");
+    std::fs::create_dir_all(&helpers).unwrap();
+    std::fs::create_dir_all(home.path().join(".tadpole/bin")).unwrap();
+    for name in ["tadpole", "tadpoled"] {
+        std::fs::write(helpers.join(name), "new").unwrap();
+        std::fs::write(home.path().join(".tadpole/bin").join(name), "old").unwrap();
+    }
+    // No record: nothing to compare.
+    assert_eq!(upgrade::programs_differ(home.path()), None);
+    let mut m = Manifest::new("1.0.0", UNIX_EPOCH);
+    m.app_path = Some(app.display().to_string());
+    m.save(&home.path().join(".tadpole/install.json")).unwrap();
+    let line = upgrade::programs_differ(home.path()).expect("they differ");
+    assert!(
+        line.contains("tadpole and tadpoled") && line.contains("Fix: run"),
+        "{line}"
+    );
+    assert!(line.contains(&helpers.display().to_string()), "{line}");
+    // Equal: no line.
+    for name in ["tadpole", "tadpoled"] {
+        std::fs::write(home.path().join(".tadpole/bin").join(name), "new").unwrap();
+    }
+    assert_eq!(upgrade::programs_differ(home.path()), None);
 }

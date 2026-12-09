@@ -38,6 +38,8 @@ target tadpole-cli test:setup_path_line fast
 
 target tadpole-cli test:setup_steps fast
 
+target tadpole-cli test:setup_upgrade fast
+
 target tadpole-cli test:usage fast
 
 target tadpole-cli test:ux1 fast
