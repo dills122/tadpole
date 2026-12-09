@@ -1,0 +1,213 @@
+//! The install manifest, `~/.tadpole/install.json`: what setup did, so uninstall can undo
+//! exactly that and nothing else. Install state owned by the command line; the daemon never
+//! reads it. It lists only what was actually done: a step that failed is never in it.
+
+use std::fs;
+use std::io::Write as _;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{json, Value};
+
+/// The manifest layout this build reads and writes.
+pub const SCHEMA: u64 = 1;
+
+/// One program setup placed, with the checksum it had when placed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEntry {
+    pub path: String,
+    pub sha256: String,
+}
+
+/// The one line setup added to a shell file, kept whole so it can be removed by that exact line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathLine {
+    pub file: String,
+    pub line: String,
+}
+
+/// A launchd agent setup installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentEntry {
+    pub label: String,
+    pub plist: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manifest {
+    pub version: String,
+    pub created_at: String,
+    pub created_by: String,
+    pub files: Vec<FileEntry>,
+    pub path_line: Option<PathLine>,
+    pub agents: Vec<AgentEntry>,
+    pub app_path: Option<String>,
+}
+
+impl Manifest {
+    /// A new, empty record for this version of the command line.
+    pub fn new(version: &str, now: SystemTime) -> Manifest {
+        Manifest {
+            version: version.to_string(),
+            created_at: rfc3339_utc(now),
+            created_by: format!("tadpole setup {version}"),
+            files: Vec::new(),
+            path_line: None,
+            agents: Vec::new(),
+            app_path: None,
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "schema": SCHEMA,
+            "version": self.version,
+            "created_at": self.created_at,
+            "created_by": self.created_by,
+            "files": self.files.iter()
+                .map(|f| json!({"path": f.path, "sha256": f.sha256}))
+                .collect::<Vec<_>>(),
+            "path_line": self.path_line.as_ref()
+                .map(|p| json!({"file": p.file, "line": p.line})),
+            "agents": self.agents.iter()
+                .map(|a| json!({"label": a.label, "plist": a.plist}))
+                .collect::<Vec<_>>(),
+            "app_path": self.app_path,
+        })
+    }
+
+    /// Strict: a file that is not this layout is an error, never a guess.
+    pub fn from_json(text: &str) -> Result<Manifest, String> {
+        let doc: Value =
+            serde_json::from_str(text).map_err(|e| format!("it is not valid JSON ({e})"))?;
+        let schema = doc.get("schema").and_then(Value::as_u64);
+        if schema != Some(SCHEMA) {
+            return Err(match schema {
+                Some(n) if n > SCHEMA => {
+                    format!("it was written by a newer Tadpole (layout {n}; this one reads layout {SCHEMA})")
+                }
+                _ => "it has no known layout number".to_string(),
+            });
+        }
+        let text_field = |key: &str| -> Result<String, String> {
+            doc.get(key)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| format!("it has no `{key}`"))
+        };
+        let list = |key: &str| -> Result<Vec<Value>, String> {
+            doc.get(key)
+                .and_then(Value::as_array)
+                .cloned()
+                .ok_or_else(|| format!("it has no `{key}` list"))
+        };
+        let pair = |v: &Value, a: &str, b: &str, what: &str| -> Result<(String, String), String> {
+            let get = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+            match (get(a), get(b)) {
+                (Some(x), Some(y)) => Ok((x, y)),
+                _ => Err(format!("a {what} entry is incomplete")),
+            }
+        };
+        let files = list("files")?
+            .iter()
+            .map(|v| {
+                pair(v, "path", "sha256", "file").map(|(path, sha256)| FileEntry { path, sha256 })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let agents = list("agents")?
+            .iter()
+            .map(|v| {
+                pair(v, "label", "plist", "agent").map(|(label, plist)| AgentEntry { label, plist })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let path_line = match doc.get("path_line") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let (file, line) = pair(v, "file", "line", "PATH line")?;
+                Some(PathLine { file, line })
+            }
+        };
+        Ok(Manifest {
+            version: text_field("version")?,
+            created_at: text_field("created_at")?,
+            created_by: text_field("created_by")?,
+            files,
+            path_line,
+            agents,
+            app_path: doc
+                .get("app_path")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        })
+    }
+
+    /// Read the manifest at `path`. `Ok(None)` when there is none; `Err` (the reason, in plain
+    /// words) when something is there that is not a manifest this build can read, including a
+    /// link: a manifest is never followed through a link or overwritten.
+    pub fn load(path: &Path) -> Result<Option<Manifest>, String> {
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("it cannot be read ({e})")),
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(
+                    "it is a link to another file, and Tadpole does not follow links here".into(),
+                )
+            }
+            Ok(m) if !m.is_file() => return Err("it is not a regular file".into()),
+            Ok(_) => {}
+        }
+        let text = fs::read_to_string(path).map_err(|e| format!("it cannot be read ({e})"))?;
+        Manifest::from_json(&text).map(Some)
+    }
+
+    /// Write the manifest atomically: a temporary file in the same folder, flushed to disk,
+    /// then renamed over the name. A crash leaves the old manifest or the new one, never half.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let dir = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("the manifest path has no folder"))?;
+        fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!(".install.json.tmp-{}", std::process::id()));
+        let mut body =
+            serde_json::to_string_pretty(&self.to_json()).map_err(std::io::Error::other)?;
+        body.push('\n');
+        let written = (|| {
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&tmp)?;
+            f.write_all(body.as_bytes())?;
+            f.sync_all()?;
+            fs::rename(&tmp, path)
+        })();
+        if written.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        written
+    }
+}
+
+/// `2026-12-09T14:03:07Z` for a moment in time (UTC; days-to-date by the civil calendar rule).
+pub fn rfc3339_utc(t: SystemTime) -> String {
+    let secs = t
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
