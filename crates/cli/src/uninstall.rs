@@ -1,0 +1,890 @@
+//! `tadpole uninstall [--dry-run] [--yes] [--purge]`: undo what `tadpole setup` did, as recorded
+//! in `~/.tadpole/install.json`, and nothing else. A file setup placed is removed only while it
+//! is still byte for byte what setup recorded; anything else is left, and said. It is safe to
+//! stop half way and to run again: each step records its progress in the manifest, and the
+//! manifest itself goes last. It never deletes a repository or a worktree.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+use crate::commands::Output;
+use crate::error::{exit, CliError};
+use crate::setup::manifest::{FileEntry, Manifest};
+use crate::setup::path_line::{self, Removal};
+use crate::setup::sha256;
+use crate::setup::Services;
+
+/// What the user asked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    pub dry_run: bool,
+    pub yes: bool,
+    pub purge: bool,
+}
+
+/// Releases a repository and removes its state folder, while the service is up.
+pub trait Purger {
+    fn release_purge(&self, repo: &Path) -> Result<(), String>;
+}
+
+/// Releases a repository and removes its `tadpole/` folder through the service.
+pub struct RealPurger<'a> {
+    pub client: &'a crate::client::Client,
+}
+
+/// What a `release --purge` answer means. The command can release a repository and still fail
+/// to remove its state folder: that comes back as an answer with a non-zero code, and it is a
+/// failure here, so the repository is reported as skipped and stays in the record.
+fn release_outcome(result: Result<Output, CliError>) -> Result<(), String> {
+    match result {
+        Ok(out) if out.code == exit::OK => Ok(()),
+        Ok(out) => Err(out.text),
+        Err(e) => Err(e.human()),
+    }
+}
+
+impl Purger for RealPurger<'_> {
+    fn release_purge(&self, repo: &Path) -> Result<(), String> {
+        release_outcome(crate::commands::release(
+            self.client,
+            Some(&repo.display().to_string()),
+            true,
+            true,
+            |_| Ok(false),
+        ))
+    }
+}
+
+/// This account and this machine.
+pub struct Env<'a> {
+    pub home: PathBuf,
+    pub services: &'a dyn Services,
+    pub purger: &'a dyn Purger,
+}
+
+const SERVICE_LABEL: &str = crate::launchd::SERVICE_LABEL;
+const APP_LABEL: &str = crate::launchd::APP_LABEL;
+
+/// What one step of uninstall did.
+enum Done {
+    Removed(String),
+    /// Left in place on purpose (it changed, or was never ours), and why.
+    Left(String),
+}
+
+struct Line {
+    id: &'static str,
+    status: &'static str,
+    detail: String,
+}
+
+fn tilde(home: &Path, path: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+fn sha_of(path: &Path) -> Option<String> {
+    fs::read(path).ok().map(|b| sha256::hex(&b))
+}
+
+/// The manifest's files under `dir`.
+fn files_in<'a>(m: &'a Manifest, dir: &Path) -> Vec<&'a FileEntry> {
+    m.files
+        .iter()
+        .filter(|f| Path::new(&f.path).parent() == Some(dir))
+        .collect()
+}
+
+/// Remove the recorded files that are still exactly what setup placed; leave the rest.
+fn remove_placed(env: &Env<'_>, m: &mut Manifest, dir: &Path) -> Result<Done, String> {
+    let entries: Vec<FileEntry> = files_in(m, dir).into_iter().cloned().collect();
+    let (mut removed, mut left) = (0, Vec::new());
+    for f in entries {
+        let path = PathBuf::from(&f.path);
+        match fs::symlink_metadata(&path) {
+            Err(_) => {} // already gone
+            Ok(meta) if meta.is_file() && sha_of(&path).as_deref() == Some(f.sha256.as_str()) => {
+                fs::remove_file(&path)
+                    .map_err(|e| format!("cannot remove {}: {e}", tilde(&env.home, &path)))?;
+                removed += 1;
+            }
+            Ok(_) => left.push(tilde(&env.home, &path)),
+        }
+        m.files.retain(|x| x.path != f.path);
+    }
+    // The folder goes only when nothing else is in it.
+    let _ = fs::remove_dir(dir);
+    if left.is_empty() {
+        Ok(Done::Removed(format!(
+            "removed {removed} file(s) from {}",
+            tilde(&env.home, dir)
+        )))
+    } else {
+        Ok(Done::Left(format!(
+            "removed {removed}; left {} because it is not the file setup placed (changed since, or not ours)",
+            left.join(", ")
+        )))
+    }
+}
+
+fn save(env: &Env<'_>, m: &Manifest) -> Result<(), String> {
+    m.save(&env.home.join(".tadpole/install.json"))
+        .map_err(|e| format!("cannot update ~/.tadpole/install.json: {e}"))
+}
+
+/// What one step does: read the machine, change the manifest, say what happened.
+type Action = Box<dyn Fn(&Env<'_>, &mut Manifest) -> Result<Done, String>>;
+
+/// One planned step: what it is called, a sentence for the dry run, and how to do it.
+struct Planned {
+    id: &'static str,
+    plan: String,
+    run: Action,
+}
+
+fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
+    let mut out: Vec<Planned> = Vec::new();
+    let bin = env.home.join(".tadpole/bin");
+    let shimbin = env.home.join(".tadpole/shimbin");
+
+    if purge && !m.repos.is_empty() {
+        let repos = m.repos.clone();
+        out.push(Planned {
+            id: "repos",
+            plan: format!(
+                "release {} repositor{} setup enrolled and remove {} Tadpole state folder (never your worktrees or the repositories)",
+                repos.len(),
+                if repos.len() == 1 { "y" } else { "ies" },
+                if repos.len() == 1 { "its" } else { "their" },
+            ),
+            run: Box::new(|env, m| {
+                let (mut ok, mut skipped) = (0, Vec::new());
+                for r in m.repos.clone() {
+                    match env.purger.release_purge(Path::new(&r)) {
+                        Ok(()) => {
+                            ok += 1;
+                            m.repos.retain(|x| *x != r);
+                        }
+                        Err(why) => skipped.push(format!("{r}: {}", why.lines().next().unwrap_or(""))),
+                    }
+                }
+                if skipped.is_empty() {
+                    Ok(Done::Removed(format!("released {ok} and removed their state folders")))
+                } else {
+                    Ok(Done::Left(format!(
+                        "released {ok}; skipped (the service refused, or is not running): {}",
+                        skipped.join("; ")
+                    )))
+                }
+            }),
+        });
+    }
+    if let Some(pl) = &m.path_line {
+        let (file, line) = (PathBuf::from(&pl.file), pl.line.clone());
+        out.push(Planned {
+            id: "path-line",
+            plan: format!("remove the one line setup added to {} (only if it is still exactly that line)", tilde(&env.home, &file)),
+            run: Box::new(move |env, m| match path_line::remove_line(&file, &line)? {
+                Removal::Removed => {
+                    m.path_line = None;
+                    Ok(Done::Removed(format!("removed the line from {}", tilde(&env.home, &file))))
+                }
+                Removal::NotFound => {
+                    m.path_line = None;
+                    Ok(Done::Left(format!(
+                        "left {} alone: the line is no longer in it exactly as setup wrote it. If you want it gone, look for `# added by Tadpole` there",
+                        tilde(&env.home, &file)
+                    )))
+                }
+            }),
+        });
+    }
+    let has_app_agent = m.agents.iter().any(|a| a.label == APP_LABEL);
+    if has_app_agent || m.app_path.is_some() {
+        let app = m.app_path.clone();
+        out.push(Planned {
+            id: "app",
+            plan: match (has_app_agent, app.is_some()) {
+                (true, true) => "stop opening the app at login (remove its launchd agent) and quit the app if it is running".into(),
+                (true, false) => "stop opening the app at login (remove its launchd agent)".into(),
+                _ => "quit the app if it is running (setup installed no login agent for it)".into(),
+            },
+            run: Box::new(move |env, m| {
+                // The agent is removed only if setup installed it; the app is asked to quit
+                // whenever setup knows where it is, agent or not.
+                let had_agent = m.agents.iter().any(|a| a.label == APP_LABEL);
+                if had_agent {
+                    env.services.uninstall_app_login()?;
+                    m.agents.retain(|a| a.label != APP_LABEL);
+                }
+                if let Some(app) = &app {
+                    // The app itself stays; it is only asked to quit.
+                    env.services.quit_app(Path::new(app))?;
+                }
+                Ok(Done::Removed(if had_agent {
+                    "removed the app's login agent".into()
+                } else {
+                    "asked the app to quit if it was running".into()
+                }))
+            }),
+        });
+    }
+    if m.agents.iter().any(|a| a.label == SERVICE_LABEL) {
+        out.push(Planned {
+            id: "service-login",
+            plan: "remove the service's launchd agent".into(),
+            run: Box::new(|env, m| {
+                env.services.uninstall_agent()?;
+                m.agents.retain(|a| a.label != SERVICE_LABEL);
+                Ok(Done::Removed("removed the service's login agent".into()))
+            }),
+        });
+    }
+    if env.services.answers() {
+        out.push(Planned {
+            id: "service",
+            plan: "stop the service".into(),
+            run: Box::new(|env, _| {
+                env.services.stop_service()?;
+                Ok(Done::Removed("stopped the service".into()))
+            }),
+        });
+    }
+    if !files_in(m, &shimbin).is_empty() {
+        out.push(Planned {
+            id: "shim",
+            plan: "remove the Git shim and its config from ~/.tadpole/shimbin (only the files setup placed, unchanged)".into(),
+            run: Box::new(move |env, m| remove_placed(env, m, &shimbin)),
+        });
+    }
+    if !files_in(m, &bin).is_empty() {
+        out.push(Planned {
+            id: "binaries",
+            plan: "remove tadpole and tadpoled from ~/.tadpole/bin (only the files setup placed, unchanged)".into(),
+            run: Box::new(move |env, m| remove_placed(env, m, &bin)),
+        });
+    }
+    if purge {
+        out.push(Planned {
+            id: "purge",
+            plan: format!(
+                "remove {} and {} (the registry, `installed_at` and the log)",
+                tilde(&env.home, &purge_dirs(&env.home)[0]),
+                tilde(&env.home, &purge_dirs(&env.home)[1])
+            ),
+            run: Box::new(|env, _| {
+                let mut gone = 0;
+                for d in purge_dirs(&env.home) {
+                    if d.exists() {
+                        fs::remove_dir_all(&d)
+                            .map_err(|e| format!("cannot remove {}: {e}", tilde(&env.home, &d)))?;
+                        gone += 1;
+                    }
+                }
+                Ok(Done::Removed(format!("removed {gone} state folder(s)")))
+            }),
+        });
+    }
+    out.push(Planned {
+        id: "record",
+        plan: "remove ~/.tadpole/install.json, and ~/.tadpole itself if nothing else is in it"
+            .into(),
+        run: Box::new(|env, _| {
+            let dir = env.home.join(".tadpole");
+            // The one previous version that an upgrade keeps is setup's own, and goes with it.
+            let _ = fs::remove_dir_all(dir.join("previous"));
+            // Empty folders left by an interrupted run (never one with something in it).
+            for sub in ["bin", "shimbin"] {
+                let _ = fs::remove_dir(dir.join(sub));
+            }
+            let record = dir.join("install.json");
+            match fs::remove_file(&record) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("cannot remove ~/.tadpole/install.json: {e}")),
+            }
+            Ok(if fs::remove_dir(&dir).is_ok() {
+                Done::Removed("removed ~/.tadpole".into())
+            } else {
+                Done::Left("left ~/.tadpole: something else is in it".into())
+            })
+        }),
+    });
+    out
+}
+
+fn purge_dirs(home: &Path) -> Vec<PathBuf> {
+    vec![
+        home.join("Library/Application Support/Tadpole"),
+        home.join("Library/Logs/Tadpole"),
+    ]
+}
+
+/// What uninstall never removes, so the text can say so.
+fn leaves(home: &Path, purge: bool) -> Vec<String> {
+    let mut v = vec![
+        "your repositories and every worktree (they are ordinary files)".to_string(),
+        "the Tadpole app, wherever you put it".to_string(),
+    ];
+    if purge {
+        v.push("each repository's `.git/tadpole` folder only where `release --purge` refused (it is listed above)".into());
+    } else {
+        v.push(format!(
+            "{}, {} (the registry and the log) and each repository's `.git/tadpole` marker; `tadpole uninstall --purge` removes them",
+            tilde(home, &purge_dirs(home)[0]),
+            tilde(home, &purge_dirs(home)[1])
+        ));
+    }
+    v
+}
+
+pub fn run(
+    env: &Env<'_>,
+    opts: Options,
+    interactive: bool,
+    ask: &mut dyn FnMut(&str) -> Result<bool, CliError>,
+) -> Result<Output, CliError> {
+    let record = env.home.join(".tadpole/install.json");
+    let mut manifest = match Manifest::load(&record) {
+        Ok(Some(m)) => m,
+        Ok(None) => {
+            return Ok(Output::ok(
+                json!({"dry_run": opts.dry_run, "outcome": "nothing_to_do", "steps": []}),
+                "Nothing to uninstall: ~/.tadpole/install.json is not there (setup has not run, or uninstall already finished). Nothing was changed.".into(),
+            ))
+        }
+        Err(why) => {
+            return Ok(Output {
+                json: json!({"dry_run": opts.dry_run, "outcome": "refused", "steps": [], "reason": why}),
+                text: format!(
+                    "Cannot uninstall: ~/.tadpole/install.json is there but unusable: {why}.\nHow to fix: setup will not guess what it placed. Remove Tadpole by hand (the files under ~/.tadpole, and the lines marked `# added by Tadpole`). Nothing was changed."
+                ),
+                code: exit::REFUSED,
+            })
+        }
+    };
+    let planned = plan(env, &manifest, opts.purge);
+    let dirs = purge_dirs(&env.home);
+    let heading = if opts.dry_run {
+        "Tadpole uninstall (dry run: nothing will be changed)"
+    } else {
+        "Tadpole uninstall"
+    };
+    let mut lines: Vec<Line> = planned
+        .iter()
+        .map(|p| Line {
+            id: p.id,
+            status: "would do",
+            detail: p.plan.clone(),
+        })
+        .collect();
+    let left = leaves(&env.home, opts.purge);
+    let render = |lines: &[Line], tail: &str| -> String {
+        let mut t = format!("{heading}\n");
+        for (n, l) in lines.iter().enumerate() {
+            t.push_str(&format!(
+                "  {} {:<13} {:<13} {}\n",
+                n + 1,
+                l.id,
+                l.status,
+                l.detail
+            ));
+        }
+        t.push_str("It leaves, and does not touch:\n");
+        for l in &left {
+            t.push_str(&format!("  - {l}\n"));
+        }
+        t.push_str(tail);
+        t
+    };
+    let doc = |lines: &[Line], outcome: &str, changed: bool| {
+        json!({
+            "dry_run": opts.dry_run, "outcome": outcome, "changed": changed,
+            "steps": lines.iter().enumerate().map(|(n, l)| json!({"n": n + 1, "id": l.id, "status": l.status.replace(' ', "_"), "detail": l.detail})).collect::<Vec<Value>>(),
+            "left": left,
+        })
+    };
+    if opts.dry_run {
+        return Ok(Output::ok(
+            doc(&lines, "would_change", false),
+            render(&lines, "Nothing was changed."),
+        ));
+    }
+
+    if !opts.yes {
+        if !interactive {
+            return Err(CliError::Usage(format!(
+                "{}\nNothing was changed: there is no terminal to ask you, and `--yes` was not given.\nRun `tadpole uninstall` in a terminal, or add `--yes` to go ahead.",
+                render(&lines, "").trim_end()
+            )));
+        }
+        eprintln!("{}", render(&lines, "").trim_end());
+        if !ask("Remove these? [y/N] ")? {
+            return Ok(Output::ok(
+                doc(&lines, "declined", false),
+                render(&lines, "Nothing was changed."),
+            ));
+        }
+        if opts.purge
+            && !ask(&format!(
+                "--purge also deletes {} and {}: the service's registry and log. Your repositories and worktrees stay. Delete them? [y/N] ",
+                tilde(&env.home, &dirs[0]),
+                tilde(&env.home, &dirs[1])
+            ))?
+        {
+            return Ok(Output::ok(doc(&lines, "declined", false), render(&lines, "Nothing was changed.")));
+        }
+    }
+
+    let mut changed = false;
+    for (n, p) in planned.iter().enumerate() {
+        match (p.run)(env, &mut manifest) {
+            Ok(done) => {
+                changed = true;
+                let (status, detail) = match done {
+                    Done::Removed(d) => ("done", d),
+                    Done::Left(d) => ("left", d),
+                };
+                lines[n].status = status;
+                lines[n].detail = detail;
+                // Progress is kept before the next step; the record itself goes last.
+                if p.id != "record" && record.exists() {
+                    if let Err(e) = save(env, &manifest) {
+                        lines[n].status = "FAILED";
+                        lines[n].detail = e;
+                        return Ok(stopped(&lines, n, &render, &doc));
+                    }
+                }
+            }
+            Err(e) => {
+                lines[n].status = "FAILED";
+                lines[n].detail = e;
+                return Ok(stopped(&lines, n, &render, &doc));
+            }
+        }
+    }
+    Ok(Output::ok(
+        doc(&lines, "done", changed),
+        render(&lines, "Tadpole is uninstalled."),
+    ))
+}
+
+fn stopped(
+    lines: &[Line],
+    n: usize,
+    render: &dyn Fn(&[Line], &str) -> String,
+    doc: &dyn Fn(&[Line], &str, bool) -> Value,
+) -> Output {
+    Output {
+        json: doc(lines, "stopped", true),
+        text: render(
+            lines,
+            &format!("STOPPED at step {}. Fix the problem above and run `tadpole uninstall` again: finished steps are kept and skipped.", n + 1),
+        ),
+        code: exit::FAILURE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::setup::manifest::{AgentEntry, PathLine};
+    use std::cell::{Cell, RefCell};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::UNIX_EPOCH;
+
+    #[derive(Default)]
+    struct Fake {
+        calls: RefCell<Vec<String>>,
+        answering: Cell<bool>,
+        refuse: RefCell<Vec<String>>,
+        fail_agent: Cell<bool>,
+    }
+
+    impl Services for Fake {
+        fn answers(&self) -> bool {
+            self.answering.get()
+        }
+        fn manual_running(&self) -> bool {
+            false
+        }
+        fn stop_manual(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn agent_runs(&self, _: &Path) -> bool {
+            false
+        }
+        fn install_agent(&self, _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn start_plain(&self, _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn app_login_installed(&self, _: &Path) -> bool {
+            false
+        }
+        fn install_app_login(&self, _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn uninstall_agent(&self) -> Result<(), String> {
+            self.calls.borrow_mut().push("uninstall_agent".into());
+            if self.fail_agent.get() {
+                return Err("launchd said no".into());
+            }
+            Ok(())
+        }
+        fn stop_service(&self) -> Result<(), String> {
+            self.calls.borrow_mut().push("stop_service".into());
+            self.answering.set(false);
+            Ok(())
+        }
+        fn uninstall_app_login(&self) -> Result<(), String> {
+            self.calls.borrow_mut().push("uninstall_app_login".into());
+            Ok(())
+        }
+        fn quit_app(&self, app: &Path) -> Result<(), String> {
+            self.calls
+                .borrow_mut()
+                .push(format!("quit_app {}", app.display()));
+            Ok(())
+        }
+    }
+
+    impl Purger for Fake {
+        fn release_purge(&self, repo: &Path) -> Result<(), String> {
+            let name = repo.display().to_string();
+            if self.refuse.borrow().contains(&name) {
+                return Err("unfinished operations are still in it".into());
+            }
+            self.calls
+                .borrow_mut()
+                .push(format!("release_purge {name}"));
+            Ok(())
+        }
+    }
+
+    /// A scratch home with setup's files placed and recorded.
+    fn placed(home: &Path) -> Manifest {
+        let mut m = Manifest::new("1.0.0", UNIX_EPOCH);
+        for (rel, body) in [
+            (".tadpole/bin/tadpole", "tadpole"),
+            (".tadpole/bin/tadpoled", "tadpoled"),
+            (".tadpole/shimbin/git", "shim"),
+            (".tadpole/shimbin/git-shim.conf", "real_git = /x"),
+        ] {
+            let p = home.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, body).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+            m.files.push(FileEntry {
+                path: p.display().to_string(),
+                sha256: sha256::hex(body.as_bytes()),
+            });
+        }
+        m.save(&home.join(".tadpole/install.json")).unwrap();
+        m
+    }
+
+    fn go(
+        home: &Path,
+        fake: &Fake,
+        opts: Options,
+        interactive: bool,
+        ask: &mut dyn FnMut(&str) -> Result<bool, CliError>,
+    ) -> Output {
+        let env = Env {
+            home: home.to_path_buf(),
+            services: fake,
+            purger: fake,
+        };
+        run(&env, opts, interactive, ask).unwrap()
+    }
+
+    fn yes() -> Options {
+        Options {
+            yes: true,
+            ..Options::default()
+        }
+    }
+
+    #[test]
+    fn agents_are_removed_the_service_stopped_and_the_app_asked_to_quit_in_the_right_order() {
+        let home = tempfile::tempdir().unwrap();
+        let mut m = placed(home.path());
+        m.agents.push(AgentEntry {
+            label: APP_LABEL.into(),
+            plist: "a".into(),
+        });
+        m.agents.push(AgentEntry {
+            label: SERVICE_LABEL.into(),
+            plist: "b".into(),
+        });
+        m.app_path = Some("/Applications/Tadpole.app".into());
+        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        let fake = Fake::default();
+        fake.answering.set(true);
+        let out = go(home.path(), &fake, yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert_eq!(
+            *fake.calls.borrow(),
+            [
+                "uninstall_app_login",
+                "quit_app /Applications/Tadpole.app",
+                "uninstall_agent",
+                "stop_service"
+            ]
+        );
+        assert!(!home.path().join(".tadpole").exists());
+    }
+
+    #[test]
+    fn a_login_agent_setup_did_not_install_is_never_removed() {
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path()); // no agents recorded
+        let fake = Fake::default();
+        let out = go(home.path(), &fake, yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK);
+        assert!(fake.calls.borrow().is_empty(), "{:?}", fake.calls.borrow());
+    }
+
+    #[test]
+    fn a_failure_stops_the_run_keeps_the_record_and_a_second_run_finishes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut m = placed(home.path());
+        m.agents.push(AgentEntry {
+            label: SERVICE_LABEL.into(),
+            plist: "b".into(),
+        });
+        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        let fake = Fake::default();
+        fake.fail_agent.set(true);
+        let out = go(home.path(), &fake, yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+        assert!(
+            out.text.contains("STOPPED at step 1") && out.text.contains("launchd said no"),
+            "{}",
+            out.text
+        );
+        // Nothing after the failed step ran, and the record is still there.
+        assert!(home.path().join(".tadpole/bin/tadpole").exists());
+        assert!(home.path().join(".tadpole/install.json").exists());
+        // Next time it works.
+        fake.fail_agent.set(false);
+        let out = go(home.path(), &fake, yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert!(!home.path().join(".tadpole").exists());
+    }
+
+    #[test]
+    fn a_half_finished_uninstall_is_continued_from_the_record() {
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        // A first run got as far as removing the shim files (and updating the record).
+        let mut m = Manifest::load(&home.path().join(".tadpole/install.json"))
+            .unwrap()
+            .unwrap();
+        for name in ["git", "git-shim.conf"] {
+            fs::remove_file(home.path().join(".tadpole/shimbin").join(name)).unwrap();
+        }
+        m.files.retain(|f| !f.path.contains("shimbin"));
+        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert!(
+            !out.text.contains("shim "),
+            "no shim step is planned again: {}",
+            out.text
+        );
+        assert!(!home.path().join(".tadpole").exists());
+    }
+
+    #[test]
+    fn purge_releases_the_repositories_setup_enrolled_and_lists_the_ones_that_refuse() {
+        let home = tempfile::tempdir().unwrap();
+        let mut m = placed(home.path());
+        m.repos = vec!["/r/one".into(), "/r/two".into()];
+        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        let support = home.path().join("Library/Application Support/Tadpole");
+        fs::create_dir_all(&support).unwrap();
+        fs::write(support.join("registry.db"), "x").unwrap();
+        let fake = Fake::default();
+        fake.refuse.borrow_mut().push("/r/two".into());
+        let out = go(
+            home.path(),
+            &fake,
+            Options {
+                purge: true,
+                yes: true,
+                ..Options::default()
+            },
+            false,
+            &mut |q| panic!("asked: {q}"),
+        );
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert_eq!(*fake.calls.borrow(), ["release_purge /r/one"]);
+        assert!(
+            out.text.contains("/r/two") && out.text.contains("skipped"),
+            "{}",
+            out.text
+        );
+        assert!(!support.exists(), "the state folders go with --purge");
+        // Without --purge no repository is released at all.
+        let home = tempfile::tempdir().unwrap();
+        let mut m = placed(home.path());
+        m.repos = vec!["/r/one".into()];
+        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        let fake = Fake::default();
+        go(home.path(), &fake, yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert!(fake.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn purge_asks_a_second_question_that_names_the_folders_and_a_no_removes_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        let support = home.path().join("Library/Application Support/Tadpole");
+        fs::create_dir_all(&support).unwrap();
+        let mut questions = Vec::new();
+        let out = go(
+            home.path(),
+            &Fake::default(),
+            Options {
+                purge: true,
+                ..Options::default()
+            },
+            true,
+            &mut |q| {
+                questions.push(q.to_string());
+                Ok(questions.len() == 1) // yes to the first, no to the second
+            },
+        );
+        assert_eq!(out.code, exit::OK);
+        assert_eq!(questions.len(), 2, "{questions:?}");
+        assert!(
+            questions[1].contains("Application Support/Tadpole")
+                && questions[1].contains("Logs/Tadpole"),
+            "{}",
+            questions[1]
+        );
+        assert!(
+            support.exists() && home.path().join(".tadpole/install.json").exists(),
+            "a no to the second question changes nothing"
+        );
+        assert!(out.text.contains("Nothing was changed"));
+    }
+
+    #[test]
+    fn the_path_line_is_removed_only_if_it_is_still_exactly_the_line() {
+        let home = tempfile::tempdir().unwrap();
+        let mut m = placed(home.path());
+        let rc = home.path().join(".zprofile");
+        let line = "export PATH=\"$HOME/.tadpole/shimbin:$PATH\" # added by Tadpole";
+        fs::write(&rc, format!("# mine\n{line}\nalias g=git\n")).unwrap();
+        m.path_line = Some(PathLine {
+            file: rc.display().to_string(),
+            line: line.into(),
+        });
+        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(fs::read_to_string(&rc).unwrap(), "# mine\nalias g=git\n");
+    }
+
+    #[test]
+    fn the_app_is_asked_to_quit_even_when_setup_installed_no_login_agent() {
+        // Review of #424: declining app-at-login leaves no agent, but the app still runs.
+        let home = tempfile::tempdir().unwrap();
+        let mut m = placed(home.path());
+        m.app_path = Some("/Applications/Tadpole.app".into());
+        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        let fake = Fake::default();
+        let out = go(home.path(), &fake, yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert_eq!(
+            *fake.calls.borrow(),
+            ["quit_app /Applications/Tadpole.app"],
+            "no agent was installed, so none is removed"
+        );
+    }
+
+    #[test]
+    fn a_failed_purge_keeps_the_record_so_a_retry_finishes_the_job() {
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        let support = home.path().join("Library/Application Support/Tadpole");
+        fs::create_dir_all(&support).unwrap();
+        fs::write(support.join("registry.db"), "x").unwrap();
+        // A folder that cannot be emptied: its parent is not writable.
+        fs::set_permissions(&support, fs::Permissions::from_mode(0o500)).unwrap();
+        let purge = Options {
+            purge: true,
+            yes: true,
+            ..Options::default()
+        };
+        let out = go(home.path(), &Fake::default(), purge, false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        fs::set_permissions(&support, fs::Permissions::from_mode(0o700)).unwrap();
+        if out.code == exit::OK {
+            return; // running as a user who ignores modes (root): nothing to prove
+        }
+        assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+        assert!(
+            home.path().join(".tadpole/install.json").exists(),
+            "the record stays until the purge is done"
+        );
+        // Fixed, the same command finishes it (it does not say there is nothing to do).
+        let out = go(home.path(), &Fake::default(), purge, false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert!(!support.exists() && !home.path().join(".tadpole").exists());
+    }
+
+    #[test]
+    fn a_release_that_could_not_remove_the_state_folder_is_a_failure_not_a_success() {
+        let ok = Output::ok(json!({}), "released".into());
+        assert_eq!(release_outcome(Ok(ok)), Ok(()));
+        let failed = Output {
+            json: json!({"purge_error": "permission denied"}),
+            text: "Released acme, but could not remove its state folder: permission denied".into(),
+            code: exit::FAILURE,
+        };
+        let err = release_outcome(Ok(failed)).unwrap_err();
+        assert!(err.contains("permission denied"), "{err}");
+        assert!(release_outcome(Err(CliError::Local("nope".into()))).is_err());
+    }
+
+    #[test]
+    fn the_previous_version_an_upgrade_kept_goes_with_the_install() {
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        let prev = home.path().join(".tadpole/previous/0.9.0/bin");
+        fs::create_dir_all(&prev).unwrap();
+        fs::write(prev.join("tadpole"), "old").unwrap();
+        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert!(!home.path().join(".tadpole").exists(), "{}", out.text);
+    }
+}
