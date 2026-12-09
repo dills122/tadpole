@@ -247,6 +247,7 @@ impl Kept {
 }
 
 impl RemovalState {
+    #[cfg(test)]
     pub(super) fn with_env(env: RemovalEnv) -> Self {
         Self {
             env,

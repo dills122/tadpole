@@ -132,13 +132,13 @@ pub struct ForceReview {
 
 impl ForceReview {
     /// The listings of what removal deletes (capped lists, exact totals).
-    #[allow(dead_code)] // Not used outside tests.
+    #[cfg(test)] // Not used outside tests.
     pub fn preview(&self) -> &Preview {
         &self.preview
     }
 
     /// The branch is left in place by force removal.
-    #[allow(dead_code)] // Not used outside tests.
+    #[cfg(test)] // Not used outside tests.
     pub fn branch_is_kept(&self) -> bool {
         self.preview.branch.is_some()
     }

@@ -97,13 +97,13 @@ pub struct Offer {
 
 /// Paths asked for that the offer does not contain.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // Not used outside tests.
+#[cfg(test)] // Not used outside tests.
 pub struct NotInOffer(pub Vec<PathBuf>);
 
 impl Offer {
     /// The offered entries at `paths`. All or nothing: a path the offer does not hold (a
     /// worktree that is not ready, or never looked at) fails the whole selection.
-    #[allow(dead_code)] // Not used outside tests.
+    #[cfg(test)] // Not used outside tests.
     pub fn select(&self, paths: &[PathBuf]) -> Result<Selection, NotInOffer> {
         let wanted: BTreeSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
         let entries: Vec<Offered> = self
@@ -143,17 +143,9 @@ impl Selection {
         self.entries.len()
     }
 
-    #[allow(dead_code)] // Not used outside tests.
+    #[cfg(test)] // Not used outside tests.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
-    }
-
-    #[allow(dead_code)] // Not used outside tests.
-    pub fn paths(&self) -> Vec<&Path> {
-        self.entries
-            .iter()
-            .map(|o| o.item.worktree.as_path())
-            .collect()
     }
 }
 

@@ -476,7 +476,7 @@ impl Server {
     /// The adoption report as JSON: re-share state, a summary, and one entry per existing
     /// worktree with its verdict and reasons. Internal for now: the frozen wire schema has
     /// no field for it (see `docs/gates/evidence/2.7r.md`), so no RPC returns it.
-    #[allow(dead_code)] // No RPC returns it until the schema has a field; tests read it.
+    #[cfg(test)] // No RPC returns it until the schema has a field; tests read it.
     pub fn adoption_report(&self) -> Value {
         lock(&self.observed).adoption.to_value()
     }

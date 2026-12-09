@@ -204,7 +204,7 @@ impl Reconciler {
     // ---- passes -----------------------------------------------------------
 
     /// Reconcile every registered repository.
-    #[allow(dead_code)] // Single-threaded variants for tests; the daemon uses `pass`.
+    #[cfg(test)] // Single-threaded variants for tests; the daemon uses `pass`.
     pub fn reconcile_all(&self, reg: &mut Registry) -> Result<PassReport, RegistryError> {
         let targets = targets(reg, None)?;
         let mut report = PassReport::default();
@@ -216,7 +216,7 @@ impl Reconciler {
     }
 
     /// Reconcile only the repositories `hints` point at. Unknown hints are ignored.
-    #[allow(dead_code)] // See `reconcile_all`.
+    #[cfg(test)] // See `reconcile_all`.
     pub fn reconcile_hinted(
         &self,
         reg: &mut Registry,
@@ -635,7 +635,7 @@ impl LoopHandle {
     }
 
     /// Stop after the current pass and wait for the thread.
-    #[allow(dead_code)] // Dropping the handle stops the loop; this names the intent.
+    #[cfg(test)] // Dropping the handle stops the loop; this names the intent.
     pub fn stop(self) {
         drop(self);
     }
