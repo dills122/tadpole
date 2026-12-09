@@ -95,8 +95,13 @@ On a stock Mac [measured, E18 and the owner's runs] about a quarter of processes
 The schema has no review token, so the daemon keeps the review itself (`server/removal.rs`, `Kept`):
 
 - A `dry_run` call stores, per worktree, the engine's confirmation of exactly what it showed (the fingerprint, the force review's file-content digest, the offered entry). A new dry run replaces the old entries.
-- The real call uses **only** the kept confirmation. Nothing is confirmed during execution. With no kept review (never previewed, daemon restarted, already used) the call deletes nothing and answers `changed` (`worktrees.remove`) or `skipped` with `changed` (force, cleanup): the user previews again.
-- A kept review is **used up by the call that uses it**, whatever its outcome. Only a wrong typed force path leaves a review in place.
+- The real call uses **only** the kept confirmation. Nothing is confirmed during execution. With no kept review (never previewed, daemon restarted, already used) the call deletes nothing and answers `changed` (`worktrees.remove`) or `skipped` (force, cleanup) with what blocks the worktree if a read-only look finds something, else `changed`: the user previews again.
+- A kept review is **used up when the call proceeds to execute**, not by every call:
+  - `worktrees.remove`: the kept confirmation is taken only if the fresh preview is still removable. If it is not removable the handler refuses with the not-ready reason and **the kept entry stays**.
+  - `worktrees.forceRemove`: the kept review is taken after the typed path matches it. A wrong typed path (`confirmation_mismatch`) leaves it in place. With no kept review the call runs a read-only `review` and returns its refusal reason if something blocks the worktree outright (`skipped` with the reason from `force_refusal`); `changed` is only the fallback.
+  - `cleanup.remove`: each kept offered entry is taken as the call looks it up, before the engine rechecks it; an entry with none kept is skipped with what blocks it, else `changed`.
+  - A paused repository, or one on an absent volume, returns before any kept review is touched.
+  - Once consumed, the review is gone whatever the engine then decides (removed, refused, withdrawn, failed), so a withdrawn request cannot be retried on the old review.
 - `dry_run` defaults to false on the wire; the app always sends it explicitly. A paused repository is not touched; a repository on an absent volume is not read.
 - A worktree the engine will not remove is a `skipped` result with a reason (`busy`, `unavailable`, `protected`, `changed`), not an error. Git refusing is a `failed` result with `git_refused`.
 - `measured_reclaimed_bytes` is the rise in the volume's free bytes across the removal (a reading of free space, so other activity moves it). Cleanup reports only the total; a volume that cannot be asked reads 0, meaning "not measured".
@@ -105,9 +110,10 @@ The schema has no review token, so the daemon keeps the review itself (`server/r
 stateDiagram-v2
   [*] --> Reviewed: dry_run, review kept in memory
   Reviewed --> Reviewed: new dry_run replaces review
-  Reviewed --> Rechecking: real call uses kept review
+  Reviewed --> Reviewed: refused before executing, review kept
+  Reviewed --> Rechecking: call proceeds, review consumed
   Reviewed --> [*]: daemon restarts, review lost
-  Rechecking --> Refused: hard block, protected, busy, not ready
+  Rechecking --> Refused: engine recheck says protected, busy or not ready
   Rechecking --> Withdrawn: worktree differs from what was shown
   Rechecking --> GitRemove: still ready and identical
   GitRemove --> Removed: git worktree remove, no force
@@ -119,7 +125,7 @@ stateDiagram-v2
   Reconciled --> [*]
 ```
 
-*Review state is consumed on entry to `Rechecking`: any outcome other than a wrong force phrase uses it up.*
+*The review is consumed on entry to `Rechecking`. Refusals before that point (paused repository, absent volume, a preview that is not removable, a wrong typed force path) leave it in place.*
 
 ### Sequence: cleanup, then removal
 
