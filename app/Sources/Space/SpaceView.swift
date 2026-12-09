@@ -1,8 +1,8 @@
 import SwiftUI
 import TadpoleUI
 
-/// The space screen of one repository: what is estimated, then one section per worktree.
-/// Read only. The scan button walks the disk; it never changes a file.
+/// The space screen of one repository: a table of worktrees, largest first, each with a bar, and
+/// the details of one row a click away. Read only. The scan button walks the disk; it never changes a file.
 public struct SpaceView: View {
     let model: SpaceModel
 
@@ -11,8 +11,17 @@ public struct SpaceView: View {
     public var body: some View {
         SpaceContentView(
             presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError,
-            onScan: { id in Task { await model.scan(worktreeId: id) } })
+            onScan: { id in Task { await model.scan(worktreeId: id) } },
+            onScanAll: { Task { await model.scanAll() } })
     }
+}
+
+/// Column widths of the table, so the header and every row line up.
+enum SpaceColumns {
+    static let bar: CGFloat = 96
+    static let number: CGFloat = 84
+    static let reclaimable: CGFloat = 104
+    static let scan: CGFloat = 56
 }
 
 /// The pure view over a presentation, so a render test needs no model or daemon.
@@ -21,15 +30,19 @@ public struct SpaceContentView: View {
     let hasLoaded: Bool
     let loadError: String?
     let onScan: (String) -> Void
+    let onScanAll: () -> Void
+    @State private var showsNotice = false
+    @State private var expanded: Set<String> = []
 
     public init(
         presentation: SpacePresentation, hasLoaded: Bool = true, loadError: String? = nil,
-        onScan: @escaping (String) -> Void = { _ in }
+        onScan: @escaping (String) -> Void = { _ in }, onScanAll: @escaping () -> Void = {}
     ) {
         self.presentation = presentation
         self.hasLoaded = hasLoaded
         self.loadError = loadError
         self.onScan = onScan
+        self.onScanAll = onScanAll
     }
 
     public var body: some View {
@@ -37,9 +50,7 @@ public struct SpaceContentView: View {
             if let loadError {
                 InlineBanner(tone: .caution, message: "Could not refresh: \(loadError)")
             }
-            UISection("What these numbers are") {
-                ForEach(presentation.notice, id: \.self) { Text($0).uiExplanation() }
-            }
+            toolbarRow
             if !hasLoaded {
                 HStack(spacing: UISpacing.betweenRows) {
                     ProgressView().controlSize(.small)
@@ -48,30 +59,137 @@ public struct SpaceContentView: View {
             } else if presentation.sections.isEmpty {
                 Text("No worktrees").font(UIType.font(.body)).foregroundStyle(.secondary)
             } else {
-                ForEach(Array(presentation.sections.enumerated()), id: \.element.id) { index, section in
-                    if index > 0 { Divider() }
-                    SpaceSectionView(section: section, onScan: onScan)
+                VStack(alignment: .leading, spacing: 0) {
+                    header
+                    Divider()
+                    ForEach(presentation.sections) { section in
+                        SpaceRowView(
+                            section: section, isExpanded: expanded.contains(section.id),
+                            onToggle: { if !expanded.insert(section.id).inserted { expanded.remove(section.id) } },
+                            onScan: onScan)
+                        Divider()
+                    }
                 }
+                Text(SpacePresentation.snapshotCaveat).uiExplanation()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    /// "What these numbers are" behind an (i) button, and Scan all.
+    private var toolbarRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+            Button { showsNotice.toggle() } label: {
+                Label("What these numbers are", systemImage: "info.circle")
+            }
+            .buttonStyle(.borderless)
+            .popover(isPresented: $showsNotice, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                    ForEach(presentation.notice, id: \.self) { Text($0).uiExplanation() }
+                    Text(SpacePresentation.snapshotCaveat).uiExplanation()
+                }
+                .padding(UISpacing.scale[3])
+                .frame(width: 360)
+            }
+            Spacer(minLength: UISpacing.betweenRows)
+            Button("Scan all") { onScanAll() }
+                .disabled(!presentation.canScanAll)
+                .help("Measure the folders Git ignores in every worktree, one after the other. Changes no file.")
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+            Text("Worktree").frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, UIShape.iconColumn + UISpacing.betweenRows)
+            Text("Private").frame(width: SpaceColumns.bar + SpaceColumns.number + UISpacing.betweenRows, alignment: .trailing)
+            Text("Shared").frame(width: SpaceColumns.number, alignment: .trailing)
+            Text("Reclaimable").frame(width: SpaceColumns.reclaimable, alignment: .trailing)
+            Color.clear.frame(width: SpaceColumns.scan, height: 1)
+        }
+        .font(UIType.font(.subheadline).weight(.medium))
+        .foregroundStyle(.secondary)
+        .padding(.vertical, UISpacing.scale[0])
+    }
 }
 
-struct SpaceSectionView: View {
+/// One worktree: name and bar and numbers on a line, the ignored-folders summary under it, and the details
+/// (the full sentences and the folder list) when the row is opened.
+struct SpaceRowView: View {
     let section: SpacePresentation.Section
+    let isExpanded: Bool
+    let onToggle: () -> Void
     let onScan: (String) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
             HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
-                Text(section.title).font(UIType.font(.body).weight(.medium)).uiPathLine()
-                Spacer(minLength: UISpacing.betweenRows)
-                Button("Scan ignored folders") { onScan(section.id) }
+                Button(action: onToggle) {
+                    HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(UIType.font(.subheadline)).foregroundStyle(.tertiary)
+                            .frame(width: UIShape.iconColumn).accessibilityHidden(true)
+                        Text(section.title).font(UIType.font(.body).weight(.medium)).uiPathLine()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(section.title), \(isExpanded ? "hide" : "show") details")
+                if section.isMeasured {
+                    SpaceBar(fraction: section.barFraction).frame(width: SpaceColumns.bar, height: 8)
+                        .accessibilityHidden(true)
+                    Text(section.privateText).font(UIType.font(.body)).monospacedDigit()
+                        .frame(width: SpaceColumns.number, alignment: .trailing)
+                    Text(section.sharedText).font(UIType.font(.body)).monospacedDigit().foregroundStyle(.secondary)
+                        .frame(width: SpaceColumns.number, alignment: .trailing)
+                    Text(section.reclaimableText).font(UIType.font(.body)).monospacedDigit()
+                        .frame(width: SpaceColumns.reclaimable, alignment: .trailing)
+                } else {
+                    Text(section.privateText).font(UIType.font(.body)).foregroundStyle(.secondary)
+                        .frame(width: SpaceColumns.bar + SpaceColumns.number * 2 + SpaceColumns.reclaimable
+                            + UISpacing.betweenRows * 3, alignment: .trailing)
+                }
+                Button("Scan") { onScan(section.id) }
                     .buttonStyle(.bordered).controlSize(.small)
                     .disabled(!section.canScan)
+                    .frame(width: SpaceColumns.scan, alignment: .trailing)
                     .accessibilityLabel("Scan ignored folders of \(section.title)")
             }
+            Text(section.foldersText).font(UIType.font(.callout)).foregroundStyle(.secondary).uiWrapping()
+                .padding(.leading, UIShape.iconColumn + UISpacing.betweenRows)
+            if isExpanded {
+                SpaceSectionView(section: section, showsHeader: false)
+                    .padding(.leading, UIShape.iconColumn + UISpacing.betweenRows)
+            }
+        }
+        .padding(.vertical, UISpacing.scale[1])
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// A horizontal bar: the share of the largest row. A picture beside the number, which is the fact.
+struct SpaceBar: View {
+    let fraction: Double
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.secondary.opacity(0.15))
+                Capsule().fill(Color.accentColor).frame(width: max(0, proxy.size.width * fraction))
+            }
+        }
+    }
+}
+
+/// The details of one worktree: its path, every sentence the service and the scan gave, the folders and the advice.
+struct SpaceSectionView: View {
+    let section: SpacePresentation.Section
+    var showsHeader = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+            if showsHeader { Text(section.title).font(UIType.font(.body).weight(.medium)).uiPathLine() }
             Text(section.path).font(UIType.font(.path)).foregroundStyle(.secondary).uiPathLine()
             Text(section.physicalText).font(UIType.font(.callout)).uiWrapping()
             Text(section.scanText).uiExplanation()

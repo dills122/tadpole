@@ -26,3 +26,24 @@ func worktrees(
     let coded = try JSONSerialization.data(withJSONObject: doc)
     return try TadpoleCoding.makeDecoder().decode(RPCResponse<WorktreesListResult>.self, from: coded).result.worktrees
 }
+
+/// One worktree per entry of `spaces`, each with its own space, ids `wt_0`, `wt_1`, ... and branches `b0`, `b1`, ...
+func worktrees(spaces: [[String: Int]]) throws -> [Worktree] {
+    let data = try Data(contentsOf: goldenURL("worktrees.list.response.json"))
+    var doc = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+    var result = doc["result"] as! [String: Any]
+    let template = (result["worktrees"] as! [[String: Any]])[0]
+    result["worktrees"] = spaces.enumerated().map { i, space -> [String: Any] in
+        var w = template
+        var wire: [String: Any] = space
+        wire["unmeasurable"] = ["files": 0, "allocated_upper_bound_bytes": 0]
+        w["space"] = wire
+        w["id"] = "wt_\(i)"
+        w["branch"] = "b\(i)"
+        w["presence"] = "present"
+        return w
+    }
+    doc["result"] = result
+    return try TadpoleCoding.makeDecoder().decode(
+        RPCResponse<WorktreesListResult>.self, from: JSONSerialization.data(withJSONObject: doc)).result.worktrees
+}
