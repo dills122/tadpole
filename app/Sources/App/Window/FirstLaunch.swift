@@ -8,6 +8,7 @@ public protocol FirstLaunchStore: Sendable {
 }
 
 public struct UserDefaultsFirstLaunchStore: FirstLaunchStore {
+    // Sendable: `UserDefaults` is documented as safe to use from any thread; this `let` is never reassigned.
     nonisolated(unsafe) private let defaults: UserDefaults
     private static let key = "tadpole.firstLaunchWindowDecided"
 

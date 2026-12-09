@@ -5,7 +5,7 @@ import Foundation
 /// nonce, as the notification's `object`. Posted with `deliverImmediately`, and listened to
 /// with the same behaviour, because an accessory app is usually inactive and the default would
 /// hold the message back. [unverified] on a real Mac.
-public final class DistributedShowWindowChannel: ShowWindowChannel, @unchecked Sendable {
+public final class DistributedShowWindowChannel: ShowWindowChannel {
     private let requestName: Notification.Name
     private let ackName: Notification.Name
 
@@ -40,6 +40,7 @@ public final class DistributedShowWindowChannel: ShowWindowChannel, @unchecked S
         return ChannelSubscription { center.removeObserver(receiver) }
     }
 
+    // Sendable: an NSObject subclass cannot be checked; it holds one `let` @Sendable handler and no other state.
     private final class Receiver: NSObject, @unchecked Sendable {
         let handler: @Sendable (ShowWindowMessage) -> Void
         init(handler: @escaping @Sendable (ShowWindowMessage) -> Void) { self.handler = handler }
