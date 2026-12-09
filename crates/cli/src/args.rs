@@ -17,6 +17,11 @@ commands:
   inventory [<repo>]   List repositories and their worktrees.
   space [<repo>]       Show what each worktree uses on disk and what removing it could free
                        (an estimate). Reads only; changes nothing.
+  remove <path|id> [--yes]
+                       Remove one worktree's folder: a dry run first, then you type the folder name
+                       to confirm (--yes skips the question in a script). Never forced: a worktree
+                       with changes, a commit at risk, a nested repository, or in use is refused.
+                       The branch stays. The main checkout cannot be removed.
   release [<repo>]     Take a repository out of Tadpole. Deletes nothing.
     --purge            Also remove the repository's `tadpole/` state directory
                        (journal, marker). Refuses while kept copies of files
@@ -89,6 +94,11 @@ pub enum Command {
     },
     Space {
         repo: Option<String>,
+    },
+    /// `remove <path-or-worktree-id> [--yes]`: one worktree, never forced.
+    Remove {
+        target: String,
+        yes: bool,
     },
     Coverage,
     Doctor {
@@ -260,6 +270,16 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 purge,
                 yes,
             }))
+        }
+        "remove" => {
+            only(&["--yes"])?;
+            let Some(target) = one_optional(&rest)? else {
+                return Err(CliError::Usage(
+                    "`remove` needs the worktree's folder (or its id): `tadpole remove <path>`."
+                        .into(),
+                ));
+            };
+            Ok(make(Command::Remove { target, yes }))
         }
         "inventory" => {
             only(&[])?;
