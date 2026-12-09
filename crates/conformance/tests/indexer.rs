@@ -35,7 +35,6 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use tadpole_conformance::fixtures::{FixtureKind, Scale};
 use tadpole_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
-use tadpole_conformance::runner::{FixtureName, ScaleName};
 use tadpole_conformance::swarm::{
     clone_backend, median, run_s3_with, Arm, ArmMetrics, ArmOrder, ArmVolumes, BurstSpec,
     ScenarioReport,
@@ -595,26 +594,18 @@ impl Timing {
 /// The 10-wide burst at 2,000 files, the 1.8r `files-2000` setup, observer off.
 fn files_2000_spec() -> BurstSpec {
     let mut spec = BurstSpec::s03();
-    spec.fixture = FixtureName::SmallFiles;
-    spec.scale = ScaleName::Standard;
+    spec.fixture = FixtureKind::SmallFiles;
+    spec.scale = Scale::Standard;
     spec.revisions = vec!["main".into(), "main~1".into()];
     spec.pre_advance = 1;
     spec.poll_interval_ms = 0;
     spec
 }
 
-fn fixture_kind(name: FixtureName) -> FixtureKind {
-    match name {
-        FixtureName::SmallFiles => FixtureKind::SmallFiles,
-        FixtureName::MultiRevision => FixtureKind::MultiRevision,
+fn fixture_kind(kind: FixtureKind) -> FixtureKind {
+    match kind {
+        FixtureKind::SmallFiles | FixtureKind::MultiRevision => kind,
         other => panic!("fixture {other:?} is not used by E15"),
-    }
-}
-
-fn scale_of(name: ScaleName) -> Scale {
-    match name {
-        ScaleName::Tiny => Scale::Tiny,
-        ScaleName::Standard => Scale::Standard,
     }
 }
 
@@ -775,7 +766,7 @@ fn one_run(
     let mdutil = tool("mdutil", &["-s", &root.to_string_lossy()]);
 
     let kind = fixture_kind(spec.fixture);
-    let scale = scale_of(spec.scale);
+    let scale = spec.scale;
     let mut oracle = Arm::build(&root, "oracle", kind, scale).expect("oracle arm");
     let mut subject = Arm::build(&root, "subject", kind, scale).expect("subject arm");
     for arm in [&mut oracle, &mut subject] {

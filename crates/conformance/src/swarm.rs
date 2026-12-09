@@ -67,7 +67,7 @@ use tadpole_core::types::{
 use crate::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale};
 use crate::oracle::{self, Snapshot};
 use crate::physical::{self, IsolatedVolume};
-use crate::runner::{FixtureName, PlainGit, ScaleName, Step};
+use crate::runner::{PlainGit, Step};
 
 /// 2026-01-01T00:00:00Z. A step at tick `n` runs at `BASE_EPOCH + 60 * n`, so
 /// equal work gives equal commit ids in both arms.
@@ -119,9 +119,9 @@ pub enum HalfBuiltPolicy {
 pub struct BurstSpec {
     pub name: String,
     pub scenario: String,
-    pub fixture: FixtureName,
-    #[serde(default)]
-    pub scale: ScaleName,
+    pub fixture: FixtureKind,
+    #[serde(default = "Scale::trace_default")]
+    pub scale: Scale,
     /// Distinct branch names, one request each.
     pub worktrees: usize,
     /// `git rev-parse` names of the revisions requested, in turn.
@@ -154,9 +154,9 @@ fn default_peak_sample_ms() -> u64 {
 pub struct AgentSpec {
     pub name: String,
     pub scenario: String,
-    pub fixture: FixtureName,
-    #[serde(default)]
-    pub scale: ScaleName,
+    pub fixture: FixtureKind,
+    #[serde(default = "Scale::trace_default")]
+    pub scale: Scale,
     pub worktrees: usize,
     pub revision: String,
     /// Path every agent rewrites; final bytes must differ between agents.
@@ -171,9 +171,9 @@ pub struct AgentSpec {
 pub struct WritersSpec {
     pub name: String,
     pub scenario: String,
-    pub fixture: FixtureName,
-    #[serde(default)]
-    pub scale: ScaleName,
+    pub fixture: FixtureKind,
+    #[serde(default = "Scale::trace_default")]
+    pub scale: Scale,
     pub worktrees: usize,
     pub editor_saves: u64,
     pub formatter_rounds: u64,
@@ -228,7 +228,7 @@ impl AgentSpec {
 impl WritersSpec {
     pub fn from_toml_str(text: &str) -> Result<Self, SpecError> {
         let spec: Self = toml::from_str(text).map_err(|e| SpecError::Parse(e.to_string()))?;
-        if spec.fixture != FixtureName::LargeAssets {
+        if spec.fixture != FixtureKind::LargeAssets {
             return Err(SpecError::Invalid(
                 "S5 needs the large_assets fixture".into(),
             ));
@@ -245,24 +245,6 @@ impl WritersSpec {
     pub fn s05() -> Self {
         Self::from_toml_str(include_str!("../traces/swarm/s05.toml"))
             .expect("bundled trace s05 parses")
-    }
-}
-
-fn fixture_kind(name: FixtureName) -> FixtureKind {
-    match name {
-        FixtureName::SmallFiles => FixtureKind::SmallFiles,
-        FixtureName::LargeAssets => FixtureKind::LargeAssets,
-        FixtureName::BuildHeavy => FixtureKind::BuildHeavy,
-        FixtureName::MultiRevision => FixtureKind::MultiRevision,
-        FixtureName::Transforming => FixtureKind::Transforming,
-        FixtureName::Submodule => FixtureKind::Submodule,
-    }
-}
-
-fn scale_of(name: ScaleName) -> Scale {
-    match name {
-        ScaleName::Tiny => Scale::Tiny,
-        ScaleName::Standard => Scale::Standard,
     }
 }
 
@@ -1481,8 +1463,8 @@ pub fn run_s3(
     root: &Path,
     volume: Option<&IsolatedVolume>,
 ) -> Result<ScenarioReport, String> {
-    let kind = fixture_kind(spec.fixture);
-    let scale = scale_of(spec.scale);
+    let kind = spec.fixture;
+    let scale = spec.scale;
     let mut oracle_arm = Arm::build(root, "oracle", kind, scale)?;
     let mut subject = Arm::build(root, "subject", kind, scale)?;
     for arm in [&mut oracle_arm, &mut subject] {
@@ -1627,8 +1609,8 @@ pub fn run_s3_paired(
     temperature: Temperature,
     volume_mib: u64,
 ) -> Result<ScenarioReport, String> {
-    let kind = fixture_kind(spec.fixture);
-    let scale = scale_of(spec.scale);
+    let kind = spec.fixture;
+    let scale = spec.scale;
     let mut slots: [Option<(IsolatedVolume, Arm, ArmRun)>; 2] = [None, None];
     let sides = match order {
         ArmOrder::OracleFirst => [0usize, 1],
@@ -2126,8 +2108,8 @@ pub fn run_s4(
     root: &Path,
     volume: Option<&IsolatedVolume>,
 ) -> Result<ScenarioReport, String> {
-    let kind = fixture_kind(spec.fixture);
-    let scale = scale_of(spec.scale);
+    let kind = spec.fixture;
+    let scale = spec.scale;
     let mut oracle_arm = Arm::build(root, "oracle", kind, scale)?;
     let mut subject = Arm::build(root, "subject", kind, scale)?;
     let backend = clone_backend(&subject);
@@ -2728,8 +2710,8 @@ pub fn run_s5(
     root: &Path,
     volume: Option<&IsolatedVolume>,
 ) -> Result<ScenarioReport, String> {
-    let kind = fixture_kind(spec.fixture);
-    let scale = scale_of(spec.scale);
+    let kind = spec.fixture;
+    let scale = spec.scale;
     let mut oracle_arm = Arm::build(root, "oracle", kind, scale)?;
     let mut subject = Arm::build(root, "subject", kind, scale)?;
     let backend = clone_backend(&subject);
@@ -3333,7 +3315,7 @@ mod tests {
         spec.rival_requests = 1;
         spec.main_moves = 0;
         spec.half_built = policy;
-        let kind = fixture_kind(spec.fixture);
+        let kind = spec.fixture;
         let mut oracle_arm = Arm::build(dir.path(), "oracle", kind, Scale::Tiny).unwrap();
         let mut subject = Arm::build(dir.path(), "subject", kind, Scale::Tiny).unwrap();
         run_s3_with(
@@ -3465,7 +3447,7 @@ mod tests {
     fn the_leaky_double_never_overlaps_two_git_worktree_adds() {
         let dir = ScratchDir::new("swarm-s5-serial").unwrap();
         let spec = WritersSpec::s05();
-        let kind = fixture_kind(spec.fixture);
+        let kind = spec.fixture;
         let mut arm = Arm::build(dir.path(), "subject", kind, Scale::Tiny).unwrap();
         let double = HardLinker::default();
         let created = create_worktrees(&double, &mut arm, "main", 10, None, false).unwrap();
@@ -3484,7 +3466,7 @@ mod tests {
     fn the_slow_fill_double_never_overlaps_two_git_worktree_adds() {
         let dir = ScratchDir::new("swarm-s3-serial").unwrap();
         let spec = BurstSpec::s03();
-        let kind = fixture_kind(spec.fixture);
+        let kind = spec.fixture;
         let mut arm = Arm::build(dir.path(), "subject", kind, Scale::Tiny).unwrap();
         let double = SlowFill {
             flags_pending: true,
@@ -3503,7 +3485,7 @@ mod tests {
     fn s5_catches_a_backend_whose_worktrees_share_files_by_name() {
         let dir = ScratchDir::new("swarm-s5-leaky").unwrap();
         let spec = WritersSpec::s05();
-        let kind = fixture_kind(spec.fixture);
+        let kind = spec.fixture;
         let mut oracle_arm = Arm::build(dir.path(), "oracle", kind, Scale::Tiny).unwrap();
         let mut subject = Arm::build(dir.path(), "subject", kind, Scale::Tiny).unwrap();
         let report = run_s5_with(

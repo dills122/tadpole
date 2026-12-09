@@ -29,7 +29,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-
 /// Names accepted in [`Snapshot::changed_fields`], in report order.
 pub const FIELDS: [&str; 9] = [
     "bytes",

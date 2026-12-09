@@ -23,7 +23,7 @@ use std::sync::{Arc, Barrier};
 use serde_json::json;
 use tadpole_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
 use tadpole_conformance::physical::{IsolatedVolume, REQUIRE_VOLUME_ENV};
-use tadpole_conformance::runner::{FixtureName, PlainGit, ScaleName};
+use tadpole_conformance::runner::PlainGit;
 use tadpole_conformance::swarm::{
     clone_backend, run_s3, run_s3_paired, run_s4, run_s5, summarize, AgentSpec, Arm, ArmOrder,
     BurstSpec, HalfBuiltPolicy, ScenarioReport, Temperature, WritersSpec,
@@ -391,8 +391,8 @@ struct Setup {
 fn setups() -> Vec<Setup> {
     let tiny = BurstSpec::s03();
     let mut big = BurstSpec::s03();
-    big.fixture = FixtureName::SmallFiles;
-    big.scale = ScaleName::Standard;
+    big.fixture = FixtureKind::SmallFiles;
+    big.scale = Scale::Standard;
     big.revisions = vec!["main".into(), "main~1".into()];
     big.pre_advance = 1;
     vec![
