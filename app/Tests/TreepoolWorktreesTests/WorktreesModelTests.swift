@@ -103,15 +103,14 @@ final class WorktreesModelTests: XCTestCase {
         model.stop()
     }
 
-    func testTheViewRendersForEveryPresentationShape() throws {
-        let populated = WorktreesPresentation.make(worktrees: try goldenWorktrees())
-        let empty = ImageRenderer(content: WorktreesListView(presentation: .empty).frame(width: 320))
-        let full = ImageRenderer(content: WorktreesListView(presentation: populated).frame(width: 320))
-        empty.scale = 1
+    func testTheTableRendersForEveryShape() throws {
+        let populated = WorktreeTableState(store: MemoryWorktreeSortStore())
+        populated.setRows(try goldenWorktrees().map { WorktreeTableRow.make($0) })
+        let empty = WorktreeTableState(store: MemoryWorktreeSortStore())
+        let full = ImageRenderer(content: WorktreesTable(table: populated).frame(width: 900, height: 500))
         full.scale = 1
-        let emptyImage = try XCTUnwrap(empty.cgImage)
-        let fullImage = try XCTUnwrap(full.cgImage)
-        XCTAssertGreaterThan(fullImage.height, emptyImage.height)
-        XCTAssertNotNil(ImageRenderer(content: WorktreesListView(presentation: .empty, hasLoaded: false, loadError: "x")).cgImage)
+        XCTAssertNotNil(full.cgImage)
+        XCTAssertNotNil(ImageRenderer(content: WorktreesTable(table: empty).frame(width: 900, height: 300)).cgImage)
+        XCTAssertNotNil(ImageRenderer(content: WorktreesTable(table: empty, hasLoaded: false, loadError: "x").frame(width: 900, height: 300)).cgImage)
     }
 }

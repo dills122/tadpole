@@ -23,25 +23,59 @@ public struct DaemonWorktreesSource: WorktreesSource {
 public final class WorktreesModel {
     public let repoId: String
     public private(set) var presentation: WorktreesPresentation = .empty
+    /// What the window's table shows and what the person has done to it.
+    public let table: WorktreeTableState
     public private(set) var hasLoaded = false
     /// Set when the last refresh failed. The previous list stays on screen.
     public private(set) var loadError: String?
 
     @ObservationIgnored private let source: WorktreesSource
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private let pollInterval: Duration
+    @ObservationIgnored private let maxPolls: Int
+    @ObservationIgnored private var polls = 0
 
-    public init(repoId: String, source: WorktreesSource) {
+    /// `pollInterval` and `maxPolls` bound how long the model keeps asking for space that the
+    /// daemon's one-second first look has not measured yet (issue #260); a change event ends the
+    /// wait sooner, because every event refreshes.
+    public init(
+        repoId: String, source: WorktreesSource, sortStore: WorktreeSortStore = UserDefaultsWorktreeSortStore(),
+        pollInterval: Duration = .seconds(3), maxPolls: Int = 10
+    ) {
         self.repoId = repoId
         self.source = source
+        self.table = WorktreeTableState(store: sortStore)
+        self.pollInterval = pollInterval
+        self.maxPolls = maxPolls
     }
 
     public func refresh() async {
         do {
-            presentation = WorktreesPresentation.make(worktrees: try await source.load(repoId: repoId))
+            let worktrees = try await source.load(repoId: repoId)
+            presentation = WorktreesPresentation.make(worktrees: worktrees)
+            table.setRows(worktrees.map { WorktreeTableRow.make($0) })
             hasLoaded = true
             loadError = nil
+            scheduleMeasuringPoll()
         } catch {
             loadError = "\(error)"
+        }
+    }
+
+    /// While a worktree still says "Measuring…", asks again after a short wait, a bounded number of
+    /// times, so the numbers appear without the person doing anything and a daemon that never
+    /// measures is not asked forever.
+    private func scheduleMeasuringPoll() {
+        pollTask?.cancel()
+        guard table.hasRowsMeasuring else { polls = 0; return }
+        guard polls < maxPolls else { return }
+        polls += 1
+        let wait = pollInterval
+        pollTask = Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled else { return }
+            await self?.refresh()
         }
     }
 
@@ -70,5 +104,7 @@ public final class WorktreesModel {
     public func stop() {
         task?.cancel()
         task = nil
+        pollTask?.cancel()
+        pollTask = nil
     }
 }

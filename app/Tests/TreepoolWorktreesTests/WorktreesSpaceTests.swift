@@ -129,19 +129,4 @@ final class WorktreesSpaceTests: XCTestCase {
         XCTAssertEqual(row.isMissed, row.coverageState == .missed)
         XCTAssertEqual(row.coverageText.isEmpty, false, "the words are unchanged")
     }
-
-    /// Review of #275: an explicit label on the row button hid its chips from VoiceOver.
-    func testSpokenValueReadsTheStateWordsAndSizeBeforeExpandedOrCollapsed() {
-        let value = WorktreeRowView.spokenValue(
-            statuses: [StatusMapping.coverage(.missed), StatusMapping.localChanges(.changes), StatusMapping.cleanup(.readyToRemove)],
-            sizeText: "3.6 GB reclaimable, 127.0 KB shared", expanded: false)
-        XCTAssertEqual(value, "Not covered, Has changes, Ready to remove, 3.6 GB reclaimable, 127.0 KB shared, Collapsed")
-        XCTAssertTrue(WorktreeRowView.spokenValue(statuses: [], sizeText: "x", expanded: true).hasSuffix("Expanded"))
-    }
-
-    func testSpokenValueIncludesTheKindAndTheLockedState() {
-        let value = WorktreeRowView.spokenValue(
-            kind: "primary", isProtected: true, statuses: [StatusMapping.localChanges(.clean)], sizeText: "2.4 GB private", expanded: false)
-        XCTAssertEqual(value, "primary, Protected, Clean, 2.4 GB private, Collapsed")
-    }
 }

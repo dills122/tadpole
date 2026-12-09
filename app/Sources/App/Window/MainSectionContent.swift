@@ -36,22 +36,47 @@ struct MainSectionContent: View {
     static let contentMaxWidth: CGFloat = 720
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
-                if let banner = model.banner {
-                    ConnectionBannerView(banner: banner) { model.perform($0) }
+        Group {
+            if model.section == .worktrees, let detail = model.workspace.worktrees {
+                worktreesScreen(detail)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
+                        notices
+                        titleBlock
+                        sectionBody
+                    }
+                    .padding(UISpacing.windowInset)
+                    .frame(maxWidth: Self.contentMaxWidth, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
-                if let error = model.actionError {
-                    InlineBanner(tone: .critical, message: error)
-                }
-                titleBlock
-                sectionBody
             }
-            .padding(UISpacing.windowInset)
-            .frame(maxWidth: Self.contentMaxWidth, alignment: .topLeading)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .task(id: neededModels) { model.navigate(to: model.section) }
+    }
+
+    @ViewBuilder private var notices: some View {
+        if let banner = model.banner {
+            ConnectionBannerView(banner: banner) { model.perform($0) }
+        }
+        if let error = model.actionError {
+            InlineBanner(tone: .critical, message: error)
+        }
+    }
+
+    /// The worktrees table scrolls inside itself and fills the window, so it is not in the scroll
+    /// view the other screens share.
+    private func worktreesScreen(_ detail: WorktreesModel) -> some View {
+        VStack(alignment: .leading, spacing: UISpacing.scale[2]) {
+            notices
+            titleBlock
+            WorktreesTableView(
+                model: detail,
+                onRemove: { id in Task { await model.requestRemoveWorktree(worktreeId: id) } },
+                onForceRemove: { id in Task { await model.requestForceRemove(worktreeId: id) } })
+        }
+        .padding(UISpacing.windowInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     /// The screen's title in its content (docs/design/app-ui.md 4.3). A repository's screens are
@@ -72,14 +97,8 @@ struct MainSectionContent: View {
         case .overview:
             repositories
         case .worktrees:
-            if let detail = model.workspace.worktrees {
-                WorktreesView(
-                    model: detail,
-                    onRemove: { id in Task { await model.requestRemoveWorktree(worktreeId: id) } },
-                    onForceRemove: { id in Task { await model.requestForceRemove(worktreeId: id) } })
-            } else {
-                chooser("Choose a repository to see its worktrees.")
-            }
+            // Shown by `worktreesScreen` once a repository is open.
+            chooser("Choose a repository to see its worktrees.")
         case .space:
             if let space = model.workspace.space {
                 SpaceView(model: space)
