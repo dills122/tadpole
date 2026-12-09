@@ -7,16 +7,3 @@ pub mod parity;
 pub mod physical;
 pub mod runner;
 pub mod swarm;
-
-/// Crate name, used by the scaffold smoke test until real harness code lands.
-pub const CRATE_NAME: &str = "tadpole-conformance";
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn crate_name_is_stable() {
-        assert_eq!(CRATE_NAME, "tadpole-conformance");
-    }
-}
