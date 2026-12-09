@@ -155,9 +155,9 @@ public struct WorktreesTable: View {
             } else {
                 Table(rows, selection: $table.selection, sortOrder: sortOrder) {
                     TableColumn("Worktree", sortUsing: WorktreeComparator(column: .path)) { WorktreeCell(row: $0) }
-                        .width(min: 150, ideal: 170)
+                        .width(min: 130, ideal: 150)
                     TableColumn("Branch", sortUsing: WorktreeComparator(column: .branch)) { BranchCell(row: $0) }
-                        .width(min: 90, ideal: 110)
+                        .width(min: 110, ideal: 140)
                     TableColumn("Size", sortUsing: WorktreeComparator(column: .space)) { row in
                         SpaceCell(space: row.space).dimmed(row)
                     }
@@ -165,11 +165,11 @@ public struct WorktreesTable: View {
                     TableColumn("Last active", sortUsing: WorktreeComparator(column: .lastActive)) { row in
                         LastActiveCell(activity: row.activity).dimmed(row)
                     }
-                    .width(min: 90, ideal: 100)
+                    .width(min: 90, ideal: 96)
                     TableColumn("State", sortUsing: WorktreeComparator(column: .changes)) { row in
                         StatusView(StatusMapping.localChanges(row.changes)).dimmed(row)
                     }
-                    .width(min: 100, ideal: 110)
+                    .width(min: 100, ideal: 104)
                     TableColumn("Coverage", sortUsing: WorktreeComparator(column: .coverage)) { row in
                         StatusView(StatusMapping.coverage(row.coverage.state, kind: row.kind, pendingReason: row.coverage.reason))
                             .dimmed(row)
@@ -239,7 +239,7 @@ struct BranchCell: View {
         Text(row.branchText ?? "")
             .font(UIType.font(.body))
             .foregroundStyle(row.branch == nil ? .secondary : .primary)
-            .uiPathLine()
+            .uiPathTail()
             .dimmed(row)
             .help(row.branch ?? "This worktree is not on a branch (detached HEAD) at commit \(row.shortHead).")
     }
@@ -317,6 +317,7 @@ struct RowActions: View {
         }
         Button("Reveal in Finder") { PathActions.reveal(row.path) }
         Button("Copy Path") { PathActions.copy(row.path) }
+        if let branch = row.branch { Button("Copy Branch") { PathActions.copy(branch) } }
     }
 }
 

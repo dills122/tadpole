@@ -138,6 +138,22 @@ final class WorktreeTableStateTests: XCTestCase {
         model.stop()
     }
 
+    /// Review of #333: giving up must stay given up. A later refresh (an event) neither goes back to
+    /// "Measuring…" nor starts ten more polls.
+    func testAfterGivingUpALaterRefreshStaysUnknownAndAsksNoMore() async throws {
+        let source = FakeWorktreesSource([.success(try withSpace(try golden(), private: 0))])
+        let model = WorktreesModel(
+            repoId: "r", source: source, sortStore: MemoryWorktreeSortStore(), pollInterval: .milliseconds(5), maxPolls: 3)
+        await model.refresh()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(source.loads, 4)
+        await model.refresh()  // an event
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(source.loads, 5, "just the one refresh, no new polls")
+        XCTAssertEqual(model.table.rows.map(\.space.cellText), Array(repeating: "Unknown", count: model.table.rows.count))
+        model.stop()
+    }
+
     func testFilesTheDaemonCouldNotMeasureAreNotWaitedFor() async throws {
         let source = FakeWorktreesSource([.success(try withSpace(try golden(), private: 0, files: 4))])
         let model = WorktreesModel(

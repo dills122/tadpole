@@ -161,7 +161,7 @@ public struct CleanupListView: View {
 /// Column widths of the cleanup table, so the header and every row line up.
 enum CleanupColumns {
     static let check: CGFloat = 24
-    static let branch: CGFloat = 120
+    static let branch: CGFloat = 150
     static let size: CGFloat = 84
     static let lastActive: CGFloat = 104
     static let state: CGFloat = 112
@@ -210,6 +210,19 @@ struct CleanupRowView: View {
     let onToggle: (String) -> Void
     @State private var showsDetails = false
 
+    /// One line. A worktree that cannot be selected shows its reason in orange (the facts are under Details);
+    /// every other row shows why it is a candidate.
+    private var whyLine: some View {
+        Group {
+            if let n = row.selectionNote {
+                Label(n, systemImage: "hand.raised").font(UIType.font(.callout)).foregroundStyle(.orange)
+            } else {
+                Text(row.why).font(UIType.font(.callout))
+            }
+        }
+        .uiWrapping()
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: UISpacing.betweenRows) {
             Toggle("", isOn: Binding(get: { row.isSelected }, set: { _ in onToggle(row.id) }))
@@ -219,18 +232,22 @@ struct CleanupRowView: View {
             VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
                 Text(row.folder).font(UIType.font(.body).weight(.medium)).uiPathLine().help(row.path)
                 Text(row.path).font(UIType.font(.path)).foregroundStyle(.secondary).uiPathLine().help(row.path)
-                Text(row.why).font(UIType.font(.callout)).uiWrapping()
-                if let n = row.selectionNote {
-                    Label(n, systemImage: "hand.raised").font(UIType.font(.callout)).foregroundStyle(.orange).uiWrapping()
+                // One line: why, and for a worktree that cannot be selected the reason in orange after it.
+                HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+                    whyLine
+                    Spacer(minLength: 0)
+                    Button(showsDetails ? "Hide details" : "Details") { showsDetails.toggle() }
+                        .buttonStyle(.plain).font(UIType.font(.subheadline)).foregroundStyle(.secondary).uiPointer()
+                        .accessibilityLabel("Details for \(row.folder)")
                 }
-                DisclosureGroup("Details", isExpanded: $showsDetails) {
+                if showsDetails {
+                    if row.selectionNote != nil { Text(row.why).uiExplanation() }
                     Text(row.detailsText).uiExplanation().textSelection(.enabled)
                 }
-                .font(UIType.font(.subheadline)).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text(row.branchText).font(UIType.font(.body)).uiPathLine()
-                .frame(width: CleanupColumns.branch, alignment: .leading)
+            Text(row.branchText).font(UIType.font(.body)).uiPathTail()
+                .frame(width: CleanupColumns.branch, alignment: .leading).help(row.branchText)
             Text(row.sizeText).font(UIType.font(.body)).uiNumeric()
                 .foregroundStyle(row.sizeBytes == nil ? .secondary : .primary)
                 .frame(width: CleanupColumns.size, alignment: .trailing).help(row.sizeHelp)
