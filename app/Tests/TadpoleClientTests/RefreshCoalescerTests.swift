@@ -37,6 +37,23 @@ final class RefreshCoalescerTests: XCTestCase {
         XCTAssertLessThanOrEqual(runs, 3, "a burst of 40 hints must not mean 40 reads")
     }
 
+    func testHintsAfterAFastReadButInsideTheWindowAreFoldedToo() async {
+        var runs = 0
+        let c = RefreshCoalescer(delay: .milliseconds(300)) { runs += 1 }  // the read itself is instant
+        c.request()
+        await waitUntil("first run") { runs == 1 }
+        // The read is long done; these arrive inside the 300 ms window after it.
+        for _ in 0..<10 {
+            try? await Task.sleep(for: .milliseconds(5))
+            c.request()
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(runs, 1, "no new read inside the window")
+        await waitUntil("one folded read after the window") { runs == 2 }
+        try? await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(runs, 2, "the ten hints became one read")
+    }
+
     func testTheLastHintIsNeverLost() async {
         var runs = 0
         let c = RefreshCoalescer(delay: .milliseconds(10)) {

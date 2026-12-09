@@ -30,8 +30,9 @@ public final class RefreshCoalescer {
             while let self, !Task.isCancelled {
                 self.again = false
                 await self.action()
-                guard self.again else { break }
+                // The window stays open after the read, whether or not a hint has arrived yet.
                 try? await Task.sleep(for: self.delay)
+                guard self.again else { break }
             }
             self?.task = nil
         }
