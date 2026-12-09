@@ -35,7 +35,7 @@
    xcrun notarytool store-credentials "tadpole-notary" --key /path/to/AuthKey_KEYID.p8 --key-id KEYID --issuer ISSUER-UUID
    ```
 
-2. **Release day:** first merge the release changes and confirm CI on `main` is green. Then make the tag **on `main`** and push it (your own step; the script never makes a tag, and on this route nothing else checks that the tag is on `main` or that CI passed, so look yourself): `git checkout main && git pull && git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1`. Then, from a clean checkout of that tag, run the script. `--dry-run` first is free: it checks everything, prints the plan and changes nothing.
+2. **Release day:** first merge the release changes and confirm CI on `main` is green. Then make the tag **on `main`** and push it (your own step; the script never makes a tag. With `--publish-draft` it refuses a tag that is not on `main` or whose CI has not passed, and so does the `verify` job of the Release run the push starts, but check first so you do not push a bad tag): `git checkout main && git pull && git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1`. Then, from a clean checkout of that tag, run the script. `--dry-run` first is free: it checks everything, prints the plan and changes nothing.
 
    ```sh
    git checkout v0.1.0-alpha.1
