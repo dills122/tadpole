@@ -28,3 +28,19 @@ final class SettingsViewRenderTests: XCTestCase {
         renders(SettingsScreen(model: failing), "load error")
     }
 }
+
+/// Review of the settings form: the stepper waits while a change is on its way, so no click is dropped.
+@MainActor
+final class SettingsStepperWhileSavingTests: XCTestCase {
+    func testTheFormDrawsWhileASaveIsPendingAndAfterIt() async throws {
+        let m = SettingsModel(performer: try FakePerformer(), shim: shimOK)
+        await m.refresh()
+        for saving in [true, false] {
+            let view = SettingsContentView(presentation: m.presentation, saved: nil, isSaving: saving).frame(width: 600)
+            let r = ImageRenderer(content: view)
+            r.scale = 1
+            XCTAssertNotNil(r.cgImage, "isSaving \(saving)")
+        }
+        XCTAssertFalse(m.isSaving, "a finished save lets the stepper work again")
+    }
+}

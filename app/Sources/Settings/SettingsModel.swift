@@ -24,6 +24,14 @@ public struct DaemonSettingsPerformer: SettingsPerformer {
     }
 }
 
+/// Which control of the form a change belongs to.
+public enum SettingsField: Equatable, Sendable {
+    case inactivityDays
+    case lowSpaceMode
+    case minimum(volumeId: String)
+    case startAtLogin
+}
+
 /// The settings and attention screen. The service owns every value and every rule; this
 /// model asks, validates only what a person can mistype, sends one change at a time and
 /// shows what the service answered.
@@ -37,18 +45,26 @@ public final class SettingsModel {
     /// Set when the last change was refused or failed. The shown values stay the service's.
     public private(set) var changeError: String?
     public private(set) var isSaving = false
+    /// The control whose change the service last accepted, for a "Saved" mark beside it. Cleared by the next change.
+    public private(set) var saved: SettingsField?
+    /// Set when the login item could not be changed; the toggle shows what is true now.
+    public private(set) var loginError: String?
 
     @ObservationIgnored private let performer: SettingsPerformer
     @ObservationIgnored private let shimProbe: ShimProbe
+    @ObservationIgnored private let login: LoginItemControl
     @ObservationIgnored private var app: AppSettings?
     @ObservationIgnored private var overrides: [RepoOverride] = []
     @ObservationIgnored private var status: StatusResult?
     @ObservationIgnored private var repos: [Repo] = []
     @ObservationIgnored private var serviceDown = false
 
-    public init(performer: SettingsPerformer, shim: ShimProbe = PathShimProbe()) {
+    public init(
+        performer: SettingsPerformer, shim: ShimProbe = PathShimProbe(), login: LoginItemControl = UnavailableLoginItem()
+    ) {
         self.performer = performer
         self.shimProbe = shim
+        self.login = login
     }
 
     public func refresh() async {
@@ -78,21 +94,23 @@ public final class SettingsModel {
     /// Days with no activity before a worktree counts as idle. Whole days, at least 1.
     public func setInactivityDays(_ days: Int) async {
         guard days >= 1 else {
+            saved = nil
             changeError = "Enter a whole number of days, 1 or more."
             return
         }
-        await save(AppSettingsPatch(inactivityDays: days))
+        await save(AppSettingsPatch(inactivityDays: days), field: .inactivityDays)
     }
 
     public func setLowSpaceMode(_ mode: LowSpaceMode) async {
         guard let low = app?.lowSpace, low.mode != mode else { return }
-        await save(AppSettingsPatch(lowSpace: try? LowSpaceBuilder.make(mode: mode, minimums: low.volumeMinimums)))
+        await save(AppSettingsPatch(lowSpace: try? LowSpaceBuilder.make(mode: mode, minimums: low.volumeMinimums)), field: .lowSpaceMode)
     }
 
     /// Sets or, with nil, clears the minimum free space of one known volume, in decimal GB.
     public func setMinimum(volumeId: String, gigabytes: Int?) async {
         guard let low = app?.lowSpace, status?.volumes.contains(where: { $0.id == volumeId }) == true else { return }
         if let g = gigabytes, g < 1 {
+            saved = nil
             changeError = "Enter a whole number of GB, 1 or more, or clear the minimum."
             return
         }
@@ -100,17 +118,36 @@ public final class SettingsModel {
         if let g = gigabytes {
             let (bytes, overflow) = g.multipliedReportingOverflow(by: SettingsPresentation.bytesPerGB)
             if overflow {
+                saved = nil
                 changeError = "That number is too large."
                 return
             }
             mins.append((volumeId, bytes))
         }
-        await save(AppSettingsPatch(lowSpace: try? LowSpaceBuilder.make(mode: low.mode, minimums: mins)))
+        await save(AppSettingsPatch(lowSpace: try? LowSpaceBuilder.make(mode: low.mode, minimums: mins)), field: .minimum(volumeId: volumeId))
     }
 
-    private func save(_ patch: AppSettingsPatch) async {
+    /// Opens Tadpole at login, or stops. Asked only from the toggle, and only when the login item can be
+    /// changed. The service is not told: it stores the setting but does not act on it.
+    public func setStartAtLogin(_ on: Bool) async {
+        if case .unavailable = login.state() { return }
+        saved = nil
+        do {
+            try await login.setEnabled(on)
+            loginError = nil
+            saved = .startAtLogin
+        } catch let e as LoginItemError {
+            loginError = e.message
+        } catch {
+            loginError = "\(error)"
+        }
+        rebuild()
+    }
+
+    private func save(_ patch: AppSettingsPatch, field: SettingsField) async {
         guard !isSaving else { return }
         isSaving = true
+        saved = nil
         defer { isSaving = false }
         do {
             let view = try await performer.set(patch)
@@ -118,6 +155,7 @@ public final class SettingsModel {
             app = view.app
             overrides = view.repoOverrides
             changeError = nil
+            saved = field
             rebuild()
         } catch {
             changeError = RepoActionWording.failure(error)
@@ -125,7 +163,9 @@ public final class SettingsModel {
     }
 
     private func rebuild() {
-        presentation = .make(app: app, overrides: overrides, status: status, repos: repos, shim: shimProbe.check(), serviceDown: serviceDown)
+        presentation = .make(
+            app: app, overrides: overrides, status: status, repos: repos, shim: shimProbe.check(), serviceDown: serviceDown,
+            login: login.state())
     }
 }
 

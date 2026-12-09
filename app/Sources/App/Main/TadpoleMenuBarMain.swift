@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import TadpoleApp
 import TadpoleClient
+import TadpoleSettings
 
 @main
 struct TadpoleMenuBarMain: App {
@@ -34,7 +35,10 @@ struct TadpoleMenuBarMain: App {
         // nothing until the user clicks "Start service".
         let model = AppModel(
             client: DaemonClient(socketPath: SocketLocator.defaultPath()),
-            registrar: ServiceManagementLaunchAgentRegistrar()
+            registrar: ServiceManagementLaunchAgentRegistrar(),
+            // The only place the real "open at login" control is constructed; it does nothing until the
+            // person turns the toggle in Settings on or off.
+            loginItem: CLILoginItem()
         )
         model.start()
         _model = State(initialValue: model)
