@@ -18,7 +18,7 @@ There is no signed installer, no package and no script that does it all. By desi
 
 1. **Build.** `cargo build --release -p tadpole-cli -p tadpole-daemon -p tadpole-git-shim`. The shim is built under the name `git`.
 2. **Programs.** Copy `tadpole` and `tadpoled` to `~/.tadpole/bin/`. The owner's own install does this by hand (R1 section 8, step 3, with a rollback copy kept).
-3. **Shim.** `tadpole shim install --dir ~/.tadpole/shimbin` copies the shim as `git`, writes `git-shim.conf` with the pinned real Git, prints the `export PATH=...` line. It does not edit shell files.
+3. **Shim.** `tadpole shim install --dir ~/.tadpole/shimbin --shim target/release/git` copies the shim as `git`, writes `git-shim.conf` with the pinned real Git, prints the `export PATH=...` line. It does not edit shell files. `--shim` is needed here because without it the CLI looks for `git` beside the running `tadpole` binary (`shim.rs::shim_source`), and step 2 copied only `tadpole` and `tadpoled` into `~/.tadpole/bin/`; the R1 cut-over passes `--shim` the same way.
 4. **Service.** `tadpole service start` (a plain child process) or `tadpole service install` (a launchd agent that starts at login and restarts after a crash).
 5. **App.** `scripts/make-app-bundle.sh` builds `~/.tadpole/Tadpole.app` (SwiftPM release build wrapped in a bundle: `Info.plist` with `LSUIElement` true, the icon, the resource bundle with the in-app images; **ad hoc** signed). `tadpole app install-login` opens it at login.
 6. **Enroll.** `tadpole enroll` in a repository (or the app).
