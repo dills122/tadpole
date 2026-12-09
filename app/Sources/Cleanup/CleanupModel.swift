@@ -273,7 +273,10 @@ public final class CleanupModel {
     private func refreshIdleDays() async {
         guard let repoId else { return }
         // The stepper is an extra: when the read fails it is left out and the list still works.
-        idleDays = try? await performer.idleDays(repoId: repoId)
+        do { idleDays = try await performer.idleDays(repoId: repoId) } catch {
+            idleDays = nil
+            AppLog.cleanup.error("Could not read the idle days: \(AppLog.kind(error), privacy: .public)")
+        }
     }
 
     /// Changes this repository's idle days, then reads the list again: the service decides which

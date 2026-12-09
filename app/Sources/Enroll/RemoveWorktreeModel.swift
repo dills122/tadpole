@@ -151,7 +151,11 @@ public final class RemoveWorktreeModel {
             var review = RemovalReview.make(r.preview)
             if review.isCleanAndUnblocked {
                 // Only here is the extra look needed; a failed lookup leaves the ordinary dialog.
-                let w = try? await performer.inspect(worktreeId: worktreeId)
+                let w: Worktree?
+                do { w = try await performer.inspect(worktreeId: worktreeId) } catch {
+                    w = nil
+                    AppLog.cleanup.error("Could not look up the worktree: \(AppLog.kind(error), privacy: .public)")
+                }
                 guard mine == session else { return }
                 review.processNote = RemovalReview.processNote(for: w, idleMinutes: idleMinutes(w))
             }

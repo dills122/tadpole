@@ -45,6 +45,11 @@ struct TadpoleCommands: Commands {
                 .keyboardShortcut(AppShortcuts.settings.key, modifiers: AppShortcuts.settings.modifiers)
                 .disabled(model.workspace.navigationLocked)
         }
+        // The View menu's sidebar item, with the title that says what it will do.
+        CommandGroup(replacing: .sidebar) {
+            Button(model.sidebar.menuTitle) { model.sidebar.toggle() }
+                .keyboardShortcut(AppShortcuts.sidebar.key, modifiers: AppShortcuts.sidebar.modifiers)
+        }
         CommandGroup(after: .newItem) {
             Button(AppShortcuts.enroll.title) { model.startEnroll() }
                 .keyboardShortcut(AppShortcuts.enroll.key, modifiers: AppShortcuts.enroll.modifiers)
