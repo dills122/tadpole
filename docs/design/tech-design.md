@@ -1,5 +1,15 @@
 > **Names note (2026-12-08, R1).** Product, program, crate and file names in this document are as of its date. The product, the programs and the crates are now called Tadpole (`tadpole`, `tadpoled`, `tadpole-*`); the current names are in [naming.md](../naming.md).
 
+> **Superseded in part by the as-built architecture (2026-12-08).** This is the pre-build sketch (revision 3, 2026-12-06). It uses the names and the item status of that day, several of which are stale: crate and program names, "unmerged" and "not wired" statements, PROPOSED items that were later decided or built. For anything that exists on `main`, read [docs/architecture/](../architecture/README.md); the code wins over this file. Mapping, with the original text below kept unchanged:
+>
+> - *The parts and what each one does*, *Which processes exist*: superseded by [01](../architecture/01-system-overview.md), [02](../architecture/02-shim.md), [05](../architecture/05-daemon.md), [09](../architecture/09-cli-and-service.md) and [10](../architecture/10-app.md).
+> - *Storage plan*, *Process flows 1 (creating)*: superseded by [04](../architecture/04-clone-engine-and-journal.md) and [12](../architecture/12-install-migration-and-state-layout.md). The in-place and hidden publication discussion is settled there (hidden publication is built, not adopted).
+> - *Process flows 2 (re-share)* and *Re-share status*: the engine is built and dormant, see [04](../architecture/04-clone-engine-and-journal.md); "unmerged" and "failing" statements are superseded.
+> - *Process flows 3 and 4 (coverage, keeping the picture true)*: superseded by [07](../architecture/07-reconcile-coverage-and-looks.md).
+> - *Process flows 5 (cleanup and removal)*: superseded by [08](../architecture/08-space-cleanup-removal.md).
+> - *Scaling*, *Gate 1 pass lines*, *Decided 2026-12-06*, *VFS status*, *Appendix: Review log*: records and models, not descriptions of the build; they are not superseded as records, but their "where the build stands" lines are (see [15](../architecture/15-decisions-and-patterns.md) and the [brief](../brief.md) for later decisions).
+> - *Where the build stands*: superseded by the architecture pieces' own "Not built yet" sections.
+
 
 # Treepool tech design sketch
 

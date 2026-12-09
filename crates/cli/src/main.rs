@@ -56,6 +56,24 @@ fn ask(question: &str) -> Result<bool, CliError> {
     Ok(yes)
 }
 
+/// Ask for a typed phrase on standard error and read the answer from standard input. Only the
+/// exact phrase counts; anything else (including no input at all) is "no".
+fn ask_typed(question: &str, phrase: &str) -> Result<bool, CliError> {
+    use std::io::{BufRead, IsTerminal, Write};
+    eprint!("{question}");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| CliError::Local(format!("cannot read the answer: {e}")))?;
+    let ok = line.trim() == phrase;
+    if !ok && !std::io::stdin().is_terminal() {
+        eprintln!("(No matching answer from a terminal. In a script, add --yes to confirm.)");
+    }
+    Ok(ok)
+}
+
 /// The real account and the real launchd. The only place they are built; tests never get here.
 fn agent_env() -> launchd::AgentEnv<'static> {
     static HOST: launchd::RealHost = launchd::RealHost;
@@ -100,6 +118,8 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
         Command::SettingsSet { key, value, repo } => {
             commands::settings_set(&client, key, value, repo.as_deref())
         }
+        Command::Space { repo } => commands::space(&client, repo.as_deref()),
+        Command::Remove { target, yes } => commands::remove(&client, target, *yes, ask_typed),
         Command::Coverage => commands::coverage(&client),
         Command::Doctor { shim_dir } => {
             let path = std::env::var_os("PATH");
@@ -108,10 +128,16 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
                     .filter(|h| !h.is_empty())
                     .map(PathBuf::from),
                 app_running: &restart::app_running,
+                installed_daemon: std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| exe.parent().map(|d| d.join("tadpoled")))
+                    .filter(|p| p.is_file()),
             };
             commands::doctor(&client, path.as_deref(), shim_dir.as_deref(), &probe)
         }
-        Command::Help | Command::Version => unreachable!("handled before run"),
+        Command::Help | Command::HelpTopic(_) | Command::Version => {
+            unreachable!("handled before run")
+        }
     }
 }
 
@@ -127,6 +153,10 @@ fn main() -> ExitCode {
     match invocation.command {
         Command::Help => {
             println!("{}", args::USAGE);
+            return ExitCode::SUCCESS;
+        }
+        Command::HelpTopic(text) => {
+            println!("{text}");
             return ExitCode::SUCCESS;
         }
         Command::Version => {

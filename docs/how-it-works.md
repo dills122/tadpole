@@ -2,6 +2,9 @@
 
 2026-12-08 · long-form detail moved out of the [README](../README.md) by the owner's order of 2026-12-08 ("it is way too long"). Nothing here was deleted from the old README; links were re-pointed. The README's Status section is the current one-screen summary. The status table, the "Checked" line and the roadmap below are dated 2026-12-08 and are kept as a record, so check [backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md) for what merged later. <!-- legacy-name: the link target is a historical file whose name is kept -->
 
+> **As-built architecture (2026-12-08).** For how Tadpole is actually built, stage by stage and piece by piece, with diagrams, read [docs/architecture/](architecture/README.md). This page stays the plain-language explanation and the table of measured results. Where the status table, the "Current status" section, the layout list or the roadmap below disagree with the architecture pieces or with `main`, those sections are dated and superseded; the code wins. Nothing was deleted from this page.
+
+
 ## What the numbers say today
 
 Every number has a label and a source document. **[measured]** is committed raw data, **[modeled]** is arithmetic on measured data. A result that misses its target is reported as a miss.

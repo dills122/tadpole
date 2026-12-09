@@ -586,6 +586,142 @@ pub fn settings(result: &Value, repo: Option<&Value>) -> String {
     lines.join("\n")
 }
 
+/// What removing a worktree could free, from its `space` object, or why that is not known.
+fn could_free_cell(w: &Value) -> String {
+    match space_view(w.get("space")) {
+        SpaceView::Unknown => "unknown".into(),
+        SpaceView::NotMeasured => "not measured".into(),
+        SpaceView::Measured { .. } => bytes_field(
+            w.get("space")
+                .and_then(|v| v.get("estimated_reclaimable_bytes")),
+        ),
+    }
+}
+
+/// The estimate of what removing every linked worktree of `repo_id` could free: the sum over
+/// the ones that were measured, and how many could not be counted. The main checkout is
+/// never part of it.
+pub fn could_free(worktrees: &[Value], repo_id: &str) -> (u64, usize) {
+    let mut total = 0u64;
+    let mut uncounted = 0usize;
+    for w in worktrees
+        .iter()
+        .filter(|w| s(w, "repo_id") == repo_id && s(w, "kind") != "main")
+    {
+        match space_view(w.get("space")) {
+            SpaceView::Measured { .. } => {
+                total = total.saturating_add(
+                    w.get("space")
+                        .and_then(|v| v.get("estimated_reclaimable_bytes"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                );
+            }
+            _ => uncounted += 1,
+        }
+    }
+    (total, uncounted)
+}
+
+/// `tadpole space`: per repository, each worktree's private and shared bytes and what
+/// removing it could free, plus the estimate for all of its linked worktrees together.
+pub fn space_report(repos: &[Value], worktrees: &[Value]) -> String {
+    if repos.is_empty() {
+        return "No repositories are enrolled yet. Run `tadpole enroll` inside one.".into();
+    }
+    let mut blocks = Vec::new();
+    for repo in repos {
+        let id = s(repo, "id");
+        let mut block = vec![repo_line(repo)];
+        let mine: Vec<&Value> = worktrees.iter().filter(|w| s(w, "repo_id") == id).collect();
+        if mine.is_empty() {
+            block.push("  (no worktrees listed)".into());
+        } else {
+            let mut rows = vec![[
+                "branch",
+                "id",
+                "private",
+                "shared",
+                "could free",
+                "unmeasurable",
+            ]
+            .map(String::from)
+            .to_vec()];
+            for w in &mine {
+                let [shared, private, unmeasurable] = space_cells(w.get("space"));
+                rows.push(vec![
+                    w.get("branch")
+                        .and_then(Value::as_str)
+                        .unwrap_or("(detached)")
+                        .to_string(),
+                    s(w, "id").to_string(),
+                    private,
+                    shared,
+                    could_free_cell(w),
+                    unmeasurable,
+                ]);
+            }
+            block.extend(table(&rows).lines().map(|l| format!("  {l}")));
+            let (total, uncounted) = could_free(worktrees, id);
+            block.push(format!(
+                "  Removing every linked worktree listed here could free about {} (an estimate; the main checkout is not counted).",
+                bytes(total)
+            ));
+            if uncounted > 0 {
+                block.push(format!(
+                    "  {uncounted} worktree{} could not be counted (not measured yet or unknown); the estimate leaves {} out. Run this again in a moment.",
+                    plural(uncounted as u64),
+                    if uncounted == 1 { "it" } else { "them" }
+                ));
+            }
+        }
+        blocks.push(block.join("\n"));
+    }
+    blocks.join("\n\n")
+}
+
+/// What a dry run of `worktrees.remove` shows about one worktree.
+pub fn remove_preview(path: &str, preview: &Value) -> String {
+    let local = preview.get("local_data").cloned().unwrap_or(Value::Null);
+    let count = |k: &str| {
+        local
+            .get(k)
+            .and_then(Value::as_u64)
+            .map_or("unknown".to_string(), |n| n.to_string())
+    };
+    format!(
+        "Removing {path}\n  staged files: {}, unstaged: {}, untracked: {}, ignored: {}\n  commits at risk: {}\n  could free about {} (an estimate)",
+        count("staged_files"),
+        count("unstaged_files"),
+        count("untracked_files"),
+        count("ignored_files"),
+        preview
+            .get("commits_at_risk")
+            .and_then(Value::as_u64)
+            .map_or("unknown".to_string(), |n| n.to_string()),
+        bytes_field(preview.get("estimated_reclaimable_bytes")),
+    )
+}
+
+/// What the real `worktrees.remove` did.
+pub fn remove_result(path: &str, result: &Value) -> String {
+    match s(result, "status") {
+        "removed" => format!(
+            "Removed {path}. The branch was left in place. Measured freed: {}.",
+            bytes_field(result.get("measured_reclaimed_bytes"))
+        ),
+        "" => "The service did not say what happened. Nothing was removed as far as this command knows; check `tadpole inventory`.".to_string(),
+        status => format!(
+            "Nothing was removed ({status}{}).",
+            result
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(|r| format!(": {}", words(r)))
+                .unwrap_or_default()
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

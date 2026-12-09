@@ -18,7 +18,7 @@ Work is planned in [backlog v2](docs/superpowers/plans/2026-12-06-treepool-mvp-b
 
 ## Standards
 
-How we write Swift for the app, the project's core tenets (draft, pending the owner) and the checklist every PR is reviewed against are in [docs/standards/](docs/standards/README.md).
+How we write Swift for the app, the project's core tenets (approved by the owner 2026-12-09) and the checklist every PR is reviewed against are in [docs/standards/](docs/standards/README.md).
 
 ## Scope: MVP only
 

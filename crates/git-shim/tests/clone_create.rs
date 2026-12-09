@@ -2586,25 +2586,24 @@ fn tracking_forms_the_shim_cannot_word_exactly_are_left_to_plain_git() {
     assert_eq!(shim, plain);
     assert!(!twin.shim.root.join("wt").exists());
     assert_not_ours(&twin.shim, "wt", "bogus autoSetupMerge");
-    // Explicit --track and --no-track stay Git's.
-    for flag in ["--track", "--no-track"] {
-        remote_case(
-            flag,
-            "repo",
-            &[
-                "worktree",
-                "add",
-                flag,
-                "-b",
-                "feat",
-                "{root}/wt",
-                "origin/main",
-            ],
+    // Explicit --no-track stays Git's (`--track` where Git tracks anyway is
+    // taken over, issue #199; the other `--track` cases are tested below).
+    remote_case(
+        "--no-track",
+        "repo",
+        &[
+            "worktree",
+            "add",
+            "--no-track",
+            "-b",
             "feat",
-            false,
-            none,
-        );
-    }
+            "{root}/wt",
+            "origin/main",
+        ],
+        "feat",
+        false,
+        none,
+    );
     // Leftover tracking config for the new name: Git overwrites or keeps it.
     remote_case(
         "stale branch.feat.merge",
@@ -3187,4 +3186,270 @@ fn a_sigterm_to_the_shim_during_the_hook_stops_the_hook_and_leaves_nothing_to_re
     });
     assert!(side.op_records().is_empty());
     assert_managed(side, "wt", "after the signal");
+}
+
+// ---------------------------------------------------------------------------
+// -q, --lock [--reason], --track (issue #199)
+//
+// Each runs on a twin with a remote and compares everything `remote_case`
+// compares (config, reflogs, admin files including `locked`, output, status).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn quiet_lock_and_track_are_created_by_clones_and_equal_plain_git() {
+    let none: &dyn Fn(&Side) = &|_| {};
+    let cases: &[(&str, &[&str], &str)] = &[
+        (
+            "-q new branch",
+            &["worktree", "add", "-q", "-b", "feat", "{root}/wt", "{head}"],
+            "feat",
+        ),
+        (
+            "--quiet detached",
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                "{root}/wt",
+                "{head}",
+            ],
+            "",
+        ),
+        (
+            "-q at a remote-tracking ref",
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat",
+                "{root}/wt",
+                "origin/main",
+            ],
+            "feat",
+        ),
+        (
+            "--lock",
+            &[
+                "worktree",
+                "add",
+                "--lock",
+                "--detach",
+                "{root}/wt",
+                "{head}",
+            ],
+            "",
+        ),
+        (
+            "--lock --reason",
+            &[
+                "worktree",
+                "add",
+                "--lock",
+                "--reason",
+                "agent is working",
+                "-b",
+                "feat",
+                "{root}/wt",
+                "{head}",
+            ],
+            "feat",
+        ),
+        (
+            "--reason before --lock, with -q",
+            &[
+                "worktree",
+                "add",
+                "--reason",
+                "x y",
+                "-q",
+                "--lock",
+                "-b",
+                "feat",
+                "{root}/wt",
+                "origin/main",
+            ],
+            "feat",
+        ),
+        (
+            "--track at a remote-tracking ref",
+            &[
+                "worktree",
+                "add",
+                "--track",
+                "-b",
+                "feat",
+                "{root}/wt",
+                "origin/main",
+            ],
+            "feat",
+        ),
+        (
+            "--track -q --lock together",
+            &[
+                "worktree",
+                "add",
+                "--track",
+                "-q",
+                "--lock",
+                "-b",
+                "feat",
+                "{root}/wt",
+                "origin/main",
+            ],
+            "feat",
+        ),
+    ];
+    for (label, args, branch) in cases {
+        let twin = remote_case(label, "repo", args, branch, true, none);
+        let wt = twin.shim.root.join("wt");
+        let locked = args.contains(&"--lock");
+        assert_eq!(
+            twin.shim
+                .git(&["worktree", "list", "--porcelain"])
+                .stdout
+                .contains("\nlocked"),
+            locked,
+            "{label}"
+        );
+        assert!(wt.exists(), "{label}");
+    }
+}
+
+#[test]
+fn a_quiet_add_prints_nothing_and_a_hook_still_runs() {
+    let twin = Twin::with(&|s| {
+        with_remote(s);
+        let script = logging_post_checkout(s, 0);
+        put_hook(s, ".git/hooks", "post-checkout", &script);
+    });
+    twin.enable();
+    let args = ["worktree", "add", "-q", "--detach", "{root}/wt", "{head}"];
+    let (shim, plain) = twin.run_both("repo", &args, &[]);
+    assert_eq!(shim, plain);
+    assert_eq!(shim.stdout, "");
+    assert_eq!(shim.stderr, "to-stdout\nto-stderr\n");
+    assert_managed(&twin.shim, "wt", "quiet with a hook");
+}
+
+#[test]
+fn track_where_it_changes_what_git_does_is_plain_gits() {
+    let none: &dyn Fn(&Side) = &|_| {};
+    // A local branch, an object id, and the settings under which `--track`
+    // differs from the default: all plain Git's, nothing of ours.
+    remote_case(
+        "--track at a local branch",
+        "repo",
+        &[
+            "worktree",
+            "add",
+            "--track",
+            "-b",
+            "feat",
+            "{root}/wt",
+            "main",
+        ],
+        "feat",
+        false,
+        none,
+    );
+    let twin = Twin::with(&with_remote);
+    twin.enable();
+    let args = [
+        "worktree",
+        "add",
+        "--track",
+        "-b",
+        "feat",
+        "{root}/wt",
+        "{head}",
+    ];
+    let (shim, plain) = twin.run_both("repo", &args, &[]);
+    assert_eq!(plain.code, Some(255), "{plain:?}");
+    assert_eq!(shim, plain, "--track at an object id: Git refuses");
+    assert_not_ours(&twin.shim, "wt", "--track at an object id");
+    // A remote-tracking ref no remote fetches into: Git refuses `--track`
+    // ("starting point is not a branch"), the default only skips tracking.
+    let twin = Twin::with(&|s| {
+        with_remote(s);
+        s.git(&["remote", "set-branches", "origin", "main"]);
+    });
+    twin.enable();
+    let args = [
+        "worktree",
+        "add",
+        "--track",
+        "-b",
+        "feat",
+        "{root}/wt",
+        "origin/other",
+    ];
+    let (shim, plain) = twin.run_both("repo", &args, &[]);
+    assert_eq!(plain.code, Some(255), "{plain:?}");
+    assert_eq!(shim, plain, "--track at a ref no remote fetches");
+    assert_not_ours(&twin.shim, "wt", "--track at an unmapped ref");
+    // A fetched ref that a negative refspec then excludes: Git refuses too.
+    let twin = Twin::with(&|s| {
+        with_remote(s);
+        s.git(&[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "^refs/heads/other",
+        ]);
+    });
+    twin.enable();
+    let args = [
+        "worktree",
+        "add",
+        "--track",
+        "-b",
+        "feat",
+        "{root}/wt",
+        "origin/other",
+    ];
+    let (shim, plain) = twin.run_both("repo", &args, &[]);
+    assert_eq!(plain.code, Some(255), "{plain:?}");
+    assert_eq!(shim, plain, "--track at a ref a negative refspec excludes");
+    assert_not_ours(&twin.shim, "wt", "--track at an excluded ref");
+    // The mapped ref of the same repository is still ours.
+    remote_case(
+        "--track at a mapped ref after set-branches",
+        "repo",
+        &[
+            "worktree",
+            "add",
+            "--track",
+            "-b",
+            "feat",
+            "{root}/wt",
+            "origin/main",
+        ],
+        "feat",
+        true,
+        &|s| {
+            s.git(&["remote", "set-branches", "origin", "main"]);
+        },
+    );
+    for value in ["simple", "false"] {
+        remote_case(
+            &format!("--track with autoSetupMerge={value}"),
+            "repo",
+            &[
+                "worktree",
+                "add",
+                "--track",
+                "-b",
+                "feat",
+                "{root}/wt",
+                "origin/main",
+            ],
+            "feat",
+            false,
+            &|s| {
+                s.git(&["config", "branch.autoSetupMerge", value]);
+            },
+        );
+    }
 }
