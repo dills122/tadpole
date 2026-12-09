@@ -40,14 +40,33 @@ public struct CLILoginItem: LoginItemControl {
 
     static func plistPath(home: String) -> String { "\(home)/Library/LaunchAgents/\(agentLabel).plist" }
     static func cliPath(home: String) -> String { "\(home)/.tadpole/bin/tadpole" }
-    static func bundlePath(home: String) -> String { "\(home)/.tadpole/Tadpole.app" }
+    /// Where a source build puts the app (`scripts/make-app-bundle.sh`).
+    static func defaultBundlePath(home: String) -> String { "\(home)/.tadpole/Tadpole.app" }
+
+    /// The app path `tadpole setup` recorded in `~/.tadpole/install.json` (for example
+    /// `/Applications/Tadpole.app`), or nil when there is none. The command line reads the same file.
+    static func recordedAppPath(home: String) -> String? {
+        let url = URL(fileURLWithPath: "\(home)/.tadpole/install.json")
+        guard let data = try? Data(contentsOf: url),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let path = object["app_path"] as? String, !path.isEmpty
+        else { return nil }
+        return path
+    }
+
+    /// The app the login item opens: the recorded path, else the source-build place.
+    static func bundlePath(home: String) -> String { recordedAppPath(home: home) ?? defaultBundlePath(home: home) }
     static func arguments(enabling on: Bool) -> [String] { ["app", on ? "install-login" : "uninstall-login"] }
 
     static func state(home: String, bundleExists: Bool) -> LoginItemState {
         if FileManager.default.fileExists(atPath: plistPath(home: home)) { return .on }
-        return bundleExists
-            ? .off
-            : .unavailable("There is no Tadpole.app in ~/.tadpole, so there is nothing to open at login. Build it with scripts/make-app-bundle.sh first.")
+        if bundleExists { return .off }
+        if let recorded = recordedAppPath(home: home) {
+            return .unavailable(
+                "There is no Tadpole.app at \(recorded), the place Tadpole setup recorded, so there is nothing to open at login. "
+                    + "Put it back there, or run `tadpole setup --app <path to Tadpole.app>` to record where it is now.")
+        }
+        return .unavailable("There is no Tadpole.app in ~/.tadpole, so there is nothing to open at login. Build it with scripts/make-app-bundle.sh first.")
     }
 
     public func state() -> LoginItemState {

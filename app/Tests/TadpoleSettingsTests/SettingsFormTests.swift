@@ -154,6 +154,33 @@ final class SettingsFormTests: XCTestCase {
         XCTAssertEqual(CLILoginItem.state(home: home.path, bundleExists: false), .on, "an installed agent can always be turned off")
     }
 
+    func testTheRecordedAppPathIsUsedAndTheOldPlaceStillWorksWithoutOne() throws {
+        // #341: the app can live in Applications; setup records where.
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("tadpole-login-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".tadpole"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        // No record: the source-build place, and the old message.
+        XCTAssertNil(CLILoginItem.recordedAppPath(home: home.path))
+        XCTAssertEqual(CLILoginItem.bundlePath(home: home.path), "\(home.path)/.tadpole/Tadpole.app")
+        // A record without an app path changes nothing.
+        let manifest = home.appendingPathComponent(".tadpole/install.json")
+        try Data(#"{"schema":1,"app_path":null}"#.utf8).write(to: manifest)
+        XCTAssertEqual(CLILoginItem.bundlePath(home: home.path), "\(home.path)/.tadpole/Tadpole.app")
+        // A recorded path wins, and the message names it.
+        try Data(#"{"schema":1,"app_path":"/Applications/Tadpole.app"}"#.utf8).write(to: manifest)
+        XCTAssertEqual(CLILoginItem.recordedAppPath(home: home.path), "/Applications/Tadpole.app")
+        XCTAssertEqual(CLILoginItem.bundlePath(home: home.path), "/Applications/Tadpole.app")
+        XCTAssertEqual(CLILoginItem.state(home: home.path, bundleExists: true), .off)
+        guard case .unavailable(let why) = CLILoginItem.state(home: home.path, bundleExists: false) else {
+            return XCTFail("expected unavailable")
+        }
+        XCTAssertTrue(why.contains("/Applications/Tadpole.app"), why)
+        XCTAssertTrue(why.contains("tadpole setup --app"), why)
+        // Unreadable JSON is no record.
+        try Data("{ nope".utf8).write(to: manifest)
+        XCTAssertNil(CLILoginItem.recordedAppPath(home: home.path))
+    }
+
     func testNoTestConstructsTheRealLoginItem() throws {
         var dir = URL(fileURLWithPath: #filePath)
         dir.deleteLastPathComponent()
