@@ -73,3 +73,7 @@ A route that does not go through `<shim-dir>` is not an error to the shim; it is
 - `git worktree list` shows the worktree either way. A listed worktree with no `tadpole-managed` file in an enabled repository is what the daemon reports as `Missed`.
 
 Nested agent commands are a separate route [S13]: a launcher may reach the shim for its own `git` and not for a child's. Each route gets its own check.
+
+## Why `claude_cli` and `codex_desktop` read `missed` on a live install · 2026-12-09
+
+Read-only look at an alpha install (spool of one enrolled repository, `ps`, `proc_pidpath`; nothing changed). 106 spool events: 103 from a parent named `ao`, 3 from `zsh`, none from `claude` or any Codex process [measured]. Claude Code's parent name was the version number, because `proc_pidpath` returns the resolved path `~/.local/share/claude/versions/<version>` [measured on two live processes]; the shim now names a `claude/versions/<version>` path `claude`. Codex desktop was not running, and a Dock-started app has a system-only `PATH` [measured for Claude.app; Codex per the 2026-12-05 notes above]; it needs a relaunch with `TADPOLE_LAUNCHER=codex_desktop` and the shim directory first on `PATH` ([install guide, section 7](install.md#7-using-it-with-agents)). Both live results after the fix are [unverified] on a real Mac.
