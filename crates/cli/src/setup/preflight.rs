@@ -104,7 +104,24 @@ fn can_write(dir: &Path, uid: u32) -> bool {
 
 /// The first real Git on PATH. It skips folders that hold a Tadpole shim (that `git` is not the
 /// real one), and it never picks or runs Apple's stub when the command line tools are missing.
-fn find_real_git(ctx: &Ctx<'_>) -> Result<PathBuf, Problem> {
+pub(super) fn find_real_git(ctx: &Ctx<'_>) -> Result<PathBuf, Problem> {
+    if let Some(given) = &ctx.flags.git {
+        let git = PathBuf::from(given);
+        let usable = git.is_absolute()
+            && is_executable_file(&git)
+            && !git
+                .parent()
+                .is_some_and(|d| d.join("git-shim.conf").is_file())
+            && !(git == Path::new(APPLE_GIT_STUB) && !ctx.host.command_line_tools());
+        return if usable {
+            Ok(git)
+        } else {
+            Err(problem(
+                format!("`--git {given}` is not a Git program setup can use (it must be an absolute path to a real, executable Git, not a Tadpole shim)."),
+                "Give the full path of the Git you want, for example the one `which -a git` lists, or leave `--git` out.",
+            ))
+        };
+    }
     let own_shims = ctx.install_dir().map(|d| d.join("shimbin"));
     let dirs = ctx
         .path_env

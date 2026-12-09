@@ -1,0 +1,413 @@
+//! Steps 6 to 9: `service-login` (the launchd agent that starts the service at login),
+//! `service` (start it now), `app` (remember where Tadpole.app is) and `app-login` (open the
+//! app at login). The agent always records `~/.tadpole/bin/tadpoled`, never a path inside the
+//! app bundle or a `target` folder. The two agents are opt-in: their own flag or a "yes".
+
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use super::manifest::AgentEntry;
+use super::{Check, Consent, Ctx, Problem, Services, Step};
+use crate::launchd::{self, AgentEnv, APP_LABEL, SERVICE_LABEL};
+use crate::{app_login, service};
+
+fn problem(what: impl Into<String>, fix: impl Into<String>) -> Problem {
+    Problem {
+        what: what.into(),
+        fix: fix.into(),
+    }
+}
+
+fn daemon_path(ctx: &Ctx<'_>) -> Option<PathBuf> {
+    ctx.install_dir().map(|d| d.join("bin/tadpoled"))
+}
+
+fn plist_of(ctx: &Ctx<'_>, label: &str) -> Option<PathBuf> {
+    ctx.home.as_ref().map(|h| {
+        h.join("Library/LaunchAgents")
+            .join(format!("{label}.plist"))
+    })
+}
+
+fn record_agent(ctx: &mut Ctx<'_>, label: &str) {
+    if let Some(plist) = plist_of(ctx, label) {
+        ctx.manifest.agents.retain(|a| a.label != label);
+        ctx.manifest.agents.push(AgentEntry {
+            label: label.to_string(),
+            plist: plist.display().to_string(),
+        });
+    }
+}
+
+fn forget_agent(ctx: &mut Ctx<'_>, label: &str) {
+    ctx.manifest.agents.retain(|a| a.label != label);
+}
+
+// ---- the real thing -------------------------------------------------------------------------
+
+/// The real service and launchd, through the existing `service` and `app` commands.
+pub struct RealServices<'a> {
+    pub env: &'a AgentEnv<'a>,
+}
+
+impl RealServices<'_> {
+    fn socket(&self) -> Option<PathBuf> {
+        self.env
+            .home
+            .as_ref()
+            .map(|h| h.join("Library/Application Support/Tadpole/tadpole.sock"))
+    }
+}
+
+fn text<T>(r: Result<T, crate::error::CliError>) -> Result<(), String> {
+    r.map(|_| ()).map_err(|e| e.human())
+}
+
+impl Services for RealServices<'_> {
+    fn answers(&self) -> bool {
+        self.socket()
+            .is_some_and(|s| UnixStream::connect(s).is_ok())
+    }
+    fn manual_running(&self) -> bool {
+        service::status(self.env, None)
+            .map(|o| o.json["running"] == Value::Bool(true) && o.json["how"] == "manual")
+            .unwrap_or(false)
+    }
+    fn stop_manual(&self) -> Result<(), String> {
+        text(service::stop(self.env, None))
+    }
+    fn agent_runs(&self, daemon: &Path) -> bool {
+        let Some(plist) = self.env.plist_path(SERVICE_LABEL) else {
+            return false;
+        };
+        match launchd::read_ours(&plist) {
+            Ok(Some(t)) => {
+                launchd::program_arguments(&t)
+                    .first()
+                    .map(PathBuf::from)
+                    .as_deref()
+                    == Some(daemon)
+                    && self
+                        .env
+                        .host
+                        .print(&self.env.domain(), SERVICE_LABEL)
+                        .is_some()
+            }
+            _ => false,
+        }
+    }
+    fn install_agent(&self, daemon: &Path) -> Result<(), String> {
+        text(service::install(
+            self.env,
+            None,
+            Some(&daemon.display().to_string()),
+        ))
+    }
+    fn start_plain(&self, daemon: &Path) -> Result<(), String> {
+        text(service::start(
+            self.env,
+            None,
+            Some(&daemon.display().to_string()),
+        ))
+    }
+    fn app_login_installed(&self, app: &Path) -> bool {
+        let Some(plist) = self.env.plist_path(APP_LABEL) else {
+            return false;
+        };
+        matches!(launchd::read_ours(&plist), Ok(Some(t)) if t == launchd::app_plist(app))
+    }
+    fn install_app_login(&self, app: &Path) -> Result<(), String> {
+        text(app_login::install_login(self.env, Some(app)))
+    }
+    fn uninstall_agent(&self) -> Result<(), String> {
+        text(service::uninstall(self.env, None))
+    }
+    fn stop_service(&self) -> Result<(), String> {
+        text(service::stop(self.env, None))
+    }
+    fn uninstall_app_login(&self) -> Result<(), String> {
+        text(app_login::uninstall_login(self.env))
+    }
+}
+
+// ---- service-login --------------------------------------------------------------------------
+
+pub struct ServiceLogin;
+
+impl Step for ServiceLogin {
+    fn id(&self) -> &'static str {
+        "service-login"
+    }
+    fn check(&self, ctx: &Ctx<'_>) -> Check {
+        if ctx.flags.no_service {
+            return Check::Skip("left out by --no-service".into());
+        }
+        let Some(daemon) = daemon_path(ctx) else {
+            return Check::Refuse(problem(
+                "HOME is not set.",
+                "Run setup from a normal terminal.",
+            ));
+        };
+        if ctx.services.agent_runs(&daemon) {
+            return Check::Done(format!(
+                "the service agent is loaded and runs {}",
+                ctx.tilde(&daemon)
+            ));
+        }
+        Check::Todo(format!(
+            "make the service start at every login (a launchd agent that runs {}){}",
+            ctx.tilde(&daemon),
+            if ctx.services.manual_running() {
+                "; the plain background service that is running now is stopped first"
+            } else {
+                ""
+            }
+        ))
+    }
+    fn consent(&self, ctx: &Ctx<'_>) -> Consent {
+        let daemon = daemon_path(ctx).map(|d| ctx.tilde(&d)).unwrap_or_default();
+        Consent::Own {
+            granted: ctx.flags.login_service,
+            question: format!(
+                "Start the Tadpole service by itself at every login? (A launchd agent in ~/Library/LaunchAgents that runs {daemon}; `tadpole uninstall` removes it.) [y/N] "
+            ),
+            skipped_note: "not set up. To have the service start at every login, run `tadpole setup --login-service`.".into(),
+        }
+    }
+    fn apply(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
+        let daemon = daemon_path(ctx).expect("checked");
+        if !daemon.is_file() {
+            return Err(problem(
+                format!(
+                    "{} is not there yet, so there is nothing for the agent to run.",
+                    ctx.tilde(&daemon)
+                ),
+                "Run setup again so the programs are copied first.",
+            ));
+        }
+        if ctx.services.manual_running() {
+            ctx.services.stop_manual().map_err(|e| {
+                problem(
+                    format!("Could not stop the running service first: {e}"),
+                    "Run `tadpole service stop`, then setup again.",
+                )
+            })?;
+        }
+        ctx.services
+            .install_agent(&daemon)
+            .map_err(|e| problem(e, "Fix what it says, then run setup again."))?;
+        record_agent(ctx, SERVICE_LABEL);
+        Ok(format!(
+            "installed the service agent, running {}",
+            ctx.tilde(&daemon)
+        ))
+    }
+    fn verify(&self, ctx: &Ctx<'_>) -> Result<(), Problem> {
+        let daemon = daemon_path(ctx).expect("checked");
+        if ctx.services.agent_runs(&daemon) {
+            Ok(())
+        } else {
+            Err(problem(
+                "The service agent is not loaded after installing it.",
+                "Run `tadpole service status`, then `tadpole service install`.",
+            ))
+        }
+    }
+    fn undo(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
+        ctx.services
+            .uninstall_agent()
+            .map_err(|e| problem(e, "Run `tadpole service uninstall`."))?;
+        forget_agent(ctx, SERVICE_LABEL);
+        Ok("removed the service agent".into())
+    }
+}
+
+// ---- service --------------------------------------------------------------------------------
+
+pub struct ServiceNow;
+
+impl Step for ServiceNow {
+    fn id(&self) -> &'static str {
+        "service"
+    }
+    fn check(&self, ctx: &Ctx<'_>) -> Check {
+        if ctx.flags.no_service {
+            return Check::Skip("left out by --no-service".into());
+        }
+        if ctx.services.answers() {
+            Check::Done("the service answers".into())
+        } else {
+            Check::Todo(
+                "start the service now (a background process; it stops when you stop it or restart the Mac, unless you chose the login agent)"
+                    .into(),
+            )
+        }
+    }
+    fn apply(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
+        // The login agent, when chosen, has already started it.
+        if ctx.services.answers() {
+            return Ok("the service was already running".into());
+        }
+        let daemon = daemon_path(ctx).expect("checked");
+        ctx.services
+            .start_plain(&daemon)
+            .map_err(|e| problem(e, "Fix what it says, then run setup again."))?;
+        Ok("started the service".into())
+    }
+    fn verify(&self, ctx: &Ctx<'_>) -> Result<(), Problem> {
+        if ctx.services.answers() {
+            Ok(())
+        } else {
+            Err(problem(
+                "The service does not answer after starting it.",
+                "Run `tadpole doctor`, or look at the log in ~/Library/Application Support/Tadpole/tadpoled.log.",
+            ))
+        }
+    }
+    fn undo(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
+        ctx.services
+            .stop_service()
+            .map_err(|e| problem(e, "Run `tadpole service stop`."))?;
+        Ok("stopped the service".into())
+    }
+}
+
+// ---- app ------------------------------------------------------------------------------------
+
+/// Where `Tadpole.app` is: `--app`, else the app this program runs from (`X.app/Contents/Helpers`),
+/// else the source-build place. `Ok(None)` when there is none (fine for a source build).
+fn resolve_app(ctx: &Ctx<'_>) -> Result<Option<PathBuf>, Problem> {
+    if let Some(given) = &ctx.flags.app {
+        let p = PathBuf::from(given);
+        if p.is_absolute() && p.is_dir() {
+            return Ok(Some(p));
+        }
+        return Err(problem(
+            format!("`--app {given}` is not a folder, or not a full path."),
+            "Give the full path of Tadpole.app, for example /Applications/Tadpole.app.",
+        ));
+    }
+    let from = ctx
+        .flags
+        .from
+        .as_ref()
+        .map(PathBuf::from)
+        .or_else(|| ctx.exe_dir.clone());
+    if let Some(from) = from {
+        if let Some(app) = from
+            .ancestors()
+            .find(|a| a.extension().is_some_and(|e| e == "app") && a.is_dir())
+        {
+            return Ok(Some(app.to_path_buf()));
+        }
+    }
+    Ok(ctx
+        .home
+        .as_deref()
+        .map(app_login::bundle_path)
+        .filter(|p| p.is_dir()))
+}
+
+pub struct AppPath;
+
+impl Step for AppPath {
+    fn id(&self) -> &'static str {
+        "app"
+    }
+    fn check(&self, ctx: &Ctx<'_>) -> Check {
+        match resolve_app(ctx) {
+            Err(p) => Check::Refuse(p),
+            Ok(None) => Check::Skip(
+                "no Tadpole.app found (fine for a source build; use `--app <path>` if you have one)".into(),
+            ),
+            Ok(Some(app)) if ctx.manifest.app_path.as_deref() == Some(&*app.display().to_string()) => {
+                Check::Done(format!("the app is recorded at {}", app.display()))
+            }
+            Ok(Some(app)) => Check::Todo(format!(
+                "remember where Tadpole.app is ({}), so the login item opens it there",
+                app.display()
+            )),
+        }
+    }
+    fn apply(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
+        let app = resolve_app(ctx)?.expect("checked");
+        ctx.manifest.app_path = Some(app.display().to_string());
+        Ok(format!("recorded the app at {}", app.display()))
+    }
+    fn verify(&self, ctx: &Ctx<'_>) -> Result<(), Problem> {
+        match &ctx.manifest.app_path {
+            Some(p) if Path::new(p).is_dir() => Ok(()),
+            _ => Err(problem(
+                "The app is not where it was recorded.",
+                "Run setup again.",
+            )),
+        }
+    }
+    fn undo(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
+        ctx.manifest.app_path = None;
+        Ok("forgot the app's place (the app itself stays)".into())
+    }
+}
+
+// ---- app-login ------------------------------------------------------------------------------
+
+pub struct AppLogin;
+
+impl Step for AppLogin {
+    fn id(&self) -> &'static str {
+        "app-login"
+    }
+    fn check(&self, ctx: &Ctx<'_>) -> Check {
+        match resolve_app(ctx) {
+            Err(p) => Check::Refuse(p),
+            Ok(None) => Check::Skip("no Tadpole.app to open".into()),
+            Ok(Some(app)) if ctx.services.app_login_installed(&app) => {
+                Check::Done(format!("the app opens at login from {}", app.display()))
+            }
+            Ok(Some(app)) => Check::Todo(format!(
+                "open Tadpole at every login from {} (takes effect at your next login; the app is not started now)",
+                app.display()
+            )),
+        }
+    }
+    fn consent(&self, ctx: &Ctx<'_>) -> Consent {
+        let app = resolve_app(ctx)
+            .ok()
+            .flatten()
+            .map(|a| a.display().to_string())
+            .unwrap_or_default();
+        Consent::Own {
+            granted: ctx.flags.login_app,
+            question: format!(
+                "Open the Tadpole app at every login? (A launchd agent in ~/Library/LaunchAgents that opens {app}; `tadpole uninstall` removes it.) [y/N] "
+            ),
+            skipped_note: "not set up. To open the app at every login, run `tadpole setup --login-app`.".into(),
+        }
+    }
+    fn apply(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
+        let app = resolve_app(ctx)?.expect("checked");
+        ctx.services
+            .install_app_login(&app)
+            .map_err(|e| problem(e, "Fix what it says, then run setup again."))?;
+        record_agent(ctx, APP_LABEL);
+        Ok(format!("the app will open at login from {}", app.display()))
+    }
+    fn verify(&self, ctx: &Ctx<'_>) -> Result<(), Problem> {
+        match resolve_app(ctx)? {
+            Some(app) if ctx.services.app_login_installed(&app) => Ok(()),
+            _ => Err(problem(
+                "The login agent is not in place after installing it.",
+                "Run `tadpole app install-login`.",
+            )),
+        }
+    }
+    fn undo(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
+        ctx.services
+            .uninstall_app_login()
+            .map_err(|e| problem(e, "Run `tadpole app uninstall-login`."))?;
+        forget_agent(ctx, APP_LABEL);
+        Ok("removed the app login agent".into())
+    }
+}

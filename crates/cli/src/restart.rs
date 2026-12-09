@@ -210,7 +210,7 @@ pub fn gather(
     shim_dir: Option<&str>,
 ) -> Inputs {
     let home = probe.home.clone().unwrap_or_default();
-    let bundle = app_login::bundle_path(&home);
+    let bundle = app_login::app_path(&home).0;
     let have_home = probe.home.is_some();
     let app = if !have_home || !bundle.is_dir() {
         App::NoBundle
@@ -590,5 +590,33 @@ mod tests {
         assert_eq!(ids(&i), ["service_agent", "service"]);
         let text = render(&i, &steps(&i));
         assert!(text.contains("tadpole service install"), "{text}");
+    }
+
+    #[test]
+    fn doctor_checks_the_login_agent_against_the_recorded_app() {
+        // #341: the agent must open the app setup recorded, not ~/.tadpole/Tadpole.app.
+        let (home, agents) = agent_home();
+        let app = home.path().join("Applications/Tadpole.app");
+        std::fs::create_dir_all(&app).unwrap();
+        let mut m =
+            crate::setup::manifest::Manifest::new("1.0.0", std::time::SystemTime::UNIX_EPOCH);
+        m.app_path = Some(app.display().to_string());
+        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        std::fs::write(
+            agents.join(format!("{}.plist", launchd::APP_LABEL)),
+            launchd::app_plist(&app),
+        )
+        .unwrap();
+        let i = gather_with(home.path(), None);
+        assert_eq!(i.bundle, app, "doctor shows the recorded path");
+        assert_eq!(i.app_agent_stale, None);
+        assert_ne!(i.app, App::NoBundle);
+        // An agent for the old place is now the stale one.
+        std::fs::write(
+            agents.join(format!("{}.plist", launchd::APP_LABEL)),
+            launchd::app_plist(&app_login::bundle_path(home.path())),
+        )
+        .unwrap();
+        assert!(gather_with(home.path(), None).app_agent_stale.is_some());
     }
 }

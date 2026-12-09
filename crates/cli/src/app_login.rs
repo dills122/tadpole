@@ -10,10 +10,29 @@ use serde_json::json;
 use crate::commands::Output;
 use crate::error::CliError;
 use crate::launchd::{self, AgentEnv, APP_LABEL};
+use crate::setup::manifest::Manifest;
 
-/// Where `scripts/make-app-bundle.sh` puts the app by default.
+/// Where `scripts/make-app-bundle.sh` puts the app by default (a source build).
 pub fn bundle_path(home: &std::path::Path) -> PathBuf {
     home.join(".tadpole/Tadpole.app")
+}
+
+/// The app the login agent opens: the path `tadpole setup` recorded in `~/.tadpole/install.json`
+/// (for example `/Applications/Tadpole.app`), else the source-build location. The second value
+/// says which, for error text that names where it looked.
+pub fn app_path(home: &std::path::Path) -> (PathBuf, &'static str) {
+    let recorded = Manifest::load(&home.join(".tadpole/install.json"))
+        .ok()
+        .flatten()
+        .and_then(|m| m.app_path)
+        .filter(|p| !p.is_empty());
+    match recorded {
+        Some(p) => (
+            PathBuf::from(p),
+            "the path recorded by `tadpole setup` in ~/.tadpole/install.json",
+        ),
+        None => (bundle_path(home), "the default place for a source build"),
+    }
 }
 
 /// Is our login agent file in place? A file check only: no launchctl, so doctor can ask
@@ -33,14 +52,19 @@ fn local(m: String) -> CliError {
     CliError::Local(m)
 }
 
-pub fn install_login(env: &AgentEnv) -> Result<Output, CliError> {
+/// `app` is the app to open when `tadpole setup` knows it; without it the recorded path is used.
+pub fn install_login(env: &AgentEnv, app: Option<&std::path::Path>) -> Result<Output, CliError> {
     env.guard()?;
     let home = env.home.clone().unwrap_or_default();
-    let bundle = bundle_path(&home);
+    let (bundle, origin) = match app {
+        Some(p) => (p.to_path_buf(), "the path setup was given"),
+        None => app_path(&home),
+    };
     if !bundle.is_dir() {
         return Err(local(format!(
             "There is no Tadpole.app at {}, so there is nothing to open at login. Nothing was changed.\n\
-             Build it first: run `scripts/make-app-bundle.sh` from the Tadpole repository (it makes ~/.tadpole/Tadpole.app), then run this again.",
+             That is {origin}. If Tadpole.app is somewhere else (for example /Applications), run `tadpole setup --app <path to Tadpole.app>` first; \
+             for a source build, run `scripts/make-app-bundle.sh` (it makes ~/.tadpole/Tadpole.app). Then run this again.",
             bundle.display()
         )));
     }
@@ -103,7 +127,7 @@ pub fn uninstall_login(env: &AgentEnv) -> Result<Output, CliError> {
             "The Tadpole app no longer opens at login; deleted {}.\n\
              These stay: the app bundle ({}) and the app itself, which is not quit if it is running.",
             plist.display(),
-            bundle_path(&env.home.clone().unwrap_or_default()).display()
+            app_path(&env.home.clone().unwrap_or_default()).0.display()
         ),
     ))
 }
@@ -123,7 +147,7 @@ mod tests {
     fn install_login_refuses_without_the_bundle_and_says_how_to_build_it() {
         let home = tempfile::tempdir().unwrap();
         let host = FakeHost::default();
-        let err = install_login(&env_in(home.path(), &host))
+        let err = install_login(&env_in(home.path(), &host), None)
             .unwrap_err()
             .human();
         assert!(err.contains("scripts/make-app-bundle.sh"), "{err}");
@@ -136,7 +160,7 @@ mod tests {
         let home = home_with_bundle();
         let host = FakeHost::default();
         let env = env_in(home.path(), &host);
-        let out = install_login(&env).unwrap();
+        let out = install_login(&env, None).unwrap();
         assert_eq!(out.json["state"], "installed");
         let plist = home
             .path()
@@ -148,7 +172,7 @@ mod tests {
         assert!(host.calls().is_empty(), "{:?}", host.calls());
         assert!(login_installed(home.path()));
         // Again: a no-op that says so.
-        let again = install_login(&env).unwrap();
+        let again = install_login(&env, None).unwrap();
         assert_eq!(again.json["state"], "already_installed");
     }
 
@@ -161,7 +185,7 @@ mod tests {
             uninstall_login(&env).unwrap().json["state"],
             "not_installed"
         );
-        install_login(&env).unwrap();
+        install_login(&env, None).unwrap();
         let out = uninstall_login(&env).unwrap();
         assert_eq!(out.json["state"], "uninstalled");
         assert!(!login_installed(home.path()));
@@ -185,7 +209,7 @@ mod tests {
         let home = home_with_bundle();
         let host = FakeHost::default();
         let env = env_in(home.path(), &host);
-        install_login(&env).unwrap();
+        install_login(&env, None).unwrap();
         host.load(APP_LABEL, None);
         uninstall_login(&env).unwrap();
         assert_eq!(host.calls(), vec![format!("bootout gui/501/{APP_LABEL}")]);
@@ -197,10 +221,92 @@ mod tests {
         let host = FakeHost::default();
         let mut env = env_in(home.path(), &host);
         env.uid = Some(0);
-        assert!(install_login(&env).unwrap_err().human().contains("root"));
+        assert!(install_login(&env, None)
+            .unwrap_err()
+            .human()
+            .contains("root"));
         env.uid = Some(501);
         env.is_macos = false;
-        assert!(install_login(&env).unwrap_err().human().contains("macOS"));
+        assert!(install_login(&env, None)
+            .unwrap_err()
+            .human()
+            .contains("macOS"));
         assert!(!home.path().join("Library").exists());
+    }
+
+    /// Record `app` as setup would, in `~/.tadpole/install.json`.
+    fn record_app(home: &std::path::Path, app: &std::path::Path) {
+        let mut m = Manifest::new("1.0.0", std::time::SystemTime::UNIX_EPOCH);
+        m.app_path = Some(app.display().to_string());
+        m.save(&home.join(".tadpole/install.json")).unwrap();
+    }
+
+    #[test]
+    fn the_login_agent_opens_the_recorded_app_and_needs_nothing_in_the_tadpole_folder() {
+        // #341: the app was dragged to Applications; ~/.tadpole/Tadpole.app does not exist.
+        let home = tempfile::tempdir().unwrap();
+        let apps = home.path().join("Applications/Tadpole.app");
+        fs::create_dir_all(&apps).unwrap();
+        record_app(home.path(), &apps);
+        assert!(!bundle_path(home.path()).exists());
+        let host = FakeHost::default();
+        let env = env_in(home.path(), &host);
+        let out = install_login(&env, None).unwrap();
+        assert_eq!(out.json["state"], "installed");
+        let text = fs::read_to_string(env.plist_path(APP_LABEL).unwrap()).unwrap();
+        assert!(text.contains(&apps.display().to_string()), "{text}");
+        assert!(!text.contains(".tadpole/Tadpole.app"), "{text}");
+        assert!(
+            out.text.contains(&apps.display().to_string()),
+            "{}",
+            out.text
+        );
+        // An explicit path (what `tadpole setup` passes) wins over the record.
+        let other = home.path().join("Other/Tadpole.app");
+        fs::create_dir_all(&other).unwrap();
+        install_login(&env, Some(&other)).unwrap();
+        let text = fs::read_to_string(env.plist_path(APP_LABEL).unwrap()).unwrap();
+        assert!(text.contains(&other.display().to_string()), "{text}");
+    }
+
+    #[test]
+    fn the_old_location_still_works_without_a_record() {
+        let home = home_with_bundle();
+        assert_eq!(
+            app_path(home.path()).0,
+            bundle_path(home.path()),
+            "no manifest: the source-build place"
+        );
+        // A manifest that records no app does not change that.
+        Manifest::new("1.0.0", std::time::SystemTime::UNIX_EPOCH)
+            .save(&home.path().join(".tadpole/install.json"))
+            .unwrap();
+        assert_eq!(app_path(home.path()).0, bundle_path(home.path()));
+        let host = FakeHost::default();
+        assert!(install_login(&env_in(home.path(), &host), None).is_ok());
+    }
+
+    #[test]
+    fn the_error_names_the_path_it_looked_at_and_where_that_came_from() {
+        let home = tempfile::tempdir().unwrap();
+        let gone = home.path().join("Applications/Tadpole.app");
+        record_app(home.path(), &gone);
+        let host = FakeHost::default();
+        let err = install_login(&env_in(home.path(), &host), None)
+            .unwrap_err()
+            .human();
+        assert!(err.contains(&gone.display().to_string()), "{err}");
+        assert!(err.contains("recorded by `tadpole setup`"), "{err}");
+        assert!(err.contains("--app"), "{err}");
+        assert!(!home.path().join("Library").exists(), "nothing written");
+        // With no record the error says it looked at the default place.
+        let bare = tempfile::tempdir().unwrap();
+        let err = install_login(&env_in(bare.path(), &host), None)
+            .unwrap_err()
+            .human();
+        assert!(
+            err.contains(".tadpole/Tadpole.app") && err.contains("source build"),
+            "{err}"
+        );
     }
 }
