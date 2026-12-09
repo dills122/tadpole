@@ -44,7 +44,7 @@ grep -rnE 'TcpStream|UdpSocket|URLSession|NWConnection' crates app/Sources
 lsof -nP -i -a -c tadpoled                                # internet sockets of the service: expect none
 ```
 
-A one-command version, `scripts/audit-no-network.sh`, is planned ([#388](https://github.com/dills122/tadpole/issues/388)). Your own `git fetch` or `git push` still use the network, because they are plain Git; Tadpole adds nothing to them.
+A one-command version, `scripts/audit-no-network.sh`, runs five checks (network libraries, TCP and UDP use, Apple's network APIs, Git commands that contact a remote, Swift package dependencies) and prints PASS or FAIL for each ([#388](https://github.com/dills122/tadpole/issues/388)). Your own `git fetch` or `git push` still use the network, because they are plain Git; Tadpole adds nothing to them.
 
 **What it writes.**
 
@@ -80,7 +80,7 @@ What exists today, each linked to the evidence:
 - **Removal is guarded** by the engine rules above and Git's own refusals.
 - The project's [measurements and gates](gates/README.md), including the ones that missed, and its [CI](../.github/workflows/ci.yml) are public.
 
-A page that ties each safety claim to the exact test is planned ([#393](https://github.com/dills122/tadpole/issues/393)).
+The [safety evidence page](safety-evidence.md) ties each safety claim to the exact test or measurement, and lists what is not proven ([#393](https://github.com/dills122/tadpole/issues/393)).
 
 **What we have not proven:**
 
