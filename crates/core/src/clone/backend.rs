@@ -1047,7 +1047,7 @@ enum Fail {
     /// (E20). Those names are untouched; the operation stops and stays
     /// visible as unfinished. The names are kept for the day `BackendError`
     /// (frozen) can carry them; today the caller learns only `NeedsRecovery`.
-    Preserved(#[allow(dead_code)] Vec<PathBuf>),
+    Preserved(Vec<PathBuf>),
     /// The start point moved between eligibility and registration: Git
     /// registered the worktree at a commit other than the one the clone set
     /// was planned for. `register` took its own registration back; the request

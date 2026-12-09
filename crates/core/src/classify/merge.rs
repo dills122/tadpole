@@ -135,11 +135,6 @@ impl<'a> MergeRequest<'a> {
         self.now = now;
         self
     }
-
-    pub fn with_stale_after(mut self, stale_after: Duration) -> Self {
-        self.stale_after = stale_after;
-        self
-    }
 }
 
 /// The three states the repository screen shows.
