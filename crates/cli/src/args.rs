@@ -159,7 +159,7 @@ or is a link (it is never overwritten).
   --app <path>       Where Tadpole.app is (default: the app this program is inside, else ~/.tadpole/Tadpole.app).
   --git <path>       The real Git for the shim to pin (default: the first real Git on PATH; kept once chosen).
   --shell <name>     zsh, bash or fish: which shell's file gets the PATH line (default: from $SHELL).
-Undo: `tadpole uninstall` (not in this build yet).";
+Undo: `tadpole uninstall`.";
 
 const UNINSTALL_HELP: &str = "\
 tadpole uninstall [--dry-run] [--yes] [--purge]

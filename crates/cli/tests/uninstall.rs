@@ -299,3 +299,21 @@ fn options_and_help() {
         assert!(help.stdout.contains(word), "{word}: {}", help.stdout);
     }
 }
+
+#[test]
+fn setup_help_points_at_the_uninstall_command_that_now_exists() {
+    // Review of #424: the help said `tadpole uninstall` was "not in this build yet".
+    let home = Home::new();
+    let help = home.tadpole(&["setup", "--help"]);
+    assert_eq!(help.code, 0);
+    assert!(
+        help.stdout.contains("Undo: `tadpole uninstall`."),
+        "{}",
+        help.stdout
+    );
+    assert!(
+        !help.stdout.contains("not in this build"),
+        "{}",
+        help.stdout
+    );
+}
