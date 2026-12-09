@@ -1,0 +1,69 @@
+# Tadpole architecture, as built
+
+2026-12-08 · written from the code on `main` at `8ee5fd9` (after the rename to Tadpole, R1). Where an older document and the code disagree, the code wins and the older document is named as stale in the piece that touches it.
+
+**In plain words.** Tadpole makes extra Git worktrees cheap. When an agent or a person runs `git worktree add`, a small program called the *shim* (it is named `git` and sits first on `PATH`) checks that it is safe, then fills the new folder with copy-on-write clones of files that already exist in a sibling worktree. Git still owns branches, the index and everything else. A background service (`tadpoled`) keeps a list of repositories and worktrees, measures disk, suggests cleanup and does safe removal. A command line (`tadpole`) and a menu-bar app talk to the service. If any part stops, plain Git and plain files still work.
+
+This directory is the definitive tour of how that is built, stage by stage and piece by piece. It describes what exists on `main`. Things that are designed but not built are named under "Not built yet" in each piece and are never described as working.
+
+## Reading order
+
+| # | Piece | What it answers |
+|---|---|---|
+| [01](01-system-overview.md) | System overview | What are the processes, files and sockets, and how do they connect? |
+| [02](02-shim.md) | The `git` shim | How does one `git worktree add` get intercepted, and when does it step aside? |
+| [03](03-eligibility.md) | Eligibility | Which repositories may use clones, and which must go to plain Git? |
+| [04](04-clone-engine-and-journal.md) | Clone engine and journal | How is a worktree built from clones without ever overwriting anything, and how does a crash get settled? |
+
+More pieces are added by the follow-up documentation PRs of this series (05 to 15: daemon, API, reconcile and looks, space and removal, CLI and service, app, dependency sharing, install and state layout, testing, safety, patterns). Their rows will be added here as they land.
+
+## One-page system picture
+
+```mermaid
+flowchart LR
+  subgraph callers["Callers"]
+    agent["Agent or person<br/>runs git worktree add"]
+    user["Person"]
+  end
+  subgraph proc["Programs of this repository"]
+    shim["git shim<br/>crates/git-shim"]
+    cli["tadpole CLI<br/>crates/cli"]
+    app["Tadpole menu-bar app<br/>app/ SwiftUI"]
+    daemon["tadpoled daemon<br/>crates/daemon"]
+  end
+  core["tadpole-core library<br/>clone engine, Git wrappers,<br/>space, classify, deps"]
+  realgit["Real Git<br/>pinned path"]
+  subgraph disk["On disk"]
+    repo["Repository .git/tadpole/<br/>enabled marker, journal, ops, spool, lock"]
+    state["Application Support/Tadpole/<br/>tadpole.sock, registry.db"]
+  end
+  agent --> shim
+  shim -- "in-process" --> core
+  shim -- "pass through: exec" --> realgit
+  core -- "spawns" --> realgit
+  shim -- "journal, spool" --> repo
+  user --> cli
+  user --> app
+  cli -- "JSON-RPC over Unix socket" --> daemon
+  app -- "JSON-RPC over Unix socket" --> daemon
+  daemon --> core
+  daemon --> state
+  daemon -- "writes the enabled marker, reads the spool" --> repo
+```
+
+*The shim never needs the daemon. The daemon never sits on the path of a `git` call.*
+
+## Legend
+
+- **Evidence labels** used throughout, as in the rest of the repository: **[measured]** a committed run; **[inferred]** reasoned from the code or from how the platform works; **[unverified]** nobody checked. An unlabelled statement was read directly from code or a test, and the file or symbol is named next to it.
+- **Paths** are relative to the repository root. `<common>` means the repository's Git common directory (the `.git` folder of the main checkout). Symbols are written as `module::Name` or `file.rs`.
+- **Item ids** such as `1.6b` or `E20` are work items of [backlog v2](../superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md) <!-- legacy-name: link target is a historical file whose name is kept -->; their evidence notes are in [docs/gates/evidence](../gates/evidence/). Many of those older notes still use the pre-rename product name in paths and are stale on that point only. The code wins.
+- **Crate names versus folders.** Crate directories keep short names (`crates/core`, `crates/daemon`, `crates/cli`, `crates/git-shim`, `crates/conformance`, `crates/demo`). Their package names are `tadpole-core`, `tadpole-daemon`, `tadpole-cli`, `tadpole-git-shim`, `tadpole-conformance`, `tadpole-demo`. Binaries: `tadpole`, `tadpoled`, `tadpole-stub` (a stub daemon), `tadpole-demo`, and the shim, which is built as `git`.
+- **Diagrams** are Mermaid and render on GitHub. Solid arrows are calls or data flow; dashed arrows are optional or conditional.
+
+## Related older documents
+
+- [`docs/architecture.md`](../architecture.md) is an early storage-design exploration (virtual filesystem against central store). It is a proposal record, not a description of the build.
+- [`docs/design/tech-design.md`](../design/tech-design.md) is the pre-build sketch with the old names; this directory supersedes it for anything built.
+- [`docs/how-it-works.md`](../how-it-works.md) is the long-form product explanation and the measured numbers.
+- Owner decisions are in [`docs/brief.md`](../brief.md); the rules the swarm followed are in the [swarm charter](../swarm-charter.md).

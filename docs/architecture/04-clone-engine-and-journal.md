@@ -1,0 +1,184 @@
+# 04 · Clone engine and journal
+
+**In plain words.** This is the part that actually builds a new worktree. It asks Git to register an empty worktree, copies files from a sibling worktree as copy-on-write clones, moves them into place without ever replacing a file that is already there, lets Git fill in whatever is left, and writes a small "this one is managed" note. Before each step it writes the step in a notebook (the journal), so if the process dies, the next run can finish or undo the work without guessing. Nothing is ever deleted unless it can be proven to be ours and safe.
+
+## Purpose
+
+`CloneBackend` implements the frozen `StorageBackend` contract for the "clone" backend: create a registered, complete Git worktree whose files are APFS clones of an existing checkout of the same repository, and keep it recoverable at every instant. The journal and the operation records are the authority for crash recovery; the daemon's SQLite registry only mirrors them.
+
+## Where the code lives
+
+All in `crates/core/src/`:
+
+| File | Role |
+|---|---|
+| `backend.rs` (frozen) | `StorageBackend` trait, `MockBackend`, the `backend_contract` suite every backend must pass, `JournalReader` |
+| `types.rs` (frozen) | `CreateRequest`, `Target`, `CreateOutcome`, `DelegateReason`, `ViewHandle`, `ViewReport`, `Coverage`, `PendingReason`, `JournalEntry`, `JournalState`, `RecoveryReport`, `BackendError`, `ReshareOutcome`, `SkipReason` |
+| `clone/backend.rs` | `CloneBackend`, `CreateOptions`, `Cx` (one operation's context), `RepoLock`, `rank_sources`; steps `register`, `stage`, `publish`, `fill`, refresh, `relocate`, `finish`; `inspect`, `release` |
+| `clone/primitive.rs` | `clone_file`, `clone_file_walked`: verified single-file clone, descriptor-relative, no-follow |
+| `clone/publish.rs` | `Publication::{InPlace, Hidden}`, `Layout`, `rename_excl`, `link_exclusive`, `move_tree`, `Node`, refusal classification |
+| `clone/journal.rs` | `FileJournal`, op records, failure causes, `classify`, `scan_op_records`, durability helpers |
+| `clone/recovery.rs` | `recover_repo` (via `CloneBackend`), `Active`, `Recovered`, rules for dead owners |
+| `clone/probe.rs` | volume probe: APFS check plus a real `clonefile` test |
+| `clone/post_checkout.rs` | `resolve` and `run` of the `post-checkout` hook for callers that take it over |
+| `clone/idle.rs`, `clone/reshare.rs` | idle detector and reversible re-share (built, dormant, see below) |
+| `git/` | typed wrappers over the pinned Git (`Git`, `launcher`, `worktree`, `status`, `attr`, `config`, `rev`, `tree`) |
+
+Tests: `clone/backend/tests.rs`, `clone/recovery.rs` kill matrix, `clone/reshare/tests.rs`, `crates/git-shim/tests/clone_create.rs`, and the conformance parity tests (piece 13, later PR).
+
+## Technology and patterns
+
+- **`fclonefileat` from an open descriptor** (`primitive.rs`). Every path component is opened with `openat(O_NOFOLLOW | O_DIRECTORY)` from the previous descriptor, so a component swapped for a symlink during the call is refused or never followed. The clone is made from the descriptor that was checked to be a regular file.
+- **Verify the clone, not the source.** A clone is an immutable snapshot at clone time. Size, executable bit and the Git blob hash (SHA-1 of `blob <len>\0` plus bytes, to match the blob id Git already knows) are checked on the staged file; a mismatch unlinks it. A source that is being edited costs only sharing, never correctness.
+- **Metadata parity (E23).** After cloning, the staged file is compared with a reference file created exactly as Git creates one (mode, uid, gid, BSD flags, xattr names, ACL). `clonefile` copies xattrs and there is no flag to stop it on macOS 26.6.2 [measured, `docs/gates/evidence/e23.md`], so a clone that differs is unlinked and `ModeMismatch` makes Git write that file.
+- **Journal before act.** `Intent` is appended and flushed before a step runs; `Done` (or `Undone`) after. Append is under an exclusive `flock`; durable writes use `F_FULLFSYNC` because plain `fsync` on macOS does not reach stable storage.
+- **File journal, not SQLite, decides recovery.** Recovery must work with no daemon and in the shim process; a text append log has a simple torn-tail rule. The daemon mirrors entries into SQLite for display only.
+- **Rename-based atomicity and never overwrite.** Staged directories move with one `renameatx_np(RENAME_EXCL)`, which fails if the name exists (`publish::rename_excl`); the index is built privately and published with an exclusive hard link (`link_exclusive`, fails with `AlreadyExists`); files Git writes use `checkout-index` without `-f` (`O_EXCL`); the final name in hidden publication is taken by `git worktree move`, which refuses an existing target. **An occupied destination is a visible preservation failure, not an overwrite.** (E20: plain Git has the same early-writer exposure [measured, `docs/gates/evidence/e20.md`]; Tadpole chose not to inherit it.)
+- **Per-repository `flock`** on `<common>/tadpole/lock`, held only for registration (`RepoLock`): it covers threads and processes and is released if the process dies. Cloning runs without it, so several creations proceed in parallel.
+- **Git does everything Git owns.** Registration is `git worktree add --no-checkout`; the index is `git read-tree HEAD` into a private file; the leftover files are written by `git checkout-index`; the index is refreshed by `git update-index --refresh`. Tadpole never writes the index. A soft reset after registration reproduces `ORIG_HEAD` and the first `HEAD` reflog line that plain Git's final `reset --hard` leaves.
+- **Cancellation token.** `CreateOptions::cancel` (an `Arc<AtomicBool>`); every step checks it and the Git runner stops children. Cancellation after registration returns `NeedsRecovery`; before registration it returns `Busy`.
+
+## The creation flow
+
+`CloneBackend::create(&CreateRequest, &CreateOptions)`:
+
+1. **Pre-checks** (no mutation). Path absolute; branch name valid (`check_branch_name`); destination absent; `anchor_of` finds an existing worktree to read facts from (none: `Delegate(NoSource)`).
+2. **Eligibility** (piece 03): `gather_facts`, then `decide`; `Delegate(reason)` returns without changes. The typed start point, if any, must still name the commit (`StartPointMoved`). The volume probe must say `Supported`.
+3. **Register under the lock.** Acquire `RepoLock`; re-check path and branch (`PathExists`, `BranchInUse`; one of several racing requests wins); rank source checkouts (`rank_sources`: up to three worktrees on the same volume, not bare, not prunable, not the target of an unfinished operation; a worktree already at the target commit first); refuse a final name another unfinished operation is building toward.
+4. **Write the operation record** `<common>/tadpole/ops/<op id>` (temp file, flush, rename, flush directory), then journal `register Intent`, run `git worktree add --no-checkout` (retried a few times only on transient Git lock errors and only if nothing was left behind), verify the registered HEAD equals the target, soft reset, journal `register Done`, drop the lock. If the start point moved again, the registration just made is taken back (`undo_registration`, only when the directory holds nothing but Git's `.git` file) and the request is delegated.
+5. **Stage** (`stage`): create the private staging directory (`0700`, `<parent of worktree>/.tadpole-stage-<op id>`, same volume as the worktree), look up blob sizes with `git cat-file --batch-check`, and for every file in the clone set try the ranked sources in order with `clone_file_walked`. Case-only or Unicode-normalization collisions (two spellings resolving to one inode in staging) and any anomaly withhold paths from publishing, so Git writes them in its own order.
+6. **Publish** (`publish`): remove what must not be published from staging, then move what remains into the worktree with `renameatx_np(RENAME_EXCL)`. A directory that does not exist in the worktree moves whole in one call; an existing directory is entered and entries move one by one; an existing file is left for Git, which then refuses it.
+7. **Fill** (`fill`): `git read-tree HEAD` into a private index file inside the worktree's admin directory, published with `link_exclusive` (an existing `index` is somebody's staged work: `Preserved`), then `git checkout-index -z --stdin` of every path not yet published. Refusals are classified: a collision inside this very run is re-written with `-f` for those names only (plain Git's own order); anything else is a preserved file and the creation fails visibly.
+8. **Refresh**: `git update-index -q --refresh` (exit 1, "some file differs", is fine).
+9. **Move** (hidden publication only): `git worktree move` from the operation directory to the final name, under the lock; an existing name, even an empty directory, fails the step.
+10. **Finish** (`finish`): write the managed marker `tadpole-managed` (`backend=clone`, `op=<id>`) into the worktree's admin directory with a durable write, remove the operation record. Only now is `CreateOutcome::Created` returned.
+
+Journal steps for one creation: `register`, `stage`, `publish`, `fill`, `refresh`, [`move`], `finish`. `finish`, `release` and `verify` are the terminal steps.
+
+**In place or hidden.** The default is `Publication::InPlace`: the worktree is registered and filled at its final path (it is visible, and "Pending" to cooperating readers, from registration on). `Publication::Hidden` builds in an operation-owned directory beside the final path and moves it into place last, so nothing exists under the final name until it is complete. Hidden publication is built and covered by the kill-point tests (`recovery.rs` runs the kill matrix for both modes) but **no production caller selects it**: `with_publication` is called only from tests (`grep` of `crates/` on `main`). The shim uses the default. [verified by reading the call sites]
+
+### Creating a worktree through the shim
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant Caller as Agent or terminal
+  participant Shim as git shim
+  participant Eng as CloneBackend (in shim process)
+  participant Git as Real Git (pinned)
+  participant Disk as Repo .git/tadpole and worktree
+  Caller->>Shim: git worktree add -b feat ../feat
+  Shim->>Shim: guard, read git-shim.conf, parse args
+  alt no valid pin
+    Shim->>Git: exec next real git (fail open)
+  else not a supported form, or marker not enabled
+    Shim->>Git: exec pinned git, same argv
+  else supported and enabled
+    Shim->>Git: rev-parse common dir, resolve commit, find post-checkout hook
+    Shim->>Eng: settle_unfinished, then create(request, options)
+    Eng->>Git: ls-tree, check-attr, config (eligibility)
+    alt Delegate or refused before registering
+      Eng-->>Shim: Delegate(reason) or error
+      Shim->>Git: exec pinned git, same argv
+    else eligible
+      Eng->>Disk: flock lock, op record, journal register Intent
+      Eng->>Git: worktree add --no-checkout, soft reset
+      Eng->>Disk: journal register Done, drop lock
+      Eng->>Disk: stage clones (fclonefileat), journal stage
+      Eng->>Disk: publish by RENAME_EXCL, journal publish
+      Eng->>Git: read-tree to private index, checkout-index, update-index
+      Eng->>Disk: journal fill, refresh, write tadpole-managed, journal finish
+      Eng-->>Shim: Created
+      Shim->>Caller: Git's two lines on stderr and stdout
+      Shim->>Git: run post-checkout hook (as git would), status becomes exit code
+      Shim->>Disk: append spool line (created)
+    end
+  end
+```
+
+*A failure after registration is not in the diagram on purpose: the shim prints a `fatal:` line, exits 128 and leaves the journal for recovery; plain Git is never run over it.*
+
+## The journal
+
+**On disk** (`<common>/tadpole/`): `journal.log`, one line per entry, `op_id TAB step TAB state`; `ops/<op id>`, one record per unfinished operation (worktree, staging, kind `create` or `reshare`, file list; written by temp file, flush, rename, flush directory); `failures/<op id>`, a short human cause for `doctor` (diagnostic only, never read to decide); `lock`; `swap/<op>/<i>` (re-share originals).
+
+**Guarantees, stated separately** (`journal.rs` module docs):
+
+- *Process crash* (kill, panic, `SIGKILL`): every acknowledged entry survives; a torn last line is ignored when read and removed by the next append; damage elsewhere is an error and an unparsable record is `Unknown`, never dropped.
+- *Power loss or kernel panic*: entries, op records, the managed marker and their directory entries are `F_FULLFSYNC`ed. [unverified]: no test cuts power, and it is only as good as the drive honoring `F_FULLFSYNC`.
+- *Full volume*: a failed append reports `NoSpace`, removes its own partial line when it can, otherwise leaves a torn tail the next append repairs.
+
+**An operation is complete** only when its last entry is the `Done` of a terminal step. A step `Done` with no next `Intent` means the process died between steps: unfinished. An operation with an op record is unfinished by definition.
+
+```mermaid
+stateDiagram-v2
+  [*] --> Recorded: op record written
+  Recorded --> Registering: register Intent
+  Registering --> Abandoned: nothing registered
+  Abandoned --> [*]: register Undone, record removed
+  Registering --> Registered: register Done
+  Registered --> Building: stage, publish, fill, refresh Intent and Done
+  Building --> Failed: error, cancel or kill
+  Building --> Finishing: all steps Done
+  Finishing --> Complete: finish Done, marker written, record removed
+  Complete --> [*]
+  Failed --> Recovering: recover_repo by a later process
+  Recovering --> Complete: resumed and finished
+  Recovering --> RolledBack: nothing proven on disk
+  RolledBack --> [*]: scaffolding removed, steps Undone
+  Recovering --> NeedsAttention: edit or unknown state found
+  NeedsAttention --> Recovering: person resolves it
+```
+
+*View coverage while an operation is unfinished is `Pending(OperationInProgress)`; a finished one is `Managed` (piece 07, later PR).*
+
+## Recovery
+
+`CloneBackend::recover_repo(repo)` (acting) and `settle_unfinished(repo)` (one directory read when there is nothing to do, so it can run before every creation). The frozen trait method `recover(&dyn JournalReader)` only reports, because a journal alone names no repository. Called by the shim before each creation (`handler.rs`, `settle_unfinished`) and by the daemon at start (`crates/daemon/src/recovery.rs`, `at_startup`). The CLI has no recover command of its own; `tadpole doctor` only reports.
+
+Rules (from `recovery.rs`):
+
+1. **Only a dead owner's operation is touched.** The op id starts with the process id and a timestamp; a live process, an operation another thread of this process runs (`Active`), is left alone; a recycled pid (process started after the operation) is not the owner; an unreadable id is reported.
+2. **Nothing is deleted without proof.** Deleted: scaffolding named after the dead operation (staging directory, private index file, empty hidden-build directories), the kept original of a re-share swap only when byte-identical to the file at the path and held by nobody, and the op record once settled. Never: an edit, staged change, half-written file, or Git's registration.
+3. **The journal is a claim the disk must back.** After settling, the steps are closed (`Done`, or `Undone` for a rollback) so a second run agrees.
+
+| What the disk shows | Action |
+|---|---|
+| nothing registered, nothing on disk, `register` never `Done` | rolled back: scaffolding and record removed, `register Undone` |
+| registered, but tree gone and its parent exists | rolled back (someone removed it); Git's registration left for Git, never pruned here |
+| same, but parent gone too | left pending: an offline volume is never a deletion cue |
+| a directory at our name that Git does not list | reported `Unregistered`, untouched |
+| hidden build moved but links not repaired | `git worktree repair`, then resume |
+| registered, tree present | resume: drop staging, build the index privately and publish by exclusive link (an existing index must equal `HEAD`; otherwise it is somebody's staged work: reported), write missing files with `checkout-index` without `-f`, keep and report any file that differs, finish |
+| stale `index.lock` | reported, never removed |
+
+## Other operations on a view
+
+- **`inspect`** reports `ViewReport { coverage, shared_bytes, private_bytes, unmeasurable }` for tracked regular files against the same path in the other worktrees; ignored and untracked files are not counted here (space accounting for those is piece 08, later PR). Files whose extents cannot be mapped are in the `unmeasurable` slot only, never in another number.
+- **`estimate_reclaim`**: private bytes, "bytes the volume would regain if this view were removed now", never a promise.
+- **`release`**: clones are ordinary files, so nothing moves. It journals `release Intent`, removes the managed marker, verifies `HEAD` is readable, journals `release Done`. The worktree stays registered.
+- **Re-share** (`reshare.rs`, `idle.rs`): a reversible swap turning a private duplicate back into a clone, using the strict idle detector (libproc scan of working directories, open files, writable mappings; `Unknown` never means yes), `renameatx_np(RENAME_SWAP)`, a grace period and a final holder scan; conflicts keep both copies as `<name>.tadpole-conflict-<op>-<n>`. It is built and tested, but **no shipped program calls it** (only `crates/core`, `crates/conformance` and `crates/git-shim/tests` reference it). The trait method `reshare` does call the real engine (`reshare_many`); the module comment at the top of `clone/backend.rs` that says it "declines until item 1.10" is stale. The owner's decision of 2026-12-06 was that adopting existing worktrees is unavailable while re-share is off. See the note in piece 07 on the daemon's detect-and-report `adopt` module.
+
+## Key data structures
+
+`CloneBackend`, `CreateOptions { add_flags, git_config, start_point, cancel, caller_runs_post_checkout }`, `Publication`, `Layout { op_dir, stage, worktree, holder }`, `Cx`, `Fail::{NoSpace, Cancelled, Preserved, StartMoved, Other}`, `FileJournal`, `OpRecord`, `OpScan`, `RecordState::{Known, Unknown}`, `Staged`, `Node`, `Recovered`, `Active`, `ReshareConfig { settle 5 s, grace 2 s, strict }`, and the frozen `JournalEntry { op_id, step, state }`, `JournalState::{Intent, Done, Undone}`.
+
+## Failure behaviour (summary)
+
+| Failure | Result |
+|---|---|
+| Volume not APFS, clone unsupported or unknown | `Delegate`, plain Git, nothing changed |
+| Path or branch taken (race) | `PathExists` / `BranchInUse`; the shim passes through and Git reports it in its words |
+| Out of space | `NoSpace`; whatever was started is journaled, view is `Pending`, nothing deleted by the operation |
+| Early writer occupies a name (editor, another Git client) | `Preserved`; creation fails visibly, `NeedsRecovery`, early data untouched |
+| Cancel, SIGINT, SIGTERM | stops Git children, keeps worktree, staging and record, `NeedsRecovery` |
+| Process killed | journal and record stay; the next shim call or daemon start settles it |
+| Journal unwritable | `BackendError::Journal`, never swallowed |
+
+## Not built yet
+
+- Production use of hidden publication (built, tested, unselected).
+- Production use of re-share, and therefore adoption of existing worktrees.
+- Per-file hard-link publication is gone; the module comment at the top of `clone/backend.rs` (step 4 "exclusive hard links") is stale too. The code moves staged trees with `RENAME_EXCL` (see `backend.rs::publish`). Only the index is published with a hard link. [stale-comment finding]
+- Creation-time disk-space admission by the daemon (piece 01).
+- Non-APFS or cross-volume sharing: always delegated.
