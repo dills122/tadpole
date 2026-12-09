@@ -31,7 +31,7 @@ Tests: `crates/cli/tests/` (`commands.rs`, `ux1.rs`, `restart.rs`, `not_running.
 ## Technology and patterns
 
 - **No framework, no CLI library.** A fixed small grammar parsed by hand. Rationale: auditable, no dependency, same philosophy as the other crates.
-- **Thin client.** The CLI reads no registry and runs no Git. Facts come from `diagnostics.status`, `repos.list`, `worktrees.list`, `repos.enroll/pause/resume/remove`. `deps status` and `doctor`'s shim checks are the only local reads, by design and stated in their module docs.
+- **Thin client.** The CLI reads no registry and runs no Git. Facts come from `diagnostics.status`, `repos.list`, `worktrees.list`, `repos.enroll/pause/resume/remove`, and, for `tadpole remove`, `worktrees.remove` (`dry_run` true, then false). `deps status` and `doctor`'s shim checks are the only local reads, by design and stated in their module docs.
 - **Seams for the machine.** `AgentEnv` carries home, uid, platform and a `Host` trait that runs `launchctl`; tests give it a temporary home and a fake host so no test touches the real `LaunchAgents` folder or launchd domain. Only `main.rs` builds the real one.
 - **Refuse before changing.** `shim install` and `service install` check every refusal (symlink target, a file that is not ours, missing real Git, running as root, not macOS) before writing anything.
 - **Atomic file writes.** Temp file in the same directory, set mode, `rename`.
