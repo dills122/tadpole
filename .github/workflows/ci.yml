@@ -51,12 +51,18 @@ jobs:
     name: changes
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # actions: read for scripts/ci-newer-slot.sh (the runs API); nothing is written.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       code: ${{ steps.classify.outputs.code }}
       rust: ${{ steps.classify.outputs.rust }}
       swift: ${{ steps.classify.outputs.swift }}
       tiers: ${{ steps.classify.outputs.tiers }}
       mac: ${{ steps.classify.outputs.mac }}
+      stale_rust: ${{ steps.slot.outputs.stale_rust }}
+      stale_swift: ${{ steps.slot.outputs.stale_swift }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -161,6 +167,38 @@ jobs:
           echo "tiers=${tiers}" >> "$GITHUB_OUTPUT"
           echo "tiers: ${tiers}"
 
+      # Does a NEWER push to main already hold the macOS slot? The job-level concurrency group of
+      # `rust`/`swift` keeps the newest ARRIVAL, not the newest commit: on 2026-12-09 (run 885, the
+      # tip of main) an older run whose `changes` job was slow reached the group later and cancelled
+      # the tip's pending jobs, so the tip had no macOS verdict. An older run that finds a newer
+      # push's job already there now does not ask for the slot (its `rust`/`swift` are skipped and
+      # `mac` reports it as superseded). No evidence, or any API problem: it asks as before.
+      - name: Does a newer push already hold the macOS slot (scripts/ci-newer-slot.sh)
+        id: slot
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REPO: ${{ github.repository }}
+          RUN_NUMBER: ${{ github.run_number }}
+          GH_TOKEN: ${{ github.token }}
+          RUST_FLAG: ${{ steps.classify.outputs.rust }}
+          SWIFT_FLAG: ${{ steps.classify.outputs.swift }}
+        run: |
+          stale_rust=false
+          stale_swift=false
+          if [ "$EVENT_NAME" = push ] && [ "$REF" = refs/heads/main ]; then
+            if [ "$RUST_FLAG" = true ]; then
+              by="$(scripts/ci-newer-slot.sh rust)" || by=""
+              if [ -n "$by" ]; then stale_rust=true; echo "::notice::rust: $by is a newer push whose macOS job holds the slot; this commit is superseded"; fi
+            fi
+            if [ "$SWIFT_FLAG" = true ]; then
+              by="$(scripts/ci-newer-slot.sh swift)" || by=""
+              if [ -n "$by" ]; then stale_swift=true; echo "::notice::swift: $by is a newer push whose macOS job holds the slot; this commit is superseded"; fi
+            fi
+          fi
+          echo "stale_rust=${stale_rust}" >> "$GITHUB_OUTPUT"
+          echo "stale_swift=${stale_swift}" >> "$GITHUB_OUTPUT"
+
   fmt:
     name: fmt
     needs: changes
@@ -182,7 +220,7 @@ jobs:
   rust:
     name: rust
     needs: changes
-    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.mac == 'true'
+    if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.stale_rust != 'true'
     # Push to main: one group for every main push, never cancel-in-progress. At most one
     # `rust` job runs and one waits; a newer push replaces the waiting one (GitHub cancels
     # the pending job of a group when a newer one arrives) instead of queuing behind it.
@@ -231,7 +269,7 @@ jobs:
   swift:
     name: swift
     needs: changes
-    if: needs.changes.outputs.swift == 'true' && needs.changes.outputs.mac == 'true'
+    if: needs.changes.outputs.swift == 'true' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.stale_swift != 'true'
     # Coalesced on a push to main, exactly like `rust` (its own group).
     concurrency:
       group: ci-mac-swift-${{ github.event_name == 'push' && 'main' || github.run_id }}
@@ -335,6 +373,8 @@ jobs:
           RUST_FLAG: ${{ needs.changes.outputs.rust }}
           SWIFT_FLAG: ${{ needs.changes.outputs.swift }}
           MAC: ${{ needs.changes.outputs.mac }}
+          STALE_RUST: ${{ needs.changes.outputs.stale_rust }}
+          STALE_SWIFT: ${{ needs.changes.outputs.stale_swift }}
           RUST: ${{ needs.rust.result }}
           SWIFT: ${{ needs.swift.result }}
           EVENT_NAME: ${{ github.event_name }}
@@ -379,8 +419,15 @@ jobs:
             fi
             if [ "$result" != "$want" ]; then
               fail=1
-              if [ "$want" = success ] && [ "$result" = cancelled ]; then
-                # Annotated below, once it is known whether a newer push superseded it.
+              stale=false
+              case "$name" in
+              rust) [ "${STALE_RUST:-}" = true ] && stale=true ;;
+              swift) [ "${STALE_SWIFT:-}" = true ] && stale=true ;;
+              esac
+              if [ "$want" = success ] && { [ "$result" = cancelled ] || { [ "$result" = skipped ] && [ "$stale" = true ]; }; }; then
+                # Cancelled, or skipped because a newer push already held the slot (`changes`,
+                # scripts/ci-newer-slot.sh). Annotated below, once it is known whether a newer push
+                # superseded it.
                 cancelled_mac="$cancelled_mac $name"
               else
                 echo "::error::$name was '$result', expected $want (flag $flag)"

@@ -500,6 +500,56 @@ SUP_EVENT=workflow_dispatch sup "manual, rust cancelled: never superseded" plain
 SUP_EVENT=pull_request sup "run-mac PR, rust cancelled: never superseded" plain cancelled success
 SUP_REF=refs/heads/other sup "push to another ref, rust cancelled" plain cancelled success
 
+# The tip of main whose slot request lost to an OLDER run (run 885, 2026-12-09), and the guard that
+# stops it: `changes` asks scripts/ci-newer-slot.sh whether a newer push already holds the slot; an
+# older run that finds one does not ask, and `mac` reports it as superseded.
+echo "-- scripts/ci-newer-slot.sh and the stale slot (stub gh)"
+SLOT="$ROOT/scripts/ci-newer-slot.sh"
+slot() { # slot <name> <sha|none> <job>
+    local got
+    got="$(PATH="$STUB_DIR/bin:$PATH" FAKE_DIR="$FAKE_DIR" REPO=o/r RUN_NUMBER=100 "$SLOT" "$3" 2>/dev/null)"
+    [ -n "$got" ] || got=none
+    report "newer slot: $1" "$got" "$2"
+}
+printf '%s' "$(runs_json 1003:102:newersha 1002:101:newsha 1001:100:oldsha)" >"$FAKE_DIR/runs.json"
+jobs_json changes:success rust:null swift:null >"$FAKE_DIR/jobs-1003.json"
+jobs_json changes:success rust:skipped swift:skipped >"$FAKE_DIR/jobs-1002.json"
+slot "a newer run has a pending rust job" newersha rust
+jobs_json changes:success rust:skipped swift:success >"$FAKE_DIR/jobs-1003.json"
+slot "newer runs skipped rust (docs-only): no evidence" none rust
+slot "a newer run ran swift" newersha swift
+jobs_json changes:success rust:cancelled swift:cancelled >"$FAKE_DIR/jobs-1003.json"
+slot "a newer run's job was itself cancelled: it still took the slot" newersha rust
+printf '%s' "$(runs_json 1001:100:oldsha 999:99:older)" >"$FAKE_DIR/runs.json"
+slot "no newer run: this run is the tip" none rust
+printf '%s' "$(runs_json 1003:102:newersha 1001:100:oldsha)" >"$FAKE_DIR/runs.json"
+rm -f "$FAKE_DIR/jobs-1003.json"
+slot "newer run's jobs unreadable: no evidence" none rust
+FAKE_API_FAIL=1 slot "API down: no evidence" none rust
+# mac: a rust job skipped because `changes` saw a newer push is "superseded", never green
+printf '%s' "$(runs_json 1002:101:newsha 1001:100:oldsha)" >"$FAKE_DIR/runs.json"
+jobs_json changes:success rust:null swift:null >"$FAKE_DIR/jobs-1002.json"
+stale_mac() { # stale_mac <name> <superseded|plain> <stale_rust> <rust result>
+    local out got=pass cancelled=nocancel
+    rm -f "$FAKE_DIR/gh.log"
+    out="$(PATH="$STUB_DIR/bin:$PATH" FAKE_DIR="$FAKE_DIR" EVENT_NAME=push REF=refs/heads/main REPO=o/r RUN_ID=1001 RUN_NUMBER=100 \
+        RUN_ATTEMPT=1 SUPERSEDE_WAIT=0 GH_TOKEN=x MAC=true CHANGES=success RUST_FLAG=true SWIFT_FLAG=false \
+        STALE_RUST="$3" STALE_SWIFT=false RUST="$4" SWIFT=skipped bash -c "$AGG" 2>&1)" || got=fail
+    if [ -f "$FAKE_DIR/gh.log" ] && grep -q '^run cancel 1001 ' "$FAKE_DIR/gh.log"; then cancelled=cancel; fi
+    if [ "$2" = superseded ]; then
+        report "stale slot: $1 (never green, cancels its own run)" "$got/$cancelled" fail/cancel
+    elif [ "$2" = pass ]; then
+        report "stale slot: $1 (green, run left alone)" "$got/$cancelled" pass/nocancel
+    else
+        report "stale slot: $1 (red, run left alone)" "$got/$cancelled" fail/nocancel
+    fi
+}
+stale_mac "rust skipped because a newer push holds the slot" superseded true skipped
+stale_mac "rust skipped but changes did not flag it stale" plain false skipped
+stale_mac "stale flag set but rust ran and succeeded anyway" pass true success
+printf '%s' "$(runs_json 1001:100:oldsha)" >"$FAKE_DIR/runs.json"
+stale_mac "stale flag set but the evidence is gone: red, not silently green" plain true skipped
+
 # The macOS verdict on a starved job (docs/ci.md, "The two verdicts"): attempt 1 is red so ci-retry.yml
 # re-runs it once; attempt 2 or later is INFRA (exit 0 with a warning) only when the jobs API of THIS
 # attempt shows no step of the cancelled job ever started. A job cancelled after a step started (its

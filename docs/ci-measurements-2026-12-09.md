@@ -44,12 +44,23 @@ All in one PR (see [ci.md](ci.md#the-two-verdicts-2026-12-09)):
 
 1. `check` is now the **ubuntu verdict** only: `changes` + `fmt`. It no longer waits for a macOS runner, so it is final about 20 to 40 s after the push on every event. [measured before: on a full main run it waited a median 24 min.]
 2. A new job `mac` is the **macOS verdict**. A superseded commit is still cancelled, never red. A job that never got a runner is red on attempt 1 (so `ci-retry.yml` retries it once) and **INFRA** on attempt 2 or later: the job exits 0 with a warning and a run summary that says the macOS tests did not run. A job cancelled after a step started (a timeout) is a real result and stays red.
-3. `release.yml` no longer takes `check` alone as proof: it also requires the newest `rust` and `swift` check runs of the tagged commit to be `success` or `skipped` (`scripts/ci-mac-gate.sh`), so an INFRA or superseded commit cannot be released.
+3. `release.yml` no longer takes `check` alone as proof: it also requires the newest `rust` and `swift` check runs of the tagged commit to be `success` or `skipped` and the newest `mac` check run to be `success` (`scripts/ci-mac-gate.sh`), so an INFRA or superseded commit cannot be released.
 4. Bounded waits: `rust` `timeout-minutes` 45 to 30 (slowest cold successful run 1189 s), `swift` 30 to 15 (slowest 313 s). GitHub itself gives up on an unassigned macOS job after about 15 min (902 s measured, four times); that bound is not configurable from the workflow.
 5. `swift` restores the cargo cache that `rust` saves (restore only, `shared-key: check`) and installs the same toolchain: it builds the real daemon in its tests and used to compile every dependency cold [inferred; the saving is [unverified] until a run shows it].
 6. Not changed, on purpose: the `extended` tier stays on a push to `main`. It is 2 min 48 s of 12 min 36 s and includes `prune`, `swarm` and `demo`, which exercise removal and recovery behaviour; moving them to nightly would weaken the main gate for a 22% saving. `measure` is already nightly-only.
 
 Tests: `scripts/test-ci-changes.sh` (189 ok lines: the `mac` matrix, 9 INFRA cases with a stub `gh`, 10 ubuntu-verdict cases), `scripts/test-ci-retry.sh` (retry decision with `mac`, 11 release-gate cases), `scripts/test-ci-flake-report.sh`. They run in the `changes` job.
+
+### Incident: the tip of `main` lost its macOS jobs to an older commit (run 885, 58242bd, 18:21 UTC)
+
+[measured] Run 885 (the tip) had its `rust` and `swift` cancelled 77 s after the push, zero steps, no runner, with no newer push. The job annotation says: "Canceling since a higher priority waiting request for ci-mac-rust-main exists". The cause is the job-level concurrency group added on 2026-12-09, which keeps the newest **arrival**, not the newest commit: run 878 (an older commit, c78288f) had a `changes` job that took 2 min 46 s (18:20:19 to 18:23:05), so its `rust`/`swift` reached the group at 18:23:06, after the tip's at 18:21:49, and cancelled the tip's pending jobs. Runs 879, 880, 881 and 883 were replaced the normal way (by a newer arrival). Run 885's `check` then failed ("starved"), because no newer run existed to count as the superseder, and the run ended `cancelled`, not `failure`, so `ci-retry.yml` (which looked only at `failure`) never retried. Result: **no verdict on the tip**.
+
+Fixes in this PR:
+1. `changes` runs `scripts/ci-newer-slot.sh`: if a newer push's `rust`/`swift` job is already in the group, this (older) run does not ask for the slot; its job is skipped and `mac` reports it superseded (cancels its own run, never green). So an older run can no longer take the slot from the tip.
+2. `ci-retry.yml` also looks at runs that ended `cancelled`; `scripts/ci-retry-decision.sh` still retries only when the non-success jobs are macOS jobs cancelled before a step plus a failed `mac`. [measured] `gh run rerun --failed` works on such a run: run 885 was re-run that way (attempt 2) at the time of writing.
+3. The release gate also requires the newest `mac` check run to be `success`, because a superseded commit has `rust`/`swift` skipped.
+
+Residual risk [unverified]: if the newer run's `rust` job does not exist yet when an older run's `changes` finishes (the older arrives first), the older one asks for the slot and the newer one then correctly replaces it; the evidence is only missing in that order, which is harmless.
 
 ## 4. Required checks: what exists
 

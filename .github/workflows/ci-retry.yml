@@ -1,7 +1,10 @@
 name: CI retry
 
-# One automatic retry, on main only, for a macOS job that the runner pool
-# starved (cancelled before it started a single step). A job that started and
+# One automatic retry, on main only, for a macOS job that never got a runner
+# (cancelled before it started a single step: the runner pool starved it, or the job-level
+# concurrency group dropped it for a request that arrived later). The run may end `failure` or,
+# when the group cancelled the jobs, `cancelled` (run 885, 2026-12-09): both are looked at, and
+# scripts/ci-retry-decision.sh decides. A job that started and
 # failed is never retried. Runs after the `CI` workflow completes (a run cannot
 # be re-run while it is still in progress, so this is a separate workflow), and
 # only for the first attempt, so there is at most one retry. A macOS job that a
@@ -27,7 +30,7 @@ jobs:
   retry:
     name: retry starved macOS jobs
     if: >-
-      github.event.workflow_run.conclusion == 'failure' &&
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled') &&
       github.event.workflow_run.run_attempt == 1 &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
@@ -54,6 +57,8 @@ jobs:
           decision="$(printf '%s' "$jobs" | scripts/ci-retry-decision.sh)"
           echo "decision: $decision"
           if [ "$decision" = retry ]; then
-            gh run rerun "$RUN_ID" --failed --repo "$REPO"
-            echo "re-ran the failed jobs of run $RUN_ID (attempt 2)"
+            # A run whose jobs were cancelled by the concurrency group ends `cancelled`, not `failure`
+            # (run 885, 2026-12-09), and may refuse a failed-jobs re-run: fall back to a full one.
+            gh run rerun "$RUN_ID" --failed --repo "$REPO" || gh run rerun "$RUN_ID" --repo "$REPO"
+            echo "re-ran run $RUN_ID (attempt 2)"
           fi

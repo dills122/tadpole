@@ -85,17 +85,32 @@ gate() { # gate <name> <ok|no> <tsv lines...>
     fi
 }
 T="$(printf '\t')"
-gate "both green" ok "rust${T}10${T}success" "swift${T}11${T}success" "check${T}12${T}success"
-gate "docs-only: both skipped" ok "rust${T}10${T}skipped" "swift${T}11${T}skipped"
-gate "no macOS check runs at all" ok "check${T}12${T}success"
-gate "INFRA: rust starved (cancelled)" no "rust${T}10${T}cancelled" "swift${T}11${T}success"
-gate "swift failed" no "rust${T}10${T}success" "swift${T}11${T}failure"
-gate "rust still running" no "rust${T}10${T}none" "swift${T}11${T}success"
-gate "timed out" no "rust${T}10${T}timed_out" "swift${T}11${T}success"
-gate "starved first, green on the retry (newest id wins)" ok "rust${T}10${T}cancelled" "rust${T}20${T}success" "swift${T}11${T}success"
-gate "green first, then a later failing re-run" no "rust${T}10${T}success" "rust${T}20${T}failure" "swift${T}11${T}success"
-gate "ids compare as numbers, not text" ok "rust${T}9${T}cancelled" "rust${T}10${T}success" "swift${T}11${T}success"
-gate "empty input" ok ""
+M="mac${T}12${T}success"
+gate "both green" ok "rust${T}10${T}success" "swift${T}11${T}success" "check${T}13${T}success" "$M"
+gate "docs-only: both skipped, mac green" ok "rust${T}10${T}skipped" "swift${T}11${T}skipped" "$M"
+gate "no macOS check runs but mac green" ok "check${T}13${T}success" "$M"
+gate "no mac check run at all (CI never ran the verdict)" no "rust${T}10${T}success" "swift${T}11${T}success"
+gate "INFRA: rust starved (cancelled), mac green" no "rust${T}10${T}cancelled" "swift${T}11${T}success" "$M"
+gate "superseded: rust skipped, mac cancelled" no "rust${T}10${T}skipped" "swift${T}11${T}skipped" "mac${T}12${T}cancelled"
+gate "mac failed" no "rust${T}10${T}success" "swift${T}11${T}success" "mac${T}12${T}failure"
+gate "swift failed" no "rust${T}10${T}success" "swift${T}11${T}failure" "$M"
+gate "rust still running" no "rust${T}10${T}none" "swift${T}11${T}success" "$M"
+gate "timed out" no "rust${T}10${T}timed_out" "swift${T}11${T}success" "$M"
+gate "starved first, green on the retry (newest id wins)" ok "rust${T}10${T}cancelled" "rust${T}20${T}success" "swift${T}11${T}success" "mac${T}9${T}failure" "mac${T}21${T}success"
+gate "green first, then a later failing re-run" no "rust${T}10${T}success" "rust${T}20${T}failure" "swift${T}11${T}success" "$M"
+gate "ids compare as numbers, not text" ok "rust${T}9${T}cancelled" "rust${T}10${T}success" "swift${T}11${T}success" "$M"
+gate "empty input" no ""
+
+# The run of the tip of main that the concurrency group cancelled (run 885, 2026-12-09) ends
+# `cancelled`, not `failure`: ci-retry.yml must still look at it, and the decision is retry.
+RUN885="$(page "$CH" "$FM" "$(job rust cancelled emptysteps)" "$(job swift cancelled emptysteps)" "$(job check success started)" "$CK_FAIL")"
+expect "run 885 shape: jobs cancelled by the group, mac failed, check green" retry "$RUN885"
+if grep -q "conclusion == 'cancelled'" "$ROOT/.github/workflows/ci-retry.yml"; then
+    echo "ok   retry: ci-retry.yml also looks at runs that ended cancelled"
+else
+    echo "FAIL retry: ci-retry.yml ignores a run that ended cancelled"
+    FAILS=$((FAILS + 1))
+fi
 
 if [ "$FAILS" -ne 0 ]; then
     echo "$FAILS retry check(s) failed" >&2
