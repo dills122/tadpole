@@ -2,7 +2,7 @@
 
 Tadpole makes new Git worktrees as copy-on-write clones on APFS, so a second, third and tenth worktree of a big repository take a fraction of the disk and of the time. This guide installs it, checks it works, and takes it out again. It is for someone who has never read this repository.
 
-**What Tadpole will ask permission for, and nothing else:** put its programs in `~/.tadpole`, add one line to one shell file, and start a background service. Each is a separate question, each can be answered **No**, and each has an undo (`tadpole uninstall`). **Your repositories are never modified by setup.** Tadpole never uses `sudo`, never downloads anything while it installs, and sends nothing anywhere (no telemetry, no update check).
+**What setup asks, in this order:** (1) the main question: copy the programs and the Git shim into `~/.tadpole` and start the service (`--no-service` leaves the service out); (2) one line in one shell file; (3) a login agent for the service; (4) putting the repository you are standing in under Tadpole; (5) a quick self-test on a throwaway repository; (6) a login agent for the app, if you gave it an app. Everything after the first is a separate question whose default is No, and `tadpole uninstall` undoes what was done. **Setup never changes your files, branches or worktrees.** The one thing it writes in a repository is a small `.git/tadpole` marker, and only if you enrol it. Tadpole never uses `sudo`, never downloads anything while it installs, and sends nothing anywhere (no telemetry, no update check).
 
 **Evidence labels** ([charter](swarm-charter.md)): **[measured]** run, with the output pasted; **[inferred]** read from the code; **[unverified]** not run, and the text says so. **How the outputs were made:** every command below marked [measured] was run on 2026-12-09 on a new, empty home folder (macOS 26.6.2, Apple silicon, Apple Git 2.50.1), with a build of `origin/main` at `69ddce08`. The version reads `0.0.0` because that is a development build; a release shows its own version. Your home folder appears as `/Users/you`.
 
@@ -62,9 +62,11 @@ target/release/tadpole setup
 
 **Never put `target/release` on your `PATH`:** the file called `git` in it is the shim, and it only works with the files setup places next to it. Setup copies what it needs to `~/.tadpole`.
 
-For the menu bar app, `scripts/make-app-bundle.sh` builds `~/.tadpole/Tadpole.app` (ad hoc signed: it runs on the Mac that built it). Then `tadpole setup --app ~/.tadpole/Tadpole.app` remembers it.
+For the menu bar app, `scripts/make-app-bundle.sh` builds `~/.tadpole/Tadpole.app` (ad hoc signed: it runs on the Mac that built it). Then `target/release/tadpole setup --app ~/.tadpole/Tadpole.app` remembers it.
 
 ## 5. Run `tadpole setup`
+
+**Which `tadpole`?** Until the PATH line is in place and you have opened a new terminal, a bare `tadpole` is not found. In this guide `tadpole` means the copy you started setup with (`target/release/tadpole`, or `/Applications/Tadpole.app/Contents/Helpers/tadpole`) and, once setup has run, `~/.tadpole/bin/tadpole`. After the PATH line and a new terminal, plain `tadpole` works.
 
 First look, changing nothing [measured]:
 
@@ -135,7 +137,7 @@ Safe to repeat: a step that is already done says `already done`, and a run that 
 
 ## 6. Check that it works
 
-1. **The PATH line.** If you said No, add it with `tadpole setup --add-path-line` (one line, once). Open a **new terminal**, then [measured]:
+1. **The PATH line.** If you said No, add it with `~/.tadpole/bin/tadpole setup --add-path-line` (one line, once; a bare `tadpole` is not found until the line is in). Open a **new terminal**, then [measured]:
 
    ```sh
    type -a git
@@ -258,8 +260,8 @@ Quoted text is what the program prints. Rows marked [measured] were reproduced o
 
 | What you see | Why | What to do |
 |---|---|---|
-| `tadpole: command not found` ([measured]: `bash: tadpole: command not found`) | `~/.tadpole/bin` is not on `PATH` (the PATH line was declined, or this terminal is older than it) | Open a new terminal, or run `~/.tadpole/bin/tadpole ...`, or `tadpole setup --add-path-line` |
-| Doctor: `[look] shim installed: no Tadpole shim is on this terminal's PATH, so git worktree add runs plain Git.` ([measured]) | The shim folder is not on this terminal's `PATH` | Add the line setup showed (or `tadpole setup --add-path-line`), then open a new terminal; `type -a git` must list `~/.tadpole/shimbin/git` first |
+| `tadpole: command not found` ([measured]: `bash: tadpole: command not found`) | `~/.tadpole/bin` is not on `PATH` (the PATH line was declined, or this terminal is older than it) | Open a new terminal, or run `~/.tadpole/bin/tadpole ...`, or `~/.tadpole/bin/tadpole setup --add-path-line` |
+| Doctor: `[look] shim installed: no Tadpole shim is on this terminal's PATH, so git worktree add runs plain Git.` ([measured]) | The shim folder is not on this terminal's `PATH` | Add the line setup showed (or `~/.tadpole/bin/tadpole setup --add-path-line`), then open a new terminal; `type -a git` must list `~/.tadpole/shimbin/git` first |
 | Doctor: `[look] shim first on PATH: this terminal runs /path/to/git before the shim.` ([measured]) | Something else (Homebrew, a version manager) comes earlier on `PATH` | Put Tadpole's line after those lines in the same file, then open a new terminal. Doctor prints the `export` line; in fish it prints the `fish_add_path` line |
 | An app, an IDE or an agent started from the Dock makes worktrees but `tadpole coverage` lists its launcher as `missed` | Programs started from the Dock or by launchd do not read shell files, so they have a minimal `PATH` and run the real Git ([measured]: a `git worktree add` run with `PATH=/usr/bin:/bin` made a normal worktree, and `tadpole inventory` straight afterwards did not list it) | Start that program with a `PATH` that begins with `~/.tadpole/shimbin`, or set it in its own launcher settings |
 | Doctor or a command says the shim is not there, or a command prints `no Tadpole shim in <folder> (it needs both git and git-shim.conf)` ([inferred]; with `git-shim.conf` removed, [measured]: plain `git status` still worked and doctor said `no Tadpole shim is on this terminal's PATH`) | One of the two files in `~/.tadpole/shimbin` was deleted | `tadpole setup`: it puts back only what is missing. Git itself keeps working meanwhile (the shim fails open) |
