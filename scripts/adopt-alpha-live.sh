@@ -58,8 +58,18 @@ fail() {
   if [ "$AUTO_ROLLBACK" = 1 ]; then
     AUTO_ROLLBACK=0
     echo "STOPPED at: $STEP. Running the rollback now."
-    if [ -n "${BK:-}" ] && [ -f "$BK/SHA256" ]; then do_rollback "$BK" 0; else restart_old; fi
-    echo "ROLLED BACK because: $1"
+    local rb=0
+    if [ -n "${BK:-}" ] && [ -f "$BK/SHA256" ]; then do_rollback "$BK" 0 || rb=1; else restart_old || rb=1; fi
+    if [ "$rb" = 0 ]; then
+      echo "ROLLED BACK because: $1"
+    else
+      echo "ROLLBACK FAILED (the original failure was: $1). The alpha may still be installed or the service may be down."
+      if [ -n "${BK:-}" ] && [ -f "$BK/SHA256" ]; then
+        echo "Restore by hand from $BK, or run: bash $0 rollback $BK   (RESTORE_STATE=1 also restores the saved service state)"
+      else
+        echo "Nothing was replaced. Start the old service by hand: launchctl bootstrap gui/$UIDN $LA/$SVC.plist && launchctl kickstart gui/$UIDN/$SVC; open $TPD/Tadpole.app"
+      fi
+    fi
   else
     echo "STOPPED at: $STEP."
   fi
@@ -69,7 +79,7 @@ fail() {
 restart_old() {
   echo "Nothing was replaced. Starting again what was stopped: the old service through launchd, then the old tray."
   launchctl bootstrap "gui/$UIDN" "$LA/$SVC.plist" 2>/dev/null; launchctl kickstart "gui/$UIDN/$SVC"
-  wait_listen && echo "[ok]   old service answers again" || echo "[FAIL] the old service does not answer; run: launchctl bootstrap gui/$UIDN $LA/$SVC.plist"
+  if wait_listen; then echo "[ok]   old service answers again"; else echo "[FAIL] the old service does not answer; run: launchctl bootstrap gui/$UIDN $LA/$SVC.plist"; open "$TPD/Tadpole.app"; return 1; fi
   open "$TPD/Tadpole.app"
 }
 chk() { local d="$1"; shift; if "$@" >/dev/null 2>&1; then pass "$d"; else fail "$d   (command: $*)"; fi; }
