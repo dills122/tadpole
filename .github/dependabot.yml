@@ -1,0 +1,84 @@
+# Dependabot version updates for Tadpole. The written policy is docs/dependency-updates.md.
+#
+# Security updates need no file and are switched on in the repository settings; this file adds
+# the weekly version updates. Each block below is one place that really has a manifest:
+#   /                Cargo workspace (crates/*)             -> the shipped programs
+#   /vfs             separate Cargo workspace (parked VFS experiment, not shipped)
+#   /scripts/census  separate Cargo workspace (census tool, not shipped)
+#   /                GitHub Actions (Dependabot scans .github/workflows from the root)
+# Not listed, on purpose:
+#   app/             Swift package with no third-party packages (scripts/audit-no-network.sh
+#                    rule 5 keeps it that way). Add a `swift` block when the first one is approved.
+#   vfs/vendor/nfsserve  a patched, vendored copy; it is updated by hand, never by a bot.
+#   docs/gates/data/t1c/fixture  a measurement fixture; changing it would change old evidence.
+#
+# Rules this file follows: weekly on Monday morning Toronto time; minor and patch updates are
+# grouped into one PR per block, a major update gets a PR of its own; at most 3 open PRs per
+# block; GitHub Actions stay pinned by full commit SHA (Dependabot rewrites the SHA and the
+# `# vX.Y.Z` comment together, so scripts/check-actions-pinned.sh keeps passing). Nothing here
+# merges anything: every PR gets the normal review.
+#
+# The labels are Dependabot's own defaults ("dependencies" plus the ecosystem label). Dependabot
+# creates them if they are missing; a custom label that does not exist would be reported as an
+# error on every PR.
+version: 2
+updates:
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "America/Toronto"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "rust"]
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      cargo-minor-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "cargo"
+    directory: "/vfs"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "America/Toronto"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "rust"]
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      cargo-vfs-minor-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "cargo"
+    directory: "/scripts/census"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "America/Toronto"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "rust"]
+    commit-message:
+      prefix: "build(deps)"
+    groups:
+      cargo-census-minor-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "America/Toronto"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "github_actions"]
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      actions-minor-patch:
+        update-types: ["minor", "patch"]
