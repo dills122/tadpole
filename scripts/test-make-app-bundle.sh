@@ -122,6 +122,121 @@ else
 fi
 if "$MAKE" --bin "$D/nope" --out "$D/o2" >"$LOG" 2>&1; then bad "refuses a missing --bin"; else ok "refuses a missing --bin"; fi
 
+# ---------------------------------------------------------------------------------------------
+# #343: Contents/Helpers and the signing options.
+# ---------------------------------------------------------------------------------------------
+# Stub programs: compiled when there is a C compiler (so they are real Mach-O files that codesign
+# treats as code), else the Mach-O checks are skipped and said so. The shim is built as `git`,
+# the name cargo gives it; the bundle must carry it as tadpole-git-shim.
+HELP="$D/helpers"
+mkdir -p "$HELP"
+HAVE_CC=0
+for name in tadpole tadpoled git; do
+    if command -v cc >/dev/null 2>&1 \
+        && printf '#include <stdio.h>\nint main(int c,char**v){printf("stub-%s");for(int i=1;i<c;i++)printf(" %%s",v[i]);puts("");return 0;}\n' "$name" > "$D/h-$name.c" \
+        && cc -o "$HELP/$name" "$D/h-$name.c" >/dev/null 2>&1; then
+        HAVE_CC=1
+    else
+        printf '#!/bin/sh\necho stub-%s "$@"\n' "$name" > "$HELP/$name"; chmod 755 "$HELP/$name"
+    fi
+done
+[ "$HAVE_CC" = 1 ] && echo "helper stubs: compiled" || echo "SKIP: no C compiler, helper stubs are scripts (Mach-O checks skipped)"
+
+macho_files() { # every Mach-O file under a bundle
+    find "$1" -type f | while read -r f; do
+        case "$(file -b "$f")" in *Mach-O*) echo "$f" ;; esac
+    done
+}
+
+# A fake codesign for the --identity path: records each call, then does what the real tool does
+# with an ad hoc identity and no timestamp (a timestamp needs the network; no certificate is used).
+FAKEBIN="$D/fakebin"; mkdir -p "$FAKEBIN"
+cat > "$FAKEBIN/codesign" <<'FAKE'
+#!/bin/bash
+echo "$*" >> "$FAKE_CODESIGN_LOG"
+args=(); skip=0
+for a in "$@"; do
+    if [ "$skip" = 1 ]; then args+=("-"); skip=0; continue; fi
+    case "$a" in
+        --timestamp) ;;
+        --sign) args+=("$a"); skip=1 ;;
+        *) args+=("$a") ;;
+    esac
+done
+exec /usr/bin/codesign "${args[@]}"
+FAKE
+chmod 755 "$FAKEBIN/codesign"
+
+# Without --helpers the bundle has no Helpers folder (existing behaviour).
+check "no Helpers folder without --helpers" test ! -e "$APP/Contents/Helpers"
+
+# With --helpers: the three programs, shim renamed, executable, regular files.
+HOUT="$D/hout"
+if "$MAKE" --bin "$STUB" --out "$HOUT" --version 1.2.3-test --helpers "$HELP" >"$LOG" 2>&1; then
+    ok "make-app-bundle --helpers exits 0"
+else
+    bad "make-app-bundle --helpers exits 0"; cat "$LOG" >&2
+fi
+HAPP="$HOUT/Tadpole.app"
+HD="$HAPP/Contents/Helpers"
+eq() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: got '$2', want '$3'"; fi; }
+eq "Helpers holds exactly tadpole, tadpole-git-shim, tadpoled" "$(ls "$HD" 2>/dev/null | tr '\n' ' ')" "tadpole tadpole-git-shim tadpoled "
+for f in tadpole tadpoled tadpole-git-shim; do
+    check "Helpers/$f is an executable regular file" bash -c "[ -f '$HD/$f' ] && [ ! -L '$HD/$f' ] && [ -x '$HD/$f' ]"
+done
+eq "Helpers/tadpole --version runs from the bundle" "$("$HD/tadpole" --version 2>&1)" "stub-tadpole --version"
+eq "Helpers/tadpole-git-shim is the program built as git" "$("$HD/tadpole-git-shim" 2>&1)" "stub-git"
+check "codesign --verify --strict passes (ad hoc)" codesign --verify --strict "$HAPP"
+check "codesign --verify --deep --strict passes (ad hoc)" codesign --verify --deep --strict "$HAPP"
+if [ "$HAVE_CC" = 1 ]; then
+    unsigned=0; n=0
+    while read -r f; do
+        n=$((n + 1))
+        codesign --verify --strict "$f" >/dev/null 2>&1 || { unsigned=$((unsigned + 1)); echo "  not signed: $f" >&2; }
+    done < <(macho_files "$HAPP")
+    if [ "$n" -ge 4 ] && [ "$unsigned" = 0 ]; then ok "every Mach-O inside is signed ($n files)"; else bad "every Mach-O inside is signed ($n files, $unsigned not)"; fi
+fi
+
+# --identity: each nested program is signed first, then the app; hardened runtime and a
+# timestamp on every call; never --deep when signing.
+IOUT="$D/iout"; export FAKE_CODESIGN_LOG="$D/codesign.log"; : > "$FAKE_CODESIGN_LOG"
+if PATH="$FAKEBIN:$PATH" "$MAKE" --bin "$STUB" --out "$IOUT" --version 1.2.3-test --helpers "$HELP" --identity "Fake Identity (TEAM123456)" >"$LOG" 2>&1; then
+    ok "make-app-bundle --identity exits 0 (fake codesign)"
+else
+    bad "make-app-bundle --identity exits 0 (fake codesign)"; cat "$LOG" >&2
+fi
+SIGNS="$(grep -- '--sign' "$FAKE_CODESIGN_LOG" || true)"
+eq "four sign calls: three programs then the app" "$(printf '%s\n' "$SIGNS" | grep -c .)" "4"
+eq "every sign call names the identity" "$(printf '%s\n' "$SIGNS" | grep -c -- '--sign Fake Identity (TEAM123456)')" "4"
+eq "every sign call has hardened runtime" "$(printf '%s\n' "$SIGNS" | grep -c -- '--options runtime')" "4"
+eq "every sign call asks for a timestamp" "$(printf '%s\n' "$SIGNS" | grep -c -- '--timestamp')" "4"
+eq "no sign call uses --deep" "$(printf '%s\n' "$SIGNS" | grep -c -- '--deep')" "0"
+eq "the app is signed last" "$(printf '%s\n' "$SIGNS" | tail -1 | grep -c 'Tadpole.app$')" "1"
+eq "the programs are signed before the app" "$(printf '%s\n' "$SIGNS" | head -3 | grep -c 'Contents/Helpers/')" "3"
+IAPP="$IOUT/Tadpole.app"
+check "identity bundle verifies (strict)" codesign --verify --strict "$IAPP"
+if codesign -dvv "$IAPP/Contents/Helpers/tadpoled" 2>&1 | grep -q 'flags=.*runtime'; then ok "helper carries the runtime flag"; else bad "helper carries the runtime flag"; fi
+
+# Without --identity the signing calls are unchanged: ad hoc, no hardened runtime, no timestamp.
+: > "$FAKE_CODESIGN_LOG"
+PATH="$FAKEBIN:$PATH" "$MAKE" --bin "$STUB" --out "$D/aout" --helpers "$HELP" >"$LOG" 2>&1
+eq "no --identity: nothing asks for hardened runtime" "$(grep -c -- '--options runtime' "$FAKE_CODESIGN_LOG")" "0"
+eq "no --identity: nothing asks for a timestamp" "$(grep -c -- '--timestamp' "$FAKE_CODESIGN_LOG")" "0"
+eq "no --identity: every sign call is ad hoc" "$(grep -- '--sign' "$FAKE_CODESIGN_LOG" | grep -vc -- '--sign -')" "0"
+
+# Refusals: nothing is built and an existing bundle is left alone.
+BEFORE_ID="$(plist CFBundleShortVersionString)"
+mkdir -p "$D/h-missing"; cp "$HELP/tadpole" "$HELP/tadpoled" "$D/h-missing/"
+if "$MAKE" --bin "$STUB" --out "$OUT" --helpers "$D/h-missing" >"$LOG" 2>&1; then bad "refuses a helpers folder without the shim"; else ok "refuses a helpers folder without the shim"; fi
+mkdir -p "$D/h-link"; cp "$HELP/tadpole" "$HELP/tadpoled" "$D/h-link/"; ln -s "$HELP/git" "$D/h-link/git"
+if "$MAKE" --bin "$STUB" --out "$OUT" --helpers "$D/h-link" >"$LOG" 2>&1; then bad "refuses a symbolic link as a helper"; else ok "refuses a symbolic link as a helper"; fi
+mkdir -p "$D/h-noexec"; cp "$HELP/tadpole" "$HELP/tadpoled" "$HELP/git" "$D/h-noexec/"; chmod 644 "$D/h-noexec/tadpoled"
+if "$MAKE" --bin "$STUB" --out "$OUT" --helpers "$D/h-noexec" >"$LOG" 2>&1; then bad "refuses a helper that is not executable"; else ok "refuses a helper that is not executable"; fi
+if "$MAKE" --bin "$STUB" --out "$OUT" --helpers "$D/nope" >"$LOG" 2>&1; then bad "refuses a missing helpers folder"; else ok "refuses a missing helpers folder"; fi
+if "$MAKE" --bin "$STUB" --out "$OUT" --identity "" >"$LOG" 2>&1; then bad "refuses an empty --identity"; else ok "refuses an empty --identity"; fi
+eq "refusals left the existing bundle alone" "$(plist CFBundleShortVersionString)" "$BEFORE_ID"
+check "existing bundle still verifies after refusals" codesign --verify --deep --strict "$APP"
+
 if [ "$FAILS" -gt 0 ]; then
     echo "$FAILS check(s) failed" >&2
     exit 1

@@ -7,6 +7,12 @@
 #   scripts/make-app-bundle.sh --bin PATH         use this TadpoleMenuBar binary instead of building
 #   scripts/make-app-bundle.sh --out DIR          put Tadpole.app inside DIR (default ~/.tadpole)
 #   scripts/make-app-bundle.sh --version TEXT     override the version (default: scripts/set-version.sh --print)
+#   scripts/make-app-bundle.sh --helpers DIR      also carry tadpole, tadpoled and the git shim from DIR
+#                                                 in Contents/Helpers (DIR has tadpole, tadpoled and git,
+#                                                 the names cargo builds; the shim is stored as tadpole-git-shim)
+#   scripts/make-app-bundle.sh --identity NAME    sign for distribution with this signing identity: each
+#                                                 program first, then the app, hardened runtime and a secure
+#                                                 timestamp, never --deep. Without it the bundle is signed ad hoc.
 #
 # Layout: Tadpole.app/Contents/{Info.plist, MacOS/TadpoleMenuBar, Resources/Tadpole.icns, and
 # Resources/Tadpole_TadpoleApp.bundle (the SwiftPM resource bundle with the in-app images; it
@@ -17,11 +23,14 @@
 # Info.plist: LSUIElement is true, so there is no Dock icon at launch; the app switches itself
 # to a Dock icon only while a window is open (docs/design/app-ui.md 4.11).
 #
-# THIS IS NOT A RELEASE. The bundle is signed ad hoc (`codesign --sign -`): no Developer ID, no
-# notarization, no DMG, no hardened runtime. It runs on the Mac that built it. Signing for
-# distribution is done by the owner in item 6.1b. Needs macOS (codesign, plutil, iconutil, sips)
-# and, unless --bin is given, the Swift toolchain. No network, no installs, no sudo. It writes
-# only into --out (and swift's own app/.build when it builds).
+# Without --identity this is NOT A RELEASE: the bundle is signed ad hoc (`codesign --sign -`), so
+# it runs on the Mac that built it. With --identity the bundle is signed with that Developer ID
+# and the hardened runtime, ready to be notarized (notarizing and the disk image are separate
+# steps: docs/release.md, scripts/make-dmg.sh). The identity is only a name; no certificate or
+# key is read from the repository, and none is ever printed. Needs macOS (codesign, plutil,
+# iconutil, sips) and, unless --bin is given, the Swift toolchain. No network of its own (a
+# secure timestamp is requested from Apple's server by codesign, only with --identity), no
+# installs, no sudo. It writes only into --out (and swift's own app/.build when it builds).
 #
 # Exit status: 0 bundle made and verified, 2 usage, build or verification error.
 set -eu
@@ -32,12 +41,17 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 BIN=""
 OUT="$HOME/.tadpole"
 VERSION=""
+HELPERS=""
+IDENTITY=""
+HAVE_IDENTITY=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --bin) BIN="${2:-}"; shift 2 ;;
         --out) OUT="${2:-}"; shift 2 ;;
         --version) VERSION="${2:-}"; shift 2 ;;
-        -h | --help) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --helpers) HELPERS="${2:-}"; [ -n "$HELPERS" ] || { echo "make-app-bundle: --helpers needs a directory" >&2; exit 2; }; shift 2 ;;
+        --identity) IDENTITY="${2:-}"; HAVE_IDENTITY=1; shift 2 ;;
+        -h | --help) sed -n '2,/^set -eu/p' "${BASH_SOURCE[0]}" | grep '^#' | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "make-app-bundle: unknown argument: $1 (try --help)" >&2; exit 2 ;;
     esac
 done
@@ -49,6 +63,22 @@ for t in codesign plutil iconutil sips; do
     command -v "$t" >/dev/null 2>&1 || die "missing tool: $t"
 done
 [ -n "$OUT" ] || die "--out needs a directory"
+if [ "$HAVE_IDENTITY" = 1 ]; then
+    [ -n "$IDENTITY" ] || die "--identity needs a signing identity name"
+    [ "$IDENTITY" != "-" ] || die "--identity '-' is the ad hoc identity; leave --identity out instead"
+fi
+# The programs for Contents/Helpers are checked before anything is built or written.
+SHIM_SRC=""
+if [ -n "$HELPERS" ]; then
+    [ -d "$HELPERS" ] || die "--helpers: not a directory: $HELPERS"
+    HELPERS="$(cd "$HELPERS" && pwd -P)"
+    if [ -e "$HELPERS/git" ]; then SHIM_SRC="$HELPERS/git"; else SHIM_SRC="$HELPERS/tadpole-git-shim"; fi
+    for f in "$HELPERS/tadpole" "$HELPERS/tadpoled" "$SHIM_SRC"; do
+        [ -e "$f" ] || die "--helpers: missing $f (need tadpole, tadpoled and git, the shim)"
+        [ ! -L "$f" ] || die "--helpers: $f is a symbolic link; the bundle must carry the real file"
+        [ -f "$f" ] && [ -x "$f" ] || die "--helpers: $f is not an executable file"
+    done
+fi
 
 BUNDLE_ID="io.github.dills122.tadpole"
 EXE="TadpoleMenuBar"
@@ -99,6 +129,17 @@ if [ -d "$RES_BUNDLE" ]; then
     cp -R "$RES_BUNDLE" "$S/Contents/Resources/"
 fi
 
+if [ -n "$HELPERS" ]; then
+    # Programs setup copies to ~/.tadpole/bin (docs/design/install-and-setup.md section 4). The
+    # shim is built as `git`; inside the bundle it is tadpole-git-shim so nothing named git is
+    # ever on a path by accident.
+    mkdir -p "$S/Contents/Helpers"
+    cp "$HELPERS/tadpole" "$S/Contents/Helpers/tadpole"
+    cp "$HELPERS/tadpoled" "$S/Contents/Helpers/tadpoled"
+    cp "$SHIM_SRC" "$S/Contents/Helpers/tadpole-git-shim"
+    chmod 755 "$S/Contents/Helpers/tadpole" "$S/Contents/Helpers/tadpoled" "$S/Contents/Helpers/tadpole-git-shim"
+fi
+
 cat > "$S/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -121,9 +162,18 @@ cat > "$S/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# 4. Ad hoc sign, then verify before anything is swapped in.
+# 4. Sign, then verify before anything is swapped in. Ad hoc as always, or with --identity: each
+# program under Helpers first, then the app (no --deep), hardened runtime and a secure timestamp.
 plutil -lint "$S/Contents/Info.plist" >/dev/null || die "Info.plist is not valid"
-codesign --force --deep --sign - "$S" 2>&1 || die "codesign failed"
+if [ "$HAVE_IDENTITY" = 1 ]; then
+    for h in "$S"/Contents/Helpers/*; do
+        [ -e "$h" ] || continue
+        codesign --force --options runtime --timestamp --sign "$IDENTITY" "$h" 2>&1 || die "codesign failed for ${h##*/}"
+    done
+    codesign --force --options runtime --timestamp --sign "$IDENTITY" "$S" 2>&1 || die "codesign failed for the app"
+else
+    codesign --force --deep --sign - "$S" 2>&1 || die "codesign failed"
+fi
 codesign --verify --deep --strict "$S" 2>&1 || die "codesign verification failed"
 
 ICON_TMP="$STAGE/icns.iconset"
@@ -141,6 +191,10 @@ mv "$S" "$APP"
 codesign --verify --deep --strict "$APP" 2>&1 || die "codesign verification failed after the move"
 
 echo "==> Made $APP (version $VERSION, build $BUILD, id $BUNDLE_ID)"
-echo "    Ad hoc signed only: not a release (no Developer ID, notarization or DMG; that is item 6.1b)."
+if [ "$HAVE_IDENTITY" = 1 ]; then
+    echo "    Signed with the given identity (hardened runtime). Not notarized yet: docs/release.md."
+else
+    echo "    Ad hoc signed only: not a release (no Developer ID or notarization)."
+fi
 echo "    Open it:  open \"$APP\""
 echo "    Quit it:  menu bar icon, "Quit Tadpole" (or: osascript -e 'quit app \"Tadpole\"')"
