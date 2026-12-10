@@ -25,7 +25,11 @@ enum PolishFixtures {
          "free_bytes": online ? 40_000_000_000 : NSNull()]
     }
 
-    static func repos(count: Int = 21, repos: Int = 1, paused: Bool = false, fast: Bool? = nil) -> [String: Any] {
+    /// Made-up long names, for the popover's narrowest case: a name that has to share its line.
+    static let longRepoNames = ["customer-billing-reconciliation-service", "design-system-tokens-and-icons"]
+
+    static func repos(count: Int = 21, repos: Int = 1, paused: Bool = false, fast: Bool? = nil,
+                      names: [String] = repoNames) -> [String: Any] {
         let volumes: [[String: Any]] = fast.map { [volume, fastVolume(online: $0)] } ?? [volume]
         if repos == 0 { return ["repos": [], "volumes": volumes] }
         let list = (0..<repos).map { i -> [String: Any] in
@@ -33,7 +37,7 @@ enum PolishFixtures {
                 "worktrees": count, "managed": 11, "pending": 0, "missed": i == 0 ? 4 : 0, "unmanaged": 6, "unknown": 0,
                 "needs_review": i == 0 ? 4 : 0, "ready_to_remove": i == 1 ? 2 : 0,
             ]
-            let name = repoNames[i % repoNames.count]
+            let name = names[i % names.count]
             return [
                 "id": i == 0 ? repoId : "\(repoId)_\(i)", "display_name": name,
                 "common_dir": "/Users/dev/repos/\(name)/.git", "primary_path": "/Users/dev/repos/\(name)",
@@ -157,10 +161,11 @@ enum PolishFixtures {
         return r
     }
 
-    static func handler(repos reposCount: Int = 1, attention: Int = 4, paused: Bool = false, kinds: Bool = false) -> TestDaemon.Handler {
+    static func handler(repos reposCount: Int = 1, attention: Int = 4, paused: Bool = false, kinds: Bool = false,
+                        names: [String] = repoNames) -> TestDaemon.Handler {
         { method in
             switch method {
-            case "repos.list": return .result(repos(repos: reposCount, paused: paused))
+            case "repos.list": return .result(repos(repos: reposCount, paused: paused, names: names))
             case "diagnostics.status": return .result(status(attention: attention, repos: reposCount, kinds: kinds))
             case "worktrees.list": return .result(worktrees())
             case "cleanup.candidates": return .result(cleanup())

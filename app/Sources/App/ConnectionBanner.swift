@@ -33,17 +33,17 @@ public struct ConnectionBanner: Equatable, Sendable {
             case .ok: return nil
             case .rebuilding:
                 return ConnectionBanner(
-                    severity: .info, title: "Rebuilding registry",
-                    message: "The service is rebuilding its registry. Lists may be incomplete for a moment.")
+                    severity: .info, title: "Rebuilding the repository list",
+                    message: "The service is rebuilding its list of repositories. Lists may be incomplete for a moment.")
             case .error:
                 return ConnectionBanner(
-                    severity: .warning, title: "Registry problem",
-                    message: "The service reports a registry error. Data shown may be out of date.")
+                    severity: .warning, title: "Problem with the repository list",
+                    message: "The service reports a problem with its list of repositories. What you see may be out of date.")
             }
         case .registryUnavailable:
             return ConnectionBanner(
-                severity: .warning, title: "Registry unavailable",
-                message: "The service is running but cannot read its registry.")
+                severity: .warning, title: "Repository list unavailable",
+                message: "The service is running but cannot read its list of repositories.")
         case .incompatible(let supported):
             let have = supported.isEmpty ? "" : " It supports \(supported.joined(separator: ", "))."
             return ConnectionBanner(
@@ -72,12 +72,12 @@ public struct ConnectionBanner: Equatable, Sendable {
 
     private static func downMessage(_ reason: DownReason) -> String {
         switch reason {
-        case .socketMissing: return "The service socket does not exist. Retrying automatically."
-        case .refused: return "The service socket exists but nothing answers. Retrying automatically."
-        case .permissionDenied: return "The service socket is not readable by this user."
-        case .connectionLost: return "The connection to the service was lost. Reconnecting."
-        case .handshakeFailed: return "The service did not answer the status check. Retrying automatically."
-        case .unreachable: return "The service cannot be reached. Retrying automatically."
+        case .socketMissing: return "The app cannot find the service. It keeps trying by itself."
+        case .refused: return "The service is not answering. The app keeps trying by itself."
+        case .permissionDenied: return "This Mac user is not allowed to reach the service."
+        case .connectionLost: return "The app lost its connection to the service and is reconnecting."
+        case .handshakeFailed: return "The service did not answer as expected. The app keeps trying by itself."
+        case .unreachable: return "The app cannot reach the service. It keeps trying by itself."
         }
     }
 
