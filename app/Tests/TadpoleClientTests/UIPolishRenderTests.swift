@@ -219,6 +219,46 @@ final class UIPolishRenderTests: XCTestCase {
         await dead.stop()
     }
 
+    /// Issue #224: the popover's readability pictures (docs/usability/popover-readability/). Each
+    /// state at a normal screen and at the shortest real one named there (a 13-inch at "Larger
+    /// Text", 1024 × 640 pt, about 556 pt usable under the menu bar and the Dock [inferred]). The
+    /// popover is 360 wide on every screen, so height is the only size that changes.
+    func testPopoverReadabilityPictures() async throws {
+        let screens: [(String, CGFloat)] = [("default", 900), ("smallest", 556)]
+        func draw(_ model: AppModel, _ name: String, screens: [(String, CGFloat)]) {
+            for (size, height) in screens {
+                for dark in [false, true] {
+                    shoot(MenuBarContentView(model: model, usableScreenHeight: height).environment(\.windowLifecycle, lifecycle),
+                          "popover-\(name)-\(size)", dark: dark, width: Self.popoverWidth)
+                }
+            }
+        }
+        let cases: [(String, TestDaemon.Handler)] = [
+            ("1-one-repo-card", PolishFixtures.handler()),
+            ("2-three-kinds", PolishFixtures.handler(repos: 3, attention: 7, kinds: true)),
+            ("3-many-with-card", PolishFixtures.handler(repos: 8, attention: 4)),
+            ("4-long-names-paused", PolishFixtures.handler(repos: 2, attention: 0, paused: true, names: PolishFixtures.longRepoNames)),
+            ("5-empty", PolishFixtures.handler(repos: 0, attention: 0)),
+        ]
+        for (name, handler) in cases {
+            let (model, daemon) = try await started(handler)
+            draw(model, name, screens: name == "5-empty" ? [screens[0]] : screens)
+            await model.stop()
+            daemon.stop()
+        }
+        let dead = AppModel(
+            client: DaemonClient(socketPath: NSTemporaryDirectory() + "tp-none-\(UInt32.random(in: 0..<999_999))/s.sock",
+                                 policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60))),
+            registrar: NoLaunchd())
+        dead.start()
+        try await waitFor("the first connection attempt to fail") {
+            if case .daemonDown = dead.connection { return true }
+            return false
+        }
+        draw(dead, "6-service-down", screens: [screens[0]])
+        await dead.stop()
+    }
+
     /// UI-7: every sheet in its main states, at the sheet's own width.
     func testSheetStates() async throws {
         let (model, daemon) = try await started()

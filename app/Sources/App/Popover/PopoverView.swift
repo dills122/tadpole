@@ -11,11 +11,17 @@ import TadpoleUI
 /// cut at the foot.
 public struct MenuBarContentView: View {
     let model: AppModel
+    /// The screen height the popover may use; nil reads the main screen's visible frame. Render
+    /// tests pass a short screen to draw the row cap.
+    let usableScreenHeight: CGFloat?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.windowLifecycle) private var lifecycle
     @Environment(\.openWindow) private var openWindow
 
-    public init(model: AppModel) { self.model = model }
+    public init(model: AppModel, usableScreenHeight: CGFloat? = nil) {
+        self.model = model
+        self.usableScreenHeight = usableScreenHeight
+    }
 
     /// Width of the menu bar window.
     static let width: CGFloat = PopoverLayout.width
@@ -26,7 +32,7 @@ public struct MenuBarContentView: View {
         PopoverSummary.make(
             connected: model.connection.isConnected, status: model.status, repos: model.repos.presentation,
             hasLoaded: model.repos.hasLoaded, loadError: model.repos.loadError,
-            usableScreenHeight: NSScreen.main?.visibleFrame.height ?? .infinity)
+            usableScreenHeight: usableScreenHeight ?? NSScreen.main?.visibleFrame.height ?? .infinity)
     }
 
     // MARK: Opening the window
@@ -96,7 +102,11 @@ public struct MenuBarContentView: View {
             Text("Tadpole").font(UIType.font(.title)).accessibilityAddTraits(.isHeader)
             Spacer(minLength: UISpacing.betweenRows)
             if let state = summary.serviceState {
-                Text(state).font(UIType.font(.callout)).foregroundStyle(.secondary)
+                HStack(spacing: UISpacing.scale[0]) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityHidden(true)
+                    Text(state).foregroundStyle(.primary)
+                }
+                .font(UIType.font(.callout))
             }
         }
         .frame(minHeight: 44)
@@ -115,7 +125,7 @@ public struct MenuBarContentView: View {
             }
             switch summary.body {
             case .serviceDown:
-                Text(PopoverSummary.serviceDownNote).uiExplanation()
+                Text(PopoverSummary.serviceDownNote).popoverSentence()
             case .loading:
                 HStack(spacing: UISpacing.betweenRows) {
                     ProgressView().controlSize(.small)
@@ -128,7 +138,7 @@ public struct MenuBarContentView: View {
                 CenteredState(fillsHeight: false) {
                     VStack(spacing: UISpacing.betweenRows) {
                         Text("No repositories yet").font(UIType.font(.headline))
-                        Text("Enroll a repository to start managing its worktrees.").uiExplanation()
+                        Text("Enroll a repository to start managing its worktrees.").popoverSentence()
                             .multilineTextAlignment(.center)
                         Button("Enroll Repository…") { model.startEnroll(); openInWindow(.overview) }
                             .padding(.top, UISpacing.scale[0])
@@ -164,6 +174,26 @@ public struct MenuBarContentView: View {
     }
 }
 
+/// A sentence the person reads in the popover: callout size in the primary colour. The system's
+/// secondary colour measured about 3:1 in light offscreen, under the 4.5:1 floor (design 4.9), so
+/// grey is kept for labels and hints only (docs/usability/popover-readability).
+private extension View {
+    func popoverSentence() -> some View {
+        font(UIType.font(.callout))
+            .foregroundStyle(.primary)
+            .uiWrapping()
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Reports this view's frame under `key` (`UIRowFramesKey`), so the layout tests can check that
+    /// a row's text is drawn whole. Nothing in the app reads it.
+    func reportsFrame(_ key: String) -> some View {
+        background(GeometryReader { proxy in
+            Color.clear.preference(key: UIRowFramesKey.self, value: [key: proxy.frame(in: .global)])
+        })
+    }
+}
+
 /// "7 worktrees in tadpole were made without Tadpole", up to three kinds, and a Review button.
 struct AttentionCardView: View {
     let card: PopoverSummary.AttentionCard
@@ -174,9 +204,15 @@ struct AttentionCardView: View {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 .frame(width: UIShape.iconColumn).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                ForEach(card.lines, id: \.self) { Text($0).font(UIType.font(.body).weight(.medium)).uiWrapping() }
-                if let note = card.note { Text(note).uiExplanation() }
+                ForEach(Array(card.lines.enumerated()), id: \.offset) { index, line in
+                    VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+                        Text(line).font(UIType.font(.body).weight(.medium)).uiWrapping()
+                        // Under the line it explains, not under the whole card.
+                        if index == card.noteFollowsLine, let note = card.note { Text(note).popoverSentence() }
+                    }
+                }
                 Button("Review", action: onReview)
+                    .accessibilityHint("Opens Needs attention in the window")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -187,7 +223,8 @@ struct AttentionCardView: View {
     }
 }
 
-/// One repository: name, a chip if something needs a look, the worktree count, and its disk.
+/// One repository: the name on its own line; under it a chip if something needs a look, the
+/// worktree count, the free space and, when it fits whole, the disk.
 struct PopoverRepoRow: View {
     let row: PopoverSummary.Row
     let action: () -> Void
@@ -196,14 +233,22 @@ struct PopoverRepoRow: View {
         Button(action: action) {
             HStack(alignment: .center, spacing: UISpacing.betweenRows) {
                 VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
+                    // The name has the whole width, so a long one is not cut to make room for a chip.
+                    Text(row.name).font(UIType.font(.body).weight(.medium)).uiPathLine()
+                        .reportsFrame("popover-row-name:\(row.id)")
                     HStack(alignment: .center, spacing: UISpacing.betweenRows) {
-                        Text(row.name).font(UIType.font(.body).weight(.medium)).uiPathLine()
-                        Spacer(minLength: UISpacing.betweenRows)
                         if let chip = row.chip { StatusView(chip) }
-                        Text(row.worktreesText).font(UIType.font(.callout)).foregroundStyle(.secondary).fixedSize()
+                        // The count and free space always in full; the disk only when it fits whole.
+                        // If even the short line has no room, it wraps rather than being cut.
+                        ViewThatFits(in: .horizontal) {
+                            Text(row.factsWithDisk).reportsFrame("popover-row-facts:\(row.id)")
+                            Text(row.facts).uiWrapping().reportsFrame("popover-row-facts:\(row.id)")
+                        }
+                        .font(UIType.font(.callout))
+                        .foregroundStyle(.primary)
                     }
-                    Text(row.detail).font(UIType.font(.callout)).foregroundStyle(.secondary).uiPathLine()
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right")
                     .font(UIType.font(.subheadline).weight(.semibold))
                     .foregroundStyle(.tertiary)
@@ -217,8 +262,9 @@ struct PopoverRepoRow: View {
         }
         .buttonStyle(UIRowButtonStyle())
         .uiRowOutset()
+        .help(row.tooltip)
         .accessibilityLabel(row.name)
-        .accessibilityValue(([row.chip?.accessibilityLabel, row.worktreesText, row.detail].compactMap { $0 }).joined(separator: ", "))
+        .accessibilityValue(row.accessibilityValue)
         .accessibilityHint("Opens this repository in the window")
     }
 }

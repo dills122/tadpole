@@ -10,8 +10,13 @@ public struct PopoverSummary: Equatable, Sendable {
     public struct AttentionCard: Equatable, Sendable {
         /// One line per kind of attention item, at most three.
         public let lines: [String]
-        /// The reassurance under the lines, only when worktrees were made without Tadpole.
+        /// The reassurance, only when worktrees were made without Tadpole.
         public let note: String?
+
+        /// The line the note explains, so it is drawn under that line and not under the whole card
+        /// (the note is about copies, not about low space or a moved repository). The missed line is
+        /// always first, by the fixed order of `attentionCard`.
+        public var noteFollowsLine: Int? { note == nil ? nil : 0 }
     }
 
     public struct Row: Equatable, Sendable, Identifiable {
@@ -19,10 +24,23 @@ public struct PopoverSummary: Equatable, Sendable {
         public let name: String
         /// "14 worktrees".
         public let worktreesText: String
-        /// "/System/Volumes/Data · 182.4 GB free".
-        public let detail: String
         /// The one fact about the repository that needs a look, or nil.
         public let chip: StatusDescriptor?
+        /// The second line, always shown in full: "14 worktrees · 182.4 GB free".
+        public let facts: String
+        /// The second line with the disk added, drawn only when it fits in full:
+        /// "14 worktrees · 182.4 GB free on /System/Volumes/Data".
+        public let factsWithDisk: String
+
+        /// The hover text: the full name and every fact, the disk included.
+        public var tooltip: String { "\(name)\n\(factsWithDisk)" }
+
+        /// What VoiceOver reads after the name: the chip first (what needs a look), then every fact,
+        /// the disk included even when the line had no room for it.
+        public var accessibilityValue: String {
+            ([chip?.accessibilityLabel] + factsWithDisk.components(separatedBy: " · ").map(Optional.some))
+                .compactMap { $0 }.joined(separator: ", ")
+        }
     }
 
     public enum Body: Equatable, Sendable {
@@ -86,10 +104,14 @@ public struct PopoverSummary: Equatable, Sendable {
     static func rows(_ repos: ReposPresentation) -> [Row] {
         repos.groups.flatMap { group in
             group.rows.map { row in
-                Row(
-                    id: row.id, name: row.name,
-                    worktreesText: row.worktreeCount == 1 ? "1 worktree" : "\(row.worktreeCount) worktrees",
-                    detail: "\(group.title) · \(group.freeSpace)", chip: chip(for: row))
+                let worktrees = row.worktreeCount == 1 ? "1 worktree" : "\(row.worktreeCount) worktrees"
+                return Row(
+                    id: row.id, name: row.name, worktreesText: worktrees,
+                    chip: chip(for: row),
+                    facts: "\(worktrees) · \(group.online ? group.freeSpace : "disk offline")",
+                    factsWithDisk: group.online
+                        ? "\(worktrees) · \(group.freeSpace) on \(group.title)"
+                        : "\(worktrees) · \(group.title) is offline")
             }
         }
     }

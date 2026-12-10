@@ -17,8 +17,10 @@ final class PopoverSummaryLayoutTests: XCTestCase {
         var height: CGFloat { host.bounds.height }
     }
 
-    func started(repos: Int = 1, attention: Int = 4, kinds: Bool = false) async throws -> (AppModel, TestDaemon) {
-        let daemon = try TestDaemon(handler: PolishFixtures.handler(repos: repos, attention: attention, kinds: kinds))
+    func started(repos: Int = 1, attention: Int = 4, kinds: Bool = false, paused: Bool = false,
+                 names: [String] = PolishFixtures.repoNames) async throws -> (AppModel, TestDaemon) {
+        let daemon = try TestDaemon(handler: PolishFixtures.handler(
+            repos: repos, attention: attention, paused: paused, kinds: kinds, names: names))
         try daemon.start()
         let client = DaemonClient(
             socketPath: daemon.path,
@@ -33,9 +35,10 @@ final class PopoverSummaryLayoutTests: XCTestCase {
         return (model, daemon)
     }
 
-    func lay(_ model: AppModel) -> Laid {
+    func lay(_ model: AppModel, usableScreenHeight: CGFloat? = nil) -> Laid {
         var captured: [String: CGRect] = [:]
-        let root = AnyView(MenuBarContentView(model: model).onPreferenceChange(UIRowFramesKey.self) { captured = $0 })
+        let root = AnyView(MenuBarContentView(model: model, usableScreenHeight: usableScreenHeight)
+            .onPreferenceChange(UIRowFramesKey.self) { captured = $0 })
         let host = NSHostingView(rootView: root)
         host.frame = CGRect(origin: .zero, size: host.fittingSize)
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: true)
@@ -118,6 +121,38 @@ final class PopoverSummaryLayoutTests: XCTestCase {
         XCTAssertFalse(lay(few).frames.keys.contains { $0.hasSuffix("more in the window") })
         await few.stop()
         d1.stop()
+    }
+
+    // MARK: Nothing cut (issue #224)
+
+    /// The width `text` needs on one line in the font of `style`, as AppKit measures it.
+    func naturalWidth(_ text: String, _ style: NSFont.TextStyle, weight: NSFont.Weight = .regular) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: style).pointSize, weight: weight)
+        return ceil((text as NSString).size(withAttributes: [.font: font]).width)
+    }
+
+    func testALongNameAndItsChipAndFactsAreDrawnWholeAtTheSmallestScreen() async throws {
+        let (model, daemon) = try await started(repos: 2, attention: 0, paused: true, names: PolishFixtures.longRepoNames)
+        for screen: CGFloat in [900, 556] {
+            let laid = lay(model, usableScreenHeight: screen)
+            guard case .rows(let rows, let more) = PopoverSummary.make(
+                connected: true, status: model.status, repos: model.repos.presentation, hasLoaded: true, loadError: nil,
+                usableScreenHeight: screen).body else { return XCTFail("no rows") }
+            XCTAssertEqual(more, 0)
+            XCTAssertEqual(rows.count, 2)
+            XCTAssertNotNil(rows[0].chip, "the fixture's first repository is paused, so its row has a chip")
+            for row in rows {
+                let name = try XCTUnwrap(laid.frames["popover-row-name:\(row.id)"], "\(laid.frames.keys)")
+                XCTAssertGreaterThanOrEqual(name.width + 1, naturalWidth(row.name, .body, weight: .medium),
+                                            "\(row.name) is cut at a \(screen) pt screen: \(name.width) pt")
+                let facts = try XCTUnwrap(laid.frames["popover-row-facts:\(row.id)"])
+                XCTAssertGreaterThanOrEqual(facts.width + 1, naturalWidth(row.facts, .callout),
+                                            "'\(row.facts)' is cut at a \(screen) pt screen: \(facts.width) pt")
+                XCTAssertLessThanOrEqual(facts.maxX, laid.host.bounds.width - UISpacing.popoverInset + 0.5)
+            }
+        }
+        await model.stop()
+        daemon.stop()
     }
 
     // MARK: Service down and empty

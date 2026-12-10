@@ -188,4 +188,27 @@ final class ConnectionBannerTests: XCTestCase {
                 .contains("run `tadpole service start` in a terminal") == true, "\(agent)")
         }
     }
+
+    /// Issue #224: the banner is the first thing in the popover when the service is down, so it says
+    /// what happened in plain words (checklist 5.1). The version banner keeps its version names.
+    func testTheBannerUsesNoJargonForAnyDownReasonOrRegistryState() throws {
+        let jargon = ["socket", "registry", "daemon", "handshake", "status check"]
+        let reasons: [DownReason] = [.socketMissing, .refused, .permissionDenied, .connectionLost,
+                                     .handshakeFailed("bad frame"), .unreachable("EHOSTUNREACH")]
+        var banners: [ConnectionBanner] = []
+        for reason in reasons {
+            for agent in [LaunchAgentStatus.notFound, .notRegistered, .requiresApproval, .enabled] {
+                banners.append(try XCTUnwrap(ConnectionBanner.make(state: .daemonDown(reason, attempt: 1), launchAgent: agent)))
+            }
+        }
+        for registry in ["rebuilding", "error"] {
+            banners.append(try XCTUnwrap(ConnectionBanner.make(state: .connected(try status(registry: registry)), launchAgent: .enabled)))
+        }
+        banners.append(try XCTUnwrap(ConnectionBanner.make(state: .registryUnavailable, launchAgent: .enabled)))
+        for banner in banners {
+            let words = (banner.title + " " + banner.message).lowercased()
+            for word in jargon { XCTAssertFalse(words.contains(word), "'\(word)' in: \(banner.title). \(banner.message)") }
+            XCTAssertFalse(words.contains("bad frame") || words.contains("ehostunreach"), "raw error text on screen: \(words)")
+        }
+    }
 }

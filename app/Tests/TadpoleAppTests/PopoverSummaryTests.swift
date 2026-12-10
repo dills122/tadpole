@@ -188,7 +188,8 @@ final class PopoverSummaryTests: XCTestCase {
         let first = try XCTUnwrap(rows.first)
         XCTAssertEqual(first.name, "acme-web")
         XCTAssertEqual(first.worktreesText, "5 worktrees")
-        XCTAssertEqual(first.detail, "/ · 182.4 GB free")
+        // The disk and its free space, now one line with the count (issue #224; was `detail`).
+        XCTAssertEqual(first.factsWithDisk, "5 worktrees · 182.4 GB free on /")
     }
 
     func testTheCapAppliesToTheRowsAndMoreIsCounted() throws {
@@ -231,6 +232,54 @@ final class PopoverSummaryTests: XCTestCase {
         }
         guard case .rows(let prows, _) = try make(repos: paused).body else { return XCTFail() }
         XCTAssertEqual(prows[0].chip?.words, "Paused", "a paused repository outranks 'Not covered'")
+    }
+
+    // MARK: Readability (issue #224)
+
+    func testARowsSecondLineSaysTheCountAndFreeSpaceInFullAndTheDiskOnlyAsAnAddition() throws {
+        guard case .rows(let rows, _) = try make(repos: try presentation()).body else { return XCTFail() }
+        let first = try XCTUnwrap(rows.first)
+        XCTAssertEqual(first.facts, "5 worktrees · 182.4 GB free")
+        XCTAssertEqual(first.factsWithDisk, "5 worktrees · 182.4 GB free on /")
+        // The row has no room for a long disk path; hovering shows the full name and every fact.
+        XCTAssertEqual(first.tooltip, "acme-web\n5 worktrees · 182.4 GB free on /")
+    }
+
+    func testARowOnAnOfflineDiskSaysSoInWordsNotTheBareWordOffline() throws {
+        guard case .rows(let rows, _) = try make(repos: try presentation()).body else { return XCTFail() }
+        let offline = try XCTUnwrap(rows.first { $0.name == "renderer" })
+        XCTAssertEqual(offline.facts, "0 worktrees · disk offline")
+        XCTAssertEqual(offline.factsWithDisk, "0 worktrees · /Volumes/Work is offline")
+    }
+
+    func testVoiceOverReadsTheChipFirstThenEveryFactIncludingTheDisk() throws {
+        guard case .rows(let rows, _) = try make(repos: try presentation()).body else { return XCTFail() }
+        let first = try XCTUnwrap(rows.first)
+        XCTAssertEqual(first.chip?.words, "Not covered")
+        XCTAssertEqual(first.accessibilityValue, "Not covered, 5 worktrees, 182.4 GB free on /")
+        let healthy = try presentation { r in
+            var repos = r["repos"] as! [[String: Any]]
+            var c = repos[0]["counts"] as! [String: Any]
+            c["missed"] = 0
+            repos[0]["counts"] = c
+            r["repos"] = [repos[0]]
+        }
+        guard case .rows(let hrows, _) = try make(repos: healthy).body else { return XCTFail() }
+        XCTAssertEqual(hrows[0].accessibilityValue, "5 worktrees, 182.4 GB free on /", "no chip, nothing said for it")
+    }
+
+    func testTheReassuranceSitsUnderTheLineItExplainsNotUnderEveryLine() throws {
+        let all = try make(status: try status([
+            item("daemon_trouble", repo: nil), item("repo_moved"),
+            item("missed_coverage", wt: "wt_1"), item("low_space", repo: nil, volume: "vol_internal"),
+        ]), repos: try presentation())
+        let card = try XCTUnwrap(all.attention)
+        XCTAssertEqual(card.noteFollowsLine, 0)
+        XCTAssertTrue(card.lines[0].hasSuffix("made without Tadpole"), card.lines[0])
+
+        let noMissed = try XCTUnwrap(try make(status: try status([item("repo_moved")]), repos: try presentation()).attention)
+        XCTAssertNil(noMissed.note)
+        XCTAssertNil(noMissed.noteFollowsLine, "no reassurance when nothing was made without Tadpole")
     }
 
     // MARK: Review cleanup

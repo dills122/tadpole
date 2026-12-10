@@ -24,7 +24,10 @@ public struct ConnectionBannerView: View {
                 .frame(width: UIShape.iconColumn).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
                 Text(banner.title).font(UIType.font(.headline)).uiWrapping()
-                Text(banner.message).uiExplanation()
+                // Primary, like `InlineBanner`: secondary text on the red or orange tint measured
+                // about 3:1 in light offscreen, under the 4.5:1 floor (docs/usability/popover-readability).
+                Text(banner.message).font(UIType.font(.callout)).foregroundStyle(.primary).uiWrapping()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if let action = banner.action {
                     Button(label(action)) { onAction(action) }
                 }
