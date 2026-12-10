@@ -1,4 +1,5 @@
 variable "cloudflare_account_id" {
+  sensitive   = true
   description = "Cloudflare account id that owns the Pages project. Supplied in terraform.tfvars (untracked)."
   type        = string
 
@@ -9,6 +10,7 @@ variable "cloudflare_account_id" {
 }
 
 variable "cloudflare_zone_id" {
+  sensitive   = true
   description = "Zone id of shrimpworks.dev, where the DNS record is created. Supplied in terraform.tfvars (untracked)."
   type        = string
 
