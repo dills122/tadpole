@@ -21,10 +21,10 @@ All in `crates/core/src/`:
 | `clone/recovery.rs` | `recover_repo` (via `CloneBackend`), `Active`, `Recovered`, rules for dead owners |
 | `clone/probe.rs` | volume probe: APFS check plus a real `clonefile` test |
 | `clone/post_checkout.rs` | `resolve` and `run` of the `post-checkout` hook for callers that take it over |
-| `clone/idle.rs`, `clone/reshare.rs` | idle detector and reversible re-share (built, dormant, see below) |
+| `clone/idle.rs` | idle detector (strict; gates removal). The re-share engine that used it was retired 2026-12-09, see [archived](../archived/core-retirements-2026-12-09.md) |
 | `git/` | typed wrappers over the pinned Git (`Git`, `launcher`, `worktree`, `status`, `attr`, `config`, `rev`, `tree`) |
 
-Tests: `clone/backend/tests.rs`, `clone/recovery.rs` kill matrix, `clone/reshare/tests.rs`, `crates/git-shim/tests/clone_create.rs`, and the conformance parity tests ([piece 13](13-testing-and-ci.md)).
+Tests: `clone/backend/tests.rs`, `clone/recovery.rs` kill matrix, `crates/git-shim/tests/clone_create.rs`, and the conformance parity tests ([piece 13](13-testing-and-ci.md)).
 
 ## Technology and patterns
 
@@ -157,7 +157,7 @@ Rules (from `recovery.rs`):
 - **`inspect`** reports `ViewReport { coverage, shared_bytes, private_bytes, unmeasurable }` for tracked regular files against the same path in the other worktrees; ignored and untracked files are not counted here (space accounting for those is [piece 08](08-space-cleanup-removal.md)). Files whose extents cannot be mapped are in the `unmeasurable` slot only, never in another number.
 - **`estimate_reclaim`**: private bytes, "bytes the volume would regain if this view were removed now", never a promise.
 - **`release`**: clones are ordinary files, so nothing moves. It journals `release Intent`, removes the managed marker, verifies `HEAD` is readable, journals `release Done`. The worktree stays registered.
-- **Re-share** (`reshare.rs`, `idle.rs`): a reversible swap turning a private duplicate back into a clone, using the strict idle detector (libproc scan of working directories, open files, writable mappings; `Unknown` never means yes), `renameatx_np(RENAME_SWAP)`, a grace period and a final holder scan; a conflict keeps both copies: the newer one stays at the path and the other is kept beside nothing the worktree can see, under `<common>/tadpole/conflicts/<op>/<idx>-<name>` (the module comment of `reshare.rs` still names `<name>.tadpole-conflict-<op>-<n>`; the code does not produce that name, so the comment is stale). It is built and tested, but **no shipped program calls it** (only `crates/core`, `crates/conformance` and `crates/git-shim/tests` reference it). The trait method `reshare` does call the real engine (`reshare_many`); the module comment at the top of `clone/backend.rs` that says it "declines until item 1.10" is stale. The owner's decision of 2026-12-06 was that adopting existing worktrees is unavailable while re-share is off. See the note in piece 07 on the daemon's detect-and-report `adopt` module.
+- **Re-share (retired 2026-12-09).** The reversible swap engine (`reshare.rs`), `CloneBackend::reshare_many`, its tests and the re-share settling in recovery were removed; the code is kept at the annotated tag `archive/reshare-lane-2026-12-09` ([what it holds and how to restore it](../archived/core-retirements-2026-12-09.md)). It was merged dormant and off by default, and no shipped program called it. The frozen trait method `reshare` stays and answers `Skipped { Unsupported }`; `reshare_candidates` still lists tracked regular files. Recovery still reads a `reshare` record and, if a kept original is on disk, **reports** the file (`BothCopies`) and deletes nothing. The owner's decision of 2026-12-06 that adopting existing worktrees is unavailable while re-share is off still holds; see the note in piece 07 on the daemon's detect-and-report `adopt` module. *The description of the engine that stood here (swap protocol, holder scan, conflict copies) is in the tag, in the module comment of `reshare.rs`.*
 
 ## Key data structures
 
