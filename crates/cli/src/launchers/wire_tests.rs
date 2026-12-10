@@ -1,0 +1,790 @@
+//! `launchers setup` and `launchers undo` against a fake Mac and a **temporary home folder**:
+//! every shell file and record written here is under a `tempfile` folder (tenet 15). Plain
+//! files are the reference: the shell file after an undo is compared byte for byte with the
+//! file before the setup.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::{Duration, UNIX_EPOCH};
+
+use serde_json::Value;
+
+use super::host::PathRead;
+use super::tests::Fake;
+use super::wire::{self, Wire, WireOptions};
+use crate::commands::Output;
+use crate::error::{exit, CliError};
+use crate::setup::manifest::{FileEntry, Manifest, PathLine};
+use crate::setup::path_line::Shell;
+
+const ZSH_LINE: &str =
+    "export PATH=\"$HOME/.tadpole/shimbin:$HOME/.tadpole/bin:$PATH\" # added by Tadpole";
+
+/// A home where `tadpole setup` ran: the shim placed and recorded, no PATH line.
+fn set_up_home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    let shim = home.path().join(".tadpole/shimbin/git");
+    fs::create_dir_all(shim.parent().unwrap()).unwrap();
+    fs::write(&shim, b"#!/bin/sh\nexec /usr/bin/git \"$@\"\n").unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut m = Manifest::new(
+        "0.0.0-test",
+        UNIX_EPOCH + Duration::from_secs(1_800_000_000),
+    );
+    m.files.push(FileEntry {
+        path: shim.display().to_string(),
+        sha256: crate::setup::sha256::hex(&fs::read(&shim).unwrap()),
+    });
+    m.save(&home.path().join(".tadpole/install.json")).unwrap();
+    home
+}
+
+fn record(home: &Path) -> Manifest {
+    Manifest::load(&home.join(".tadpole/install.json"))
+        .unwrap()
+        .unwrap()
+}
+
+fn install_bytes(home: &Path) -> Vec<u8> {
+    fs::read(home.join(".tadpole/install.json")).unwrap()
+}
+
+fn claude_desktop(home: &Path) -> Fake {
+    Fake::new().at_home(home).app(
+        "/Applications/Claude.app",
+        Some("com.anthropic.claudefordesktop"),
+    )
+}
+
+fn orchestrator(fake: Fake) -> Fake {
+    fake.app(
+        "/Applications/Agent Orchestrator.app",
+        Some("dev.agent-orchestrator.desktop"),
+    )
+}
+
+fn wire(fake: &Fake) -> Wire<'_> {
+    Wire {
+        host: fake,
+        shell: Some("zsh".into()),
+        now: UNIX_EPOCH + Duration::from_secs(1_800_000_000),
+        seen: None,
+    }
+}
+
+fn app_yes() -> WireOptions {
+    WireOptions {
+        yes: true,
+        add_path_line: true,
+        ..WireOptions::default()
+    }
+}
+
+fn dry() -> WireOptions {
+    WireOptions {
+        dry_run: true,
+        ..WireOptions::default()
+    }
+}
+
+fn no_question(q: &str) -> Result<bool, CliError> {
+    panic!("asked: {q}")
+}
+
+fn setup(fake: &Fake, name: &str, opts: WireOptions) -> Output {
+    wire::setup(&wire(fake), name, opts, false, &mut no_question).unwrap()
+}
+
+fn undo(fake: &Fake, name: &str, opts: WireOptions) -> Output {
+    wire::undo(&wire(fake), name, opts, false, &mut no_question).unwrap()
+}
+
+fn statuses(out: &Output) -> Vec<(String, String)> {
+    out.json["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["id"].as_str().unwrap().to_owned(),
+                s["status"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+        .collect()
+}
+
+// ---- setup ---------------------------------------------------------------------------------
+
+#[test]
+fn the_dry_run_names_the_file_and_the_exact_line_and_changes_nothing() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let before = install_bytes(home.path());
+    let out = setup(&fake, "claude_desktop", dry());
+    assert_eq!(out.code, exit::OK);
+    assert_eq!(out.json["outcome"], "would_change");
+    assert_eq!(out.json["changed"], false);
+    assert_eq!(
+        statuses(&out),
+        pairs(&[("path-line", "would_do"), ("record", "would_do")])
+    );
+    assert_eq!(out.json["line"]["file"], "~/.zprofile");
+    assert_eq!(out.json["line"]["text"], ZSH_LINE);
+    assert!(out.text.contains(ZSH_LINE), "{}", out.text);
+    assert!(out.text.contains("What does not change: Claude (desktop)"));
+    assert!(out.text.ends_with("Nothing was changed."), "{}", out.text);
+    assert!(!home.path().join(".zprofile").exists());
+    assert_eq!(install_bytes(home.path()), before);
+}
+
+#[test]
+fn set_up_from_the_app_adds_the_line_and_records_who_relies_on_it() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let out = setup(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(out.json["outcome"], "done");
+    assert_eq!(
+        statuses(&out),
+        pairs(&[("path-line", "done"), ("record", "done")])
+    );
+    let zprofile = home.path().join(".zprofile");
+    assert_eq!(
+        fs::read_to_string(&zprofile).unwrap(),
+        format!("{ZSH_LINE}\n")
+    );
+    let m = record(home.path());
+    let pl = m.path_line.unwrap();
+    assert_eq!(pl.line, ZSH_LINE);
+    assert!(pl.created, "the file was made for the line");
+    assert!(pl.by_launchers);
+    let rec = &m.launchers["claude_desktop"];
+    assert_eq!(rec.mechanism, "path_line");
+    assert_eq!(Path::new(&rec.file), zprofile);
+    assert_eq!(rec.line, ZSH_LINE);
+    assert_eq!(rec.set_up_at, "2027-01-15T08:00:00Z");
+    assert!(!rec.relaunch_required, "Claude was not running");
+}
+
+#[test]
+fn the_record_is_written_durably_and_keeps_its_mode() {
+    let home = set_up_home();
+    let path = home.path().join(".tadpole/install.json");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let fake = claude_desktop(home.path());
+    crate::durable::take_events();
+    setup(&fake, "claude_desktop", app_yes());
+    let events = crate::durable::take_events();
+    let rename = events
+        .iter()
+        .position(|e| e.starts_with("rename ") && e.ends_with("install.json"))
+        .expect("the record is renamed into place");
+    assert!(events[rename - 1].starts_with("sync "), "{events:?}");
+    assert!(events[rename + 1].starts_with("sync dir "), "{events:?}");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+}
+
+#[test]
+fn yes_alone_never_adds_the_line() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let before = install_bytes(home.path());
+    let out = setup(
+        &fake,
+        "claude_desktop",
+        WireOptions {
+            yes: true,
+            ..WireOptions::default()
+        },
+    );
+    assert_eq!(out.code, exit::OK);
+    assert_eq!(out.json["outcome"], "skipped");
+    assert_eq!(
+        statuses(&out),
+        pairs(&[("path-line", "skipped"), ("record", "skipped")])
+    );
+    assert!(out.text.contains("--add-path-line"), "{}", out.text);
+    assert!(!home.path().join(".zprofile").exists());
+    assert_eq!(install_bytes(home.path()), before);
+}
+
+#[test]
+fn a_shell_file_that_is_a_link_is_not_edited_without_a_terminal() {
+    let home = set_up_home();
+    let real = home.path().join("dotfiles/zprofile");
+    fs::create_dir_all(real.parent().unwrap()).unwrap();
+    fs::write(&real, "# mine\n").unwrap();
+    std::os::unix::fs::symlink(&real, home.path().join(".zprofile")).unwrap();
+    let fake = claude_desktop(home.path());
+    let out = setup(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.json["outcome"], "skipped");
+    assert!(out.text.contains("is a link"), "{}", out.text);
+    assert_eq!(fs::read_to_string(&real).unwrap(), "# mine\n");
+}
+
+#[test]
+fn a_line_already_there_is_only_recorded_and_the_file_is_not_touched() {
+    let home = set_up_home();
+    let zprofile = home.path().join(".zprofile");
+    let body = format!("# mine\n{ZSH_LINE}\nalias g=git\n");
+    fs::write(&zprofile, &body).unwrap();
+    let fake = claude_desktop(home.path());
+    // `--yes` without `--add-path-line` is enough: nothing is added to the shell file.
+    let out = setup(
+        &fake,
+        "claude_desktop",
+        WireOptions {
+            yes: true,
+            ..WireOptions::default()
+        },
+    );
+    assert_eq!(out.json["outcome"], "done", "{}", out.text);
+    assert_eq!(
+        statuses(&out),
+        pairs(&[("path-line", "already_done"), ("record", "done")])
+    );
+    assert_eq!(fs::read_to_string(&zprofile).unwrap(), body);
+    let m = record(home.path());
+    assert!(
+        m.path_line.is_none(),
+        "a line Tadpole did not add is not claimed"
+    );
+    assert!(m.launchers.contains_key("claude_desktop"));
+}
+
+#[test]
+fn a_second_setup_is_nothing_to_do() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    setup(&fake, "claude_desktop", app_yes());
+    let before = install_bytes(home.path());
+    let out = setup(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.json["outcome"], "nothing_to_do");
+    assert_eq!(out.json["changed"], false);
+    assert_eq!(install_bytes(home.path()), before);
+}
+
+#[test]
+fn a_fish_user_gets_the_fish_line_in_the_fish_file() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let mut w = wire(&fake);
+    w.shell = Some("fish".into());
+    let out = wire::setup(&w, "claude_desktop", app_yes(), false, &mut no_question).unwrap();
+    assert_eq!(out.json["outcome"], "done");
+    let file = home.path().join(".config/fish/config.fish");
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        format!("{}\n", Shell::Fish.line())
+    );
+}
+
+#[test]
+fn a_running_app_is_told_to_relaunch_and_never_quit() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path()).proc(
+        40,
+        "/Applications/Claude.app/Contents/MacOS/Claude",
+        PathRead::Entries(vec!["/usr/bin".into()]),
+    );
+    let out = setup(&fake, "claude_desktop", app_yes());
+    assert!(
+        out.text
+            .contains("Claude (desktop) is running. Quit it and open it again"),
+        "{}",
+        out.text
+    );
+    assert!(out.text.contains("Tadpole will not quit it for you"));
+    assert!(record(home.path()).launchers["claude_desktop"].relaunch_required);
+}
+
+#[test]
+fn the_orchestrator_relaunch_carries_the_warning_l6() {
+    let home = set_up_home();
+    let fake = orchestrator(Fake::new().at_home(home.path()));
+    let out = setup(&fake, "orchestrator", dry());
+    assert!(
+        out.text
+            .contains("Warning: quitting Orchestrator may interrupt the agents it is running"),
+        "{}",
+        out.text
+    );
+}
+
+#[test]
+fn a_terminal_program_is_told_to_open_a_new_window() {
+    let home = set_up_home();
+    let fake = Fake::new()
+        .at_home(home.path())
+        .file("/Users/t/.local/bin/claude");
+    let out = setup(&fake, "claude_cli", dry());
+    assert!(
+        out.text.contains("open a new terminal window"),
+        "{}",
+        out.text
+    );
+}
+
+#[test]
+fn after_setup_the_state_is_read_back_like_verify() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path()).login_reaches_shim();
+    // The login PATH already reaches the shim (the fake does not run a shell), so the state
+    // read back is the one verify would give.
+    fs::write(home.path().join(".zprofile"), format!("{ZSH_LINE}\n")).unwrap();
+    let out = setup(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.json["state_after"], "waiting_for_first_worktree");
+    assert!(
+        out.text
+            .contains("Now: Set up. Waiting for a first worktree."),
+        "{}",
+        out.text
+    );
+}
+
+#[test]
+fn in_a_terminal_one_question_is_asked_and_no_changes_nothing() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let before = install_bytes(home.path());
+    let mut asked = Vec::new();
+    let out = wire::setup(
+        &wire(&fake),
+        "claude_desktop",
+        WireOptions::default(),
+        true,
+        &mut |q| {
+            asked.push(q.to_owned());
+            Ok(false)
+        },
+    )
+    .unwrap();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].contains(ZSH_LINE), "{}", asked[0]);
+    assert!(asked[0].ends_with("[y/N] "));
+    assert_eq!(out.json["outcome"], "declined");
+    assert!(!home.path().join(".zprofile").exists());
+    assert_eq!(install_bytes(home.path()), before);
+}
+
+#[test]
+fn a_yes_in_the_terminal_adds_the_line() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let out = wire::setup(
+        &wire(&fake),
+        "claude_desktop",
+        WireOptions::default(),
+        true,
+        &mut |_| Ok(true),
+    )
+    .unwrap();
+    assert_eq!(out.json["outcome"], "done");
+    assert!(home.path().join(".zprofile").exists());
+}
+
+#[test]
+fn without_a_terminal_and_without_yes_nothing_runs() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let before = install_bytes(home.path());
+    let got = wire::setup(
+        &wire(&fake),
+        "claude_desktop",
+        WireOptions {
+            add_path_line: true,
+            ..WireOptions::default()
+        },
+        false,
+        &mut no_question,
+    );
+    assert!(matches!(got, Err(CliError::Usage(ref m)) if m.contains("Nothing was changed")));
+    assert!(!home.path().join(".zprofile").exists());
+    assert_eq!(install_bytes(home.path()), before);
+}
+
+// ---- setup refusals ------------------------------------------------------------------------
+
+fn assert_refused(out: &Output, home: &Path, words: &str) {
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert_eq!(out.json["outcome"], "refused");
+    assert!(
+        out.json["reason"].as_str().unwrap().contains(words),
+        "{}",
+        out.json["reason"]
+    );
+    assert!(out.text.ends_with("Nothing was changed."));
+    assert!(!home.join(".zprofile").exists());
+}
+
+#[test]
+fn an_unknown_name_is_a_usage_error() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let got = wire::setup(&wire(&fake), "nope", app_yes(), false, &mut no_question);
+    assert!(matches!(got, Err(CliError::Usage(_))));
+    let got = wire::setup(&wire(&fake), "all", app_yes(), false, &mut no_question);
+    assert!(
+        matches!(got, Err(CliError::Usage(_))),
+        "setup is one program at a time"
+    );
+}
+
+#[test]
+fn a_program_that_is_not_supported_yet_is_refused() {
+    let home = set_up_home();
+    let fake = Fake::new()
+        .at_home(home.path())
+        .app("/Applications/WebStorm.app", Some("com.jetbrains.WebStorm"));
+    let out = setup(&fake, "jetbrains", app_yes());
+    assert_refused(&out, home.path(), "does not support it yet");
+}
+
+#[test]
+fn a_program_that_is_not_installed_is_refused() {
+    let home = set_up_home();
+    let fake = Fake::new().at_home(home.path());
+    let out = setup(&fake, "claude_desktop", app_yes());
+    assert_refused(&out, home.path(), "was not found on this Mac");
+}
+
+#[test]
+fn codex_inside_the_chatgpt_app_cannot_be_reached_by_a_path_line() {
+    let home = set_up_home();
+    let fake = Fake::new()
+        .at_home(home.path())
+        .app("/Applications/ChatGPT.app", Some("com.openai.codex"))
+        .file("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex");
+    let out = setup(&fake, "codex_cli", app_yes());
+    assert_refused(&out, home.path(), "a PATH line cannot reach it");
+    assert!(out.json["fix"].as_str().unwrap().contains("codex_desktop"));
+}
+
+#[test]
+fn without_tadpole_setup_there_is_nothing_to_point_the_line_at() {
+    let home = tempfile::tempdir().unwrap();
+    let fake = claude_desktop(home.path());
+    let out = setup(&fake, "claude_desktop", app_yes());
+    assert_refused(&out, home.path(), "not set up on this account yet");
+    assert!(!home.path().join(".tadpole").exists());
+}
+
+#[test]
+fn an_unreadable_record_is_refused_not_overwritten() {
+    let home = set_up_home();
+    let path = home.path().join(".tadpole/install.json");
+    fs::write(&path, "{not json").unwrap();
+    let fake = claude_desktop(home.path());
+    let out = setup(&fake, "claude_desktop", app_yes());
+    assert_refused(&out, home.path(), "cannot be used");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{not json");
+}
+
+#[test]
+fn a_shim_that_is_not_the_one_setup_placed_blocks_the_line_515() {
+    let home = set_up_home();
+    fs::write(home.path().join(".tadpole/shimbin/git"), b"").unwrap();
+    let before = install_bytes(home.path());
+    let fake = claude_desktop(home.path());
+    let out = setup(&fake, "claude_desktop", app_yes());
+    assert_refused(
+        &out,
+        home.path(),
+        "missing, empty or not the one setup placed",
+    );
+    assert_eq!(install_bytes(home.path()), before);
+}
+
+#[test]
+fn an_unknown_shell_is_refused_with_the_flag_to_use() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let mut w = wire(&fake);
+    w.shell = Some("tcsh".into());
+    let out = wire::setup(&w, "claude_desktop", app_yes(), false, &mut no_question).unwrap();
+    assert_refused(&out, home.path(), "tcsh");
+    assert!(out.json["fix"].as_str().unwrap().contains("--shell"));
+}
+
+// ---- undo ----------------------------------------------------------------------------------
+
+#[test]
+fn undo_removes_exactly_what_setup_added_and_the_file_it_made() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let before = record(home.path());
+    setup(&fake, "claude_desktop", app_yes());
+    let out = undo(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(out.json["outcome"], "done");
+    assert_eq!(
+        statuses(&out),
+        pairs(&[("record", "done"), ("path-line", "done")])
+    );
+    assert!(
+        !home.path().join(".zprofile").exists(),
+        "setup made it for the line"
+    );
+    assert_eq!(record(home.path()), before);
+}
+
+#[test]
+fn undo_puts_a_users_file_back_byte_for_byte_and_keeps_its_mode() {
+    let home = set_up_home();
+    let zprofile = home.path().join(".zprofile");
+    let body = b"# mine\nexport A=1"; // no final newline: setup adds one before its line
+    fs::write(&zprofile, body).unwrap();
+    fs::set_permissions(&zprofile, fs::Permissions::from_mode(0o600)).unwrap();
+    let fake = claude_desktop(home.path());
+    setup(&fake, "claude_desktop", app_yes());
+    assert_eq!(
+        fs::read_to_string(&zprofile).unwrap(),
+        format!("# mine\nexport A=1\n{ZSH_LINE}\n")
+    );
+    undo(&fake, "claude_desktop", app_yes());
+    // The newline setup added before its line stays: the line itself is what is removed.
+    assert_eq!(fs::read(&zprofile).unwrap(), b"# mine\nexport A=1\n");
+    assert_eq!(
+        fs::metadata(&zprofile).unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+}
+
+#[test]
+fn the_line_stays_while_another_program_relies_on_it() {
+    let home = set_up_home();
+    let fake = orchestrator(claude_desktop(home.path()));
+    setup(&fake, "claude_desktop", app_yes());
+    setup(&fake, "orchestrator", app_yes());
+    let out = undo(&fake, "claude_desktop", app_yes());
+    assert_eq!(
+        statuses(&out),
+        pairs(&[("record", "done"), ("path-line", "stays")])
+    );
+    assert!(
+        out.text
+            .contains("it stays because 1 other program still uses it: Orchestrator"),
+        "{}",
+        out.text
+    );
+    assert!(home.path().join(".zprofile").exists());
+    let m = record(home.path());
+    assert!(!m.launchers.contains_key("claude_desktop"));
+    assert!(m.launchers.contains_key("orchestrator"));
+    // The last one out takes the line with it.
+    let out = undo(&fake, "orchestrator", app_yes());
+    assert_eq!(
+        statuses(&out),
+        pairs(&[("record", "done"), ("path-line", "done")])
+    );
+    assert!(!home.path().join(".zprofile").exists());
+    assert!(record(home.path()).path_line.is_none());
+}
+
+#[test]
+fn undo_all_takes_every_record_and_the_line() {
+    let home = set_up_home();
+    let fake = orchestrator(claude_desktop(home.path()));
+    setup(&fake, "claude_desktop", app_yes());
+    setup(&fake, "orchestrator", app_yes());
+    let out = undo(&fake, "all", app_yes());
+    assert_eq!(out.json["launchers"].as_array().unwrap().len(), 2);
+    let m = record(home.path());
+    assert!(m.launchers.is_empty());
+    assert!(m.path_line.is_none());
+    assert!(!home.path().join(".zprofile").exists());
+}
+
+#[test]
+fn a_line_tadpole_setup_added_is_left_for_uninstall() {
+    let home = set_up_home();
+    let zprofile = home.path().join(".zprofile");
+    fs::write(&zprofile, format!("{ZSH_LINE}\n")).unwrap();
+    let mut m = record(home.path());
+    m.path_line = Some(PathLine {
+        file: zprofile.display().to_string(),
+        line: ZSH_LINE.into(),
+        created: true,
+        by_launchers: false,
+    });
+    m.save(&home.path().join(".tadpole/install.json")).unwrap();
+    let fake = claude_desktop(home.path());
+    setup(&fake, "claude_desktop", app_yes());
+    let out = undo(&fake, "claude_desktop", app_yes());
+    assert!(
+        out.text.contains("`tadpole setup` added it"),
+        "{}",
+        out.text
+    );
+    assert_eq!(
+        fs::read_to_string(&zprofile).unwrap(),
+        format!("{ZSH_LINE}\n")
+    );
+    let after = record(home.path());
+    assert!(after.launchers.is_empty());
+    assert_eq!(
+        after.path_line, m.path_line,
+        "uninstall still knows the line"
+    );
+}
+
+#[test]
+fn a_line_the_user_changed_is_left_alone() {
+    let home = set_up_home();
+    let zprofile = home.path().join(".zprofile");
+    let fake = claude_desktop(home.path());
+    setup(&fake, "claude_desktop", app_yes());
+    let edited = "export PATH=\"$HOME/.tadpole/shimbin:$PATH\" # added by Tadpole, edited\n";
+    fs::write(&zprofile, edited).unwrap();
+    let out = undo(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.json["outcome"], "done", "{}", out.text);
+    assert!(out.text.contains("left ~/.zprofile alone"), "{}", out.text);
+    assert_eq!(fs::read_to_string(&zprofile).unwrap(), edited);
+    assert!(record(home.path()).launchers.is_empty());
+}
+
+#[test]
+fn undo_dry_run_changes_nothing() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    setup(&fake, "claude_desktop", app_yes());
+    let before = install_bytes(home.path());
+    let out = undo(&fake, "claude_desktop", dry());
+    assert_eq!(out.json["outcome"], "would_change");
+    assert_eq!(
+        statuses(&out),
+        pairs(&[("record", "would_do"), ("path-line", "would_do")])
+    );
+    assert!(out.text.ends_with("Nothing was changed."));
+    assert_eq!(install_bytes(home.path()), before);
+    assert!(home.path().join(".zprofile").exists());
+}
+
+#[test]
+fn undo_of_a_program_that_was_not_set_up_is_nothing_to_do() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let before = install_bytes(home.path());
+    let out = undo(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.code, exit::OK);
+    assert_eq!(out.json["outcome"], "nothing_to_do");
+    assert_eq!(install_bytes(home.path()), before);
+    let none = tempfile::tempdir().unwrap();
+    let fake = claude_desktop(none.path());
+    assert_eq!(
+        undo(&fake, "all", app_yes()).json["outcome"],
+        "nothing_to_do"
+    );
+}
+
+#[test]
+fn undo_asks_in_a_terminal_and_no_keeps_everything() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    setup(&fake, "claude_desktop", app_yes());
+    let before = install_bytes(home.path());
+    let mut asked = 0;
+    let out = wire::undo(
+        &wire(&fake),
+        "claude_desktop",
+        WireOptions::default(),
+        true,
+        &mut |_| {
+            asked += 1;
+            Ok(false)
+        },
+    )
+    .unwrap();
+    assert_eq!(asked, 1);
+    assert_eq!(out.json["outcome"], "declined");
+    assert_eq!(install_bytes(home.path()), before);
+    let got = wire::undo(
+        &wire(&fake),
+        "claude_desktop",
+        WireOptions::default(),
+        false,
+        &mut no_question,
+    );
+    assert!(matches!(got, Err(CliError::Usage(_))));
+}
+
+#[test]
+fn the_json_carries_the_plain_words_the_app_shows() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let out = setup(&fake, "claude_desktop", dry());
+    for key in [
+        "schema",
+        "action",
+        "launchers",
+        "dry_run",
+        "outcome",
+        "changed",
+        "steps",
+        "notes",
+        "line",
+        "tail",
+    ] {
+        assert!(out.json.get(key).is_some(), "{key}");
+    }
+    assert_eq!(out.json["action"], "setup");
+    let notes: Vec<&str> = out.json["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(notes.iter().any(|n| n.starts_with("What it needs:")));
+    assert!(notes.iter().any(|n| n.starts_with("Relaunch:")));
+    assert!(notes.iter().any(|n| n.starts_with("Undo any time:")));
+}
+
+#[test]
+fn nothing_outside_the_temporary_home_is_named() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let out = setup(&fake, "claude_desktop", app_yes());
+    let text = out.json.to_string();
+    // Paths are shown under `~`.
+    assert!(!text.contains(&home.path().display().to_string()), "{text}");
+}
+
+#[test]
+fn list_and_verify_show_what_setup_recorded_and_lose_it_after_undo() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let row = |out: &Output| {
+        out.json["launchers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["id"] == "claude_desktop")
+            .cloned()
+            .unwrap()
+    };
+    let out = super::list_with(&fake, None, false).unwrap();
+    assert!(row(&out)["wired"].is_null());
+    setup(&fake, "claude_desktop", app_yes());
+    let out = super::list_with(&fake, None, false).unwrap();
+    let wired = &row(&out)["wired"];
+    assert_eq!(wired["mechanism"], "path_line");
+    assert_eq!(wired["file"], "~/.zprofile");
+    assert!(out
+        .text
+        .contains("Set up with `tadpole launchers setup`: Claude (desktop)"));
+    let out = super::verify_with(&fake, None, "claude_desktop").unwrap();
+    assert_eq!(row(&out)["wired"]["mechanism"], "path_line");
+    undo(&fake, "claude_desktop", app_yes());
+    let out = super::list_with(&fake, None, false).unwrap();
+    assert!(row(&out)["wired"].is_null());
+}

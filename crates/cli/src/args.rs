@@ -52,6 +52,15 @@ commands:
                        Check one program in three steps: the login shell's PATH reaches the shim,
                        the running program's own PATH does, and Tadpole has seen it make a worktree
                        in the last 7 days. Reads only; changes nothing. Exit 5 when a step says look.
+  launchers setup <name> [--dry-run] [--yes] [--add-path-line] [--shell zsh|bash|fish]
+                       Wire one program to the shim: make sure the PATH line is in your login
+                       shell's startup file and record that this program relies on it. Shows what
+                       will change and asks first (default no); --yes never adds the line, only
+                       --add-path-line or your answer in a terminal does. Never quits or restarts
+                       the program: it says when to quit and reopen it.
+  launchers undo <name|all> [--dry-run] [--yes]
+                       Take back exactly what `launchers setup` recorded. The line goes only when
+                       `launchers setup` added it and no other program set up still relies on it.
   doctor               Check the shim, the service and the repository markers; say what to fix.
     --shim-dir <dir>   Also check the shim installed in <dir> (default: look along PATH).
   trust                Print the facts about this Tadpole to check or paste into an issue: version,
@@ -288,6 +297,20 @@ pub enum Command {
     /// `launchers verify <name|all>`: read only.
     LaunchersVerify {
         name: String,
+    },
+    /// `launchers setup <name> [--dry-run] [--yes] [--add-path-line] [--shell <zsh|bash|fish>]`.
+    LaunchersSetup {
+        name: String,
+        dry_run: bool,
+        yes: bool,
+        add_path_line: bool,
+        shell: Option<String>,
+    },
+    /// `launchers undo <name|all> [--dry-run] [--yes]`.
+    LaunchersUndo {
+        name: String,
+        dry_run: bool,
+        yes: bool,
     },
     Inventory {
         repo: Option<String>,
@@ -526,7 +549,21 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             ("--paths", paths),
             ("--all", all),
         ];
-        if name != "setup" {
+        // `launchers setup` takes the two setup options that choose and allow the PATH line.
+        let launchers_setup = name == "launchers"
+            && rest.first().is_some_and(|s| s == "setup")
+            && setup_given.is_some_and(|f| f == "--add-path-line" || f == "--shell")
+            && !(setup.login_service
+                || setup.login_app
+                || setup.no_service
+                || setup.self_test
+                || setup.rollback
+                || setup.restore_state
+                || setup.keep_app
+                || setup.from.is_some()
+                || setup.app.is_some()
+                || setup.git.is_some());
+        if name != "setup" && !launchers_setup {
             if let Some(flag) = setup_given {
                 return Err(CliError::Usage(format!(
                     "`{flag}` does not apply to `{name}`."
@@ -706,8 +743,33 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                     name: which.clone(),
                 }))
             }
+            [sub, which] if sub == "setup" => {
+                only(&["--dry-run", "--yes"])?;
+                if let Some(shell) = &setup.shell {
+                    if !matches!(shell.as_str(), "zsh" | "bash" | "fish") {
+                        return Err(CliError::Usage(format!(
+                            "`--shell {shell}` is not one Tadpole edits. Use zsh, bash or fish."
+                        )));
+                    }
+                }
+                Ok(make(Command::LaunchersSetup {
+                    name: which.clone(),
+                    dry_run,
+                    yes,
+                    add_path_line: setup.add_path_line,
+                    shell: setup.shell.clone(),
+                }))
+            }
+            [sub, which] if sub == "undo" => {
+                only(&["--dry-run", "--yes"])?;
+                Ok(make(Command::LaunchersUndo {
+                    name: which.clone(),
+                    dry_run,
+                    yes,
+                }))
+            }
             _ => Err(CliError::Usage(
-                "Use `tadpole launchers list [--all]` or `tadpole launchers verify <name|all>`."
+                "Use `tadpole launchers list [--all]`, `verify <name|all>`, `setup <name>` or `undo <name|all>`."
                     .into(),
             )),
         },
@@ -1014,9 +1076,66 @@ mod tests {
         assert!(p(&["launchers", "verify"]).is_err());
         assert!(p(&["launchers", "verify", "a", "b"]).is_err());
         assert!(p(&["launchers", "verify", "all", "--all"]).is_err());
-        // Set up and Undo are a later slice: no way to change anything yet.
+        assert_eq!(
+            p(&[
+                "launchers",
+                "setup",
+                "claude_desktop",
+                "--dry-run",
+                "--json"
+            ])
+            .unwrap()
+            .command,
+            Command::LaunchersSetup {
+                name: "claude_desktop".into(),
+                dry_run: true,
+                yes: false,
+                add_path_line: false,
+                shell: None,
+            }
+        );
+        assert_eq!(
+            p(&[
+                "launchers",
+                "setup",
+                "orchestrator",
+                "--yes",
+                "--add-path-line",
+                "--shell",
+                "fish"
+            ])
+            .unwrap()
+            .command,
+            Command::LaunchersSetup {
+                name: "orchestrator".into(),
+                dry_run: false,
+                yes: true,
+                add_path_line: true,
+                shell: Some("fish".into()),
+            }
+        );
+        assert_eq!(
+            p(&["launchers", "undo", "all", "--yes"]).unwrap().command,
+            Command::LaunchersUndo {
+                name: "all".into(),
+                dry_run: false,
+                yes: true,
+            }
+        );
+        // Only the two PATH-line options of setup apply, and only to `launchers setup`.
+        assert!(p(&["launchers", "setup", "x", "--login-app"]).is_err());
+        assert!(p(&["launchers", "setup", "x", "--add-path-line", "--rollback"]).is_err());
+        assert!(p(&["launchers", "setup", "x", "--shell", "tcsh"]).is_err());
+        assert!(p(&["launchers", "setup", "x", "--all"]).is_err());
+        assert!(p(&["launchers", "setup"]).is_err());
+        assert!(p(&["launchers", "undo", "x", "--add-path-line"]).is_err());
+        assert!(p(&["launchers", "verify", "x", "--add-path-line"]).is_err());
+        assert!(p(&["status", "--add-path-line"]).is_err());
+        // Slice 2 builds Set up and Undo (this replaces slice 1's "not parsed yet" check on
+        // purpose): both parse, and both need a name.
         for sub in ["setup", "undo"] {
-            assert!(p(&["launchers", sub, "claude_cli"]).is_err(), "{sub}");
+            assert!(p(&["launchers", sub, "claude_cli"]).is_ok(), "{sub}");
+            assert!(p(&["launchers", sub]).is_err(), "{sub}");
         }
         assert!(p(&["status", "--all"]).is_err());
     }

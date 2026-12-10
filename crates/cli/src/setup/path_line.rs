@@ -81,7 +81,7 @@ fn lines_of(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 /// Does `file` hold `line` as a whole line? Whatever the file's encoding.
-fn has_line(file: &Path, line: &str) -> bool {
+pub(crate) fn has_line(file: &Path, line: &str) -> bool {
     fs::read(file)
         .map(|t| lines_of(&t).any(|l| l == line.as_bytes()))
         .unwrap_or(false)
@@ -168,25 +168,48 @@ pub fn remove_line(file: &Path, line: &str, created: bool) -> Result<Removal, St
 /// `git` command would exit 0 and do nothing; a missing one would leave Git to the next folder
 /// on PATH without the user knowing why Tadpole does nothing.
 fn shim_in_place(ctx: &Ctx<'_>) -> Result<(), Problem> {
-    let Some(shim) = ctx.install_dir().map(|d| d.join("shimbin/git")) else {
+    let Some(dir) = ctx.install_dir() else {
         return Err(Problem {
             what: "HOME is not set.".into(),
             fix: "Run setup from a normal terminal window.".into(),
         });
     };
-    let file_ok = fs::symlink_metadata(&shim)
-        .is_ok_and(|m| m.is_file() && m.len() > 0 && m.permissions().mode() & 0o111 != 0);
-    let sha = steps_files::sha_of(&shim);
-    if file_ok && sha.is_some() && steps_files::recorded_sha(ctx, &shim) == sha.as_deref() {
+    if shim_placed(&dir, &ctx.manifest) {
         return Ok(());
     }
     Err(Problem {
         what: format!(
             "The Git shim at {} is missing, empty or not the one setup placed, so the line that would put it first on PATH was not added.",
-            ctx.tilde(&shim)
+            ctx.tilde(&dir.join("shimbin/git"))
         ),
         fix: "Run `tadpole setup` again: it puts the shim back before it adds the line.".into(),
     })
+}
+
+/// Whether `<install_dir>/shimbin/git` reads back as the shim setup placed and recorded in
+/// `manifest`: a non-empty, executable regular file with the recorded checksum (#515). Also
+/// used by `tadpole launchers setup`, which adds the same line under the same rule.
+pub(crate) fn shim_placed(install_dir: &Path, manifest: &super::manifest::Manifest) -> bool {
+    let shim = install_dir.join("shimbin/git");
+    let file_ok = fs::symlink_metadata(&shim)
+        .is_ok_and(|m| m.is_file() && m.len() > 0 && m.permissions().mode() & 0o111 != 0);
+    let sha = steps_files::sha_of(&shim);
+    let key = shim.display().to_string();
+    let recorded = manifest
+        .files
+        .iter()
+        .find(|f| f.path == key)
+        .map(|f| f.sha256.as_str());
+    file_ok && sha.is_some() && recorded == sha.as_deref()
+}
+
+/// Where `file` leads when it is a symbolic link, or `None` when it is not one. A line is added
+/// through a link only after it is shown and confirmed in a terminal.
+pub(crate) fn link_target(file: &Path) -> Option<PathBuf> {
+    fs::symlink_metadata(file)
+        .ok()
+        .filter(|m| m.file_type().is_symlink())
+        .map(|_| file.canonicalize().unwrap_or_else(|_| file.to_path_buf()))
 }
 
 pub struct PathLine;
@@ -196,13 +219,6 @@ impl PathLine {
         let shell = detect(ctx)?;
         let home = ctx.home.as_deref().ok_or_else(String::new)?;
         Ok((shell, shell.file(home)))
-    }
-
-    fn link_target(file: &Path) -> Option<PathBuf> {
-        fs::symlink_metadata(file)
-            .ok()
-            .filter(|m| m.file_type().is_symlink())
-            .map(|_| file.canonicalize().unwrap_or_else(|_| file.to_path_buf()))
     }
 }
 
@@ -248,7 +264,7 @@ impl Step for PathLine {
             return Consent::Default; // nothing is written to the file
         }
         let shown = ctx.tilde(&file);
-        let link = PathLine::link_target(&file);
+        let link = link_target(&file);
         let link_note = link
             .as_ref()
             .map(|t| {
@@ -296,6 +312,7 @@ impl Step for PathLine {
             file: file.display().to_string(),
             line: line.to_string(),
             created,
+            by_launchers: false,
         });
         Ok(if wrote {
             format!("added the line to {}", ctx.tilde(&file))

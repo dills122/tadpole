@@ -2,8 +2,9 @@
 //! exactly that and nothing else. Install state owned by the command line; the daemon never
 //! reads it. It lists only what was actually done: a step that failed is never in it.
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write as _;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -27,6 +28,25 @@ pub struct PathLine {
     /// Setup created `file` to hold the line (it did not exist before). Uninstall then removes
     /// the file too when, without the line, it is empty (#516). Absent in older manifests: false.
     pub created: bool,
+    /// `tadpole launchers setup` added the line (not `tadpole setup`). `tadpole launchers undo`
+    /// removes the line only then, and only when no other set-up program still relies on it.
+    /// Absent in older manifests: false.
+    pub by_launchers: bool,
+}
+
+/// One program `tadpole launchers setup` wired, and exactly how, so `tadpole launchers undo`
+/// takes back only that (`docs/design/launcher-setup.md` 4.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LauncherRecord {
+    /// How it was wired. The only one built is `path_line` (owner answer L1, 2026-12-09).
+    pub mechanism: String,
+    /// The shell file and the exact line the program relies on.
+    pub file: String,
+    pub line: String,
+    /// When it was set up (UTC).
+    pub set_up_at: String,
+    /// The program was running when it was set up, so it needed to be quit and opened again.
+    pub relaunch_required: bool,
 }
 
 /// A launchd agent setup installed.
@@ -47,6 +67,8 @@ pub struct Manifest {
     pub app_path: Option<String>,
     /// Repositories setup itself enrolled (not ones the user had already enrolled), by path.
     pub repos: Vec<String>,
+    /// Programs `tadpole launchers setup` wired, by launcher id. Absent in older manifests.
+    pub launchers: BTreeMap<String, LauncherRecord>,
 }
 
 impl Manifest {
@@ -61,6 +83,7 @@ impl Manifest {
             agents: Vec::new(),
             app_path: None,
             repos: Vec::new(),
+            launchers: BTreeMap::new(),
         }
     }
 
@@ -74,12 +97,21 @@ impl Manifest {
                 .map(|f| json!({"path": f.path, "sha256": f.sha256}))
                 .collect::<Vec<_>>(),
             "path_line": self.path_line.as_ref()
-                .map(|p| json!({"file": p.file, "line": p.line, "created": p.created})),
+                .map(|p| json!({"file": p.file, "line": p.line, "created": p.created, "by_launchers": p.by_launchers})),
             "agents": self.agents.iter()
                 .map(|a| json!({"label": a.label, "plist": a.plist}))
                 .collect::<Vec<_>>(),
             "app_path": self.app_path,
             "repos": self.repos,
+            "launchers": self.launchers.iter()
+                .map(|(id, r)| (id.clone(), json!({
+                    "mechanism": r.mechanism,
+                    "file": r.file,
+                    "line": r.line,
+                    "set_up_at": r.set_up_at,
+                    "relaunch_required": r.relaunch_required,
+                })))
+                .collect::<serde_json::Map<String, Value>>(),
         })
     }
 
@@ -132,12 +164,44 @@ impl Manifest {
             Some(v) => {
                 let (file, line) = pair(v, "file", "line", "PATH line")?;
                 let created = v.get("created").and_then(Value::as_bool).unwrap_or(false);
+                let by_launchers = v
+                    .get("by_launchers")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 Some(PathLine {
                     file,
                     line,
                     created,
+                    by_launchers,
                 })
             }
+        };
+        let launchers = match doc.get("launchers") {
+            // Absent in a manifest written before `tadpole launchers setup` existed.
+            None | Some(Value::Null) => BTreeMap::new(),
+            Some(Value::Object(map)) => map
+                .iter()
+                .map(|(id, v)| {
+                    let get = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+                    match (get("mechanism"), get("file"), get("line"), get("set_up_at")) {
+                        (Some(mechanism), Some(file), Some(line), Some(set_up_at)) => Ok((
+                            id.clone(),
+                            LauncherRecord {
+                                mechanism,
+                                file,
+                                line,
+                                set_up_at,
+                                relaunch_required: v
+                                    .get("relaunch_required")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false),
+                            },
+                        )),
+                        _ => Err(format!("the launcher entry `{id}` is incomplete")),
+                    }
+                })
+                .collect::<Result<BTreeMap<_, _>, _>>()?,
+            Some(_) => return Err("its `launchers` entry is not a map".into()),
         };
         Ok(Manifest {
             version: text_field("version")?,
@@ -161,6 +225,7 @@ impl Manifest {
                         .collect()
                 })
                 .unwrap_or_default(),
+            launchers,
         })
     }
 
@@ -184,7 +249,8 @@ impl Manifest {
     }
 
     /// Write the manifest atomically: a temporary file in the same folder, flushed to disk,
-    /// then renamed over the name. A crash leaves the old manifest or the new one, never half.
+    /// renamed over the name, then the folder flushed (the helpers of `durable.rs`, #519). A
+    /// crash leaves the old manifest or the new one, never half. An existing file keeps its mode.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let dir = path
             .parent()
@@ -194,16 +260,13 @@ impl Manifest {
         let mut body =
             serde_json::to_string_pretty(&self.to_json()).map_err(std::io::Error::other)?;
         body.push('\n');
-        let written = (|| {
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&tmp)?;
-            f.write_all(body.as_bytes())?;
-            f.sync_all()?;
-            fs::rename(&tmp, path)
-        })();
+        let mode = fs::symlink_metadata(path)
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.permissions().mode() & 0o7777)
+            .unwrap_or(0o644);
+        let written = crate::durable::write_synced(&tmp, body.as_bytes(), mode)
+            .and_then(|()| crate::durable::rename_synced(&tmp, path));
         if written.is_err() {
             let _ = fs::remove_file(&tmp);
         }

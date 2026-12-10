@@ -183,6 +183,32 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
         Command::Coverage => commands::coverage(&client),
         Command::LaunchersList { all } => launchers::list(&launchers::RealHost, &client, *all),
         Command::LaunchersVerify { name } => launchers::verify(&launchers::RealHost, &client, name),
+        Command::LaunchersSetup {
+            name,
+            dry_run,
+            yes,
+            add_path_line,
+            shell,
+        } => {
+            use std::io::IsTerminal;
+            let w = launchers::Wire::real(&launchers::RealHost, &client, shell.clone());
+            let opts = launchers::WireOptions {
+                dry_run: *dry_run,
+                yes: *yes,
+                add_path_line: *add_path_line,
+            };
+            launchers::setup(&w, name, opts, std::io::stdin().is_terminal(), &mut ask)
+        }
+        Command::LaunchersUndo { name, dry_run, yes } => {
+            use std::io::IsTerminal;
+            let w = launchers::Wire::real(&launchers::RealHost, &client, None);
+            let opts = launchers::WireOptions {
+                dry_run: *dry_run,
+                yes: *yes,
+                add_path_line: false,
+            };
+            launchers::undo(&w, name, opts, std::io::stdin().is_terminal(), &mut ask)
+        }
         Command::Trust { paths } => {
             let env = trust::Env::real(*paths)?;
             trust::run(&client, &env, &trust::RealTools)

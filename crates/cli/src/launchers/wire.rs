@@ -1,0 +1,849 @@
+//! `tadpole launchers setup <name>` and `tadpole launchers undo <name|all>`: wire one program to
+//! the shim, and take that back (slice 2 of `docs/design/launcher-setup.md`).
+//!
+//! The only mechanism is the owner's L1 (2026-12-09): **the PATH line plus a relaunch**. Setup
+//! makes sure the one PATH line of `tadpole setup` is in the login shell's startup file and
+//! records, in `~/.tadpole/install.json`, that this program relies on it. Nothing else is
+//! written: no `launchctl setenv`, no login item, nothing inside another app's bundle, no vendor
+//! settings file (L2), and Tadpole never quits, starts or signals the program; it says what to do.
+//!
+//! The discipline is `tadpole setup`'s and `tadpole uninstall`'s, through their own helpers:
+//!
+//! - **Preview first.** `--dry-run` shows every change in plain words and ends "Nothing was
+//!   changed". Without `--yes` a terminal is asked one question (default No); with no terminal
+//!   and no `--yes`, nothing runs.
+//! - **The line is never added by `--yes` alone.** It needs `--add-path-line` (the app passes it
+//!   after the person's yes in its sheet), and a shell file that is a link needs a terminal.
+//! - **Only what is recorded is undone.** The line goes only when `tadpole launchers setup` added
+//!   it and no other set-up program still relies on it, and only if it is still exactly that
+//!   line (`path_line::remove_line`). A line `tadpole setup` added stays for `tadpole uninstall`.
+//! - **Durable writes.** The line is appended and flushed (`path_line::append_line`); its removal
+//!   and the record are written to a temporary file, flushed, renamed and the folder flushed,
+//!   keeping the file's mode (`durable.rs`, #519). A step that fails is not recorded, and a line
+//!   added by a run whose record could not be written is taken out again.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde_json::{json, Value};
+
+use super::catalog::{self, Entry, Wiring, CATALOG};
+use super::{home_short, Host, Install, Scan};
+use crate::commands::Output;
+use crate::error::{exit, CliError};
+use crate::setup::manifest::{rfc3339_utc, LauncherRecord, Manifest, PathLine};
+use crate::setup::path_line::{self, Removal, Shell};
+
+/// What `setup` and `undo` look at. The writes go to the files under `host.home()`.
+pub struct Wire<'a> {
+    pub host: &'a dyn Host,
+    /// `--shell`, else the last part of `$SHELL`.
+    pub shell: Option<String>,
+    pub now: SystemTime,
+    /// The daemon's launcher book (`None`: the service did not answer).
+    pub seen: Option<HashSet<String>>,
+}
+
+impl<'a> Wire<'a> {
+    /// This account: `--shell` or the name in `$SHELL`, the clock, and the daemon's answer.
+    pub fn real(
+        host: &'a dyn Host,
+        client: &crate::client::Client,
+        shell: Option<String>,
+    ) -> Wire<'a> {
+        let shell = shell.or_else(|| {
+            std::env::var("SHELL").ok().and_then(|s| {
+                Path::new(&s)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+            })
+        });
+        Wire {
+            host,
+            shell,
+            now: SystemTime::now(),
+            seen: super::seen_by_daemon(client),
+        }
+    }
+}
+
+/// What the person asked for on the command line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WireOptions {
+    pub dry_run: bool,
+    pub yes: bool,
+    /// The person agreed to the PATH line (`--add-path-line`). `--yes` alone never adds it.
+    pub add_path_line: bool,
+}
+
+pub type Ask<'a> = &'a mut dyn FnMut(&str) -> Result<bool, CliError>;
+
+/// The mechanism recorded for every program wired here (L1).
+const MECHANISM: &str = "path_line";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Status {
+    WouldDo,
+    AlreadyDone,
+    Done,
+    Skipped,
+    Failed,
+    Stays,
+}
+
+impl Status {
+    fn key(self) -> &'static str {
+        match self {
+            Status::WouldDo => "would_do",
+            Status::AlreadyDone => "already_done",
+            Status::Done => "done",
+            Status::Skipped => "skipped",
+            Status::Failed => "failed",
+            Status::Stays => "stays",
+        }
+    }
+    fn word(self) -> &'static str {
+        match self {
+            Status::WouldDo => "would do",
+            Status::AlreadyDone => "already done",
+            Status::Done => "done",
+            Status::Skipped => "skipped",
+            Status::Failed => "FAILED",
+            Status::Stays => "stays",
+        }
+    }
+}
+
+struct StepLine {
+    id: &'static str,
+    status: Status,
+    detail: String,
+}
+
+/// The plan and the outcome, in the same words for the terminal and for `--json`.
+struct Report {
+    action: &'static str,
+    ids: Vec<String>,
+    heading: String,
+    dry_run: bool,
+    steps: Vec<StepLine>,
+    notes: Vec<String>,
+    /// The shell file (as shown) and the exact line.
+    line: Option<(String, String)>,
+}
+
+impl Report {
+    fn new(action: &'static str, ids: Vec<String>, title: String, dry_run: bool) -> Report {
+        let heading = if dry_run {
+            format!("{title} (dry run: nothing will be changed)")
+        } else {
+            title
+        };
+        Report {
+            action,
+            ids,
+            heading,
+            dry_run,
+            steps: Vec::new(),
+            notes: Vec::new(),
+            line: None,
+        }
+    }
+
+    fn step(&mut self, id: &'static str, status: Status, detail: String) {
+        self.steps.push(StepLine { id, status, detail });
+    }
+
+    fn set(&mut self, id: &'static str, status: Status, detail: Option<String>) {
+        if let Some(s) = self.steps.iter_mut().find(|s| s.id == id) {
+            s.status = status;
+            if let Some(d) = detail {
+                s.detail = d;
+            }
+        }
+    }
+
+    fn text(&self, tail: &str) -> String {
+        let mut t = format!("{}\n", self.heading);
+        for (n, s) in self.steps.iter().enumerate() {
+            t.push_str(&format!(
+                "  {} {:<12} {}\n",
+                n + 1,
+                s.status.word(),
+                s.detail
+            ));
+        }
+        for note in &self.notes {
+            t.push_str(&format!("  {note}\n"));
+        }
+        t.push_str(tail);
+        t
+    }
+
+    fn finish(self, outcome: &str, changed: bool, tail: &str, code: u8) -> Output {
+        let text = self.text(tail);
+        let json = json!({
+            "schema": 1,
+            "action": self.action,
+            "launchers": self.ids,
+            "dry_run": self.dry_run,
+            "outcome": outcome,
+            "changed": changed,
+            "steps": self.steps.iter().enumerate().map(|(n, s)| json!({
+                "n": n + 1, "id": s.id, "status": s.status.key(), "detail": s.detail,
+            })).collect::<Vec<Value>>(),
+            "notes": self.notes,
+            "line": self.line.as_ref().map(|(file, line)| json!({"file": file, "text": line})),
+            "tail": tail,
+        });
+        Output { json, text, code }
+    }
+
+    /// Nothing was written, and why, with what to do.
+    fn refuse(mut self, what: &str, fix: &str) -> Output {
+        self.notes.push(format!("Cannot go ahead: {what}"));
+        self.notes.push(format!("How to fix: {fix}"));
+        let mut out = self.finish("refused", false, "Nothing was changed.", exit::REFUSED);
+        out.json["reason"] = json!(what);
+        out.json["fix"] = json!(fix);
+        out
+    }
+}
+
+fn manifest_path(home: &Path) -> PathBuf {
+    home.join(".tadpole/install.json")
+}
+
+/// The record, or the plain-words reason it cannot be used.
+fn load(home: &Path) -> Result<Option<Manifest>, String> {
+    Manifest::load(&manifest_path(home))
+}
+
+/// Which file and which line this program would rely on, and whether the line is there.
+struct Target {
+    file: PathBuf,
+    line: String,
+    present: bool,
+}
+
+/// The line already recorded (when it is still in its file), else the one for the login shell.
+fn target(w: &Wire<'_>, home: &Path, m: &Manifest) -> Result<Target, String> {
+    if let Some(pl) = &m.path_line {
+        if path_line::has_line(Path::new(&pl.file), &pl.line) {
+            return Ok(Target {
+                file: PathBuf::from(&pl.file),
+                line: pl.line.clone(),
+                present: true,
+            });
+        }
+    }
+    let name = w.shell.clone().unwrap_or_default();
+    let shell = Shell::from_name(&name).ok_or(name)?;
+    let file = shell.file(home);
+    let line = shell.line().to_string();
+    let present = path_line::has_line(&file, &line);
+    Ok(Target {
+        file,
+        line,
+        present,
+    })
+}
+
+/// What the program needs, in one sentence.
+fn needs(entry: &Entry) -> String {
+    match entry.wiring {
+        Wiring::App => format!(
+            "What it needs: {} reads your login shell's PATH when it starts.",
+            entry.display
+        ),
+        Wiring::Shell => format!(
+            "What it needs: {} uses the PATH of the terminal window it starts in.",
+            entry.display
+        ),
+    }
+}
+
+/// What to do after Set up, in plain words. Tadpole never quits or restarts the program.
+pub(super) fn relaunch(entry: &Entry, running: bool) -> String {
+    let d = entry.display;
+    match entry.wiring {
+        Wiring::Shell if entry.always_installed => {
+            "Relaunch: open a new terminal window. Windows already open keep their old PATH.".into()
+        }
+        Wiring::Shell => format!(
+            "Relaunch: open a new terminal window and start {d} from it. Windows already open keep their old PATH."
+        ),
+        // Owner answer L6: the Orchestrator wording carries a warning.
+        Wiring::App if entry.id == "orchestrator" => format!(
+            "Relaunch: close and reopen {d} when no agent is in the middle of a task. Warning: quitting {d} may interrupt the agents it is running. Tadpole will not quit it for you."
+        ),
+        Wiring::App if running => format!(
+            "Relaunch: {d} is running. Quit it and open it again to pick this up. Tadpole will not quit it for you."
+        ),
+        Wiring::App => format!("Relaunch: none needed now. {d} picks this up the next time it opens."),
+    }
+}
+
+/// `tadpole launchers setup <name>`.
+pub fn setup(
+    w: &Wire<'_>,
+    name: &str,
+    opts: WireOptions,
+    interactive: bool,
+    ask: Ask<'_>,
+) -> Result<Output, CliError> {
+    let entry = find(name, false)?;
+    let home = w.host.home();
+    let id = entry.id.to_string();
+    let mut r = Report::new(
+        "setup",
+        vec![id.clone()],
+        format!("Set up {}", entry.display),
+        opts.dry_run,
+    );
+    if home.as_os_str().is_empty() {
+        return Ok(r.refuse(
+            "HOME is not set.",
+            "Run this from a normal terminal window.",
+        ));
+    }
+    if !entry.supported {
+        return Ok(r.refuse(
+            &format!("{} was found, but Tadpole does not support it yet.", entry.display),
+            "Nothing to do for now. `tadpole launchers list` shows the programs that can be set up.",
+        ));
+    }
+
+    let mut scan = Scan::new(w.host);
+    let seen = w.seen.as_ref().map(|s| s.contains(entry.id));
+    let before = scan.row(entry, seen, false);
+    match &before.install {
+        Install::NotInstalled => {
+            return Ok(r.refuse(
+                &format!("{} was not found on this Mac.", entry.display),
+                "Install it first, or pick another program from `tadpole launchers list`.",
+            ))
+        }
+        Install::InsideApp(app) => {
+            return Ok(r.refuse(
+                &format!(
+                    "{} here is a copy inside the {} app, not on your PATH, so a PATH line cannot reach it.",
+                    entry.display,
+                    app.file_stem().and_then(|s| s.to_str()).unwrap_or("other")
+                ),
+                "Set up the app instead (for the ChatGPT app: `tadpole launchers setup codex_desktop`).",
+            ))
+        }
+        _ => {}
+    }
+
+    let mut m =
+        match load(&home) {
+            Ok(Some(m)) => m,
+            Ok(None) => return Ok(r.refuse(
+                "Tadpole is not set up on this account yet (~/.tadpole/install.json is not there).",
+                "Run `tadpole setup` first: it places the Git shim this line points at.",
+            )),
+            Err(why) => {
+                return Ok(r.refuse(
+                    &format!("~/.tadpole/install.json is there but cannot be used: {why}."),
+                    "Run `tadpole setup` to see what is wrong with it. Nothing is guessed.",
+                ))
+            }
+        };
+    let t = match target(w, &home, &m) {
+        Ok(t) => t,
+        Err(seen_name) => {
+            let seen_text = if seen_name.is_empty() {
+                "Tadpole cannot tell which shell you use".to_string()
+            } else {
+                format!("your shell ({seen_name}) is not one Tadpole edits")
+            };
+            return Ok(r.refuse(
+                &format!("{seen_text}, so it does not know which startup file to change."),
+                "Pass `--shell zsh`, `--shell bash` or `--shell fish`.",
+            ));
+        }
+    };
+    let shown = home_short(&t.file, &home);
+    let link = path_line::link_target(&t.file);
+    r.line = Some((shown.clone(), t.line.clone()));
+
+    let recorded = m
+        .launchers
+        .get(&id)
+        .is_some_and(|rec| Path::new(&rec.file) == t.file && rec.line == t.line);
+
+    // 1. The line.
+    if t.present {
+        r.step(
+            "path-line",
+            Status::AlreadyDone,
+            format!("the PATH line is already in {shown}: no change to it"),
+        );
+    } else {
+        let via = link
+            .as_ref()
+            .map(|l| {
+                format!(
+                    " ({shown} is a link to {}; the line would be added there)",
+                    l.display()
+                )
+            })
+            .unwrap_or_default();
+        r.step(
+            "path-line",
+            Status::WouldDo,
+            format!("add one line to {shown}: {}{via}", t.line),
+        );
+    }
+    // 2. The record.
+    if recorded {
+        r.step(
+            "record",
+            Status::AlreadyDone,
+            format!("{} is recorded as relying on that line", entry.display),
+        );
+    } else {
+        r.step(
+            "record",
+            Status::WouldDo,
+            format!(
+                "record in ~/.tadpole/install.json that {} relies on that line",
+                entry.display
+            ),
+        );
+    }
+    r.notes.push(needs(entry));
+    r.notes.push(format!(
+        "What does not change: {}, its settings, your repositories and your other apps.",
+        entry.display
+    ));
+    r.notes.push(relaunch(entry, before.running));
+    r.notes
+        .push(format!("Undo any time: tadpole launchers undo {id}."));
+
+    if t.present && recorded {
+        return Ok(r.finish(
+            "nothing_to_do",
+            false,
+            &format!("{} is already set up. Nothing was changed.", entry.display),
+            exit::OK,
+        ));
+    }
+    if !t.present && !path_line::shim_placed(&home.join(".tadpole"), &m) {
+        return Ok(r.refuse(
+            &format!(
+                "the Git shim at {} is missing, empty or not the one setup placed, so the line that would put it first on PATH is not added (#515).",
+                home_short(&home.join(".tadpole/shimbin/git"), &home)
+            ),
+            "Run `tadpole setup` again: it puts the shim back. Then set this program up again.",
+        ));
+    }
+    if opts.dry_run {
+        return Ok(r.finish("would_change", false, "Nothing was changed.", exit::OK));
+    }
+
+    // Consent: one question, default No. The line needs its own yes: `--add-path-line`, or the
+    // answer in a terminal; a link is edited only after the terminal question.
+    let line_granted = t.present || (opts.add_path_line && link.is_none());
+    if !line_granted && (opts.yes || !interactive) {
+        let how = if link.is_some() {
+            format!("run `tadpole launchers setup {id}` in a terminal: {shown} is a link, so it asks first")
+        } else {
+            format!("run `tadpole launchers setup {id} --add-path-line`, or run it in a terminal and answer yes")
+        };
+        r.set(
+            "path-line",
+            Status::Skipped,
+            Some(format!("not added. To add it, {how}.")),
+        );
+        r.set(
+            "record",
+            Status::Skipped,
+            Some(format!("not recorded: {} needs the line", entry.display)),
+        );
+        return Ok(r.finish(
+            "skipped",
+            false,
+            &format!("{} is not set up. Nothing was changed.", entry.display),
+            exit::OK,
+        ));
+    }
+    if !opts.yes {
+        if !interactive {
+            return Err(CliError::Usage(format!(
+                "{}\nNothing was changed: there is no terminal to ask you, and `--yes` was not given.",
+                r.text("").trim_end()
+            )));
+        }
+        eprintln!("{}", r.text("").trim_end());
+        let question = if t.present {
+            format!("Set up {}? [y/N] ", entry.display)
+        } else {
+            format!(
+                "Add this one line to {shown} and set up {}?\n  {}\n`tadpole launchers undo {id}` takes it back. [y/N] ",
+                entry.display, t.line
+            )
+        };
+        if !ask(&question)? {
+            return Ok(r.finish("declined", false, "Nothing was changed.", exit::OK));
+        }
+    }
+
+    // Apply: the line, read back, then the record. A record that cannot be written takes the
+    // line it added back out, so no change is left that is not recorded.
+    let mut added: Option<bool> = None; // Some(created) once this run appended the line
+    if !t.present {
+        let created = std::fs::symlink_metadata(&t.file).is_err();
+        if let Err(e) = path_line::append_line(&t.file, &t.line) {
+            r.set(
+                "path-line",
+                Status::Failed,
+                Some(format!("cannot write {shown}: {e}")),
+            );
+            r.set("record", Status::Skipped, Some("not recorded".into()));
+            return Ok(r.finish(
+                "stopped",
+                false,
+                "Stopped. Check the file's permissions and try again. Nothing was recorded.",
+                exit::FAILURE,
+            ));
+        }
+        if !path_line::has_line(&t.file, &t.line) {
+            let _ = path_line::remove_line(&t.file, &t.line, created);
+            r.set(
+                "path-line",
+                Status::Failed,
+                Some(format!("the line does not read back from {shown}")),
+            );
+            r.set("record", Status::Skipped, Some("not recorded".into()));
+            return Ok(r.finish(
+                "stopped",
+                false,
+                "Stopped. Nothing was recorded.",
+                exit::FAILURE,
+            ));
+        }
+        added = Some(created);
+        m.path_line = Some(PathLine {
+            file: t.file.display().to_string(),
+            line: t.line.clone(),
+            created,
+            by_launchers: true,
+        });
+        r.set(
+            "path-line",
+            Status::Done,
+            Some(format!("added the line to {shown}")),
+        );
+    }
+    m.launchers.insert(
+        id.clone(),
+        LauncherRecord {
+            mechanism: MECHANISM.into(),
+            file: t.file.display().to_string(),
+            line: t.line.clone(),
+            set_up_at: rfc3339_utc(w.now),
+            relaunch_required: before.running && entry.wiring == Wiring::App,
+        },
+    );
+    let saved = m
+        .save(&manifest_path(&home))
+        .and_then(|()| match load(&home) {
+            Ok(Some(back)) if back == m => Ok(()),
+            _ => Err(std::io::Error::other("it does not read back as written")),
+        });
+    if let Err(e) = saved {
+        let undone = match added {
+            Some(created) => match path_line::remove_line(&t.file, &t.line, created) {
+                Ok(_) => format!(" The line was taken out of {shown} again."),
+                Err(why) => format!(" The line could not be taken out again ({why}); remove the line ending `# added by Tadpole` from {shown} yourself."),
+            },
+            None => String::new(),
+        };
+        r.set(
+            "record",
+            Status::Failed,
+            Some(format!(
+                "cannot write ~/.tadpole/install.json: {e}.{undone}"
+            )),
+        );
+        return Ok(r.finish(
+            "stopped",
+            false,
+            "Stopped. Check that your home folder has room, then try again.",
+            exit::FAILURE,
+        ));
+    }
+    r.set(
+        "record",
+        Status::Done,
+        Some(format!(
+            "recorded that {} relies on the line",
+            entry.display
+        )),
+    );
+
+    // Read it back the way `verify` does: a fresh look at the login shell and the program.
+    let mut after_scan = Scan::new(w.host);
+    let after = after_scan.row(entry, seen, false);
+    r.notes.push(format!(
+        "Now: {}. Check again any time: tadpole launchers verify {id}.",
+        after.state_text()
+    ));
+    let mut out = r.finish(
+        "done",
+        true,
+        &format!("{} is set up.", entry.display),
+        exit::OK,
+    );
+    out.json["state_after"] = json!(after.state.wire());
+    Ok(out)
+}
+
+/// `tadpole launchers undo <name|all>`.
+pub fn undo(
+    w: &Wire<'_>,
+    name: &str,
+    opts: WireOptions,
+    interactive: bool,
+    ask: Ask<'_>,
+) -> Result<Output, CliError> {
+    let all = name == "all";
+    let entry = if all { None } else { Some(find(name, true)?) };
+    let title = match entry {
+        Some(e) => format!("Undo the set up of {}", e.display),
+        None => "Undo the set up of every program".to_string(),
+    };
+    let home = w.host.home();
+    let mut r = Report::new("undo", Vec::new(), title, opts.dry_run);
+    if home.as_os_str().is_empty() {
+        return Ok(r.refuse(
+            "HOME is not set.",
+            "Run this from a normal terminal window.",
+        ));
+    }
+    let mut m = match load(&home) {
+        Ok(Some(m)) => m,
+        Ok(None) => {
+            return Ok(r.finish(
+                "nothing_to_do",
+                false,
+                "Nothing to undo: Tadpole is not set up on this account. Nothing was changed.",
+                exit::OK,
+            ))
+        }
+        Err(why) => {
+            return Ok(r.refuse(
+                &format!("~/.tadpole/install.json is there but cannot be used: {why}."),
+                "Undo removes only what that record lists, so it will not guess. Run `tadpole setup` to see what is wrong with it.",
+            ))
+        }
+    };
+    let ids: Vec<String> = match entry {
+        Some(e) => m
+            .launchers
+            .contains_key(e.id)
+            .then(|| e.id.to_string())
+            .into_iter()
+            .collect(),
+        None => m.launchers.keys().cloned().collect(),
+    };
+    r.ids = ids.clone();
+    if ids.is_empty() {
+        let tail = match entry {
+            Some(e) => format!(
+                "{} was not set up with `tadpole launchers setup`, so there is nothing to undo. Nothing was changed.",
+                e.display
+            ),
+            None => "No program was set up with `tadpole launchers setup`, so there is nothing to undo. Nothing was changed.".into(),
+        };
+        return Ok(r.finish("nothing_to_do", false, &tail, exit::OK));
+    }
+    let shown_names: Vec<&str> = ids.iter().map(|id| display(id)).collect();
+
+    // The line: taken out only when `launchers setup` added it and nobody left relies on it.
+    let remaining: Vec<&str> = m
+        .launchers
+        .iter()
+        .filter(|(id, _)| !ids.contains(id))
+        .filter(|(_, rec)| {
+            m.path_line
+                .as_ref()
+                .is_some_and(|pl| pl.file == rec.file && pl.line == rec.line)
+        })
+        .map(|(id, _)| display(id))
+        .collect();
+    let removed_rec = &m.launchers[&ids[0]];
+    let line_file = PathBuf::from(&removed_rec.file);
+    let line_shown = home_short(&line_file, &home);
+    r.line = Some((line_shown.clone(), removed_rec.line.clone()));
+    let ours = m.path_line.as_ref().filter(|pl| {
+        pl.by_launchers
+            && ids
+                .iter()
+                .any(|id| m.launchers[id].file == pl.file && m.launchers[id].line == pl.line)
+    });
+    let remove_line = ours.is_some() && remaining.is_empty();
+
+    r.step(
+        "record",
+        Status::WouldDo,
+        format!(
+            "remove from ~/.tadpole/install.json the record that {} relies on the PATH line",
+            shown_names.join(", ")
+        ),
+    );
+    if remove_line {
+        let pl = ours.expect("checked");
+        r.step(
+            "path-line",
+            Status::WouldDo,
+            format!(
+                "remove the one line `tadpole launchers setup` added to {line_shown} (only if it is still exactly that line){}",
+                if pl.created { ", and the file itself if it was created for the line and holds nothing else" } else { "" }
+            ),
+        );
+    } else {
+        let why = if !remaining.is_empty() {
+            format!(
+                "it stays because {} other program{} still use{} it: {}",
+                remaining.len(),
+                if remaining.len() == 1 { "" } else { "s" },
+                if remaining.len() == 1 { "s" } else { "" },
+                remaining.join(", ")
+            )
+        } else if m.path_line.as_ref().is_some_and(|pl| {
+            !pl.by_launchers && pl.file == removed_rec.file && pl.line == removed_rec.line
+        }) {
+            "it stays because `tadpole setup` added it; `tadpole uninstall` removes it".into()
+        } else {
+            "it stays because it was there before Tadpole set this program up".into()
+        };
+        r.step(
+            "path-line",
+            Status::Stays,
+            format!("the PATH line in {line_shown}: {why}"),
+        );
+    }
+    r.notes.push(
+        "What does not change: the programs themselves, their settings, your repositories and your other apps.".into(),
+    );
+    if remove_line {
+        r.notes.push(
+            "After this: a program that is already running keeps the shim on its PATH until it is quit and opened again. That is harmless: Git still works. Set it up again any time with `tadpole launchers setup <name>`."
+        .to_string());
+    }
+    if opts.dry_run {
+        return Ok(r.finish("would_change", false, "Nothing was changed.", exit::OK));
+    }
+    if !opts.yes {
+        if !interactive {
+            return Err(CliError::Usage(format!(
+                "{}\nNothing was changed: there is no terminal to ask you, and `--yes` was not given.",
+                r.text("").trim_end()
+            )));
+        }
+        eprintln!("{}", r.text("").trim_end());
+        if !ask(&format!(
+            "Undo the set up of {}? [y/N] ",
+            shown_names.join(", ")
+        ))? {
+            return Ok(r.finish("declined", false, "Nothing was changed.", exit::OK));
+        }
+    }
+
+    // The line first: if it cannot be taken out, the record still lists it, so a retry (or
+    // `tadpole uninstall`) can.
+    if remove_line {
+        let pl = ours.expect("checked").clone();
+        match path_line::remove_line(Path::new(&pl.file), &pl.line, pl.created) {
+            Ok(Removal::Removed) => {
+                r.set(
+                    "path-line",
+                    Status::Done,
+                    Some(format!("removed the line from {line_shown}")),
+                );
+            }
+            Ok(Removal::RemovedFile) => {
+                r.set(
+                    "path-line",
+                    Status::Done,
+                    Some(format!(
+                        "removed the line and {line_shown}, which was created for it and held nothing else"
+                    )),
+                );
+            }
+            Ok(Removal::NotFound) => {
+                r.set(
+                    "path-line",
+                    Status::Stays,
+                    Some(format!(
+                        "left {line_shown} alone: the line is no longer in it exactly as it was added. If you want it gone, look for `# added by Tadpole` there"
+                    )),
+                );
+            }
+            Err(why) => {
+                r.set("path-line", Status::Failed, Some(why));
+                r.set(
+                    "record",
+                    Status::Skipped,
+                    Some("kept, so a retry can finish".into()),
+                );
+                return Ok(r.finish(
+                    "stopped",
+                    false,
+                    "Stopped. Nothing else was changed. Remove the line ending `# added by Tadpole` yourself, or try again.",
+                    exit::FAILURE,
+                ));
+            }
+        }
+        m.path_line = None;
+    }
+    for id in &ids {
+        m.launchers.remove(id);
+    }
+    if let Err(e) = m.save(&manifest_path(&home)) {
+        // The record on disk is still the one before, so the same undo run again finishes.
+        r.set(
+            "record",
+            Status::Failed,
+            Some(format!("cannot write ~/.tadpole/install.json: {e}")),
+        );
+        return Ok(r.finish(
+            "stopped",
+            remove_line,
+            "Stopped. Run the same undo again to finish.",
+            exit::FAILURE,
+        ));
+    }
+    r.set(
+        "record",
+        Status::Done,
+        Some(format!("removed the record for {}", shown_names.join(", "))),
+    );
+    Ok(r.finish("done", true, "Undone.", exit::OK))
+}
+
+/// The display name of a launcher id, or the id itself for one this build does not know.
+pub fn display(id: &str) -> &str {
+    catalog::find(id).map(|e| e.display).unwrap_or(id)
+}
+
+/// The catalog row for `name`. `all` is not a program here.
+fn find(name: &str, allow_all_hint: bool) -> Result<&'static Entry, CliError> {
+    catalog::find(name).ok_or_else(|| {
+        let ids: Vec<&str> = CATALOG
+            .iter()
+            .filter(|e| e.supported)
+            .map(|e| e.id)
+            .collect();
+        CliError::Usage(format!(
+            "`{name}` is not a launcher Tadpole can set up. Use one of: {}{}.",
+            ids.join(", "),
+            if allow_all_hint { ", or `all`" } else { "" }
+        ))
+    })
+}

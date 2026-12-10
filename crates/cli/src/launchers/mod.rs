@@ -1,7 +1,8 @@
 //! `tadpole launchers list | verify <name>`: which coding-agent programs are on this Mac, and
-//! whether the `git` each one runs is the Tadpole shim. **Read only**: nothing here writes a
-//! file, changes a setting, starts, quits or signals another program (slice 1 of
-//! `docs/design/launcher-setup.md`; Set up and Undo are a later slice).
+//! whether the `git` each one runs is the Tadpole shim. **Read only**: nothing in `list` or
+//! `verify` writes a file, changes a setting, starts, quits or signals another program (slice 1
+//! of `docs/design/launcher-setup.md`). `setup` and `undo` (slice 2) are in [`wire`]: the only
+//! writes, and only the PATH line and the record in `~/.tadpole/install.json`.
 //!
 //! Three facts, strongest last (design section 5):
 //!
@@ -21,6 +22,9 @@ mod host;
 mod report;
 #[cfg(test)]
 mod tests;
+mod wire;
+#[cfg(test)]
+mod wire_tests;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -28,6 +32,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 pub use host::{Host, RealHost};
+pub use wire::{display as display_name, setup, undo, Wire, WireOptions};
 
 use catalog::{Entry, Inspect, Wiring, CATALOG};
 use host::{PathRead, Proc};
@@ -635,6 +640,21 @@ pub fn hide_not_installed(status: &Value, host: &dyn Host) -> Value {
     out
 }
 
+/// What `launchers setup` recorded in `~/.tadpole/install.json`. A missing or unreadable
+/// record is "nothing recorded" here: `list` and `verify` only read, and `setup`/`undo` refuse
+/// an unreadable record themselves.
+fn wired(host: &dyn Host) -> report::Wired {
+    let home = host.home();
+    if home.as_os_str().is_empty() {
+        return report::Wired::new();
+    }
+    crate::setup::manifest::Manifest::load(&home.join(".tadpole/install.json"))
+        .ok()
+        .flatten()
+        .map(|m| m.launchers)
+        .unwrap_or_default()
+}
+
 /// `tadpole launchers list [--all]`.
 pub fn list(host: &dyn Host, client: &Client, all: bool) -> Result<Output, CliError> {
     list_with(host, seen_by_daemon(client), all)
@@ -653,7 +673,13 @@ pub fn list_with(
             scan.row(e, s, false)
         })
         .collect();
-    Ok(report::list(&rows, &scan, seen.is_some(), all))
+    Ok(report::list(
+        &rows,
+        &scan,
+        seen.is_some(),
+        all,
+        &wired(host),
+    ))
 }
 
 /// `tadpole launchers verify <name|all>`.
@@ -689,5 +715,5 @@ pub fn verify_with(
         })
         .filter(|r| name != "all" || r.install.installed())
         .collect();
-    Ok(report::verify(&rows, &scan, seen.is_some()))
+    Ok(report::verify(&rows, &scan, seen.is_some(), &wired(host)))
 }
