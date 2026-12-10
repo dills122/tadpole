@@ -2450,6 +2450,37 @@ mod tests {
     }
 
     #[test]
+    fn normal_removal_never_uses_the_relaxed_policy_for_a_worktree_with_work_in_it() {
+        // Force removal asks the relaxed idle question (owner decision Q35, 2026-12-10,
+        // issue #540); normal removal and cleanup must not. A dirty worktree on a stock
+        // Mac stays refused by the strict answer, with and without the clean-settled
+        // exception, and the relaxed policy is never even asked.
+        let fx = Fx::new();
+        let (main, wt) = fx.merged();
+        fs::write(wt.join("scratch.txt"), "not saved anywhere\n").unwrap();
+        let clk = clock();
+        let rq = req(&main, &wt);
+        let plain_probe = Probe::unreadable_only();
+        let plain = Remover::scrubbed(fx.home(), &clk)
+            .with_idle_probe(|_, settle, policy| plain_probe.answer(settle, policy));
+        let preview = plain.preview(&rq).unwrap();
+        assert!(
+            !preview.removable() && !preview.clean_settled,
+            "{preview:?}"
+        );
+        assert!(Confirmation::from_preview(&preview).is_none());
+        assert_eq!(plain_probe.policies(), [IdlePolicy::Strict]);
+
+        let probe = Probe::unreadable_only();
+        let preview = exception(&fx, &clk, &probe).preview(&rq).unwrap();
+        assert!(
+            !preview.removable() && !preview.clean_settled,
+            "{preview:?}"
+        );
+        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+    }
+
+    #[test]
     fn a_same_user_or_other_failure_still_blocks() {
         // The lenient policy answers Unknown for a refused process of the caller's own
         // uid and for any non-permission failure; the exception honors that.

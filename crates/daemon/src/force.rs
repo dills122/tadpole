@@ -30,12 +30,32 @@
 //! (so what would be lost cannot be shown). The match in [`blocks`] lists every
 //! [`Reason`] so a new one cannot be added without a decision here.
 //!
+//! # The idle check is the relaxed one (owner decision Q35, 2026-12-10, issue #540)
+//!
+//! Force asks the idle question with [`FORCE_IDLE_POLICY`]
+//! ([`IdlePolicy::IgnoreUnreadableOtherUidOrSystem`], the same allow-list single removal's
+//! clean-and-settled exception and bulk cleanup use), in the review and again in the
+//! recheck. The strict policy answers "unknown" on a stock Mac (system agents of the
+//! caller's own uid refuse the libproc query), which is a hard block, so force never
+//! removed anything there. Nothing else is loosened: a process that can be described with
+//! its working directory or an open file inside, and a change inside the settle period,
+//! still block ([`Reason::InUse`]); an unreadable process of the caller's own uid outside
+//! the system allow-list, or any other failure, is still unknown and still blocks. The
+//! policy is set here, not by the caller's [`Settings`], and only this module uses it:
+//! [`crate::remove::Remover`] without the clean-and-settled exception (normal removal of a
+//! worktree with work in it, bulk cleanup) keeps the strict policy.
+//!
 //! What force does override is the evidence that something is worth keeping: local data,
 //! unmerged or unproven history, and recorded activity inside the inactivity period. Each
 //! is shown as a [`Risk`] before the user types anything.
 //!
 //! # Known limits
 //!
+//! - "Activity unknown" is a hard block ([`blocks`]). The service records no activity time
+//!   (#370), so for a worktree edited within the inactivity period the engine reads the
+//!   worktree's own file times and, when they are recent, answers unknown on purpose. Force
+//!   therefore does not remove a recently edited worktree. Whether it should is an open
+//!   owner decision (Gate 5 record, run 7).
 //! - Confirmation is bound to file content (`LocalState`), not just names: an edit to a reviewed
 //!   file withdraws the removal. Inside untracked or ignored directories, size and modification
 //!   time stand in for content.
@@ -206,6 +226,9 @@ pub enum Changed {
     LocalContent,
 }
 
+/// The idle policy of every force review and recheck. See the module docs.
+pub const FORCE_IDLE_POLICY: IdlePolicy = IdlePolicy::IgnoreUnreadableOtherUidOrSystem;
+
 /// A worktree that was force-removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForceRemoved {
@@ -259,7 +282,7 @@ impl<'a> ForceRemover<'a> {
     /// Git with the caller's environment minus repository-selecting variables.
     pub fn inherit(clock: &'a dyn Clock) -> Self {
         Self {
-            remover: Remover::inherit(clock),
+            remover: Remover::inherit(clock).with_settings(relaxed(Settings::default())),
             git: Git::new(),
             #[cfg(test)]
             journal_flush: None,
@@ -270,7 +293,8 @@ impl<'a> ForceRemover<'a> {
     pub fn scrubbed(home: impl Into<PathBuf>, clock: &'a dyn Clock) -> Self {
         let home = home.into();
         Self {
-            remover: Remover::scrubbed(home.clone(), clock),
+            remover: Remover::scrubbed(home.clone(), clock)
+                .with_settings(relaxed(Settings::default())),
             git: Git::new().scrubbed(home),
             #[cfg(test)]
             journal_flush: None,
@@ -279,7 +303,8 @@ impl<'a> ForceRemover<'a> {
 
     #[must_use]
     pub fn with_settings(mut self, settings: Settings) -> Self {
-        self.remover = self.remover.with_settings(settings);
+        // Force's idle policy is its own, whatever the caller's settings say.
+        self.remover = self.remover.with_settings(relaxed(settings));
         self
     }
 
@@ -443,7 +468,19 @@ impl<'a> ForceRemover<'a> {
         let mut h = DefaultHasher::new();
         let diff = self.git_output(
             wt,
-            &["diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv"],
+            // `diff-index`, not `diff`: it prints the same patch and never refreshes the
+            // index, which `git diff` rewrites (even with `--no-optional-locks`, Git 2.50.1)
+            // when a file's stat data is stale. A new index time reads as recent activity
+            // to the next look, so a review that wrote it made the recheck refuse
+            // (Gate 5 rehearsal, issue #540).
+            &[
+                "diff-index",
+                "-p",
+                "--binary",
+                "--no-ext-diff",
+                "--no-textconv",
+                "HEAD",
+            ],
         )?;
         diff.hash(&mut h);
         let untracked = self.git_output(
@@ -478,11 +515,13 @@ impl<'a> ForceRemover<'a> {
         Ok(LocalState(h.finish()))
     }
 
-    /// Stdout of a read-only Git command run in `cwd`.
+    /// Stdout of a read-only Git command run in `cwd`, with `--no-optional-locks` so it
+    /// does not refresh the index where Git honours that.
     fn git_output(&self, cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         let out = self
             .remover
             .git_command(cwd)
+            .arg("--no-optional-locks")
             .args(args)
             .stdin(Stdio::null())
             .output()
@@ -527,6 +566,14 @@ impl<'a> ForceRemover<'a> {
             let text = String::from_utf8_lossy(&out.stderr);
             Err(text.trim().chars().take(DETAIL_MAX).collect())
         }
+    }
+}
+
+/// `settings` with force's idle policy: [`FORCE_IDLE_POLICY`].
+fn relaxed(settings: Settings) -> Settings {
+    Settings {
+        idle_policy: FORCE_IDLE_POLICY,
+        ..settings
     }
 }
 
@@ -1044,6 +1091,204 @@ mod tests {
         assert!(registered(&fx, &main, &gone_wt));
     }
 
+    // ---- the relaxed idle policy (owner decision Q35, 2026-12-10, issue #540) -----------
+
+    /// The idle detector of a stock Mac: the strict policy cannot describe some system
+    /// processes (unknown); the relaxed one answers `relaxed`. Records every policy asked.
+    struct StockMac {
+        relaxed: std::sync::Mutex<Idle>,
+        asked: std::sync::Mutex<Vec<IdlePolicy>>,
+    }
+
+    impl StockMac {
+        fn new(relaxed: Idle) -> Self {
+            Self {
+                relaxed: std::sync::Mutex::new(relaxed),
+                asked: std::sync::Mutex::default(),
+            }
+        }
+
+        fn answer(&self, policy: IdlePolicy) -> Idle {
+            self.asked.lock().unwrap().push(policy);
+            match policy {
+                IdlePolicy::Strict => {
+                    Idle::Unknown(tadpole_core::clone::idle::UnknownReason::Permission)
+                }
+                IdlePolicy::IgnoreUnreadableOtherUid
+                | IdlePolicy::IgnoreUnreadableOtherUidOrSystem => *self.relaxed.lock().unwrap(),
+            }
+        }
+
+        fn set(&self, relaxed: Idle) {
+            *self.relaxed.lock().unwrap() = relaxed;
+        }
+
+        /// Every question was the relaxed one, and at least one was asked.
+        fn only_relaxed(&self) -> bool {
+            let asked = self.asked.lock().unwrap();
+            !asked.is_empty()
+                && asked
+                    .iter()
+                    .all(|p| *p == IdlePolicy::IgnoreUnreadableOtherUidOrSystem)
+        }
+    }
+
+    fn on_a_stock_mac<'a>(fx: &Fx, clk: &'a ManualClock, mac: &'a StockMac) -> ForceRemover<'a> {
+        ForceRemover::scrubbed(fx.home(), clk).with_idle_probe(move |_, _, p| mac.answer(p))
+    }
+
+    #[test]
+    fn force_removes_on_a_stock_mac_where_the_strict_idle_check_cannot_answer() {
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let clk = clock();
+        let mac = StockMac::new(Idle::Yes);
+        let r = on_a_stock_mac(&fx, &clk, &mac);
+        let rq = req(&main, &wt);
+
+        // The review lists the risks (it does not stop at an unknown idle answer).
+        let review = r.review(&rq).unwrap();
+        assert!(
+            review
+                .risks
+                .iter()
+                .any(|x| matches!(x, Risk::Untracked { total: 1 })),
+            "{:?}",
+            review.risks
+        );
+        // And the recheck, which asks again, removes after the exact typed path.
+        let out = r.force_remove(&rq, &typed(&review));
+        assert!(matches!(out, Outcome::Removed(_)), "{out:?}");
+        assert!(!wt.exists() && !registered(&fx, &main, &wt));
+        assert!(
+            mac.only_relaxed(),
+            "force asked: {:?}",
+            mac.asked.lock().unwrap()
+        );
+    }
+
+    #[test]
+    fn the_relaxed_policy_is_force_own_whatever_settings_the_caller_gives() {
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let clk = clock();
+        let strict = || crate::remove::Settings {
+            idle_policy: IdlePolicy::Strict,
+            ..crate::remove::Settings::default()
+        };
+        // Settings before and after the probe: both orders.
+        let mac = StockMac::new(Idle::Yes);
+        let r = ForceRemover::scrubbed(fx.home(), &clk)
+            .with_settings(strict())
+            .with_idle_probe(|_, _, p| mac.answer(p));
+        r.review(&req(&main, &wt)).unwrap();
+        assert!(mac.only_relaxed());
+        let mac = StockMac::new(Idle::Yes);
+        let r = ForceRemover::scrubbed(fx.home(), &clk)
+            .with_idle_probe(|_, _, p| mac.answer(p))
+            .with_settings(strict());
+        r.review(&req(&main, &wt)).unwrap();
+        assert!(mac.only_relaxed());
+        assert!(wt.exists(), "a review deletes nothing");
+    }
+
+    #[test]
+    fn a_readable_process_inside_still_blocks_force_on_a_stock_mac() {
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let clk = clock();
+        for held in [Busy::Cwd { pid: 7 }, Busy::OpenFile { pid: 7 }] {
+            let mac = StockMac::new(Idle::No(held));
+            let reasons = blocked(on_a_stock_mac(&fx, &clk, &mac).review(&req(&main, &wt)));
+            assert!(reasons.contains(&Reason::InUse(held)), "{reasons:?}");
+        }
+        // A holder that appears after the review withdraws the removal: the recheck asks
+        // the relaxed question again, and a process it can describe blocks.
+        let mac = StockMac::new(Idle::Yes);
+        let r = on_a_stock_mac(&fx, &clk, &mac);
+        let rq = req(&main, &wt);
+        let confirm = typed(&r.review(&rq).unwrap());
+        mac.set(Idle::No(Busy::Cwd { pid: 7 }));
+        match r.force_remove(&rq, &confirm) {
+            Outcome::Refused(Refused::Blocked(reasons)) => {
+                assert!(reasons.contains(&Reason::InUse(Busy::Cwd { pid: 7 })));
+            }
+            other => panic!("expected a block, got {other:?}"),
+        }
+        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+    }
+
+    #[test]
+    fn an_unreadable_process_the_relaxed_policy_does_not_ignore_still_blocks_force() {
+        // A refused process of the caller's own uid outside the system allow-list, or any
+        // other failure, is still unknown under the relaxed policy.
+        use tadpole_core::clone::idle::UnknownReason;
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let clk = clock();
+        for why in [UnknownReason::Permission, UnknownReason::Other] {
+            let mac = StockMac::new(Idle::Unknown(why));
+            let r = on_a_stock_mac(&fx, &clk, &mac);
+            let reasons = blocked(r.review(&req(&main, &wt)));
+            assert!(
+                reasons.iter().any(|x| matches!(x, Reason::IdleUnknown(_))),
+                "{reasons:?}"
+            );
+            // An answer that flips to unknown after the review refuses the recheck as well.
+            let ok = StockMac::new(Idle::Yes);
+            let rr = on_a_stock_mac(&fx, &clk, &ok);
+            let confirm = typed(&rr.review(&req(&main, &wt)).unwrap());
+            ok.set(Idle::Unknown(why));
+            assert!(matches!(
+                rr.force_remove(&req(&main, &wt), &confirm),
+                Outcome::Refused(Refused::Blocked(_))
+            ));
+        }
+        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+    }
+
+    #[test]
+    fn the_review_does_not_touch_the_worktrees_index() {
+        // `git diff` refreshes and rewrites the index unless told not to, which gives the
+        // index a new modification time. The engine reads that time as recent activity
+        // (`ActivityUnknown`, a hard block), so a review that wrote it made the recheck of
+        // the same worktree refuse (found by the Gate 5 rehearsal, issue #540). A review is
+        // read-only.
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let index = PathBuf::from(
+            fx.git(
+                &wt,
+                &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+            )
+            .trim(),
+        );
+        // Make the index's stat data stale (a tracked file touched after `git add`) and
+        // give the index an old time to compare against.
+        let old = "202001010000";
+        for f in [&wt.join("feature.txt"), &index] {
+            let ok = Command::new("touch")
+                .args(["-t", old])
+                .arg(f)
+                .status()
+                .unwrap();
+            assert!(ok.success());
+        }
+        let before = fs::metadata(&index).unwrap().modified().unwrap();
+        let clk = clock();
+        let mac = StockMac::new(Idle::Yes);
+        let r = on_a_stock_mac(&fx, &clk, &mac);
+        let review = r.review(&req(&main, &wt)).unwrap();
+        assert_eq!(
+            fs::metadata(&index).unwrap().modified().unwrap(),
+            before,
+            "the review rewrote the index"
+        );
+        // The same holds for the recheck that follows the confirmation.
+        let out = r.force_remove(&req(&main, &wt), &typed(&review));
+        assert!(matches!(out, Outcome::Removed(_)), "{out:?}");
+    }
+
     #[test]
     fn every_hard_block_holds_on_its_own_and_review_evidence_does_not() {
         // Several hard blocks only ever arrive together in a real preview (no directory
@@ -1216,7 +1461,7 @@ mod tests {
         let git = git_wrapper(
             &fx,
             &format!(
-                "*\" diff HEAD --binary \"*) [ -e '{}' ] && exit 128;;",
+                "*\" diff-index -p --binary \"*) [ -e '{}' ] && exit 128;;",
                 flag.display()
             ),
         );
