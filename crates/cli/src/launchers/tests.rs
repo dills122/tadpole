@@ -759,3 +759,51 @@ fn home_short_shows_the_home_folder_as_a_tilde() {
         "/usr/bin"
     );
 }
+
+// --- hiding programs that are not installed (owner answer L5) ---------------------------------
+
+fn status_with(launchers: Value) -> Value {
+    json!({"counts": {}, "launchers": launchers})
+}
+
+fn l(name: &str, state: &str) -> Value {
+    json!({"launcher": name, "coverage": {"state": state, "reason": null}})
+}
+
+#[test]
+fn status_text_hides_a_catalog_program_that_is_not_installed_and_not_seen() {
+    let status = status_with(json!([
+        l("orchestrator", "managed"),
+        l("claude_cli", "missed"),
+        l("codex_desktop", "missed"),
+        l("plain_terminal", "missed"),
+    ]));
+    // Only the Claude command exists on this fake Mac.
+    let f = Fake::new().file("/Users/t/.local/bin/claude");
+    let got = hide_not_installed(&status, &f);
+    let names: Vec<&str> = got["launchers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["launcher"].as_str().unwrap())
+        .collect();
+    // `orchestrator` is not installed but Tadpole saw it, so it stays; `codex_desktop` goes.
+    assert_eq!(names, ["orchestrator", "claude_cli", "plain_terminal"]);
+}
+
+#[test]
+fn status_text_keeps_a_launcher_the_catalog_does_not_know() {
+    let status = status_with(json!([l("some-new-one", "missed")]));
+    let got = hide_not_installed(&status, &Fake::new());
+    assert_eq!(got["launchers"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn hiding_changes_only_the_launchers_and_a_status_without_them_is_unchanged() {
+    let status = json!({"counts": {"worktrees": 3}, "launchers": [l("cursor", "missed")]});
+    let got = hide_not_installed(&status, &Fake::new());
+    assert_eq!(got["counts"], status["counts"]);
+    assert!(got["launchers"].as_array().unwrap().is_empty());
+    let none = json!({"counts": {}});
+    assert_eq!(hide_not_installed(&none, &Fake::new()), none);
+}

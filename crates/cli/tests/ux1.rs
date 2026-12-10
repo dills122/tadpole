@@ -685,7 +685,7 @@ fn coverage_reports_counts_launchers_and_delegations() {
     for want in [
         "managed 2   pending 1   missed 1   unmanaged 1   unknown 0",
         "orchestrator  managed",
-        "codex-desktop  missed",
+        "codex-desktop  not seen in 7 days",
         "post checkout hook",
         "repository repo_a1b2c3",
         "no source",

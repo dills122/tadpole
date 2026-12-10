@@ -195,18 +195,20 @@ An agent (or an IDE) only gets a fast worktree when **its** `git` is the shim, w
 
 ```
 Launchers (who ran `git worktree add`):
-  orchestrator  missed
-  claude_cli  missed
-  codex_desktop  missed
+  orchestrator  not seen in 7 days
+  claude_cli  not seen in 7 days
+  codex_desktop  not seen in 7 days
   plain_terminal  managed
-  A launcher stays `missed` until Tadpole sees it use the shim.
+  A launcher reads `not seen in 7 days` until Tadpole sees it use the shim. `tadpole launchers list` says which programs are installed.
 ```
 
-`missed` here means "not seen in the last 7 days", not "bypassed": a launcher that has not run `git worktree add` since the shim was installed also reads `missed`.
+`not seen in 7 days` means exactly that, not "bypassed": a launcher that has not run `git worktree add` since the shim was installed reads the same. [The sample above was measured with the earlier wording, which printed `missed` for these rows; the words changed on 2026-12-09, owner answer L5, and `--json` still carries the wire word `missed`.] The text of `tadpole status` and `tadpole coverage` leaves out a program that is not installed on this Mac and that Tadpole has not seen; `tadpole launchers list` shows what is installed and `tadpole launchers verify <name>` checks one program.
 
-**Codex desktop and other apps started from the Dock** [measured on 2026-12-09: a Dock-started app showed `PATH=/usr/bin:/bin:/usr/sbin:/sbin`; a Codex relaunch has not been run, [unverified] on a real Mac]. They do not see `~/.tadpole/shimbin`, so their Git is the real one and the launcher stays `missed`. To bring one in, quit it and start it again with the shim first on its `PATH` and its name set, for example `open --env PATH="$HOME/.tadpole/shimbin:/usr/bin:/bin:/usr/sbin:/sbin" --env TADPOLE_LAUNCHER=codex_desktop -a <app>`. The name matters: Tadpole cannot tell a Codex desktop process from any other node or Electron program by its parent process alone. Tadpole changes neither the app nor your login settings; the relaunch is yours to do.
+*Built (read-only, 2026-12-09):* `tadpole launchers list [--all]` and `tadpole launchers verify <name|all>` (with `--json`) find the agent programs on this Mac and say, from facts, whether each one's `git` is the shim. They change nothing. Set up and Undo are not built yet.
 
-**Claude Code** is named by its program name. Claude Code installs as `~/.local/share/claude/versions/<version>` behind a `claude` link, and the shim reads that resolved name [measured: live process paths on 2026-12-09]. Shims built before this change record the version number instead, so `claude_cli` stays `missed`; reinstall the shim (`tadpole shim install`) to pick up the fix. Git calls that Claude Code makes through its shell are named `plain_terminal`; `claude_cli` turns `managed` when Claude Code itself runs `git worktree add`, for example `claude --worktree <name>`.
+**Codex desktop and other apps started from the Dock** [measured on 2026-12-09: a Dock-started app showed `PATH=/usr/bin:/bin:/usr/sbin:/sbin`; a Codex relaunch has not been run, [unverified] on a real Mac]. They do not see `~/.tadpole/shimbin`, so their Git is the real one and the launcher stays `not seen in 7 days` (`missed` on the wire). To bring one in, quit it and start it again with the shim first on its `PATH` and its name set, for example `open --env PATH="$HOME/.tadpole/shimbin:/usr/bin:/bin:/usr/sbin:/sbin" --env TADPOLE_LAUNCHER=codex_desktop -a <app>`. The name matters: Tadpole cannot tell a Codex desktop process from any other node or Electron program by its parent process alone. Tadpole changes neither the app nor your login settings; the relaunch is yours to do.
+
+**Claude Code** is named by its program name. Claude Code installs as `~/.local/share/claude/versions/<version>` behind a `claude` link, and the shim reads that resolved name [measured: live process paths on 2026-12-09]. Shims built before this change record the version number instead, so `claude_cli` stays `not seen in 7 days`; reinstall the shim (`tadpole shim install`) to pick up the fix. Git calls that Claude Code makes through its shell are named `plain_terminal`; `claude_cli` turns `managed` when Claude Code itself runs `git worktree add`, for example `claude --worktree <name>`.
 
 `missed` means plain Git made the worktree in an enrolled repository, because the shim was not in the way or the request used a form Tadpole leaves to Git (for example `-q`). `tadpole pause` is the off switch for new worktrees: they use plain Git until `tadpole resume` [measured]:
 

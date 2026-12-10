@@ -183,6 +183,15 @@ pub struct Scan<'a> {
 
 impl<'a> Scan<'a> {
     pub fn new(host: &'a dyn Host) -> Scan<'a> {
+        let mut scan = Scan::installed_only(host);
+        scan.login = host.login_shell_path(false);
+        scan.procs = host.processes();
+        scan
+    }
+
+    /// Only what "installed" needs: the app folders and the command folders. No shell is run
+    /// and no process is read.
+    fn installed_only(host: &'a dyn Host) -> Scan<'a> {
         let apps = host
             .app_bundles()
             .into_iter()
@@ -191,13 +200,12 @@ impl<'a> Scan<'a> {
                 (p, id)
             })
             .collect();
-        let login = host.login_shell_path(false);
         Scan {
             host,
             apps,
-            procs: host.processes(),
+            procs: None,
             shim_dir: host.home().join(".tadpole/shimbin"),
-            login,
+            login: PathRead::Unavailable("not asked".into()),
             interactive: None,
             process_paths: HashMap::new(),
         }
@@ -588,6 +596,32 @@ pub fn seen_from_status(status: &Value) -> Option<HashSet<String>> {
             .map(str::to_owned)
             .collect(),
     )
+}
+
+/// `diagnostics.status` with the launchers that are not installed here taken out, for the text
+/// of `status` and `coverage` (owner answer L5, 2026-12-09). A launcher is kept when Tadpole has
+/// seen it (`managed`), when it is installed, and when this catalog does not know it at all.
+/// The service's own answer, and `--json`, are not changed.
+pub fn hide_not_installed(status: &Value, host: &dyn Host) -> Value {
+    let Some(launchers) = status.get("launchers").and_then(Value::as_array) else {
+        return status.clone();
+    };
+    let scan = Scan::installed_only(host);
+    let kept: Vec<Value> = launchers
+        .iter()
+        .filter(|l| {
+            let managed = l.pointer("/coverage/state").and_then(Value::as_str) == Some("managed");
+            let known = l
+                .get("launcher")
+                .and_then(Value::as_str)
+                .and_then(catalog::find);
+            managed || known.map_or(true, |e| scan.detect(e).installed())
+        })
+        .cloned()
+        .collect();
+    let mut out = status.clone();
+    out["launchers"] = Value::Array(kept);
+    out
 }
 
 /// `tadpole launchers list [--all]`.

@@ -13,7 +13,8 @@ final class CoverageExplanationTests: XCTestCase {
         XCTAssertEqual(e.launchers.map(\.launcher), ["orchestrator", "claude-cli", "codex-desktop"])
         XCTAssertEqual(e.launchers.map(\.isCovered), [true, true, false])
         let missed = e.launchers[2]
-        XCTAssertEqual(missed.label, "Not seen yet")
+        XCTAssertEqual(missed.label, "Not seen in 7 days")
+        XCTAssertTrue(missed.detail.contains("in the last 7 days"))
         XCTAssertTrue(missed.detail.contains("assume it bypasses Tadpole"))
     }
 
