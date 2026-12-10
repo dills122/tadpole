@@ -3,13 +3,15 @@ import TadpoleClient
 import TadpoleUI
 
 /// The inspector of the selected worktree (docs/design/app-ui.md 4.6.3): its details as a labelled
-/// list with selectable text (`WorktreesPresentation.Detail`, unchanged), then Reveal in Finder,
+/// list with selectable text, in the words of the table and its chips (`InspectorWords`); the service's own
+/// words (`WorktreesPresentation.Detail`, unchanged) are behind a Details line. Then Reveal in Finder,
 /// Copy Path and Remove…, and Force remove… behind Advanced with its warning.
 struct WorktreeInspector: View {
     let row: WorktreeTableRow?
     let onRemove: ((String) -> Void)?
     let onForceRemove: ((String) -> Void)?
     @State private var advancedOpen = false
+    @State private var showsDetails = false
 
     static let emptyText = "Select a worktree to see its details."
     static let forceNote = "Force removal is a separate step that skips Git's safety check."
@@ -17,11 +19,18 @@ struct WorktreeInspector: View {
     /// The detail lines, with "Measuring…" in place of a space line for a worktree not measured yet
     /// (issue #260): the same word as the table.
     static func lines(_ row: WorktreeTableRow) -> [WorktreesPresentation.Detail] {
-        row.details.map { d in
+        row.inspectorLines.map { d in
             d.label == "space" && row.space.isMeasuring
                 ? WorktreesPresentation.Detail(label: d.label, value: SpaceDisplay.measuringWords) : d
         }
     }
+
+    /// The service's words, behind the Details line: path, branch and head are shown above already.
+    static func rawLines(_ row: WorktreeTableRow) -> [WorktreesPresentation.Detail] {
+        row.details.filter { !["path", "branch", "head"].contains($0.label) }
+    }
+
+    static func detailsToggleTitle(open: Bool) -> String { open ? "Hide details" : "Details" }
 
     var body: some View {
         if let row {
@@ -29,6 +38,7 @@ struct WorktreeInspector: View {
                 VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
                     header(row)
                     details(row)
+                    serviceWords(row)
                     actions(row)
                 }
                 .padding(UISpacing.popoverInset)
@@ -60,6 +70,28 @@ struct WorktreeInspector: View {
                         .font(UIType.font(["path", "branch", "head"].contains(d.label) ? .path : .callout))
                         .textSelection(.enabled).uiWrapping()
                         .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+
+    /// Technical words, like Cleanup's Details: a person does not need them, a bug report might.
+    private func serviceWords(_ row: WorktreeTableRow) -> some View {
+        VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+            Button(Self.detailsToggleTitle(open: showsDetails)) { showsDetails.toggle() }
+                // A bordered button with primary words: a secondary-coloured toggle measured 3.84:1 in light (design 4.9).
+                .buttonStyle(.bordered).controlSize(.small).uiPointer()
+                .accessibilityLabel(showsDetails ? "Hide the service's own words" : "Show the service's own words")
+            if showsDetails {
+                Text("The service's own words for these facts:").uiExplanation()
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: UISpacing.betweenRows, verticalSpacing: UISpacing.betweenRows) {
+                    ForEach(Self.rawLines(row), id: \.label) { d in
+                        GridRow {
+                            Text(d.label).font(UIType.font(.callout)).foregroundStyle(UITextColor.hint).gridColumnAlignment(.trailing)
+                            Text(d.value).font(UIType.font(.callout)).textSelection(.enabled).uiWrapping()
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
                 }
             }
         }

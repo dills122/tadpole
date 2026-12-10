@@ -158,6 +158,8 @@ struct SpaceRowView: View {
                         .frame(width: SpaceColumns.number, alignment: .trailing)
                     Text(section.reclaimableText).font(UIType.font(.body)).monospacedDigit()
                         .frame(width: SpaceColumns.reclaimable, alignment: .trailing)
+                        .help(section.reclaimableText == SpacePresentation.notRemovableWords
+                            ? "This is the main checkout. Tadpole never removes it." : "")
                 } else {
                     Text(section.privateText).font(UIType.font(.body)).foregroundStyle(UITextColor.content)
                         .frame(width: SpaceColumns.bar + SpaceColumns.number * 2 + SpaceColumns.reclaimable

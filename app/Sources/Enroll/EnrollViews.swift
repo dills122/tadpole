@@ -254,7 +254,7 @@ struct CoverageBlock: View {
                                         .foregroundStyle(l.isCovered ? .green : .orange)
                                         .frame(width: UIShape.iconColumn)
                                         .accessibilityHidden(true)
-                                    Text(l.launcher).font(UIType.font(.body).weight(.medium))
+                                    Text(l.name).font(UIType.font(.body).weight(.medium))
                                     Text(l.label).font(UIType.font(.body)).foregroundStyle(UITextColor.content)
                                 }
                                 Text(l.detail).uiExplanation().padding(.leading, UIShape.iconColumn + UISpacing.betweenRows)

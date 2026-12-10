@@ -220,7 +220,7 @@ extension ReposPresentation.RepoRow {
 /// none of these is red. The words are the presentation's own.
 enum RepoCountStyle {
     static func descriptor(_ text: String) -> StatusDescriptor {
-        if text.hasSuffix("missed") {
+        if text.hasSuffix("not covered") {
             return StatusDescriptor(text, symbol: "exclamationmark.triangle", tone: .caution, style: .chip)
         }
         if text.hasSuffix("needs review") {

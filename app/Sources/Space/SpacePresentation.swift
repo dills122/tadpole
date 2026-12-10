@@ -131,9 +131,19 @@ public struct SpacePresentation: Equatable, Sendable {
             isMeasured: measured, privateBytes: measured ? w.space.privateBytes : 0,
             privateText: measured ? ByteFormat.string(w.space.privateBytes) : (measuring ? PlainWords.measuringWords : "Space not measured"),
             sharedText: measured ? ByteFormat.string(w.space.sharedBytes) : "",
-            reclaimableText: measured ? "about \(ByteFormat.string(w.space.estimatedReclaimableBytes))" : "",
+            reclaimableText: reclaimable(w, measured: measured),
             foldersText: blocked ?? foldersText(state),
             barFraction: 0)
+    }
+
+    /// What the Reclaimable column says. The main checkout is never removed by Tadpole, so a figure there, even
+    /// "about 0 B", would read as a measured estimate of something that can be freed (issue #604).
+    public static let notRemovableWords = "Not removable"
+
+    private static func reclaimable(_ w: Worktree, measured: Bool) -> String {
+        guard measured else { return "" }
+        if w.kind == .main { return notRemovableWords }
+        return "about \(ByteFormat.string(w.space.estimatedReclaimableBytes))"
     }
 
     private static func foldersText(_ s: ScanState) -> String {

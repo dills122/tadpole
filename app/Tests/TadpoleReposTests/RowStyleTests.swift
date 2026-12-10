@@ -4,17 +4,17 @@ import TadpoleUI
 @testable import TadpoleRepos
 
 /// Colour vocabulary of a repository row (docs/design/app-ui.md 4.4): orange for what needs a look,
-/// secondary text for neutral states, red only for real errors. A count of "missed" worktrees is
+/// secondary text for neutral states, red only for real errors. A count of "not covered" worktrees is
 /// information, not an error (owner screenshot 2026-12-08).
 final class RowStyleTests: XCTestCase {
     func testNoCountIsEverRed() {
-        for text in ["4 missed", "6 unmanaged", "1 pending", "2 unknown", "4 needs review", "2 ready to remove"] {
+        for text in ["4 not covered", "6 outside Tadpole", "1 checking", "2 unknown", "4 needs review", "2 ready to remove"] {
             XCTAssertNotEqual(RepoCountStyle.descriptor(text).tone, .critical, text)
         }
     }
 
-    func testMissedAndNeedsReviewAreOrangeChipsWithASymbolAndWords() {
-        for text in ["4 missed", "4 needs review"] {
+    func testNotCoveredAndNeedsReviewAreOrangeChipsWithASymbolAndWords() {
+        for text in ["4 not covered", "4 needs review"] {
             let d = RepoCountStyle.descriptor(text)
             XCTAssertEqual(d.tone, .caution, text)
             XCTAssertEqual(d.style, .chip, text)
@@ -24,7 +24,7 @@ final class RowStyleTests: XCTestCase {
     }
 
     func testNeutralCountsArePlainSecondaryText() {
-        for text in ["6 unmanaged", "1 pending", "2 unknown"] {
+        for text in ["6 outside Tadpole", "1 checking", "2 unknown"] {
             let d = RepoCountStyle.descriptor(text)
             XCTAssertEqual(d.tone, .neutral, text)
             XCTAssertEqual(d.style, .plain, text)
@@ -47,12 +47,12 @@ final class RowStyleTests: XCTestCase {
         let row = ReposPresentation.RepoRow(
             id: "r", name: "tadpole", path: "/Users/dev/repos/tadpole", management: .paused,
             managementLabel: "paused", availability: .moved, availabilityNote: "moved",
-            worktreesText: "21 worktrees, 11 managed", worktreeCount: 21,
-            coverageChips: ["4 missed", "6 unmanaged"], cleanupChips: ["4 needs review"],
+            worktreesText: "21 worktrees, 11 covered", worktreeCount: 21,
+            coverageChips: ["4 not covered", "6 outside Tadpole"], cleanupChips: ["4 needs review"],
             hasMissed: true, hasAttention: false, readyToRemoveCount: 0)
         let spoken = row.spokenValue
-        for word in ["Moved", "Paused", "/Users/dev/repos/tadpole", "21 worktrees, 11 managed",
-                     "4 missed", "6 unmanaged", "4 needs review"] {
+        for word in ["Moved", "Paused", "/Users/dev/repos/tadpole", "21 worktrees, 11 covered",
+                     "4 not covered", "6 outside Tadpole", "4 needs review"] {
             XCTAssertTrue(spoken.contains(word), "\(word) missing from: \(spoken)")
         }
     }

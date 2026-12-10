@@ -36,6 +36,9 @@ func worktrees(spaces: [[String: Int]]) throws -> [Worktree] {
         w["id"] = "wt_\(i)"
         w["branch"] = "b\(i)"
         w["presence"] = "present"
+        // Linked worktrees: the template is the main checkout, which says "Not removable" in the Reclaimable column (#604).
+        w["kind"] = "linked"
+        w["protections"] = [String]()
         return w
     }
     doc["result"] = result
