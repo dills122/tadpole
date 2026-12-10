@@ -1114,7 +1114,7 @@ pub fn doctor(
             });
             checks.push(marker_check(&repos));
             checks.push(unfinished_check(&repos));
-            checks.push(removals_check(&repos));
+            checks.push(removals_check(&repos, &git_worktree_paths));
         }
         Err(e) => checks.push(Check {
             name: "repositories",
@@ -1283,46 +1283,121 @@ fn unfinished_check(repos: &[Value]) -> Check {
 }
 
 /// Is a removal begun and never closed in any available repository? Read from the
-/// repository's removal journal alone, so it works with the service in any state. It only
-/// reads: nothing is closed, repaired or deleted. An open `Intent` means a removal that
-/// stopped half-way, is still running, or whose outcome Tadpole could not read from Git.
-fn removals_check(repos: &[Value]) -> Check {
+/// repository's removal journal, then settled from the real state, read-only (issues #529
+/// and #542): for each open `Intent` with a recorded path, Git's own list (`git worktree
+/// list`, run here) and the disk say what the removal left. Nothing is closed, repaired or
+/// deleted. A removal Git finished (not listed, folder gone) is counted, not warned about;
+/// every other one is reported with what is known, and "unknown" is never "finished".
+fn removals_check(repos: &[Value], list: &dyn Fn(&Path) -> Option<Vec<PathBuf>>) -> Check {
+    use tadpole_core::clone::removals::{folder_present, observe, open_removals, Observed};
     let mut lines = Vec::new();
     let mut checked = 0;
+    let mut finished = 0;
     for repo in repos {
         if str_of(repo, "availability") != "available" {
             continue;
         }
         checked += 1;
         let name = str_of(repo, "display_name");
-        let found =
-            tadpole_core::clone::removals::open_removals(Path::new(str_of(repo, "common_dir")));
+        let common = Path::new(str_of(repo, "common_dir"));
+        let found = open_removals(common);
         if let Some(why) = found.unreadable {
             lines.push(format!(
                 "{name}: the removal journal could not be read ({why}); nothing was changed"
             ));
         }
+        // Git's list, read once per repository and only when something is open.
+        let mut listed: Option<Option<Vec<PathBuf>>> = None;
         for r in found.open {
-            let what = match &r.path {
-                Some(p) => format!("removing {}", p.display()),
-                None => "a removal (the path was not recorded)".to_owned(),
+            let id = &r.op_id;
+            let Some(path) = &r.path else {
+                lines.push(format!(
+                    "{name}: a removal (the path was not recorded) was begun and never recorded \
+                     as finished (operation {id}). It may be running now, or it stopped \
+                     part-way, so a folder may be partly deleted. Doctor did not change \
+                     anything. Run `git worktree list` in the repository; if a worktree you \
+                     removed is still listed, check its files before removing it again"
+                ));
+                continue;
             };
-            lines.push(format!(
-                "{name}: {what} was begun and never recorded as finished (operation {}). It may \
-                 be running now, or it stopped, or Git's list could not be read afterwards. \
-                 Nothing was changed. Check with `git worktree list` in the repository",
-                r.op_id
-            ));
+            let paths = listed.get_or_insert_with(|| {
+                let primary = Path::new(str_of(repo, "primary_path"));
+                list(if primary.is_dir() { primary } else { common })
+            });
+            let still_listed = paths
+                .as_ref()
+                .map(|ps| ps.iter().any(|p| same_place(p, path)));
+            let shown = path.display();
+            let line = match observe(still_listed, folder_present(path)) {
+                Observed::Gone => {
+                    finished += 1;
+                    continue;
+                }
+                Observed::Listed => format!(
+                    "{name}: removing {shown} was begun and never recorded as finished \
+                     (operation {id}). Git still lists it and its folder is there. The removal \
+                     may be running now, or it stopped part-way, so the folder may be partly \
+                     deleted. Doctor did not change anything. Check its files before removing \
+                     it again, and run `git worktree list` in the repository to see it"
+                ),
+                Observed::Partly {
+                    still_listed: false,
+                } => format!(
+                    "{name}: removing {shown} stopped part-way (operation {id}). Git no longer \
+                     lists it, but its folder is still at {shown} and may hold some of its \
+                     files. Doctor did not change anything. Look in the folder and keep what \
+                     you need before you delete it yourself; `git worktree list` in the \
+                     repository no longer shows it"
+                ),
+                Observed::Partly { still_listed: true } => format!(
+                    "{name}: removing {shown} stopped part-way, or is still running \
+                     (operation {id}). Its folder is gone but Git still lists it. Doctor did not \
+                     change anything. Run `git worktree list` in the repository to see the entry"
+                ),
+                Observed::Unknown => format!(
+                    "{name}: removing {shown} was begun and never recorded as finished \
+                     (operation {id}). Git's list or the folder could not be read, so it may be \
+                     running now, or it stopped part-way and the folder may be partly deleted. \
+                     Doctor did not change anything. Run `git worktree list` in the repository; \
+                     if the worktree is still listed, check its files before removing it again"
+                ),
+            };
+            lines.push(line);
         }
     }
+    let settled = match finished {
+        0 => String::new(),
+        n => format!(
+            "; {n} removal(s) the journal left open are finished (Git no longer lists them and \
+             their folders are gone)"
+        ),
+    };
     if lines.is_empty() {
         Check::pass(
             "removals",
-            format!("no unfinished removal in {checked} repository(ies)"),
+            format!("no unfinished removal in {checked} repository(ies){settled}"),
         )
     } else {
         Check::warn("removals", lines.join("\n        "))
     }
+}
+
+/// The worktree paths Git lists for the repository at `cwd`, or `None` when Git cannot say.
+/// Plain `/usr/bin/git`, as the service runs it; read-only.
+fn git_worktree_paths(cwd: &Path) -> Option<Vec<PathBuf>> {
+    tadpole_core::git::Git::new()
+        .worktree_list(cwd)
+        .ok()
+        .map(|ws| ws.into_iter().map(|w| w.path).collect())
+}
+
+/// The same path, spelled the same or resolving to the same place.
+fn same_place(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(x), Ok(y)) if x == y
+        )
 }
 
 pub fn coverage(client: &Client) -> Result<Output, CliError> {
@@ -1422,7 +1497,7 @@ mod unfinished_tests {
         .unwrap();
         std::fs::write(state.join("removals.paths"), "a\t/w/done\nb\t/w/stuck\n").unwrap();
         let before = std::fs::read(state.join("removals.log")).unwrap();
-        let c = removals_check(&[repo(tmp.path())]);
+        let c = removals_check(&[repo(tmp.path())], &no_list);
         assert_eq!(c.name, "removals");
         assert_eq!(c.status, "warn");
         assert!(c.detail.contains("demo: removing /w/stuck"), "{}", c.detail);
@@ -1438,7 +1513,7 @@ mod unfinished_tests {
         let state = tmp.path().join("tadpole");
         std::fs::create_dir_all(&state).unwrap();
         std::fs::write(state.join("removals.log"), "old-1\tremove\tintent\n").unwrap();
-        let c = removals_check(&[repo(tmp.path())]);
+        let c = removals_check(&[repo(tmp.path())], &no_list);
         assert_eq!(c.status, "warn");
         assert!(c.detail.contains("demo: a removal"), "{}", c.detail);
         assert!(c.detail.contains("path was not recorded"), "{}", c.detail);
@@ -1448,7 +1523,7 @@ mod unfinished_tests {
     #[test]
     fn closed_removals_and_no_journal_pass() {
         let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(removals_check(&[repo(tmp.path())]).status, "pass");
+        assert_eq!(removals_check(&[repo(tmp.path())], &no_list).status, "pass");
         let state = tmp.path().join("tadpole");
         std::fs::create_dir_all(&state).unwrap();
         std::fs::write(
@@ -1456,16 +1531,154 @@ mod unfinished_tests {
             "a\tremove\tintent\na\tremove\tundone\n",
         )
         .unwrap();
-        assert_eq!(removals_check(&[repo(tmp.path())]).status, "pass");
+        assert_eq!(removals_check(&[repo(tmp.path())], &no_list).status, "pass");
     }
 
     #[test]
     fn an_unreadable_journal_is_a_look_not_a_pass() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("tadpole/removals.log")).unwrap();
-        let c = removals_check(&[repo(tmp.path())]);
+        let c = removals_check(&[repo(tmp.path())], &no_list);
         assert_eq!(c.status, "warn");
         assert!(c.detail.contains("could not be read"), "{}", c.detail);
+    }
+
+    /// Git's listing could not be read: what an open removal looked like before #542.
+    fn no_list(_: &Path) -> Option<Vec<PathBuf>> {
+        None
+    }
+
+    /// An open `remove` Intent for `wt` (operation `op`) in a repository at `tmp`.
+    fn open_intent(tmp: &Path, op: &str, wt: &Path) {
+        let state = tmp.join("tadpole");
+        std::fs::create_dir_all(&state).unwrap();
+        let mut log = std::fs::read_to_string(state.join("removals.log")).unwrap_or_default();
+        log.push_str(&format!("{op}\tremove\tintent\n"));
+        std::fs::write(state.join("removals.log"), log).unwrap();
+        let mut paths = std::fs::read_to_string(state.join("removals.paths")).unwrap_or_default();
+        paths.push_str(&format!("{op}\t{}\n", wt.display()));
+        std::fs::write(state.join("removals.paths"), paths).unwrap();
+    }
+
+    /// Issue #542 (KILL-3): the service was killed after Git removed the worktree and
+    /// before the closing line. Git no longer lists it and the folder is gone: finished.
+    #[test]
+    fn an_open_removal_git_finished_is_settled_as_finished_and_not_warned_about() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("wts/k3");
+        open_intent(tmp.path(), "k3-op", &gone);
+        let before = std::fs::read(tmp.path().join("tadpole/removals.log")).unwrap();
+        let c = removals_check(&[repo(tmp.path())], &|_| Some(Vec::new()));
+        assert_eq!(c.status, "pass", "{}", c.detail);
+        assert!(c.detail.contains("1 removal"), "{}", c.detail);
+        assert!(c.detail.contains("finished"), "{}", c.detail);
+        // Read-only: doctor writes no closing line.
+        assert_eq!(
+            std::fs::read(tmp.path().join("tadpole/removals.log")).unwrap(),
+            before
+        );
+    }
+
+    /// Issue #542 (KILL-2): killed before Git acted, then removed by a later retry. The
+    /// first Intent stays open in the log, but Git and the disk say the worktree is gone.
+    #[test]
+    fn an_open_removal_a_later_retry_finished_is_not_warned_about() {
+        let tmp = tempfile::tempdir().unwrap();
+        let k2 = tmp.path().join("wts/k2");
+        open_intent(tmp.path(), "first", &k2);
+        open_intent(tmp.path(), "retry", &k2);
+        let log = tmp.path().join("tadpole/removals.log");
+        let mut text = std::fs::read_to_string(&log).unwrap();
+        text.push_str("retry\tremove\tdone\n");
+        std::fs::write(&log, text).unwrap();
+        let c = removals_check(&[repo(tmp.path())], &|_| Some(Vec::new()));
+        assert_eq!(c.status, "pass", "{}", c.detail);
+    }
+
+    /// Issue #529: Git still lists the worktree. The line says the folder may be partly
+    /// deleted, and that it was doctor that changed nothing.
+    #[test]
+    fn an_open_removal_git_still_lists_says_the_folder_may_be_partly_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wt = tmp.path().join("wts/k2");
+        std::fs::create_dir_all(&wt).unwrap();
+        open_intent(tmp.path(), "k2-op", &wt);
+        let listed = wt.clone();
+        let c = removals_check(&[repo(tmp.path())], &move |_| Some(vec![listed.clone()]));
+        assert_eq!(c.status, "warn");
+        assert!(!c.detail.contains("Nothing was changed"), "{}", c.detail);
+        assert!(c.detail.contains("may be partly deleted"), "{}", c.detail);
+        assert!(c.detail.contains("Git still lists it"), "{}", c.detail);
+        assert!(
+            c.detail.contains("Doctor did not change anything"),
+            "{}",
+            c.detail
+        );
+        assert!(c.detail.contains("(operation k2-op)"), "{}", c.detail);
+    }
+
+    /// Issue #528: Git stopped part-way. It no longer lists the worktree but the folder is
+    /// still there, so the leftover files are named here and never dropped silently.
+    #[test]
+    fn a_folder_git_no_longer_lists_is_reported_as_partly_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wt = tmp.path().join("wts/ro");
+        std::fs::create_dir_all(wt.join("cache")).unwrap();
+        open_intent(tmp.path(), "ro-op", &wt);
+        let c = removals_check(&[repo(tmp.path())], &|_| Some(Vec::new()));
+        assert_eq!(c.status, "warn");
+        assert!(c.detail.contains("stopped part-way"), "{}", c.detail);
+        assert!(c.detail.contains("Git no longer lists it"), "{}", c.detail);
+        assert!(
+            c.detail.contains(&format!("still at {}", wt.display())),
+            "{}",
+            c.detail
+        );
+        assert!(!c.detail.contains("Nothing was changed"), "{}", c.detail);
+    }
+
+    #[test]
+    fn a_worktree_git_still_lists_whose_folder_is_gone_is_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wt = tmp.path().join("wts/half");
+        open_intent(tmp.path(), "half-op", &wt);
+        let listed = wt.clone();
+        let c = removals_check(&[repo(tmp.path())], &move |_| Some(vec![listed.clone()]));
+        assert_eq!(c.status, "warn");
+        assert!(c.detail.contains("folder is gone"), "{}", c.detail);
+        assert!(c.detail.contains("Git still lists it"), "{}", c.detail);
+    }
+
+    /// Git's list could not be read: the removal stays reported, worded honestly.
+    #[test]
+    fn an_open_removal_with_an_unreadable_listing_stays_reported_without_nothing_was_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("wts/k3");
+        open_intent(tmp.path(), "k3-op", &gone);
+        let c = removals_check(&[repo(tmp.path())], &no_list);
+        assert_eq!(c.status, "warn");
+        assert!(!c.detail.contains("Nothing was changed"), "{}", c.detail);
+        assert!(c.detail.contains("may be partly deleted"), "{}", c.detail);
+        assert!(
+            c.detail.contains("Doctor did not change anything"),
+            "{}",
+            c.detail
+        );
+    }
+
+    /// The unreadable-journal line keeps its wording (#529 acceptance).
+    #[test]
+    fn the_unreadable_journal_line_is_worded_as_before() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("tadpole/removals.log")).unwrap();
+        let c = removals_check(&[repo(tmp.path())], &no_list);
+        assert!(
+            c.detail
+                .starts_with("demo: the removal journal could not be read ("),
+            "{}",
+            c.detail
+        );
+        assert!(c.detail.ends_with("); nothing was changed"), "{}", c.detail);
     }
 
     #[test]
@@ -1475,6 +1688,6 @@ mod unfinished_tests {
         std::fs::create_dir_all(&state).unwrap();
         std::fs::write(state.join("removals.log"), "a\tremove\tintent\n").unwrap();
         let r = json!({"availability": "volume_offline", "display_name": "demo", "common_dir": tmp.path()});
-        assert_eq!(removals_check(&[r]).status, "pass");
+        assert_eq!(removals_check(&[r], &no_list).status, "pass");
     }
 }
