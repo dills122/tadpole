@@ -48,7 +48,7 @@ Success: `{ "jsonrpc": "2.0", "id": 5, "result": { ... } }`. Error: `{ "jsonrpc"
 | | `repos.resume` | reconcile then enable (`reconcile_started`) | `volume_unavailable` |
 | | `repos.remove` | release the repository to plain Git; never touches a worktree (`released_worktrees`) | `busy`, `low_space` |
 | Worktrees | `worktrees.list` | all worktrees of a repository with coverage, local changes, merge status, activity, cleanup group, space | `repo_not_found` |
-| | `worktrees.inspect` | one worktree with the stored look (a fresh one if none, or if a removal call came after it; #326) and `details` (local data counts) | `worktree_not_found` |
+| | `worktrees.inspect` | one worktree with a fresh look and `details` (local data counts) | `worktree_not_found` |
 | Removal | `worktrees.remove` | remove one worktree; `dry_run` previews and keeps the review | `protected`, `changed` |
 | | `worktrees.forceRemove` | force path; needs the typed `confirm_path`; separate from normal removal | `confirmation_mismatch` |
 | Cleanup | `cleanup.candidates` | worktrees by group (`current`, `needs_review`, `ready_to_remove`) and a combined estimate | `invalid_params` |
