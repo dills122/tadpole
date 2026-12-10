@@ -1140,6 +1140,13 @@ pub fn display(id: &str) -> &str {
     catalog::find(id).map(|e| e.display).unwrap_or(id)
 }
 
+/// Whether the program is an app that reads the login shell's PATH when it opens (not a program
+/// started from a terminal window). Such an app may keep the path to Git it found then (VS Code
+/// does: `which git` once, then that path, #596).
+pub fn is_app(id: &str) -> bool {
+    catalog::find(id).is_some_and(|e| e.wiring == Wiring::App)
+}
+
 /// The catalog row for `name`. `all` is not a program here.
 fn find(name: &str, allow_all_hint: bool) -> Result<&'static Entry, CliError> {
     catalog::find(name).ok_or_else(|| {

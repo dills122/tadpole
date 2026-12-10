@@ -147,7 +147,9 @@ struct Planned {
 }
 
 /// The programs `tadpole launchers setup` wired to the PATH line, named before the line goes
-/// (`docs/design/launcher-setup.md` 4.1: uninstall lists every dependant first).
+/// (`docs/design/launcher-setup.md` 4.1: uninstall lists every dependant first). An app among
+/// them is not "fine until restarted" (#596): an open one may keep the path to the shim, which
+/// this uninstall removes, so it is told to quit and reopen it.
 fn dependants(m: &Manifest) -> String {
     if m.launchers.is_empty() {
         return String::new();
@@ -157,10 +159,39 @@ fn dependants(m: &Manifest) -> String {
         .keys()
         .map(|id| crate::launchers::display_name(id))
         .collect();
-    format!(
-        ". These programs rely on it and stop using Tadpole once they are restarted: {}",
-        names.join(", ")
-    )
+    let mut text = format!(". These programs rely on it: {}.", names.join(", "));
+    let apps = apps_wired(m);
+    if !apps.is_empty() {
+        let (verb, them) = if apps.len() == 1 {
+            ("is", "it")
+        } else {
+            ("are", "them")
+        };
+        text.push_str(&format!(
+            " If {} {verb} open, quit and reopen {them} after this: an open app may keep using the path to Tadpole's Git, which this removes, and Git in it then fails until it is reopened",
+            and_list(&apps)
+        ));
+    }
+    text
+}
+
+/// The recorded programs that are apps (they read the login shell's PATH when they open), by
+/// name, in the record's order.
+fn apps_wired(m: &Manifest) -> Vec<String> {
+    m.launchers
+        .keys()
+        .filter(|id| crate::launchers::is_app(id))
+        .map(|id| crate::launchers::display_name(id).to_string())
+        .collect()
+}
+
+/// `A`, `A and B`, `A, B and C`.
+fn and_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
@@ -563,6 +594,8 @@ pub fn run(
         }
     }
 
+    // Named before the run changes the record (the path-line step clears the launchers).
+    let apps = apps_wired(&manifest);
     let mut changed = false;
     let mut shim_step_ran = false;
     for (n, p) in planned.iter().enumerate() {
@@ -583,7 +616,9 @@ pub fn run(
                         lines[n].status = "FAILED";
                         lines[n].detail = e;
                         let note = shim_gone_note(&env.home, shim_step_ran);
-                        return Ok(stopped(&lines, n, &render, &doc, note));
+                        let mut out = stopped(&lines, n, &render, &doc, note);
+                        add_reopen(&mut out.json, &mut out.text, note.is_some(), &apps);
+                        return Ok(out);
                     }
                 }
             }
@@ -591,17 +626,17 @@ pub fn run(
                 lines[n].status = "FAILED";
                 lines[n].detail = e;
                 let note = shim_gone_note(&env.home, shim_step_ran);
-                return Ok(stopped(&lines, n, &render, &doc, note));
+                let mut out = stopped(&lines, n, &render, &doc, note);
+                add_reopen(&mut out.json, &mut out.text, note.is_some(), &apps);
+                return Ok(out);
             }
         }
     }
     let mut json = doc(&lines, "done", changed);
     let mut text = render(&lines, "Tadpole is uninstalled.");
-    add_note(
-        &mut json,
-        &mut text,
-        shim_gone_note(&env.home, shim_step_ran),
-    );
+    let note = shim_gone_note(&env.home, shim_step_ran);
+    add_note(&mut json, &mut text, note);
+    add_reopen(&mut json, &mut text, note.is_some(), &apps);
     Ok(Output::ok(json, text))
 }
 
@@ -634,6 +669,26 @@ const SHIM_GONE_NOTE: &str = "Terminals that were already open may still remembe
 fn shim_gone_note(home: &Path, shim_step_ran: bool) -> Option<&'static str> {
     let gone = fs::symlink_metadata(home.join(".tadpole/shimbin/git")).is_err();
     (shim_step_ran && gone).then_some(SHIM_GONE_NOTE)
+}
+
+/// Said once the shim is gone and apps were wired through the line (#596). VS Code finds Git
+/// once when it opens (`which git`) and runs that path from then on [measured: VS Code 1.150.0's
+/// Git extension]; once the shim is deleted that path fails (ENOENT) [measured], while a new
+/// PATH lookup falls through to the next Git. Other apps may do the same [inferred], so all are
+/// named, with "may".
+fn add_reopen(json: &mut Value, text: &mut String, shim_gone: bool, apps: &[String]) {
+    if !shim_gone || apps.is_empty() {
+        return;
+    }
+    let they = if apps.len() == 1 { "it is" } else { "they are" };
+    let note = format!(
+        "Quit and reopen {} if {they} open: an app that was already open may still run Tadpole's Git from the path it found when it opened (VS Code does), and that Git is gone now, so Git in it fails until it is reopened.",
+        and_list(apps)
+    );
+    json["reopen"] = json!(apps);
+    json["reopen_note"] = json!(note);
+    text.push('\n');
+    text.push_str(&note);
 }
 
 fn add_note(json: &mut Value, text: &mut String, note: Option<&str>) {
@@ -1012,7 +1067,20 @@ mod tests {
             panic!("asked: {q}")
         });
         assert!(
-            out.text.contains("These programs rely on it and stop using Tadpole once they are restarted: Claude (desktop)"),
+            out.text
+                .contains("These programs rely on it: Claude (desktop)."),
+            "{}",
+            out.text
+        );
+        // #596: never "keeps working until restarted": an open app may hold the shim's path.
+        assert!(
+            !out.text.contains("once they are restarted"),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text
+                .contains("If Claude (desktop) is open, quit and reopen it after this"),
             "{}",
             out.text
         );
@@ -1397,5 +1465,106 @@ mod tests {
         }
         assert_eq!(fs::read(&path).unwrap(), before);
         assert!(home.path().join(".tadpole/shimbin/git").exists());
+    }
+
+    /// A record with these launchers wired through the PATH line.
+    fn wired(home: &Path, ids: &[&str]) {
+        let mut m = Manifest::load(&home.join(".tadpole/install.json"))
+            .unwrap()
+            .unwrap();
+        let rc = home.join(".zprofile");
+        fs::write(&rc, format!("{ZLINE}\n")).unwrap();
+        m.path_line = Some(PathLine {
+            file: rc.display().to_string(),
+            line: ZLINE.into(),
+            created: true,
+            by_launchers: true,
+        });
+        for id in ids {
+            m.launchers.insert(
+                (*id).into(),
+                crate::setup::manifest::LauncherRecord {
+                    mechanism: "path_line".into(),
+                    file: rc.display().to_string(),
+                    line: ZLINE.into(),
+                    set_up_at: "2027-01-15T08:00:00Z".into(),
+                    relaunch_required: false,
+                },
+            );
+        }
+        m.save(&home.join(".tadpole/install.json")).unwrap();
+    }
+
+    #[test]
+    fn removing_the_shim_names_the_open_apps_that_may_still_use_it_596() {
+        // #596 [measured, see the PR]: VS Code finds Git once (`which git`) and then runs that
+        // path; once the shim is deleted, that path fails (ENOENT) until VS Code is reopened,
+        // while a fresh PATH lookup falls through to the next Git. So the words name the
+        // apps wired through the line (not the terminal programs, which look Git up again and
+        // are told about `hash -r`), after the shim goes.
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        wired(home.path(), &["claude_cli", "cursor", "vscode"]);
+        let preview = go(
+            home.path(),
+            &Fake::default(),
+            Options {
+                dry_run: true,
+                ..Options::default()
+            },
+            false,
+            &mut |q| panic!("asked: {q}"),
+        );
+        assert!(
+            preview
+                .text
+                .contains("These programs rely on it: Claude Code (terminal), Cursor, VS Code.")
+                && preview
+                    .text
+                    .contains("If Cursor and VS Code are open, quit and reopen them after this"),
+            "{}",
+            preview.text
+        );
+        assert!(preview.json.get("reopen").is_none(), "nothing removed yet");
+
+        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert_eq!(out.json["reopen"], json!(["Cursor", "VS Code"]));
+        let note = out.json["reopen_note"].as_str().unwrap();
+        assert!(
+            note.starts_with("Quit and reopen Cursor and VS Code"),
+            "{note}"
+        );
+        assert!(note.contains("until"), "{note}");
+        let shim_at = out.text.find("shimbin").unwrap();
+        assert!(
+            out.text.rfind(note).unwrap() > shim_at,
+            "said after the shim step: {}",
+            out.text
+        );
+        // The terminal note still comes too.
+        assert_eq!(out.json["note"], json!(SHIM_GONE_NOTE));
+
+        // Only terminal programs wired: no app to reopen.
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        wired(home.path(), &["claude_cli"]);
+        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert!(out.json.get("reopen").is_none(), "{}", out.json);
+
+        // The shim was not removed (it changed since setup placed it): no such note either.
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        wired(home.path(), &["vscode"]);
+        fs::write(home.path().join(".tadpole/shimbin/git"), "changed").unwrap();
+        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert!(home.path().join(".tadpole/shimbin/git").exists());
+        assert!(out.json.get("reopen").is_none(), "{}", out.json);
     }
 }
