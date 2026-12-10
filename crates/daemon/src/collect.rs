@@ -64,7 +64,7 @@
 // The reading half is served (`server/live.rs`). The removable-volume lock half (`guard`,
 // `unlock_own`, `Guarded`, `Released`, `Lock`, `LOCK_REASON`, `is_own_lock_reason` and the
 // lock argument helpers) has no caller outside tests: no RPC method or reconcile pass takes
-// a lock. Kept for the lock design (E13 section 3), not deleted.
+// a lock. Kept for the lock design (E13 section 5), not deleted.
 #![allow(dead_code)]
 
 use std::ffi::{OsStr, OsString};
