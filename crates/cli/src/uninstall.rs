@@ -516,8 +516,11 @@ pub fn run(
     }
 
     let mut changed = false;
+    let mut shim_step_ran = false;
     for (n, p) in planned.iter().enumerate() {
-        match (p.run)(env, &mut manifest) {
+        let result = (p.run)(env, &mut manifest);
+        shim_step_ran |= p.id == "shim";
+        match result {
             Ok(done) => {
                 changed = true;
                 let (status, detail) = match done {
@@ -531,21 +534,27 @@ pub fn run(
                     if let Err(e) = save(env, &manifest) {
                         lines[n].status = "FAILED";
                         lines[n].detail = e;
-                        return Ok(stopped(&lines, n, &render, &doc));
+                        let note = shim_gone_note(&env.home, shim_step_ran);
+                        return Ok(stopped(&lines, n, &render, &doc, note));
                     }
                 }
             }
             Err(e) => {
                 lines[n].status = "FAILED";
                 lines[n].detail = e;
-                return Ok(stopped(&lines, n, &render, &doc));
+                let note = shim_gone_note(&env.home, shim_step_ran);
+                return Ok(stopped(&lines, n, &render, &doc, note));
             }
         }
     }
-    Ok(Output::ok(
-        doc(&lines, "done", changed),
-        render(&lines, "Tadpole is uninstalled."),
-    ))
+    let mut json = doc(&lines, "done", changed);
+    let mut text = render(&lines, "Tadpole is uninstalled.");
+    add_note(
+        &mut json,
+        &mut text,
+        shim_gone_note(&env.home, shim_step_ran),
+    );
+    Ok(Output::ok(json, text))
 }
 
 fn stopped(
@@ -553,14 +562,37 @@ fn stopped(
     n: usize,
     render: &dyn Fn(&[Line], &str) -> String,
     doc: &dyn Fn(&[Line], &str, bool) -> Value,
+    note: Option<&str>,
 ) -> Output {
+    let mut json = doc(lines, "stopped", true);
+    let mut text = render(
+        lines,
+        &format!("STOPPED at step {}. Fix the problem above and run `tadpole uninstall` again: finished steps are kept and skipped.", n + 1),
+    );
+    add_note(&mut json, &mut text, note);
     Output {
-        json: doc(lines, "stopped", true),
-        text: render(
-            lines,
-            &format!("STOPPED at step {}. Fix the problem above and run `tadpole uninstall` again: finished steps are kept and skipped.", n + 1),
-        ),
+        json,
+        text,
         code: exit::FAILURE,
+    }
+}
+
+/// Said once the shim is gone (audit C F9 [measured]): bash remembers where it
+/// found `git`, so in a bash terminal that was already open `git` fails with
+/// "No such file or directory" (exit 127) until the shell forgets it.
+const SHIM_GONE_NOTE: &str = "Terminals that were already open may still remember the removed shim: in bash, `git` then fails with \"No such file or directory\" (exit 127). Run `hash -r` there, or open a new terminal.";
+
+/// The note, when this run removed the shim's `git`.
+fn shim_gone_note(home: &Path, shim_step_ran: bool) -> Option<&'static str> {
+    let gone = fs::symlink_metadata(home.join(".tadpole/shimbin/git")).is_err();
+    (shim_step_ran && gone).then_some(SHIM_GONE_NOTE)
+}
+
+fn add_note(json: &mut Value, text: &mut String, note: Option<&str>) {
+    if let Some(note) = note {
+        json["note"] = json!(note);
+        text.push('\n');
+        text.push_str(note);
     }
 }
 
@@ -1074,5 +1106,67 @@ mod tests {
         });
         assert_eq!(out.code, exit::OK, "{}", out.text);
         assert!(!home.path().join(".tadpole").exists(), "{}", out.text);
+    }
+
+    #[test]
+    fn removing_the_shim_tells_open_bash_terminals_to_forget_it() {
+        // Audit C F9 [measured]: an open bash keeps the hashed shim path and `git`
+        // then fails with 127 until `hash -r`.
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert!(out.text.contains("hash -r"), "{}", out.text);
+        assert!(out.text.contains("open a new terminal"), "{}", out.text);
+        assert_eq!(out.json["note"], json!(SHIM_GONE_NOTE));
+
+        // No shim was placed: no such note.
+        let home = tempfile::tempdir().unwrap();
+        let mut m = placed(home.path());
+        m.files.retain(|f| !f.path.contains("shimbin"));
+        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert!(!out.text.contains("hash -r"), "{}", out.text);
+        assert!(out.json.get("note").is_none(), "{}", out.json);
+    }
+
+    #[test]
+    fn a_run_that_stops_after_removing_the_shim_still_says_how_to_forget_it() {
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        // The binaries step comes after the shim step; a read-only folder fails it.
+        let bin = home.path().join(".tadpole/bin");
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(bin.join("probe"), "").is_ok() {
+            return; // root writes into a read-only folder
+        }
+        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+        assert!(out.text.contains("STOPPED"), "{}", out.text);
+        assert!(out.text.contains("hash -r"), "{}", out.text);
+        assert_eq!(out.json["note"], json!(SHIM_GONE_NOTE));
+
+        // A dry run removes nothing and says nothing about it.
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        let dry = go(
+            home.path(),
+            &Fake::default(),
+            Options {
+                dry_run: true,
+                ..Options::default()
+            },
+            false,
+            &mut |q| panic!("asked: {q}"),
+        );
+        assert!(!dry.text.contains("hash -r"), "{}", dry.text);
     }
 }
