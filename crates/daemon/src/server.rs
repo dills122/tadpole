@@ -56,6 +56,8 @@ mod repos;
 mod repos_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod waits;
 
 /// Wire version string. Must equal `x-version` in `api/schema.json`.
 pub const API_VERSION: &str = "tadpole/0";

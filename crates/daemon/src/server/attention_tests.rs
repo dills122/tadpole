@@ -3,11 +3,12 @@
 //! disposable repositories in a temp directory. Git runs with an empty HOME and no global
 //! or system config. The idle detector is a fixed answer, as in `removal_tests`.
 
+use super::waits::HANG_GUARD;
 use super::*;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tadpole_core::clone::idle::{Idle, IdlePolicy};
 use tadpole_core::types::{Capability, Coverage, Support, VolumeId};
 
@@ -343,17 +344,17 @@ fn a_slow_look_does_not_hold_the_registry_lock() {
     let main = sb.repo("proj");
     sb.merged(&main, &sb.root.join("wts/done"), "done");
     let armed = Arc::new(AtomicBool::new(false));
-    let entered = Arc::new(AtomicBool::new(false));
-    let release = Arc::new(AtomicBool::new(false));
+    // The look says it has started, and blocks until the test lets it go. Nothing here waits
+    // on a clock: the guard only turns a lost signal into a failure that says so.
+    let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
+    let (release, release_rx) = std::sync::mpsc::channel::<()>();
     let idle: IdleFn = {
-        let (armed, entered, release) = (armed.clone(), entered.clone(), release.clone());
+        let armed = armed.clone();
+        let (entered_tx, release_rx) = (Mutex::new(entered_tx), Mutex::new(release_rx));
         Arc::new(move |_: &Path, _: Duration, _: IdlePolicy| {
             if armed.load(SeqCst) {
-                entered.store(true, SeqCst);
-                let until = Instant::now() + Duration::from_secs(10);
-                while !release.load(SeqCst) && Instant::now() < until {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
+                entered_tx.lock().unwrap().send(()).unwrap();
+                let _ = release_rx.lock().unwrap().recv_timeout(HANG_GUARD);
             }
             Idle::Yes
         })
@@ -364,13 +365,12 @@ fn a_slow_look_does_not_hold_the_registry_lock() {
 
     std::thread::scope(|scope| {
         let slow = scope.spawn(|| repo_counts(&server, &repo));
-        let until = Instant::now() + Duration::from_secs(10);
-        while !entered.load(SeqCst) {
-            assert!(Instant::now() < until, "the look never started");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        // The look is running. Another method must answer now, not after it: asked on its own
-        // thread with a ceiling (a held lock would keep it until the look gives up at 10 s).
+        entered
+            .recv_timeout(HANG_GUARD)
+            .expect("the look should start");
+        // The look is running. Another method must answer now, not after it: it is asked on
+        // its own thread, and only this test can end the look, so a call that waited for it
+        // would never answer.
         let (tx, answered) = std::sync::mpsc::channel();
         let (server_ref, repo_ref) = (&server, &repo);
         let other = scope.spawn(move || {
@@ -378,8 +378,11 @@ fn a_slow_look_does_not_hold_the_registry_lock() {
             ok(server_ref, "repos.pause", json!({"repo_id": repo_ref}));
             tx.send(()).unwrap();
         });
-        let result = answered.recv_timeout(Duration::from_secs(8));
-        release.store(true, SeqCst);
+        let result = answered.recv_timeout(HANG_GUARD);
+        // Every look of the repository, not just the first, may now go through.
+        for _ in 0..10 {
+            let _ = release.send(());
+        }
         other.join().unwrap();
         slow.join().unwrap();
         result.expect("other methods waited behind a slow look");
@@ -550,41 +553,43 @@ fn the_live_daemon_publishes_attention_after_a_pass_and_not_on_every_pass() {
     let sb = Sandbox::new();
     let main = sb.repo("proj");
     let server = sb.server();
+    // No timer fires: each periodic pass is made to happen by `reconcile_now`.
     server.start_live(
         live::LiveConfig {
-            reconcile_every: Duration::from_millis(100),
-            spool_every: Duration::from_millis(50),
+            reconcile_every: Duration::from_secs(3600),
+            spool_every: Duration::from_secs(3600),
         },
         tadpole_core::git::Git::new().scrubbed(sb.home()),
     );
     let repo = enroll(&server, &main);
+    // The pass enrolling asked for is over before the subscription starts.
+    server.reconcile_now();
     let (_conn, rx) = subscribe_attention(&server);
-
-    let wait_for_event = |what: &str| -> Value {
-        let until = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < until {
-            if let Some(e) = attention_events(&rx).into_iter().next() {
-                return e;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        panic!("timed out waiting for: {what}");
-    };
 
     let wt = sb.root.join("wts/plain");
     sb.add_worktree(&main, &wt, "plain");
-    let e = wait_for_event("a missed worktree is an attention item");
+    server.reconcile_now();
+    let events = attention_events(&rx);
+    assert_eq!(events.len(), 1, "once, for the one change: {events:?}");
+    let e = &events[0];
     let items = e["params"]["attention"].as_array().unwrap();
     assert_eq!(items.len(), 1, "{e}");
     assert_eq!(items[0]["kind"], "missed_coverage");
     assert_eq!(items[0]["repo_id"], repo.as_str());
 
+    // More passes with nothing changed say nothing.
+    server.reconcile_now();
+    server.reconcile_now();
+    assert!(attention_events(&rx).is_empty(), "not on every pass");
+
     sb.git(
         &main,
         &["worktree", "remove", "--force", wt.to_str().unwrap()],
     );
-    let e = wait_for_event("the item clears when the worktree is gone");
-    assert_eq!(e["params"]["attention"], json!([]));
+    server.reconcile_now();
+    let events = attention_events(&rx);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["params"]["attention"], json!([]));
 }
 
 // ---- the dates file the CLI reads ---------------------------------------------------
@@ -917,27 +922,38 @@ fn the_live_loop_reports_daemon_trouble_when_passes_keep_failing() {
         .unwrap();
     server.start_live(
         live::LiveConfig {
-            reconcile_every: Duration::from_millis(50),
-            spool_every: Duration::from_millis(50),
+            reconcile_every: Duration::from_secs(3600),
+            spool_every: Duration::from_secs(3600),
         },
         tadpole_core::git::Git::new().scrubbed(sb.home()),
     );
     let (_conn, rx) = subscribe_attention(&server);
-    let wait = |what: &str| -> Value {
-        let until = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < until {
-            if let Some(e) = attention_events(&rx).into_iter().next() {
-                return e;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        panic!("timed out waiting for: {what}");
-    };
-    let e = wait("daemon trouble");
-    assert_eq!(e["params"]["attention"][0]["kind"], "daemon_trouble");
+    // Passes are made to happen one at a time (`reconcile_now`) until the daemon says it is in
+    // trouble. How many it takes depends on whether the startup pass ran separately, so the
+    // test counts passes, not time: it is said after the third failure, and never later than
+    // the fourth.
+    let mut said = Vec::new();
+    let mut passes = 0;
+    while said.is_empty() {
+        assert!(
+            passes < 4,
+            "no word of trouble after {passes} failed passes"
+        );
+        server.reconcile_now();
+        passes += 1;
+        said = attention_events(&rx);
+    }
+    assert_eq!(said.len(), 1, "said once: {said:?}");
+    assert_eq!(said[0]["params"]["attention"][0]["kind"], "daemon_trouble");
+    // Further failed passes do not say it again.
+    server.reconcile_now();
+    server.reconcile_now();
+    assert!(attention_events(&rx).is_empty(), "said once");
 
     sql.execute_batch("ALTER TABLE worktree_hidden RENAME TO worktree")
         .unwrap();
-    let e = wait("trouble clears");
-    assert_eq!(e["params"]["attention"], json!([]));
+    server.reconcile_now();
+    let cleared = attention_events(&rx);
+    assert_eq!(cleared.len(), 1, "{cleared:?}");
+    assert_eq!(cleared[0]["params"]["attention"], json!([]));
 }

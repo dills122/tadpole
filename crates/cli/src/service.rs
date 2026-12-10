@@ -1077,12 +1077,29 @@ mod tests {
         Paths::new(dir.to_path_buf())
     }
 
+    /// Leave a socket file that nobody answers on. macOS has no atomic close-on-exec for
+    /// sockets: a process another test thread forks between a listener's `socket()` and its
+    /// close-on-exec flag keeps the descriptor, so a dropped listener can still answer (#533).
+    /// Connect after the drop; only a refused connection counts as stale, otherwise the
+    /// file is replaced with a fresh socket (which no other fork can have inherited yet).
+    fn settle_stale_socket(path: &Path) {
+        const ATTEMPTS: usize = 100;
+        for _ in 0..ATTEMPTS {
+            drop(UnixListener::bind(path).unwrap());
+            match UnixStream::connect(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return,
+                _ => fs::remove_file(path).unwrap(),
+            }
+        }
+        panic!("no stale socket after {ATTEMPTS} tries: every listener was still held open");
+    }
+
     #[test]
     fn a_socket_nobody_listens_on_is_removed_with_a_note() {
         let _serial = serial();
         let t = tempfile::tempdir().unwrap();
         let p = paths_in(t.path());
-        drop(UnixListener::bind(&p.socket).unwrap());
+        settle_stale_socket(&p.socket);
         assert!(p.socket.exists());
         let cleaned = clean_stale(&p).unwrap();
         assert!(!p.socket.exists());

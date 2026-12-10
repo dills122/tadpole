@@ -1267,6 +1267,26 @@ impl Server {
         *lock(&self.removal.settled.0)
     }
 
+    /// Tests: block until at least `at_least` background looks have finished (see
+    /// [`Server::looks_finished`]). It waits on the worker's own signal, not a clock; the
+    /// guard only turns a lost signal into a failure that says so.
+    #[cfg(test)]
+    pub(super) fn wait_for_looks_finished(&self, at_least: u64) {
+        let (counter, wake) = &*self.removal.settled;
+        let mut seen = lock(counter);
+        while *seen < at_least {
+            let (next, out) = wake
+                .wait_timeout(seen, super::waits::HANG_GUARD)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            seen = next;
+            assert!(
+                !out.timed_out() || *seen >= at_least,
+                "only {} looks finished, waiting for {at_least}",
+                *seen
+            );
+        }
+    }
+
     pub(super) fn look_worker(&self, repo: &RepoId) -> LookWorker {
         LookWorker {
             repo: repo.as_str().to_owned(),

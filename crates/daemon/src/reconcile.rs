@@ -584,6 +584,11 @@ impl Reconciler {
             let mut due = Instant::now() + interval;
             loop {
                 let wait = due.saturating_duration_since(Instant::now());
+                // Tests: who is waiting for this round to finish (see `LoopHandle::tick`).
+                #[cfg(test)]
+                let mut waiting: Vec<mpsc::Sender<()>> = Vec::new();
+                #[cfg(test)]
+                let mut full = false;
                 let hints = match rx.recv_timeout(wait) {
                     Err(RecvTimeoutError::Timeout) => {
                         due = Instant::now() + interval;
@@ -596,17 +601,42 @@ impl Reconciler {
                             match more {
                                 Msg::Hint(h) => hints.push(h),
                                 Msg::Stop => return,
+                                #[cfg(test)]
+                                Msg::Tick(done) => {
+                                    full = true;
+                                    waiting.push(done);
+                                }
+                                #[cfg(test)]
+                                Msg::Sync(done) => waiting.push(done),
                             }
                         }
                         Some(hints)
                     }
+                    // The interval elapsing, without the wait.
+                    #[cfg(test)]
+                    Ok(Msg::Tick(done)) => {
+                        waiting.push(done);
+                        None
+                    }
+                    // Nothing queued before this is still to be done.
+                    #[cfg(test)]
+                    Ok(Msg::Sync(done)) => {
+                        let _ = done.send(());
+                        continue;
+                    }
                 };
+                #[cfg(test)]
+                let hints = if full { None } else { hints };
                 match self.pass(&reg, hints.as_deref()) {
                     Ok(report) => on_pass(&report),
                     Err(e) => {
                         eprintln!("tadpoled: reconcile: {e}");
                         on_error(&e);
                     }
+                }
+                #[cfg(test)]
+                for done in waiting {
+                    let _ = done.send(());
                 }
             }
         });
@@ -620,6 +650,13 @@ impl Reconciler {
 enum Msg {
     Hint(Hint),
     Stop,
+    /// Tests: the interval has elapsed. A full pass runs now; the sender is told when it
+    /// has ended (and its `on_pass` has run).
+    #[cfg(test)]
+    Tick(mpsc::Sender<()>),
+    /// Tests: tell the sender once every message sent before this one has been handled.
+    #[cfg(test)]
+    Sync(mpsc::Sender<()>),
 }
 
 /// Control of a running reconcile loop. Dropping it stops the loop.
@@ -632,6 +669,24 @@ impl LoopHandle {
     /// Suggest that something changed. Cheap, never blocks, never trusted.
     pub fn hint(&self, hint: Hint) {
         let _ = self.tx.send(Msg::Hint(hint));
+    }
+
+    /// Tests: make the interval elapse now, and return when that full pass is done. Hints
+    /// sent earlier are handled first or in the same pass. With a long `interval` this is
+    /// the only way the periodic pass runs, so a test needs no clock.
+    #[cfg(test)]
+    pub fn tick(&self) {
+        let (done, wait) = mpsc::channel();
+        self.tx.send(Msg::Tick(done)).expect("the loop is running");
+        wait.recv().expect("the loop ended before the pass did");
+    }
+
+    /// Tests: return when every hint sent before this call has been acted on.
+    #[cfg(test)]
+    pub fn sync(&self) {
+        let (done, wait) = mpsc::channel();
+        self.tx.send(Msg::Sync(done)).expect("the loop is running");
+        wait.recv().expect("the loop ended before it caught up");
     }
 
     /// Stop after the current pass and wait for the thread.

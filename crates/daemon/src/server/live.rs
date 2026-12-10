@@ -89,16 +89,25 @@ impl Default for LiveConfig {
     }
 }
 
+/// What the spool watcher can be told.
+enum Watch {
+    Stop,
+    /// Tests: poll the spools now, as if `spool_every` had elapsed, and tell the sender when
+    /// the poll is done.
+    #[cfg(test)]
+    Poll(mpsc::Sender<()>),
+}
+
 /// The running loop and watcher. Dropping it stops both and waits for them.
 pub(super) struct Live {
     reconcile: Arc<LoopHandle>,
-    stop: mpsc::Sender<()>,
+    stop: mpsc::Sender<Watch>,
     watcher: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Drop for Live {
     fn drop(&mut self) {
-        let _ = self.stop.send(());
+        let _ = self.stop.send(Watch::Stop);
         if let Some(join) = lock(&self.watcher).take() {
             let _ = join.join();
         }
@@ -441,18 +450,26 @@ impl Server {
             }
         }
 
-        let (stop, stopped) = mpsc::channel::<()>();
+        let (stop, stopped) = mpsc::channel::<Watch>();
         let watcher = {
             let handle = Arc::clone(&handle);
             std::thread::spawn(move || {
                 let mut reader = SpoolReader::new();
+                #[cfg(test)]
+                let mut polled: Option<mpsc::Sender<()>> = None;
                 loop {
                     for id in poll_spools(&registry, &mut reader, &observed) {
                         handle.hint(Hint::Repo(id));
                     }
+                    #[cfg(test)]
+                    if let Some(done) = polled.take() {
+                        let _ = done.send(());
+                    }
                     match stopped.recv_timeout(config.spool_every) {
                         Err(RecvTimeoutError::Timeout) => {}
-                        Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+                        Ok(Watch::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+                        #[cfg(test)]
+                        Ok(Watch::Poll(done)) => polled = Some(done),
                     }
                 }
             })
@@ -464,6 +481,27 @@ impl Server {
         };
         // A second call keeps the first; the extra loop stops as `live` drops.
         let _ = self.live.set(live);
+    }
+
+    /// Tests: the spool poll that `spool_every` would have started, now. Returns when the
+    /// poll is done and the passes its hints asked for have run, so a test that appended a
+    /// spool line needs no clock. Does nothing before `start_live`.
+    #[cfg(test)]
+    pub(super) fn spool_poll_now(&self) {
+        let Some(live) = self.live.get() else { return };
+        let (done, wait) = mpsc::channel();
+        live.stop.send(Watch::Poll(done)).expect("the watcher runs");
+        wait.recv().expect("the watcher ended before it polled");
+        live.reconcile.sync();
+    }
+
+    /// Tests: the full pass that `reconcile_every` would have started, now. Returns when it
+    /// is done and its events are published. Does nothing before `start_live`.
+    #[cfg(test)]
+    pub(super) fn reconcile_now(&self) {
+        if let Some(live) = self.live.get() {
+            live.reconcile.tick();
+        }
     }
 
     /// Suggest that `repo` changed. Cheap; a no-op until `start_live` has run.

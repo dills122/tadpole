@@ -3,6 +3,7 @@
 //! empty HOME and no global or system config. No daemon, socket outside a temp dir, or
 //! background process is started.
 
+use super::waits::{self, HANG_GUARD};
 use super::*;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -518,11 +519,6 @@ fn sync_markers_makes_the_disk_agree_with_the_registry() {
 
 // ---- worktrees ---------------------------------------------------------------
 
-/// How long a test waits for a signal it is certain to get before it calls the run hung.
-/// It is a guard against a hang, never a deadline for the behaviour: a slow machine delays
-/// the signal, it does not change what the test proves (#557, checklist 3.4).
-const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(120);
-
 /// A subscriber to the `worktrees` topic. Keep the `Conn`: dropping it ends nothing here,
 /// but the receiver is only fed while the subscription is active.
 fn subscribe_worktrees(server: &Server) -> (Conn, std::sync::mpsc::Receiver<String>) {
@@ -642,7 +638,7 @@ fn worktrees_list_never_waits_for_a_space_scan() {
             tx.send(()).unwrap();
         });
         answered
-            .recv_timeout(std::time::Duration::from_secs(10))
+            .recv_timeout(HANG_GUARD)
             .expect("other calls must not wait for the space scan");
     });
     // (4) Those calls did not start a second scan.
@@ -718,7 +714,7 @@ fn above_the_file_cap_every_worktree_shows_not_measured_and_is_not_rescanned() {
     });
     ok(&server, "worktrees.list", json!({"repo_id": id}));
     // The scan has finished when it has announced its (first) result.
-    rx.recv_timeout(std::time::Duration::from_secs(10))
+    rx.recv_timeout(HANG_GUARD)
         .expect("the scan announces its result");
     for _ in 0..3 {
         let list = ok(&server, "worktrees.list", json!({"repo_id": id}));
@@ -765,7 +761,7 @@ fn slow_idle() -> (SlowIdle, RemovalEnv) {
         release_rx
             .lock()
             .unwrap()
-            .recv_timeout(std::time::Duration::from_secs(10))
+            .recv_timeout(HANG_GUARD)
             .expect("the test should release the look");
         r.fetch_sub(1, Ordering::SeqCst);
         tadpole_core::clone::idle::Idle::Yes
@@ -812,7 +808,7 @@ fn worktrees_list_and_repos_list_never_wait_for_a_slow_look() {
     );
     server.activate(&sub);
     slow.entered
-        .recv_timeout(std::time::Duration::from_secs(10))
+        .recv_timeout(HANG_GUARD)
         .expect("a look should have started");
 
     // The look is blocked. Every call answers anyway, from what is known: the cheap fields
@@ -834,16 +830,15 @@ fn worktrees_list_and_repos_list_never_wait_for_a_slow_look() {
             tx.send(()).unwrap();
         });
         answered
-            .recv_timeout(std::time::Duration::from_secs(10))
+            .recv_timeout(HANG_GUARD)
             .expect("calls must not wait for a look");
     });
     // One look at a time, and none started twice by the repeated calls.
     assert_eq!(slow.peak.load(std::sync::atomic::Ordering::SeqCst), 1);
 
-    // Let the looks through (one per worktree that needs the probe); the rows fill in.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    // Let the looks through (one per worktree that needs the probe); the rows fill in. Each
+    // round lets one look end and waits for the worker to say it did, not for a clock.
     let linked = loop {
-        let _ = slow.release.send(());
         let list = ok(&server, "worktrees.list", json!({"repo_id": id}));
         let rows = list["worktrees"].as_array().unwrap();
         let linked = rows.iter().find(|w| w["path"] == s(&wt)).unwrap().clone();
@@ -851,29 +846,30 @@ fn worktrees_list_and_repos_list_never_wait_for_a_slow_look() {
         if rows.iter().all(|w| w["local_changes"]["state"] == "clean") {
             break linked;
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "never filled in: {linked}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        let finished = server.looks_finished();
+        let _ = slow.release.send(());
+        server.wait_for_looks_finished(finished + 1);
     };
     assert_eq!(linked["merge"]["state"], "included");
     assert_eq!(slow.peak.load(std::sync::atomic::Ordering::SeqCst), 1);
     // Subscribers were told: a worktree event for the fields the look decides, and the
     // repository row (whose counts come from the same looks).
-    let events: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
-        .map(|l| serde_json::from_str::<Value>(&l).unwrap())
-        .collect();
+    // A look is counted finished just before it announces its change, so wait for the
+    // announcements themselves rather than read what has arrived so far.
+    let is_wt_event = |e: &Value| {
+        e["method"] == "events.worktreeChanged"
+            && e["params"]["worktree_id"] == linked["id"]
+            && e["params"]["fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("cleanup"))
+    };
+    let events = waits::collect_until(&rx, "the look's announcements", |seen| {
+        seen.iter().any(is_wt_event) && seen.iter().any(|e| e["method"] == "events.repoChanged")
+    });
     let wt_event = events
         .iter()
-        .find(|e| {
-            e["method"] == "events.worktreeChanged"
-                && e["params"]["worktree_id"] == linked["id"]
-                && e["params"]["fields"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!("cleanup"))
-        })
+        .find(|e| is_wt_event(e))
         .unwrap_or_else(|| panic!("no worktreeChanged: {events:?}"));
     assert_eq!(wt_event["params"]["change"], "updated");
     assert_eq!(
@@ -903,7 +899,7 @@ fn cleanup_candidates_never_waits_for_a_slow_look() {
         .unwrap()
         .to_owned();
     slow.entered
-        .recv_timeout(std::time::Duration::from_secs(10))
+        .recv_timeout(HANG_GUARD)
         .expect("a look should have started");
 
     // The look is blocked; the cleanup list still answers at once, with the row shown as
@@ -917,7 +913,7 @@ fn cleanup_candidates_never_waits_for_a_slow_look() {
                 .unwrap();
         });
         answered
-            .recv_timeout(std::time::Duration::from_secs(10))
+            .recv_timeout(HANG_GUARD)
             .expect("cleanup.candidates must not wait for a look")
     });
     let rows = c["candidates"].as_array().unwrap();
@@ -931,15 +927,14 @@ fn cleanup_candidates_never_waits_for_a_slow_look() {
     );
 
     // Let the look through: the same call then shows what it found.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
-        let _ = slow.release.send(());
         let c = ok(&server, "cleanup.candidates", json!({"repo_id": id}));
         if c["candidates"][0]["worktree"]["cleanup"]["reasons"] != json!(["unavailable"]) {
             break;
         }
-        assert!(std::time::Instant::now() < deadline, "never filled in: {c}");
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        let finished = server.looks_finished();
+        let _ = slow.release.send(());
+        server.wait_for_looks_finished(finished + 1);
     }
 }
 
@@ -971,19 +966,23 @@ fn a_look_that_fails_drops_the_old_look_and_says_so() {
             .unwrap()
             .clone()
     };
-    // Let the first looks through.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    // Let the first looks through, and settle: every worktree looked at means no worker look
+    // is still to come, so the next one is the failure's.
     let before = loop {
-        let _ = slow.release.send(());
         let r = row(&server);
-        if r["local_changes"]["state"] == "clean" {
+        let all = ok(&server, "worktrees.list", json!({"repo_id": id}));
+        if all["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["local_changes"]["state"] == "clean")
+        {
             break r;
         }
-        assert!(std::time::Instant::now() < deadline, "never looked: {r}");
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        let finished = server.looks_finished();
+        let _ = slow.release.send(());
+        server.wait_for_looks_finished(finished + 1);
     };
-    // Settled: every worker look is done, so the next one is the failure's.
-    std::thread::sleep(std::time::Duration::from_millis(200));
     let (conn, rx) = server.connect();
     let sub = server.handle_line(
         &conn,
@@ -1028,39 +1027,54 @@ fn a_look_that_fails_drops_the_old_look_and_says_so() {
     );
     assert!(events.iter().any(|e| e["method"] == "events.repoChanged"));
     // Recovery: the look queued by that list now succeeds, and the row is back.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
-        let _ = slow.release.send(());
         let r = row(&server);
         if r["local_changes"]["state"] == "clean" {
             break;
         }
-        assert!(std::time::Instant::now() < deadline, "never recovered: {r}");
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        let finished = server.looks_finished();
+        let _ = slow.release.send(());
+        server.wait_for_looks_finished(finished + 1);
     }
 }
 
-/// An idle probe that blocks (until released) for worktrees whose path has a component
-/// starting with `slow`, and answers at once for all others.
-fn idle_blocking_only_for_slow() -> (std::sync::mpsc::Sender<()>, RemovalEnv) {
+/// What a test holds of [`idle_blocking_only_for_slow`].
+struct SlowRepo {
+    /// Let one blocked probe through.
+    release: std::sync::mpsc::Sender<()>,
+    /// A probe has blocked (one message per blocked probe).
+    entered: std::sync::mpsc::Receiver<()>,
+    /// The probe blocks only while this is set, so a test can enroll before it blocks.
+    armed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// An idle probe that, once `armed`, blocks (until released) for worktrees whose path has a
+/// component starting with `slow`, and answers at once for all others.
+fn idle_blocking_only_for_slow() -> (SlowRepo, RemovalEnv) {
+    use std::sync::atomic::{AtomicBool, Ordering};
     let (release, release_rx) = std::sync::mpsc::channel::<()>();
-    let release_rx = Mutex::new(release_rx);
+    let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
+    let (release_rx, entered_tx) = (Mutex::new(release_rx), Mutex::new(entered_tx));
+    let armed = Arc::new(AtomicBool::new(false));
+    let on = armed.clone();
     let idle = move |p: &Path, _: std::time::Duration, _: tadpole_core::clone::idle::IdlePolicy| {
         let slow = p.components().any(|c| {
             c.as_os_str()
                 .to_str()
                 .is_some_and(|c| c.starts_with("slow"))
         });
-        if slow {
-            let _ = release_rx
-                .lock()
-                .unwrap()
-                .recv_timeout(std::time::Duration::from_secs(15));
+        if slow && on.load(Ordering::SeqCst) {
+            let _ = entered_tx.lock().unwrap().send(());
+            let _ = release_rx.lock().unwrap().recv_timeout(HANG_GUARD);
         }
         tadpole_core::clone::idle::Idle::Yes
     };
     (
-        release,
+        SlowRepo {
+            release,
+            entered,
+            armed,
+        },
         RemovalEnv {
             git_home: None,
             idle: Some(Arc::new(idle)),
@@ -1073,23 +1087,33 @@ fn idle_blocking_only_for_slow() -> (std::sync::mpsc::Sender<()>, RemovalEnv) {
 #[test]
 fn a_slow_list_does_not_hold_up_a_cheap_call_on_the_same_connection() {
     use std::io::{BufRead, BufReader, Write};
+    use std::sync::atomic::Ordering;
     let sb = Sandbox::new();
-    let (release, mut env) = idle_blocking_only_for_slow();
+    let (slow_repo, mut env) = idle_blocking_only_for_slow();
     env.git_home = Some(sb.root.join("home"));
-    let wait = std::time::Duration::from_secs(8);
-    let server = Arc::new(sb.server().with_removal_env(env).with_look_wait(wait));
+    // A call that waits for a look waits until it ends, however long that takes: the wait is
+    // a hang guard here, so a slow machine cannot make the list give up early.
+    let server = Arc::new(sb.server().with_removal_env(env).with_look_wait(HANG_GUARD));
     let slow = sb.repo("slow");
+    let id = ok(&server, "repos.enroll", json!({"path": s(&slow)}))["repo"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A worktree the daemon has not looked at yet, and a probe that now blocks on it: the
+    // list has to wait for that look, and the look waits for this test.
     sb.linked(&slow, "wts/slow-x", "sx");
-    ok(&server, "repos.enroll", json!({"path": s(&slow)}));
+    let hint = [crate::reconcile::Hint::Repo(RepoId::new(id))];
+    crate::reconcile::Reconciler::new(sb.git())
+        .pass(&server.registry, Some(&hint))
+        .unwrap();
+    slow_repo.armed.store(true, Ordering::SeqCst);
 
     let socket = sb.root.join("run/c.sock");
     let listener = bind(&socket).unwrap();
     let serving = Arc::clone(&server);
     std::thread::spawn(move || serving.serve(listener));
     let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
-    stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-        .unwrap();
+    stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
 
     for (id, method) in [
@@ -1099,13 +1123,19 @@ fn a_slow_list_does_not_hold_up_a_cheap_call_on_the_same_connection() {
     ] {
         writeln!(stream, "{}", req(id, method, json!({}))).unwrap();
     }
+    // The list is stuck in a look that only this test can end, so the two replies that
+    // follow are answered while it is (nothing else could end the wait).
+    slow_repo
+        .entered
+        .recv_timeout(HANG_GUARD)
+        .expect("the list should reach a blocked look");
     let mut order = Vec::new();
     let mut line = String::new();
     for _ in 0..2 {
         line.clear();
         reader
             .read_line(&mut line)
-            .expect("a reply before the timeout");
+            .expect("a reply while the list is blocked");
         let v: Value = serde_json::from_str(&line).unwrap();
         order.push(v["id"].as_i64().unwrap());
     }
@@ -1116,7 +1146,7 @@ fn a_slow_list_does_not_hold_up_a_cheap_call_on_the_same_connection() {
         "settings.get and diagnostics.status came first"
     );
     for _ in 0..40 {
-        let _ = release.send(());
+        let _ = slow_repo.release.send(());
     }
     line.clear();
     reader.read_line(&mut line).expect("the list reply");
@@ -1126,47 +1156,51 @@ fn a_slow_list_does_not_hold_up_a_cheap_call_on_the_same_connection() {
 
 #[test]
 fn a_blocked_look_in_one_repository_does_not_hold_up_another() {
+    use std::sync::atomic::Ordering;
     let sb = Sandbox::new();
-    let (release, mut env) = idle_blocking_only_for_slow();
+    let (slow_repo, mut env) = idle_blocking_only_for_slow();
     env.git_home = Some(sb.root.join("home"));
-    // Long enough for a cheap look to finish; a call queued behind a blocked look returns
-    // at this wait with the row unlooked, which the assertions below catch.
-    let wait = std::time::Duration::from_secs(5);
-    let server = sb.server().with_removal_env(env).with_look_wait(wait);
+    // No call waits for a look here: the question is whether the quick repository's looks
+    // get made while the slow one's is blocked, and the test waits for them by signal.
+    let server = sb
+        .server()
+        .with_removal_env(env)
+        .with_look_wait(std::time::Duration::ZERO);
+    slow_repo.armed.store(true, Ordering::SeqCst);
     let slow = sb.repo("slow");
     sb.linked(&slow, "wts/slow-x", "sx");
     let quick = sb.repo("quick");
     let quick_wt = sb.linked(&quick, "wts/quick-x", "qx");
     // The slow repository's looks start first and block.
     ok(&server, "repos.enroll", json!({"path": s(&slow)}));
+    slow_repo
+        .entered
+        .recv_timeout(HANG_GUARD)
+        .expect("the slow repository's look should block");
     let quick_id = ok(&server, "repos.enroll", json!({"path": s(&quick)}))["repo"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
     // The other repository's rows are complete although the slow one's look is still
-    // blocked: no queueing behind an unrelated job.
-    // On its own thread with a ceiling. Queued behind the blocked look, the call would come
-    // back only at the look wait (5 s) with the row "not looked at", and the `clean` check
-    // below would fail; the ceiling only turns a hang into a failure.
-    let (tx, answered) = std::sync::mpsc::channel();
-    let list = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            tx.send(ok(&server, "worktrees.list", json!({"repo_id": quick_id})))
-                .unwrap();
-        });
-        answered
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("waited behind the slow repository")
-    });
-    let row = list["worktrees"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|w| w["path"] == s(&quick_wt))
-        .unwrap();
+    // blocked: no queueing behind an unrelated job. Each round waits for one more look to
+    // finish; the blocked one cannot, so the ones that do are the quick repository's.
+    let row = loop {
+        let list = ok(&server, "worktrees.list", json!({"repo_id": quick_id}));
+        let row = list["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["path"] == s(&quick_wt))
+            .unwrap()
+            .clone();
+        if row["local_changes"]["state"] == "clean" {
+            break row;
+        }
+        server.wait_for_looks_finished(server.looks_finished() + 1);
+    };
     assert_eq!(row["local_changes"]["state"], "clean", "{row}");
     for _ in 0..10 {
-        let _ = release.send(());
+        let _ = slow_repo.release.send(());
     }
 }
 
