@@ -45,28 +45,33 @@ GOODPUB="$(tr -d '\n' <"$SB/good.pub")"
 printf '%s\n' "$GOODPUB" >"$T/scripts/sparkle-public-key.txt"
 
 # The signing job's final folder: Tadpole.app (with the public key in its Info.plist) and the image holding it.
-SIGNED="$SB/runner/signed"; mkdir -p "$SIGNED/src/Tadpole.app/Contents/MacOS" "$SB/runner/out"
-cat >"$SIGNED/src/Tadpole.app/Contents/Info.plist" <<PL
+make_signed() { # make_signed <version> <folder>
+    local v="$2" ver="$1"
+    mkdir -p "$v/src/Tadpole.app/Contents/MacOS"
+    cat >"$v/src/Tadpole.app/Contents/Info.plist" <<PL
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>test.tadpole</string><key>CFBundleName</key><string>Tadpole</string><key>CFBundleExecutable</key><string>x</string><key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>$VER</string><key>CFBundleVersion</key><string>4242</string><key>LSMinimumSystemVersion</key><string>14.0</string><key>SUPublicEDKey</key><string>$GOODPUB</string></dict></plist>
+<key>CFBundleShortVersionString</key><string>$ver</string><key>CFBundleVersion</key><string>4242</string><key>LSMinimumSystemVersion</key><string>14.0</string><key>SUPublicEDKey</key><string>$GOODPUB</string></dict></plist>
 PL
-printf '#!/bin/sh\n' >"$SIGNED/src/Tadpole.app/Contents/MacOS/x"; chmod +x "$SIGNED/src/Tadpole.app/Contents/MacOS/x"
-hdiutil create -quiet -srcfolder "$SIGNED/src" -volname Tadpole -format UDZO "$SIGNED/$DMG" || { echo "hdiutil failed" >&2; exit 2; }
-cp -R "$SIGNED/src/Tadpole.app" "$SIGNED/Tadpole.app"
-( cd "$SIGNED" && shasum -a 256 "$DMG" > SHA256SUMS )
+    printf '#!/bin/sh\n' >"$v/src/Tadpole.app/Contents/MacOS/x"; chmod +x "$v/src/Tadpole.app/Contents/MacOS/x"
+    hdiutil create -quiet -srcfolder "$v/src" -volname Tadpole -format UDZO "$v/Tadpole-$ver.dmg" || { echo "hdiutil failed" >&2; exit 2; }
+    cp -R "$v/src/Tadpole.app" "$v/Tadpole.app"
+    ( cd "$v" && shasum -a 256 "Tadpole-$ver.dmg" > SHA256SUMS )
+}
+SIGNED="$SB/runner/signed"; mkdir -p "$SB/runner/out"
+make_signed "$VER" "$SIGNED"
 
 # The sign job's Sparkle step, taken out of the workflow text and run as it is.
 STEP="$SB/step.sh"
 ruby -ryaml -e '
   wf = YAML.load_file(ARGV[0]); s = wf["jobs"]["sign"]["steps"].find { |x| x["id"] == "sparkle" } or abort("no sparkle step")
   File.write(ARGV[1], s["run"]) ' "$ROOT/.github/workflows/release.yml" "$STEP" || { bad "the Sparkle step is not in release.yml"; exit 1; }
-run_step() { # run_step <key file or ""> <runner temp>: prints nothing the key could be in; leaves the files in <runner temp>/sparkle
-    local keyfile="$1" rt="$2" key=""
+run_step() { # run_step <key file or ""> <runner temp> [version tag signed-folder]: prints nothing the key could be in; leaves the files in <runner temp>/sparkle
+    local keyfile="$1" rt="$2" key="" ver="${3:-$VER}" tag="${4:-$TAG}" src="${5:-$SIGNED}"
     [ -n "$keyfile" ] && key="$(cat "$keyfile")"
-    mkdir -p "$rt"; rm -rf "$rt/signed"; cp -R "$SIGNED" "$rt/signed"; : >"$rt/gh_out"
+    mkdir -p "$rt"; rm -rf "$rt/signed"; cp -R "$src" "$rt/signed"; : >"$rt/gh_out"
     ( cd "$T" && env -i PATH="$PATH" HOME="$HOME" TADPOLE_SPARKLE_BIN="$SP" RUNNER_TEMP="$rt" GITHUB_OUTPUT="$rt/gh_out" \
-        VERSION="$VER" GITHUB_REF_NAME="$TAG" SPARKLE_ED25519_PRIVATE_KEY="$key" bash "$STEP" ) >"$rt/step.log" 2>&1
+        VERSION="$ver" GITHUB_REF_NAME="$tag" SPARKLE_ED25519_PRIVATE_KEY="$key" bash "$STEP" ) >"$rt/step.log" 2>&1
 }
 
 # --- the step ---------------------------------------------------------------------------------------------
@@ -113,6 +118,24 @@ sed -i.bak "s#$old#$sig2#" "$SB/m/appcast.xml"; printf '%s\n' "$sig2" >"$SB/m/$D
 expect "a signature from a key that is not the app's is refused" "$SB/m" 2 "does NOT verify against the public key"
 mut; printf 'PLACEHOLDER\n' >"$T/scripts/sparkle-public-key.txt"; expect "the placeholder public key is refused" "$SB/m" 2 "placeholder"; printf '%s\n' "$GOODPUB" >"$T/scripts/sparkle-public-key.txt"
 expect "a tag that is not a version is refused" "$SB/pub" 2 "not a version tag" "release-1"
+# More tags that are NOT release tags: each must still be refused by the tag-shape check, before any file is read.
+for bad_tag in v0.1.0-alpha.2-rc v0.1.0-alpha.2-rc1-x v0.1.0-alpha.2- v0.1.0-alpha.2-rcx 0.1.0-alpha.2-rc1 v0.1.0-alpha.2-rc1/../x 'v0.1.0-alpha.2-rc1 ' v0.1.0-alpha.2--rc1 v0.1-alpha.2-rc1; do
+    expect "the tag '$bad_tag' is refused" "$SB/pub" 2 "not a version tag" "$bad_tag"
+done
+
+# --- the rehearsal tag (v<version>-rc<N>): passes `check` (the draft path), never reaches the live feed -----------------
+# A real rehearsal of the sign job's Sparkle step on an image whose version is the rc version, so the appcast names it.
+RCTAG=v0.1.0-alpha.9-rc1; RCVER=0.1.0-alpha.9-rc1; RCDMG="Tadpole-$RCVER.dmg"
+RCSIGNED="$SB/runner/signed-rc"; make_signed "$RCVER" "$RCSIGNED"
+R5="$SB/r5"
+if run_step "$SB/good.key" "$R5" "$RCVER" "$RCTAG" "$RCSIGNED" && grep -q '^made=true$' "$R5/gh_out" && [ -f "$R5/sparkle/appcast.xml" ]; then
+    ok "the Sparkle step signs a rehearsal (-rc) image and writes its appcast"
+else bad "the Sparkle step on an rc tag"; sed 's/^/     /' "$R5/step.log" >&2; fi
+mkdir -p "$SB/rcpub"; cp "$R5/sparkle/"* "$SB/rcpub/" 2>/dev/null; cp "$RCSIGNED/$RCDMG" "$RCSIGNED/SHA256SUMS" "$SB/rcpub/" 2>/dev/null
+expect "check passes for the rehearsal tag $RCTAG (the draft path)" "$SB/rcpub" 0 "update signature verifies against the committed public key" "$RCTAG"
+expect "check on the rehearsal files still needs the right tag (the real alpha tag does not match them)" "$SB/rcpub" 2 "is missing" "$TAG"
+mkdir -p "$SB/rcbad"; cp "$SB/rcpub/"* "$SB/rcbad/"; printf 'x' >>"$SB/rcbad/$RCDMG"
+expect "a changed rehearsal image is refused like any other" "$SB/rcbad" 2 "not the one in SHA256SUMS" "$RCTAG"
 
 # --- appcast-ci.sh commit, with a fake gh -----------------------------------------------------------------
 FAKE="$SB/fakebin"; mkdir -p "$FAKE"
@@ -155,6 +178,22 @@ if [ "$rc" = 0 ] && [ -e "$FAKE_BODY" ] && ! printf '%s' "$out" | grep -q -i 'un
 site_json ""; out="$(FAKE_PUT_RC=1 commit)"; rc=$?
 if [ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'refused the commit'; then ok "commit: GitHub refusing the commit is reported"; else bad "refused put"; printf '%s\n' "$out" | sed 's/^/     /' >&2; fi
 if grep -q -E 'main|--force|-f ' "$FAKE_LOG"; then bad "the commit touched main or forced something"; else ok "the commit names only the site branch and never forces"; fi
+# --- a rehearsal tag never reaches the live appcast ------------------------------------------------------------------
+rc_commit() { rm -f "$FAKE_LOG" "$FAKE_BODY"; PATH="$FAKE:$PATH" "$T/scripts/appcast-ci.sh" commit --dir "$SB/rcpub" --tag "$1" --repo o/r "${@:2}" 2>&1; }
+for t in "$RCTAG" v0.1.0-rc1 v1.0.0-beta.2-rc12; do
+    site_json ""; out="$(rc_commit "$t")"; rc=$?
+    if [ "$rc" = 2 ] && [ ! -e "$FAKE_BODY" ] && [ ! -e "$FAKE_LOG" ] && printf '%s' "$out" | grep -q 'rehearsal' && printf '%s' "$out" | grep -q 'never goes into the live appcast'; then
+        ok "commit: the rehearsal tag $t is refused, says so, and GitHub is not even asked"
+    else bad "commit of the rehearsal tag $t (exit $rc)"; printf '%s\n' "$out" | sed 's/^/     /' >&2; fi
+done
+site_json ""; out="$(rc_commit "$RCTAG" --dry-run)"; rc=$?
+if [ "$rc" = 2 ] && printf '%s' "$out" | grep -q 'rehearsal'; then ok "commit --dry-run refuses a rehearsal tag too"; else bad "dry run of a rehearsal tag (exit $rc)"; printf '%s\n' "$out" | sed 's/^/     /' >&2; fi
+# the same rc files CAN be checked (so the refusal above is the rehearsal rule, not a failed check)
+expect "the refused rehearsal files are valid: check passes on them" "$SB/rcpub" 0 "verifies against the committed public key" "$RCTAG"
+# the real alpha tag is not taken for a rehearsal (its dry run still goes through)
+site_json ""; out="$(commit --dry-run)"; rc=$?
+if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'Nothing was committed'; then ok "commit: a real alpha tag is not taken for a rehearsal"; else bad "real tag after the rehearsal rule"; printf '%s\n' "$out" | sed 's/^/     /' >&2; fi
+
 mut; printf 'x' >>"$SB/pub/$DMG"; site_json ""; out="$(commit)"; rc=$?
 if [ "$rc" = 2 ] && [ ! -e "$FAKE_BODY" ]; then ok "commit: a failed check commits nothing"; else bad "commit after a failed check"; fi
 
