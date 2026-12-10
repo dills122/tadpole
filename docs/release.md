@@ -1,16 +1,19 @@
 # Releasing Tadpole
 
-2026-12-09 · how a Tadpole release is built, checked and published · the design is [install and setup, section 7](design/install-and-setup.md#7-release-pipeline); the owner's one-time Apple and GitHub setup is the [owner signing checklist](release/owner-signing-checklist.md); the ordered release-day commands for the second alpha are in the [alpha.2 release-day checklist](release/alpha2-checklist.md). Evidence labels as in the [swarm charter](swarm-charter.md): [measured], [inferred], [unverified].
+2026-12-10 · how a Tadpole release is built, checked and published · the design is [install and setup, section 7](design/install-and-setup.md#7-release-pipeline); the owner's one-time Apple and GitHub setup is the [owner signing checklist](release/owner-signing-checklist.md); the ordered release-day steps for the second alpha are in the [alpha.2 release-day checklist](release/alpha2-checklist.md). Evidence labels as in the [swarm charter](swarm-charter.md): [measured], [inferred], [unverified].
 
-**The rule (owner decision 7): signed from day one.** A release is published only as a signed, notarized disk image. **The easy way to sign is on your own Mac** with one script and your own keychain ([Sign on your own Mac](#sign-on-your-own-mac)); it needs no GitHub secret. The GitHub workflow can also sign and notarize, but only when the owner has added the signing secrets behind the approval gate described in section 2, which is now an optional, later route. An unsigned image is a build for the owner's own testing; nothing publishes it. No certificate, key or password is ever stored in this repository; only the secret **names** appear here.
+**The rule (owner decision 7): signed from day one. The path (owner decision X5, 2026-12-10, [brief](brief.md#2026-12-09-and-2026-12-10-owner-answers)): real releases are built, signed and notarized by GitHub Actions, not on the owner's Mac and not by hand.** [Release in CI](#release-in-ci-the-path) is the path. `scripts/release-local.sh` ([Sign on your own Mac](#sign-on-your-own-mac)) is now a **fallback** and a dev tool: use it if Actions is down or a secret is missing, or to rehearse. A release is published only as a signed, notarized disk image; an unsigned image is a build for the owner's own testing and nothing publishes it. No certificate, key or password is ever stored in this repository; only the secret **names** appear here. **Not yet run for real:** no tag run of the Release workflow has happened; see [section 6](#6-what-is-and-is-not-verified).
 
 ## What is where
 
 | Piece | What it does |
 |---|---|
-| `.github/workflows/release.yml` | The release workflow: tag to build, optional sign and notarize, disk image, checksums, **draft** pre-release |
-| `scripts/release-local.sh` | **The sign-on-my-Mac route**: one command that checks what it needs, then builds, signs, notarizes, staples, checksums and checks a release on your own Mac and leaves it in `dist/`; with `--publish-draft` it also makes a **draft** pre-release (see [Sign on your own Mac](#sign-on-your-own-mac)). It calls the scripts below; it does not repeat them |
-| `scripts/publish-appcast.sh` | Puts the signed `appcast.xml` on the `site` branch (never `main`) that Cloudflare Pages serves at `https://tadpole.shrimpworks.dev/`; run through `scripts/release-local.sh --publish-appcast`, after the release is public. Refuses unless the release is published, its image is the signed one, both signatures verify and the site has no newer build |
+| `.github/workflows/release.yml` | **The release workflow**: tag to `verify`, `build`, `sign` (environment `release`: sign, notarize, staple, checksums, the update signature), `attest` (build provenance of the final files), `publish` (**draft** pre-release). A manual run builds only an unsigned image |
+| `.github/workflows/appcast.yml`, `scripts/appcast-ci.sh` | The update feed, after the owner publishes the draft: re-checks the published image against `SHA256SUMS`, its attestation and the signing job's record, then commits the signed `appcast.xml` to the `site` branch (see [The update feed](#the-update-feed-after-you-publish)) |
+| `scripts/set-release-secrets.sh`, `set-p8.sh`, `set-p12.sh`, `set-sparkle-key.sh` | The owner's one-time secret scripts (values only through pipes into `gh secret set`, never printed). `set-sparkle-key.sh` is separate and only after the owner confirms the key may live in GitHub |
+| `scripts/test-release-workflow.sh`, `test-release-appcast.sh`, `test-set-release-secrets.sh` | Their tests: the workflow rules and 13 mutated copies; the Sparkle step and `appcast-ci.sh` with a throwaway key; the secret scripts with a fake `gh` and canary values |
+| `scripts/release-local.sh` | **The fallback and dev tool (sign on my Mac)**: one command that checks what it needs, then builds, signs, notarizes, staples, checksums and checks a release on your own Mac and leaves it in `dist/`; with `--publish-draft` it also makes a **draft** pre-release (see [Sign on your own Mac](#sign-on-your-own-mac)). It calls the scripts below; it does not repeat them |
+| `scripts/publish-appcast.sh` | Puts the signed `appcast.xml` on the `site` branch (never `main`) that Cloudflare Pages serves at `https://tadpole.shrimpworks.dev/`; run through `scripts/release-local.sh --publish-appcast`, after the release is public (the fallback route; CI uses `scripts/appcast-ci.sh`). Refuses unless the release is published, its image is the signed one, both signatures verify and the site has no newer build |
 | `scripts/sparkle-keygen.sh`, `scripts/sparkle-public-key.txt`, `scripts/lib-sparkle.sh` | The update key: made once into your login keychain (`--write` puts only the public half in the text file, which is committed), and the one place that names the feed address, the pinned Sparkle version and the `site` branch |
 | `scripts/set-version.sh` | One version for every program, from the tag (`v0.1.0-alpha.1` gives `0.1.0-alpha.1`); off a tag the text is `0.1.0-alpha.1+<short hash>` |
 | `scripts/make-app-bundle.sh` | Builds `Tadpole.app`; `--helpers` adds `tadpole`, `tadpoled` and the shim (as `tadpole-git-shim`) under `Contents/Helpers`; `--identity` signs for distribution (programs first, then the app, hardened runtime, no `--deep`) |
@@ -20,9 +23,63 @@
 | `scripts/make-sbom.sh` | Writes `tadpole-<version>.sbom.cdx.json`, a CycloneDX 1.5 bill of materials: the three programs and every crate they link, with the versions and SHA-256 checksums from `Cargo.lock`. Offline; fails if the Swift app ever gains a package. The workflow runs it after the build, checksums it in `SHA256SUMS` and attaches it to the release |
 | `scripts/verify-release.sh` | Checks a finished image: checksum, mount, layout, versions, signatures, Developer ID checks when signed, then the alpha smoke test on the programs inside |
 
+## Release in CI (the path)
+
+2026-12-10 · owner decision X5. What the owner does once, then per release. **Nothing here has been run on a tag yet**; the unsigned part ran once on a branch ([section 6](#6-what-is-and-is-not-verified)). Do the one-time setup before the first tag.
+
+### One-time setup (owner)
+
+1. **Make the environment `release`** (clicks; the screen wording is [unverified]): GitHub, repository **Settings**, **Environments**, **New environment**, name `release`, tick **Required reviewers** and add yourself, save; then **Deployment branches and tags**, **Selected branches and tags**, add a rule of type **Tag** with pattern `v*`. Add a **tag ruleset** too (Settings, Rules, Rulesets, target tags, pattern `v*`, only you may create them): the approval is only as good as who can push a tag. (Or let `scripts/set-release-secrets.sh --create-environment` make the environment with one documented call, "Create or update an environment"; it is not read-only, so nothing makes it unless you ask.)
+2. **Set the six Apple secrets**: `bash scripts/set-release-secrets.sh` (it asks for the Key ID, Issuer ID, the `.p8` and `.p12` paths and the `.p12` password at hidden prompts), or `scripts/set-p8.sh` and `scripts/set-p12.sh`. Run each with `--dry-run` first: it checks the files and sets nothing. The scripts never print a value or put one on a command line. Delete the `.p8` and `.p12` afterwards.
+3. **Update key, only after you confirm** (**PENDING**: owner answer 2 of 2026-12-09 said the key never leaves your keychain; X5 asked for CI-signed updates, and your yes on putting the key in GitHub is not recorded yet, [brief](brief.md#2026-12-09-and-2026-12-10-owner-answers)): `bash scripts/set-sparkle-key.sh` sets the one secret `SPARKLE_ED25519_PRIVATE_KEY` in `release`. **Without it a release is still built, signed and notarized, but gets no update feed entry**, and a re-run would sign a different image, so set it **before** the tag or accept no feed for that release. If you say no, the feed for a CI image is made on your Mac by hand ([If the update key stays in your keychain](#if-the-update-key-stays-in-your-keychain)) [unverified].
+4. **The update public key committed and the site live**: [alpha.2 checklist](release/alpha2-checklist.md), steps 2.1 to 2.3 (a real key in `scripts/sparkle-public-key.txt`, the `site` branch served by Cloudflare Pages). The workflow refuses a tag while the key is still the placeholder.
+
+Time, honestly [unverified; never timed on the owner's Mac]: roughly 20 to 40 minutes the first time, most of it finding the values (Key ID, Issuer ID, the `.p12` export) rather than the scripts, which take about 2 minutes each.
+
+### Per release
+
+1. **Merge the release changes; CI on `main` is green** (both the `check` verdict and the macOS `rust` and `swift` jobs: the `verify` job refuses a tag whose macOS jobs were starved or cancelled).
+2. **Push the tag on `main`**: `git tag v0.1.0-alpha.2 && git push origin v0.1.0-alpha.2` (your own step; no signing happens on your Mac; tag signing with the GPG key is your choice, [alpha.2 checklist 3.2](release/alpha2-checklist.md)).
+3. **Approve the run**: Actions, the Release run, `sign` waits, **Review deployments**, check the ref is your tag and the commit is the one you merged, **Approve**. `verify` and `build` need no click.
+4. **Wait.** `sign` signs, notarizes (two waits for Apple, usually minutes) and staples; `attest` records where the files were built; `publish` makes a **draft** pre-release. Nothing is public and the update feed has not changed.
+5. **Check the draft** (Releases, the draft): `gh release download v0.1.0-alpha.2 --dir /tmp/rel && cd /tmp/rel && shasum -a 256 -c SHA256SUMS && gh attestation verify Tadpole-0.1.0-alpha.2.dmg --repo dills122/tadpole` (the notes carry the same line) [unverified: whether `gh release download` works on a draft]. Put the real notes on it ([alpha.2 checklist 5.1](release/alpha2-checklist.md)).
+6. **Click Publish release** (keep **Set as a pre-release** ticked). That click is the only thing that makes it public.
+7. **The `Appcast` workflow starts by itself** when you publish. Check its run is green and the feed changed: `curl -s https://tadpole.shrimpworks.dev/appcast.xml | grep -c '<item>'` prints `1` after a minute or so.
+
+### The jobs, in order
+
+| Job | Runs | Reads | Writes |
+|---|---|---|---|
+| `verify` (ubuntu) | every run | check runs of the tagged commit; the committed update public key | nothing |
+| `build` (macOS) | every run | nothing secret | the unsigned image artifact; on a tag the compiled programs for `sign`. It also **rehearses** the signing job's first step on those files on every run, ad hoc, so a manual run proves the handoff is complete |
+| `sign` (macOS, environment `release`, waits for you) | tags only | the six Apple secrets, and `SPARKLE_ED25519_PRIVATE_KEY` if you set it | the signed, notarized, stapled image, `SHA256SUMS`, the SBOM, the notes; the update signature and signed `appcast.xml` as the artifact `sparkle-appcast` (30 days) |
+| `attest` (ubuntu) | tags only | the files `sign` kept | a build provenance attestation of the image, `SHA256SUMS` and the SBOM. Holds `id-token: write` and `attestations: write` and nothing else; no environment, no secret |
+| `publish` (ubuntu) | tags only, after `attest` | the files `sign` kept | a **draft** pre-release (`contents: write`, this job only) |
+| `Appcast` / `appcast` (ubuntu, own workflow) | when you publish the release | the published files, the attestation, the artifact | one commit of `appcast.xml` to `site` (`contents: write`, this job only) |
+
+What `sign` does is what `scripts/release-local.sh` does, step for step: the same scripts (`make-app-bundle.sh` with the hardened runtime and secure timestamp, `notarize.sh` on the app, `make-dmg.sh`, `notarize.sh` on the image, `verify-release.sh` with the Developer ID checks, which also run `stapler validate` and `spctl` on both), `SHA256SUMS` and notes. Two gaps were found and closed on 2026-12-10 by reading the workflow against the script: the compiled-programs handoff left out `Sparkle.framework` (the signing job would have stopped at `make-app-bundle.sh` after a full build), and the placeholder update key was refused only late. One difference is on purpose: in CI the signing keychain is deleted **before** the programs are run by `verify-release.sh`, which the local script cannot do.
+
+### The attestation
+
+`attest` makes a SLSA build provenance attestation with `actions/attest` (pinned by commit SHA, as in `ci.yml`), over exactly the bytes `publish` attaches. The release notes say how to check it: in a folder holding the files, `gh attestation verify Tadpole-<version>.dmg --repo dills122/tadpole`, and the same for `SHA256SUMS` and the SBOM. It says which commit and workflow made the file, not that the code is bug free; claim "SLSA build level 2 at most", and only after the first attested tag run has been verified by hand ([trust design, section 3.2](design/trust-and-provenance.md)). `create-storage-record` is off because it needs a further permission (`artifact-metadata: write`) a personal repository has no use for [inferred from the action's README, read 2026-12-10]. Only tag runs attest: a manual rehearsal is unsigned, and a public record about an unsigned test file helps nobody. A public repository, so it costs nothing [inferred].
+
+### The update feed after you publish
+
+The feed (`appcast.xml` on the `site` branch, served at `https://tadpole.shrimpworks.dev/appcast.xml`) is **not touched** when the draft is made, because a feed that goes live before the image is public sends every tester to a missing file. The `Appcast` workflow runs only when you **publish** the release. It finds the successful Release run for that commit, downloads the artifact `sparkle-appcast`, downloads the **published** image, and refuses unless: the image's SHA-256 is the line in `SHA256SUMS` **and** the one the signing job recorded; `gh attestation verify` passes for the image and `SHA256SUMS`; the appcast has one item pointing at this tag's image with the image's length and version; and the update signature verifies against the **public** key committed in `scripts/sparkle-public-key.txt` (OpenSSL 3, Ed25519). Only then it commits `appcast.xml` to `site` through the contents API: one file at the blob it just read, so it cannot overwrite a change made meanwhile; never `main`; never a force; a feed older than the one the site serves is refused; the commit is made by GitHub. If no key secret was set there is no artifact and the job says so and does nothing.
+
+**One deviation from the brief's wording, on purpose:** the appcast is **generated and signed in the `sign` job**, not on the ubuntu job. The app requires a signed feed (`SURequireSignedFeed`, #548), the feed signature needs the private key, and Sparkle's signing tool is a macOS program. The ubuntu job holds no key; it re-checks everything it can without one and commits the bytes unchanged. It cannot re-verify the feed's own signature (that needs Sparkle's macOS tool); it checks the trailer is there and that the item matches.
+
+### If the update key stays in your keychain
+
+If you decide the key never goes to GitHub, drop the Sparkle step (it is its own commit) and the `Appcast` job does nothing. Release in CI, then make the feed on your Mac from the **published** image, so it is the same bytes: download `Tadpole-<version>.dmg` into an empty folder, run Sparkle's `generate_appcast --download-url-prefix https://github.com/dills122/tadpole/releases/download/<tag>/ <folder>` (it signs with the key in your keychain), check `sign_update --verify` on the feed, and run `scripts/publish-appcast.sh --appcast <folder>/appcast.xml --dmg <folder>/Tadpole-<version>.dmg` [unverified: this combination has not been run].
+
+### The macOS runner
+
+Standard GitHub-hosted macOS runners are free in a public repository (GitHub's billing page, [checklist Part 9](release/owner-signing-checklist.md#9-what-it-costs), [verified: G-bill 2026-12-08]). The wait for a runner is not predictable: on `main`, macOS queue waits were measured between 5 seconds and about 20 minutes, and one job was cancelled after 1785 seconds without a runner ([ci.md](ci.md), [ci-measurements](ci-measurements-2026-12-09.md); the 1785 s figure is the orchestrator's measurement and is not recorded in a file here [unverified]). A release can wait; **it never blocks merges**, because pull requests run only the ubuntu checks and a release is a separate workflow. If a release job is cancelled for starvation, run it again (Actions, the run, Re-run failed jobs); the build artifacts it needs are kept for 3 days, and a re-run of `sign` makes a new signed image (so do it before you publish anything). The `verify` job also refuses a tag whose commit had a starved macOS test job: start CI on it again first.
+
 ## Sign on your own Mac
 
-2026-12-09 · owner request (relayed by the orchestrator; kept outside Git): signing through GitHub, an environment plus six secrets, is too much to set up. This is the way to a signed release that needs only your Mac. Nothing here needs a GitHub secret, and no secret is ever read, printed or written by the script. The GitHub route (section 2) stays documented as an optional, later way. Evidence: the script's own test passes with fake signing tools [measured, one Mac]; a real signature, a real notarization and the first open on another Mac have **not** been seen [unverified on a real Mac].
+**Since 2026-12-10 this is the fallback and a dev tool, not the path** ([Release in CI](#release-in-ci-the-path)). 2026-12-09 · owner request (relayed by the orchestrator; kept outside Git): signing through GitHub, an environment plus six secrets, was too much to set up, so this route was built first. It is still the way to a signed release that needs only your Mac: use it if Actions is down or a secret is missing, or to rehearse. Nothing here needs a GitHub secret, and no secret is ever read, printed or written by the script. An image made here and one made by CI are different files (different timestamps), so never publish one release's feed with the other's image. Evidence: the script's own test passes with fake signing tools [measured, one Mac]; a real signature, a real notarization and the first open on another Mac have **not** been seen [unverified on a real Mac].
 
 **You need three things on this Mac**, all made once ([checklist](release/owner-signing-checklist.md), Parts 1, 3, 4 and 11):
 
@@ -107,27 +164,15 @@ This builds an **unsigned** image and keeps it as a workflow artifact. It does n
 
 The same steps run on a tag too, so a tag run also leaves an `unsigned-image` artifact; only the signed files are ever attached to a release.
 
-## 2. Release day on GitHub (optional, later)
+## 2. The release workflow, reference
 
-**This is the optional route.** The easy way is [Sign on your own Mac](#sign-on-your-own-mac), which needs none of the GitHub setup below. Use this route only if you later want GitHub to sign for you. The first alpha is not published unsigned on either route.
+The ordered steps are in [Release in CI](#release-in-ci-the-path). This section keeps the details the steps point at.
 
-One-time setup first: [owner signing checklist](release/owner-signing-checklist.md), Parts 1 to 6 (Part 6 is the GitHub environment and the six secrets).
+`sign` imports the certificate into a temporary keychain, signs the programs and the app, notarizes and staples the app, makes and signs the image, and then **deletes the keychain and its private key** (a step checks that no signing identity is left on the runner). Only after that does it notarize and staple the image and run `scripts/verify-release.sh` with the Developer ID checks on, because that script runs the programs inside the image and they contain code from third-party crates. A step that always runs deletes the keychain again as a backstop. Before you click Approve, look at the approval screen and check two things: the ref is the tag you just pushed, and its commit is the one you merged on `main`. The tag's own copy of `release.yml` is what runs, so approve only a tag you made. If the secrets are missing, `sign` stops with a message naming the missing ones; nothing is signed or published.
 
-1. Merge the release changes and confirm CI on `main` is green.
-2. Tag `main` and push the tag (a worker or the orchestrator never pushes a release tag; this is the owner's step):
-   `git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1`
-3. The **Release** run starts and runs `verify` (the tag is a version, the commit is on `main`, CI's `check` passed on exactly that commit; the full test suite is not run again) and `build` (one release build, an unsigned image, the checks, the smoke test).
-4. The `sign` job waits for you: **Actions, the run, Review deployments, Approve**. Only then are the secrets available to it. **Before you click Approve, look at the approval screen and check two things:** the ref is the tag you just pushed, and its commit is the one you merged on `main`. The tag's own copy of `release.yml` is what runs, so approve only a tag you made.
-5. `sign` imports the certificate into a temporary keychain, signs the programs and the app, notarizes and staples the app, makes and signs the image, and then **deletes the keychain and its private key** (a step checks that no signing identity is left on the runner). Only after that does it notarize and staple the image and run `scripts/verify-release.sh` with the Developer ID checks on, because that script runs the programs inside the image and they contain code from third-party crates. A step that always runs deletes the keychain again as a backstop.
-6. `publish` (the only job with permission to write to the repository) creates a **draft pre-release** with the image, `SHA256SUMS` and the notes.
-7. **Releases, the draft, Edit.** Read the notes, check the files, keep **Set as a pre-release** ticked, click **Publish release**. That click is the only thing that makes it public.
-8. Run the clean-account walkthrough ([#351](https://github.com/dills122/tadpole/issues/351)) on the downloaded image before telling testers.
+### The secrets
 
-If the secrets are missing, the `sign` job stops with a message naming the missing ones; nothing is signed or published.
-
-### The six secrets
-
-Environment `release` (repository Settings, Environments), required reviewer = the owner, deployments limited to `v*` tags. They must be **environment secrets** of `release`, never repository secrets: a repository secret can be read by a workflow on any branch, which defeats the `v*` rule. Also add a **tag ruleset** (Settings, Rules, Rulesets, target tags, pattern `v*`) that lets only you create `v*` tags: the approval gate is only as good as who can push a tag [the screen wording is [unverified]]. Exactly these names:
+Six Apple secrets, and one optional update-key secret ([pending the owner's yes](#one-time-setup-owner)). Environment `release` (repository Settings, Environments), required reviewer = the owner, deployments limited to `v*` tags. They must be **environment secrets** of `release`, never repository secrets: a repository secret can be read by a workflow on any branch, which defeats the `v*` rule. Also add a **tag ruleset** (Settings, Rules, Rulesets, target tags, pattern `v*`) that lets only you create `v*` tags: the approval gate is only as good as who can push a tag [the screen wording is [unverified]]. Exactly these names (set by the [owner scripts](#one-time-setup-owner)):
 
 | Name | What it is |
 |---|---|
@@ -137,6 +182,7 @@ Environment `release` (repository Settings, Environments), required reviewer = t
 | `APPLE_NOTARY_KEY_P8_BASE64` | the App Store Connect API key file (`.p8`), as base64 text |
 | `APPLE_NOTARY_KEY_ID` | the API key's Key ID |
 | `APPLE_NOTARY_ISSUER_ID` | the team's Issuer ID |
+| `SPARKLE_ED25519_PRIVATE_KEY` | **optional, pending the owner's confirmation**: the Sparkle update signing key (`generate_keys -x`), read by one step of `sign`, given to Sparkle's tools on standard input, never printed. Without it, no update feed entry |
 
 The workflow supports notarizing with an App Store Connect API key only. An app-specific password is for signing by hand (section 3).
 
@@ -168,57 +214,13 @@ Then upload by hand: `gh release create "v$V" "$OUT/Tadpole-$V.dmg" "$OUT/SHA256
 
 The two notarizations (app first, then the image) are on purpose: the app then carries its own ticket and opens offline even when it is dragged out of the image [inferred]. Pass the same `$V` to `set-version.sh` and `make-app-bundle.sh`: without `--version`, the bundle takes its text from Git, which off a tag adds `+<short hash>`.
 
-## Turning on the build provenance attestation (#391)
+## Attestation: what changed (#391)
 
-The SBOM ([#390](https://github.com/dills122/tadpole/issues/390)) is in the workflow. The attestation is not: it adds an action and publishes a signed record, so it waits for the owner's yes in [#387](https://github.com/dills122/tadpole/issues/387). Until then the release notes carry the tag, the full commit, the run link and the SHA-256 lines, and nothing claims an attestation. When the owner says yes, enabling it is four pastes into `.github/workflows/release.yml`. The text below was checked against the action's README on 2026-12-09 [measured: `gh api repos/actions/attest`], but no attested run has happened, so the first real tag run is the test [unverified].
-
-**1. In the `sign` job, replace its `permissions:` block** (this job only; `contents: write` stays in `publish`):
-
-```yaml
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-      artifact-metadata: write
-```
-
-**2. After the step "Write SHA256SUMS and the release notes, then check the image" and before "Keep the signed release files", add:**
-
-```yaml
-      # Attest the final bytes: after signing, stapling and checksumming.
-      - name: Attest where these files were built (build provenance)
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: |
-            ${{ runner.temp }}/signed/Tadpole-*.dmg
-            ${{ runner.temp }}/signed/SHA256SUMS
-            ${{ runner.temp }}/signed/tadpole-*.sbom.cdx.json
-```
-
-With no `predicate-type` and no `sbom-path` the action makes a SLSA build provenance attestation. Re-check the SHA before pasting: `gh api repos/actions/attest/tags -q '.[] | select(.name=="v4.2.2") | .commit.sha'` must print `1e69f48acb82d1966a394da916b4c1698aa569d6`; a newer tag needs its own SHA in the same line.
-
-**3. In the release notes step, add these lines inside the `{ ... } > RELEASE_NOTES.md` block, replacing the `TODO(#391` comment there:**
-
-```sh
-            echo "- Where it was built: gh attestation verify Tadpole-$VERSION.dmg --repo $GITHUB_REPOSITORY"
-            echo "- The same check works for SHA256SUMS and the bill of materials."
-```
-
-**4. Delete the `TODO(#391` comment in the `sign` job.** After the first attested tag run, confirm by hand: `gh attestation verify Tadpole-<version>.dmg --repo <owner>/<repo>` passes on the downloaded file, then record the output in the PR. The claim in the docs is "SLSA build level 2 at most" and only after that verification ([trust design, section 3.2](design/trust-and-provenance.md)).
-
-**Optional, a second record** [unverified]: an SBOM attestation that ties the bill of materials to the image, as a further step after step 2:
-
-```yaml
-      - name: Attest the bill of materials against the image
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: ${{ runner.temp }}/signed/Tadpole-*.dmg
-          sbom-path: ${{ runner.temp }}/signed/tadpole-*.sbom.cdx.json
-```
+The attestation of the former "turning on" section is built (the `attest` job; [Release in CI](#the-attestation)). The earlier plan, four pastes into the `sign` job with `id-token: write` there, is **superseded 2026-12-10**: a separate job keeps `id-token` and `attestations` away from the job that holds the Apple secrets. The optional second record (an SBOM attestation tied to the image, `sbom-path` of `actions/attest`) is not built [unverified]. Not run yet: the first tag run is the test, and until a person has run `gh attestation verify` on a downloaded file no document here says it passes.
 
 ## 4. Checking a download
 
-How the app itself finds and installs a new release (decided 2026-12-09: Sparkle for the app bundle, Finish updating for the programs; **slice 1 is built, not yet run on a real Mac**): `release-local.sh` signs the finished image for updates with an EdDSA key in your login keychain (made once with `scripts/sparkle-keygen.sh`; never a GitHub secret) and writes `dist/appcast.xml`; after you publish the release, `scripts/release-local.sh --publish-appcast` puts it on the update site, a Cloudflare Pages site fed from the `site` branch, at `https://tadpole.shrimpworks.dev/appcast.xml`. The one-time steps are Part 11 of the [owner signing checklist](release/owner-signing-checklist.md#11-updates-the-update-key-and-the-cloudflare-site); the design and its labelled vendor facts are in [design/updates.md](design/updates.md). **The GitHub workflow route does not make an appcast** and would need the private key as a secret, which the owner decided against. The earlier own-updater plan is superseded: [design/updates-own-updater.md](design/updates-own-updater.md).
+How the app itself finds and installs a new release (decided 2026-12-09: Sparkle for the app bundle, Finish updating for the programs; **slice 1 is built, not yet run on a real Mac**): `release-local.sh` signs the finished image for updates with an EdDSA key in your login keychain (made once with `scripts/sparkle-keygen.sh`; a GitHub secret only if the owner confirms, pending) and writes `dist/appcast.xml`; after you publish the release, `scripts/release-local.sh --publish-appcast` puts it on the update site, a Cloudflare Pages site fed from the `site` branch, at `https://tadpole.shrimpworks.dev/appcast.xml`. The one-time steps are Part 11 of the [owner signing checklist](release/owner-signing-checklist.md#11-updates-the-update-key-and-the-cloudflare-site); the design and its labelled vendor facts are in [design/updates.md](design/updates.md). **Since 2026-12-10 the feed is made in CI** when the owner has confirmed the update key may be a GitHub secret ([Release in CI](#the-update-feed-after-you-publish)); until then (pending) the Mac route above is the only one that makes a feed, and a CI image gets none. The earlier own-updater plan is superseded: [design/updates-own-updater.md](design/updates-own-updater.md).
 
 
 ```sh
@@ -234,7 +236,12 @@ scripts/verify-release.sh Tadpole-<version>.dmg
 |---|---|---|
 | `verify`: "The tagged commit is not on main" | The tag was made on another branch | Delete the tag, tag the commit on `main` |
 | `verify`: "CI's check has not passed" | CI has not finished or failed on that commit | Wait for CI on `main`, fix if red, then tag again (new tag name if the old one was pushed) |
-| `sign`: "These secrets are missing" | Part 6 of the checklist is not finished | Add the named secrets; nothing was published |
+| `verify`: "scripts/sparkle-public-key.txt holds only the placeholder" | The update public key is not committed | [alpha.2 checklist 2.1 and 2.2](release/alpha2-checklist.md); tag again |
+| `sign`: "These secrets are missing" | The one-time setup is not finished | [One-time setup](#one-time-setup-owner); add the named secrets; nothing was published |
+| `sign`: "The update key in the release environment is not the one committed" | `SPARKLE_ED25519_PRIVATE_KEY` is not the key whose public half is in the app | Nothing was published. Set the right key (or drop the secret); a re-run signs a new image |
+| `sign`: warning "SPARKLE_ED25519_PRIVATE_KEY is not in the release environment" | No update key secret | Expected until the owner confirms; the release has no update entry |
+| `attest` failed | `sha256sum -c` found a file other than the one signed, or attestation is not available | Nothing was published (`publish` needs `attest`); read the log; re-run the failed jobs |
+| `Appcast`: "nothing was committed" and a reason | A check failed (checksum, attestation, signature, an older feed) | Nothing changed on the site; fix the cause; Actions, the run, Re-run jobs |
 | `notarize.sh`: "Apple's answer was 'Invalid'" | Apple rejected a file; the issues list is printed below it | Read the issues; the common ones are in checklist Part 8 [Apple's list] |
 | `release-local.sh`: "STOPPED. Apple did not accept ..." | Apple rejected a file when signing on your own Mac | [If notarization fails](#if-notarization-fails) |
 | `release-local.sh`: "There is no update key yet" / "Sparkle's tools ... are not in" / "The update signing key is not in your login keychain" / "a different key from the public key committed" | The update key is not made, not committed, or not the one in this keychain, or `swift package resolve` was not run | Follow the message: [checklist Part 11](release/owner-signing-checklist.md#11-updates-the-update-key-and-the-cloudflare-site); never overwrite either key by hand |
@@ -251,3 +258,6 @@ scripts/verify-release.sh Tadpole-<version>.dmg
 - [measured, 2026-12-09] The published `v0.1.0-alpha.1` image has a real Developer ID signature, a stapled notarization ticket, and `spctl` accepts it as `Notarized Developer ID` ([trust page, section 1](trust.md#1-is-this-the-real-tadpole), checks 2 to 4). Still not seen: the first-open experience on another Mac, and the workflow's `sign` and `publish` jobs (the release has no build attestation, trust page check 7).
 - [measured, 2026-12-09] The manual run on a free `macos-latest` runner (run 48252199086, branch `main`, no secrets): `verify` and `build` succeeded, `sign` and `publish` were skipped as designed, and the `unsigned-image` artifact (about 5.6 MB) was kept. The whole run took 2 minutes 24 seconds: about 39 seconds for the release build and about 65 seconds for the app, image and Swift build. `verify-release.sh` printed PASS for checksum, mount, layout, version, signature and the smoke test, and SKIP for the Developer ID checks. The version text on that run was `0.0.0+<short hash>`, as designed for a build that is not on a tag.
 - [measured, 2026-12-10, one Mac, scratch copy of `main`, scratch `HOME`, no key] The version-bump path: `scripts/set-version.sh --tag v0.1.0-alpha.2` changed 4 files in 9 places (`Cargo.toml`, `Cargo.lock`, `crates/cli/Cargo.toml`, `crates/daemon/Cargo.toml`), `--check` then agreed, and `cargo metadata --locked --offline` accepted the lock file. `scripts/release-local.sh --dry-run` refused cleanly, exit status 2, nothing written, listing the missing identity, notary profile and update key (the placeholder in `scripts/sparkle-public-key.txt`) in one message; with stand-in key and tools it printed the "Sparkle's tools ... are not in" and "update signing key is not in your login keychain" refusals; `--publish-appcast --dry-run` with no `dist/appcast.xml` refused. `scripts/test-release-local.sh` and `scripts/test-set-version.sh` passed. Still unverified: everything that needs the owner's real identity, notary credential or update key, listed in the [alpha.2 checklist](release/alpha2-checklist.md#8-what-was-not-verified).
+- [measured, 2026-12-10, free `macos-latest` runner, no secrets] The manual (unsigned) run of the new workflow on the PR branch `ao/release-ci/ci-release-path` ([run 48650772289](https://github.com/dills122/tadpole/actions/runs/48650772289)), started with `gh workflow run release.yml --ref ao/release-ci/ci-release-path`: **success** in **2 minutes 29 seconds** from the request to the end. `verify` 9 s (21:23:27 to 21:23:36 UTC); the macOS runner was picked up **4 seconds** after `verify` ended (queue wait about 4 s, at the fast end of the 5 s to about 20 min range seen on `main`), `build` 2 min 8 s: release build 36 s, app and image 64 s, image checks 12 s (checksum, mount, layout, versions, updates and signature PASS, Developer ID SKIP as designed, smoke test PASS). The new step "Rehearse the signing job's first step" passed: the handed-over files (programs, `TadpoleMenuBar`, its resource bundle and `Sparkle.framework`) made a valid ad hoc app with the framework inside. `sign`, `attest` and `publish` were **skipped** as designed; they were never run. One run is one sample; the wait can be much longer.
+- [measured, 2026-12-10, one Mac, scratch `HOME`, throwaway Ed25519 key, Sparkle 2.10.1's own tools from another checkout's build] `scripts/test-release-workflow.sh` (14 checks: the real workflows keep every rule, 13 mutated copies are each refused), `scripts/test-release-appcast.sh` (23 checks: the Sparkle step text taken out of `release.yml` and run as it is signs a tiny image and writes a feed whose signature verifies, writes nothing and warns without the secret, refuses a key that is not the app's, never prints the key; `scripts/appcast-ci.sh check` accepts the published files and refuses a changed image, another tag's address, a wrong length, an unsigned feed, a second item, a signature from another key and the placeholder; `commit` with a fake `gh` commits byte for byte the signed file to `site`, at the blob it read, refuses an older feed, skips an identical one) and `scripts/test-set-release-secrets.sh` (19 checks, fake `gh`, canary values: no value on a command line or in output, dry runs set nothing). `actionlint` and `scripts/check-actions-pinned.sh` pass.
+- [unverified] Everything in the workflows that needs GitHub or Apple to be real: a tag run; the environment approval; the six Apple secrets; the notarization waits; `actions/attest` and its permissions (`create-storage-record: false` was chosen so no `artifact-metadata` permission is needed [inferred from the action's README]); `gh attestation verify` on a downloaded file; the `Appcast` workflow's trigger (`release: published`), `gh run download` of a past run's artifact, the contents-API commit to `site` and any branch rule on `site`; whether `generate_keys -x` writes the key format `sign_update --ed-key-file -` reads (a throwaway 32-byte key worked; the real file was not seen); OpenSSL 3 on the ubuntu runner checking the signature of a larger image than the 18 kB test one; and the owner's decision on the update key as a GitHub secret (**pending**).
