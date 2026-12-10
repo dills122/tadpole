@@ -18,7 +18,7 @@
 
 Tadpole makes `git worktree add` cheap on disk. Each tracked file in a new worktree is an **APFS clone** of the same file in a sibling worktree, so it shares disk blocks until you edit it. Git stays the source of truth, and anything Tadpole cannot reproduce exactly is handed to plain Git.
 
-It is for developers who run many Git worktrees, above all people running several coding agents in parallel, on macOS with APFS. Agents keep running plain `git worktree add`; nothing is installed in your repository.
+It is for developers who run many Git worktrees, above all people running several coding agents in parallel, on macOS with APFS. Agents keep running plain `git worktree add`; nothing is added to your working files. Tadpole keeps a small folder inside `.git` (`.git/tadpole/`) in each repository you enroll, and a marker in Git's own folder for each worktree it makes.
 
 ## Why
 
@@ -34,14 +34,15 @@ The saving is disk space, not speed: creating a worktree takes a bit longer than
 
 - **Git is the source of truth and plain Git is the test oracle.** Every behaviour is compared with what Git alone would do; any doubt hands the whole job to plain Git.
 - **One switch goes back.** `tadpole pause` sends the next worktree to plain Git; `tadpole release` lets go of a repository. Existing worktrees are ordinary files either way.
-- **Known problems:** a creation failed once in about 12 shim creations during the trial and left a half-built worktree ([#262](https://github.com/dills122/tadpole/issues/262), being diagnosed); repositories with Git hooks, submodules or filters get plain Git and no sharing ([#183](https://github.com/dills122/tadpole/issues/183)).
-- **Not there yet:** an installer or notarized app ([#177](https://github.com/dills122/tadpole/issues/177), [#230](https://github.com/dills122/tadpole/issues/230)), starting again after a reboot ([#214](https://github.com/dills122/tadpole/issues/214)), and Linux or Windows (APFS only, by design). The open items are in the [Alpha polish milestone](https://github.com/dills122/tadpole/milestone/1).
+- **Known problems:** repositories with submodules or with files Git transforms on checkout (filters, Git LFS) get plain Git and no sharing. (Fixed since the trial: a creation that failed once in about 12 and left a half-built worktree was a `git fetch` moving the start point mid-creation; that case now goes to plain Git, [#262](https://github.com/dills122/tadpole/issues/262), PR [#267](https://github.com/dills122/tadpole/pull/267). A repository with a `post-checkout` hook is no longer sent to plain Git: the shim runs the hook itself, PR [#315](https://github.com/dills122/tadpole/pull/315), [#183](https://github.com/dills122/tadpole/issues/183).)
+- **Released:** the first alpha, `v0.1.0-alpha.1`, a signed and notarized pre-release, was published on 2026-12-09. `tadpole setup` installs it, and can add login agents so the service starts again after a reboot ([#214](https://github.com/dills122/tadpole/issues/214), closed).
+- **Not there yet:** packaging follow-ups ([#177](https://github.com/dills122/tadpole/issues/177), [#230](https://github.com/dills122/tadpole/issues/230)), and Linux or Windows (APFS only, by design). The open items are in the [Alpha polish milestone](https://github.com/dills122/tadpole/milestone/1).
 
 ## Quick start
 
 The full guide, with what each question means, how to check it works, update, uninstall and troubleshooting, is **[docs/install.md](docs/install.md)**. Short version:
 
-- **Download** (once the first release is published; none is yet): open the signed disk image, drag Tadpole to Applications, open it, then run `/Applications/Tadpole.app/Contents/Helpers/tadpole setup` in a terminal. A first-run window that runs the same steps is planned ([#347](https://github.com/dills122/tadpole/issues/347)); it does not exist yet.
+- **Download** the latest alpha from the Releases page: open the signed disk image, drag Tadpole to Applications, open it. The app's **Set up Tadpole** window runs the same steps as `tadpole setup` ([#347](https://github.com/dills122/tadpole/issues/347), closed); or run `/Applications/Tadpole.app/Contents/Helpers/tadpole setup` in a terminal.
 - **Build from source** (macOS 14 or later on Apple silicon, APFS, Rust; Xcode with Swift only for the app):
 
 ```sh
@@ -77,7 +78,7 @@ flowchart TB
 
 1. **Shim.** A tiny program named `git`, first on the launcher's `PATH`, recognises a few `git worktree add` forms and passes everything else to real Git unchanged.
 2. **Eligibility.** Any doubt (submodules, LFS, sparse checkout, some hooks, an odd flag) becomes a reason to hand the job to plain Git.
-3. **Clone engine.** Each file is cloned from a sibling worktree into staging and checked against the Git object it must equal, then published. Every step is journaled and nothing is deleted on failure.
+3. **Clone engine.** Each file is cloned from a sibling worktree into staging and checked against the Git object it must equal, then published. Every step is journaled, and nothing of yours is deleted on failure. Tadpole only cleans up its own staging, and in one case takes back a worktree it registered a moment earlier (still empty but for Git's own `.git` file) and the new branch Git made for it, then hands the request to plain Git ([trust page](docs/trust.md#3-what-does-it-do-on-my-mac)).
 4. **Real Git** registers the worktree and writes the index. Tadpole never writes the index.
 5. **Service and app.** A background service keeps a rebuildable registry, space accounting and reviewed cleanup. The menu bar app and the CLI only talk to it.
 

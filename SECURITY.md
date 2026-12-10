@@ -10,7 +10,7 @@ Use GitHub's **private vulnerability reporting**: open this repository's **Secur
 
 **If you cannot use GitHub's form** (for example you have no GitHub account): <!-- OWNER: replace the next line with the contact line you want published, or delete this paragraph. Never publish an address without the owner's word. --> `[OWNER TO FILL IN: contact line for reporters without a GitHub account]`
 
-Useful details: what you did, what you expected, what happened, the macOS and Git versions, the Tadpole version (the `tadpole trust` report will print it once that command exists), and whether your data or files outside the worktree were affected.
+Useful details: what you did, what you expected, what happened, the macOS and Git versions, the Tadpole version (the `tadpole trust` report prints it), and whether your data or files outside the worktree were affected.
 
 ## Before you report: is it the real Tadpole?
 
@@ -20,7 +20,7 @@ If something looks wrong with a download, check it first. The [trust page](docs/
 
 This is a small, early project. Reports are read and answered on a best-effort basis, with no promised response time.
 
-Supported versions: the latest alpha release, once one is published (none is yet), and the current `main`. Older alphas are not patched; the fix is to update.
+Supported versions: the latest alpha release (the first, `v0.1.0-alpha.1`, was published on 2026-12-09) and the current `main`. Older alphas are not patched; the fix is to update.
 
 ## What is not a vulnerability
 
