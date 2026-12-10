@@ -355,24 +355,23 @@ impl Step for PathLine {
         let line = shell.line();
         // Did setup create the file for the line (#516)? A file that was already there, or a
         // line only noted, is never "created", so uninstall never removes such a file.
-        let mut created = false;
-        let wrote = if has_line(&file, line) {
+        let (wrote, created) = if has_line(&file, line) {
             // The same line already recorded (one `tadpole launchers setup` added): it stays the
             // file it was, so whether Tadpole created that file is kept.
-            created = ctx
+            let kept = ctx
                 .manifest
                 .path_line
                 .as_ref()
                 .is_some_and(|r| r.created && r.line == line && Path::new(&r.file) == file);
-            false
+            (false, kept)
         } else {
             shim_in_place(ctx)?;
-            created = fs::symlink_metadata(&file).is_err();
+            let created = fs::symlink_metadata(&file).is_err();
             append_line(&file, line).map_err(|e| Problem {
                 what: format!("Cannot write {}: {e}.", ctx.tilde(&file)),
                 fix: "Check the file's permissions, or add the line yourself.".into(),
             })?;
-            true
+            (true, created)
         };
         ctx.manifest.path_line = Some(Recorded {
             file: file.display().to_string(),
