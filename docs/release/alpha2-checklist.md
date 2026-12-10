@@ -150,7 +150,7 @@ Run these in **bash or zsh**. Your login shell is fish [measured, [launcher desi
   gh release edit v0.1.0-alpha.2 --notes-file docs/release-notes/0.1.0-alpha.2.md
   ```
 
-  (The script's own notes are a short generic text; this replaces them.) Keep **Set as a pre-release** ticked.
+  The file is the **whole public release body**: it has no drafting text and only absolute links, so it is applied as it is (the release title, "Tadpole 0.1.0-alpha.2", is set by the script). It was written against `main` at `8c36a180` on 2026-12-10, and its known-issue list is the tracker as of that day: that is why step 2.5 re-checks it before you tag. The script's own notes are a short generic text; this replaces them. Keep **Set as a pre-release** ticked.
 - [ ] **5.2 Click Publish release** on the Releases page. That click is the only thing that makes the release public; no script does it.
 - [ ] **5.3 Put the alpha.1 warning on the alpha.1 page.** This keeps the old text under the new paragraph:
 
