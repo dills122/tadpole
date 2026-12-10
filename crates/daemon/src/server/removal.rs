@@ -23,7 +23,11 @@
 //!   from what was checked, or is no longer known (`changed`). `worktrees.forceRemove` never
 //!   answers with anything but `confirmation_mismatch`, `invalid_params` and `skipped` or
 //!   `failed` results, because the schema declares nothing else for it.
-//! - Git refusing or failing is a `failed` result with `git_refused`.
+//! - Git refusing is a `failed` result with `git_refused`: only when Git still lists the
+//!   worktree afterwards (and did not say it began deleting). A removal Git stopped
+//!   part-way (it unregistered the worktree and left its folder, say), one whose outcome
+//!   could not be read, and one that could not be journaled first are `failed` with
+//!   `error`: Git did not refuse them, and some files may be gone (issue #528).
 //! - A paused repository is not touched, and a repository on an absent volume is not read.
 //! - An unknown id is `changed` for `worktrees.remove`, `confirmation_mismatch` for
 //!   `worktrees.forceRemove` (the typed path cannot match a worktree that is not there)
@@ -786,6 +790,17 @@ fn apply_unchecked(value: &mut Value) {
     };
 }
 
+/// The wire reason of a removal that reached Git and did not finish (issue #528). `git_refused`
+/// only when Git still lists the worktree and did not begin deleting it; anything else
+/// (stopped part-way, an outcome that could not be read) is `error`.
+fn failed_reason(still_registered: Option<bool>, partly_removed: bool) -> &'static str {
+    if !partly_removed && still_registered == Some(true) {
+        "git_refused"
+    } else {
+        "error"
+    }
+}
+
 /// The same result with a measured figure: the drop in disk use seen as a rise in the
 /// volume's free bytes across the removal. `None` stays `null` (not measured).
 fn with_measured(mut result: Value, measured: Option<u64>) -> Value {
@@ -1350,7 +1365,10 @@ impl Server {
                 remove::Outcome::Removed(_) => ("removed", ""),
                 remove::Outcome::Refused(r) => refusal(id.as_str(), &r)?,
                 remove::Outcome::Withdrawn(_) => return Err(changed(id.as_str())),
-                remove::Outcome::Failed { .. } => ("failed", "git_refused"),
+                remove::Outcome::Failed {
+                    still_registered, ..
+                } => ("failed", failed_reason(still_registered, false)),
+                remove::Outcome::PartlyRemoved { .. } => ("failed", failed_reason(None, true)),
             }
         } else {
             refusal(
@@ -1451,7 +1469,10 @@ impl Server {
             }
             // The files are not what was reviewed. Nothing was deleted; review again.
             force::Outcome::Withdrawn(_) => ("skipped", Some("changed")),
-            force::Outcome::Failed { .. } => ("failed", Some("git_refused")),
+            force::Outcome::Failed {
+                still_registered, ..
+            } => ("failed", Some(failed_reason(still_registered, false))),
+            force::Outcome::PartlyRemoved { .. } => ("failed", Some(failed_reason(None, true))),
         };
         self.hint_repo(&s.repo.id);
         let estimated = if status == "removed" { estimate } else { 0 };
@@ -1765,7 +1786,7 @@ impl Server {
                         s.id(),
                         &s.wt.path,
                         "failed",
-                        Some("git_refused"),
+                        Some(failed_reason(f.still_registered, f.partly_removed)),
                         0,
                     ));
                 }

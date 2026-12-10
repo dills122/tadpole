@@ -65,6 +65,47 @@ pub struct Removals {
     pub unreadable: Option<String>,
 }
 
+/// What Git's listing and the disk say, now, about a worktree a removal was begun on
+/// (issues #528 and #542). Git's listing alone is not enough: `git worktree remove` that
+/// fails part-way can unregister a worktree and leave its folder, or delete the folder and
+/// keep the registration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Observed {
+    /// Git does not list it and its folder is gone: the removal finished.
+    Gone,
+    /// Git lists it and its folder is there. Nothing says whether files in it were deleted.
+    Listed,
+    /// One of the two is gone and the other is not: the removal stopped part-way.
+    Partly {
+        /// Git still lists the worktree (and its folder is gone); otherwise Git no longer
+        /// lists it and the folder is still there.
+        still_listed: bool,
+    },
+    /// Git's listing or the folder could not be read.
+    Unknown,
+}
+
+/// Combines Git's listing (`still_listed`) and [`folder_present`]. `None` in either is
+/// [`Observed::Unknown`]: unknown never reads as finished.
+pub fn observe(still_listed: Option<bool>, folder: Option<bool>) -> Observed {
+    match (still_listed, folder) {
+        (Some(false), Some(false)) => Observed::Gone,
+        (Some(true), Some(true)) => Observed::Listed,
+        (Some(still_listed), Some(_)) => Observed::Partly { still_listed },
+        _ => Observed::Unknown,
+    }
+}
+
+/// Whether anything is at `path` (not following a final link). `None` when that cannot be
+/// read (a parent the account cannot search, say).
+pub fn folder_present(path: &Path) -> Option<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Some(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
 /// The removals of the repository at `common` that have an `Intent` and no closing line.
 /// No journal means none. Read-only.
 pub fn open_removals(common: &Path) -> Removals {
@@ -297,6 +338,55 @@ mod tests {
         assert!(r.open.is_empty());
         assert!(r.unreadable.is_some());
         assert!(dir.path().join("tadpole").join(FILE).is_dir());
+    }
+
+    #[test]
+    fn only_a_worktree_git_dropped_and_whose_folder_is_gone_reads_as_finished() {
+        assert_eq!(observe(Some(false), Some(false)), Observed::Gone);
+        assert_eq!(observe(Some(true), Some(true)), Observed::Listed);
+        assert_eq!(
+            observe(Some(false), Some(true)),
+            Observed::Partly {
+                still_listed: false
+            }
+        );
+        assert_eq!(
+            observe(Some(true), Some(false)),
+            Observed::Partly { still_listed: true }
+        );
+        for unknown in [
+            (None, Some(false)),
+            (None, Some(true)),
+            (Some(false), None),
+            (Some(true), None),
+            (None, None),
+        ] {
+            assert_eq!(
+                observe(unknown.0, unknown.1),
+                Observed::Unknown,
+                "{unknown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_is_present_missing_or_unknown() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(folder_present(dir.path()), Some(true));
+        assert_eq!(folder_present(&dir.path().join("nope")), Some(false));
+        // A link to nothing is still something at the path.
+        std::os::unix::fs::symlink("nowhere", dir.path().join("link")).unwrap();
+        assert_eq!(folder_present(&dir.path().join("link")), Some(true));
+        // A parent that cannot be searched: not known (root can search anything).
+        let shut = dir.path().join("shut");
+        fs::create_dir_all(shut.join("inner")).unwrap();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        let seen = folder_present(&shut.join("inner"));
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+        if unsafe { libc::geteuid() } != 0 {
+            assert_eq!(seen, None);
+        }
     }
 
     #[test]

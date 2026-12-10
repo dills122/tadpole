@@ -6,14 +6,23 @@
 //! `<common>/tadpole` has itself been flushed (a new directory's name is not durable until
 //! its parent is). If either step fails, the removal does not happen: the caller reports a failure and nothing is touched.
 //!
-//! After Git answers, the line is closed from what Git's own listing says (Git is the
-//! oracle, not the exit code):
+//! After Git answers, the line is closed from what Git's own listing **and the disk** say
+//! (Git is the oracle, not the exit code; issue #528):
 //!
-//! | Git lists the worktree afterwards | Closing line |
-//! |---|---|
-//! | no | `Done` (removed) |
-//! | yes | `Undone` (Git refused; nothing was removed) |
-//! | could not be read | none: the `Intent` stays, so the operation reads as unfinished |
+//! | Git lists the worktree afterwards | Its folder | Closing line |
+//! |---|---|---|
+//! | no | gone | `Done` (removed) |
+//! | yes | there, and Git did not say it failed to delete something | `Undone` (Git refused; nothing was removed) |
+//! | no | there | none: Git stopped part-way ([`After::Partly`]) |
+//! | yes | gone | none: Git stopped part-way |
+//! | yes | there, and Git said `failed to delete` | none: Git began deleting and stopped |
+//! | could not be read | either | none |
+//!
+//! With no closing line the `Intent` stays open, so `tadpole doctor` keeps reporting the
+//! removal (and, from Git and the disk, what it left) instead of the journal claiming
+//! "removed" or "nothing was removed" for files Git only partly deleted. A partial
+//! delete never gets a closing line of its own: a new state word would be a change to the
+//! frozen `JournalState` type, and an open `Intent` already reads as "not finished".
 //!
 //! A line that cannot be written *after* the removal is ignored: the removal already
 //! happened, and an `Intent` with no closing line is an honest "unfinished" for `doctor`.
@@ -32,7 +41,7 @@ use std::fs;
 use std::path::Path;
 
 use tadpole_core::clone::journal::{new_op_id, sync_dir, FileJournal};
-use tadpole_core::clone::removals::record_path;
+use tadpole_core::clone::removals::{observe, record_path, Observed};
 use tadpole_core::git::Git;
 use tadpole_core::types::{JournalState, OpId};
 
@@ -95,15 +104,65 @@ impl Entry {
         Ok(Self { journal, op, step })
     }
 
-    /// Closes the line from Git's listing after the call: see the module table.
-    pub fn settle(self, still_registered: Option<bool>) {
-        let state = match still_registered {
-            Some(false) => JournalState::Done,
-            Some(true) => JournalState::Undone,
-            None => return,
+    /// Closes the line from what the Git call left: Git's error text (`None` when it
+    /// exited zero), whether Git still lists the worktree, and whether its folder is there.
+    /// See the module table. Returns what was found, so the caller reports the same thing
+    /// the journal says.
+    pub fn settle(
+        self,
+        git_error: Option<&str>,
+        still_registered: Option<bool>,
+        folder: Option<bool>,
+    ) -> After {
+        let after = after(git_error, still_registered, folder);
+        let state = match after {
+            After::Removed => JournalState::Done,
+            After::NotRemoved => JournalState::Undone,
+            After::Partly { .. } | After::Unknown => return after,
         };
         // Best effort, see the module docs.
         let _ = self.journal.append(&self.op, self.step, state);
+        after
+    }
+}
+
+/// What a removal's Git call left behind, read from Git and the disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum After {
+    /// Git no longer lists the worktree and its folder is gone.
+    Removed,
+    /// Git still lists it, its folder is there, and Git did not say it began deleting.
+    NotRemoved,
+    /// Git stopped part-way: the registration or the folder (or some of its files) went,
+    /// not both. Some files may have been deleted.
+    Partly {
+        /// Git still lists the worktree.
+        still_registered: bool,
+        /// The worktree's folder is still there.
+        folder_left: bool,
+    },
+    /// Git's listing or the folder could not be read.
+    Unknown,
+}
+
+/// The module table as a function. `failed to delete` is the message Git prints (with
+/// `LC_ALL=C`, which every removal call sets) when it began deleting files and could not
+/// finish; Git's refusals before it deletes anything (changes, a lock) say something else.
+fn after(git_error: Option<&str>, still_registered: Option<bool>, folder: Option<bool>) -> After {
+    match observe(still_registered, folder) {
+        Observed::Gone => After::Removed,
+        Observed::Listed if git_error.is_some_and(|e| e.contains("failed to delete")) => {
+            After::Partly {
+                still_registered: true,
+                folder_left: true,
+            }
+        }
+        Observed::Listed => After::NotRemoved,
+        Observed::Partly { still_listed } => After::Partly {
+            still_registered: still_listed,
+            folder_left: !still_listed,
+        },
+        Observed::Unknown => After::Unknown,
     }
 }
 
@@ -153,9 +212,11 @@ mod tests {
     fn git_listing_the_worktree_again_closes_the_line_as_undone() {
         let (_dir, root, git) = repo();
         let wt = root.join("w");
-        Entry::begin(&git, &root, "remove", &wt)
-            .unwrap()
-            .settle(Some(true));
+        Entry::begin(&git, &root, "remove", &wt).unwrap().settle(
+            Some("fatal: contains modified or untracked files"),
+            Some(true),
+            Some(true),
+        );
         assert_eq!(lines(&root), ["remove intent", "remove undone"]);
     }
 
@@ -165,7 +226,7 @@ mod tests {
         let wt = root.join("w");
         Entry::begin(&git, &root, "remove", &wt)
             .unwrap()
-            .settle(None);
+            .settle(None, None, Some(true));
         assert_eq!(lines(&root), ["remove intent"]);
     }
 
@@ -175,8 +236,77 @@ mod tests {
         let wt = root.join("w");
         Entry::begin(&git, &root, "force-remove", &wt)
             .unwrap()
-            .settle(Some(false));
+            .settle(None, Some(false), Some(false));
         assert_eq!(lines(&root), ["force-remove intent", "force-remove done"]);
+    }
+
+    /// Issue #528: the exit code and the listing disagree, or the folder disagrees with
+    /// the listing. None of these is "removed" or "nothing was removed": the Intent stays.
+    #[test]
+    fn a_partial_delete_leaves_the_intent_open_and_says_so() {
+        let (_dir, root, git) = repo();
+        let wt = root.join("w");
+        let failed = Some("error: failed to delete '/x/w': Permission denied");
+        for (registered, folder, want) in [
+            (
+                Some(false),
+                Some(true),
+                After::Partly {
+                    still_registered: false,
+                    folder_left: true,
+                },
+            ),
+            (
+                Some(true),
+                Some(false),
+                After::Partly {
+                    still_registered: true,
+                    folder_left: false,
+                },
+            ),
+            (
+                Some(true),
+                Some(true),
+                After::Partly {
+                    still_registered: true,
+                    folder_left: true,
+                },
+            ),
+            (Some(false), None, After::Unknown),
+        ] {
+            let got = Entry::begin(&git, &root, "remove", &wt)
+                .unwrap()
+                .settle(failed, registered, folder);
+            assert_eq!(got, want, "{registered:?} {folder:?}");
+        }
+        assert_eq!(lines(&root), ["remove intent"; 4]);
+    }
+
+    #[test]
+    fn a_refusal_before_git_deletes_anything_is_undone_and_a_full_removal_done() {
+        let (_dir, root, git) = repo();
+        let wt = root.join("w");
+        let refused = Entry::begin(&git, &root, "remove", &wt).unwrap().settle(
+            Some("fatal: '/x/w' is locked"),
+            Some(true),
+            Some(true),
+        );
+        assert_eq!(refused, After::NotRemoved);
+        let gone = Entry::begin(&git, &root, "remove", &wt).unwrap().settle(
+            None,
+            Some(false),
+            Some(false),
+        );
+        assert_eq!(gone, After::Removed);
+        assert_eq!(
+            lines(&root),
+            [
+                "remove intent",
+                "remove undone",
+                "remove intent",
+                "remove done"
+            ]
+        );
     }
 
     #[test]
@@ -267,10 +397,10 @@ mod tests {
         let wt = root.join("w");
         Entry::begin(&git, &root, "remove", &wt)
             .unwrap()
-            .settle(Some(false));
+            .settle(None, Some(false), Some(false));
         Entry::begin(&git, &root, "force-remove", &wt)
             .unwrap()
-            .settle(None);
+            .settle(None, None, Some(true));
         let open = tadpole_core::clone::removals::open_removals(&root.join(".git")).open;
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].step, "force-remove");

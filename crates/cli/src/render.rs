@@ -823,6 +823,16 @@ pub fn remove_result(path: &str, result: &Value) -> String {
             bytes_field(result.get("measured_reclaimed_bytes"))
         ),
         "" => "The service did not say what happened. Nothing was removed as far as this command knows; check `tadpole inventory`.".to_string(),
+        // Git did not plainly refuse: it may have stopped part-way (issue #528), so this
+        // never says "Nothing was removed".
+        "failed" if s(result, "reason") != "git_refused" => format!(
+            "The removal did not finish ({}). Git may have deleted part of it. Look in {path} \
+             and run `git worktree list` in the repository before you try again.",
+            words(match s(result, "reason") {
+                "" => "failed",
+                r => r,
+            })
+        ),
         status => format!(
             "Nothing was removed ({status}{}).",
             result
@@ -1060,5 +1070,24 @@ mod tests {
             space_view(Some(&json!({"shared_bytes": null, "private_bytes": null}))),
             SpaceView::Unknown
         );
+    }
+
+    /// Issue #528: a `failed` removal that Git did not plainly refuse may have deleted part
+    /// of the worktree. The line must not say "Nothing was removed".
+    #[test]
+    fn a_failed_removal_that_git_did_not_refuse_never_says_nothing_was_removed() {
+        let r = remove_result("/w/x", &json!({"status": "failed", "reason": "error"}));
+        assert!(!r.contains("Nothing was removed"), "{r}");
+        assert!(r.contains("may have deleted part of it"), "{r}");
+        assert!(r.contains("/w/x") && r.contains("git worktree list"), "{r}");
+        // Git refusing (it still lists the worktree, and did not start deleting) and a
+        // skip keep their wording.
+        let refused = remove_result(
+            "/w/x",
+            &json!({"status": "failed", "reason": "git_refused"}),
+        );
+        assert_eq!(refused, "Nothing was removed (failed: git refused).");
+        let skipped = remove_result("/w/x", &json!({"status": "skipped", "reason": "busy"}));
+        assert_eq!(skipped, "Nothing was removed (skipped: busy).");
     }
 }

@@ -59,10 +59,11 @@ use std::time::Duration;
 use tadpole_core::classify::activity::Clock;
 use tadpole_core::classify::groups::Reason;
 use tadpole_core::clone::idle::{Idle, IdlePolicy};
+use tadpole_core::clone::removals::folder_present;
 use tadpole_core::git::Git;
 use tadpole_core::types::CommitId;
 
-use crate::removal_journal::Entry;
+use crate::removal_journal::{After, Entry};
 use crate::remove::{self, Held, Listing, Preview, Remover, Request, Settings};
 
 /// Most characters of Git's stderr kept in a failure.
@@ -224,6 +225,13 @@ pub enum Outcome {
         detail: String,
         still_registered: Option<bool>,
     },
+    /// Git began removing and stopped part-way (issue #528); see
+    /// [`remove::Outcome::PartlyRemoved`]. The journal's `Intent` stays open.
+    PartlyRemoved {
+        detail: String,
+        still_registered: bool,
+        folder_left: bool,
+    },
 }
 
 /// The force-removal engine. Wraps a [`Remover`] for reading; owns the one forced call.
@@ -322,27 +330,48 @@ impl<'a> ForceRemover<'a> {
             }
         };
         let git_result = self.git_force_remove(req.repo_dir, &now.path);
-        // Plain Git is the oracle: believe the listing, not the exit code.
+        // Plain Git is the oracle: believe the listing and the disk, not the exit code.
         let registered = self.remover.is_registered(req.repo_dir, &now.path);
-        entry.settle(registered);
-        if let Err(detail) = git_result {
-            return Outcome::Failed {
-                detail,
-                still_registered: registered,
-            };
-        }
-        match registered {
-            Some(false) => {}
-            Some(true) => {
+        let after = entry.settle(
+            git_result.as_ref().err().map(String::as_str),
+            registered,
+            folder_present(&now.path),
+        );
+        match (git_result, after) {
+            (
+                result,
+                After::Partly {
+                    still_registered,
+                    folder_left,
+                },
+            ) => {
+                return Outcome::PartlyRemoved {
+                    detail: result
+                        .err()
+                        .unwrap_or_else(|| remove::partly_detail(folder_left)),
+                    still_registered,
+                    folder_left,
+                };
+            }
+            (Err(detail), _) => {
+                return Outcome::Failed {
+                    detail,
+                    still_registered: registered,
+                };
+            }
+            (Ok(()), After::Removed) => {}
+            (Ok(()), After::NotRemoved) => {
                 return Outcome::Failed {
                     detail: "Git reported success but still lists the worktree".into(),
                     still_registered: Some(true),
                 }
             }
-            None => {
+            (Ok(()), After::Unknown) => {
                 return Outcome::Failed {
-                    detail: "Git reported success but the worktree list could not be read".into(),
-                    still_registered: None,
+                    detail:
+                        "Git reported success but the worktree list or its folder could not be read"
+                            .into(),
+                    still_registered: registered,
                 }
             }
         }
@@ -1219,6 +1248,42 @@ mod tests {
         assert_eq!(lines[0][0], lines[1][0], "one operation id");
         assert_eq!(lines[0][1..], ["force-remove", "intent"]);
         assert_eq!(lines[1][1..], ["force-remove", "done"]);
+    }
+
+    /// Issue #528 for force: a read-only folder Git cannot empty. `--force` deletes what it
+    /// can, unregisters the worktree and exits non-zero. That is not "Git refused".
+    #[test]
+    fn a_forced_removal_git_stops_part_way_is_partly_removed_and_the_intent_stays_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let ro = wt.join("scratch-dir/ro");
+        fs::create_dir_all(&ro).unwrap();
+        fs::write(ro.join("f"), "x").unwrap();
+        fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).unwrap();
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+        let review = r.review(&rq).unwrap();
+        let out = r.force_remove(&rq, &typed(&review));
+        fs::set_permissions(&ro, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(!registered(&fx, &main, &wt));
+        assert!(ro.join("f").exists());
+        match &out {
+            Outcome::PartlyRemoved {
+                still_registered,
+                folder_left,
+                ..
+            } => assert_eq!((*still_registered, *folder_left), (false, true)),
+            other => panic!("expected a partial removal, got {other:?}"),
+        }
+        let text = fs::read_to_string(main.join(".git/tadpole/removals.log")).unwrap();
+        let states: Vec<&str> = text
+            .lines()
+            .map(|l| l.split('\t').nth(2).unwrap())
+            .collect();
+        assert_eq!(states, ["intent"], "{text}");
     }
 
     #[test]

@@ -176,12 +176,14 @@ pub struct Skipped {
     pub why: SkipReason,
 }
 
-/// Git did not remove the worktree. Never retried with force.
+/// Git did not remove the worktree, or stopped part-way. Never retried with force.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failed {
     pub path: PathBuf,
     pub detail: String,
     pub still_registered: Option<bool>,
+    /// Git began removing and stopped part-way: some files may be gone (issue #528).
+    pub partly_removed: bool,
 }
 
 /// The per-item result of a run, in selection order within each list.
@@ -306,6 +308,17 @@ impl<'a> Cleaner<'a> {
                     path,
                     detail,
                     still_registered,
+                    partly_removed: false,
+                }),
+                Outcome::PartlyRemoved {
+                    detail,
+                    still_registered,
+                    ..
+                } => report.failed.push(Failed {
+                    path,
+                    detail,
+                    still_registered: Some(still_registered),
+                    partly_removed: true,
                 }),
             }
         }

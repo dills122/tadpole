@@ -356,6 +356,53 @@ fn normal_removal_refuses_what_it_should_and_changes_nothing() {
     assert_eq!(sb.git_state(&main), before);
 }
 
+/// Issue #528 on the wire. Git stops part-way (a read-only folder inside an ignored one):
+/// the worktree is unregistered and its folder stays. The reply must not say Git refused,
+/// and the journal keeps the removal open so `tadpole doctor` keeps showing the folder.
+#[test]
+fn a_removal_git_stops_part_way_is_not_answered_as_git_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.root.join("wts/cached");
+    sb.add_worktree(&main, &wt, "cached");
+    std::fs::write(wt.join(".gitignore"), "cache/\n").unwrap();
+    std::fs::write(wt.join("cached.txt"), "work\n").unwrap();
+    sb.git(&wt, &["add", "-A"]);
+    sb.git(&wt, &["commit", "-q", "-m", "cached"]);
+    sb.git(&main, &["merge", "-q", "--no-ff", "-m", "cached", "cached"]);
+    let ro = wt.join("cache/ro");
+    std::fs::create_dir_all(&ro).unwrap();
+    std::fs::write(ro.join("f"), "x").unwrap();
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let server = sb.server();
+    let (_repo, ids) = enroll(&server, &main);
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&wt], "dry_run": true}),
+    );
+    assert_eq!(p["preview"]["blockers"], json!([]), "{p}");
+    let r = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&wt]}),
+    );
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Plain Git: no longer listed; the folder is still there.
+    let (listed, _) = sb.git_state(&main);
+    assert!(!listed.iter().any(|p| p.ends_with("cached")), "{listed:?}");
+    assert!(ro.join("f").exists());
+    assert_eq!(r["result"]["status"], "failed", "{r}");
+    assert_ne!(r["result"]["reason"], "git_refused", "{r}");
+    assert_eq!(r["result"]["reason"], "error", "{r}");
+    let open = tadpole_core::clone::removals::open_removals(&main.join(".git")).open;
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].path.as_deref(), Some(wt.as_path()));
+}
+
 #[test]
 fn a_paused_repository_is_not_touched() {
     let sb = Sandbox::new();
