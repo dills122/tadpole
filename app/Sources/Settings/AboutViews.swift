@@ -18,6 +18,15 @@ public struct AboutSheetView: View {
                     Text(p.licenseLine).uiExplanation()
                     Text(p.creditLine).font(UIType.font(.body)).uiWrapping().frame(maxWidth: .infinity, alignment: .leading)
                 }
+                // Links come before Updates: the sheet is capped at 500 pt and scrolls, and the long Updates text would push the
+                // links below the fold (#297).
+                UISection(AboutStrings.linksTitle.text) {
+                    ForEach(p.links) { link in
+                        Button(link.title) { model.openLink(id: link.id) }
+                            .buttonStyle(.link)
+                            .accessibilityLabel(link.accessibilityLabel)
+                    }
+                }
                 UISection(AboutStrings.updateTitle.text) {
                     Text(p.updateNote).uiExplanation()
                     if p.updatesInApp {
@@ -38,13 +47,6 @@ public struct AboutSheetView: View {
                     if p.offersFinishUpdating {
                         Text(AboutStrings.finishUpdatingNote.text).font(UIType.font(.callout)).uiWrapping().frame(maxWidth: .infinity, alignment: .leading)
                         Button(AboutStrings.finishUpdating.text) { model.finishUpdating() }
-                    }
-                }
-                UISection(AboutStrings.linksTitle.text) {
-                    ForEach(p.links) { link in
-                        Button(link.title) { model.openLink(id: link.id) }
-                            .buttonStyle(.link)
-                            .accessibilityLabel(link.accessibilityLabel)
                     }
                 }
             }

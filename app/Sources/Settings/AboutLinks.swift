@@ -18,17 +18,43 @@ public enum AboutLinks {
     /// Shrimpworks credited as the maker in About, README and the site).
     public static let organisationName = "Shrimpworks"
 
-    /// The credit, with and without a person's name. `{name}` and `{organisation}` are filled in by `AboutLinkSet`.
-    public static let creditWithName = "Made by {name} at {organisation}"
-    public static let creditWithoutName = "Made by {organisation}"
+    /// The form of the credit line: ONE constant, so the owner changes one word to choose. NOT CONFIRMED BY THE OWNER yet
+    /// (2026-12-10: the maker is the person named in `AboutLinkSet.current`, credited "under Shrimpworks"; both forms
+    /// below fit that sentence). `.personAtOrganisation` shows "Made by Dylan Steele at Shrimpworks"; `.organisationOnly`
+    /// shows "Made by Shrimpworks".
+    public static let creditForm: AboutCreditForm = .personAtOrganisation
 
-    /// The names of the values the owner still has to supply, for the PR and for `AboutLinkSet.unset`.
-    public static let placeholders = ["makerName", "makerSite", "makerOrganisation"]
+    /// The issue tracker, a fact from the repository's own docs (README, the command line's "Guide" line): where a problem
+    /// is reported.
+    public static let issuesURL = URL(string: repositoryURL.absoluteString + "/issues")!
+
+    /// The names of the values the owner still has to supply, for the PR and for `AboutLinkSet.unset`. The maker's name is
+    /// supplied (owner, 2026-12-10); the two addresses are not, and no link is drawn until they are.
+    public static let placeholders = ["makerSite", "makerOrganisation"]
+}
+
+/// The forms the credit line can take. `AboutLinks.creditForm` picks one.
+public enum AboutCreditForm: Equatable, Sendable {
+    /// "Made by Dylan Steele at Shrimpworks"
+    case personAtOrganisation
+    /// "Made by Shrimpworks"
+    case organisationOnly
+
+    /// The line. A form that names the person falls back to the organisation alone when no name is set.
+    public func line(name: String?, organisation: String) -> String {
+        switch self {
+        case .personAtOrganisation:
+            guard let name, !name.isEmpty else { return "Made by \(organisation)" }
+            return "Made by \(name) at \(organisation)"
+        case .organisationOnly:
+            return "Made by \(organisation)"
+        }
+    }
 }
 
 /// The values that vary: a person's name and two addresses. Tests build their own set; the app uses `.current`.
 public struct AboutLinkSet: Equatable, Sendable {
-    /// How the person who made it should be named, for example "Alex Example". PLACEHOLDER until the owner supplies it.
+    /// How the person who made it is named. Supplied by the owner, 2026-12-10.
     public let makerName: String?
     /// The maker's site. PLACEHOLDER until the owner supplies it.
     public let makerSite: URL?
@@ -41,9 +67,10 @@ public struct AboutLinkSet: Equatable, Sendable {
         self.makerOrganisation = makerOrganisation
     }
 
-    /// What ships. Every value below is a PLACEHOLDER: the exact names and addresses have not been supplied yet.
+    /// What ships. The name is the owner's answer of 2026-12-10. The two addresses are PLACEHOLDERS (`nil`): not supplied yet,
+    /// never guessed, so About draws no link for them. To fill in: replace each `nil` with `URL(string: "https://…")`.
     public static let current = AboutLinkSet(
-        makerName: nil,  // PLACEHOLDER: the maker's name as it should be shown
+        makerName: "Dylan Steele",
         makerSite: nil,  // PLACEHOLDER: the maker's site address
         makerOrganisation: nil  // PLACEHOLDER: the Shrimpworks page or profile address
     )
@@ -57,14 +84,8 @@ public struct AboutLinkSet: Equatable, Sendable {
         return names
     }
 
-    /// "Made by Alex Example at Shrimpworks", or "Made by Shrimpworks" when no name is set.
+    /// The credit line, in the form `AboutLinks.creditForm` names.
     public var creditLine: String {
-        let organisation = AboutLinks.organisationName
-        guard let name = makerName, !name.isEmpty else {
-            return AboutLinks.creditWithoutName.replacingOccurrences(of: "{organisation}", with: organisation)
-        }
-        return AboutLinks.creditWithName
-            .replacingOccurrences(of: "{name}", with: name)
-            .replacingOccurrences(of: "{organisation}", with: organisation)
+        AboutLinks.creditForm.line(name: makerName, organisation: AboutLinks.organisationName)
     }
 }
