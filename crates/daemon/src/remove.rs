@@ -1873,6 +1873,24 @@ mod tests {
         assert!(!wt.exists() && !registered(&fx, &main, &wt));
     }
 
+    /// #573 D27: a `CACHEDIR.TAG` or `pyvenv.cfg` that is a folder, not a file, does not mark
+    /// the folder as regenerated tool output: it is walked, and a key-looking file in it
+    /// holds the removal.
+    #[test]
+    fn a_marker_name_that_is_a_folder_does_not_mark_tool_output() {
+        for marker in ["CACHEDIR.TAG", "pyvenv.cfg"] {
+            let fx = Fx::new();
+            let (main, wt) = merged_ignoring(&fx, "out/\n");
+            fs::create_dir_all(wt.join("out").join(marker)).unwrap();
+            fs::write(wt.join("out/server.key"), "fixture\n").unwrap();
+            let clk = clock();
+            let r = fx.remover(&clk);
+            let preview = r.preview(&req(&main, &wt)).unwrap();
+            assert!(!held(&preview).is_empty(), "{marker}: {preview:?}");
+            assert!(wt.join("out/server.key").exists());
+        }
+    }
+
     #[test]
     fn an_unmerged_branch_is_refused() {
         let fx = Fx::new();

@@ -103,6 +103,7 @@ use crate::clone::eligibility::{decide, gather_facts, AddFlags, CloneEntry, Deci
 use crate::clone::journal::{
     classify, ensure_state_dirs, new_op_id, read_failure_cause, remove_op_record, scan_op_records,
     state_dir, write_durable, write_failure_cause, write_op_record, OpScan, RecordState,
+    TMP_RECORD_PREFIX,
 };
 use crate::clone::post_checkout;
 use crate::clone::primitive::{
@@ -226,7 +227,8 @@ pub struct CloneBackend {
 /// `Intent` is journaled (and with `registered` inside `register`), `done_hook`
 /// right after its `Done` (for `finish`, once the whole step is over and the
 /// record is removed). `point_hook` is called at points inside `finish`:
-/// `marked` once the marker is durable, `closed` once `finish` is `Done`.
+/// `marked` once the marker is durable, `closed` once `finish` is `Done`; and
+/// `undo-checked` inside `undo_registration`, after its "only `.git`" check.
 #[cfg(test)]
 type StepHook = Box<dyn Fn(&str) + Send + Sync>;
 
@@ -288,14 +290,23 @@ impl CloneBackend {
     /// [`recover_repo`](Self::recover_repo) when a dead process left a creation
     /// unfinished in `repo`, and nothing otherwise. One directory read when
     /// there is nothing to do, so a caller can run it before every creation.
-    /// `None` when there was nothing to settle.
+    /// `None` when there was nothing to settle. A `.tmp-<op>` file is a record
+    /// that was never renamed into place, not an operation (#512 F11): on its
+    /// own it does not make every creation run recovery. An entry that cannot
+    /// be read counts as a record.
     pub fn settle_unfinished(
         &self,
         repo: &RepoId,
     ) -> Result<Option<recovery::Recovered>, BackendError> {
         let common = self.resolver.common_dir(repo)?;
         let has_records = fs::read_dir(state_dir(&common).join("ops"))
-            .map(|mut d| d.next().is_some())
+            .map(|mut d| {
+                d.any(|e| {
+                    e.map_or(true, |e| {
+                        !e.file_name().as_bytes().starts_with(TMP_RECORD_PREFIX)
+                    })
+                })
+            })
             .unwrap_or(false);
         if !has_records {
             return Ok(None);
@@ -614,22 +625,37 @@ impl CloneBackend {
             if !meta.is_file() || meta.len() == 0 {
                 continue;
             }
-            match extents(&path) {
-                Some(mine) => {
-                    let mut others = Vec::new();
-                    for s in &siblings {
-                        if let Some(e) = extents(&s.path.join(&f.rel)) {
-                            others.extend(e);
+            let mine = extents(&path);
+            // A sibling copy that is there but cannot be mapped (unreadable, sparse,
+            // compressed, changed) may share any block of this one: nothing then proves
+            // a block private, so the file is unmeasurable (#512 F8). A sibling with no
+            // file at that path, or an empty or non-regular one, shares nothing.
+            let mut others = Vec::new();
+            let mut sibling_unknown = false;
+            if mine.is_some() {
+                for s in &siblings {
+                    let theirs = s.path.join(&f.rel);
+                    match extents(&theirs) {
+                        Some(e) => others.extend(e),
+                        None => {
+                            sibling_unknown |= match fs::symlink_metadata(&theirs) {
+                                Ok(m) => m.is_file() && m.len() > 0,
+                                Err(e) => e.kind() != io::ErrorKind::NotFound,
+                            }
                         }
                     }
+                }
+            }
+            match mine.filter(|_| !sibling_unknown) {
+                Some(mine) => {
                     let others = merge(others);
                     let total = span_bytes(&mine);
                     let both = overlap_bytes(&mine, &others);
                     shared += both;
                     private += total - both;
                 }
-                // Unmeasurable: in no total. Counted once per inode, with the
-                // allocated size as a display-only upper bound.
+                // Unmeasurable (or a sibling's copy is): in no total. Counted once
+                // per inode, with the allocated size as a display-only upper bound.
                 None => {
                     if seen_unmeasurable.insert((meta.dev(), meta.ino())) {
                         unmeasurable.files += 1;
@@ -1140,6 +1166,13 @@ impl Cx<'_> {
     /// (only if it holds nothing but Git's `.git` file), its admin entry, and
     /// the branch Git created for it (only if it still points where Git put
     /// it). Anything else found is left as found and the failure says so.
+    ///
+    /// Never `git worktree remove --force`, which deletes whatever is in the
+    /// folder: in-place, the folder is visible under its final name, and an
+    /// editor watching the parent may write into it at any moment (#512 F9).
+    /// Git's `.git` file goes, then the folder with `rmdir`, which refuses a
+    /// folder that holds anything; then plain `git worktree remove` drops the
+    /// admin entry of the now-missing folder, and refuses if one reappeared.
     fn undo_registration(
         &self,
         anchor: &Path,
@@ -1147,22 +1180,32 @@ impl Cx<'_> {
         branch: Option<&str>,
         head: &CommitId,
     ) -> Result<(), Fail> {
+        let held_more = || {
+            Fail::Other(
+                "start point moved, but the new worktree holds more than Git's own file".into(),
+            )
+        };
         let only_git_file = fs::read_dir(wt)
             .map(|d| d.flatten().all(|e| e.file_name() == ".git"))
             .unwrap_or(false);
         if !only_git_file {
-            return Err(Fail::Other(
-                "start point moved, but the new worktree holds more than Git's own file".into(),
-            ));
+            return Err(held_more());
+        }
+        self.hook("undo-checked");
+        let dot_git = wt.join(".git");
+        let link = fs::read(&dot_git)
+            .map_err(|e| Fail::Other(format!("start point moved; worktree .git: {}", e.kind())))?;
+        fs::remove_file(&dot_git)
+            .map_err(|e| Fail::Other(format!("start point moved; worktree .git: {}", e.kind())))?;
+        if fs::remove_dir(wt).is_err() {
+            // Something was written in since the check: put Git's file back, so the
+            // folder stays the worktree Git lists, and keep everything.
+            let _ = fs::write(&dot_git, &link);
+            return Err(held_more());
         }
         self.git(
             anchor,
-            &[
-                OsStr::new("worktree"),
-                OsStr::new("remove"),
-                OsStr::new("--force"),
-                wt.as_os_str(),
-            ],
+            &[OsStr::new("worktree"), OsStr::new("remove"), wt.as_os_str()],
             None,
         )?;
         if let Some(name) = branch {

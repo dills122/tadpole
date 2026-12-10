@@ -99,6 +99,7 @@ use crate::clone::eligibility;
 use crate::clone::journal::{
     classify, ensure_state_dirs, read_failure_cause, remove_failure_cause, remove_op_record,
     scan_op_records, state_dir, write_durable, FileJournal, OpRecord, RecordState,
+    TMP_RECORD_PREFIX,
 };
 use crate::clone::publish;
 use crate::git::{Git, Worktree};
@@ -531,6 +532,7 @@ pub(crate) fn run(env: &Env<'_>) -> Result<Recovered, BackendError> {
     }
     finish_journal_only(&rx, &logged, &scan.records, &mut handled)?;
     orphan_swap_dirs(&rx, &scan.records, &mut handled);
+    remove_dead_temp_records(env.common);
 
     // The report is the journal as it now stands; an operation recovery could
     // not settle is never reported complete.
@@ -713,7 +715,13 @@ fn drop_scaffolding(op_dir: &Path, hidden_tree: &Path) -> io::Result<()> {
     if lstat(op_dir).is_err() {
         return Ok(());
     }
-    let result = if exists(hidden_tree) {
+    // Present, absent, or cannot tell. "Cannot tell" (EACCES, EIO) may be a tree in
+    // there, so it counts as present: unknown never selects the larger deletion (#512 F10).
+    let tree_may_be_there = match lstat(hidden_tree) {
+        Ok(_) => true,
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    };
+    let result = if tree_may_be_there {
         // The tree still lives in here: only the staging area goes.
         let stage = op_dir.join("stage");
         if lstat(&stage).is_ok() {
@@ -921,6 +929,9 @@ fn leftover_reshare_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) ->
 /// The record's absence is not proof on its own (#511): it is closed as finished
 /// only when a worktree's admin directory holds the managed marker this operation
 /// wrote. Otherwise it is reported and the journal is left as it is.
+///
+/// Also a lone `register` `Intent` with no record (#512 F7): closed as rolled back,
+/// journal only (see the comment in the loop).
 fn finish_journal_only(
     rx: &Rx<'_>,
     logged: &[JournalEntry],
@@ -946,6 +957,21 @@ fn finish_journal_only(
             .0
             .iter()
             .all(|(s, st)| s == "finish" || *st == JournalState::Done);
+        // A creation whose registration was taken back, or never made, and whose closing
+        // `register Undone` could not be written (a full volume; #512 F7). Creation removes
+        // the record only once it has seen that nothing was registered, so a lone
+        // `register` `Intent` with no record built nothing: it is closed as rolled back,
+        // once, rather than reported as needing attention forever. Nothing is deleted.
+        if matches!(steps.0.as_slice(), [(s, JournalState::Intent)] if s == "register")
+            && !marked_by(rx.env.common, op)
+        {
+            rx.close_rolled_back(op, &steps)?;
+            handled.push(Handled {
+                op_id: op.clone(),
+                action: Action::RolledBack,
+            });
+            continue;
+        }
         if finish_open && rest_done && steps.done("register") {
             let action = if marked_by(rx.env.common, op) {
                 rx.close_completed(op, &steps, "finish")?;
@@ -964,6 +990,27 @@ fn finish_journal_only(
         }
     }
     Ok(())
+}
+
+/// A `.tmp-<op>` file is an operation record that was being written and never renamed
+/// into place (#512 F11): nothing reads it. A dead writer's can never be renamed now, so it
+/// goes. A live or unknown writer's is left alone. Best effort: a failure costs only time.
+fn remove_dead_temp_records(common: &Path) {
+    let Ok(rd) = fs::read_dir(state_dir(common).join("ops")) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let Some(op) = name.as_bytes().strip_prefix(TMP_RECORD_PREFIX) else {
+            continue;
+        };
+        let Ok(op) = std::str::from_utf8(op) else {
+            continue;
+        };
+        if owner_of(&OpId::new(op)) == Owner::Dead && e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Whether a worktree admin directory of the repository at `common` holds the
@@ -2224,6 +2271,97 @@ mod tests {
         let _ = sleeper.kill();
         let _ = sleeper.wait();
         assert_eq!(r.report.rolled_back, vec![op], "{r:?}");
+    }
+
+    /// #512 F11: a `.tmp-<op>` record whose writer died between writing it and renaming it
+    /// into place never became a record. The check before every creation does not take it
+    /// for unfinished work, and recovery removes a dead owner's. A live owner's stays.
+    #[test]
+    fn a_leftover_temporary_record_is_not_unfinished_work_and_a_dead_owners_goes() {
+        let fx = Fx::new("s8-tmp-record");
+        let ctx = Ctx::of(&fx);
+        let common = ctx.common();
+        crate::clone::journal::ensure_state_dirs(&common).unwrap();
+        let ops = state_dir(&common).join("ops");
+        let mut sleeper = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        // This process, not in the operation: dead. The sleeper started before: alive.
+        let dead = ops.join(format!(".tmp-{:x}-{:x}-0", std::process::id(), now_nanos()));
+        let live = ops.join(format!(".tmp-{:x}-{:x}-0", sleeper.id(), now_nanos()));
+        fs::write(&dead, b"worktree\0").unwrap();
+        fs::write(&live, b"worktree\0").unwrap();
+        let b = ctx.backend(Publication::InPlace);
+        let settled = b.settle_unfinished(&ctx.repo());
+        let r = b.recover_repo(&ctx.repo());
+        let live_kept = live.exists();
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        assert!(matches!(settled, Ok(None)), "{settled:?}");
+        let r = r.unwrap();
+        assert!(r.handled.is_empty(), "{r:?}");
+        assert!(!dead.exists(), "a dead owner's temporary record goes");
+        assert!(live_kept, "a live owner's is left alone");
+    }
+
+    /// #573 R07: a folder at the name a dead creation was building toward, that Git does not
+    /// list, is someone else's: reported as `Unregistered`, and the folder, the record and
+    /// the scaffolding are left as they are (never rolled back).
+    #[test]
+    fn a_folder_git_does_not_list_at_our_name_is_reported_and_nothing_is_touched() {
+        let fx = Fx::new("s8-unregistered");
+        let ctx = Ctx::of(&fx);
+        // This process, not in the operation: a dead owner.
+        let op = fake_op(&ctx, &format!("{:x}-1-0", std::process::id()));
+        let theirs = ctx.wt("never");
+        fs::create_dir_all(&theirs).unwrap();
+        fs::write(theirs.join("notes.txt"), "theirs").unwrap();
+        let before = (ctx.journal_lines(), ctx.records());
+        let r = ctx
+            .backend(Publication::InPlace)
+            .recover_repo(&ctx.repo())
+            .unwrap();
+        assert_eq!(
+            r.handled,
+            vec![Handled {
+                op_id: op.clone(),
+                action: Action::Reported(Reason::Unregistered)
+            }]
+        );
+        assert_eq!(r.report.needs_attention, vec![op], "{r:?}");
+        assert_eq!(
+            fs::read_to_string(theirs.join("notes.txt")).unwrap(),
+            "theirs"
+        );
+        assert_eq!(
+            (ctx.journal_lines(), ctx.records()),
+            before,
+            "nothing settled"
+        );
+    }
+
+    /// #512 F10: when whether the hidden tree is there cannot be read, it may be: only the
+    /// staging area goes, never the operation directory that may hold the tree.
+    #[test]
+    fn scaffolding_whose_tree_cannot_be_looked_at_keeps_the_tree() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let op_dir = dir.path().join(".tadpole-stage-x");
+        let holder = op_dir.join("tree");
+        fs::create_dir_all(holder.join("wt")).unwrap();
+        fs::create_dir_all(op_dir.join("stage/sub")).unwrap();
+        fs::write(holder.join("wt/kept.txt"), b"user work").unwrap();
+        fs::set_permissions(&holder, fs::Permissions::from_mode(0o000)).unwrap();
+        let result = drop_scaffolding(&op_dir, &holder.join("wt"));
+        fs::set_permissions(&holder, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(fs::read(holder.join("wt/kept.txt")).unwrap(), b"user work");
+        assert!(
+            !op_dir.join("stage").exists(),
+            "the staging area still goes"
+        );
+        // A tree that is really absent still lets the whole directory go.
+        fs::remove_dir_all(&holder).unwrap();
+        drop_scaffolding(&op_dir, &holder.join("wt")).unwrap();
+        assert!(!op_dir.exists());
     }
 
     #[test]

@@ -845,6 +845,132 @@ fn a_start_point_that_moves_during_registration_is_taken_back_and_delegated() {
     }
 }
 
+/// The start point moves while `register` runs (the setup of the test above), with
+/// `start_point` given by name so the registration is taken back.
+fn moving_start_point(fx: &Fx, b: &CloneBackend) -> CreateOptions {
+    let (main, home) = (fx.main.clone(), fx.home.clone());
+    b.set_step_hook(Box::new(move |step| {
+        if step == "register" {
+            raw(
+                &home,
+                &main,
+                &["commit", "-q", "--allow-empty", "-m", "moved"],
+            );
+        }
+    }));
+    CreateOptions {
+        start_point: Some("main".into()),
+        ..CreateOptions::default()
+    }
+}
+
+/// #512 F9: taking a registration back never deletes a file that lands in the new folder
+/// after the "only Git's own file" check (an editor watching the parent folder, say). The
+/// registration stays, visible, and the file is kept.
+#[test]
+fn a_file_written_into_a_registration_being_taken_back_is_kept() {
+    let fx = Fx::new("moved-late-file");
+    let req = fx.branch("late", "late-branch");
+    let b = fx.backend_with(Publication::InPlace);
+    let opts = moving_start_point(&fx, &b);
+    let wt = req.worktree_path.clone();
+    b.set_point_hook(Box::new(move |point| {
+        if point == "undo-checked" {
+            fs::write(wt.join("unsaved.txt"), "the user's words").unwrap();
+        }
+    }));
+    let out = b.create(&req, &opts);
+    assert!(
+        matches!(out, Err(BackendError::NeedsRecovery { .. })),
+        "{out:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(req.worktree_path.join("unsaved.txt")).unwrap(),
+        "the user's words"
+    );
+    assert!(
+        req.worktree_path.join(".git").is_file(),
+        "the registration is put back, so the folder stays a worktree Git knows"
+    );
+    assert!(fx
+        .listed()
+        .iter()
+        .any(|p| canon(p) == canon(&req.worktree_path)));
+}
+
+/// #512 F7: a registration taken back whose closing `register Undone` could not be written
+/// (the volume filled up) leaves a lone `register` `Intent` and no record. Recovery closes it
+/// once as rolled back instead of reporting it as needing attention forever.
+#[test]
+fn a_taken_back_registration_whose_undone_line_failed_is_closed_once_by_recovery() {
+    let fx = Fx::new("moved-lone-intent");
+    let req = fx.branch("late", "late-branch");
+    let b = fx.backend_with(Publication::InPlace);
+    let opts = moving_start_point(&fx, &b);
+    // Append 1 is the `register` Intent; append 2, abandon's `register Undone`, finds the
+    // volume full.
+    journal::seam::fail_append(1, 0);
+    assert_eq!(
+        b.create(&req, &opts).unwrap(),
+        CreateOutcome::Delegate(DelegateReason::StartPointMoved)
+    );
+    let text = fx.journal_text();
+    let last = text.lines().last().unwrap().to_owned();
+    assert!(last.ends_with("\tregister\tintent"), "{text}");
+    let op = OpId::new(last.split('\t').next().unwrap());
+    assert!(!req.worktree_path.exists());
+
+    let r = b.recover_repo(&req.repo).unwrap();
+    assert!(r.report.needs_attention.is_empty(), "{r:?}");
+    assert_eq!(r.report.rolled_back, vec![op.clone()], "{r:?}");
+    assert!(
+        fx.journal_text()
+            .ends_with(&format!("{op}\tregister\tundone\n")),
+        "{}",
+        fx.journal_text()
+    );
+    let again = b.recover_repo(&req.repo).unwrap();
+    assert!(again.handled.is_empty(), "{again:?}");
+    assert!(again.report.needs_attention.is_empty(), "{again:?}");
+}
+
+/// #512 F8: when no other copy of a file can be mapped (here: unreadable), nothing proves
+/// its blocks are this view's alone. The file is unmeasurable, not private, and not counted
+/// as reclaimable.
+#[test]
+fn a_file_whose_sibling_copies_cannot_be_mapped_is_unmeasurable_not_private() {
+    let fx = Fx::new("measure-unmappable");
+    let b = fx.backend();
+    let v1 = created(
+        b.create(&fx.detached("m1"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let v2 = created(
+        b.create(&fx.detached("m2"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let before = b.inspect(&v1).unwrap();
+    assert_eq!(before.private_bytes, 0, "{before:?}");
+    let siblings = [fx.main.join("src/a.txt"), v2.path.join("src/a.txt")];
+    for s in &siblings {
+        fs::set_permissions(s, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let after = b.inspect(&v1);
+    let reclaim = b.estimate_reclaim(&v1);
+    for s in &siblings {
+        fs::set_permissions(s, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let (after, reclaim) = (after.unwrap(), reclaim.unwrap());
+    assert_eq!(after.private_bytes, 0, "{after:?}");
+    assert_eq!(reclaim.reclaimable_bytes, 0, "{reclaim:?}");
+    assert_eq!(
+        after.unmeasurable.files,
+        before.unmeasurable.files + 1,
+        "{after:?}"
+    );
+    assert!(after.shared_bytes < before.shared_bytes, "{after:?}");
+}
+
 #[test]
 fn git_stderr_is_summarised_on_one_bounded_line() {
     assert_eq!(stderr_summary(""), "Git printed nothing");

@@ -3620,6 +3620,43 @@ fn removing_the_line_reaches_the_disk_in_order_and_keeps_the_file_mode() {
     );
 }
 
+/// #573 PL1: only the exact line goes. A line that differs by whitespace is the user's, and
+/// stays where it is.
+#[test]
+fn removing_the_line_removes_only_the_exact_line_not_a_whitespace_variant() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(".zprofile");
+    let line = path_line::Shell::Zsh.line();
+    let mine = format!(" {line}\n{line} \n\t{line}\n");
+    std::fs::write(&file, format!("{mine}{line}\n")).unwrap();
+    assert_eq!(
+        path_line::remove_line(&file, line, false).unwrap(),
+        path_line::Removal::Removed
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), mine);
+}
+
+/// #573 PL3: a startup file that is a symlink (a dotfiles repository, say) stays a symlink;
+/// the file it points to is the one rewritten.
+#[test]
+fn removing_the_line_from_a_symlinked_startup_file_keeps_the_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("dotfiles-zprofile");
+    let file = dir.path().join(".zprofile");
+    let line = path_line::Shell::Zsh.line();
+    std::fs::write(&real, format!("# mine\n{line}\n")).unwrap();
+    std::os::unix::fs::symlink(&real, &file).unwrap();
+    assert_eq!(
+        path_line::remove_line(&file, line, false).unwrap(),
+        path_line::Removal::Removed
+    );
+    assert!(std::fs::symlink_metadata(&file)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), "# mine\n");
+}
+
 /// A Purger for uninstall runs that enrol nothing.
 struct NoPurge;
 

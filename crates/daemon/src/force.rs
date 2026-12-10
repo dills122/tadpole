@@ -902,6 +902,12 @@ mod tests {
             ForceConfirmation::new(&review, &with_space),
             Err(NotConfirmed)
         );
+        // #573 F22: a prefix of the path (its folder, or the path cut short) is not the path.
+        let parent = wt.parent().unwrap().to_str().unwrap();
+        let cut = &review.phrase[..review.phrase.len() - 1];
+        for prefix in [parent, cut] {
+            assert_eq!(ForceConfirmation::new(&review, prefix), Err(NotConfirmed));
+        }
         // Cancelling is not confirming: nothing was touched.
         assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
         // A trailing newline from a text field is the one tolerated difference.

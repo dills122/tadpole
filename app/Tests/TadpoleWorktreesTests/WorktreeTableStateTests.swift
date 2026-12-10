@@ -126,12 +126,24 @@ final class WorktreeTableStateTests: XCTestCase {
         model.stop()
     }
 
+    /// Waits for `condition` with a 5 s ceiling, so a loaded machine delays the test but never fails it
+    /// (#573: a fixed 300 ms sleep failed under parallel load).
+    func waitUntil(_ what: String, _ condition: @escaping () -> Bool) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition() {
+            if ContinuousClock.now > deadline { return XCTFail("timed out: \(what)") }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
     func testTheWaitIsBounded() async throws {
         let source = FakeWorktreesSource([.success(try withSpace(try golden(), private: 0))])
         let model = WorktreesModel(
             repoId: "r", source: source, sortStore: MemoryWorktreeSortStore(), pollInterval: .milliseconds(5), maxPolls: 3)
         await model.refresh()
-        try await Task.sleep(for: .milliseconds(300))
+        await waitUntil("three polls") { source.loads >= 1 + 3 }
+        // Twenty more poll intervals: a fourth poll would have come by now.
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(source.loads, 1 + 3, "one load and three polls, then it stops asking")
         XCTAssertFalse(model.table.hasRowsMeasuring, "after the last ask it says Unknown with a reason, not Measuring… forever")
         XCTAssertEqual(model.table.rows.map(\.space.cellText), Array(repeating: "Unknown", count: model.table.rows.count))
@@ -145,7 +157,8 @@ final class WorktreeTableStateTests: XCTestCase {
         let model = WorktreesModel(
             repoId: "r", source: source, sortStore: MemoryWorktreeSortStore(), pollInterval: .milliseconds(5), maxPolls: 3)
         await model.refresh()
-        try await Task.sleep(for: .milliseconds(300))
+        await waitUntil("three polls") { source.loads >= 4 }
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(source.loads, 4)
         await model.refresh()  // an event
         try await Task.sleep(for: .milliseconds(100))

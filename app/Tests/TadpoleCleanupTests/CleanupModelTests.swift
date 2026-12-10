@@ -403,8 +403,13 @@ final class CleanupSizePollTests: XCTestCase {
         let m = CleanupModel(repoId: nil, performer: p, pollInterval: .milliseconds(5), maxPolls: 3)
         await m.refresh()
         XCTAssertEqual(m.presentation.groups[0].rows[0].sizeText, "Measuring…")
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(p.calls.filter { $0.hasPrefix("candidates") }.count, 1 + 3, "one load and three polls")
+        let loads = { p.calls.filter { $0.hasPrefix("candidates") }.count }
+        // A 5 s ceiling, not a fixed 300 ms sleep, so a loaded machine cannot fail it (#573).
+        let deadline = ContinuousClock.now + .seconds(5)
+        while loads() < 1 + 3, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        // Twenty more poll intervals: a fourth poll would have come by now.
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(loads(), 1 + 3, "one load and three polls")
         XCTAssertEqual(m.presentation.groups[0].rows[0].sizeText, "Unknown")
         m.stop()
     }

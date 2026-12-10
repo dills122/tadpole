@@ -1221,8 +1221,16 @@ mod tests {
         std::fs::write(tmp.join("tadpole/enabled"), vec![b'e'; 40]).unwrap();
         assert_eq!(read_marker(&tmp), Marker::Off, "oversized");
         std::fs::remove_file(tmp.join("tadpole/enabled")).unwrap();
-        std::fs::write(tmp.join("elsewhere"), "enabled\n").unwrap();
-        symlink(tmp.join("elsewhere"), tmp.join("tadpole/enabled")).unwrap();
+        // A one-byte relative target (#573 H02): the link's own length is under
+        // `MARKER_MAX_LEN`, so only the file-type check can turn it away.
+        std::fs::write(tmp.join("tadpole/e"), "enabled\n").unwrap();
+        symlink("e", tmp.join("tadpole/enabled")).unwrap();
+        assert!(
+            std::fs::symlink_metadata(tmp.join("tadpole/enabled"))
+                .unwrap()
+                .len()
+                <= MARKER_MAX_LEN
+        );
         assert_eq!(read_marker(&tmp), Marker::Off, "symlinked file");
         let _ = std::fs::remove_dir_all(&tmp);
         // A symlinked state directory is not followed either.
