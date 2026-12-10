@@ -88,6 +88,7 @@ use std::os::fd::AsRawFd;
 use std::os::macos::fs::MetadataExt as MacMetadataExt;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -108,7 +109,7 @@ use crate::clone::probe;
 pub use crate::clone::publish::Publication;
 use crate::clone::publish::{self, Layout};
 use crate::clone::recovery;
-use crate::git::{Git, GitError, Worktree};
+use crate::git::{wait_or_cancel_polling, Git, GitError, Waited, Worktree};
 pub use crate::types::CreateOutcome;
 use crate::types::{
     BackendError, BackendId, Candidate, Capability, CommitId, Coverage, CreateRequest,
@@ -172,7 +173,8 @@ impl RepoResolver for PathRepoResolver {
 }
 
 /// Set to `true` to ask a running creation to stop at the next safe point.
-/// Running Git children are killed. Whatever exists stays, journaled.
+/// Running Git children are stopped (SIGTERM, then SIGKILL after a grace).
+/// Whatever exists stays, journaled.
 pub type CancelToken = Arc<AtomicBool>;
 
 /// What the caller knows about the invocation besides the frozen
@@ -927,7 +929,7 @@ impl Cx<'_> {
         Ok(out)
     }
 
-    /// Runs Git; a kill on cancel, `NoSpace` on a full disk.
+    /// Runs Git; stopped on cancel, `NoSpace` on a full disk.
     fn git(&self, cwd: &Path, args: &[&OsStr], stdin: Option<&[u8]>) -> Result<Vec<u8>, Fail> {
         self.git_as(self.git, cwd, args, stdin)
     }
@@ -1773,8 +1775,13 @@ pub(crate) struct RunOut {
     pub(crate) stderr: String,
 }
 
-/// Runs the pinned Git with its environment policy, feeding `stdin`, and kills
-/// the child if `cancel` is set while it runs.
+/// How often a cancellable [`run_git`] looks at its child and its token. Every
+/// Git call of a creation can wait up to this long after Git exits (E1b).
+const RUN_POLL: Duration = Duration::from_millis(2);
+
+/// Runs the pinned Git with its environment policy, feeding `stdin`. If
+/// `cancel` is set while it runs, Git's whole process group gets SIGTERM and,
+/// after a grace, SIGKILL (see `Git::run`).
 pub(crate) fn run_git(
     git: &Git,
     cwd: &Path,
@@ -1782,8 +1789,8 @@ pub(crate) fn run_git(
     stdin: Option<&[u8]>,
     cancel: Option<&AtomicBool>,
 ) -> Result<RunOut, RunError> {
-    let mut child = Command::new(git.spawn_path())
-        .current_dir(cwd)
+    let mut cmd = Command::new(git.spawn_path());
+    cmd.current_dir(cwd)
         .env_clear()
         .envs(git.child_env())
         .args(args)
@@ -1793,9 +1800,12 @@ pub(crate) fn run_git(
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| RunError::Io(e.kind()))?;
+        .stderr(Stdio::piped());
+    if cancel.is_some() {
+        // Its own process group, so a cancel reaches everything it started.
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn().map_err(|e| RunError::Io(e.kind()))?;
     let mut out_pipe = child.stdout.take();
     let mut err_pipe = child.stderr.take();
     let mut in_pipe = child.stdin.take();
@@ -1820,24 +1830,22 @@ pub(crate) fn run_git(
                 let _ = pipe.write_all(data);
             });
         }
-        let status = if cancel.is_none() {
+        let status = match cancel {
             // Nothing can ask for a kill: block until the child exits instead
             // of polling for it (E1b: a poll adds up to its interval to every
             // one of the creation's Git processes).
-            Some(child.wait())
-        } else {
-            loop {
-                if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-                match child.try_wait() {
-                    Ok(Some(st)) => break Some(Ok(st)),
-                    Ok(None) => std::thread::sleep(Duration::from_millis(2)),
-                    Err(e) => break Some(Err(e)),
-                }
-            }
+            None => Some(child.wait()),
+            // SIGTERM to the whole group, then SIGKILL after a grace, as every
+            // other cancellable Git run: Git removes its own half-made work
+            // (`worktree add` its new directories, any Git its lock files) on
+            // SIGTERM, never on SIGKILL, and a helper it started that still
+            // holds the output pipes cannot keep this call waiting.
+            // Polled every 2 ms, as before (E1b).
+            Some(cancel) => match wait_or_cancel_polling(&mut child, cancel, RUN_POLL) {
+                Ok(Waited::Exited(st)) => Some(Ok(st)),
+                Ok(Waited::Cancelled) => None,
+                Err(e) => Some(Err(e)),
+            },
         };
         (
             status,

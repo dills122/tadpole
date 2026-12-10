@@ -404,7 +404,7 @@ pub(crate) const CANCEL_GRACE: Duration = Duration::from_secs(2);
 /// How often a cancellable run looks at its token and its child.
 const CANCEL_POLL: Duration = Duration::from_millis(5);
 
-enum Waited {
+pub(crate) enum Waited {
     Exited(std::process::ExitStatus),
     Cancelled,
 }
@@ -425,6 +425,15 @@ fn signal_group(pgid: u32, signal: libc::c_int) {
 /// Waits for `child` (the leader of its own process group) or for `cancel`.
 /// On a cancel the whole group is terminated and the child is reaped.
 fn wait_or_cancel(child: &mut std::process::Child, cancel: &AtomicBool) -> io::Result<Waited> {
+    wait_or_cancel_polling(child, cancel, CANCEL_POLL)
+}
+
+/// [`wait_or_cancel`], looking at the child and the token every `poll`.
+pub(crate) fn wait_or_cancel_polling(
+    child: &mut std::process::Child,
+    cancel: &AtomicBool,
+    poll: Duration,
+) -> io::Result<Waited> {
     let pgid = child.id();
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -441,7 +450,7 @@ fn wait_or_cancel(child: &mut std::process::Child, cancel: &AtomicBool) -> io::R
         if let Some(status) = child.try_wait()? {
             return Ok(Waited::Exited(status));
         }
-        std::thread::sleep(CANCEL_POLL);
+        std::thread::sleep(poll);
     }
 }
 
