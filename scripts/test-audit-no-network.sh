@@ -85,6 +85,66 @@ D="$SB/r5"; make_clean "$D"
 printf '// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: "A", dependencies: [.package(url: "https://example.invalid/x", from: "1.0.0")], targets: [])\n' >"$D/app/Package.swift"
 expect_fail "rule 5: .package( dependency fails" "$D" 5
 
+# Rule 5 allows exactly one package: Sparkle at the pinned version (the owner's named tenet-10 exception).
+# shellcheck source=lib-sparkle.sh
+. "$ROOT/scripts/lib-sparkle.sh"
+sparkle_manifest() { # sparkle_manifest <dir> <the dependency text>
+    printf '// swift-tools-version:6.0\nimport PackageDescription\nlet package = Package(name: "A", dependencies: [\n    %s,\n], targets: [])\n' "$2" >"$1/app/Package.swift"
+}
+add_plist_template() { # the four keys the bundle script writes, as the real one does
+    mkdir -p "$1/scripts"
+    for k in SUEnableAutomaticChecks SUAutomaticallyUpdate SUAllowsAutomaticUpdates SUEnableSystemProfiling; do printf '    <key>%s</key><false/>\n' "$k"; done >"$1/scripts/make-app-bundle.sh"
+}
+D="$SB/sparkle-ok"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"$SPARKLE_PACKAGE_URL\", exact: \"$SPARKLE_PINNED_VERSION\")"; add_plist_template "$D"
+mkdir -p "$D/app/Sources/App"; printf 'import Foundation\nimport Sparkle\nstruct U {}\n' >"$D/app/Sources/App/SparkleUpdateChecker.swift"
+out="$("$AUDIT" "$D" 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q "^PASS rule 5: .*Sparkle $SPARKLE_PINNED_VERSION"; then ok "rule 5: Sparkle at the pinned version, with its plist keys and one importer, passes"; else bad "rule 5: Sparkle at the pinned version passes (exit $rc)"; printf '%s\n' "$out" | sed 's/^/     /' >&2; fi
+
+D="$SB/sparkle-other-version"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"$SPARKLE_PACKAGE_URL\", exact: \"9.9.9\")"; add_plist_template "$D"
+expect_fail "rule 5: Sparkle at another version fails" "$D" 5
+D="$SB/sparkle-range"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"$SPARKLE_PACKAGE_URL\", from: \"$SPARKLE_PINNED_VERSION\")"; add_plist_template "$D"
+expect_fail "rule 5: Sparkle with a version range (not exact:) fails" "$D" 5
+D="$SB/sparkle-and-other"; make_clean "$D"
+printf '// swift-tools-version:6.0\nimport PackageDescription\nlet package = Package(name: "A", dependencies: [\n    .package(url: "%s", exact: "%s"),\n    .package(url: "https://example.invalid/x", exact: "1.0.0"),\n], targets: [])\n' "$SPARKLE_PACKAGE_URL" "$SPARKLE_PINNED_VERSION" >"$D/app/Package.swift"; add_plist_template "$D"
+expect_fail "rule 5: Sparkle plus any other package fails" "$D" 5
+D="$SB/sparkle-other-url"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"https://example.invalid/Sparkle\", exact: \"$SPARKLE_PINNED_VERSION\")"; add_plist_template "$D"
+expect_fail "rule 5: a package named Sparkle from another address fails" "$D" 5
+
+# Rule 6: the bundle script must write the four keys as false.
+D="$SB/r6"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"$SPARKLE_PACKAGE_URL\", exact: \"$SPARKLE_PINNED_VERSION\")"
+mkdir -p "$D/scripts"; printf '    <key>SUEnableAutomaticChecks</key><true/>\n    <key>SUAutomaticallyUpdate</key><false/>\n    <key>SUAllowsAutomaticUpdates</key><false/>\n    <key>SUEnableSystemProfiling</key><false/>\n' >"$D/scripts/make-app-bundle.sh"
+expect_fail "rule 6: automatic checks turned on fails" "$D" 6
+D="$SB/r6b"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"$SPARKLE_PACKAGE_URL\", exact: \"$SPARKLE_PINNED_VERSION\")"
+mkdir -p "$D/scripts"; : >"$D/scripts/make-app-bundle.sh"
+expect_fail "rule 6: a bundle script that does not write the keys fails" "$D" 6
+
+# Rule 7: Sparkle imported anywhere but its one adapter file.
+D="$SB/r7"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"$SPARKLE_PACKAGE_URL\", exact: \"$SPARKLE_PINNED_VERSION\")"; add_plist_template "$D"
+printf 'import Sparkle\n' >"$D/app/Sources/Client/Other.swift"
+expect_fail "rule 7: Sparkle imported outside SparkleUpdateChecker.swift fails" "$D" 7
+
+# Rule 8: the built app's Info.plist (macOS only).
+if command -v plutil >/dev/null 2>&1; then
+    mkapp() { # mkapp <app> <checks> <auto> <allows> <feed>
+        mkdir -p "$1/Contents"
+        printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>SUFeedURL</key><string>%s</string><key>SUEnableAutomaticChecks</key><%s/><key>SUAutomaticallyUpdate</key><%s/><key>SUAllowsAutomaticUpdates</key><%s/><key>SUEnableSystemProfiling</key><false/></dict></plist>\n' "$5" "$2" "$3" "$4" >"$1/Contents/Info.plist"
+    }
+    D="$SB/r8"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"$SPARKLE_PACKAGE_URL\", exact: \"$SPARKLE_PINNED_VERSION\")"; add_plist_template "$D"
+    mkapp "$SB/app-good.app" false false false "$SPARKLE_FEED_URL"
+    out="$("$AUDIT" "$D" --app "$SB/app-good.app" 2>&1)"; rc=$?
+    if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q "^PASS rule 8"; then ok "rule 8: a built app with the updater shut passes"; else bad "rule 8: a built app with the updater shut passes (exit $rc)"; printf '%s\n' "$out" | sed 's/^/     /' >&2; fi
+    for case_ in "true false false:automatic checks on" "false true false:automatic install on" "false false true:the auto-install option on"; do
+        set -- ${case_%%:*}; mkapp "$SB/app-bad.app" "$1" "$2" "$3" "$SPARKLE_FEED_URL"
+        out="$("$AUDIT" "$D" --app "$SB/app-bad.app" 2>&1)"; rc=$?
+        if [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -q "^FAIL rule 8"; then ok "rule 8: ${case_#*:} in the built app fails"; else bad "rule 8: ${case_#*:} in the built app fails (exit $rc)"; fi
+    done
+    mkapp "$SB/app-url.app" false false false "https://github.com/dills122/tadpole/releases/download/appcast/appcast.xml"
+    out="$("$AUDIT" "$D" --app "$SB/app-url.app" 2>&1)"; rc=$?
+    if [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -q "^FAIL rule 8"; then ok "rule 8: another update address in the built app fails"; else bad "rule 8: another update address in the built app fails (exit $rc)"; fi
+else
+    echo "SKIP rule 8 tests: no plutil"
+fi
+
 # A match inside a test-only file or after #[cfg(test)] must not fail (shipped code only).
 D="$SB/tests-ok"; make_clean "$D"
 mkdir -p "$D/crates/cli/src/deep/tests"

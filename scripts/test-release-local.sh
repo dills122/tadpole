@@ -78,6 +78,12 @@ FAKE
 cat > "$FAKEBIN/gh" <<'FAKE'
 #!/bin/bash
 echo "gh $*" >> "$FAKE_LOG"
+if [ "$1" = release ] && [ "$2" = view ]; then [ "${FAKE_RELEASE_VIEW_FAIL:-0}" = 1 ] && exit 1; echo "${FAKE_RELEASE_DRAFT:-false}"; exit 0; fi
+if [ "$1" = release ] && [ "$2" = download ]; then
+    dir=""; pat=""; prev=""
+    for a in "$@"; do case "$prev" in --dir) dir="$a" ;; --pattern) pat="$a" ;; esac; prev="$a"; done
+    mkdir -p "$dir" && cp "${FAKE_DOWNLOAD_SRC:-/nonexistent}" "$dir/$pat" 2>/dev/null; exit $?
+fi
 if [ "$1" = api ]; then
     case "$*" in
         *compare*) [ "${FAKE_API_FAIL:-0}" = 1 ] && exit 1; echo "${FAKE_COMPARE_STATUS:-identical}" ;;
@@ -89,6 +95,47 @@ exit 0
 FAKE
 chmod 755 "$FAKEBIN"/*
 export FAKE_CANARY="$CANARY"
+
+# --- fake Sparkle tools and a made-up PUBLIC key (the real private key is never involved) ----------
+# shellcheck source=lib-fake-sparkle.sh
+. "$ROOT/scripts/lib-fake-sparkle.sh"
+SPBIN="$D/sparkle-bin"; mkdir -p "$SPBIN"
+export TADPOLE_SPARKLE_BIN="$SPBIN"
+GOODKEY="$(fake_public_key)"
+printf '# test key\n%s\n' "$GOODKEY" > "$D/key-good.txt"
+printf '# placeholder only\n' > "$D/key-none.txt"
+export TADPOLE_SPARKLE_KEY_FILE="$D/key-good.txt"
+export FAKE_KEYCHAIN_PUB="$GOODKEY"
+cat > "$SPBIN/generate_keys" <<'FAKE'
+#!/bin/bash
+echo "generate_keys $*" >> "$FAKE_LOG"
+[ "$1" = "-p" ] && { printf '%s\n' "${FAKE_KEYCHAIN_PUB:-}"; exit 0; }
+exit 0
+FAKE
+cat > "$SPBIN/generate_appcast" <<'FAKE'
+#!/bin/bash
+echo "generate_appcast $*" >> "$FAKE_LOG"
+[ "${FAKE_APPCAST_FAIL:-0}" = 1 ] && { echo "keychain refused" >&2; exit 1; }
+prefix=""; dir=""
+while [ $# -gt 0 ]; do case "$1" in --download-url-prefix) prefix="$2"; shift 2 ;; -*) shift ;; *) dir="$1"; shift ;; esac; done
+dmg="$(ls "$dir"/*.dmg | head -n 1)"; name="$(basename "$dmg")"
+build="${FAKE_BUILD:-42}"
+[ "${FAKE_NO_SIG:-0}" = 1 ] && sigattr="" || sigattr=' sparkle:edSignature="FAKESIGNATURE=="'
+cat > "$dir/appcast.xml" <<XML
+<?xml version="1.0" standalone="yes"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><title>Tadpole</title>
+<item><title>test</title><sparkle:version>$build</sparkle:version><sparkle:shortVersionString>x</sparkle:shortVersionString>
+<enclosure url="${FAKE_URL_OVERRIDE:-$prefix$name}"$sigattr length="1" type="application/octet-stream"/></item></channel></rss>
+XML
+exit 0
+FAKE
+cat > "$SPBIN/sign_update" <<'FAKE'
+#!/bin/bash
+echo "sign_update $*" >> "$FAKE_LOG"
+[ "${FAKE_VERIFY_SIG_FAIL:-0}" = 1 ] && exit 1
+exit 0
+FAKE
+chmod 755 "$SPBIN"/*
 
 two_ids() { cat > "$D/ids-two.txt" <<'IDS'
   1) 1111111111111111111111111111111111111111 "Developer ID Application: Test One (AAAAAAAAAA)"
@@ -119,12 +166,13 @@ REPO="$D/repo"
 mkdir -p "$REPO/scripts" "$REPO/crates/core"
 G() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$REPO" -c user.name=t -c user.email=t@example.invalid "$@"; }
 G init -q -b main
+G config user.name "Test Owner"; G config user.email "owner@example.invalid"   # the throwaway repo only
 printf '[workspace.package]\nversion = "0.0.0"\n' > "$REPO/Cargo.toml"
 printf '[package]\nname = "tadpole-core"\nversion.workspace = true\n' > "$REPO/crates/core/Cargo.toml"
 printf '[[package]]\nname = "tadpole-core"\nversion = "0.0.0"\n' > "$REPO/Cargo.lock"
 echo "// original" > "$REPO/crates/core/lib.rs"
 printf 'dist/\ntarget/\n' > "$REPO/.gitignore"
-for f in release-local.sh lib-safe-tmp.sh set-version.sh notarize.sh make-dmg.sh ci-mac-gate.sh; do cp "$ROOT/scripts/$f" "$REPO/scripts/$f"; done
+for f in release-local.sh lib-safe-tmp.sh lib-sparkle.sh publish-appcast.sh set-version.sh notarize.sh make-dmg.sh ci-mac-gate.sh; do cp "$ROOT/scripts/$f" "$REPO/scripts/$f"; done
 cat > "$REPO/scripts/make-app-bundle.sh" <<'STUB'
 #!/usr/bin/env bash
 # test stub: records its arguments and makes a Tadpole.app the real make-dmg.sh accepts
@@ -135,7 +183,7 @@ mkdir -p "$OUT/Tadpole.app/Contents"
 cat > "$OUT/Tadpole.app/Contents/Info.plist" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>CFBundleIdentifier</key><string>io.github.dills122.tadpole</string>
-<key>CFBundleShortVersionString</key><string>$VER</string></dict></plist>
+<key>CFBundleShortVersionString</key><string>$VER</string><key>CFBundleVersion</key><string>42</string></dict></plist>
 PL
 STUB
 cat > "$REPO/scripts/verify-release.sh" <<'STUB'
@@ -195,6 +243,12 @@ refuses "an --identity that is not in the keychain is refused" "not one of" -- -
 refuses "an --identity that is not a Developer ID Application is refused" "not one of" -- --identity "Apple Development: Someone (CCCCCCCCCC)"
 refuses "no keychain profile is refused" "store-credentials" FAKE_HISTORY_FAIL=1 --
 hasnt "  ...and Apple's raw answer is not echoed" "$CANARY" "$D/out.log"
+# The update key (docs/design/updates.md): refused in plain words, before anything is built.
+refuses "no update key committed yet (only the placeholder) is refused" "sparkle-keygen.sh" TADPOLE_SPARKLE_KEY_FILE="$D/key-none.txt" --
+refuses "Sparkle's tools missing is refused, with how to fetch them" "swift package resolve" TADPOLE_SPARKLE_BIN="$D/no-such-bin" --
+refuses "the update key missing from the keychain is refused" "not in your login keychain" FAKE_KEYCHAIN_PUB= --
+refuses "a keychain key that is not the committed public key is refused" "different key" FAKE_KEYCHAIN_PUB="$(printf 'another-test-public-key-32-bytes!' | base64)" --
+hasnt "  ...and the refusal never shows a private key or asks to export one" "generate_keys[\"']* -x\|private key:" "$D/out.log"
 echo changed >> "$REPO/Cargo.toml"
 refuses "a dirty checkout is refused" "uncommitted" --
 G checkout -q -- Cargo.toml
@@ -252,6 +306,81 @@ eq "and the manifest is back to its development version" "$(grep '^version' "$RE
 hasnt "no secret from the environment is in the output" "$CANARY" "$D/out.log"
 hasnt "and none is in anything the script wrote" "$CANARY" "$DIST/SHA256SUMS"
 eq "and none is in any file under dist" "$(grep -rl "$CANARY" "$DIST" 2>/dev/null | wc -l | tr -d ' ')" "0"
+
+# --- 3b. the appcast: signed last, checked, never pushed by this step ---------------------------------
+reset_repo
+rel; rc=$?
+eq "the full run (tag) exits 0 with the update steps" "$rc" "0"
+[ -f "$REPO/dist/appcast.xml" ] && ok "dist has appcast.xml" || bad "dist has appcast.xml"
+[ ! -e "$REPO/dist/appcast-work" ] && ok "  ...and the work folder is gone" || bad "  ...and the work folder is gone"
+has "generate_appcast was given the release's download address" "generate_appcast --download-url-prefix https://github.com/dills122/tadpole/releases/download/v0.1.0-alpha.1/ " "$FAKE_LOG"
+has "the signature was checked again with sign_update --verify on the finished image" "sign_update --verify .*Tadpole-0.1.0-alpha.1.dmg FAKESIGNATURE==" "$FAKE_LOG"
+eq "the update signing is the LAST thing done to the image: after stapling and verify-release" "$(awk '/stapler staple/ {s=NR} /^verify-release/ {v=NR} /^generate_appcast/ {g=NR} END {print (g > s && g > v) ? "yes" : "no"}' "$FAKE_LOG")" "yes"
+eq "the keychain was asked only for the PUBLIC key (generate_keys -p)" "$(grep '^generate_keys' "$FAKE_LOG" | grep -vc -- ' -p$')" "0"
+eq "the appcast step did not push anything" "$(grep -c '^git push\|^gh release' "$FAKE_LOG")" "0"
+has "the summary says the appcast is not on the site yet and names the next command" "release-local.sh --publish-appcast" "$D/out.log"
+has "the plan counts nine steps on a tag" "\[9/9\] Signing the disk image for updates" "$D/out.log"
+reset_repo
+FAKE_APPCAST_FAIL=1 rel; rc=$?
+eq "a failed generate_appcast fails with exit 1" "$rc" "1"
+has "  ...and says the keychain may need Allow" "Allow" "$D/out.log"
+[ ! -e "$REPO/dist/appcast.xml" ] && ok "  ...and leaves no appcast behind" || bad "  ...and leaves no appcast behind"
+reset_repo
+FAKE_NO_SIG=1 rel; rc=$?
+eq "an appcast with no signature fails with exit 1" "$rc" "1"
+reset_repo
+FAKE_VERIFY_SIG_FAIL=1 rel; rc=$?
+eq "a signature that does not verify fails with exit 1" "$rc" "1"
+has "  ...and says not to publish the appcast" "not publish the appcast" "$D/out.log"
+reset_repo
+FAKE_URL_OVERRIDE="https://example.invalid/Tadpole-0.1.0-alpha.1.dmg" rel; rc=$?
+eq "an appcast that points at another address fails with exit 1" "$rc" "1"
+reset_repo
+FAKE_BUILD=99 rel; rc=$?
+eq "an appcast whose build number is not the app's fails with exit 1" "$rc" "1"
+reset_repo
+if rel --dry-run; then ok "--dry-run lists the appcast step"; else bad "--dry-run lists the appcast step"; fi
+has "  ...and says it signs for updates" "sign the finished image for updates" "$D/out.log"
+eq "  ...and signed nothing" "$(grep -c '^generate_appcast\|^sign_update' "$FAKE_LOG")" "0"
+
+# --- 3c. --publish-appcast: no rebuild; the files of the last run go to the site branch, never main ---------
+# State: dist/ from a full tagged run, and a published release whose image is the very file that was signed.
+reset_repo
+rel >/dev/null 2>&1
+DMGF="$REPO/dist/Tadpole-0.1.0-alpha.1.dmg"
+LOCAL_BEFORE="$(G status --porcelain; G rev-parse HEAD)"
+MAIN_BEFORE="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git --git-dir="$D/origin.git" rev-parse refs/heads/main)"
+: > "$FAKE_LOG"
+XENV=(FAKE_DOWNLOAD_SRC="$DMGF"); rel --publish-appcast --dry-run; rc=$?; XENV=()
+eq "--publish-appcast --dry-run passes the checks and pushes nothing" "$rc" "0"
+eq "  ...no site branch exists yet" "$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git --git-dir="$D/origin.git" branch --list site | wc -l | tr -d ' ')" "0"
+: > "$FAKE_LOG"
+XENV=(FAKE_DOWNLOAD_SRC="$DMGF"); rel --publish-appcast; rc=$?; XENV=()
+if [ "$rc" = 0 ]; then ok "--publish-appcast exits 0 when the release is public and its image is the signed one"; else bad "--publish-appcast exits 0 (exit $rc)"; sed 's/^/  | /' "$D/out.log" >&2; fi
+OG() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git --git-dir="$D/origin.git" "$@"; }
+eq "the site branch now exists on origin" "$(OG branch --list site | wc -l | tr -d ' ')" "1"
+eq "  ...and holds exactly appcast.xml" "$(OG ls-tree --name-only site | tr '\n' ' ')" "appcast.xml "
+eq "  ...and it is the appcast that was made" "$(OG show site:appcast.xml | shasum -a 256 | awk '{print $1}')" "$(shasum -a 256 "$REPO/dist/appcast.xml" | awk '{print $1}')"
+eq "main on origin did not move" "$(OG rev-parse refs/heads/main)" "$MAIN_BEFORE"
+eq "no build, no signing and no notarization ran" "$(grep -c '^cargo \|^generate_appcast\|notarytool submit\|^make-' "$FAKE_LOG")" "0"
+eq "the local checkout's branch and files did not change" "$(G status --porcelain; G rev-parse HEAD)" "$LOCAL_BEFORE"
+# A second push of the same appcast has nothing to add.
+XENV=(FAKE_DOWNLOAD_SRC="$DMGF"); rel --publish-appcast; rc=$?; XENV=()
+eq "publishing the same appcast again is harmless (exit 0)" "$rc" "0"
+eq "  ...and adds no commit" "$(OG rev-list --count site)" "1"
+# Refusals: nothing is pushed.
+OG update-ref -d refs/heads/site
+XENV=(FAKE_DOWNLOAD_SRC="$DMGF" FAKE_RELEASE_DRAFT=true); rel --publish-appcast; rc=$?; XENV=()
+if [ "$rc" = 2 ] && grep -q "still a draft" "$D/out.log" && [ "$(OG branch --list site | wc -l | tr -d ' ')" = 0 ]; then ok "a release that is still a draft is refused, nothing pushed"; else bad "a draft release is refused (exit $rc)"; sed 's/^/  | /' "$D/out.log" >&2; fi
+echo "not the signed image" > "$D/other.dmg"
+XENV=(FAKE_DOWNLOAD_SRC="$D/other.dmg"); rel --publish-appcast; rc=$?; XENV=()
+if [ "$rc" = 2 ] && grep -q "NOT the one that was signed" "$D/out.log" && [ "$(OG branch --list site | wc -l | tr -d ' ')" = 0 ]; then ok "a different image on GitHub is refused, nothing pushed"; else bad "a different image on GitHub is refused (exit $rc)"; sed 's/^/  | /' "$D/out.log" >&2; fi
+XENV=(FAKE_RELEASE_VIEW_FAIL=1); rel --publish-appcast; rc=$?; XENV=()
+if [ "$rc" = 2 ] && grep -q "could not ask GitHub" "$D/out.log"; then ok "a release GitHub cannot show is refused"; else bad "a release GitHub cannot show is refused (exit $rc)"; fi
+rm -rf "$REPO/dist"
+rel --publish-appcast; rc=$?
+if [ "$rc" = 2 ] && grep -q "no .*appcast.xml\|There is no" "$D/out.log"; then ok "no appcast from an earlier run is refused in plain words"; else bad "no appcast is refused (exit $rc)"; fi
+reset_repo
 
 # A hash settles a shared name, and the hash (not the name) is what codesign is given.
 reset_repo
@@ -362,6 +491,13 @@ hasnt "the script has no 'gh release edit' and no way to publish" "gh release ed
 hasnt "the script never turns on command tracing" "set -x\|set -o xtrace\|xtrace\|bash -x" "$SCRIPT"
 hasnt "the script reads no secret: no password, token, APPLE_ variable, base64 or key-file read" "--password\|APPLE_\|GH_TOKEN\|GITHUB_TOKEN\|base64\|read -s\|cat .*\.p8\|< *.*\.p8" "$SCRIPT"
 hasnt "the script does not call git tag or git push" "git tag\|git push\|tag -a" "$SCRIPT"
+# The one push there is lives in publish-appcast.sh, and it can only name the site branch.
+has "publish-appcast.sh pushes only the site branch" 'push --quiet origin "HEAD:refs/heads/$SPARKLE_SITE_BRANCH"' "$ROOT/scripts/publish-appcast.sh"
+eq "  ...and it has exactly one push command" "$(grep -c 'push --quiet' "$ROOT/scripts/publish-appcast.sh")" "1"
+has "  ...and it refuses main as the site branch" "main | master" "$ROOT/scripts/publish-appcast.sh"
+eq "  ...and the site branch is not main" "$(. "$ROOT/scripts/lib-sparkle.sh"; echo "$SPARKLE_SITE_BRANCH")" "site"
+hasnt "  ...and it never forces a push" "push.*--force\|push.*-f \|+refs" "$ROOT/scripts/publish-appcast.sh"
+hasnt "release-local.sh never reads or exports the private update key" "generate_keys[\"']* -x\|--ed-key-file\|private-key" "$SCRIPT"
 hasnt "the script does not touch the global Git config or system settings" "config --global\|sudo \|defaults write\|spctl --master" "$SCRIPT"
 [ -x "$SCRIPT" ] && ok "the script is executable" || bad "the script is executable"
 # The help the script sends people to must exist: the heading it names, and Part 8 it reuses.

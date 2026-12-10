@@ -13,9 +13,11 @@
 # jsonschema, the conformance and demo crates) are not shipped and are not listed; the file says
 # so in its properties. Each program's entry lists its direct dependencies only.
 #
-# Swift: app/Package.swift has no `.package(` line and there is no Package.resolved, so the app
-# has no third-party package [measured on 2026-12-09]. The file says so. If either ever appears,
-# this script FAILS (exit 1) and writes nothing, so that statement cannot go stale: the Swift
+# Swift: the app has exactly one third-party package, Sparkle (the update client, owner decision 2026-12-09),
+# pinned with `exact:` in app/Package.swift and recorded with its revision in app/Package.resolved. The file lists it
+# (name, version, revision, license) and says it is the only one. If Package.swift has any other `.package(` line, or
+# a Sparkle at another version than SPARKLE_PINNED_VERSION (scripts/lib-sparkle.sh), or if Package.resolved lists
+# anything but that Sparkle, this script FAILS (exit 1) and writes nothing, so that statement cannot go stale: the Swift
 # entries must be added here first.
 #
 # No network: it runs cargo with --offline --locked, so the crates must already be fetched (a
@@ -28,6 +30,8 @@
 set -eu
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=lib-sparkle.sh
+. "$HERE/scripts/lib-sparkle.sh"
 ROOT="$HERE"
 OUT=""
 VERSION=""
@@ -58,10 +62,18 @@ else
     VERSION="$("$HERE/scripts/set-version.sh" --root "$ROOT" --print)" || die "cannot work out the version" 2
 fi
 
-# The Swift statement: no package dependency, no Package.resolved.
-if [ -e "$APP_DIR/Package.resolved" ] || grep -Eq '\.package\(' "$APP_DIR/Package.swift" 2>/dev/null; then
-    die "the Swift app now has a package dependency (a .package( line in Package.swift, or a Package.resolved). This script says the app has none, so add the Swift packages to it before a release." 1
-fi
+# The Swift statement: Sparkle at the pinned version, and nothing else.
+SWIFT_BAD="the Swift app's packages are not exactly Sparkle $SPARKLE_PINNED_VERSION (app/Package.swift and app/Package.resolved). This script says the app has only that one third-party package, so add any other Swift package to it, and to scripts/lib-sparkle.sh, before a release."
+PKG_LINES="$(grep -E '^[^/]*\.package\(' "$APP_DIR/Package.swift" 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/,[[:space:]]*$//')"
+[ "$PKG_LINES" = ".package(url: \"$SPARKLE_PACKAGE_URL\", exact: \"$SPARKLE_PINNED_VERSION\")" ] || die "$SWIFT_BAD" 1
+[ -f "$APP_DIR/Package.resolved" ] || die "app/Package.resolved is missing, so the Sparkle revision is not recorded. Run: cd app && swift package resolve" 1
+RESOLVED="$(tr -d '\n' < "$APP_DIR/Package.resolved" | sed 's/[[:space:]]//g')"
+[ "$(printf '%s' "$RESOLVED" | grep -o '"identity"' | wc -l | tr -d ' ')" = 1 ] || die "$SWIFT_BAD" 1
+SPARKLE_REV="$(printf '%s' "$RESOLVED" | sed -n 's/.*"identity":"sparkle".*"revision":"\([0-9a-f]\{40\}\)","version":"\([0-9.]*\)".*/\1/p')"
+SPARKLE_RESOLVED_VER="$(printf '%s' "$RESOLVED" | sed -n 's/.*"identity":"sparkle".*"revision":"\([0-9a-f]\{40\}\)","version":"\([0-9.]*\)".*/\2/p')"
+{ [ -n "$SPARKLE_REV" ] && [ "$SPARKLE_RESOLVED_VER" = "$SPARKLE_PINNED_VERSION" ]; } || die "$SWIFT_BAD" 1
+# The checksum of the binary SwiftPM downloads, when the package is already checked out (it is after a build).
+SPARKLE_SUM="$(sed -n 's/^let checksum = "\([0-9a-f]\{64\}\)".*/\1/p' "$APP_DIR/.build/checkouts/Sparkle/Package.swift" 2>/dev/null | head -n 1)"
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/tadpole-sbom.XXXXXX")" || die "cannot make a scratch folder"
 trap 'rm -rf "$T"' EXIT
@@ -105,7 +117,7 @@ fi
 [ -n "$STAMP" ] || STAMP="1970-01-01T00:00:00Z"
 
 JSON="$T/sbom.json"
-awk -v ver="$VERSION" -v stamp="$STAMP" -v commit="$COMMIT" -v progs="$PROGS" -v T="$T" '
+awk -v ver="$VERSION" -v stamp="$STAMP" -v commit="$COMMIT" -v progs="$PROGS" -v T="$T" -v spver="$SPARKLE_PINNED_VERSION" -v sprev="$SPARKLE_REV" -v spsum="$SPARKLE_SUM" -v spurl="$SPARKLE_PACKAGE_URL" '
 function q(s) { return "\"" s "\"" }
 BEGIN {
     while ((getline l < (T "/lock.txt")) > 0) { split(l, a, " "); sum[a[1] " " a[2]] = a[3] }
@@ -123,7 +135,7 @@ BEGIN {
     print "    \"component\": { \"type\": \"application\", \"bom-ref\": \"tadpole\", \"name\": \"Tadpole\", \"version\": " q(ver) ", \"licenses\": [ { \"license\": { \"id\": \"Apache-2.0\" } } ] },"
     print "    \"properties\": ["
     print "      { \"name\": \"tadpole:source-commit\", \"value\": " q(commit) " },"
-    print "      { \"name\": \"tadpole:swift-packages\", \"value\": \"none: app/Package.swift has no .package( dependency and there is no Package.resolved, so the app has no third-party package (checked when this file was made)\" },"
+    print "      { \"name\": \"tadpole:swift-packages\", \"value\": \"Sparkle " spver " only (the update client, pinned with exact: in app/Package.swift, revision " sprev "); app/Package.swift has no other .package( dependency and Package.resolved has no other pin (checked when this file was made)\" },"
     print "      { \"name\": \"tadpole:not-listed\", \"value\": \"dev and test crates (not shipped), the tadpole-conformance and tadpole-demo crates, the workspace crate tadpole-core (part of the programs), the Swift toolchain and the macOS system frameworks\" },"
     print "      { \"name\": \"tadpole:scope\", \"value\": \"required: linked into a program; excluded: used only while building\" },"
     print "      { \"name\": \"tadpole:dependencies\", \"value\": \"each program lists its direct dependencies only\" }"
@@ -136,6 +148,12 @@ BEGIN {
         first = 0
         printf "    { \"type\": \"application\", \"bom-ref\": %s, \"name\": %s, \"version\": %s }", q("program:" P[i]), q(P[i]), q(ver)
     }
+    # The app, and the one Swift package it carries.
+    printf ",\n    { \"type\": \"application\", \"bom-ref\": \"program:TadpoleMenuBar\", \"name\": \"TadpoleMenuBar\", \"version\": %s }", q(ver)
+    sp = "pkg:github/sparkle-project/sparkle@" spver
+    printf ",\n    { \"type\": \"library\", \"bom-ref\": %s, \"name\": \"Sparkle\", \"version\": %s, \"scope\": \"required\", \"purl\": %s, \"licenses\": [ { \"license\": { \"name\": \"MIT, with bundled third-party components under their own terms; see the LICENSE file of the package\" } } ], \"externalReferences\": [ { \"type\": \"vcs\", \"url\": %s } ], \"properties\": [ { \"name\": \"tadpole:git-revision\", \"value\": %s }, { \"name\": \"tadpole:carried-as\", \"value\": \"Sparkle.framework in Contents/Frameworks of the app, with its Autoupdate and Updater.app helpers; its headers and XPC services are removed\" } ]", q(sp), q(spver), q(sp), q(spurl), q(sprev)
+    if (spsum != "") printf ", \"hashes\": [ { \"alg\": \"SHA-256\", \"content\": %s } ]", q(spsum)
+    printf " }"
     for (i = 1; i <= n; i++) {
         split(key[i], a, " ")
         purl = "pkg:cargo/" a[1] "@" a[2]
@@ -151,8 +169,9 @@ BEGIN {
         d = 0
         while ((getline l < (T "/direct." P[i])) > 0) { split(l, a, " "); printf "%s%s", (d++ ? ", " : " "), q("pkg:cargo/" a[1] "@" a[2]) }
         close(T "/direct." P[i])
-        printf " ] }%s\n", (i < np ? "," : "")
+        printf " ] },\n"
     }
+    printf "    { \"ref\": \"program:TadpoleMenuBar\", \"dependsOn\": [ %s ] }\n", q(sp)
     print "  ]"
     print "}"
 }' > "$JSON"

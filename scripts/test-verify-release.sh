@@ -43,6 +43,14 @@ mkhelpers() { # mkhelpers <dir> <version printed by tadpole --version>
 }
 mkdir -p "$D/bin/Tadpole_TadpoleApp.bundle"; echo png > "$D/bin/Tadpole_TadpoleApp.bundle/x.png"
 printf '#include <stdio.h>\nint main(void){puts("app");return 0;}\n' > "$D/a.c"; cc -o "$D/bin/TadpoleMenuBar" "$D/a.c" || exit 2
+# The update client the app carries: a stand-in Sparkle.framework next to the binary, and a made-up PUBLIC key for the
+# signed branch (a release build is refused while the key is the placeholder).
+# shellcheck source=lib-fake-sparkle.sh
+. "$ROOT/scripts/lib-fake-sparkle.sh"
+# shellcheck source=lib-sparkle.sh
+. "$ROOT/scripts/lib-sparkle.sh"
+fake_framework "$D/bin" "$D/bin/TadpoleMenuBar"
+printf '# test key\n%s\n' "$(fake_public_key)" > "$D/key.txt"
 
 # Fake tools for the signed branch.
 FAKEBIN="$D/fakebin"; mkdir -p "$FAKEBIN"; export FAKE_LOG="$D/fake.log"; : > "$FAKE_LOG"
@@ -69,7 +77,7 @@ build() {
     local args=(--bin "$D/bin/TadpoleMenuBar" --out "$dir" --version "$VER" --helpers "$hv")
     local dargs=(--app "$dir/Tadpole.app" --out "$dir")
     if [ -n "$ident" ]; then args+=(--identity "$ident"); dargs+=(--identity "$ident"); fi
-    PATH="$FAKEBIN:$PATH" "$ROOT/scripts/make-app-bundle.sh" "${args[@]}" >"$dir/build.log" 2>&1 || { cat "$dir/build.log" >&2; return 1; }
+    TADPOLE_SPARKLE_KEY_FILE="${KEYFILE_FOR_BUILD:-$D/key.txt}" PATH="$FAKEBIN:$PATH" "$ROOT/scripts/make-app-bundle.sh" "${args[@]}" >"$dir/build.log" 2>&1 || { cat "$dir/build.log" >&2; return 1; }
     PATH="$FAKEBIN:$PATH" "$ROOT/scripts/make-dmg.sh" "${dargs[@]}" >>"$dir/build.log" 2>&1 || { cat "$dir/build.log" >&2; return 1; }
     (cd "$dir" && shasum -a 256 Tadpole-*.dmg > SHA256SUMS)
 }
@@ -86,7 +94,7 @@ expect_fail() { # expect_fail <description> <dmg> <text the report must show> [v
 # 1. A good unsigned release passes, says what it skipped and why, and leaves nothing mounted.
 build "$D/u" "" "$VER" || exit 2
 if run "$D/u/Tadpole-$VER-unsigned.dmg"; then ok "a good unsigned image passes"; else bad "a good unsigned image passes"; sed 's/^/  | /' "$D/v.out" >&2; fi
-for what in "checksum" "layout" "version" "signature"; do
+for what in "checksum" "layout" "version" "updates" "signature"; do
     if grep -qi "PASS.*$what" "$D/v.out"; then ok "report has a PASS for $what"; else bad "report has a PASS for $what"; fi
 done
 if grep -q "SKIP.*spctl.*not signed\|SKIP.*not signed.*spctl" "$D/v.out"; then ok "spctl is skipped with the reason"; else bad "spctl is skipped with the reason"; fi
@@ -132,6 +140,34 @@ rm -f "$D/marker"; TP_MARKER="$D/marker" run "$D/tamper/Tadpole-$VER-unsigned.dm
 [ ! -e "$D/marker" ] && ok "a bad signature: nothing inside the image is executed" || bad "a bad signature: nothing inside the image is executed"
 if grep -q "SKIP.*version.*earlier check" "$D/v.out"; then ok "and the report says the version run was skipped, with the reason"; else bad "and the report says the version run was skipped, with the reason"; fi
 
+# The update client must be carried and held shut (docs/design/updates.md). Each break is made on a copy of a good app,
+# re-signed ad hoc so only the break is wrong.
+break_app() { # break_app <name> <shell snippet that edits "$APPCOPY"> -> image in $D/<name>
+    local dir="$D/$1"; APPCOPY="$dir/Tadpole.app"
+    mkdir -p "$dir"; ditto "${BASE_APP:-$D/u/Tadpole.app}" "$APPCOPY"
+    eval "$2"
+    /usr/bin/codesign --force --deep --sign - "$APPCOPY" >/dev/null 2>&1
+    "$ROOT/scripts/make-dmg.sh" --app "$APPCOPY" --out "$dir" >/dev/null 2>&1
+    (cd "$dir" && shasum -a 256 Tadpole-*.dmg > SHA256SUMS)
+}
+PL() { echo "$APPCOPY/Contents/Info.plist"; }
+break_app autocheck 'plutil -replace SUEnableAutomaticChecks -bool true "$(PL)"'
+expect_fail "automatic checks turned on fails the updates check" "$D/autocheck/Tadpole-$VER-unsigned.dmg" "updates: SUEnableAutomaticChecks"
+break_app autoinstall 'plutil -replace SUAutomaticallyUpdate -bool true "$(PL)"'
+expect_fail "automatic install turned on fails the updates check" "$D/autoinstall/Tadpole-$VER-unsigned.dmg" "updates: SUAutomaticallyUpdate"
+break_app autooption 'plutil -replace SUAllowsAutomaticUpdates -bool true "$(PL)"'
+expect_fail "the auto-install option turned on fails the updates check" "$D/autooption/Tadpole-$VER-unsigned.dmg" "updates: SUAllowsAutomaticUpdates"
+break_app profile 'plutil -replace SUEnableSystemProfiling -bool true "$(PL)"'
+expect_fail "system profiling turned on fails the updates check" "$D/profile/Tadpole-$VER-unsigned.dmg" "updates: SUEnableSystemProfiling"
+break_app noverify 'plutil -replace SUVerifyUpdateBeforeExtraction -bool false "$(PL)"'
+expect_fail "verify-before-extraction turned off fails the updates check" "$D/noverify/Tadpole-$VER-unsigned.dmg" "updates: SUVerifyUpdateBeforeExtraction"
+break_app otherfeed 'plutil -replace SUFeedURL -string "https://github.com/dills122/tadpole/releases/download/appcast/appcast.xml" "$(PL)"'
+expect_fail "another update address fails the updates check" "$D/otherfeed/Tadpole-$VER-unsigned.dmg" "updates: SUFeedURL"
+break_app nofw 'rm -rf "$APPCOPY/Contents/Frameworks"'
+expect_fail "a missing Sparkle.framework fails the updates check" "$D/nofw/Tadpole-$VER-unsigned.dmg" "updates: Contents/Frameworks/Sparkle.framework is missing"
+break_app extrafw 'mkdir -p "$APPCOPY/Contents/Frameworks/Other.framework"'
+expect_fail "another framework next to Sparkle fails the updates check" "$D/extrafw/Tadpole-$VER-unsigned.dmg" "updates: Contents/Frameworks holds something"
+
 # A flag with no value is refused at once (it must not loop).
 refuses_fast() {
     local d="$1" pid rc; shift
@@ -161,6 +197,18 @@ if grep -q "SKIP.*not signed" "$D/v.out"; then bad "a signed image skips nothing
 if FAKE_AUTHORITY="Apple Development: Fake (TEAM123456)" run "$D/s/Tadpole-$VER.dmg"; then bad "a non-Developer-ID signature fails"; else
     if grep -q "FAIL.*Developer ID" "$D/v.out"; then ok "a non-Developer-ID signature fails"; else bad "a non-Developer-ID signature fails (no matching FAIL line)"; fi
 fi
+FAKE_AUTHORITY="Developer ID Application: Fake (TEAM123456)" run "$D/s/Tadpole-$VER.dmg"
+if grep -q "PASS.*update public key is a real key" "$D/v.out"; then ok "a signed image with a real update key passes the key check"; else bad "a signed image with a real update key passes the key check"; fi
+if grep -q "PASS.*Sparkle.framework is signed by the same team" "$D/v.out"; then ok "Sparkle.framework signed by the app's team passes"; else bad "Sparkle.framework signed by the app's team passes"; fi
+# A signed release whose update key is still the placeholder is refused: it could never verify an update.
+BASE_APP="$D/s/Tadpole.app"
+break_app placeholder 'plutil -replace SUPublicEDKey -string "$SPARKLE_PLACEHOLDER_KEY" "$(PL)"'
+rm -f "$D/placeholder"/Tadpole-*.dmg
+PATH="$FAKEBIN:$PATH" "$ROOT/scripts/make-dmg.sh" --app "$D/placeholder/Tadpole.app" --out "$D/placeholder" --identity "Fake Identity (TEAM123456)" >/dev/null 2>&1 || true
+(cd "$D/placeholder" && shasum -a 256 Tadpole-*.dmg > SHA256SUMS)
+if FAKE_AUTHORITY="Developer ID Application: Fake (TEAM123456)" PATH="$FAKEBIN:$PATH" "$VERIFY" "$D/placeholder/Tadpole-$VER.dmg" --no-smoke >"$D/v.out" 2>&1; then bad "a signed release with the placeholder update key fails"
+elif grep -q "FAIL.*SUPublicEDKey is not a real update key" "$D/v.out"; then ok "a signed release with the placeholder update key fails, and says what to do"; else bad "a signed release with the placeholder update key fails (no matching FAIL line)"; sed 's/^/  | /' "$D/v.out" >&2; fi
+unset BASE_APP
 eq "no image is left mounted at the end" "$(hdiutil info 2>/dev/null | grep -c "$D")" "0"
 
 if [ "$FAILS" -gt 0 ]; then echo "$FAILS check(s) failed" >&2; exit 1; fi

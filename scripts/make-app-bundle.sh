@@ -11,12 +11,20 @@
 #                                                 in Contents/Helpers (DIR has tadpole, tadpoled and git,
 #                                                 the names cargo builds; the shim is stored as tadpole-git-shim)
 #   scripts/make-app-bundle.sh --identity NAME    sign for distribution with this signing identity: each
-#                                                 program first, then the app, hardened runtime and a secure
-#                                                 timestamp, never --deep. Without it the bundle is signed ad hoc.
+#                                                 program first, then Sparkle's nested code and the framework,
+#                                                 then the app, hardened runtime and a secure timestamp,
+#                                                 never --deep. Without it the bundle is signed ad hoc.
 #
-# Layout: Tadpole.app/Contents/{Info.plist, MacOS/TadpoleMenuBar, Resources/Tadpole.icns, and
+# Layout: Tadpole.app/Contents/{Info.plist, MacOS/TadpoleMenuBar, Resources/Tadpole.icns,
 # Resources/Tadpole_TadpoleApp.bundle (the SwiftPM resource bundle with the in-app images; it
-# is copied from the directory the binary sits in, and is required, also with --bin)}.
+# is copied from the directory the binary sits in, and is required, also with --bin), and
+# Frameworks/Sparkle.framework (the update client, copied from the directory the binary sits in, where SwiftPM
+# puts it; required, also with --bin; without it the app cannot start)}.
+# Updates (docs/design/updates.md): the Info.plist carries Sparkle's keys with automatic checks OFF, no automatic
+# install and no system profile, the update address SPARKLE_FEED_URL (scripts/lib-sparkle.sh) and the PUBLIC update
+# key from scripts/sparkle-public-key.txt. Until the owner has made that key (scripts/sparkle-keygen.sh) a marked
+# placeholder is written, which keeps the updater off, and --identity (a release) is refused. Sparkle's headers and its
+# XPC services (only for sandboxed apps; Tadpole is not sandboxed) are left out.
 # SwiftPM's generated Bundle.module does not look in Contents/Resources (it checks the .app root,
 # where codesign allows no loose content, then the absolute build path), so BrandImages
 # (app/Sources/App/BrandImages.swift) looks in Contents/Resources first.
@@ -38,6 +46,8 @@ set -eu
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=lib-safe-tmp.sh
 . "$HERE/scripts/lib-safe-tmp.sh"
+# shellcheck source=lib-sparkle.sh
+. "$HERE/scripts/lib-sparkle.sh"
 BIN=""
 OUT="$HOME/.tadpole"
 VERSION=""
@@ -63,9 +73,13 @@ for t in codesign plutil iconutil sips; do
     command -v "$t" >/dev/null 2>&1 || die "missing tool: $t"
 done
 [ -n "$OUT" ] || die "--out needs a directory"
+# The public update key: the real one, or the marked placeholder. A release must carry the real one: an app shipped with
+# the placeholder could never verify an update, and its users would need a manual download for every version.
+UPDATE_KEY="$(sparkle_public_key "$HERE")"
 if [ "$HAVE_IDENTITY" = 1 ]; then
     [ -n "$IDENTITY" ] || die "--identity needs a signing identity name"
     [ "$IDENTITY" != "-" ] || die "--identity '-' is the ad hoc identity; leave --identity out instead"
+    sparkle_key_is_real "$UPDATE_KEY" || die "scripts/sparkle-public-key.txt has no update key yet, so a release would ship an updater that can verify nothing. Run once: bash scripts/sparkle-keygen.sh --write (docs/release/owner-signing-checklist.md), commit the file, then run this again."
 fi
 # The programs for Contents/Helpers are checked before anything is built or written.
 SHIM_SRC=""
@@ -97,6 +111,8 @@ fi
 BIN_DIR="$(cd "$(dirname "$BIN")" && pwd -P)"
 RES_BUNDLE="$BIN_DIR/Tadpole_TadpoleApp.bundle"
 [ -d "$RES_BUNDLE" ] || die "no resource bundle next to the binary: $RES_BUNDLE (a prebuilt --bin must stay beside its Tadpole_TadpoleApp.bundle; without it the app can crash at launch)"
+SPARKLE_FW="$BIN_DIR/Sparkle.framework"
+[ -d "$SPARKLE_FW" ] || die "no Sparkle.framework next to the binary: $SPARKLE_FW (a prebuilt --bin must stay beside it, where SwiftPM puts it; without it the app cannot start)"
 
 # 2. Version: given, else the one text scripts/set-version.sh gives (the tag, or the tag plus
 # +<short hash> off a tag), so the bundle agrees with `tadpole --version` (#342). Build number =
@@ -129,6 +145,15 @@ if [ -d "$RES_BUNDLE" ]; then
     cp -R "$RES_BUNDLE" "$S/Contents/Resources/"
 fi
 
+# The update client, copied with its links kept (a copy that follows links breaks the framework's signature).
+# Left out: the headers (build time only) and the XPC services, which only a sandboxed app uses (Sparkle's own
+# documentation allows removing them; the top-level link goes too, or it would dangle).
+mkdir -p "$S/Contents/Frameworks"
+ditto "$SPARKLE_FW" "$S/Contents/Frameworks/Sparkle.framework" || die "could not copy Sparkle.framework"
+FW="$S/Contents/Frameworks/Sparkle.framework"
+rm -rf "$FW/Headers" "$FW/PrivateHeaders" "$FW/Modules" "$FW/XPCServices" "$FW"/Versions/*/Headers "$FW"/Versions/*/PrivateHeaders \
+    "$FW"/Versions/*/Modules "$FW"/Versions/*/XPCServices
+
 if [ -n "$HELPERS" ]; then
     # Programs setup copies to ~/.tadpole/bin (docs/design/install-and-setup.md section 4). The
     # shim is built as `git`; inside the bundle it is tadpole-git-shim so nothing named git is
@@ -158,18 +183,34 @@ cat > "$S/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHumanReadableCopyright</key><string>Copyright 2026 Tadpole contributors</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>SUFeedURL</key><string>$SPARKLE_FEED_URL</string>
+    <key>SUPublicEDKey</key><string>$UPDATE_KEY</string>
+    <key>SUEnableAutomaticChecks</key><false/>
+    <key>SUAutomaticallyUpdate</key><false/>
+    <key>SUAllowsAutomaticUpdates</key><false/>
+    <key>SUEnableSystemProfiling</key><false/>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
+    <key>SUScheduledCheckInterval</key><integer>86400</integer>
 </dict>
 </plist>
 PLIST
 
 # 4. Sign, then verify before anything is swapped in. Ad hoc as always, or with --identity: each
-# program under Helpers first, then the app (no --deep), hardened runtime and a secure timestamp.
+# program under Helpers first, then Sparkle's nested code (its updater tools), then the framework, then the app
+# (inside out, no --deep), hardened runtime and a secure timestamp.
 plutil -lint "$S/Contents/Info.plist" >/dev/null || die "Info.plist is not valid"
 if [ "$HAVE_IDENTITY" = 1 ]; then
     for h in "$S"/Contents/Helpers/*; do
         [ -e "$h" ] || continue
         codesign --force --options runtime --timestamp --sign "$IDENTITY" "$h" 2>&1 || die "codesign failed for ${h##*/}"
     done
+    for n in "$FW"/Versions/*/Autoupdate "$FW"/Versions/*/Updater.app; do
+        [ -e "$n" ] || continue
+        # Versions/Current is a link to the real version folder: sign the real one once.
+        case "$n" in "$FW"/Versions/Current/*) continue ;; esac
+        codesign --force --options runtime --timestamp --sign "$IDENTITY" "$n" 2>&1 || die "codesign failed for Sparkle's ${n##*/}"
+    done
+    codesign --force --options runtime --timestamp --sign "$IDENTITY" "$FW" 2>&1 || die "codesign failed for Sparkle.framework"
     codesign --force --options runtime --timestamp --sign "$IDENTITY" "$S" 2>&1 || die "codesign failed for the app"
 else
     codesign --force --deep --sign - "$S" 2>&1 || die "codesign failed"
@@ -191,6 +232,9 @@ mv "$S" "$APP"
 codesign --verify --deep --strict "$APP" 2>&1 || die "codesign verification failed after the move"
 
 echo "==> Made $APP (version $VERSION, build $BUILD, id $BUNDLE_ID)"
+if ! sparkle_key_is_real "$UPDATE_KEY"; then
+    echo "    NOTE: no update key yet (scripts/sparkle-public-key.txt), so the updater in this app stays off. A release needs one: scripts/sparkle-keygen.sh."
+fi
 if [ "$HAVE_IDENTITY" = 1 ]; then
     echo "    Signed with the given identity (hardened runtime). Not notarized yet: docs/release.md."
 else

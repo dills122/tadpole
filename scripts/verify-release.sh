@@ -11,9 +11,15 @@
 #                tadpole, tadpoled and tadpole-git-shim, every program executable
 #   4 version    the file name and the bundle's CFBundleShortVersionString say the same thing
 #                (read from the files; nothing is run)
+#   4b updates   the update client is carried and held shut (docs/design/updates.md): Contents/Frameworks holds
+#                Sparkle.framework and nothing else, with its updater tools; the Info.plist has automatic checks,
+#                automatic install, the auto-install option and system profiling all OFF, verify-before-extraction
+#                ON, and the update address scripts/lib-sparkle.sh names (the Cloudflare Pages appcast). The tenet-10
+#                audit (scripts/audit-no-network.sh) reads the same keys.
 #   5 signature  `codesign --verify --strict` on every Mach-O inside and on the app
 #   6 Developer ID, only when the app is signed: the Authority is Developer ID Application, the
-#                hardened runtime is on, `spctl --assess` accepts the app and the image, and
+#                update public key (SUPublicEDKey) is a real key and not the placeholder, Sparkle.framework is
+#                signed by the same team as the app, the hardened runtime is on (also for Sparkle's programs), `spctl --assess` accepts the app and the image, and
 #                `stapler validate` accepts both (a ticket is stapled). When the app is not
 #                signed (an ad hoc build) these are SKIP with that reason.
 #   7 run        only if every check above passed (a rejected image is never executed):
@@ -29,6 +35,8 @@ set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # shellcheck source=lib-safe-tmp.sh
 . "$HERE/scripts/lib-safe-tmp.sh"
+# shellcheck source=lib-sparkle.sh
+. "$HERE/scripts/lib-sparkle.sh"
 DMG=""
 SUMS=""
 SMOKE=1
@@ -116,6 +124,21 @@ else
     pass "version: the file name and the bundle both say $PV"
 fi
 
+# 4b. the update client is carried and held shut
+UPD_BAD=0
+FW="$APP/Contents/Frameworks/Sparkle.framework"
+{ [ -f "$FW/Versions/B/Sparkle" ] && [ -L "$FW/Versions/Current" ] && [ -f "$FW/Versions/B/Autoupdate" ] && [ -d "$FW/Versions/B/Updater.app" ]; } \
+    || { fail "updates: Contents/Frameworks/Sparkle.framework is missing or not whole (Versions/B/Sparkle, the Current link, Autoupdate, Updater.app)"; UPD_BAD=1; }
+OTHER_FW="$(find "$APP/Contents/Frameworks" -mindepth 1 -maxdepth 1 ! -name Sparkle.framework 2>/dev/null | head -n 1)"
+[ -z "$OTHER_FW" ] || { fail "updates: Contents/Frameworks holds something besides Sparkle.framework (${OTHER_FW##*/})"; UPD_BAD=1; }
+for k in SUEnableAutomaticChecks SUAutomaticallyUpdate SUAllowsAutomaticUpdates SUEnableSystemProfiling; do
+    [ "$(plutil -extract "$k" raw "$APP/Contents/Info.plist" 2>/dev/null || true)" = "false" ] || { fail "updates: $k is not false in Info.plist"; UPD_BAD=1; }
+done
+[ "$(plutil -extract SUVerifyUpdateBeforeExtraction raw "$APP/Contents/Info.plist" 2>/dev/null || true)" = "true" ] || { fail "updates: SUVerifyUpdateBeforeExtraction is not true in Info.plist"; UPD_BAD=1; }
+FEED="$(plutil -extract SUFeedURL raw "$APP/Contents/Info.plist" 2>/dev/null || true)"
+[ "$FEED" = "$SPARKLE_FEED_URL" ] || { fail "updates: SUFeedURL is '$FEED', not $SPARKLE_FEED_URL"; UPD_BAD=1; }
+[ "$UPD_BAD" = 0 ] && pass "updates: Sparkle is carried; automatic checks, automatic install and profiling are off; the address is $SPARKLE_FEED_URL"
+
 # 5. signature on every Mach-O and on the app
 NBAD=0; NMACHO=0
 while IFS= read -r f; do
@@ -146,10 +169,14 @@ case "$SIGNED:$NAME" in
     1:*-unsigned.dmg) fail "unsigned: the app is signed with a Developer ID but the image is named -unsigned" ;;
 esac
 if [ "$SIGNED" = 1 ]; then
+    UPD_KEY="$(plutil -extract SUPublicEDKey raw "$APP/Contents/Info.plist" 2>/dev/null || true)"
+    if sparkle_key_is_real "$UPD_KEY"; then pass "Developer ID: the update public key is a real key"; else fail "Developer ID: SUPublicEDKey is not a real update key (it is the placeholder or missing): this release could never verify an update. Run scripts/sparkle-keygen.sh, commit scripts/sparkle-public-key.txt, rebuild"; fi
+    team_of() { codesign -dvv "$1" 2>&1 | sed -n 's/^TeamIdentifier=//p' | head -n 1; }
+    if [ -d "$FW" ] && [ "$(team_of "$FW")" = "$(team_of "$APP")" ]; then pass "Developer ID: Sparkle.framework is signed by the same team as the app"; else fail "Developer ID: Sparkle.framework is not signed by the same team as the app (re-sign it; the app would refuse to load it)"; fi
     NOTRT=0
     while IFS= read -r f; do
         case "$(file -b "$f")" in *Mach-O*) codesign -dvv "$f" 2>&1 | grep -q 'flags=.*runtime' || { NOTRT=$((NOTRT + 1)); echo "      no hardened runtime: ${f#"$MNT"/}"; } ;; esac
-    done < <(find "$APP/Contents/Helpers" "$APP/Contents/MacOS" -type f)
+    done < <(find "$APP/Contents/Helpers" "$APP/Contents/MacOS" "$APP/Contents/Frameworks" -type f 2>/dev/null)
     codesign -dvv "$APP" 2>&1 | grep -q 'flags=.*runtime' || NOTRT=$((NOTRT + 1))
     [ "$NOTRT" = 0 ] && pass "Developer ID: signed by a Developer ID Application, hardened runtime on" || fail "Developer ID: $NOTRT file(s) without the hardened runtime"
     if spctl --assess --type execute --verbose=2 "$APP" >"$D/sp.log" 2>&1; then pass "Developer ID: spctl accepts the app"; else fail "Developer ID: spctl rejects the app ($(head -1 "$D/sp.log"))"; fi
@@ -157,7 +184,7 @@ if [ "$SIGNED" = 1 ]; then
     if stapler validate "$APP" >"$D/st.log" 2>&1; then pass "Developer ID: the app has a stapled notarization ticket"; else fail "Developer ID: no valid stapled ticket on the app ($(tail -1 "$D/st.log"))"; fi
     if stapler validate "$DMG" >"$D/st.log" 2>&1; then pass "Developer ID: the image has a stapled notarization ticket"; else fail "Developer ID: no valid stapled ticket on the image ($(tail -1 "$D/st.log"))"; fi
 elif [ "$SIGNED" = 0 ]; then
-    skip "Developer ID: hardened runtime, spctl and stapler skipped: the app is not signed with a Developer ID (ad hoc build, for testing only)"
+    skip "Developer ID: the update public key, the framework's team, hardened runtime, spctl and stapler skipped: the app is not signed with a Developer ID (ad hoc build, for testing only)"
 else
     fail "Developer ID: the app is signed, but not by a Developer ID Application certificate"
 fi
