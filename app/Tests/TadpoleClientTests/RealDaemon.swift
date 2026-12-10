@@ -70,10 +70,12 @@ final class RealDaemon: @unchecked Sendable {
         p.standardError = FileHandle.nullDevice
         try p.run()
         process = p
-        let deadline = Date().addingTimeInterval(10)
+        // A spawned process says it is ready only by making its socket, so this polls for the file. The
+        // limit is the hang guard (see `Wait`), not an expectation of how long a start takes.
+        let deadline = Date().addingTimeInterval(120)
         while !FileManager.default.fileExists(atPath: socket) {
             if !p.isRunning { throw NSError(domain: "RealDaemon", code: 2, userInfo: [NSLocalizedDescriptionKey: "tadpoled exited early"]) }
-            if Date() > deadline { throw NSError(domain: "RealDaemon", code: 3, userInfo: [NSLocalizedDescriptionKey: "no socket after 10 s"]) }
+            if Date() > deadline { throw NSError(domain: "RealDaemon", code: 3, userInfo: [NSLocalizedDescriptionKey: "no socket after 120 s (the hang guard)"]) }
             Thread.sleep(forTimeInterval: 0.02)
         }
     }
