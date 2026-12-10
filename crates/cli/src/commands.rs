@@ -1111,6 +1111,7 @@ pub fn doctor(
             });
             checks.push(marker_check(&repos));
             checks.push(unfinished_check(&repos));
+            checks.push(removals_check(&repos));
         }
         Err(e) => checks.push(Check {
             name: "repositories",
@@ -1278,6 +1279,49 @@ fn unfinished_check(repos: &[Value]) -> Check {
     }
 }
 
+/// Is a removal begun and never closed in any available repository? Read from the
+/// repository's removal journal alone, so it works with the service in any state. It only
+/// reads: nothing is closed, repaired or deleted. An open `Intent` means a removal that
+/// stopped half-way, is still running, or whose outcome Tadpole could not read from Git.
+fn removals_check(repos: &[Value]) -> Check {
+    let mut lines = Vec::new();
+    let mut checked = 0;
+    for repo in repos {
+        if str_of(repo, "availability") != "available" {
+            continue;
+        }
+        checked += 1;
+        let name = str_of(repo, "display_name");
+        let found =
+            tadpole_core::clone::removals::open_removals(Path::new(str_of(repo, "common_dir")));
+        if let Some(why) = found.unreadable {
+            lines.push(format!(
+                "{name}: the removal journal could not be read ({why}); nothing was changed"
+            ));
+        }
+        for r in found.open {
+            let what = match &r.path {
+                Some(p) => format!("removing {}", p.display()),
+                None => "a removal (the path was not recorded)".to_owned(),
+            };
+            lines.push(format!(
+                "{name}: {what} was begun and never recorded as finished (operation {}). It may \
+                 be running now, or it stopped, or Git's list could not be read afterwards. \
+                 Nothing was changed. Check with `git worktree list` in the repository",
+                r.op_id
+            ));
+        }
+    }
+    if lines.is_empty() {
+        Check::pass(
+            "removals",
+            format!("no unfinished removal in {checked} repository(ies)"),
+        )
+    } else {
+        Check::warn("removals", lines.join("\n        "))
+    }
+}
+
 pub fn coverage(client: &Client) -> Result<Output, CliError> {
     let result = client.call("diagnostics.status", json!({}))?;
     let text = render::coverage_report(&result);
@@ -1357,5 +1401,73 @@ mod unfinished_tests {
         let _ = child.kill();
         let _ = child.wait();
         assert_eq!(c.status, "pass", "{}", c.detail);
+    }
+
+    #[test]
+    fn an_open_removal_is_reported_with_its_path_and_nothing_is_repaired() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("tadpole");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join("removals.log"),
+            "a\tremove\tintent\na\tremove\tdone\nb\tforce-remove\tintent\n",
+        )
+        .unwrap();
+        std::fs::write(state.join("removals.paths"), "a\t/w/done\nb\t/w/stuck\n").unwrap();
+        let before = std::fs::read(state.join("removals.log")).unwrap();
+        let c = removals_check(&[repo(tmp.path())]);
+        assert_eq!(c.name, "removals");
+        assert_eq!(c.status, "warn");
+        assert!(c.detail.contains("demo: removing /w/stuck"), "{}", c.detail);
+        assert!(c.detail.contains("(operation b)"), "{}", c.detail);
+        assert!(c.detail.contains("git worktree list"), "{}", c.detail);
+        assert!(!c.detail.contains("/w/done"), "{}", c.detail);
+        assert_eq!(std::fs::read(state.join("removals.log")).unwrap(), before);
+    }
+
+    #[test]
+    fn an_open_removal_from_an_older_log_is_reported_without_a_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("tadpole");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("removals.log"), "old-1\tremove\tintent\n").unwrap();
+        let c = removals_check(&[repo(tmp.path())]);
+        assert_eq!(c.status, "warn");
+        assert!(c.detail.contains("demo: a removal"), "{}", c.detail);
+        assert!(c.detail.contains("path was not recorded"), "{}", c.detail);
+        assert!(c.detail.contains("old-1"), "{}", c.detail);
+    }
+
+    #[test]
+    fn closed_removals_and_no_journal_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(removals_check(&[repo(tmp.path())]).status, "pass");
+        let state = tmp.path().join("tadpole");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join("removals.log"),
+            "a\tremove\tintent\na\tremove\tundone\n",
+        )
+        .unwrap();
+        assert_eq!(removals_check(&[repo(tmp.path())]).status, "pass");
+    }
+
+    #[test]
+    fn an_unreadable_journal_is_a_look_not_a_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("tadpole/removals.log")).unwrap();
+        let c = removals_check(&[repo(tmp.path())]);
+        assert_eq!(c.status, "warn");
+        assert!(c.detail.contains("could not be read"), "{}", c.detail);
+    }
+
+    #[test]
+    fn a_repository_that_is_not_available_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("tadpole");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("removals.log"), "a\tremove\tintent\n").unwrap();
+        let r = json!({"availability": "volume_offline", "display_name": "demo", "common_dir": tmp.path()});
+        assert_eq!(removals_check(&[r]).status, "pass");
     }
 }

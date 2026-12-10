@@ -21,17 +21,23 @@
 //! The file is separate from `journal.log` on purpose. Creation recovery classifies every
 //! operation in `journal.log` and acts on the unfinished ones; a removal has nothing to
 //! recover or undo, so it must never be mistaken for a half-built worktree. Lines hold the
-//! operation id, step name and state only (no paths), like the creation journal.
+//! operation id, step name and state only (no paths), like the creation journal. That
+//! format is unchanged on purpose: a path field would make every older reader refuse the
+//! new lines. The worktree's path goes in a side record, `removals.paths`
+//! ([`tadpole_core::clone::removals`]), written **before** the `Intent` and best effort:
+//! it only lets `tadpole doctor` say *which* worktree an open `Intent` was for, and a
+//! removal never waits on it.
 
 use std::fs;
 use std::path::Path;
 
 use tadpole_core::clone::journal::{new_op_id, sync_dir, FileJournal};
+use tadpole_core::clone::removals::record_path;
 use tadpole_core::git::Git;
 use tadpole_core::types::{JournalState, OpId};
 
 /// The file name inside `<common>/tadpole/`.
-pub const FILE: &str = "removals.log";
+pub const FILE: &str = tadpole_core::clone::removals::FILE;
 
 /// One journaled removal, opened by [`Entry::begin`].
 pub struct Entry {
@@ -42,10 +48,16 @@ pub struct Entry {
 
 impl Entry {
     /// Writes the `Intent` line for `step` for the repository whose primary checkout is
-    /// `repo_dir`. `Err` is words for the person: nothing was removed, because the journal
-    /// could not be written first.
-    pub fn begin(git: &Git, repo_dir: &Path, step: &'static str) -> Result<Self, String> {
-        Self::begin_with(git, repo_dir, step, sync_dir)
+    /// `repo_dir`; `worktree` is the one about to be removed (recorded for `doctor` only).
+    /// `Err` is words for the person: nothing was removed, because the journal could not be
+    /// written first.
+    pub fn begin(
+        git: &Git,
+        repo_dir: &Path,
+        step: &'static str,
+        worktree: &Path,
+    ) -> Result<Self, String> {
+        Self::begin_with(git, repo_dir, step, worktree, sync_dir)
     }
 
     /// [`Entry::begin`] with the directory flush supplied, so a test can make it fail.
@@ -60,6 +72,7 @@ impl Entry {
         git: &Git,
         repo_dir: &Path,
         step: &'static str,
+        worktree: &Path,
         flush_dir: impl FnOnce(&Path) -> std::io::Result<()>,
     ) -> Result<Self, String> {
         let not_removed = |why: String| {
@@ -73,6 +86,9 @@ impl Entry {
         flush_dir(&paths.common_dir).map_err(|e| not_removed(e.kind().to_string()))?;
         let journal = FileJournal::at(dir.join(FILE));
         let op = new_op_id();
+        // Before the Intent, so an Intent on disk has its path next to it. Best effort: the
+        // path is information for `doctor`, not part of the safety path.
+        let _ = record_path(&dir, &op, worktree);
         journal
             .append(&op, step, JournalState::Intent)
             .map_err(|e| not_removed(e.to_string()))?;
@@ -125,7 +141,8 @@ mod tests {
     #[test]
     fn the_intent_is_on_disk_before_anything_else_happens() {
         let (_dir, root, git) = repo();
-        let entry = Entry::begin(&git, &root, "remove").unwrap();
+        let wt = root.join("w");
+        let entry = Entry::begin(&git, &root, "remove", &wt).unwrap();
         assert_eq!(lines(&root), ["remove intent"]);
         drop(entry);
         // Dropped without settling (a crash): the intent stays, unfinished.
@@ -135,7 +152,8 @@ mod tests {
     #[test]
     fn git_listing_the_worktree_again_closes_the_line_as_undone() {
         let (_dir, root, git) = repo();
-        Entry::begin(&git, &root, "remove")
+        let wt = root.join("w");
+        Entry::begin(&git, &root, "remove", &wt)
             .unwrap()
             .settle(Some(true));
         assert_eq!(lines(&root), ["remove intent", "remove undone"]);
@@ -144,14 +162,18 @@ mod tests {
     #[test]
     fn an_unreadable_listing_leaves_the_intent_open() {
         let (_dir, root, git) = repo();
-        Entry::begin(&git, &root, "remove").unwrap().settle(None);
+        let wt = root.join("w");
+        Entry::begin(&git, &root, "remove", &wt)
+            .unwrap()
+            .settle(None);
         assert_eq!(lines(&root), ["remove intent"]);
     }
 
     #[test]
     fn a_gone_worktree_closes_the_line_as_done() {
         let (_dir, root, git) = repo();
-        Entry::begin(&git, &root, "force-remove")
+        let wt = root.join("w");
+        Entry::begin(&git, &root, "force-remove", &wt)
             .unwrap()
             .settle(Some(false));
         assert_eq!(lines(&root), ["force-remove intent", "force-remove done"]);
@@ -163,9 +185,10 @@ mod tests {
         // directory, or the Intent with it. The flush of the common directory happens
         // after the state directory exists and before the first line is written.
         let (_dir, root, git) = repo();
+        let wt = root.join("w");
         let common = root.join(".git");
         let flushed = std::cell::RefCell::new(Vec::new());
-        let entry = Entry::begin_with(&git, &root, "remove", |d| {
+        let entry = Entry::begin_with(&git, &root, "remove", &wt, |d| {
             flushed.borrow_mut().push((
                 d.to_path_buf(),
                 d.join("tadpole").is_dir(),
@@ -180,7 +203,8 @@ mod tests {
     #[test]
     fn a_flush_that_fails_refuses_the_removal_and_writes_no_intent() {
         let (_dir, root, git) = repo();
-        let err = Entry::begin_with(&git, &root, "remove", |_| {
+        let wt = root.join("w");
+        let err = Entry::begin_with(&git, &root, "remove", &wt, |_| {
             Err(std::io::Error::from_raw_os_error(libc::EIO))
         })
         .err()
@@ -196,9 +220,10 @@ mod tests {
     fn the_repository_directory_is_flushed_every_time_not_only_when_it_was_just_created() {
         // A directory left by an earlier attempt whose flush failed is not trusted.
         let (_dir, root, git) = repo();
+        let wt = root.join("w");
         let mut flushes = 0;
         for _ in 0..2 {
-            Entry::begin_with(&git, &root, "remove", |_| {
+            Entry::begin_with(&git, &root, "remove", &wt, |_| {
                 flushes += 1;
                 Ok(())
             })
@@ -208,9 +233,54 @@ mod tests {
     }
 
     #[test]
+    fn the_worktree_path_is_recorded_beside_the_intent_and_the_log_format_is_unchanged() {
+        let (_dir, root, git) = repo();
+        let wt = root.join("w\tone");
+        Entry::begin(&git, &root, "remove", &wt).unwrap();
+        // The log itself still holds three fields and no path.
+        let raw = fs::read_to_string(root.join(".git/tadpole").join(FILE)).unwrap();
+        assert_eq!(raw.matches('\t').count(), 2, "{raw:?}");
+        assert!(!raw.contains("one"), "{raw:?}");
+        let open = tadpole_core::clone::removals::open_removals(&root.join(".git")).open;
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].step, "remove");
+        assert_eq!(open[0].path.as_deref(), Some(wt.as_path()));
+    }
+
+    #[test]
+    fn a_side_record_that_cannot_be_written_does_not_stop_the_removal() {
+        let (_dir, root, git) = repo();
+        // A directory where the side record should be.
+        let state = root.join(".git/tadpole");
+        fs::create_dir_all(state.join(tadpole_core::clone::removals::PATHS_FILE)).unwrap();
+        let wt = root.join("w");
+        Entry::begin(&git, &root, "remove", &wt).unwrap();
+        assert_eq!(lines(&root), ["remove intent"]);
+        let open = tadpole_core::clone::removals::open_removals(&root.join(".git")).open;
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].path, None);
+    }
+
+    #[test]
+    fn a_closed_removal_is_not_open_and_an_unsettled_one_is() {
+        let (_dir, root, git) = repo();
+        let wt = root.join("w");
+        Entry::begin(&git, &root, "remove", &wt)
+            .unwrap()
+            .settle(Some(false));
+        Entry::begin(&git, &root, "force-remove", &wt)
+            .unwrap()
+            .settle(None);
+        let open = tadpole_core::clone::removals::open_removals(&root.join(".git")).open;
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].step, "force-remove");
+    }
+
+    #[test]
     fn creation_recovery_never_sees_removals() {
         let (_dir, root, git) = repo();
-        Entry::begin(&git, &root, "remove").unwrap();
+        let wt = root.join("w");
+        Entry::begin(&git, &root, "remove", &wt).unwrap();
         assert!(!root.join(".git/tadpole/journal.log").exists());
     }
 }

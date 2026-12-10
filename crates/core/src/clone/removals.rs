@@ -1,0 +1,318 @@
+//! Reading the removal journal, and the path side record (issue #423).
+//!
+//! The daemon writes `<common>/tadpole/removals.log` before it removes a worktree (see the
+//! daemon's `removal_journal`): `op_id TAB step TAB state` lines, `state` one of `intent`,
+//! `done`, `undone`. That file's format is **unchanged**. It has no path field, and adding
+//! one would make every older reader refuse the new lines.
+//!
+//! The path goes in a **side record**, `<common>/tadpole/removals.paths`: one
+//! `op_id TAB escaped path` line per removal, written before the `Intent`. It is
+//! informational only: nothing decides anything from it, and a removal does not wait on it.
+//! A removal with no path line (an older log, or a record that could not be written) is
+//! still listed; it just has no path.
+//!
+//! [`open_removals`] is the read side for `tadpole doctor`. It **only reads**: it never
+//! repairs, closes or deletes a line, and a line it cannot parse is skipped, never guessed
+//! at. An operation is *open* when its last line is an `intent`.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+
+use crate::types::OpId;
+
+/// The removal journal, inside `<common>/tadpole/`.
+pub const FILE: &str = "removals.log";
+
+/// The path side record, inside `<common>/tadpole/`.
+pub const PATHS_FILE: &str = "removals.paths";
+
+/// Appends `op_id TAB escaped path` to the side record in `state_dir` (`<common>/tadpole`).
+/// One write call, so a line is whole or absent; a torn tail is ignored by the reader.
+pub fn record_path(state_dir: &Path, op: &OpId, path: &Path) -> io::Result<()> {
+    let mut line = Vec::new();
+    line.extend_from_slice(op.as_str().as_bytes());
+    line.push(b'\t');
+    line.extend_from_slice(&escape(path.as_os_str().as_bytes()));
+    line.push(b'\n');
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(state_dir.join(PATHS_FILE))?;
+    f.write_all(&line)?;
+    f.sync_all()
+}
+
+/// A removal that was begun and never closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenRemoval {
+    pub op_id: OpId,
+    /// `remove` or `force-remove`.
+    pub step: String,
+    /// The worktree it was removing, when the side record has it.
+    pub path: Option<PathBuf>,
+}
+
+/// What reading the journal found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Removals {
+    /// Open removals, in the order they were begun.
+    pub open: Vec<OpenRemoval>,
+    /// Set when the journal exists but could not be read (the reason, for the person).
+    pub unreadable: Option<String>,
+}
+
+/// The removals of the repository at `common` that have an `Intent` and no closing line.
+/// No journal means none. Read-only.
+pub fn open_removals(common: &Path) -> Removals {
+    let dir = common.join("tadpole");
+    let log = match fs::read(dir.join(FILE)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Removals::default(),
+        Err(e) => {
+            return Removals {
+                open: Vec::new(),
+                unreadable: Some(e.kind().to_string()),
+            }
+        }
+    };
+    // Order of first appearance, and the last word on each operation.
+    let mut order: Vec<String> = Vec::new();
+    let mut last: HashMap<String, (String, bool)> = HashMap::new();
+    for fields in complete_lines(&log) {
+        let (Some(op), Some(step), Some(state)) = (
+            fields.first().and_then(|f| text(f)),
+            fields.get(1).and_then(|f| text(f)),
+            fields.get(2).and_then(|f| text(f)),
+        ) else {
+            continue;
+        };
+        if op.is_empty() || step.is_empty() {
+            continue;
+        }
+        let open = match state {
+            "intent" => true,
+            "done" | "undone" => false,
+            _ => continue,
+        };
+        if !last.contains_key(op) {
+            order.push(op.to_owned());
+        }
+        last.insert(op.to_owned(), (step.to_owned(), open));
+    }
+    // A side record that cannot be read only costs the paths.
+    let mut paths: HashMap<String, PathBuf> = HashMap::new();
+    if let Ok(bytes) = fs::read(dir.join(PATHS_FILE)) {
+        for fields in complete_lines(&bytes) {
+            if let (Some(op), Some(raw)) = (fields.first().and_then(|f| text(f)), fields.get(1)) {
+                paths.insert(
+                    op.to_owned(),
+                    PathBuf::from(OsString::from_vec(unescape(raw))),
+                );
+            }
+        }
+    }
+    let open = order
+        .into_iter()
+        .filter_map(|op| {
+            let (step, open) = last.remove(&op)?;
+            open.then(|| OpenRemoval {
+                path: paths.remove(&op),
+                op_id: OpId::new(op),
+                step,
+            })
+        })
+        .collect();
+    Removals {
+        open,
+        unreadable: None,
+    }
+}
+
+/// The acknowledged lines (those ended by a newline; a torn tail is dropped), each split on
+/// tabs. Extra fields are kept, so a later format that appends a field still reads.
+fn complete_lines(bytes: &[u8]) -> Vec<Vec<&[u8]>> {
+    let mut lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
+    lines.pop();
+    lines
+        .into_iter()
+        .map(|l| l.split(|b| *b == b'\t').collect())
+        .collect()
+}
+
+fn text(field: &[u8]) -> Option<&str> {
+    std::str::from_utf8(field).ok()
+}
+
+/// `%XX` for `%`, every control byte (tab, newline, return among them) and DEL; every
+/// other byte as it is, so a path round-trips whatever bytes it holds.
+fn escape(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    for &b in raw {
+        if b == b'%' || b < 0x20 || b == 0x7f {
+            out.extend_from_slice(format!("%{b:02X}").as_bytes());
+        } else {
+            out.push(b);
+        }
+    }
+    out
+}
+
+fn unescape(raw: &[u8]) -> Vec<u8> {
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            if let (Some(h), Some(l)) = (hex(raw[i + 1]), hex(raw[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn common() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("tadpole")).unwrap();
+        dir
+    }
+
+    fn write(common: &Path, file: &str, text: &[u8]) {
+        fs::write(common.join("tadpole").join(file), text).unwrap();
+    }
+
+    #[test]
+    fn no_journal_means_nothing_open() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(open_removals(dir.path()), Removals::default());
+        let dir = common();
+        assert_eq!(open_removals(dir.path()), Removals::default());
+    }
+
+    #[test]
+    fn an_intent_with_no_closing_line_is_open_and_closed_ones_are_not() {
+        let dir = common();
+        write(
+            dir.path(),
+            FILE,
+            b"a\tremove\tintent\na\tremove\tdone\nb\tforce-remove\tintent\nc\tremove\tintent\nc\tremove\tundone\nd\tremove\tintent\n",
+        );
+        let r = open_removals(dir.path());
+        let open: Vec<(&str, &str)> = r
+            .open
+            .iter()
+            .map(|o| (o.op_id.as_str(), o.step.as_str()))
+            .collect();
+        assert_eq!(open, [("b", "force-remove"), ("d", "remove")]);
+        assert!(r.unreadable.is_none());
+    }
+
+    #[test]
+    fn old_lines_without_any_path_still_parse_and_have_no_path() {
+        // The format every earlier build wrote: three fields, no side record.
+        let dir = common();
+        write(dir.path(), FILE, b"op-1\tremove\tintent\n");
+        let r = open_removals(dir.path());
+        assert_eq!(r.open.len(), 1);
+        assert_eq!(r.open[0].path, None);
+    }
+
+    #[test]
+    fn a_line_with_extra_fields_still_reads_by_its_first_three() {
+        let dir = common();
+        write(dir.path(), FILE, b"op-1\tremove\tintent\tsomething-later\n");
+        assert_eq!(open_removals(dir.path()).open.len(), 1);
+    }
+
+    #[test]
+    fn a_torn_tail_and_unparsable_lines_are_skipped_not_guessed() {
+        let dir = common();
+        write(
+            dir.path(),
+            FILE,
+            b"garbage\n\tremove\tintent\nx\t\tintent\ny\tremove\tmaybe\n\xff\tremove\tintent\nok\tremove\tintent\ntorn\tremove\tint",
+        );
+        let r = open_removals(dir.path());
+        assert_eq!(
+            r.open.iter().map(|o| o.op_id.as_str()).collect::<Vec<_>>(),
+            ["ok"]
+        );
+    }
+
+    #[test]
+    fn the_path_is_found_by_operation_id_and_survives_tabs_newlines_and_percent() {
+        let dir = common();
+        let state = dir.path().join("tadpole");
+        write(dir.path(), FILE, b"a\tremove\tintent\nb\tremove\tintent\n");
+        let odd = Path::new("/w/a\tb\nc%41\rd e");
+        record_path(&state, &OpId::new("a"), odd).unwrap();
+        record_path(&state, &OpId::new("b"), Path::new("/w/plain")).unwrap();
+        let raw = fs::read(state.join(PATHS_FILE)).unwrap();
+        assert_eq!(
+            raw.iter().filter(|b| **b == b'\n').count(),
+            2,
+            "one line per record: no raw newline from the path"
+        );
+        let r = open_removals(dir.path());
+        assert_eq!(r.open[0].path.as_deref(), Some(odd));
+        assert_eq!(r.open[1].path.as_deref(), Some(Path::new("/w/plain")));
+    }
+
+    #[test]
+    fn a_path_that_is_not_utf8_round_trips() {
+        let dir = common();
+        let state = dir.path().join("tadpole");
+        write(dir.path(), FILE, b"a\tremove\tintent\n");
+        let odd = PathBuf::from(OsString::from_vec(b"/w/\xff\xfe".to_vec()));
+        record_path(&state, &OpId::new("a"), &odd).unwrap();
+        assert_eq!(open_removals(dir.path()).open[0].path, Some(odd));
+    }
+
+    #[test]
+    fn a_torn_path_line_is_ignored() {
+        let dir = common();
+        write(dir.path(), FILE, b"a\tremove\tintent\n");
+        write(dir.path(), PATHS_FILE, b"a\t/w/cut");
+        assert_eq!(open_removals(dir.path()).open[0].path, None);
+    }
+
+    #[test]
+    fn an_unreadable_journal_is_said_so_and_nothing_is_changed() {
+        let dir = common();
+        // A directory where the file should be: a read error that is not "not found".
+        fs::create_dir_all(dir.path().join("tadpole").join(FILE)).unwrap();
+        let r = open_removals(dir.path());
+        assert!(r.open.is_empty());
+        assert!(r.unreadable.is_some());
+        assert!(dir.path().join("tadpole").join(FILE).is_dir());
+    }
+
+    #[test]
+    fn reading_never_changes_either_file() {
+        let dir = common();
+        write(dir.path(), FILE, b"a\tremove\tintent\ntorn");
+        write(dir.path(), PATHS_FILE, b"a\t/w/x\nbad");
+        let before = (
+            fs::read(dir.path().join("tadpole").join(FILE)).unwrap(),
+            fs::read(dir.path().join("tadpole").join(PATHS_FILE)).unwrap(),
+        );
+        let _ = open_removals(dir.path());
+        let after = (
+            fs::read(dir.path().join("tadpole").join(FILE)).unwrap(),
+            fs::read(dir.path().join("tadpole").join(PATHS_FILE)).unwrap(),
+        );
+        assert_eq!(before, after);
+    }
+}
