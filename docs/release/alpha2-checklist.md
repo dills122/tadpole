@@ -1,0 +1,222 @@
+# Release day: Tadpole 0.1.0-alpha.2
+
+2026-12-10 · for the owner · the exact, ordered commands for the second alpha, what each one does, how to check the result, and how to undo it. **Nothing here has been run for real: this file was written without your Apple identity, notary credential or update key, so every step that needs them is [unverified] on a real Mac** (the list is in [section 8](#8-what-was-not-verified)). Background: [release guide](../release.md), [owner signing checklist](owner-signing-checklist.md), [update design](../design/updates.md). Words and notes for the release page: [release notes](../release-notes/0.1.0-alpha.2.md); text for the alpha.1 page: [alpha.1 known issues](../release-notes/0.1.0-alpha.1-known-issues.md).
+
+Labels as in the [swarm charter](../swarm-charter.md): [measured] was run on 2026-12-10 in a scratch copy with a scratch `HOME` and no key; [inferred] read from the scripts; [unverified] not seen.
+
+**The order matters.** Update key first (it goes into the app), site live second (the appcast needs a home), then tag, build, check, publish the release, and only then push the appcast. A feed that goes live before the disk image is public sends every tester to a missing file, and the script refuses it.
+
+## 0. Where things stand (2026-12-10)
+
+| Fact | State | How it was seen |
+|---|---|---|
+| The update public key, `scripts/sparkle-public-key.txt` | **still the placeholder.** A release is refused until a real key is committed | [measured] `release-local.sh --dry-run` printed "There is no update key yet" |
+| The update site `https://tadpole.shrimpworks.dev/` | **does not answer yet** (no DNS record, so no Cloudflare Pages custom domain) | [measured] `dig +short tadpole.shrimpworks.dev` printed nothing and `curl` exit code 6 |
+| The `site` branch on GitHub | exists, holds the static pages and an **empty placeholder** `appcast.xml` | [measured] `git ls-tree origin/site` |
+| The version in the repository | `0.0.0` on purpose: the tag is the version, set at build time and put back | [measured] `scripts/set-version.sh --print` and `--check` |
+| `v0.1.0-alpha.1` | a lightweight tag on `15aecbf8`, a published pre-release with three files | [measured] `git cat-file -t`, `gh release view` |
+| alpha.1 has **no updater** | nobody on alpha.1 can be updated by Tadpole; alpha.2 is a manual download for them | [measured] trust page, install guide |
+
+## 1. The version bump: there is nothing to commit
+
+The release script sets the version from the tag in its own checkout and puts it back at the end. **Do not edit a version number by hand and do not commit one.** What the script changes while it runs [measured, scratch copy of `main`, `scripts/set-version.sh --tag v0.1.0-alpha.2`]:
+
+| File | Lines changed |
+|---|---|
+| `Cargo.toml` | the workspace `version`: `0.0.0` becomes `0.1.0-alpha.2` |
+| `crates/cli/Cargo.toml` | the `tadpole-core` pin |
+| `crates/daemon/Cargo.toml` | the `tadpole-core` pin |
+| `Cargo.lock` | the six Tadpole crates' own versions |
+
+That is 4 files and 9 places; it printed `set version 0.1.0-alpha.2 in 9 places`, `--check` then printed `all versions agree: 0.1.0-alpha.2`, and `cargo metadata --locked --offline` still accepted the lock file. The app takes the same text from the script (`make-app-bundle.sh --version`), and its build number (`CFBundleVersion`) is the number of commits in the checkout (`git rev-list --count HEAD` [inferred from the script]). **So build from a full clone, not a shallow one**: a shallow clone would give a wrong, smaller build number, and Sparkle compares build numbers.
+
+## 2. Before the day (once)
+
+- [ ] **2.1 Make the update key** (Part 11, steps 1 to 3 of the [signing checklist](owner-signing-checklist.md#11-updates-the-update-key-and-the-cloudflare-site)):
+
+  ```sh
+  cd app && swift package resolve && cd ..
+  bash scripts/sparkle-keygen.sh --write
+  ```
+
+  macOS asks whether `generate_keys` may use your keychain: click **Allow**. It prints only the public key and writes it to `scripts/sparkle-public-key.txt`. **Back up the private key offline now**, the way the script's last lines say, and delete the backup file from the Desktop. If it is ever lost, every installed alpha.2 needs a manual download for the next version.
+- [ ] **2.2 Commit that one file to `main`** through a pull request (the file holds the public key and nothing secret). Check it is real: `bash -c '. scripts/lib-sparkle.sh && sparkle_key_is_real "$(sparkle_public_key .)" && echo real'` prints `real`. CI on `main` must stay green.
+- [ ] **2.3 Put the update site online** (Part 11, step 4; the click-by-click list is in the README of the `site` branch). In short: Cloudflare, Workers & Pages, create a Pages project from `dills122/tadpole`, production branch `site`, empty build command, output directory `/`, **preview branches: None**, custom domain `tadpole.shrimpworks.dev`. Then check, from any shell:
+
+  ```sh
+  curl -s -o /dev/null -w '%{http_code}\n' https://tadpole.shrimpworks.dev/            # expect 200
+  curl -sI https://tadpole.shrimpworks.dev/appcast.xml | head -n 5                      # expect 200 and an XML type
+  ```
+
+  The feed is still the empty placeholder at this point; that is right. The address is baked into every app that is built and can never change without a manual reinstall for everyone ([updates design](../design/updates.md)).
+- [ ] **2.4 The two credentials are in your keychain** (Parts 1 and 4 of the signing checklist):
+
+  ```sh
+  security find-identity -v -p codesigning                       # exactly one "Developer ID Application" line
+  xcrun notarytool history --keychain-profile "tadpole-notary"   # no error; an empty list is fine
+  ```
+
+- [ ] **2.5 Read the notes once more** and re-check the known-issue list against the tracker (`gh issue list --label safety --state open`): [release notes](../release-notes/0.1.0-alpha.2.md). Fix the text in a pull request if something changed, before you tag.
+
+## 3. Release day, build
+
+Run these in **bash or zsh**. Your login shell is fish [measured, [launcher design](../design/launcher-setup.md)]; open `bash` first, because the script's own suggestions are written for bash.
+
+- [ ] **3.1 `main` is what you want and CI is green on it.**
+
+  ```sh
+  git checkout main && git pull
+  gh run list --branch main --limit 5            # the newest "CI" run for your commit shows success
+  ```
+
+  The script checks this again when it makes the draft (it needs the `check` job and the macOS verdict green on exactly the tagged commit), but check first so you do not push a bad tag.
+- [ ] **3.2 Tag `main` and push the tag.** This is the only step that creates a tag, and it is yours.
+
+  ```sh
+  git tag v0.1.0-alpha.2
+  git push origin v0.1.0-alpha.2
+  ```
+
+  Pushing it also starts the GitHub **Release** run. **Expected: its `sign` job stops with "These secrets are missing"** and nothing is signed or published there. Look at the run once: if its **`verify`** job failed ("The tagged commit is not on main" or "CI's check has not passed"), stop, do not publish, delete the tag (section 7) and tag again after fixing.
+- [ ] **3.3 Get a clean, full checkout of the tag, with the shim folder off your PATH.**
+
+  ```sh
+  git clone https://github.com/dills122/tadpole.git ~/tadpole-alpha2-release
+  cd ~/tadpole-alpha2-release
+  git checkout v0.1.0-alpha.2
+  (cd app && swift package resolve)                  # fetches Sparkle's signing tools at the pinned version
+  case ":$PATH:" in *":$HOME/.tadpole/"*) echo "FIX: ~/.tadpole is on your PATH; start a shell without it";; esac
+  ```
+
+  The script refuses when `~/.tadpole/shimbin` is on `PATH` (a release build must use the real Git). If the `case` line prints FIX, start the next commands with `PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:$HOME/.cargo/bin` (add the folders where `cargo`, `gh` and `swift` live: `command -v cargo gh swift`).
+- [ ] **3.4 Dry run: asks Apple and GitHub questions, changes nothing.**
+
+  ```sh
+  scripts/release-local.sh --dry-run
+  ```
+
+  Expect `==> Tadpole 0.1.0-alpha.2 (tag v0.1.0-alpha.2)`, your signing identity, `notary credential: keychain profile 'tadpole-notary' (works)`, the plan (nine numbered steps, then the draft), and `==> Dry run finished. Nothing was changed.` Exit status 0. If it prints `nothing was changed. N thing(s) to fix first:` it lists every problem with the fix (the exact refusal messages are in [section 8](#8-what-was-not-verified)). Fix them all, run it again.
+- [ ] **3.5 The real run, making a draft.**
+
+  ```sh
+  scripts/release-local.sh --publish-draft
+  ```
+
+  It sets the version, builds once in release mode, makes and signs `Tadpole.app`, sends it to Apple and staples the ticket, makes and signs the disk image, sends that to Apple and staples it, writes the bill of materials and `SHA256SUMS`, checks with `stapler`, `spctl` and `scripts/verify-release.sh`, signs the image for updates, writes and signs `appcast.xml`, puts the version back, and makes a **draft** pre-release on GitHub. Plan on some minutes, plus two waits for Apple (usually minutes, "typically less than an hour"). macOS may ask to let `codesign` and Sparkle's tools use keys in your login keychain: enter your password and choose **Always Allow** or **Allow**. The update key may be asked for twice (the image, then the feed). It ends with `==> DONE: Tadpole 0.1.0-alpha.2 is built, signed with your Developer ID, notarized by Apple and checked.` Everything is in `dist/` of this clone. **If it stops** (`release-local: STOPPED.`), nothing was published; read the message and [If notarization fails](../release.md#if-notarization-fails), then run it again.
+
+## 4. Check the result before anyone can see it
+
+- [ ] **4.1 The disk image**, in `dist/`:
+
+  ```sh
+  cd dist
+  shasum -a 256 -c SHA256SUMS                       # Tadpole-0.1.0-alpha.2.dmg: OK  and  tadpole-0.1.0-alpha.2.sbom.cdx.json: OK
+  xcrun stapler validate Tadpole-0.1.0-alpha.2.dmg  # The validate action worked!
+  codesign --verify --strict --verbose=2 Tadpole-0.1.0-alpha.2.dmg
+  spctl -a -vv -t open --context context:primary-signature Tadpole-0.1.0-alpha.2.dmg    # accepted, source=Notarized Developer ID
+  cd .. && scripts/verify-release.sh dist/Tadpole-0.1.0-alpha.2.dmg     # no FAIL; a SKIP always says why
+  ```
+
+  These are the commands of the [trust page](../trust.md#1-is-this-the-real-tadpole) as they were run on alpha.1.
+- [ ] **4.2 The app inside carries the real key and the right address**:
+
+  ```sh
+  plutil -p dist/Tadpole.app/Contents/Info.plist | grep -E 'CFBundleShortVersionString|CFBundleVersion|SUFeedURL|SUPublicEDKey|SURequireSignedFeed|SUEnableAutomaticChecks'
+  cat scripts/sparkle-public-key.txt | grep -v '^#'
+  ```
+
+  Expect version `0.1.0-alpha.2`, `SUFeedURL` = `https://tadpole.shrimpworks.dev/appcast.xml`, `SUPublicEDKey` equal to the line in the key file (not `PLACEHOLDER`), `SURequireSignedFeed` true, `SUEnableAutomaticChecks` false.
+- [ ] **4.3 The appcast** (the script checked all of this once; this is a second look with Sparkle's own tool):
+
+  ```sh
+  SP=app/.build/artifacts/sparkle/Sparkle/bin
+  grep -c '<item>' dist/appcast.xml                                    # 1
+  grep -o 'url="[^"]*"' dist/appcast.xml                               # .../releases/download/v0.1.0-alpha.2/Tadpole-0.1.0-alpha.2.dmg
+  grep -o '<sparkle:version>[^<]*' dist/appcast.xml                    # the same number as CFBundleVersion above
+  $SP/sign_update --verify dist/appcast.xml && echo "feed signature ok"
+  SIG="$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' dist/appcast.xml | head -n 1)"
+  $SP/sign_update --verify dist/Tadpole-0.1.0-alpha.2.dmg "$SIG" && echo "image signature ok"
+  ```
+
+  **Do not edit `appcast.xml` by hand.** Any change breaks its signature and every copy of the app then ignores it.
+- [ ] **4.4 The draft on GitHub**: `gh release view v0.1.0-alpha.2` shows a draft pre-release with exactly three files: `Tadpole-0.1.0-alpha.2.dmg`, `SHA256SUMS`, `tadpole-0.1.0-alpha.2.sbom.cdx.json`. Download them from the draft into an empty folder (`gh release download v0.1.0-alpha.2 --dir /tmp/alpha2-download`, [unverified: that gh can download a draft]) and run `shasum -a 256 -c SHA256SUMS` there and compare the image's checksum with `dist/`.
+- [ ] **4.5 The clean-account walkthrough** ([#351](https://github.com/dills122/tadpole/issues/351)) on the downloaded image, on a Mac account that has never had Tadpole, and the upgrade from alpha.1 on your own Mac (`docs/install.md`, "Update": drag over, **Finish updating**). This is the first time the manual update from alpha.1 is run on a real Mac [unverified].
+
+## 5. Publish the release
+
+- [ ] **5.1 Put the notes on the draft**, then read the draft on the Releases page:
+
+  ```sh
+  gh release edit v0.1.0-alpha.2 --notes-file docs/release-notes/0.1.0-alpha.2.md
+  ```
+
+  (The script's own notes are a short generic text; this replaces them.) Keep **Set as a pre-release** ticked.
+- [ ] **5.2 Click Publish release** on the Releases page. That click is the only thing that makes the release public; no script does it.
+- [ ] **5.3 Put the alpha.1 warning on the alpha.1 page.** This keeps the old text under the new paragraph:
+
+  ```sh
+  gh release view v0.1.0-alpha.1 --json body --jq .body > /tmp/alpha1-body.md
+  # open docs/release-notes/0.1.0-alpha.1-known-issues.md, copy the block between the two lines into /tmp/alpha1-top.md
+  cat /tmp/alpha1-top.md /tmp/alpha1-body.md > /tmp/alpha1-new.md
+  gh release edit v0.1.0-alpha.1 --notes-file /tmp/alpha1-new.md
+  ```
+
+## 6. Turn updates on, after the release is public
+
+- [ ] **6.1 Dry run, then push the appcast** (from the same clone, with `dist/` still there):
+
+  ```sh
+  scripts/release-local.sh --publish-appcast --dry-run
+  scripts/release-local.sh --publish-appcast
+  ```
+
+  It builds nothing. It refuses (exit 2, nothing pushed) unless the release is **published** (not a draft), the image on GitHub is byte for byte the one that was signed, both signatures verify, and the site is not already on a newer build. Then it makes one commit named `appcast: Tadpole v0.1.0-alpha.2` on a throwaway clone of the **`site` branch** and does one normal (not forced) push to `site`. It never touches `main`, so no macOS CI run starts. Cloudflare deploys in about a minute.
+- [ ] **6.2 Check what the world sees** (the live copy must be byte for byte the signed one, because a proxy that changes bytes breaks the signature):
+
+  ```sh
+  curl -sI https://tadpole.shrimpworks.dev/appcast.xml | head -n 5
+  curl -s https://tadpole.shrimpworks.dev/appcast.xml -o /tmp/live-appcast.xml
+  cmp /tmp/live-appcast.xml dist/appcast.xml && echo "live feed is identical"
+  app/.build/artifacts/sparkle/Sparkle/bin/sign_update --verify /tmp/live-appcast.xml && echo "live feed signature ok"
+  git ls-remote origin site                          # the new commit is at the top
+  for p in / /download/ /trust/ /appcast.xml; do curl -s -o /dev/null -w "$p %{http_code}\n" "https://tadpole.shrimpworks.dev$p"; done
+  ```
+
+- [ ] **6.3 What you can and cannot test on this release.** alpha.2 is the **first** build that carries the updater, so there is no older Sparkle build to update *from*: the one real update test of [Part 11 step 6](owner-signing-checklist.md#11-updates-the-update-key-and-the-cloudflare-site) (install an older signed build, publish a newer one, press **Check now**, install, **Finish updating**) can only happen once a newer release (alpha.3) exists. Today you can test the half that is possible: install alpha.2, open About, press **Check now**, and expect it to say you are up to date (the exact words are [unverified]). That shows the real site, the signed feed and the real key agree with the app. Say what you see; it is the first time any of this has run for real.
+
+## 7. Afterwards
+
+- [ ] **7.1 A documentation pull request** (a worker can do it once you say the release is public): `README.md` line 38 and `docs/install.md` line 30 say alpha.1 is "the first alpha"; `SECURITY.md` line 23 names the supported version; `docs/trust.md` was "checked against the real release `v0.1.0-alpha.1`" and must be re-checked against alpha.2; `scripts/adopt-alpha-live.sh` defaults to alpha.1; `docs/brief.md` gets a dated line that alpha.2 was released. No version text in the repository changes otherwise.
+- [ ] **7.2 Remove the release clone and the scratch files**: `rm -rf ~/tadpole-alpha2-release /tmp/alpha1-*.md /tmp/live-appcast.xml /tmp/alpha2-download`. The clone's `dist/` holds the signed image and the feed; keep a copy of `appcast.xml` and `SHA256SUMS` if you want a record.
+
+## 8. What was not verified
+
+Everything below needs your keys or a real second Mac, so it was **not** run.
+
+- **A real signature, a real notarization, `stapler`, `spctl`, the update signature and the feed signature.** The script's own test, `scripts/test-release-local.sh`, passes with fake tools [measured, 2026-12-10, "all checks passed"], and so does `scripts/test-set-version.sh`; neither touches a real key.
+- **What `release-local.sh --dry-run` prints when everything is right.** Run in a scratch copy of `main` with a scratch `HOME`, a made-up notary profile name and no key it refuses cleanly: nothing written, exit status 2 [measured]. The three problems it printed, word for word:
+  1. `No 'Developer ID Application' identity with its private key is in your keychain ('security find-identity -v -p codesigning' shows none). Create the certificate on this Mac (docs/release/owner-signing-checklist.md, Part 1), or open Keychain Access and check it is not marked expired.`
+  2. `The notary credential 'w7-nonexistent-profile' does not work (it is missing, mistyped or revoked, or there is no network). Store it once with: xcrun notarytool store-credentials ...`
+  3. `There is no update key yet: scripts/sparkle-public-key.txt holds only the placeholder. Make it once on this Mac with:  bash scripts/sparkle-keygen.sh --write  then commit that file (docs/release/owner-signing-checklist.md, Part 11). Without it the app could never verify an update.`
+
+  With a made-up public key line but no Sparkle tools: `Sparkle's tools (generate_keys, generate_appcast, sign_update) are not in <folder>. SwiftPM fetches them with the pinned package: cd app && swift package resolve`. With stand-in tools and no key in the keychain: `The update signing key is not in your login keychain (generate_keys found none), so this release could not be signed for updates. If you made it on another Mac, import your offline backup there; otherwise make a new one with scripts/sparkle-keygen.sh --write (and commit the new scripts/sparkle-public-key.txt: every installed Tadpole would then need one manual download).` With a key in the keychain that is not the committed one: `The update key in your keychain is a different key from the public key committed in scripts/sparkle-public-key.txt. Shipping this would make every update fail its signature check. ...` (this last one is [inferred], covered by the fake-tool test only). `scripts/release-local.sh --publish-appcast --dry-run` with no `dist/` printed `nothing was changed. There is no .../appcast.xml: run scripts/release-local.sh on the release tag first (and publish the draft release), then this.` [measured]
+- **The build itself on this commit with the release flags**, and the real size of the image.
+- **`gh release download` of a draft, `gh release edit --notes-file` on a draft, and the push to `site`** against the real repository; and **Cloudflare Pages serving the feed byte for byte**.
+- **In-app updating on a real Mac, in either direction.** Section 6.3 says why alpha.2 cannot test it.
+- **The manual update from alpha.1** (drag over, **Finish updating**).
+
+## 9. Roll back
+
+Decide by how far you got. Never move or reuse a tag that was public; use the next version number instead.
+
+| You are at | Do this |
+|---|---|
+| **Before the tag is pushed** | Nothing is public. Fix, then start again at 3.1. |
+| **Tag pushed, draft only** (nobody can see it) | `gh release delete v0.1.0-alpha.2 --yes --cleanup-tag` removes the draft and the tag on GitHub; then `git tag -d v0.1.0-alpha.2` in your own checkout. Fix the cause, tag again (the same name is fine only because nobody could fetch it), run section 3 again. |
+| **Release published, appcast not pushed yet** | Make it a draft again so downloads stop: `gh release edit v0.1.0-alpha.2 --draft`. Nothing was ever offered through updates. Say on the release page what was wrong if people already downloaded it, then release `0.1.0-alpha.3` with a new tag. |
+| **Appcast pushed** | Take the update offer down first. `scripts/publish-appcast.sh` will **not** do it (it refuses to publish an older feed), so revert the one commit on `site` by hand: `git clone --branch site --single-branch https://github.com/dills122/tadpole.git /tmp/site-fix`, look at `git -C /tmp/site-fix log --oneline -3`, then `git -C /tmp/site-fix revert --no-edit <the commit named "appcast: Tadpole v0.1.0-alpha.2">` and `git -C /tmp/site-fix push origin site` (a normal push). That brings back the empty placeholder feed; check it as in 6.2 (the feed has no `<item>`). Then do the row above. |
+| **A person already updated to the bad build** | Sparkle does not move anyone back. Ship a fixed build with a **higher** build number (a later commit, so a higher commit count) and a new version, and offer it through the appcast. A person can also go back to the programs they had before with `tadpole setup --rollback`, which alpha.2 has fixed; the app itself they replace by hand with a download. |
+| **The update key was exposed or lost** | Exposed: stop offering updates (row above), make a new key with `bash scripts/sparkle-keygen.sh --write`, commit the new public file and ship a new build; every installed alpha.2 needs one manual download, because it only trusts the old key. Lost: the same, because nothing can sign for the old key. |
+| **The Developer ID certificate or the notary key was exposed** | Revoke it in Apple's pages and make a new one ([signing checklist, Part 8](owner-signing-checklist.md#8-if-notarization-fails)); do not publish what was signed with it. |
+
+Cloudflare Pages also keeps earlier deployments in its dashboard, which can bring back an older site version [unverified: the button and its wording]; reverting the commit on `site` is the way written down here because it leaves a record in Git.
