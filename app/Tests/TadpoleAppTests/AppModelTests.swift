@@ -8,7 +8,8 @@ final class FakeRegistrar: LaunchAgentRegistrar, @unchecked Sendable {
     private let lock = NSLock()
     private var _status: LaunchAgentStatus
     private var _registerCalls = 0
-    private let failure: Error?
+    // Set only from the test's own (main) thread.
+    var failure: Error?
 
     init(status: LaunchAgentStatus, failure: Error? = nil) {
         _status = status
@@ -102,6 +103,22 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(registrar.registerCalls, 1)
         XCTAssertEqual(model.launchAgent, .notRegistered)
         XCTAssertNotNil(model.actionError)
+    }
+
+    // Issue #526 F11: one plain sentence on screen; the system's text only behind Details (checklist 5.1).
+    func testAFailedRegistrationIsWordedPlainlyWithTheSystemTextOnlyInDetails() {
+        struct Raw: Error, CustomStringConvertible { var description: String { "Error Domain=SMAppServiceErrorDomain Code=1" } }
+        let registrar = FakeRegistrar(status: .notRegistered, failure: Raw())
+        let model = makeModel(registrar: registrar)
+        model.startService()
+        XCTAssertEqual(
+            model.actionError,
+            "The Tadpole service could not be started. Try again. If it still fails, check in System Settings that Tadpole is allowed to run in the background.")
+        XCTAssertEqual(model.actionErrorDetails, "Error Domain=SMAppServiceErrorDomain Code=1")
+        registrar.failure = nil
+        model.startService()
+        XCTAssertNil(model.actionError)
+        XCTAssertNil(model.actionErrorDetails)
     }
 }
 

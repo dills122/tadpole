@@ -73,6 +73,26 @@ public struct CLILoginItem: LoginItemControl {
         Self.state(home: home, bundleExists: FileManager.default.fileExists(atPath: Self.bundlePath(home: home)))
     }
 
+    /// How one run of the command ended. The system's own error text is kept off the screen (checklist 5.1).
+    enum CommandRun: Equatable, Sendable {
+        case couldNotStart(String)
+        case exited(Int32, String)
+    }
+
+    /// The words for a run that did not succeed, or nil when it did. A command that ran and failed may
+    /// have changed something: `uninstall-login` boots the agent out before it deletes the file (issue
+    /// #526 F9). So only a command that never started says nothing was changed.
+    static func failureMessage(_ run: CommandRun) -> String? {
+        switch run {
+        case .couldNotStart:
+            return "The tadpole command could not be started, so nothing was changed."
+        case .exited(let status, let output):
+            guard status != 0 else { return nil }
+            let first = output.split(separator: "\n").first.map(String.init) ?? "The tadpole command failed."
+            return "\(first) Check the switch before trying again."
+        }
+    }
+
     public func setEnabled(_ on: Bool) async throws {
         let cli = Self.cliPath(home: home)
         guard FileManager.default.isExecutableFile(atPath: cli) else {
@@ -81,21 +101,18 @@ public struct CLILoginItem: LoginItemControl {
                     + "In a terminal, run `tadpole app \(on ? "install-login" : "uninstall-login")`.")
         }
         let args = Self.arguments(enabling: on)
-        let (status, output) = await Task.detached(priority: .userInitiated) { () -> (Int32, String) in
+        let run = await Task.detached(priority: .userInitiated) { () -> CommandRun in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: cli)
             p.arguments = args
             let pipe = Pipe()
             p.standardOutput = pipe
             p.standardError = pipe
-            do { try p.run() } catch { return (-1, "\(error)") }
+            do { try p.run() } catch { return .couldNotStart(String(describing: error)) }
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             p.waitUntilExit()
-            return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+            return .exited(p.terminationStatus, String(decoding: data, as: UTF8.self))
         }.value
-        guard status == 0 else {
-            let first = output.split(separator: "\n").first.map(String.init) ?? "The command failed."
-            throw LoginItemError("\(first) Nothing was changed.")
-        }
+        if let message = Self.failureMessage(run) { throw LoginItemError(message) }
     }
 }

@@ -85,7 +85,7 @@ struct MainSectionContent: View {
             ConnectionBannerView(banner: banner) { model.perform($0) }
         }
         if let error = model.actionError {
-            InlineBanner(tone: .critical, message: error)
+            InlineBanner(tone: .critical, message: error, details: model.actionErrorDetails)
         }
         // An update the person chose waits for a setup or a removal and its outcome (#547).
         if let held = model.updateHeldNotice {

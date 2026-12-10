@@ -8,7 +8,7 @@ final class FakeLoginItem: LoginItemControl, @unchecked Sendable {
     private let lock = NSLock()
     private var _state: LoginItemState
     private var _calls: [Bool] = []
-    var error: LoginItemError?
+    var error: Error?
     init(_ state: LoginItemState) { _state = state }
     var calls: [Bool] { lock.withLock { _calls } }
     func state() -> LoginItemState { lock.withLock { _state } }
@@ -124,6 +124,34 @@ final class SettingsFormTests: XCTestCase {
         XCTAssertFalse(m.presentation.startup.isOn)
         XCTAssertEqual(m.loginError, "The tadpole command was not found. Nothing was changed.")
         XCTAssertNil(m.saved)
+    }
+
+    func testAnUnexpectedLoginErrorIsWordedPlainlyNotAsRawText() async throws {
+        struct Odd: Error, CustomStringConvertible { var description: String { "Odd(code: 7, domain: x)" } }
+        let login = FakeLoginItem(.off)
+        login.error = Odd()
+        let (m, _, _) = try make(login: login)
+        await m.refresh()
+        await m.setStartAtLogin(true)
+        XCTAssertEqual(m.loginError, "Start at login could not be changed. Check the switch before trying again.")
+    }
+
+    // Issue #526 F9: `uninstall-login` boots the agent out before it deletes the file, so a failed run
+    // may have changed something. Only a command that never started can say nothing was changed, and
+    // it says so in a fixed sentence, never the raw system error. (Static: no test builds the real item.)
+    func testAFailedLoginCommandDoesNotClaimNothingChangedAndShowsNoRawError() {
+        XCTAssertNil(CLILoginItem.failureMessage(.exited(0, "")))
+        let exited = CLILoginItem.failureMessage(.exited(1, "Could not delete the login item file.\nmore detail"))
+        XCTAssertEqual(exited, "Could not delete the login item file. Check the switch before trying again.")
+        let silent = CLILoginItem.failureMessage(.exited(1, ""))
+        XCTAssertEqual(silent, "The tadpole command failed. Check the switch before trying again.")
+        for message in [exited, silent] {
+            XCTAssertFalse(message?.contains("Nothing was changed") ?? true)
+        }
+        let raw = "Error Domain=NSCocoaErrorDomain Code=4 \"The file doesn’t exist.\""
+        XCTAssertEqual(
+            CLILoginItem.failureMessage(.couldNotStart(raw)),
+            "The tadpole command could not be started, so nothing was changed.")
     }
 
     func testTheLoginSettingIsNotSentToTheServiceBecauseTheServiceOnlyStoresIt() async throws {

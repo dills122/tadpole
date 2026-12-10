@@ -69,7 +69,7 @@ public struct MenuBarContentView: View {
                 ConnectionBannerView(banner: banner) { model.perform($0) }
             }
             if let error = model.actionError {
-                InlineBanner(tone: .critical, message: error)
+                InlineBanner(tone: .critical, message: error, details: model.actionErrorDetails)
             }
             if let held = model.updateHeldNotice {
                 InlineBanner(tone: .neutral, message: held)

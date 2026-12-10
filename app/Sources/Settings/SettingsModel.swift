@@ -144,7 +144,8 @@ public final class SettingsModel {
         } catch let e as LoginItemError {
             loginError = e.message
         } catch {
-            loginError = "\(error)"
+            // Never raw error text on screen (issue #526 F9, checklist 5.1).
+            loginError = "Start at login could not be changed. Check the switch before trying again."
         }
         rebuild()
     }
