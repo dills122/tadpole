@@ -925,6 +925,30 @@ fn an_oversized_request_is_refused_and_the_connection_closed() {
 
 // ---- bind -----------------------------------------------------------------
 
+/// Make sure the socket file at `path`, which a listener was just dropped from, is stale:
+/// nobody answers on it, as after a daemon that died.
+///
+/// Dropping a listener does not always close it. macOS has no atomic close-on-exec for
+/// sockets, so a process another test thread forks between the listener's `socket()` and
+/// its close-on-exec flag inherits the descriptor and keeps the socket answering until that
+/// process exits. A connection right after the drop then succeeds and `bind` rightly says
+/// `AddrInUse` (#533; measured 47 of 3000 drops with four threads spawning processes).
+/// So a socket is only called stale once a connection to it is refused. A leaked copy
+/// belongs to that one socket, so if one is found a fresh socket takes its place. Nothing
+/// waits, and what the test asserts about `bind` is unchanged.
+fn settle_stale_socket(path: &Path) {
+    const ATTEMPTS: usize = 100;
+    for _ in 0..ATTEMPTS {
+        match UnixStream::connect(path) {
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return,
+            _ => {}
+        }
+        std::fs::remove_file(path).unwrap();
+        drop(UnixListener::bind(path).unwrap());
+    }
+    panic!("no stale socket after {ATTEMPTS} tries: every listener was still held open");
+}
+
 #[test]
 fn bind_replaces_a_stale_socket_but_not_a_live_one_or_a_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -932,7 +956,9 @@ fn bind_replaces_a_stale_socket_but_not_a_live_one_or_a_file() {
 
     let first = bind(&path).unwrap();
     assert_eq!(bind(&path).unwrap_err().kind(), io::ErrorKind::AddrInUse);
-    drop(first); // the file stays behind, nobody answers
+    drop(first);
+    // The file stays behind and nobody answers (see `settle_stale_socket`).
+    settle_stale_socket(&path);
     assert!(path.exists());
     drop(bind(&path).expect("stale socket replaced"));
 
