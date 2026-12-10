@@ -361,17 +361,26 @@ jobs:
           cp "$RUNNER_TEMP"/inputs/sbom/tadpole-"$VERSION".sbom.cdx.json "$out/"
           (cd "$out" && shasum -a 256 "Tadpole-$VERSION.dmg" "tadpole-$VERSION.sbom.cdx.json" > SHA256SUMS && cat SHA256SUMS)
           {
-            echo "Tadpole $VERSION, an early alpha for testers."
+            # The public text lives in the repository, at the tag: docs/release-notes/<version>.md is the whole
+            # body (written for the release page, reviewed in a pull request). The owner edits no notes by hand.
+            # Without such a file (a rehearsal tag) a short generic text is used.
+            if [ -f "docs/release-notes/$VERSION.md" ]; then
+              cat "docs/release-notes/$VERSION.md"
+            else
+              echo "Tadpole $VERSION, an early alpha for testers."
+              echo
+              echo "- Download Tadpole-$VERSION.dmg, open it and drag Tadpole to Applications."
+              echo "- The image is signed with a Developer ID and notarized by Apple; the checks in the"
+              echo "  release workflow (scripts/verify-release.sh) passed on exactly this file."
+              echo "- tadpole-$VERSION.sbom.cdx.json is the software bill of materials (CycloneDX): the crates inside the programs, with versions and checksums."
+              echo "- Check your download: put SHA256SUMS next to the files and run: shasum -a 256 -c SHA256SUMS"
+              echo "- Apple silicon Macs, macOS 14 or later. Nothing is installed outside your own folders;"
+              echo "  every setup step asks first and can be undone."
+              echo
+              echo "This is a pre-release. Known gaps are in the project's alpha guide."
+            fi
             echo
-            echo "- Download Tadpole-$VERSION.dmg, open it and drag Tadpole to Applications."
-            echo "- The image is signed with a Developer ID and notarized by Apple; the checks in the"
-            echo "  release workflow (scripts/verify-release.sh) passed on exactly this file."
-            echo "- tadpole-$VERSION.sbom.cdx.json is the software bill of materials (CycloneDX): the crates inside the programs, with versions and checksums."
-            echo "- Check your download: put SHA256SUMS next to the files and run: shasum -a 256 -c SHA256SUMS"
-            echo "- Apple silicon Macs, macOS 14 or later. Nothing is installed outside your own folders;"
-            echo "  every setup step asks first and can be undone."
-            echo
-            echo "This is a pre-release. Known gaps are in the project's alpha guide."
+            echo "---"
             echo
             echo "Where it came from:"
             echo "- Tag: ${GITHUB_REF_NAME}"
