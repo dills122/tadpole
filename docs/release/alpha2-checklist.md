@@ -2,7 +2,7 @@
 
 2026-12-10 · for the owner · the exact, ordered commands for the second alpha, what each one does, how to check the result, and how to undo it. **Nothing here has been run for real: this file was written without your Apple identity, notary credential or update key, so every step that needs them is [unverified] on a real Mac** (the list is in [section 8](#8-what-was-not-verified)). Background: [release guide](../release.md), [owner signing checklist](owner-signing-checklist.md), [update design](../design/updates.md). Words and notes for the release page: [release notes](../release-notes/0.1.0-alpha.2.md); text for the alpha.1 page: [alpha.1 known issues](../release-notes/0.1.0-alpha.1-known-issues.md).
 
-Labels as in the [swarm charter](../swarm-charter.md): [measured] was run on 2026-12-10 in a scratch copy with a scratch `HOME` and no key; [inferred] read from the scripts; [unverified] not seen.
+Labels as in the [swarm charter](../swarm-charter.md): [measured] was run on 2026-12-10 in a scratch copy with a scratch `HOME` and no key; [inferred] read from the scripts; [unverified] not seen; [owner statement] an answer the owner gave, relayed by the orchestrator, not checked here.
 
 **The order matters.** Update key first (it goes into the app), site live second (the appcast needs a home), then tag, build, check, publish the release, and only then push the appcast. A feed that goes live before the disk image is public sends every tester to a missing file, and the script refuses it.
 
@@ -16,6 +16,8 @@ Labels as in the [swarm charter](../swarm-charter.md): [measured] was run on 202
 | The version in the repository | `0.0.0` on purpose: the tag is the version, set at build time and put back | [measured] `scripts/set-version.sh --print` and `--check` |
 | `v0.1.0-alpha.1` | a lightweight tag on `15aecbf8`, a published pre-release with three files | [measured] `git cat-file -t`, `gh release view` |
 | alpha.1 has **no updater** | nobody on alpha.1 can be updated by Tadpole; alpha.2 is a manual download for them | [measured] trust page, install guide |
+| The tag-signing key (owner answer 12, [brief](../brief.md#2026-12-09-and-2026-12-10-owner-answers)) | **GPG, ed25519, key id `6D77AE7A`** (the public key id only; the private key stays on your Mac, and no key material is in this repository) | [owner statement], recorded 2026-12-10; not checked against a keyring here [unverified] |
+| When to cut alpha.2 (owner answer 41, 2026-12-10) | **Cut it soon. Do not wait for the updater test.** alpha.3 tests the in-app update (see 6.3) | [owner statement] |
 
 ## 1. The version bump: there is nothing to commit
 
@@ -70,7 +72,7 @@ Run these in **bash or zsh**. Your login shell is fish [measured, [launcher desi
   ```
 
   The script checks this again when it makes the draft (it needs the `check` job and the macOS verdict green on exactly the tagged commit), but check first so you do not push a bad tag.
-- [ ] **3.2 Tag `main` and push the tag.** This is the only step that creates a tag, and it is yours.
+- [ ] **3.2 Tag `main` and push the tag.** This is the only step that creates a tag, and it is yours. The tag-signing key is the GPG key `6D77AE7A` (section 0); the commands below are unchanged from the earlier draft and **do not yet sign**, so signing the tag (`git tag -s`) is for you to decide when you run this [unverified: not run].
 
   ```sh
   git tag v0.1.0-alpha.2
@@ -183,7 +185,7 @@ Run these in **bash or zsh**. Your login shell is fish [measured, [launcher desi
   for p in / /download/ /trust/ /appcast.xml; do curl -s -o /dev/null -w "$p %{http_code}\n" "https://tadpole.shrimpworks.dev$p"; done
   ```
 
-- [ ] **6.3 What you can and cannot test on this release.** alpha.2 is the **first** build that carries the updater, so there is no older Sparkle build to update *from*: the one real update test of [Part 11 step 6](owner-signing-checklist.md#11-updates-the-update-key-and-the-cloudflare-site) (install an older signed build, publish a newer one, press **Check now**, install, **Finish updating**) can only happen once a newer release (alpha.3) exists. Today you can test the half that is possible: install alpha.2, open About, press **Check now**, and expect it to say you are up to date (the exact words are [unverified]). That shows the real site, the signed feed and the real key agree with the app. Say what you see; it is the first time any of this has run for real.
+- [ ] **6.3 What you can and cannot test on this release.** alpha.2 is the **first** build that carries the updater, so there is no older Sparkle build to update *from*: the one real update test of [Part 11 step 6](owner-signing-checklist.md#11-updates-the-update-key-and-the-cloudflare-site) (install an older signed build, publish a newer one, press **Check now**, install, **Finish updating**) can only happen once a newer release (alpha.3) exists. **The owner decided on 2026-12-10 not to wait for it:** alpha.2 is cut soon and alpha.3 is where the in-app update gets its real test. Today you can test the half that is possible: install alpha.2, open About, press **Check now**, and expect it to say you are up to date (the exact words are [unverified]). That shows the real site, the signed feed and the real key agree with the app. Say what you see; it is the first time any of this has run for real.
 
 ## 7. Afterwards
 
