@@ -2,7 +2,7 @@
 
 Owner decision X1 (2026-12-09): build the Cloudflare side with OpenTofu instead of clicking through the dashboard. Owner decision X2 (2026-12-09, amends X1): the OpenTofu state lives in a **private Cloudflare R2 bucket**, through OpenTofu's S3-compatible backend, not in a local file. Decision Q1 (2026-12-09): the site is `https://tadpole.shrimpworks.dev/` and the appcast is `https://tadpole.shrimpworks.dev/appcast.xml`. Disk images may stay GitHub release files.
 
-This directory describes the setup, and it has had one real run. On 2026-12-10 a worker, with the owner's written permission for that one task (decision X3), ran `tofu init`, `plan` and `apply` against the owner's real account; see "First real run (2026-12-10)" below. Everything below still marked [unverified] was not exercised in that run. The state and the three resources now exist in the account.
+This directory describes the setup, and it has had one real run. On 2026-12-10 a worker, with the owner's written permission for that one task (decision X3, recorded in [docs/brief.md](../../docs/brief.md#extra-decisions-not-numbered-questions)), ran `tofu init`, `plan` and `apply` against the owner's real account; see "First real run (2026-12-10)" below. Everything below still marked [unverified] was not exercised in that run. The state and the three resources now exist in the account.
 
 ## What it creates
 
@@ -154,7 +154,7 @@ Run by a worker under decision X3 with the owner's R2 keys and API token in the 
 | `curl -sI` on the site name | **HTTP 522 until the first deployment exists**, on the custom domain and on the project's `pages.dev` name alike. A new Pages project builds only on a push to the production branch (`site`), and creating the project does not push, so the first build needs a push to `site` (or a retry from the dashboard). Do not read the 522 as a DNS or domain fault [measured]. |
 | `pages.dev` name | The project's name is `tadpole` but its `pages.dev` host has a short random suffix (`tadpole-<suffix>.pages.dev`), not `tadpole.pages.dev`. The CNAME target comes from the resource, so nothing needs changing, but do not type the name by hand [measured]. |
 
-Not yet seen: a successful HTTP 200 from a real deployment, the drift check after apply, and the import formats (still [unverified]).
+After an empty commit to `site` (owner decision X4), the production deployment succeeded and the site name, `/appcast.xml` and the `pages.dev` host all returned HTTP 200 [measured]. Cloudflare also queued a preview deployment for a pull request branch, so the Pages Preview branch setting is still to be set to None by hand. Not yet seen: the drift check after apply and the import formats (still [unverified]).
 
 ## State
 
@@ -174,7 +174,7 @@ The import formats come from the provider docs for each resource [unverified] on
 
 `tofu destroy` removes the three resources. Before that, Cloudflare's own warning applies: delete the DNS record first or the name keeps pointing at a project that no longer exists (https://developers.cloudflare.com/pages/configuration/custom-domains/#delete-a-custom-domain); `destroy` removes the CNAME and the domain in dependency order, but read its plan. It does not touch the GitHub app (remove it at https://github.com/settings/installations), the R2 bucket or the R2 token (delete them in the dashboard when you no longer need the state).
 
-## Troubleshooting (all [unverified] until a first real run)
+## Troubleshooting (entries not marked [measured] are still [unverified])
 
 - **`tofu init` says access denied, or the bucket is not found.** Check `AWS_ENDPOINT_URL_S3` (account id, `.r2.cloudflarestorage.com`, no bucket name), that the key pair is from the R2 token scoped to `tadpole-tofu-state`, and that the bucket name in `backend.tf` matches. A bucket made in a jurisdiction (EU, FedRAMP, US) needs the matching `eu.`, `fedramp.` or `us.` endpoint (https://developers.cloudflare.com/r2/api/tokens/); the automatic location uses the plain endpoint [inferred].
 - **`tofu init` complains about a checksum or about an AWS account or credential check.** The `skip_*` flags in `backend.tf` are there to prevent that; if one still appears, copy the exact message into the PR.
