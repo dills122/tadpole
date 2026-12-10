@@ -1161,16 +1161,14 @@ impl Server {
         let settings = Self::removal_settings(&reg, &repo)?;
         // Git can be slow: never ask it with the registry locked.
         drop(reg);
-        // The list's look (the stored one when there is one, see `Look::Display`; this
-        // answer is for the detail pane and decides nothing), then the merge answer with its
-        // exact target and freshness.
+        // The list's look, then the merge answer with its exact target and freshness.
         self.classify_into(
             &repo,
             &w,
             &settings,
             &mut worktree,
             now,
-            super::removal::Look::Display,
+            super::removal::Look::Fresh,
         );
         worktree["merge"] = merge_value(&w, target_setting, now);
         Ok(Reply::ok(json!({
