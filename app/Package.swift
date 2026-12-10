@@ -18,6 +18,13 @@ let package = Package(
         .library(name: "TadpoleApp", targets: ["TadpoleApp"]),
         .executable(name: "TadpoleMenuBar", targets: ["TadpoleMenuBar"]),
     ],
+    // The one third-party package in the app (owner decision 2026-12-09, docs/design/updates.md): Sparkle,
+    // the update client for the app bundle. Pinned to an exact version on purpose: scripts/audit-no-network.sh
+    // (rule 5) and scripts/make-sbom.sh fail on any other package or any other version, so a bump is a
+    // deliberate edit of scripts/lib-sparkle.sh and this line together. Only TadpoleApp depends on it.
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
+    ],
     targets: [
         // Item 3.1: models, daemon client and launch agent registration (no UI).
         .target(name: "TadpoleClient", path: "Sources/Client"),
@@ -47,6 +54,7 @@ let package = Package(
             dependencies: [
                 "TadpoleClient", "TadpoleRepos", "TadpoleWorktrees", "TadpoleEnroll",
                 "TadpoleSpace", "TadpoleCleanup", "TadpoleRemove", "TadpoleSettings", "TadpoleSetup", "TadpoleUI",
+                .product(name: "Sparkle", package: "Sparkle"),
             ],
             path: "Sources/App",
             exclude: ["Main"],
@@ -58,7 +66,9 @@ let package = Package(
         .executableTarget(
             name: "TadpoleMenuBar",
             dependencies: ["TadpoleApp", "TadpoleSettings", "TadpoleSetup"],
-            path: "Sources/App/Main"
+            path: "Sources/App/Main",
+            // Sparkle.framework sits in Contents/Frameworks of the app (scripts/make-app-bundle.sh puts it there).
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
         // Test-only helpers shared by the test targets (golden files, call log, fixtures). Not a product.
         .target(name: "TadpoleTestSupport", dependencies: ["TadpoleClient"], path: "Tests/TadpoleTestSupport"),

@@ -79,12 +79,12 @@ public final class AppModel {
         client: DaemonClient, registrar: LaunchAgentRegistrar, firstLaunch: FirstLaunchStore,
         repos: ReposModel? = nil, cleanupPerformer: CleanupPerformer? = nil,
         loginItem: LoginItemControl = UnavailableLoginItem(), spaceSource: WorktreesSource? = nil,
-        setup: SetupModel = .unavailable, aboutSource: AboutSource = .none
+        setup: SetupModel = .unavailable, aboutSource: AboutSource = .none, workGuard: WorkGuard = .shared
     ) {
         self.setup = setup
         self.about = AboutModel(
             info: { AboutInfo(appVersion: aboutSource.appVersion, installedVersion: aboutSource.installedVersion(), updatePending: setup.updatePending) },
-            opener: aboutSource.opener)
+            opener: aboutSource.opener, updater: aboutSource.updater)
         self.client = client
         self.registrar = registrar
         self.firstLaunch = firstLaunch
@@ -102,6 +102,18 @@ public final class AppModel {
         self.launchAgent = registrar.status()
         // One sheet at a time: About closes before the update guide opens.
         about.onFinishUpdating = { [weak self] in self?.openFinishGuide() }
+        // Quit and an update's relaunch ask this (audit F4); nothing else reads it.
+        workGuard.isBusy = { [weak self] in self?.isBusyWithWork ?? false }
+    }
+
+    /// A real setup is changing this Mac, or a removal (normal, force or cleanup) is deleting folders. Reading the lists,
+    /// previews and the setup's read-only looks do not count: only work that must not be cut off.
+    public var isBusyWithWork: Bool { workInFlight.isBusy }
+
+    var workInFlight: WorkInFlight {
+        WorkInFlight(
+            setupRunning: setup.screen == .working, normalRemoval: removeFlow.normal.phase == .removing,
+            forceRemoval: removeFlow.force.phase == .removing, cleanupRemoval: workspace.cleanup?.phase == .removing)
     }
 
     /// Starts the connection. Never registers anything with launchd.

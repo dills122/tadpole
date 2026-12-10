@@ -23,13 +23,18 @@ public final class AboutModel {
     @ObservationIgnored private let readInfo: @MainActor () -> AboutInfo
     @ObservationIgnored private let links: AboutLinkSet
     @ObservationIgnored private let opener: LinkOpening
+    @ObservationIgnored private let updater: UpdateChecking
+    /// Mirrors the update client's daily-check choice so the switch redraws when it is pressed.
+    public private(set) var dailyCheckOn: Bool
     /// Set by the owner of the window once it exists (it needs the model that holds this one).
     @ObservationIgnored public var onFinishUpdating: @MainActor () -> Void
 
     public init(
         info: @escaping @MainActor () -> AboutInfo, links: AboutLinkSet = .current, opener: LinkOpening = NoLinkOpener(),
-        onFinishUpdating: @escaping @MainActor () -> Void = {}
+        updater: UpdateChecking = NoUpdateChecker(), onFinishUpdating: @escaping @MainActor () -> Void = {}
     ) {
+        self.updater = updater
+        self.dailyCheckOn = updater.isAvailable && updater.dailyCheckEnabled
         self.readInfo = info
         self.links = links
         self.opener = opener
@@ -37,13 +42,26 @@ public final class AboutModel {
     }
 
     /// Read again each time, so a pending update shows as soon as it is known.
-    public var presentation: AboutPresentation { AboutPresentation.make(info: readInfo(), links: links) }
+    public var presentation: AboutPresentation {
+        AboutPresentation.make(
+            info: readInfo(), links: links, updates: UpdateState(isAvailable: updater.isAvailable, dailyCheckOn: dailyCheckOn))
+    }
 
     public func open() { isOpen = true }
     public func close() { isOpen = false }
 
-    /// "Check for Updates…": the Releases page, in the browser.
-    public func checkForUpdates() { opener.open(AboutLinks.releasesURL) }
+    /// "Check now": the update client asks the update address once. A copy that cannot update itself (not packaged, no update
+    /// key) opens the Releases page in the browser instead. Nothing happens until this is called.
+    public func checkNow() {
+        if updater.isAvailable { updater.checkNow() } else { opener.open(AboutLinks.releasesURL) }
+    }
+
+    /// The "once a day" switch. Off until the person turns it on; ignored when the app cannot update itself.
+    public func setDailyCheck(_ on: Bool) {
+        guard updater.isAvailable else { return }
+        updater.setDailyCheck(on)
+        dailyCheckOn = updater.dailyCheckEnabled
+    }
 
     /// A link the page lists. An id the page does not list opens nothing.
     public func openLink(id: String) {

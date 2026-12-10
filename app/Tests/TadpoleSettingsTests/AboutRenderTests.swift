@@ -47,5 +47,9 @@ final class AboutRenderTests: XCTestCase {
         shoot(AboutModel(info: { AboutInfo(appVersion: "0.1.0-alpha.2", installedVersion: "0.1.0-alpha.1", updatePending: true) }, links: supplied),
               "about-update-pending-credit-set")
         shoot(AboutModel(info: { AboutInfo(appVersion: nil, installedVersion: nil, updatePending: false) }), "about-unpackaged")
+        shoot(AboutModel(info: { AboutInfo(appVersion: "0.1.0-alpha.2", installedVersion: "0.1.0-alpha.2", updatePending: false) },
+                         updater: FakeUpdater()), "about-updates-in-app-off")
+        shoot(AboutModel(info: { AboutInfo(appVersion: "0.1.0-alpha.2", installedVersion: "0.1.0-alpha.2", updatePending: false) },
+                         updater: FakeUpdater(dailyCheckEnabled: true)), "about-updates-in-app-daily-on")
     }
 }

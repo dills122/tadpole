@@ -30,12 +30,16 @@ public struct AboutPresentation: Equatable, Sendable {
     public let installedLine: String?
     public let licenseLine: String
     public let creditLine: String
+    /// What the Updates section says first.
     public let updateNote: String
+    /// True when the app can update itself (shows the daily switch and "Check now"); false shows "Open the Releases page".
+    public let updatesInApp: Bool
+    public let dailyCheckOn: Bool
     public let offersFinishUpdating: Bool
     /// Only links whose address is set, in reading order.
     public let links: [AboutLink]
 
-    public static func make(info: AboutInfo, links set: AboutLinkSet) -> AboutPresentation {
+    public static func make(info: AboutInfo, links set: AboutLinkSet, updates: UpdateState = .unavailable) -> AboutPresentation {
         var links = [
             AboutLink(id: "repository", title: AboutStrings.linkRepository.text, url: AboutLinks.repositoryURL),
             AboutLink(id: "license", title: AboutStrings.linkLicense.text, url: AboutLinks.licenseURL),
@@ -51,6 +55,8 @@ public struct AboutPresentation: Equatable, Sendable {
         return AboutPresentation(
             versionLine: info.appVersion.map { AboutStrings.versionLine.filled(["version": $0]) } ?? AboutStrings.versionUnknown.text,
             installedLine: installed, licenseLine: AboutStrings.licenseLine.text, creditLine: set.creditLine,
-            updateNote: AboutStrings.updateNote.text, offersFinishUpdating: info.updatePending, links: links)
+            updateNote: (updates.isAvailable ? AboutStrings.updateNote : AboutStrings.updateUnavailableNote).text,
+            updatesInApp: updates.isAvailable, dailyCheckOn: updates.isAvailable && updates.dailyCheckOn,
+            offersFinishUpdating: info.updatePending, links: links)
     }
 }

@@ -126,6 +126,10 @@ if [ "$(uname -s)" = "Darwin" ]; then
     mkdir -p "$D/bin/Tadpole_TadpoleApp.bundle"
     printf '#!/bin/sh\necho stub\n' > "$D/bin/TadpoleMenuBar"; chmod 755 "$D/bin/TadpoleMenuBar"
     echo png > "$D/bin/Tadpole_TadpoleApp.bundle/x.png"
+    # The app carries the update client, so a bundle needs a Sparkle.framework beside the binary (a stand-in here).
+    # shellcheck source=lib-fake-sparkle.sh
+    . "$ROOT/scripts/lib-fake-sparkle.sh"
+    fake_framework "$D/bin" "$D/bin/TadpoleMenuBar"
     if "$ROOT/scripts/make-app-bundle.sh" --bin "$D/bin/TadpoleMenuBar" --out "$D/out" >"$D/bundle.log" 2>&1; then
         eq "bundle CFBundleShortVersionString is the script's text" \
             "$(plutil -extract CFBundleShortVersionString raw "$D/out/Tadpole.app/Contents/Info.plist")" "$("$SET" --root "$ROOT" --print)"

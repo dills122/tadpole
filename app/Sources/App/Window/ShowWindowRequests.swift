@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import TadpoleSettings
 
 /// "Open the window" asked from outside the window: a second launch, `--show-window`, or a
 /// reopen from the Dock, Spotlight or Finder (issue #263). The menu bar icon's hook
@@ -76,15 +77,29 @@ public final class ShowWindowRequests {
 @MainActor
 public final class TadpoleAppDelegate: NSObject, NSApplicationDelegate {
     private let requests: ShowWindowRequests
+    private let workGuard: WorkGuard
+    private let notice: QuitNotice
 
     public override init() {
         self.requests = .shared
+        self.workGuard = .shared
+        self.notice = AlertQuitNotice()
         super.init()
     }
 
-    init(requests: ShowWindowRequests) {
+    init(requests: ShowWindowRequests, workGuard: WorkGuard = WorkGuard(), notice: QuitNotice = NoQuitNotice()) {
         self.requests = requests
+        self.workGuard = workGuard
+        self.notice = notice
         super.init()
+    }
+
+    /// Quit (the popover button, the app menu, Command-Q) and an update's relaunch both come through here. While a setup or a
+    /// removal is running the answer is no, with one plain sentence; nothing is lost and the person can quit again afterwards.
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard workGuard.isBusy() else { return .terminateNow }
+        notice.tellStillWorking(WorkGuard.stillWorkingSentence)
+        return .terminateCancel
     }
 
     /// Always asks for the window, also when one is already up (it comes to the front).
@@ -93,5 +108,29 @@ public final class TadpoleAppDelegate: NSObject, NSApplicationDelegate {
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         requests.request(.now)
         return false
+    }
+}
+
+/// Tells the person why Quit did nothing. The real one is an alert, built in this one place; tests use a fake.
+@MainActor
+public protocol QuitNotice {
+    func tellStillWorking(_ sentence: String)
+}
+
+/// Nothing wired (tests, previews): says nothing.
+@MainActor
+struct NoQuitNotice: QuitNotice {
+    func tellStillWorking(_ sentence: String) {}
+}
+
+/// The real notice: a plain alert with one button. NO TEST may construct it (it would put a window on the screen).
+@MainActor
+struct AlertQuitNotice: QuitNotice {
+    func tellStillWorking(_ sentence: String) {
+        let alert = NSAlert()
+        alert.messageText = "Tadpole is still working"
+        alert.informativeText = sentence
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 }

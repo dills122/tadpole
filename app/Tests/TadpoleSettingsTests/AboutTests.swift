@@ -52,8 +52,11 @@ final class AboutTests: XCTestCase {
         XCTAssertTrue(AboutPresentation.make(info: AboutInfo(appVersion: "2", installedVersion: "1", updatePending: true), links: .current).offersFinishUpdating)
     }
 
+    // Changed on purpose (updates, slice 1): the note is the one for an app that has the update client (daily check off), the
+    // state this test is about. The claim is unchanged: it never checks by itself. The no-client wording is in UpdateCheckingTests.
     func testCheckForUpdatesSaysTheAppDoesNotCheckByItself() {
-        let p = AboutPresentation.make(info: AboutInfo(appVersion: "1", installedVersion: nil, updatePending: false), links: .current)
+        let p = AboutPresentation.make(info: AboutInfo(appVersion: "1", installedVersion: nil, updatePending: false), links: .current,
+                                       updates: UpdateState(isAvailable: true, dailyCheckOn: false))
         XCTAssertEqual(p.updateNote, AboutStrings.updateNote.text)
         XCTAssertTrue(AboutStrings.updateNote.text.contains("never checks"))
     }
@@ -98,10 +101,12 @@ final class AboutTests: XCTestCase {
         XCTAssertEqual(opener.opened, [])
     }
 
-    func testCheckForUpdatesOpensTheReleasesPageAndNothingElse() {
+    // Changed on purpose (updates, slice 1): the button is now "Check now" and `checkNow()`. With no update client in the
+    // copy (`make()` wires none) it still opens the Releases page and nothing else; the assertions are unchanged.
+    func testCheckNowWithoutAnUpdateClientOpensTheReleasesPageAndNothingElse() {
         let (m, opener) = make()
         m.open()
-        m.checkForUpdates()
+        m.checkNow()
         XCTAssertEqual(opener.opened, [AboutLinks.releasesURL])
         XCTAssertEqual(AboutLinks.releasesURL.absoluteString, AboutLinks.repositoryURL.absoluteString + "/releases")
     }

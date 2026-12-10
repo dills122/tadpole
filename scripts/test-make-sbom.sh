@@ -34,9 +34,9 @@ awk '/^\[\[package\]\]/ {n=""; v=""; c=""; next}
      /^checksum = / {gsub(/checksum = |"/, ""); c=$0; print n "\t" v "\t" c}' "$ROOT/Cargo.lock" > "$D/lock.tsv"
 
 # The shape and the content, checked in one python run that prints one PASS/FAIL line per check.
-python3 -I - "$F" "$D/lock.tsv" "$VER" <<'PY' >"$D/py.out" 2>&1
+python3 -I - "$F" "$D/lock.tsv" "$VER" "$ROOT/app/Package.resolved" <<'PY' >"$D/py.out" 2>&1
 import json, re, sys
-f, lockf, ver = sys.argv[1:4]
+f, lockf, ver, resolvedf = sys.argv[1:5]
 res = []
 def chk(name, cond, why=""):
     res.append(("PASS" if cond else "FAIL") + ": " + name + ("" if cond else " (" + why + ")"))
@@ -60,8 +60,19 @@ chk("there are components", len(comps) > 10, str(len(comps)))
 refs = [c.get("bom-ref") for c in comps]
 chk("every component has type, bom-ref, name and version", all(c.get("type") and c.get("bom-ref") and c.get("name") and c.get("version") for c in comps))
 chk("bom-refs are unique", len(refs) == len(set(refs)))
-libs = [c for c in comps if c.get("type") == "library"]
-chk("every library has a pkg:cargo purl equal to its name and version", all(c.get("purl") == "pkg:cargo/%s@%s" % (c["name"], c["version"]) for c in libs))
+alllibs = [c for c in comps if c.get("type") == "library"]
+# The one Swift package (Sparkle) is checked below; the rest are crates.
+libs = [c for c in alllibs if c.get("name") != "Sparkle"]
+chk("every crate has a pkg:cargo purl equal to its name and version", all(c.get("purl") == "pkg:cargo/%s@%s" % (c["name"], c["version"]) for c in libs))
+sp = [c for c in alllibs if c.get("name") == "Sparkle"]
+chk("exactly one Swift package is listed: Sparkle", len(sp) == 1 and len([c for c in alllibs if not c.get("purl", "").startswith("pkg:cargo/")]) == 1, str(sp))
+if sp:
+    pins = json.load(open(resolvedf))["pins"]
+    chk("Package.resolved has exactly one pin, Sparkle", len(pins) == 1 and pins[0]["identity"] == "sparkle", str(pins))
+    chk("Sparkle is listed at the pinned version and revision of Package.resolved", sp[0]["version"] == pins[0]["state"]["version"] and {p["name"]: p["value"] for p in sp[0].get("properties", [])}.get("tadpole:git-revision") == pins[0]["state"]["revision"], str(sp[0]))
+    chk("Sparkle's purl names the project and version", sp[0].get("purl") == "pkg:github/sparkle-project/sparkle@" + sp[0]["version"], sp[0].get("purl", ""))
+    chk("Sparkle carries a license note", bool(sp[0].get("licenses")))
+chk("the app (TadpoleMenuBar) is listed and depends on Sparkle", any(c.get("name") == "TadpoleMenuBar" and c.get("type") == "application" for c in comps) and any(x.get("ref") == "program:TadpoleMenuBar" and sp and sp[0]["bom-ref"] in x.get("dependsOn", []) for d_ in [d] for x in d_.get("dependencies", [])))
 by = {}
 for c in comps:
     by.setdefault(c["name"], []).append(c)
@@ -86,7 +97,8 @@ known = set(refs) | {c0.get("bom-ref")}
 chk("dependencies only name known components", all(x.get("ref") in known and all(y in known for y in x.get("dependsOn", [])) for x in deps))
 chk("each program has a dependencies entry", {x["ref"] for x in deps} >= {c["bom-ref"] for c in comps if c.get("type") == "application"})
 props = {p.get("name"): p.get("value") for p in m.get("properties", [])}
-chk("the notes say the app has no Swift packages", "swift" in " ".join(props.values()).lower() and "no " in props.get("tadpole:swift-packages", "").lower(), str(props))
+# Changed on purpose (updates, slice 1): the app now has one Swift package, Sparkle, and the note says exactly that.
+chk("the notes say Sparkle is the app's only Swift package", props.get("tadpole:swift-packages", "").startswith("Sparkle ") and "no other" in props.get("tadpole:swift-packages", ""), str(props))
 chk("the notes name what is not listed (dev and test crates)", "tadpole:not-listed" in props, str(props))
 print("\n".join(res))
 PY
@@ -102,13 +114,25 @@ if cmp -s "$F" "$D/out2/tadpole-$VER.sbom.cdx.json"; then ok "two runs write ide
 "$SBOM" >/dev/null 2>&1; [ $? = 2 ] && ok "no output directory is a usage error (exit 2)" || bad "no output directory is a usage error (exit 2)"
 "$SBOM" "$D/o3" --version "not a version" >/dev/null 2>&1; [ $? = 2 ] && [ ! -e "$D/o3" ] && ok "a bad version text is refused and nothing is written" || bad "a bad version text is refused and nothing is written"
 "$SBOM" "$D/o4" --version >/dev/null 2>&1; [ $? = 2 ] && ok "--version with no value is refused (exit 2)" || bad "--version with no value is refused (exit 2)"
-# The Swift statement cannot go stale: a package dependency, or a Package.resolved, fails the run.
+# The Swift statement cannot go stale: another package, another Sparkle version or another pin fails the run.
 mkdir -p "$D/app1"; cp "$ROOT/app/Package.swift" "$D/app1/"; echo '    dependencies: [.package(url: "https://example.invalid/x", from: "1.0.0")],' >> "$D/app1/Package.swift"
 "$SBOM" "$D/o5" --version "$VER" --app-dir "$D/app1" >"$D/o5.log" 2>&1; rc=$?
-if [ "$rc" = 1 ] && [ ! -e "$D/o5/tadpole-$VER.sbom.cdx.json" ] && grep -q "Swift" "$D/o5.log"; then ok "a .package( dependency in Package.swift fails the run, with no file written"; else bad "a .package( dependency in Package.swift fails the run, with no file written (exit $rc)"; fi
+if [ "$rc" = 1 ] && [ ! -e "$D/o5/tadpole-$VER.sbom.cdx.json" ] && grep -q "Swift" "$D/o5.log"; then ok "a second .package( dependency in Package.swift fails the run, with no file written"; else bad "a second .package( dependency in Package.swift fails the run, with no file written (exit $rc)"; fi
 mkdir -p "$D/app2"; cp "$ROOT/app/Package.swift" "$D/app2/"; echo '{"pins":[]}' > "$D/app2/Package.resolved"
 "$SBOM" "$D/o6" --version "$VER" --app-dir "$D/app2" >"$D/o6.log" 2>&1; rc=$?
-if [ "$rc" = 1 ] && [ ! -e "$D/o6/tadpole-$VER.sbom.cdx.json" ]; then ok "a Package.resolved fails the run, with no file written"; else bad "a Package.resolved fails the run, with no file written (exit $rc)"; fi
+if [ "$rc" = 1 ] && [ ! -e "$D/o6/tadpole-$VER.sbom.cdx.json" ]; then ok "a Package.resolved with no Sparkle pin fails the run, with no file written"; else bad "a Package.resolved with no Sparkle pin fails the run, with no file written (exit $rc)"; fi
+# Sparkle at another version than the one scripts/lib-sparkle.sh pins fails; so does a second pin or a missing Package.resolved.
+mkdir -p "$D/app3"; sed 's/exact: "[0-9.]*"/exact: "9.9.9"/' "$ROOT/app/Package.swift" > "$D/app3/Package.swift"; cp "$ROOT/app/Package.resolved" "$D/app3/"
+"$SBOM" "$D/o7" --version "$VER" --app-dir "$D/app3" >"$D/o7.log" 2>&1; rc=$?
+if [ "$rc" = 1 ] && [ ! -e "$D/o7/tadpole-$VER.sbom.cdx.json" ]; then ok "Sparkle at another version than the pinned one fails the run"; else bad "Sparkle at another version than the pinned one fails the run (exit $rc)"; fi
+mkdir -p "$D/app4"; cp "$ROOT/app/Package.swift" "$D/app4/"; python3 -I -c "
+import json,sys
+d=json.load(open('$ROOT/app/Package.resolved')); d['pins'].append(dict(d['pins'][0], identity='other')); json.dump(d,open('$D/app4/Package.resolved','w'))"
+"$SBOM" "$D/o8" --version "$VER" --app-dir "$D/app4" >"$D/o8.log" 2>&1; rc=$?
+if [ "$rc" = 1 ] && [ ! -e "$D/o8/tadpole-$VER.sbom.cdx.json" ]; then ok "a second pin in Package.resolved fails the run"; else bad "a second pin in Package.resolved fails the run (exit $rc)"; fi
+mkdir -p "$D/app5"; cp "$ROOT/app/Package.swift" "$D/app5/"
+"$SBOM" "$D/o9" --version "$VER" --app-dir "$D/app5" >"$D/o9.log" 2>&1; rc=$?
+if [ "$rc" = 1 ] && [ ! -e "$D/o9/tadpole-$VER.sbom.cdx.json" ] && grep -q "swift package resolve" "$D/o9.log"; then ok "a missing Package.resolved fails the run and says how to make it"; else bad "a missing Package.resolved fails the run and says how to make it (exit $rc)"; fi
 
 if [ "$FAILS" -gt 0 ]; then echo "$FAILS check(s) failed" >&2; exit 1; fi
 echo "all checks passed"

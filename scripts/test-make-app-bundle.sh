@@ -43,6 +43,14 @@ fi
 mkdir -p "$D/bin/Tadpole_TadpoleApp.bundle"
 echo png > "$D/bin/Tadpole_TadpoleApp.bundle/brand-mark-light.png"
 
+# A stand-in for Sparkle.framework next to each stub (scripts/lib-fake-sparkle.sh); SwiftPM puts the real one there.
+# shellcheck source=lib-fake-sparkle.sh
+. "$ROOT/scripts/lib-fake-sparkle.sh"
+fake_framework "$D/bin" "$STUB"
+# A made-up PUBLIC key (32 bytes in base64), supplied through a file, so the release path can be tested without the owner's key.
+GOODKEY="$(fake_public_key)"
+KEYFILE="$D/sparkle-public-key.txt"; printf '# test key\n%s\n' "$GOODKEY" > "$KEYFILE"
+
 OUT="$D/out"
 LOG="$D/make.log"
 if "$MAKE" --bin "$STUB" --out "$OUT" --version 1.2.3-test >"$LOG" 2>&1; then
@@ -91,7 +99,7 @@ check "no stage directory left behind" test -z "$(find "$OUT" -maxdepth 1 -name 
 # A resource bundle next to --bin is copied into Contents/Resources (where BrandImages looks).
 mkdir -p "$D/withres/Tadpole_TadpoleApp.bundle"
 echo png > "$D/withres/Tadpole_TadpoleApp.bundle/brand-mark-light.png"
-cp "$STUB" "$D/withres/TadpoleMenuBar"
+cp "$STUB" "$D/withres/TadpoleMenuBar"; fake_framework "$D/withres" "$STUB"
 if "$MAKE" --bin "$D/withres/TadpoleMenuBar" --out "$D/out3" >"$LOG" 2>&1 \
     && [ -f "$D/out3/Tadpole.app/Contents/Resources/Tadpole_TadpoleApp.bundle/brand-mark-light.png" ] \
     && codesign --verify --deep --strict "$D/out3/Tadpole.app" 2>/dev/null; then
@@ -111,7 +119,7 @@ else
 fi
 # A prebuilt binary without its sibling resource bundle is refused and replaces nothing.
 mkdir -p "$D/nores"
-cp "$STUB" "$D/nores/TadpoleMenuBar"
+cp "$STUB" "$D/nores/TadpoleMenuBar"; fake_framework "$D/nores" "$STUB"
 before="$(plist CFBundleShortVersionString)"
 if "$MAKE" --bin "$D/nores/TadpoleMenuBar" --out "$OUT" >"$LOG" 2>&1; then
     bad "refuses --bin without a resource bundle"
@@ -200,16 +208,19 @@ fi
 # --identity: each nested program is signed first, then the app; hardened runtime and a
 # timestamp on every call; never --deep when signing.
 IOUT="$D/iout"; export FAKE_CODESIGN_LOG="$D/codesign.log"; : > "$FAKE_CODESIGN_LOG"
-if PATH="$FAKEBIN:$PATH" "$MAKE" --bin "$STUB" --out "$IOUT" --version 1.2.3-test --helpers "$HELP" --identity "Fake Identity (TEAM123456)" >"$LOG" 2>&1; then
+if TADPOLE_SPARKLE_KEY_FILE="$KEYFILE" PATH="$FAKEBIN:$PATH" "$MAKE" --bin "$STUB" --out "$IOUT" --version 1.2.3-test --helpers "$HELP" --identity "Fake Identity (TEAM123456)" >"$LOG" 2>&1; then
     ok "make-app-bundle --identity exits 0 (fake codesign)"
 else
     bad "make-app-bundle --identity exits 0 (fake codesign)"; cat "$LOG" >&2
 fi
 SIGNS="$(grep -- '--sign' "$FAKE_CODESIGN_LOG" || true)"
-eq "four sign calls: three programs then the app" "$(printf '%s\n' "$SIGNS" | grep -c .)" "4"
-eq "every sign call names the identity" "$(printf '%s\n' "$SIGNS" | grep -c -- '--sign Fake Identity (TEAM123456)')" "4"
-eq "every sign call has hardened runtime" "$(printf '%s\n' "$SIGNS" | grep -c -- '--options runtime')" "4"
-eq "every sign call asks for a timestamp" "$(printf '%s\n' "$SIGNS" | grep -c -- '--timestamp')" "4"
+# Changed on purpose (updates, slice 1): the app now carries Sparkle, so three more things are signed (two updater tools and
+# the framework): seven calls where there were four. The old checks (identity, runtime, timestamp, no --deep, programs
+# first, app last) all stay, over every call.
+eq "seven sign calls: three programs, Sparkle's two tools and framework, the app" "$(printf '%s\n' "$SIGNS" | grep -c .)" "7"
+eq "every sign call names the identity" "$(printf '%s\n' "$SIGNS" | grep -c -- '--sign Fake Identity (TEAM123456)')" "7"
+eq "every sign call has hardened runtime" "$(printf '%s\n' "$SIGNS" | grep -c -- '--options runtime')" "7"
+eq "every sign call asks for a timestamp" "$(printf '%s\n' "$SIGNS" | grep -c -- '--timestamp')" "7"
 eq "no sign call uses --deep" "$(printf '%s\n' "$SIGNS" | grep -c -- '--deep')" "0"
 eq "the app is signed last" "$(printf '%s\n' "$SIGNS" | tail -1 | grep -c 'Tadpole.app$')" "1"
 eq "the programs are signed before the app" "$(printf '%s\n' "$SIGNS" | head -3 | grep -c 'Contents/Helpers/')" "3"
@@ -223,6 +234,68 @@ PATH="$FAKEBIN:$PATH" "$MAKE" --bin "$STUB" --out "$D/aout" --helpers "$HELP" >"
 eq "no --identity: nothing asks for hardened runtime" "$(grep -c -- '--options runtime' "$FAKE_CODESIGN_LOG")" "0"
 eq "no --identity: nothing asks for a timestamp" "$(grep -c -- '--timestamp' "$FAKE_CODESIGN_LOG")" "0"
 eq "no --identity: every sign call is ad hoc" "$(grep -- '--sign' "$FAKE_CODESIGN_LOG" | grep -vc -- '--sign -')" "0"
+
+
+# ---------------------------------------------------------------------------------------------
+# Updates (docs/design/updates.md): the plist keys, the embedded Sparkle, the signing order, the key refusal.
+# ---------------------------------------------------------------------------------------------
+# shellcheck source=lib-sparkle.sh
+. "$ROOT/scripts/lib-sparkle.sh"
+expect SUFeedURL "$SPARKLE_FEED_URL"
+eq "the update address is the Cloudflare Pages site, not github.com" "$SPARKLE_FEED_URL" "https://tadpole.shrimpworks.dev/appcast.xml"
+expect SUEnableAutomaticChecks false
+expect SUAutomaticallyUpdate false
+expect SUAllowsAutomaticUpdates false
+expect SUEnableSystemProfiling false
+expect SUVerifyUpdateBeforeExtraction true
+expect SUScheduledCheckInterval 86400
+case "$(plist SUPublicEDKey)" in PLACEHOLDER-*) ok "with no key made yet SUPublicEDKey is the marked placeholder" ;; *) bad "SUPublicEDKey is the marked placeholder (got '$(plist SUPublicEDKey)')" ;; esac
+FWAPP="$APP/Contents/Frameworks/Sparkle.framework"
+check "Sparkle.framework is in Contents/Frameworks" test -x "$FWAPP/Versions/B/Sparkle"
+check "the framework keeps its links (Versions/Current)" test -L "$FWAPP/Versions/Current"
+check "the updater tools are carried (Autoupdate, Updater.app)" bash -c "[ -x '$FWAPP/Versions/B/Autoupdate' ] && [ -d '$FWAPP/Versions/B/Updater.app' ]"
+check "the headers are left out" test ! -e "$FWAPP/Versions/B/Headers"
+check "the XPC services are left out, with their link" bash -c "[ ! -e '$FWAPP/Versions/B/XPCServices' ] && [ ! -L '$FWAPP/XPCServices' ]"
+check "the app and its framework verify (deep, strict)" codesign --verify --deep --strict "$APP"
+
+# A real-looking key goes into the plist unchanged.
+KOUT="$D/kout"
+if TADPOLE_SPARKLE_KEY_FILE="$KEYFILE" "$MAKE" --bin "$STUB" --out "$KOUT" >"$LOG" 2>&1 \
+    && [ "$(plutil -extract SUPublicEDKey raw "$KOUT/Tadpole.app/Contents/Info.plist")" = "$GOODKEY" ]; then
+    ok "the public key from the key file goes into SUPublicEDKey"
+else
+    bad "the public key from the key file goes into SUPublicEDKey"; cat "$LOG" >&2
+fi
+
+# --identity: Sparkle's nested code is signed first, then the framework, after the helpers and before the app.
+SOUT="$D/sout"; export FAKE_CODESIGN_LOG="$D/codesign2.log"; : > "$FAKE_CODESIGN_LOG"
+if TADPOLE_SPARKLE_KEY_FILE="$KEYFILE" PATH="$FAKEBIN:$PATH" "$MAKE" --bin "$STUB" --out "$SOUT" --helpers "$HELP" --identity "Fake Identity (TEAM123456)" >"$LOG" 2>&1; then
+    ok "make-app-bundle --identity with Sparkle exits 0 (fake codesign)"
+else
+    bad "make-app-bundle --identity with Sparkle exits 0 (fake codesign)"; cat "$LOG" >&2
+fi
+SS="$(grep -- '--sign' "$FAKE_CODESIGN_LOG" | sed 's|.*/Tadpole.app/||; s|.*Tadpole.app$|APP|')"
+eq "seven sign calls: three programs, two updater tools, the framework, the app" "$(printf '%s\n' "$SS" | grep -c .)" "7"
+eq "the three programs are signed first" "$(printf '%s\n' "$SS" | head -3 | grep -c '^Contents/Helpers/')" "3"
+eq "then Autoupdate and Updater.app" "$(printf '%s\n' "$SS" | sed -n 4,5p | grep -c 'Frameworks/Sparkle.framework/Versions/B/\(Autoupdate\|Updater.app\)$')" "2"
+eq "then the framework itself" "$(printf '%s\n' "$SS" | sed -n 6p | grep -c 'Frameworks/Sparkle.framework$')" "1"
+eq "the app is signed last" "$(printf '%s\n' "$SS" | tail -1)" "APP"
+eq "no Sparkle sign call uses --deep" "$(grep -- '--sign' "$FAKE_CODESIGN_LOG" | grep -c -- '--deep')" "0"
+eq "every Sparkle sign call has the hardened runtime and a timestamp" "$(grep -- '--sign' "$FAKE_CODESIGN_LOG" | grep -c -- '--options runtime --timestamp')" "7"
+
+# The key refusal: a release (--identity) with no real key is refused in plain words, and builds nothing.
+BEFORE_REL="$(plist CFBundleShortVersionString)"
+if PATH="$FAKEBIN:$PATH" "$MAKE" --bin "$STUB" --out "$D/nokey" --helpers "$HELP" --identity "Fake Identity (TEAM123456)" >"$LOG" 2>&1; then
+    bad "refuses a release while the update key is the placeholder"
+elif grep -q "sparkle-keygen.sh" "$LOG" && [ ! -e "$D/nokey/Tadpole.app" ]; then
+    ok "refuses a release while the update key is the placeholder (and says to run scripts/sparkle-keygen.sh)"
+else
+    bad "refusal for the placeholder key is plain and builds nothing"; cat "$LOG" >&2
+fi
+eq "the refusal left the existing bundle alone" "$(plist CFBundleShortVersionString)" "$BEFORE_REL"
+# A binary without its Sparkle.framework is refused: the app could not start.
+mkdir -p "$D/nofw"; cp "$STUB" "$D/nofw/TadpoleMenuBar"; cp -R "$D/bin/Tadpole_TadpoleApp.bundle" "$D/nofw/"
+if "$MAKE" --bin "$D/nofw/TadpoleMenuBar" --out "$D/nofwout" >"$LOG" 2>&1; then bad "refuses --bin without Sparkle.framework"; elif grep -q "Sparkle.framework" "$LOG" && [ ! -e "$D/nofwout/Tadpole.app" ]; then ok "refuses --bin without Sparkle.framework"; else bad "refuses --bin without Sparkle.framework (plain message)"; cat "$LOG" >&2; fi
 
 # Refusals: nothing is built and an existing bundle is left alone.
 BEFORE_ID="$(plist CFBundleShortVersionString)"

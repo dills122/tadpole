@@ -4,6 +4,7 @@
 #
 #   scripts/release-local.sh [--dry-run] [--publish-draft] [--identity NAME]
 #                            [--keychain-profile NAME] [--tag TAG] [--out DIR]
+#   scripts/release-local.sh --publish-appcast [--out DIR] [--dry-run]
 #
 # Run it from a clean checkout of a release tag (`git checkout v0.1.0-alpha.1`), or of main for a
 # build that is only for your own testing (its version text carries the commit, and it is not a
@@ -14,6 +15,9 @@
 #   - an App Store Connect API key stored in your keychain under the profile name tadpole-notary:
 #       xcrun notarytool store-credentials "tadpole-notary" --key /path/to/AuthKey_KEYID.p8 \
 #           --key-id KEYID --issuer ISSUER-UUID
+#   - the update signing key (docs/design/updates.md), made once with `bash scripts/sparkle-keygen.sh --write`: its
+#     private half stays in your login keychain (never in a GitHub secret), and its public half is committed in
+#     scripts/sparkle-public-key.txt. Sparkle's tools come with the pinned package: `cd app && swift package resolve`.
 #
 # What it does, in order (the existing scripts do the work; nothing here repeats them):
 #   1 set the version from the tag in this checkout (scripts/set-version.sh; undone at the end)
@@ -24,8 +28,17 @@
 #   6 notarize and staple the image
 #   7 the bill of materials (make-sbom.sh) and SHA256SUMS
 #   8 checks: stapler validate, spctl (Gatekeeper), then scripts/verify-release.sh
-#   9 only with --publish-draft: a DRAFT pre-release on GitHub with the files
+#   9 on a tag: sign the finished image for updates and write appcast.xml (Sparkle's generate_appcast, which signs
+#     with the key in your keychain), then check that signature again with sign_update, and that the entry names this
+#     image's address, version and build. Signing is last on purpose: stapling changes the image's bytes.
+#  10 only with --publish-draft: a DRAFT pre-release on GitHub with the files
 # Everything is left in dist/ (or --out) with a short summary.
+#
+# Updates go live in a separate, later step, so a feed never points at a disk image people cannot download yet:
+# publish the draft release on GitHub, then run `scripts/release-local.sh --publish-appcast`. It does NOT build again
+# (a new build would be a different image, and the signature would not fit). It hands dist/appcast.xml and the image
+# to scripts/publish-appcast.sh, which checks the release is public and its image is the signed one, then pushes the
+# appcast to the `site` branch (never main) that Cloudflare Pages serves at https://tadpole.shrimpworks.dev/.
 #
 #   --identity NAME        the signing identity. Default: $TADPOLE_SIGN_IDENTITY, else the only
 #                          "Developer ID Application" identity `security find-identity -v -p
@@ -39,7 +52,8 @@
 #   --dry-run              run the checks, print the plan, change nothing
 #
 # Secrets: it never reads, prints, logs or writes one. The signing key stays in your keychain and the
-# notary credential stays in the keychain profile; no secret is read from the environment or taken on
+# notary credential stays in the keychain profile; the update key stays in the keychain too (only its PUBLIC half is
+# looked up, to check it is the one in the app); no secret is read from the environment or taken on
 # the command line. The signing identity is a public name. It never turns on command tracing, never
 # creates or pushes a tag, never changes global settings, and never publishes a release.
 #
@@ -48,11 +62,14 @@
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=lib-sparkle.sh
+. "$ROOT/scripts/lib-sparkle.sh"
 IDENT_GIVEN="${TADPOLE_SIGN_IDENTITY:-}"
 PROFILE="tadpole-notary"
 TAG_GIVEN=""
 OUT=""
 PUBLISH=0
+APPCAST_ONLY=0
 DRY=0
 MIN_FREE_MB="${TADPOLE_RELEASE_MIN_FREE_MB:-5000}"
 
@@ -69,6 +86,7 @@ while [ $# -gt 0 ]; do
             shift 2
             ;;
         --publish-draft) PUBLISH=1; shift ;;
+        --publish-appcast) APPCAST_ONLY=1; shift ;;
         --dry-run) DRY=1; shift ;;
         -h | --help) sed -n '2,/^set -u/p' "${BASH_SOURCE[0]}" | grep '^#' | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "release-local: unknown argument: $1 (try --help)" >&2; exit 2 ;;
@@ -76,6 +94,18 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$PROFILE" ] || { echo "release-local: the keychain profile name is empty" >&2; exit 2; }
 [ -n "$OUT" ] || OUT="$ROOT/dist"
+
+# --publish-appcast: no build, no signing. The files from the last run go to the update site (scripts/publish-appcast.sh
+# makes its own checks and refusals).
+if [ "$APPCAST_ONLY" = 1 ]; then
+    if [ "$PUBLISH" = 1 ]; then echo "release-local: --publish-appcast stands alone; leave --publish-draft out." >&2; exit 2; fi
+    [ -f "$OUT/appcast.xml" ] || { echo "release-local: nothing was changed. There is no $OUT/appcast.xml: run scripts/release-local.sh on the release tag first (and publish the draft release), then this." >&2; exit 2; }
+    DMGS=("$OUT"/Tadpole-*.dmg)
+    [ "${#DMGS[@]}" = 1 ] && [ -f "${DMGS[0]}" ] || { echo "release-local: nothing was changed. I need exactly one Tadpole-*.dmg in $OUT, the one the appcast was made for." >&2; exit 2; }
+    PA=("$ROOT/scripts/publish-appcast.sh" --appcast "$OUT/appcast.xml" --dmg "${DMGS[0]}")
+    [ "$DRY" = 1 ] && PA+=(--dry-run)
+    exec "${PA[@]}"
+fi
 
 gitq() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$ROOT" "$@"; }
 say() { printf '%s\n' "$*"; }
@@ -140,6 +170,25 @@ check_all() {
     if command -v xcrun >/dev/null 2>&1; then
         if ! xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1; then
             problem "The notary credential '$PROFILE' does not work (it is missing, mistyped or revoked, or there is no network). Store it once with: xcrun notarytool store-credentials \"$PROFILE\" --key /path/to/AuthKey_KEYID.p8 --key-id KEYID --issuer ISSUER-UUID  and test it with: xcrun notarytool history --keychain-profile \"$PROFILE\"  (docs/release.md, 'Sign on your own Mac')."
+        fi
+    fi
+
+    # The update key (docs/design/updates.md). Three things must be true, or the app would ship an updater that can verify
+    # nothing: the public key is committed, Sparkle's tools are here, and the private key in the login keychain is the one
+    # that public key belongs to. Only the PUBLIC half is looked up; the private half is never read by this script.
+    SP_BIN="$(sparkle_bin_dir "$ROOT")"
+    PUBKEY="$(sparkle_public_key "$ROOT")"
+    if ! sparkle_key_is_real "$PUBKEY"; then
+        problem "There is no update key yet: scripts/sparkle-public-key.txt holds only the placeholder. Make it once on this Mac with:  bash scripts/sparkle-keygen.sh --write  then commit that file (docs/release/owner-signing-checklist.md, Part 11). Without it the app could never verify an update."
+    elif [ ! -x "$SP_BIN/generate_keys" ] || [ ! -x "$SP_BIN/generate_appcast" ] || [ ! -x "$SP_BIN/sign_update" ]; then
+        problem "Sparkle's tools (generate_keys, generate_appcast, sign_update) are not in $SP_BIN. SwiftPM fetches them with the pinned package: cd app && swift package resolve"
+    else
+        local kc_pub
+        kc_pub="$("$SP_BIN/generate_keys" -p 2>/dev/null | tr -d '[:space:]')"
+        if [ -z "$kc_pub" ]; then
+            problem "The update signing key is not in your login keychain (generate_keys found none), so this release could not be signed for updates. If you made it on another Mac, import your offline backup there; otherwise make a new one with scripts/sparkle-keygen.sh --write (and commit the new scripts/sparkle-public-key.txt: every installed Tadpole would then need one manual download)."
+        elif [ "$kc_pub" != "$PUBKEY" ]; then
+            problem "The update key in your keychain is a different key from the public key committed in scripts/sparkle-public-key.txt. Shipping this would make every update fail its signature check. Find out which key is right before releasing; do not overwrite either by hand."
         fi
     fi
 
@@ -278,10 +327,16 @@ if [ "$DRY" = 1 ]; then
     say "    6. send the image to Apple, wait, staple the ticket"
     say "    7. write $SBOM_NAME (bill of materials) and SHA256SUMS"
     say "    8. check with stapler, spctl (Gatekeeper) and scripts/verify-release.sh"
-    if [ "$PUBLISH" = 1 ]; then
-        say "    9. make a DRAFT pre-release $TAG on GitHub with the image, SHA256SUMS and the bill of materials; it is never published"
+    if [ "$MODE" = tag ]; then
+        say "    9. sign the finished image for updates with the key in your keychain and write appcast.xml, then check the signature and the entry"
     else
-        say "    9. no GitHub release (add --publish-draft for a draft)"
+        say "    9. no appcast: a build of main is not a release"
+    fi
+    if [ "$PUBLISH" = 1 ]; then
+        say "    10. make a DRAFT pre-release $TAG on GitHub with the image, SHA256SUMS and the bill of materials; it is never published"
+    else
+        say "    10. no GitHub release (add --publish-draft for a draft)"
+    say "    later, after you publish the release yourself: scripts/release-local.sh --publish-appcast (puts appcast.xml on the update site)"
     fi
     say "==> Dry run finished. Nothing was changed."
     exit 0
@@ -322,7 +377,8 @@ trap restore_version EXIT
 trap 'restore_version; exit 130' INT TERM
 
 STEP=0
-step() { STEP=$((STEP + 1)); say "==> [$STEP/8] $*"; }
+if [ "$MODE" = tag ]; then STEPS=9; else STEPS=8; fi
+step() { STEP=$((STEP + 1)); say "==> [$STEP/$STEPS] $*"; }
 fail() { # fail <what> <what to do>
     say "" >&2
     say "release-local: STOPPED. $1" >&2
@@ -334,7 +390,7 @@ NOTARY_HELP="Read the list of problems printed above. The common causes and fixe
 
 mkdir -p "$OUT" || fail "Cannot make the folder $OUT." "Check the path and your permissions."
 OUT="$(cd "$OUT" && pwd -P)"
-rm -f "$OUT/SHA256SUMS" "$OUT/RELEASE_NOTES.md"
+rm -rf "$OUT/SHA256SUMS" "$OUT/RELEASE_NOTES.md" "$OUT/appcast.xml" "$OUT/appcast-work"
 
 step "Setting the version $VERSION in this checkout (it is put back at the end)"
 VERSION_SET=1
@@ -380,6 +436,27 @@ say "    PASS  spctl: Gatekeeper accepts the disk image"
 
 restore_version
 
+if [ "$MODE" = tag ]; then
+    step "Signing the disk image for updates and writing the appcast"
+    EXPECT_URL="$SPARKLE_DOWNLOAD_BASE/$TAG/$DMG_NAME"
+    WORK="$OUT/appcast-work"
+    mkdir -p "$WORK" && cp "$DMG" "$WORK/" || fail "Could not make the appcast work folder." "Check that $OUT is writable."
+    # generate_appcast signs the image with the private key in your keychain (it may ask once to use it: choose Allow).
+    "$SP_BIN/generate_appcast" --download-url-prefix "$SPARKLE_DOWNLOAD_BASE/$TAG/" "$WORK" >"$OUT/appcast.log" 2>&1 \
+        || fail "Sparkle's generate_appcast did not finish (its own messages are in $OUT/appcast.log)." "If your keychain asked for permission, choose Allow and run again."
+    [ -f "$WORK/appcast.xml" ] || fail "generate_appcast wrote no appcast.xml." "Read $OUT/appcast.log."
+    mv "$WORK/appcast.xml" "$OUT/appcast.xml" && rm -rf "$WORK" || fail "Could not move the appcast into $OUT." "Check that $OUT is writable."
+    SIG="$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' "$OUT/appcast.xml" | head -n 1)"
+    [ -n "$SIG" ] || fail "The appcast has no signature (no sparkle:edSignature)." "Read $OUT/appcast.log; the key may not have been usable."
+    "$SP_BIN/sign_update" --verify "$DMG" "$SIG" >/dev/null 2>&1 || fail "The signature in the appcast does not verify against the finished disk image." "Do not publish the appcast. Run this script again from the start."
+    say "    PASS  the update signature verifies against $DMG_NAME"
+    [ "$(grep -c '<item>' "$OUT/appcast.xml")" = 1 ] || fail "The appcast should hold exactly this one release." "Read $OUT/appcast.xml."
+    grep -qF "url=\"$EXPECT_URL\"" "$OUT/appcast.xml" || fail "The appcast does not point at $EXPECT_URL." "Read $OUT/appcast.xml."
+    BUILD_NO="$(plutil -extract CFBundleVersion raw "$APP/Contents/Info.plist" 2>/dev/null || true)"
+    { [ -n "$BUILD_NO" ] && grep -qF ">$BUILD_NO</sparkle:version>" "$OUT/appcast.xml"; } || fail "The appcast's build number is not the app's (${BUILD_NO:-unknown})." "Read $OUT/appcast.xml."
+    say "    PASS  the appcast names $EXPECT_URL, build $BUILD_NO"
+fi
+
 {
     echo "Tadpole $VERSION, an early alpha for testers."
     echo
@@ -406,6 +483,7 @@ say "      $DMG_NAME   the signed, notarized disk image (this is what testers do
 say "      SHA256SUMS            its checksum and the bill of materials' checksum"
 say "      $SBOM_NAME   the bill of materials"
 say "      RELEASE_NOTES.md      text for the release page"
+[ "$MODE" = tag ] && say "      appcast.xml           the signed update feed entry (not published yet)"
 say "      Tadpole.app           the stapled app (not uploaded; the image holds a copy)"
 say "    Checks that passed: stapler (app and image), Gatekeeper (app and image), scripts/verify-release.sh."
 say "    The version edit in this checkout was undone; 'git status' is clean."
@@ -415,6 +493,10 @@ if [ "$PUBLISH" = 1 ]; then
 else
     say "    Nothing was uploaded and nothing was published. For a draft on GitHub, run again with --publish-draft"
     say "    on the tag (it is only ever a draft)."
+fi
+if [ "$MODE" = tag ]; then
+    say "    Updates: appcast.xml is signed and checked but NOT on the update site. After you publish the release, run:"
+    say "      scripts/release-local.sh --publish-appcast"
 fi
 if [ "$MODE" = main ]; then
     say "    This was a build of main, not a release: do not upload it. Check out a release tag to make one."

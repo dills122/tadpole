@@ -210,7 +210,7 @@ With no `predicate-type` and no `sbom-path` the action makes a SLSA build proven
 
 ## 4. Checking a download
 
-How the app itself will find and install a new release (decided 2026-12-09: Sparkle for the app bundle, Finish updating for the programs; not built, nothing here changes yet), and what it will need from the release files, an EdDSA key in your login keychain and an appcast step in `release-local.sh`: [design/updates.md](design/updates.md). The earlier own-updater plan is superseded: [design/updates-own-updater.md](design/updates-own-updater.md).
+How the app itself finds and installs a new release (decided 2026-12-09: Sparkle for the app bundle, Finish updating for the programs; **slice 1 is built, not yet run on a real Mac**): `release-local.sh` signs the finished image for updates with an EdDSA key in your login keychain (made once with `scripts/sparkle-keygen.sh`; never a GitHub secret) and writes `dist/appcast.xml`; after you publish the release, `scripts/release-local.sh --publish-appcast` puts it on the update site, a Cloudflare Pages site fed from the `site` branch, at `https://tadpole.shrimpworks.dev/appcast.xml`. The one-time steps are Part 11 of the [owner signing checklist](release/owner-signing-checklist.md#11-updates-the-update-key-and-the-cloudflare-site); the design and its labelled vendor facts are in [design/updates.md](design/updates.md). **The GitHub workflow route does not make an appcast** and would need the private key as a secret, which the owner decided against. The earlier own-updater plan is superseded: [design/updates-own-updater.md](design/updates-own-updater.md).
 
 
 ```sh

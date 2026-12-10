@@ -16,8 +16,11 @@
 #                    used runner time for code nobody ships. Bump them by hand when needed.
 #                    (vfs/vendor/nfsserve is a patched copy: a bump would silently drop the
 #                    patch, so never let a bot touch it. See vfs/DIAGNOSIS.md.)
-#   app/             Swift package with no third-party packages (scripts/audit-no-network.sh
-#                    rule 5 keeps it that way). Add a `swift` block when the first one is approved.
+#   app/             Swift package with ONE third-party package, Sparkle, pinned `exact:` (owner
+#                    decision 2026-12-09; scripts/audit-no-network.sh rule 5 and scripts/make-sbom.sh
+#                    allow that one and nothing else). A bump is a deliberate edit of
+#                    scripts/lib-sparkle.sh and app/Package.swift together, so no `swift` block is
+#                    added here; adding one is a separate owner decision.
 #   docs/gates/data/t1c/fixture  a measurement fixture; changing it would change old evidence.
 #
 # Rules this file follows: weekly on Monday 06:00 Toronto time; minor and patch updates are

@@ -3,7 +3,7 @@
 # docs/design/trust-and-provenance.md section 5.1, docs/trust.md). Prints PASS or FAIL per rule,
 # with the file and line of every match on a failure, and exits 1 if any rule fails.
 #
-#   scripts/audit-no-network.sh [repo-root]
+#   scripts/audit-no-network.sh [repo-root] [--app Tadpole.app]
 #
 # Rules:
 #   1  No crate on a deny list of network crates in the dependency tree of the shipped programs
@@ -14,7 +14,15 @@
 #      or CFNetwork.
 #   4  No shipped Rust code starts `git fetch`, `pull`, `push`, `clone`, `ls-remote` or
 #      `submodule update` (a quoted "fetch", "pull", "push", "clone", "ls-remote" or "submodule").
-#   5  app/Package.swift has no `.package(` dependency.
+#   5  app/Package.swift has no `.package(` dependency, except ONE, named on purpose: Sparkle, the update client, at
+#      the exact version pinned in scripts/lib-sparkle.sh. THE TENET-10 EXCEPTION: the owner's decision of 2026-12-09
+#      (docs/brief.md, docs/design/updates.md) is the consent for this one opt-in client and covers nothing else.
+#      The app now HOLDS a network client; rules 6 to 8 hold it shut.
+#   6  When Sparkle is a dependency, scripts/make-app-bundle.sh writes SUEnableAutomaticChecks, SUAutomaticallyUpdate,
+#      SUAllowsAutomaticUpdates and SUEnableSystemProfiling as false (the check of the built app is rule 8).
+#   7  Only app/Sources/App/SparkleUpdateChecker.swift imports Sparkle, so nothing else can reach it.
+#   8  With --app: the BUILT Info.plist has those four keys false, the update address is SPARKLE_FEED_URL, and the
+#      app carries no other network client keys. Needs macOS (plutil). Without --app it is reported as not run.
 #
 # "Shipped" Rust code means crates/*/src outside test files (a tests/ folder, tests.rs, *_tests.rs,
 # testutil.rs) and outside #[cfg(test)] items. Comment lines are skipped.
@@ -24,7 +32,19 @@
 # Needs cargo, grep, awk and find. Offline; installs nothing; writes nothing.
 set -u
 
-ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# shellcheck source=lib-sparkle.sh
+. "$HERE/scripts/lib-sparkle.sh"
+ROOT=""
+APP_PATH=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --app) [ $# -ge 2 ] || { echo "audit-no-network: --app needs a path" >&2; exit 2; }; APP_PATH="$2"; shift 2 ;;
+        -*) echo "audit-no-network: unknown option: $1" >&2; exit 2 ;;
+        *) [ -z "$ROOT" ] || { echo "audit-no-network: one repository root only" >&2; exit 2; }; ROOT="$1"; shift ;;
+    esac
+done
+ROOT="${ROOT:-$HERE}"
 ROOT="$(cd "$ROOT" 2>/dev/null && pwd -P)" || { echo "audit-no-network: no such directory" >&2; exit 2; }
 FAILS=0
 
@@ -99,12 +119,62 @@ no_match 3 "no URLSession or other network API in app/Sources" 'URLSession|URLRe
 # "clone" is also the name of the clone backend (BackendId::new("clone")): that is a name, not a command.
 no_match 4 "no Git command that contacts a remote in shipped Rust code" '"(fetch|pull|push|clone|ls-remote|submodule)"' shipped_rust_lines \
     '(BackendId|backend|as_str\(\)).*"clone"|"clone".*(BackendId|backend)' 
+# --- rule 5: the one allowed package -------------------------------------------------------------
+SPARKLE_LINE=".package(url: \"$SPARKLE_PACKAGE_URL\", exact: \"$SPARKLE_PINNED_VERSION\")"
+HAS_SPARKLE=0
 if [ -f "$ROOT/app/Package.swift" ]; then
-    hits="$(grep -nE '^[^/]*\.package\(' "$ROOT/app/Package.swift" | sed 's|^|app/Package.swift:|')"
+    # Every .package( line except Sparkle at exactly the pinned version (leading space and a trailing comma ignored).
+    hits=""
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        text="$(printf '%s' "$line" | sed -e 's/^[0-9]*://' -e 's/^[[:space:]]*//' -e 's/,[[:space:]]*$//')"
+        if [ "$text" = "$SPARKLE_LINE" ]; then HAS_SPARKLE=1; else hits="$hits
+app/Package.swift:$line"; fi
+    done < <(grep -nE '^[^/]*\.package\(' "$ROOT/app/Package.swift")
+    hits="$(printf '%s' "$hits" | sed '/^$/d')"
 else
     hits="app/Package.swift: file not found, so it could not be checked"
 fi
-if [ -z "$hits" ]; then pass 5 "app/Package.swift has no package dependency"; else fail 5 "app/Package.swift has no package dependency"; printf '%s\n' "$hits" | sed 's|^|     |'; fi
+if [ -z "$hits" ]; then
+    if [ "$HAS_SPARKLE" = 1 ]; then pass 5 "app/Package.swift has no package dependency except Sparkle $SPARKLE_PINNED_VERSION (the owner's named tenet-10 exception)"
+    else pass 5 "app/Package.swift has no package dependency"; fi
+else
+    fail 5 "app/Package.swift has no package dependency except Sparkle $SPARKLE_PINNED_VERSION (exact:)"; printf '%s\n' "$hits" | sed 's|^|     |'
+fi
+
+# --- rule 6: the plist the app bundle script writes, when Sparkle is there ---------------------------
+if [ "$HAS_SPARKLE" = 1 ]; then
+    missing=""
+    for k in SUEnableAutomaticChecks SUAutomaticallyUpdate SUAllowsAutomaticUpdates SUEnableSystemProfiling; do
+        grep -Eq "<key>$k</key><false/>" "$ROOT/scripts/make-app-bundle.sh" 2>/dev/null || missing="$missing $k"
+    done
+    if [ -z "$missing" ]; then pass 6 "scripts/make-app-bundle.sh writes the four Sparkle keys as false (no automatic check, no automatic install, no profile)"
+    else fail 6 "scripts/make-app-bundle.sh writes the four Sparkle keys as false"; echo "     not false there:$missing"; fi
+else
+    pass 6 "no update client in the app, so no Sparkle keys to check"
+fi
+
+# --- rule 7: only one file imports Sparkle ------------------------------------------------------
+sparkle_imports="$(swift_lines | grep -E ':[0-9]+:[[:space:]]*(@preconcurrency[[:space:]]+)?import[[:space:]]+Sparkle' | grep -v "app/Sources/App/SparkleUpdateChecker.swift:" || true)"
+if [ -z "$sparkle_imports" ]; then pass 7 "only app/Sources/App/SparkleUpdateChecker.swift imports Sparkle"; else fail 7 "only app/Sources/App/SparkleUpdateChecker.swift imports Sparkle"; printf '%s\n' "$sparkle_imports" | show; fi
+
+# --- rule 8: the built app ----------------------------------------------------------------------
+if [ -n "$APP_PATH" ]; then
+    plist="$APP_PATH/Contents/Info.plist"
+    if ! command -v plutil >/dev/null 2>&1; then fail 8 "the built app's Info.plist (plutil not found, so this could not be checked)"
+    elif [ ! -f "$plist" ]; then fail 8 "the built app's Info.plist (no $plist)"
+    else
+        bad=""
+        for k in SUEnableAutomaticChecks SUAutomaticallyUpdate SUAllowsAutomaticUpdates SUEnableSystemProfiling; do
+            [ "$(plutil -extract "$k" raw "$plist" 2>/dev/null || true)" = "false" ] || bad="$bad $k"
+        done
+        [ "$(plutil -extract SUFeedURL raw "$plist" 2>/dev/null || true)" = "$SPARKLE_FEED_URL" ] || bad="$bad SUFeedURL(not $SPARKLE_FEED_URL)"
+        if [ -z "$bad" ]; then pass 8 "the built app: automatic checks, automatic install, auto-install option and profiling are all off, and the update address is $SPARKLE_FEED_URL"
+        else fail 8 "the built app's Info.plist keeps the updater shut"; echo "     wrong or missing:$bad"; fi
+    fi
+else
+    echo "NOTE rule 8 not run: no --app (pass --app Tadpole.app to check a built app's Info.plist; scripts/verify-release.sh does it for every release)"
+fi
 
 echo "NOTE not scanned: vfs/ (parked experiment, loopback only, not shipped), crates/conformance, crates/demo (test harnesses)"
 if [ "$FAILS" -eq 0 ]; then echo "audit-no-network: all rules passed"; exit 0; fi
