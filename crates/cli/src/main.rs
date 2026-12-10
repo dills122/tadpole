@@ -11,6 +11,7 @@ mod deps;
 mod error;
 mod install_epoch;
 mod launchd;
+mod launchers;
 #[cfg(test)]
 mod legacy_names_tests;
 mod render;
@@ -179,6 +180,8 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
         Command::Space { repo } => commands::space(&client, repo.as_deref()),
         Command::Remove { target, yes } => commands::remove(&client, target, *yes, ask_typed),
         Command::Coverage => commands::coverage(&client),
+        Command::LaunchersList { all } => launchers::list(&launchers::RealHost, &client, *all),
+        Command::LaunchersVerify { name } => launchers::verify(&launchers::RealHost, &client, name),
         Command::Trust { paths } => {
             let env = trust::Env::real(*paths)?;
             trust::run(&client, &env, &trust::RealTools)

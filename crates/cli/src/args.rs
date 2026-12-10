@@ -43,6 +43,15 @@ commands:
   deps status [<path>] Show Tadpole's dependency seeds for the repository containing <path>
                        (default: here): count, size, age, what was done or refused, and the
                        command that removes them. Reads only; works without the service.
+  launchers list [--all]
+                       List the coding-agent programs found on this Mac (Claude Code and Claude
+                       desktop, Codex, OpenCode, Cursor, VS Code, Orchestrator) and, for each, whether
+                       its `git` is the Tadpole shim. Programs that are not installed are left out
+                       (--all lists them). Reads only; changes nothing.
+  launchers verify <name|all>
+                       Check one program in three steps: the login shell's PATH reaches the shim,
+                       the running program's own PATH does, and Tadpole has seen it make a worktree
+                       in the last 7 days. Reads only; changes nothing. Exit 5 when a step says look.
   doctor               Check the shim, the service and the repository markers; say what to fix.
     --shim-dir <dir>   Also check the shim installed in <dir> (default: look along PATH).
   trust                Print the facts about this Tadpole to check or paste into an issue: version,
@@ -263,6 +272,14 @@ pub enum Command {
         yes: bool,
     },
     Status,
+    /// `launchers list [--all]`: read only.
+    LaunchersList {
+        all: bool,
+    },
+    /// `launchers verify <name|all>`: read only.
+    LaunchersVerify {
+        name: String,
+    },
     Inventory {
         repo: Option<String>,
     },
@@ -391,6 +408,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
     let mut dry_run = false;
     let mut yes = false;
     let mut paths = false;
+    let mut all = false;
     let mut setup = crate::setup::Flags::default();
     // The first setup-only option given, to refuse it on any other command.
     let mut setup_given: Option<&'static str> = None;
@@ -416,6 +434,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             "--dry-run" => dry_run = true,
             "--yes" | "-y" => yes = true,
             "--paths" => paths = true,
+            "--all" => all = true,
             "--add-path-line" | "--login-service" | "--login-app" | "--no-service"
             | "--self-test" | "--rollback" | "--keep-app" => {
                 let (name, slot): (&'static str, &mut bool) = match arg.as_str() {
@@ -495,6 +514,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             ("--dry-run", dry_run),
             ("--yes", yes),
             ("--paths", paths),
+            ("--all", all),
         ];
         if name != "setup" {
             if let Some(flag) = setup_given {
@@ -660,6 +680,22 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             }))
         }
         "status" => no_args(Command::Status, &rest),
+        "launchers" => match rest.as_slice() {
+            [sub] if sub == "list" => {
+                only(&["--all"])?;
+                Ok(make(Command::LaunchersList { all }))
+            }
+            [sub, which] if sub == "verify" => {
+                only(&[])?;
+                Ok(make(Command::LaunchersVerify {
+                    name: which.clone(),
+                }))
+            }
+            _ => Err(CliError::Usage(
+                "Use `tadpole launchers list [--all]` or `tadpole launchers verify <name|all>`."
+                    .into(),
+            )),
+        },
         "coverage" => no_args(Command::Coverage, &rest),
         "trust" => {
             only(&["--paths"])?;
@@ -939,6 +975,35 @@ mod tests {
         assert!(p(&["app"]).is_err());
         assert!(p(&["app", "install"]).is_err());
         assert!(p(&["app", "install-login", "--dir", "/x"]).is_err());
+    }
+
+    #[test]
+    fn launchers_list_and_verify() {
+        assert_eq!(
+            p(&["launchers", "list"]).unwrap().command,
+            Command::LaunchersList { all: false }
+        );
+        assert_eq!(
+            p(&["launchers", "list", "--all", "--json"])
+                .unwrap()
+                .command,
+            Command::LaunchersList { all: true }
+        );
+        assert_eq!(
+            p(&["launchers", "verify", "claude_cli"]).unwrap().command,
+            Command::LaunchersVerify {
+                name: "claude_cli".into()
+            }
+        );
+        assert!(p(&["launchers"]).is_err());
+        assert!(p(&["launchers", "verify"]).is_err());
+        assert!(p(&["launchers", "verify", "a", "b"]).is_err());
+        assert!(p(&["launchers", "verify", "all", "--all"]).is_err());
+        // Set up and Undo are a later slice: no way to change anything yet.
+        for sub in ["setup", "undo"] {
+            assert!(p(&["launchers", sub, "claude_cli"]).is_err(), "{sub}");
+        }
+        assert!(p(&["status", "--all"]).is_err());
     }
 
     #[test]
