@@ -1081,6 +1081,46 @@ mod tests {
         assert!(wt.join("notes.txt").exists());
     }
 
+    /// Audit A F1: a repository inside an ignored directory is not offered, and one that
+    /// appears after the offer is skipped at removal. The other worktree still goes.
+    #[test]
+    fn a_repository_inside_an_ignored_directory_is_never_removed_by_cleanup() {
+        let fx = Fx::new();
+        let main = fx.repo();
+        let plain = fx.merged(&main, "plain");
+        let held = fx.merged(&main, "held");
+        fx.commit_file(&held, ".gitignore", "vendor/\n");
+        fx.git(&main, &["merge", "-q", "--no-ff", "-m", "ignore", "held"]);
+        let clk = ManualClock::at(T0);
+        let c = cleaner(&fx, &clk);
+        let items = [item(&main, &plain), item(&main, &held)];
+        let selection = c.offer(&items).select_all();
+        assert_eq!(selection.len(), 2, "premise: both ready");
+
+        let dep = held.join("vendor/dep");
+        fs::create_dir_all(&dep).unwrap();
+        fx.git(&dep, &["init", "-q", "-b", "main"]);
+        fs::write(dep.join("only-here.txt"), "unpushed\n").unwrap();
+        fx.git(&dep, &["add", "-A"]);
+        fx.git(&dep, &["commit", "-q", "-m", "unpushed"]);
+
+        let offer = c.offer(&items);
+        assert_eq!(offer.ready.len(), 1);
+        let refused = offer
+            .not_offered
+            .iter()
+            .find(|n| n.item.worktree == held)
+            .expect("the held worktree is listed as not offered");
+        assert!(matches!(&refused.why, Refused::NotReady(c)
+            if c.reasons.contains(&Reason::LocalData(LocalItem::Ignored))));
+
+        let report = c.run(&selection, |_| QUIET);
+        assert_eq!(report.removed.len(), 1, "{report:?}");
+        assert_eq!(report.skipped.len(), 1, "{report:?}");
+        assert!(!plain.exists());
+        assert!(dep.join("only-here.txt").exists() && fx.registered(&main, &held));
+    }
+
     #[test]
     fn an_estimate_counts_what_removal_frees() {
         let fx = Fx::new();

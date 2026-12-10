@@ -38,8 +38,8 @@
 //!   file withdraws the removal. Inside untracked or ignored directories, size and modification
 //!   time stand in for content.
 //! - Listings are capped by the preview ([`Listing::shown`]); totals are exact. Nested
-//!   repositories are searched for below the shown untracked entries only, to a bounded depth
-//!   and size.
+//!   repositories are searched for below the shown untracked entries, to a bounded depth
+//!   and size, and inside every ignored entry by `remove::review_ignored` (audit A F1).
 //! - Time of check to time of use, as in `remove.rs`: a process can start between the last
 //!   recheck and the Git call.
 //! - The branch is never touched. A detached HEAD's commit is reported
@@ -57,13 +57,13 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use tadpole_core::classify::activity::Clock;
-use tadpole_core::classify::groups::{LocalItem, Reason};
+use tadpole_core::classify::groups::Reason;
 use tadpole_core::clone::idle::{Idle, IdlePolicy};
 use tadpole_core::git::Git;
 use tadpole_core::types::CommitId;
 
 use crate::removal_journal::Entry;
-use crate::remove::{self, Listing, Preview, Remover, Request, Settings};
+use crate::remove::{self, Held, Listing, Preview, Remover, Request, Settings};
 
 /// Most characters of Git's stderr kept in a failure.
 const DETAIL_MAX: usize = 300;
@@ -88,6 +88,9 @@ pub enum Risk {
     },
     /// Some ignored names look like credentials (`.env`, keys). They are deleted.
     IgnoredLooksLikeSecrets,
+    /// Ignored paths that could not be checked for a repository or a secret: too large,
+    /// unreadable, or a link out of the worktree (`remove::Held`). They are deleted unseen.
+    IgnoredNotChecked(Vec<PathBuf>),
     Submodules {
         total: usize,
     },
@@ -260,6 +263,14 @@ impl<'a> ForceRemover<'a> {
         probe: impl Fn(&Path, Duration, IdlePolicy) -> Idle + 'a,
     ) -> Self {
         self.remover = self.remover.with_idle_probe(probe);
+        self
+    }
+
+    /// See [`Remover::with_ignored_walk_budget`].
+    #[cfg(test)]
+    #[must_use]
+    fn with_ignored_walk_budget(mut self, budget: usize) -> Self {
+        self.remover = self.remover.with_ignored_walk_budget(budget);
         self
     }
 
@@ -505,7 +516,15 @@ fn risks_of(preview: &Preview) -> Vec<Risk> {
             total: at.untracked.total,
         });
     }
-    let nested = nested_repositories(&preview.path, &at.untracked);
+    let held = |which: &[Held]| -> Vec<PathBuf> {
+        at.ignored_held
+            .iter()
+            .filter(|h| which.contains(&h.held))
+            .map(|h| h.path.clone())
+            .collect()
+    };
+    let mut nested = nested_repositories(&preview.path, &at.untracked);
+    nested.extend(held(&[Held::Repository]));
     if !nested.is_empty() {
         risks.push(Risk::NestedRepositories(nested));
     }
@@ -514,10 +533,14 @@ fn risks_of(preview: &Preview) -> Vec<Risk> {
             total: at.ignored.total,
         });
     }
-    let reasons = &preview.classification.reasons;
-    if reasons.contains(&Reason::LocalData(LocalItem::Ignored)) {
+    if !held(&[Held::LooksLikeSecret]).is_empty() {
         risks.push(Risk::IgnoredLooksLikeSecrets);
     }
+    let unchecked = held(&[Held::TooLarge, Held::Unreadable, Held::LinkOutside]);
+    if !unchecked.is_empty() {
+        risks.push(Risk::IgnoredNotChecked(unchecked));
+    }
+    let reasons = &preview.classification.reasons;
     if at.submodules.total > 0 {
         risks.push(Risk::Submodules {
             total: at.submodules.total,
@@ -988,6 +1011,109 @@ mod tests {
         assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
 
         // Unchanged since the last review: removal goes ahead.
+        let confirm = typed(&r.review(&rq).unwrap());
+        assert!(matches!(r.force_remove(&rq, &confirm), Outcome::Removed(_)));
+    }
+
+    /// A merged worktree that ignores `patterns`; normal removal works until something is put
+    /// inside them.
+    fn merged_ignoring(fx: &Fx, patterns: &str) -> (PathBuf, PathBuf) {
+        let (main, wt) = fx.unmerged();
+        fx.commit_file(&wt, ".gitignore", patterns);
+        fx.git(&main, &["merge", "-q", "--no-ff", "-m", "merge", "feat"]);
+        (main, wt)
+    }
+
+    #[test]
+    fn a_repository_inside_an_ignored_directory_is_named_and_can_still_be_forced() {
+        let fx = Fx::new();
+        let (main, wt) = merged_ignoring(&fx, "vendor/\n");
+        let dep = wt.join("vendor/dep");
+        fs::create_dir_all(&dep).unwrap();
+        fx.git(&dep, &["init", "-q", "-b", "main"]);
+        fs::write(dep.join("f"), "x").unwrap();
+        fx.git(&dep, &["add", "-A"]);
+        fx.git(&dep, &["commit", "-q", "-m", "unpushed"]);
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+
+        let review = r.review(&rq).unwrap();
+        assert!(
+            review
+                .risks
+                .contains(&Risk::NestedRepositories(vec![PathBuf::from("vendor/dep")])),
+            "{:?}",
+            review.risks
+        );
+        assert!(!review.risks.contains(&Risk::IgnoredLooksLikeSecrets));
+        assert!(dep.join("f").exists());
+        assert!(matches!(
+            r.force_remove(&rq, &typed(&review)),
+            Outcome::Removed(_)
+        ));
+        assert!(!wt.exists() && !registered(&fx, &main, &wt));
+    }
+
+    #[test]
+    fn an_ignored_directory_that_was_not_checked_is_named_and_can_still_be_forced() {
+        let fx = Fx::new();
+        let (main, wt) = merged_ignoring(&fx, "build/\n");
+        fs::create_dir_all(wt.join("build")).unwrap();
+        for i in 0..4 {
+            fs::write(wt.join(format!("build/f{i}")), "o\n").unwrap();
+        }
+        let clk = clock();
+        let r = fx.remover(&clk).with_ignored_walk_budget(2);
+        let rq = req(&main, &wt);
+
+        let review = r.review(&rq).unwrap();
+        assert!(
+            review
+                .risks
+                .contains(&Risk::IgnoredNotChecked(vec![PathBuf::from("build/")])),
+            "{:?}",
+            review.risks
+        );
+        assert!(wt.join("build/f0").exists());
+        assert!(matches!(
+            r.force_remove(&rq, &typed(&review)),
+            Outcome::Removed(_)
+        ));
+        assert!(!wt.exists());
+    }
+
+    /// Audit A F4 (M2): the digest must look inside untracked and ignored directories.
+    #[test]
+    fn an_edit_inside_an_untracked_or_ignored_directory_withdraws_the_removal() {
+        let fx = Fx::new();
+        let (main, wt) = merged_ignoring(&fx, "build/\n");
+        fs::create_dir_all(wt.join("scratch")).unwrap();
+        fs::write(wt.join("scratch/a.txt"), "draft\n").unwrap();
+        fs::create_dir_all(wt.join("build")).unwrap();
+        fs::write(wt.join("build/b.txt"), "out\n").unwrap();
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+
+        // Same path list, new content, inside an untracked directory.
+        let confirm = typed(&r.review(&rq).unwrap());
+        fs::write(wt.join("scratch/a.txt"), "a longer second draft\n").unwrap();
+        assert_eq!(
+            r.force_remove(&rq, &confirm),
+            Outcome::Withdrawn(vec![Changed::LocalContent])
+        );
+        assert!(wt.join("scratch/a.txt").exists() && registered(&fx, &main, &wt));
+
+        // The same inside an ignored directory.
+        let confirm = typed(&r.review(&rq).unwrap());
+        fs::write(wt.join("build/b.txt"), "rebuilt, longer output\n").unwrap();
+        assert_eq!(
+            r.force_remove(&rq, &confirm),
+            Outcome::Withdrawn(vec![Changed::LocalContent])
+        );
+        assert!(wt.join("build/b.txt").exists() && registered(&fx, &main, &wt));
+
         let confirm = typed(&r.review(&rq).unwrap());
         assert!(matches!(r.force_remove(&rq, &confirm), Outcome::Removed(_)));
     }

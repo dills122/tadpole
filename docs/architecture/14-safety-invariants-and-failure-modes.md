@@ -74,7 +74,7 @@ One place to check any new behaviour against: if it breaks a rule here, it needs
 - **Durability:** power-loss guarantees rest on `F_FULLFSYNC` and the drive honouring it; no test cuts power [unverified].
 - **Bypass:** launchers that do not put the shim first, aliases, and absolute `git` paths are never intercepted; they show as `Missed` coverage (piece 07).
 - **Clock:** a clock set far wrong at first start can shift the install date; a clock set back never moves it.
-- **Ignored files are deleted by removal** (listed in the preview; only credential-looking names hold removal back); whether other ignored data should block is an open owner policy question.
+- **Ignored files are deleted by removal** (listed in the preview; credential-looking names, a `.git` inside an ignored directory, and anything the bounded walk of ignored directories could not check hold removal back, see [piece 08](08-space-cleanup-removal.md)); whether other ignored data should block is an open owner policy question.
 - **Local snapshots:** "freed X" can differ from space actually returned on a Mac with local snapshots; wording fix pending (owner decision of 2026-12-08, item 8).
 
 ## Not built yet

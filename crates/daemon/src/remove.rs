@@ -57,9 +57,18 @@
 //!   (tracked changes, untracked files, locks); an open file or a working directory is not
 //!   something Git checks.
 //! - Ignored files are deleted. They are listed in the preview and the confirmation is tied
-//!   to that list, but only names that look like secrets ([`ignored_needs_review`]) hold a
-//!   removal back. Whether other ignored data (a local database, say) should block is a
-//!   policy question for the owner.
+//!   to that list. Git collapses an ignored directory to one entry, so [`review_ignored`]
+//!   walks inside each one (bounded, links not followed): a repository or worktree (`.git`),
+//!   a name that looks like a secret ([`ignored_needs_review`]), or anything it could not
+//!   check (too large, unreadable, a link out of the worktree) holds the removal back and
+//!   is named in [`AtRisk::ignored_held`] (audit A F1). Force can still remove it. Other
+//!   ignored data (a local database, say) does not block; whether it should is a policy
+//!   question for the owner.
+//! - Regenerated tool output ([`REGENERATED_NAMES`]: `node_modules`, `target`, `.build`, and
+//!   directories holding a `CACHEDIR.TAG` or `pyvenv.cfg`) is not walked, so a repository
+//!   or a key file placed inside one by hand is not seen. A directory Git does not list at
+//!   all (one whose only content is a `.git` or an unreadable directory) is not walked
+//!   either; Git's own removal then fails on what it cannot read rather than deleting it.
 //! - The default idle detector is strict ([`IdlePolicy::Strict`]): on a stock Mac any
 //!   process libproc will not describe makes the answer unknown, and unknown is never
 //!   ready. [`Settings::idle_policy`] selects the relaxed policy; this module does not.
@@ -89,7 +98,7 @@
 //! A [`Remover`] built with [`Remover::with_clean_settled_exception`] therefore also offers
 //! removal (still preview, then explicit confirmation, then the same recheck) for a worktree
 //! that is **clean**: no staged, unstaged or untracked change, no conflict, submodule,
-//! secret-looking ignored file or commit at risk (a detached HEAD is at risk), not the main
+//! ignored entry held back by [`review_ignored`] or commit at risk (a detached HEAD is at risk), not the main
 //! checkout, not locked. It must also be **idle under the lenient policy**
 //! ([`IdlePolicy::IgnoreUnreadableOtherUidOrSystem`]): nothing changed inside it within
 //! the settle period, and no process that can be described has its working directory or a
@@ -133,6 +142,23 @@ use crate::removal_journal::Entry;
 
 /// How many paths of each kind a preview names. The total is always exact.
 const SHOWN: usize = 50;
+
+/// Most directory entries [`review_ignored`] reads in one worktree, over all its ignored
+/// directories. Past it, what is left is [`Held::TooLarge`]: not checked, so not removed.
+pub(crate) const IGNORED_WALK_BUDGET: usize = 50_000;
+
+/// Deepest directory level [`review_ignored`] goes below an ignored entry. Deeper is
+/// [`Held::TooLarge`].
+const IGNORED_WALK_DEPTH: usize = 32;
+
+/// Ignored directories of regenerated tool output, by name. They are not walked: a package
+/// tree ships `.pem` test certificates and `.env.example` files, and is far larger than the
+/// walk's budget. A tool rebuilds them; nothing in them is the user's only copy.
+const REGENERATED_NAMES: [&str; 3] = ["node_modules", "target", ".build"];
+
+/// Files that mark a directory as regenerated tool output: the Cache Directory Tagging
+/// file (Cargo writes one in `target`) and a Python virtual environment's config.
+const REGENERATED_MARKERS: [&str; 2] = ["CACHEDIR.TAG", "pyvenv.cfg"];
 
 /// Most characters of Git's stderr kept in a failure.
 const DETAIL_MAX: usize = 300;
@@ -230,11 +256,53 @@ pub struct AtRisk {
     /// Ignored entries as Git reports them (an ignored directory is one entry). Removal
     /// deletes these.
     pub ignored: Listing,
+    /// What inside the ignored entries holds the removal back, each named (see
+    /// [`review_ignored`]). Empty when nothing does. Sorted by path.
+    pub ignored_held: Vec<IgnoredHold>,
     pub submodules: Listing,
     /// An unfinished merge, rebase, cherry-pick or conflicted index.
     pub conflicts: bool,
     /// The commit only a detached HEAD holds, if the worktree is detached.
     pub detached_head: Option<CommitId>,
+}
+
+/// Why something among the ignored entries holds a removal back. Normal removal and
+/// cleanup refuse; force names it and can still go ahead after the typed confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Held {
+    /// A `.git` directory or file: another repository, or another worktree, whose commits
+    /// or changes would be deleted with it.
+    Repository,
+    /// A name that looks like a credential (`.env`, a key).
+    LooksLikeSecret,
+    /// More entries, or deeper, than the walk reads ([`IGNORED_WALK_BUDGET`],
+    /// [`IGNORED_WALK_DEPTH`]). Not checked, so not safe.
+    TooLarge,
+    /// An entry that could not be read. Not checked, so not safe.
+    Unreadable,
+    /// A symbolic link to somewhere outside the worktree. Not followed, so not checked.
+    LinkOutside,
+}
+
+/// One ignored path that holds a removal back, and why. The path is relative to the
+/// worktree.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct IgnoredHold {
+    pub path: PathBuf,
+    pub held: Held,
+}
+
+impl std::fmt::Display for IgnoredHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let why = match self.held {
+            Held::Repository => "another repository or worktree; its commits would be deleted",
+            Held::LooksLikeSecret => "looks like a password or key file",
+            Held::TooLarge => "too many files to check, so it was not checked",
+            Held::Unreadable => "could not be read, so it was not checked",
+            Held::LinkOutside => "a link to a place outside the worktree; it was not checked",
+        };
+        write!(f, "{}: {why}", self.path.display())
+    }
 }
 
 /// What the user was shown: a later removal must find the same thing.
@@ -370,6 +438,8 @@ pub struct Remover<'a> {
     /// Offer removal of a clean, settled worktree whose only unknown is an unreadable
     /// process. Off unless the caller asks (single removal does; bulk cleanup does not, it has its own rule above).
     clean_settled_exception: bool,
+    /// [`IGNORED_WALK_BUDGET`]; tests lower it.
+    ignored_walk_budget: usize,
 }
 
 impl<'a> Remover<'a> {
@@ -392,7 +462,16 @@ impl<'a> Remover<'a> {
             clock,
             idle: Box::new(idle::is_idle_with_policy),
             clean_settled_exception: false,
+            ignored_walk_budget: IGNORED_WALK_BUDGET,
         }
+    }
+
+    /// Lowers the ignored-directory walk budget, so a test can reach it with a few files.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_ignored_walk_budget(mut self, budget: usize) -> Self {
+        self.ignored_walk_budget = budget;
+        self
     }
 
     /// Also allows removal of a clean worktree that has settled, when the only thing the
@@ -677,6 +756,11 @@ impl<'a> Remover<'a> {
             Ok(status) => {
                 sort_status(&status, &mut local, &mut g.at_risk, &mut g.ignored_all);
                 g.at_risk.ignored = Listing::from_paths(&g.ignored_all);
+                // Git collapses an ignored directory to one entry; look inside it for a
+                // repository or a secret before anything counts as clear (tenet 3).
+                g.at_risk.ignored_held =
+                    review_ignored(wt, &g.ignored_all, self.ignored_walk_budget);
+                local.ignored = bool_check(!g.at_risk.ignored_held.is_empty());
                 true
             }
             Err(_) => false, // every status-derived field stays Unknown
@@ -883,7 +967,129 @@ fn ignored_needs_review(path: &Path) -> bool {
         || name.starts_with("id_ed25519")
 }
 
-/// Sorts status entries into the local-data checks and the preview lists.
+/// What inside the ignored `entries` (relative to `wt`, as `git status` lists them) holds a
+/// removal back (audit A F1). `git status` collapses an ignored directory to one entry and
+/// plain `git worktree remove` deletes it whole, so each one is walked: links are never
+/// followed, at most `budget` entries are read in all, at most [`IGNORED_WALK_DEPTH`] levels
+/// deep. A `.git` (a repository or another worktree) or a secret-looking name holds the
+/// removal back, and so does anything the walk could not check (tenet 3: unknown is never
+/// yes). Regenerated tool output ([`REGENERATED_NAMES`], [`REGENERATED_MARKERS`]) is not
+/// walked. Sorted by path.
+fn review_ignored(wt: &Path, entries: &[PathBuf], budget: usize) -> Vec<IgnoredHold> {
+    let mut walk = IgnoredWalk {
+        wt,
+        root: wt.canonicalize().ok(),
+        budget,
+        held: Vec::new(),
+    };
+    for entry in entries {
+        if walk.visit(entry, IGNORED_WALK_DEPTH).is_err() {
+            walk.hold(entry, Held::TooLarge);
+        }
+    }
+    walk.held.sort();
+    walk.held
+}
+
+/// The walk ran out of budget or depth below the entry it was on.
+struct OutOfBounds;
+
+struct IgnoredWalk<'a> {
+    wt: &'a Path,
+    /// The worktree's real path, for links. `None` makes every link count as outside.
+    root: Option<PathBuf>,
+    budget: usize,
+    held: Vec<IgnoredHold>,
+}
+
+impl IgnoredWalk<'_> {
+    fn hold(&mut self, path: &Path, held: Held) {
+        self.held.push(IgnoredHold {
+            path: path.to_path_buf(),
+            held,
+        });
+    }
+
+    fn visit(&mut self, rel: &Path, depth: usize) -> Result<(), OutOfBounds> {
+        if ignored_needs_review(rel) {
+            self.hold(rel, Held::LooksLikeSecret);
+            return Ok(());
+        }
+        if rel
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|n| REGENERATED_NAMES.contains(&n))
+        {
+            return Ok(());
+        }
+        let path = self.wt.join(rel);
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            // Gone since Git listed it: nothing there to lose.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => {
+                self.hold(rel, Held::Unreadable);
+                return Ok(());
+            }
+        };
+        let kind = meta.file_type();
+        if kind.is_symlink() {
+            if self.points_outside(&path) {
+                self.hold(rel, Held::LinkOutside);
+            }
+            return Ok(());
+        }
+        if !kind.is_dir() {
+            return Ok(());
+        }
+        match fs::symlink_metadata(path.join(".git")) {
+            Ok(_) => {
+                self.hold(rel, Held::Repository);
+                return Ok(());
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => {
+                self.hold(rel, Held::Unreadable);
+                return Ok(());
+            }
+        }
+        if REGENERATED_MARKERS
+            .iter()
+            .any(|m| fs::symlink_metadata(path.join(m)).is_ok_and(|m| m.is_file()))
+        {
+            return Ok(());
+        }
+        let Ok(children) = fs::read_dir(&path) else {
+            self.hold(rel, Held::Unreadable);
+            return Ok(());
+        };
+        for child in children {
+            let Ok(child) = child else {
+                self.hold(rel, Held::Unreadable);
+                return Ok(());
+            };
+            if self.budget == 0 || depth == 0 {
+                return Err(OutOfBounds);
+            }
+            self.budget -= 1;
+            self.visit(&rel.join(child.file_name()), depth - 1)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the link resolves to somewhere outside the worktree. A link to nothing only
+    /// deletes itself; a link that cannot be resolved counts as outside.
+    fn points_outside(&self, link: &Path) -> bool {
+        match (fs::canonicalize(link), &self.root) {
+            (Ok(target), Some(root)) => !target.starts_with(root),
+            (Err(e), _) if e.kind() == io::ErrorKind::NotFound => false,
+            _ => true,
+        }
+    }
+}
+
+/// Sorts status entries into the local-data checks and the preview lists. `local.ignored`
+/// is set by the caller, after [`review_ignored`].
 fn sort_status(
     status: &Status,
     local: &mut LocalData,
@@ -891,7 +1097,7 @@ fn sort_status(
     ignored_all: &mut Vec<PathBuf>,
 ) {
     let (mut tracked, mut untracked, mut submodules) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut unmerged, mut review_ignored) = (false, false);
+    let mut unmerged = false;
     for entry in &status.entries {
         match entry {
             StatusEntry::Changed {
@@ -907,15 +1113,11 @@ fn sort_status(
                 tracked.push(path.clone());
             }
             StatusEntry::Untracked { path } => untracked.push(path.clone()),
-            StatusEntry::Ignored { path } => {
-                review_ignored |= ignored_needs_review(path);
-                ignored_all.push(path.clone());
-            }
+            StatusEntry::Ignored { path } => ignored_all.push(path.clone()),
         }
     }
     local.tracked_changes = bool_check(!tracked.is_empty());
     local.untracked = bool_check(!untracked.is_empty());
-    local.ignored = bool_check(review_ignored);
     local.submodules = bool_check(!submodules.is_empty());
     local.conflicts = bool_check(unmerged);
     at_risk.tracked_changes = Listing::from_paths(&tracked);
@@ -1213,6 +1415,249 @@ mod tests {
         assert!(!preview.removable());
         assert_eq!(preview.at_risk.ignored.total, 1);
         assert!(wt.join(".env").exists());
+    }
+
+    // ---- inside ignored directories (audit A F1) ---------------------------------
+
+    /// A merged, quiet worktree whose `.gitignore` holds `patterns`: ready to remove until
+    /// something is put inside them.
+    fn merged_ignoring(fx: &Fx, patterns: &str) -> (PathBuf, PathBuf) {
+        let (main, wt) = fx.merged();
+        fx.commit_file(&wt, ".gitignore", patterns);
+        fx.git(&main, &["merge", "-q", "--no-ff", "-m", "merge2", "feat"]);
+        (main, wt)
+    }
+
+    /// A repository at `dir` with one commit that exists nowhere else.
+    fn nested_repository(fx: &Fx, dir: &Path) {
+        fs::create_dir_all(dir).unwrap();
+        fx.git(dir, &["init", "-q", "-b", "main"]);
+        fs::write(dir.join("only-here.txt"), "unpushed work\n").unwrap();
+        fx.git(dir, &["add", "-A"]);
+        fx.git(dir, &["commit", "-q", "-m", "unpushed"]);
+    }
+
+    fn held(p: &Preview) -> Vec<(PathBuf, Held)> {
+        p.at_risk
+            .ignored_held
+            .iter()
+            .map(|h| (h.path.clone(), h.held))
+            .collect()
+    }
+
+    /// The preview refuses with the ignored-data reason, and a confirmation made while the
+    /// worktree was still ready is refused at removal: nothing is deleted.
+    fn assert_held_back(fx: &Fx, main: &Path, wt: &Path, confirm: &Confirmation) -> Preview {
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(main, wt);
+        let preview = r.preview(&rq).unwrap();
+        assert!(
+            preview
+                .classification
+                .reasons
+                .contains(&Reason::LocalData(LocalItem::Ignored)),
+            "{preview:?}"
+        );
+        assert!(!preview.removable());
+        assert_ne!(preview.classification.group, Group::ReadyToRemove);
+        let out = r.remove(&rq, confirm);
+        assert!(
+            not_ready(&out)
+                .reasons
+                .contains(&Reason::LocalData(LocalItem::Ignored)),
+            "{out:?}"
+        );
+        assert!(wt.exists() && registered(fx, main, wt));
+        preview
+    }
+
+    #[test]
+    fn a_repository_inside_an_ignored_directory_holds_removal_back() {
+        let fx = Fx::new();
+        let (main, wt) = merged_ignoring(&fx, "vendor/\n");
+        let clk = clock();
+        let confirm = ready_confirmation(&fx.remover(&clk), &req(&main, &wt));
+        nested_repository(&fx, &wt.join("vendor/dep"));
+
+        let preview = assert_held_back(&fx, &main, &wt, &confirm);
+        assert_eq!(
+            held(&preview),
+            [(PathBuf::from("vendor/dep"), Held::Repository)]
+        );
+        assert_eq!(
+            preview.at_risk.ignored_held[0].to_string(),
+            "vendor/dep: another repository or worktree; its commits would be deleted"
+        );
+        assert!(wt.join("vendor/dep/.git").is_dir());
+        assert!(wt.join("vendor/dep/only-here.txt").exists());
+    }
+
+    #[test]
+    fn another_worktree_inside_an_ignored_directory_holds_removal_back() {
+        let fx = Fx::new();
+        let (main, wt) = merged_ignoring(&fx, ".worktrees/\n");
+        let clk = clock();
+        let confirm = ready_confirmation(&fx.remover(&clk), &req(&main, &wt));
+        let inner = wt.join(".worktrees/other");
+        fx.git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "other",
+                inner.to_str().unwrap(),
+            ],
+        );
+        fs::write(inner.join("README"), "unsaved edit\n").unwrap();
+
+        let preview = assert_held_back(&fx, &main, &wt, &confirm);
+        assert_eq!(
+            held(&preview),
+            [(PathBuf::from(".worktrees/other"), Held::Repository)]
+        );
+        assert_eq!(
+            fs::read_to_string(inner.join("README")).unwrap(),
+            "unsaved edit\n"
+        );
+    }
+
+    #[test]
+    fn a_secret_inside_an_ignored_directory_holds_removal_back() {
+        let fx = Fx::new();
+        let (main, wt) = merged_ignoring(&fx, "local/\n");
+        let clk = clock();
+        let confirm = ready_confirmation(&fx.remover(&clk), &req(&main, &wt));
+        fs::create_dir_all(wt.join("local/conf")).unwrap();
+        fs::write(wt.join("local/conf/.env"), "TOKEN=1\n").unwrap();
+        fs::write(wt.join("local/notes.txt"), "x\n").unwrap();
+
+        let preview = assert_held_back(&fx, &main, &wt, &confirm);
+        assert_eq!(
+            held(&preview),
+            [(PathBuf::from("local/conf/.env"), Held::LooksLikeSecret)]
+        );
+        assert!(wt.join("local/conf/.env").exists());
+    }
+
+    #[test]
+    fn an_ignored_directory_larger_than_the_walk_is_not_checked_and_holds_back() {
+        let fx = Fx::new();
+        let (main, wt) = merged_ignoring(&fx, "build/\n");
+        fs::create_dir_all(wt.join("build/deep")).unwrap();
+        for i in 0..6 {
+            fs::write(wt.join(format!("build/deep/f{i}")), "o\n").unwrap();
+        }
+        let clk = clock();
+        let rq = req(&main, &wt);
+        // Within the budget: ordinary output, nothing holds it back.
+        assert!(held(
+            &fx.remover(&clk)
+                .with_ignored_walk_budget(7)
+                .preview(&rq)
+                .unwrap()
+        )
+        .is_empty());
+
+        // One entry past the budget: not checked, so held back, named at the ignored entry.
+        let small = fx.remover(&clk).with_ignored_walk_budget(6);
+        let confirm = ready_confirmation(&fx.remover(&clk), &rq);
+        let preview = small.preview(&rq).unwrap();
+        assert_eq!(held(&preview), [(PathBuf::from("build/"), Held::TooLarge)]);
+        assert!(!preview.removable());
+        assert!(not_ready(&small.remove(&rq, &confirm))
+            .reasons
+            .contains(&Reason::LocalData(LocalItem::Ignored)));
+        assert!(wt.join("build/deep/f0").exists() && registered(&fx, &main, &wt));
+    }
+
+    #[test]
+    fn an_unreadable_directory_inside_an_ignored_one_holds_removal_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = Fx::new();
+        let (main, wt) = merged_ignoring(&fx, "cache/\n");
+        let clk = clock();
+        let confirm = ready_confirmation(&fx.remover(&clk), &req(&main, &wt));
+        let locked = wt.join("cache/locked");
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(locked.join("f"), "x").unwrap();
+        // Can be entered but not listed.
+        let unlisted = wt.join("cache/unlisted");
+        fs::create_dir_all(&unlisted).unwrap();
+        fs::write(unlisted.join("g"), "x").unwrap();
+        // Git lists `cache/` only when it can see a file in it.
+        fs::write(wt.join("cache/index"), "x").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::set_permissions(&unlisted, fs::Permissions::from_mode(0o311)).unwrap();
+
+        let preview = assert_held_back(&fx, &main, &wt, &confirm);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&unlisted, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            held(&preview),
+            [
+                (PathBuf::from("cache/locked"), Held::Unreadable),
+                (PathBuf::from("cache/unlisted"), Held::Unreadable),
+            ]
+        );
+        assert!(locked.join("f").exists() && unlisted.join("g").exists());
+    }
+
+    #[test]
+    fn a_link_out_of_the_worktree_inside_an_ignored_directory_holds_removal_back() {
+        let fx = Fx::new();
+        let (main, wt) = merged_ignoring(&fx, "local/\n");
+        let clk = clock();
+        let confirm = ready_confirmation(&fx.remover(&clk), &req(&main, &wt));
+        let outside = fx.root.join("elsewhere");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("data"), "kept\n").unwrap();
+        fs::create_dir_all(wt.join("local")).unwrap();
+        std::os::unix::fs::symlink(&outside, wt.join("local/out")).unwrap();
+        // A link that stays inside the worktree, and one to nothing, hold nothing back.
+        std::os::unix::fs::symlink("../README", wt.join("local/in")).unwrap();
+        std::os::unix::fs::symlink("gone", wt.join("local/dangling")).unwrap();
+
+        let preview = assert_held_back(&fx, &main, &wt, &confirm);
+        assert_eq!(
+            held(&preview),
+            [(PathBuf::from("local/out"), Held::LinkOutside)]
+        );
+        assert!(outside.join("data").exists());
+    }
+
+    #[test]
+    fn regenerated_tool_output_is_not_walked_and_removal_goes_ahead() {
+        let fx = Fx::new();
+        let (main, wt) = merged_ignoring(&fx, "node_modules/\ntarget/\n.build/\n.venv/\nbuild/\n");
+        // Package trees ship key-looking and env-looking files, and some keep a `.git`.
+        let pkg = wt.join("node_modules/some-pkg");
+        fs::create_dir_all(pkg.join(".git")).unwrap();
+        fs::write(pkg.join("test.pem"), "fixture\n").unwrap();
+        fs::write(pkg.join(".env.example"), "A=\n").unwrap();
+        fs::create_dir_all(wt.join("target/debug")).unwrap();
+        fs::write(wt.join("target/debug/server.key"), "fixture\n").unwrap();
+        fs::create_dir_all(wt.join(".build/checkouts/dep/.git")).unwrap();
+        fs::write(wt.join(".build/checkouts/dep/.git/HEAD"), "ref: x\n").unwrap();
+        fs::write(wt.join(".build/debug.yaml"), "x\n").unwrap();
+        fs::create_dir_all(wt.join(".venv/lib/certifi")).unwrap();
+        fs::write(wt.join(".venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        fs::write(wt.join(".venv/lib/certifi/cacert.pem"), "bundle\n").unwrap();
+        // Ordinary ignored output is walked and holds nothing.
+        fs::create_dir_all(wt.join("build/out")).unwrap();
+        fs::write(wt.join("build/out/app.js"), "x\n").unwrap();
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+
+        let preview = r.preview(&rq).unwrap();
+        assert!(held(&preview).is_empty(), "{:?}", held(&preview));
+        assert_eq!(preview.classification.group, Group::ReadyToRemove);
+        assert_eq!(preview.at_risk.ignored.total, 5);
+        assert!(matches!(confirm_and_remove(&r, &rq), Outcome::Removed(_)));
+        assert!(!wt.exists() && !registered(&fx, &main, &wt));
     }
 
     #[test]
@@ -1799,6 +2244,66 @@ mod tests {
         fx.git(&main, &["worktree", "unlock", wt.to_str().unwrap()]);
         assert!(!r.preview(&recent(&main, &main)).unwrap().removable());
         assert!(wt.join("x.txt").exists() && registered(&fx, &main, &wt));
+    }
+
+    /// Audit A F4 (M1): each of these drops out of the "clean" list in
+    /// [`Remover::clean_and_settled`] without any other test noticing.
+    #[test]
+    fn ignored_data_submodules_and_unfinished_operations_are_not_clean() {
+        let fx = Fx::new();
+        let (main, wt) = fresh(&fx);
+        fx.commit_file(&wt, ".gitignore", ".env\nvendor/\n");
+        let clk = clock();
+        let rq = recent(&main, &wt);
+        let probe = Probe::unreadable_only();
+        let r = exception(&fx, &clk, &probe);
+        let premise = r.preview(&rq).unwrap();
+        assert!(
+            premise.clean_settled && premise.removable(),
+            "premise: clean is removable: {premise:?}"
+        );
+        assert_ne!(premise.classification.group, Group::ReadyToRemove);
+
+        // A secret-looking ignored file.
+        fs::write(wt.join(".env"), "TOKEN=1\n").unwrap();
+        let p = r.preview(&rq).unwrap();
+        assert!(!p.clean_settled && !p.removable(), "{p:?}");
+        fs::remove_file(wt.join(".env")).unwrap();
+        // A repository inside an ignored directory (audit A F1).
+        nested_repository(&fx, &wt.join("vendor/dep"));
+        let p = r.preview(&rq).unwrap();
+        assert!(!p.clean_settled && !p.removable(), "{p:?}");
+        let confirm = Confirmation::from_preview(&premise).unwrap();
+        assert!(matches!(
+            r.remove(&rq, &confirm),
+            Outcome::Refused(Refused::NotReady(_))
+        ));
+        assert!(wt.join("vendor/dep/only-here.txt").exists() && registered(&fx, &main, &wt));
+        fs::remove_dir_all(wt.join("vendor")).unwrap();
+        assert!(r.preview(&rq).unwrap().removable());
+
+        // A submodule (`.gitmodules` committed, so nothing is untracked).
+        fx.commit_file(
+            &wt,
+            ".gitmodules",
+            "[submodule \"x\"]\n\tpath = x\n\turl = ./x\n",
+        );
+        let p = r.preview(&rq).unwrap();
+        assert!(!p.clean_settled && !p.removable(), "{p:?}");
+        fx.git(&wt, &["rm", "-q", ".gitmodules"]);
+        fx.git(&wt, &["commit", "-q", "-m", "no submodules"]);
+        assert!(r.preview(&rq).unwrap().removable());
+
+        // An unfinished merge: only the state file, the index is clean.
+        let merge_head = fx.git(&wt, &["rev-parse", "--git-path", "MERGE_HEAD"]);
+        let merge_head = wt.join(merge_head);
+        let head = fx.git(&wt, &["rev-parse", "HEAD"]);
+        fs::write(&merge_head, format!("{head}\n")).unwrap();
+        let p = r.preview(&rq).unwrap();
+        assert!(!p.clean_settled && !p.removable(), "{p:?}");
+        fs::remove_file(&merge_head).unwrap();
+        assert!(r.preview(&rq).unwrap().removable());
+        assert!(registered(&fx, &main, &wt));
     }
 
     #[test]
