@@ -16,13 +16,17 @@ import TadpoleSettings
 @MainActor
 final class SparkleUpdateChecker: UpdateChecking {
     private let controller: SPUStandardUpdaterController
+    private let delegate: RelaunchPostponer
     private var started = false
 
     /// Nil unless the bundle is a packaged app with an https update address and a real update key
     /// (`UpdateConfiguration.isUsable`): an unpackaged or placeholder-key build must not start the client.
-    init?(bundle: Bundle = .main) {
+    init?(bundle: Bundle = .main, workGuard: WorkGuard = .shared) {
         guard UpdateConfiguration.isUsable(info: bundle.infoDictionary, isPackagedApp: bundle.bundleURL.pathExtension == "app") else { return nil }
-        controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
+        // The delegate holds an update's relaunch back while a setup or a removal runs (audit F4). Sparkle keeps only a weak
+        // reference to it, so this object owns it.
+        delegate = RelaunchPostponer(gate: RelaunchGate(workGuard: workGuard))
+        controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: delegate, userDriverDelegate: nil)
         // A person who turned the daily check on earlier keeps it: the client must run for its schedule to fire.
         if controller.updater.automaticallyChecksForUpdates { start() }
     }
@@ -45,4 +49,24 @@ final class SparkleUpdateChecker: UpdateChecking {
         started = true
         controller.startUpdater()
     }
+}
+
+/// Sparkle's "may I relaunch now?" question, answered by the `RelaunchGate`: not while a setup or a removal is running. The
+/// relaunch would replace the app bundle that the running setup program is copied from, and end the app before the person
+/// sees how a removal ended. [unverified on a real Mac: that Sparkle waits for the block and then relaunches normally]
+@MainActor
+private final class RelaunchPostponer: NSObject, SPUUpdaterDelegate {
+    private let gate: RelaunchGate
+
+    init(gate: RelaunchGate) {
+        self.gate = gate
+        super.init()
+    }
+
+    func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
+        gate.postpone(until: installHandler)
+    }
+
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater) { gate.cancel() }
+    func updater(_ updater: SPUUpdater, didAbortWithError error: Error) { gate.cancel() }
 }

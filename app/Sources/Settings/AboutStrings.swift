@@ -10,7 +10,7 @@ public enum AboutStrings: String, CaseIterable, Sendable {
     case installedLine = "The programs Tadpole set up on this Mac are version {version}."
     case licenseLine = "Free and open source under the Apache License 2.0."
     case updateTitle = "Updates"
-    case updateNote = "Tadpole never checks for updates by itself unless you turn the daily check on. When it checks, it asks tadpole.shrimpworks.dev for the list of versions. Like any web request, that shows your internet address to that site. Tadpole sends the app's name and version, no system profile and nothing about your repositories. It installs nothing until you choose Install Update."
+    case updateNote = "Tadpole never checks for updates by itself unless you turn the daily check on. When it checks, it asks tadpole.shrimpworks.dev for the list of versions. Like any web request, that shows your internet address to that site. The request carries the app's name and version and the ordinary headers any web request carries; it carries no system profile and nothing about your repositories. It installs nothing until you choose Install Update."
     case dailyCheck = "Check for updates once a day"
     case dailyCheckHelp = "Off until you turn it on. When on, Tadpole asks tadpole.shrimpworks.dev once a day whether a newer version exists. It never installs anything by itself."
     case checkNow = "Check now"
