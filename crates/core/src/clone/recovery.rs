@@ -2358,6 +2358,173 @@ mod tests {
         );
     }
 
+    // Ownership and readability proofs (#572)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn an_operation_of_another_users_live_process_is_left_alone() {
+        // Process 1 always exists and belongs to root: `kill(1, 0)` answers EPERM
+        // for a normal user. EPERM means "alive, somebody else's", never dead.
+        let fx = Fx::new("s8-eperm");
+        let ctx = Ctx::of(&fx);
+        let op = fake_op(&ctx, &format!("1-{:x}-0", now_nanos()));
+        assert_eq!(owner_of(&op), Owner::Alive);
+        let b = ctx.backend(Publication::InPlace);
+        let before = (ctx.journal_lines(), ctx.records());
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        assert_eq!(
+            r.handled,
+            vec![Handled {
+                op_id: op.clone(),
+                action: Action::LeftPending(Pending::OwnerRunning)
+            }]
+        );
+        assert_eq!(r.report.needs_attention, vec![op]);
+        assert_eq!((ctx.journal_lines(), ctx.records()), before);
+    }
+
+    #[test]
+    fn a_finish_never_preceded_by_a_finished_register_is_not_closed() {
+        // The journal-only close (#511) needs `register` done. Here the finish
+        // body ran and the marker is on disk, but the journal has no `register`
+        // line at all: nothing proves the worktree was ever registered.
+        let fx = Fx::new("s8-finish-noregister");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "finish", "between", Publication::InPlace);
+        let b = ctx.backend(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let journal = ctx.common().join("tadpole/journal.log");
+        let text = fs::read_to_string(&journal).unwrap();
+        let cut = text.trim_end_matches('\n').rfind('\n').unwrap() + 1;
+        let register = format!("{op}\tregister\t");
+        let kept: String = text[..cut]
+            .lines()
+            .filter(|l| !l.starts_with(&register))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_ne!(kept, text[..cut], "the journal had register lines");
+        fs::write(&journal, &kept).unwrap();
+        assert_eq!(
+            last_entry(&ctx, &op),
+            ("finish".to_owned(), JournalState::Intent)
+        );
+        assert!(ctx.records().is_empty(), "the record is gone");
+        let before = ctx.journal_lines();
+
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        assert!(
+            r.handled.iter().all(|h| h.op_id != op),
+            "nothing is decided about it: {r:?}"
+        );
+        assert!(!r.report.completed.contains(&op), "{r:?}");
+        assert_eq!(ctx.journal_lines(), before, "the journal is not closed");
+    }
+
+    /// Makes a directory unreadable until dropped.
+    struct Unreadable(PathBuf);
+    impl Unreadable {
+        fn new(dir: PathBuf) -> Unreadable {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+            Unreadable(dir)
+        }
+    }
+    impl Drop for Unreadable {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    #[test]
+    fn an_unreadable_operation_records_folder_stops_recovery_and_hides_nothing() {
+        // The same journal-only finish as above, with `register` done: recovery
+        // would close it. With `ops/` unreadable it must not judge anything.
+        let fx = Fx::new("s8-ops-unreadable");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "finish", "between", Publication::InPlace);
+        let b = ctx.backend(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let journal = ctx.common().join("tadpole/journal.log");
+        let text = fs::read_to_string(&journal).unwrap();
+        let cut = text.trim_end_matches('\n').rfind('\n').unwrap() + 1;
+        fs::write(&journal, &text[..cut]).unwrap();
+        // A record of a live operation stays in `ops/`, so the folder is not empty.
+        let mut sleeper = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let live = fake_op(&ctx, &format!("{:x}-{:x}-0", sleeper.id(), now_nanos()));
+        let before = ctx.journal_lines();
+        let ops = ctx.common().join("tadpole/ops");
+        {
+            let _guard = Unreadable::new(ops.clone());
+            if fs::read_dir(&ops).is_ok() {
+                // Running as root: permissions do not apply, nothing to test.
+                let _ = sleeper.kill();
+                let _ = sleeper.wait();
+                return;
+            }
+            assert!(scan_op_records(&ctx.common()).has_unknown());
+            let j = FileJournal::at(journal.clone());
+            assert!(
+                matches!(j.entries(), Err(BackendError::Journal(_))),
+                "an unreadable folder is not an empty one"
+            );
+            assert!(matches!(
+                b.recover_repo(&ctx.repo()),
+                Err(BackendError::Journal(_))
+            ));
+            assert_eq!(ctx.journal_lines(), before, "nothing was closed");
+        }
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        assert!(r.report.completed.contains(&op), "{r:?}");
+        assert!(r.report.needs_attention.contains(&live), "{r:?}");
+    }
+
+    #[test]
+    fn an_index_staged_while_recovery_builds_its_own_is_kept() {
+        // Someone stages between recovery's "no index yet" check and its
+        // exclusive link: their index wins and recovery stops.
+        let fx = Fx::new("s8-index-race");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
+        let op = last_op(&ctx, &ctx.backend(Publication::InPlace));
+        let admin = git_dir_of(&ctx.wt("killed")).unwrap();
+        assert!(!admin.join("index").exists(), "no index before recovery");
+        // A Git that, right after recovery's `read-tree` into its private
+        // index, does what a client's `git add` would: a real index, with one
+        // more staged file, at the real name.
+        let wrapper = ctx.root.join("git-then-stage");
+        fs::write(
+            &wrapper,
+            "#!/bin/sh\n/usr/bin/git \"$@\"\nrc=$?\n\
+             case \"$GIT_INDEX_FILE\" in *index.tadpole-*)\n\
+             d=\"${GIT_INDEX_FILE%/*}\"\n\
+             blob=$(printf 'theirs\\n' | /usr/bin/git hash-object -w --stdin)\n\
+             cp \"$GIT_INDEX_FILE\" \"$d/index.theirs\"\n\
+             GIT_INDEX_FILE=\"$d/index.theirs\" /usr/bin/git update-index --add \
+             --cacheinfo \"100644,$blob,staged.txt\"\n\
+             mv \"$d/index.theirs\" \"$d/index\";;\nesac\nexit $rc\n",
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let git = ctx.git().program(&wrapper);
+        let b = CloneBackend::new(Arc::new(PathRepoResolver::with_git(git.clone())))
+            .with_git(git)
+            .with_publication(Publication::InPlace);
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        assert_eq!(reported(&r, &op), Reason::StagedChange, "{r:?}");
+        let staged = ctx.g(
+            &ctx.wt("killed"),
+            &["ls-files", "--stage", "--", "staged.txt"],
+        );
+        assert!(staged.contains("staged.txt"), "their index is kept");
+        assert_eq!(ctx.records(), vec![op.to_string()], "record kept");
+    }
+
     // -----------------------------------------------------------------------
     // A leftover re-share record (the lane is retired): reported, never settled
     // -----------------------------------------------------------------------
@@ -2460,6 +2627,61 @@ mod tests {
         assert_eq!(reported(&r, &op), Reason::UnreadableRecord);
         assert_eq!(fs::read(&victim).unwrap(), b"not yours");
         assert_eq!(fs::read(swap.join("0")).unwrap(), b"not yours");
+    }
+
+    /// A dead owner's `create` record whose staging folder is not the one
+    /// creation makes: recovery reports it and deletes nothing (#571).
+    fn a_create_record_naming(ctx: &Ctx, serial: u32, staging: impl Fn(&OpId) -> PathBuf) {
+        let common = ctx.common();
+        crate::clone::journal::ensure_state_dirs(&common).unwrap();
+        // This process, not running it: a dead owner.
+        let op = OpId::new(format!("{:x}-{serial}-2", std::process::id()));
+        assert_eq!(owner_of(&op), Owner::Dead);
+        let stage = staging(&op);
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("work.txt"), b"someone's work").unwrap();
+        write_op_record(
+            &common,
+            &op,
+            &ctx.wt("never"),
+            &stage,
+            "create",
+            &[Path::new("README")],
+            None,
+        )
+        .unwrap();
+        let r = ctx
+            .backend(Publication::InPlace)
+            .recover_repo(&ctx.repo())
+            .unwrap();
+        assert_eq!(reported(&r, &op), Reason::UnreadableRecord, "{r:?}");
+        assert!(r.report.needs_attention.contains(&op), "{r:?}");
+        assert_eq!(
+            fs::read(stage.join("work.txt")).unwrap(),
+            b"someone's work",
+            "{} was deleted",
+            stage.display()
+        );
+    }
+
+    #[test]
+    fn a_create_record_whose_staging_folder_has_another_name_deletes_nothing() {
+        let fx = Fx::new("s8-stage-name");
+        let ctx = Ctx::of(&fx);
+        // Beside the final path, but not named for the operation.
+        a_create_record_naming(&ctx, 1, |_| ctx.wt("someone-elses-work"));
+    }
+
+    #[test]
+    fn a_create_record_whose_staging_folder_is_elsewhere_deletes_nothing() {
+        let fx = Fx::new("s8-stage-place");
+        let ctx = Ctx::of(&fx);
+        // Named for the operation, but not beside the final path.
+        a_create_record_naming(&ctx, 2, |op| {
+            ctx.root
+                .join("elsewhere")
+                .join(format!(".tadpole-stage-{op}"))
+        });
     }
 
     #[test]

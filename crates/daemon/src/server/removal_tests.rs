@@ -623,6 +623,104 @@ fn destructive_calls_need_the_review_the_user_was_shown() {
     assert!(dirty.join("notes.txt").is_file());
 }
 
+/// Invariant 10 (#570): a kept review is used up by the call that goes ahead with it, and a
+/// new dry run replaces the old one. Each case changes the worktree so the first call does
+/// not delete, then puts it back exactly as reviewed: only the use-up rule stops a second
+/// call from deleting on the old review.
+#[test]
+fn a_kept_review_authorises_one_call_only() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    std::fs::write(main.join(".git/info/exclude"), "*.log\n").unwrap();
+    let forced = sb.root.join("wts/forced");
+    let bulk = sb.root.join("wts/bulk");
+    let swapped = sb.root.join("wts/swapped");
+    sb.dirty(&main, &forced, "forced");
+    sb.merged(&main, &bulk, "bulk");
+    sb.merged(&main, &swapped, "swapped");
+    let server = sb.server();
+    let (_repo, ids) = enroll(&server, &main);
+
+    // Force: the review is used up by a call that was withdrawn.
+    ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&forced], "dry_run": true}),
+    );
+    std::fs::write(forced.join("more.txt"), "new\n").unwrap();
+    let w = ok(
+        &server,
+        "worktrees.forceRemove",
+        json!({"worktree_id": ids[&forced], "confirm_path": forced.to_str().unwrap()}),
+    );
+    assert_eq!(w["result"]["reason"], "changed", "{w}");
+    std::fs::remove_file(forced.join("more.txt")).unwrap();
+    let again = ok(
+        &server,
+        "worktrees.forceRemove",
+        json!({"worktree_id": ids[&forced], "confirm_path": forced.to_str().unwrap()}),
+    );
+    assert_eq!(
+        (
+            again["result"]["status"].as_str(),
+            again["result"]["reason"].as_str()
+        ),
+        (Some("skipped"), Some("changed")),
+        "{again}"
+    );
+    assert!(forced.join("notes.txt").is_file());
+
+    // Cleanup: the offer is used up by a call that was withdrawn.
+    ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": [ids[&bulk]], "dry_run": true}),
+    );
+    std::fs::write(bulk.join("later.log"), "new\n").unwrap();
+    let r = ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": [ids[&bulk]]}),
+    );
+    assert_eq!(r["skipped"][0]["reason"], "changed", "{r}");
+    std::fs::remove_file(bulk.join("later.log")).unwrap();
+    let r = ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": [ids[&bulk]]}),
+    );
+    assert_eq!(r["removed"], json!([]), "{r}");
+    assert_eq!(r["skipped"][0]["reason"], "changed", "{r}");
+    assert!(bulk.is_dir());
+
+    // A dry run replaces the older review: one that found the worktree removable, then one
+    // that found only force would do. The first confirmation is gone.
+    ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&swapped], "dry_run": true}),
+    );
+    std::fs::write(swapped.join("scratch.txt"), "mine\n").unwrap();
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&swapped], "dry_run": true}),
+    );
+    assert_eq!(p["preview"]["local_data"]["untracked_files"], 1, "{p}");
+    std::fs::remove_file(swapped.join("scratch.txt")).unwrap();
+    assert_eq!(
+        err_kind(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": ids[&swapped]})
+        ),
+        "changed"
+    );
+    assert!(swapped.join("swapped.txt").is_file());
+    let (listed, _) = sb.git_state(&main);
+    assert_eq!(listed.len(), 4, "nothing was removed: {listed:?}");
+}
+
 // ---- force removal ----------------------------------------------------------
 
 #[test]

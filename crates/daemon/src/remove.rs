@@ -478,6 +478,15 @@ impl<'a> Remover<'a> {
         }
     }
 
+    /// Runs Git through another program (a wrapper script that fails one command), so a
+    /// test can make local data unreadable.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_git_program(mut self, program: &Path) -> Self {
+        self.git = self.git.program(program);
+        self
+    }
+
     /// Lowers the ignored-directory walk budget, so a test can reach it with a few files.
     #[cfg(test)]
     #[must_use]
@@ -1438,6 +1447,124 @@ mod tests {
         assert!(wt.join("scratch.txt").exists());
     }
 
+    // ---- local data that cannot be read (#568) -----------------------------------
+
+    /// A Git that runs `/usr/bin/git`, except for the `sh` `case` `arms` matched against
+    /// ` <args> ` first.
+    fn git_wrapper(fx: &Fx, arms: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = fx.root.join("git-wrapper");
+        fs::write(
+            &p,
+            format!("#!/bin/sh\ncase \" $* \" in\n{arms}\nesac\nexec /usr/bin/git \"$@\"\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    /// Previews and removes with `r` and a confirmation made while the worktree was
+    /// ready: both refuse with every `unknown` reason, and nothing is deleted.
+    fn assert_unknown_refuses(
+        fx: &Fx,
+        r: &Remover<'_>,
+        main: &Path,
+        wt: &Path,
+        confirm: &Confirmation,
+        unknown: &[LocalItem],
+    ) {
+        let rq = req(main, wt);
+        let preview = r.preview(&rq).unwrap();
+        for item in unknown {
+            assert!(
+                preview
+                    .classification
+                    .reasons
+                    .contains(&Reason::LocalDataUnknown(*item)),
+                "{item:?}: {preview:?}"
+            );
+        }
+        assert!(!preview.removable());
+        assert_ne!(preview.classification.group, Group::ReadyToRemove);
+        let out = r.remove(&rq, confirm);
+        for item in unknown {
+            assert!(
+                not_ready(&out)
+                    .reasons
+                    .contains(&Reason::LocalDataUnknown(*item)),
+                "{item:?}: {out:?}"
+            );
+        }
+        // Restore anything the wrapper did before looking.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(wt, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(wt.join("feature.txt").exists() && registered(fx, main, wt));
+    }
+
+    #[test]
+    fn a_git_status_that_fails_leaves_local_data_unknown_and_refuses() {
+        let fx = Fx::new();
+        let (main, wt) = fx.merged();
+        let clk = clock();
+        let confirm = ready_confirmation(&fx.remover(&clk), &req(&main, &wt));
+        let git = git_wrapper(
+            &fx,
+            "*\" status \"*) echo 'fatal: index unreadable' >&2; exit 128;;",
+        );
+        let r = fx.remover(&clk).with_git_program(&git);
+        assert_unknown_refuses(
+            &fx,
+            &r,
+            &main,
+            &wt,
+            &confirm,
+            &[
+                LocalItem::TrackedChanges,
+                LocalItem::Untracked,
+                LocalItem::Ignored,
+                LocalItem::Submodules,
+                LocalItem::Conflicts,
+            ],
+        );
+    }
+
+    #[test]
+    fn a_gitmodules_that_cannot_be_checked_leaves_submodules_unknown_and_refuses() {
+        let fx = Fx::new();
+        let (main, wt) = fx.merged();
+        let clk = clock();
+        let confirm = ready_confirmation(&fx.remover(&clk), &req(&main, &wt));
+        // `git status` reads fine, then the worktree folder can no longer be searched, so
+        // the `.gitmodules` look fails with EACCES, not NotFound.
+        struct Searchable(PathBuf);
+        impl Drop for Searchable {
+            fn drop(&mut self) {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        let _restore = Searchable(wt.clone());
+        let git = git_wrapper(
+            &fx,
+            "*\" status \"*) /usr/bin/git \"$@\"; rc=$?; chmod 600 .; exit $rc;;",
+        );
+        let r = fx.remover(&clk).with_git_program(&git);
+        assert_unknown_refuses(&fx, &r, &main, &wt, &confirm, &[LocalItem::Submodules]);
+    }
+
+    #[test]
+    fn an_unfinished_operation_probe_that_fails_leaves_conflicts_unknown_and_refuses() {
+        let fx = Fx::new();
+        let (main, wt) = fx.merged();
+        let clk = clock();
+        let confirm = ready_confirmation(&fx.remover(&clk), &req(&main, &wt));
+        let git = git_wrapper(&fx, "*\" --git-path \"*) exit 128;;");
+        let r = fx.remover(&clk).with_git_program(&git);
+        assert_unknown_refuses(&fx, &r, &main, &wt, &confirm, &[LocalItem::Conflicts]);
+    }
+
     #[test]
     fn a_secret_looking_ignored_file_holds_removal_back() {
         let fx = Fx::new();
@@ -1580,6 +1707,52 @@ mod tests {
             [(PathBuf::from("local/conf/.env"), Held::LooksLikeSecret)]
         );
         assert!(wt.join("local/conf/.env").exists());
+    }
+
+    #[test]
+    fn every_secret_looking_name_holds_removal_back_at_the_top_and_inside_a_folder() {
+        // The owner's list (#538, #569). Each name once as a top-level ignored file and
+        // once inside an ignored folder.
+        for name in [
+            ".env",
+            ".env.local",
+            "server.pem",
+            "tls.key",
+            "id_rsa",
+            "id_rsa.pub",
+            "id_ed25519",
+            "id_ed25519.pub",
+        ] {
+            let fx = Fx::new();
+            let (main, wt) = merged_ignoring(&fx, &format!("/{name}\nlocal/\n"));
+            let clk = clock();
+            let confirm = ready_confirmation(&fx.remover(&clk), &req(&main, &wt));
+            fs::create_dir_all(wt.join("local")).unwrap();
+            fs::write(wt.join(name), "SECRET=1\n").unwrap();
+            fs::write(wt.join("local").join(name), "SECRET=1\n").unwrap();
+
+            let preview = assert_held_back(&fx, &main, &wt, &confirm);
+            let mut want = vec![
+                (PathBuf::from(name), Held::LooksLikeSecret),
+                (Path::new("local").join(name), Held::LooksLikeSecret),
+            ];
+            want.sort();
+            assert_eq!(held(&preview), want, "{name}");
+            assert!(wt.join(name).exists() && wt.join("local").join(name).exists());
+        }
+    }
+
+    #[test]
+    fn an_ordinary_ignored_name_does_not_look_like_a_secret() {
+        let fx = Fx::new();
+        let (main, wt) = merged_ignoring(&fx, "/notes.txt\nlocal/\n");
+        fs::create_dir_all(wt.join("local")).unwrap();
+        fs::write(wt.join("notes.txt"), "x\n").unwrap();
+        fs::write(wt.join("local/notes.txt"), "x\n").unwrap();
+        let clk = clock();
+        let preview = fx.remover(&clk).preview(&req(&main, &wt)).unwrap();
+        assert!(held(&preview).is_empty(), "{:?}", held(&preview));
+        assert_eq!(preview.classification.group, Group::ReadyToRemove);
     }
 
     #[test]
