@@ -22,6 +22,8 @@ struct Fake {
     proc_paths: HashMap<u32, PathRead>,
     login: PathRead,
     interactive: PathRead,
+    /// How many times a bundle id was asked for.
+    plist_reads: std::cell::Cell<usize>,
 }
 
 fn entries(list: &[&str]) -> PathRead {
@@ -39,6 +41,7 @@ impl Fake {
             proc_paths: HashMap::new(),
             login: entries(&["/usr/bin", "/bin"]),
             interactive: entries(&["/usr/bin", "/bin"]),
+            plist_reads: std::cell::Cell::new(0),
         };
         f.files.insert("/usr/bin/git".into());
         f.files.insert(format!("{SHIM}/git").into());
@@ -84,6 +87,7 @@ impl Host for Fake {
         self.apps.iter().map(|(p, _)| p.clone()).collect()
     }
     fn bundle_id(&self, app: &Path) -> Option<String> {
+        self.plist_reads.set(self.plist_reads.get() + 1);
         self.apps.iter().find(|(p, _)| p == app)?.1.clone()
     }
     fn lookup_dirs(&self) -> Vec<PathBuf> {
@@ -806,4 +810,42 @@ fn hiding_changes_only_the_launchers_and_a_status_without_them_is_unchanged() {
     assert!(got["launchers"].as_array().unwrap().is_empty());
     let none = json!({"counts": {}});
     assert_eq!(hide_not_installed(&none, &Fake::new()), none);
+}
+
+// --- plists are read lazily and once -----------------------------------------------------------
+
+#[test]
+fn no_plist_is_read_until_something_needs_one_and_none_twice() {
+    let f = mac();
+    let apps = f.apps.len();
+    let mut scan = Scan::installed_only(&f);
+    assert_eq!(f.plist_reads.get(), 0, "building the scan reads no plist");
+    for e in CATALOG {
+        scan.row(e, None, false);
+    }
+    assert!(
+        f.plist_reads.get() <= apps,
+        "{} reads for {apps} apps",
+        f.plist_reads.get()
+    );
+}
+
+#[test]
+fn an_app_found_by_its_folder_name_needs_no_plist() {
+    let f = Fake::new().app(
+        "/Applications/Cursor.app",
+        Some("com.todesktop.230313mzl4w4u92"),
+    );
+    let scan = Scan::installed_only(&f);
+    assert!(scan.detect(catalog::find("cursor").unwrap()).installed());
+    assert_eq!(f.plist_reads.get(), 0);
+}
+
+#[test]
+fn a_catalog_row_with_no_bundle_id_reads_no_plist() {
+    let f = mac();
+    let scan = Scan::installed_only(&f);
+    scan.detect(catalog::find("claude_cli").unwrap());
+    scan.detect(catalog::find("plain_terminal").unwrap());
+    assert_eq!(f.plist_reads.get(), 0);
 }

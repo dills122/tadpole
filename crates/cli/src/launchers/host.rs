@@ -53,6 +53,8 @@ const SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
 /// What is read from a tool's output, at most.
 const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
+/// How much of an `Info.plist` is read.
+const MAX_PLIST: u64 = 1024 * 1024;
 const MARK_OPEN: &str = "TADPOLEPATH<";
 
 impl Host for RealHost {
@@ -87,8 +89,20 @@ impl Host for RealHost {
 
     fn bundle_id(&self, app: &Path) -> Option<String> {
         let plist = app.join("Contents/Info.plist");
-        // Not Spotlight: `mdls` answered `(null)` for an installed app. `plutil` reads either
-        // plist form.
+        // Not Spotlight: `mdls` answered `(null)` for an installed app. Most Info.plist files are
+        // XML and are read directly; a binary one is handed to `plutil`, which reads either.
+        let mut head = Vec::new();
+        std::fs::File::open(&plist)
+            .ok()?
+            .take(MAX_PLIST)
+            .read_to_end(&mut head)
+            .ok()?;
+        if let Some(id) = bundle_id_from_xml(&String::from_utf8_lossy(&head)) {
+            return Some(id);
+        }
+        if head.starts_with(b"<") {
+            return None;
+        }
         let out = capture(
             "/usr/bin/plutil",
             &[
@@ -217,26 +231,48 @@ fn capture_path(program: &Path, args: &[&std::ffi::OsStr], timeout: Duration) ->
         .spawn()
         .ok()?;
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    // The reader ends only when every holder of the pipe has closed it, and a shell's rc file
+    // may leave a background job that holds it. So the answer comes back over a channel and is
+    // waited for only until the deadline; a reader left behind ends with the process.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout.by_ref().take(MAX_OUTPUT).read_to_end(&mut buf);
-        buf
+        let _ = tx.send(buf);
     });
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
+            Ok(Some(s)) => break s,
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break None;
+                return None;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            Err(_) => break None,
+            Err(_) => return None,
         }
     };
-    let out = reader.join().ok()?;
-    status.filter(|s| s.success()).map(|_| out)
+    if !status.success() {
+        return None;
+    }
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()
+}
+
+/// `CFBundleIdentifier` from an XML property list: the `<string>` right after its `<key>`.
+pub fn bundle_id_from_xml(text: &str) -> Option<String> {
+    const KEY: &str = "<key>CFBundleIdentifier</key>";
+    let after = &text[text.find(KEY)? + KEY.len()..];
+    let start = after.find("<string>")?;
+    // The value must sit next to its key: no other tag in between.
+    if after[..start].contains('<') {
+        return None;
+    }
+    let start = start + "<string>".len();
+    let end = after[start..].find("</string>")? + start;
+    let id = after[start..end].trim();
+    (!id.is_empty()).then(|| id.to_owned())
 }
 
 /// `ps -axo pid=,comm=` rows: a process id, then the executable's path (which may hold spaces).
@@ -297,4 +333,62 @@ fn split_path(value: &str) -> Vec<String> {
         .filter(|e| !e.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_background_job_that_keeps_the_pipe_open_does_not_hang_the_read() {
+        // The shell exits at once; the orphan `sleep` still holds standard output. The answer is
+        // "nothing", reached without waiting for the orphan (it ends on its own a few seconds on).
+        let got = capture_path(
+            Path::new("/bin/sh"),
+            &["-c".as_ref(), "(sleep 5 &) ; echo hi".as_ref()],
+            Duration::from_millis(300),
+        );
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn a_plain_answer_is_returned_and_a_failing_program_is_none() {
+        let ok = capture_path(
+            Path::new("/bin/sh"),
+            &["-c".as_ref(), "printf abc".as_ref()],
+            Duration::from_secs(10),
+        );
+        assert_eq!(ok.as_deref(), Some(&b"abc"[..]));
+        let bad = capture_path(
+            Path::new("/bin/sh"),
+            &["-c".as_ref(), "printf abc; exit 3".as_ref()],
+            Duration::from_secs(10),
+        );
+        assert_eq!(bad, None);
+    }
+
+    #[test]
+    fn the_bundle_id_is_the_string_next_to_its_key() {
+        let plist = "<?xml version=\"1.0\"?>\n<plist><dict>\n<key>CFBundleName</key>\n<string>Claude</string>\n\
+<key>CFBundleIdentifier</key>\n\t<string>com.anthropic.claudefordesktop</string>\n</dict></plist>";
+        assert_eq!(
+            bundle_id_from_xml(plist).as_deref(),
+            Some("com.anthropic.claudefordesktop")
+        );
+        assert_eq!(
+            bundle_id_from_xml("<key>CFBundleName</key><string>x</string>"),
+            None
+        );
+        // A key whose value is not a string next to it is not read from a later key's value.
+        assert_eq!(
+            bundle_id_from_xml(
+                "<key>CFBundleIdentifier</key><array/><key>Other</key><string>no</string>"
+            ),
+            None
+        );
+        assert_eq!(
+            bundle_id_from_xml("<key>CFBundleIdentifier</key><string> </string>"),
+            None
+        );
+    }
 }

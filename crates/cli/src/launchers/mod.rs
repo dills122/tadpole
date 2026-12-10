@@ -172,7 +172,8 @@ fn app_name(app: &Path) -> String {
 /// What `list` and `verify` look at, read once.
 pub struct Scan<'a> {
     host: &'a dyn Host,
-    apps: Vec<(PathBuf, Option<String>)>,
+    /// Each app folder and its bundle id, read the first time something needs it.
+    apps: Vec<(PathBuf, std::cell::OnceCell<Option<String>>)>,
     procs: Option<Vec<Proc>>,
     shim_dir: PathBuf,
     login: PathRead,
@@ -195,10 +196,7 @@ impl<'a> Scan<'a> {
         let apps = host
             .app_bundles()
             .into_iter()
-            .map(|p| {
-                let id = host.bundle_id(&p);
-                (p, id)
-            })
+            .map(|p| (p, std::cell::OnceCell::new()))
             .collect();
         Scan {
             host,
@@ -244,16 +242,28 @@ impl<'a> Scan<'a> {
         self.reach(&self.login)
     }
 
+    /// The bundle id of an app, read once and only when asked.
+    fn bundle_id<'s>(
+        &'s self,
+        path: &Path,
+        slot: &'s std::cell::OnceCell<Option<String>>,
+    ) -> Option<&'s str> {
+        slot.get_or_init(|| self.host.bundle_id(path)).as_deref()
+    }
+
     fn matching_apps<'s>(&'s self, entry: &Entry) -> impl Iterator<Item = &'s PathBuf> + 's {
         let entry = *entry;
-        self.apps.iter().filter_map(move |(path, id)| {
-            let by_id = id
-                .as_deref()
-                .is_some_and(|id| catalog::bundle_matches(&entry, id));
+        self.apps.iter().filter_map(move |(path, slot)| {
             let by_name = path
                 .file_name()
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| entry.app_names.contains(&n));
+            // The name is free to check; the plist is read only when the name did not settle it.
+            let by_id = !by_name
+                && !entry.bundle_ids.is_empty()
+                && self
+                    .bundle_id(path, slot)
+                    .is_some_and(|id| catalog::bundle_matches(&entry, id));
             (by_id || by_name).then_some(path)
         })
     }
@@ -275,9 +285,10 @@ impl<'a> Scan<'a> {
             return Install::Found { app, command };
         }
         if let Some((bundle_id, inner)) = entry.bundled_cli {
-            let inside = self.apps.iter().find_map(|(path, id)| {
-                (id.as_deref() == Some(bundle_id) && self.host.is_file(&path.join(inner)))
-                    .then(|| path.clone())
+            let inside = self.apps.iter().find_map(|(path, slot)| {
+                (self.bundle_id(path, slot) == Some(bundle_id)
+                    && self.host.is_file(&path.join(inner)))
+                .then(|| path.clone())
             });
             if let Some(app) = inside {
                 return Install::InsideApp(app);
