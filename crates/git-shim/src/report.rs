@@ -111,6 +111,7 @@ fn why_text(why: &str) -> &str {
     match why {
         "not_enrolled" => "this repository is not enrolled",
         "paused" => "this repository is paused",
+        "message_locale" => "the message locale may not be English, git words its own lines",
         "not_utf8" => "an argument is not UTF-8",
         "path_form" => "the path form is left to git",
         "repo_unreadable" => "the repository could not be read",

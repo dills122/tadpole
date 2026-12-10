@@ -36,6 +36,9 @@
 //! yes. Passed through, nothing changed:
 //!
 //! - no marker, `paused`, or a marker that is not exactly as above;
+//! - a message locale that may not be English (see [`messages_in_english`]):
+//!   the shim prints Git's lines in English only, so a translated Git words
+//!   them itself (audit C F12, tenet 1);
 //! - a bare repository, a repository Git cannot read, a commit-ish that does
 //!   not name a commit, a path with `.`/`..` components or a trailing `/`,
 //!   arguments that are not UTF-8;
@@ -355,6 +358,9 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
         Marker::Enabled => {}
         Marker::Paused => return rec.decline("paused"),
         Marker::Off => return rec.decline("not_enrolled"),
+    }
+    if !messages_in_english(&|name| std::env::var_os(name)) {
+        return rec.decline("message_locale");
     }
     if ctx.cancel.load(std::sync::atomic::Ordering::SeqCst) {
         return rec.decline("cancelled");
@@ -975,6 +981,36 @@ fn absolute_path(dir: &Path, path: &OsStr) -> Option<PathBuf> {
     Some(out)
 }
 
+/// Whether Git's messages are surely English here, so the lines [`announce`]
+/// prints equal Git's own. `var` reads one environment variable.
+///
+/// gettext takes the message locale from the first non-empty of `LC_ALL`,
+/// `LC_MESSAGES` and `LANG` (none means the C locale), and a non-C locale lets
+/// `LANGUAGE` name a list of languages to try first. English means: that locale
+/// is `C`, `C.<codeset>`, `POSIX` or `en*`, and every `LANGUAGE` entry is too.
+/// Anything else, or a value that is not UTF-8, is "maybe translated": the
+/// shim then passes through even where Git is built without translations,
+/// because it cannot tell cheaply which Git it has.
+pub fn messages_in_english(var: &dyn Fn(&str) -> Option<OsString>) -> bool {
+    fn english_or_c(tag: &str) -> bool {
+        tag == "C"
+            || tag == "POSIX"
+            || tag.starts_with("C.")
+            || tag == "en"
+            || ["en_", "en.", "en@"].iter().any(|p| tag.starts_with(p))
+    }
+    let set = |name: &str| var(name).filter(|v| !v.is_empty());
+    let locale = set("LC_ALL")
+        .or_else(|| set("LC_MESSAGES"))
+        .or_else(|| set("LANG"));
+    let locale_ok = locale.is_none_or(|l| l.to_str().is_some_and(english_or_c));
+    let language_ok = set("LANGUAGE").is_none_or(|l| {
+        l.to_str()
+            .is_some_and(|l| l.split(':').filter(|t| !t.is_empty()).all(english_or_c))
+    });
+    locale_ok && language_ok
+}
+
 /// Prints what Git prints after creating a worktree, in Git's words.
 ///
 /// `tracked` is `(new branch, tracking branch)` when Git set up tracking: its
@@ -1037,6 +1073,65 @@ fn abbrev_and_subject(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn locale(pairs: &[(&str, &str)]) -> bool {
+        let pairs: Vec<(String, OsString)> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), OsString::from(v)))
+            .collect();
+        messages_in_english(&|name| {
+            pairs
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+        })
+    }
+
+    #[test]
+    fn english_and_c_locales_are_english() {
+        assert!(locale(&[]));
+        for value in [
+            "C",
+            "POSIX",
+            "C.UTF-8",
+            "en",
+            "en_US.UTF-8",
+            "en_GB",
+            "en.UTF-8",
+        ] {
+            assert!(locale(&[("LANG", value)]), "{value}");
+            assert!(locale(&[("LC_ALL", value)]), "{value}");
+        }
+        assert!(locale(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "en_GB:en")]));
+        assert!(locale(&[("LANG", ""), ("LC_ALL", "")]));
+    }
+
+    #[test]
+    fn any_other_message_locale_declines() {
+        for value in ["de_DE.UTF-8", "fr", "pt_BR", "eng", "c", "english"] {
+            assert!(!locale(&[("LANG", value)]), "{value}");
+        }
+        // LC_ALL wins over LC_MESSAGES, which wins over LANG.
+        assert!(!locale(&[
+            ("LC_ALL", "de_DE.UTF-8"),
+            ("LANG", "en_US.UTF-8")
+        ]));
+        assert!(!locale(&[("LC_MESSAGES", "de_DE"), ("LANG", "C")]));
+        assert!(locale(&[("LC_ALL", "C"), ("LC_MESSAGES", "de_DE")]));
+        // LANGUAGE can translate an English locale; any non-English entry declines.
+        assert!(!locale(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "de")]));
+        assert!(!locale(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "en:de")]));
+        assert!(!locale(&[("LANGUAGE", "fr")]));
+    }
+
+    #[test]
+    fn a_locale_that_is_not_utf8_declines() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = OsString::from_vec(vec![b'e', b'n', 0xff]);
+        assert!(!messages_in_english(
+            &|name| (name == "LANG").then(|| bad.clone())
+        ));
+    }
 
     #[test]
     fn the_marker_format_is_exact() {
