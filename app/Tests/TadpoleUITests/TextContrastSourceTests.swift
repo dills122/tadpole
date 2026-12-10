@@ -14,11 +14,9 @@ final class TextContrastSourceTests: XCTestCase {
         "? .red", "? .green", "? .orange",
     ]
 
-    /// Known and reported, not changed here: the destructive button keeps the system's red label (issue filed with
-    /// the UI pass 2 PR); changing how the removal button looks is for the owner.
-    static let allowed: Set<String> = [
-        "UISheet.swift: base.buttonStyle(.bordered).tint(.red).foregroundStyle(spec.isEnabled ? Color.red : Color.secondary)",
-    ]
+    /// Lines allowed to name a failing colour as text. None: the destructive button's red label was the last one (issue #600);
+    /// its red is now the button's tint and its words are primary.
+    static let allowed: Set<String> = []
 
     private func swiftSources() throws -> [(name: String, lines: [String])] {
         let root = URL(fileURLWithPath: #filePath)
@@ -50,6 +48,31 @@ final class TextContrastSourceTests: XCTestCase {
             }
         }
         XCTAssertEqual(offenders, [], "words in orange, red or green fail 4.5:1 in light; use UIToneLabel")
+    }
+
+    /// Issue #600: accent-coloured text (a `.link` button) measured 4.02:1 on white in light, under 4.5:1. Only About's links are
+    /// left, in the system link colour (5.26:1 [measured]); everything else is a bordered button with primary words.
+    func testNoButtonIsDrawnAsAccentColouredLinkText() throws {
+        var offenders: [String] = []
+        for (name, lines) in try swiftSources() {
+            for raw in lines {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                if !line.hasPrefix("//"), line.contains(".buttonStyle(.link)"), name != "AboutViews.swift" {
+                    offenders.append("\(name): \(line)")
+                }
+            }
+        }
+        XCTAssertEqual(offenders, [], "use .bordered with primary words, not accent link text")
+    }
+
+    /// Issue #600: the destructive button's words are primary; its red is a symbol (allowed above: it sits on an `Image`).
+    func testTheDestructiveButtonsWordsArePrimaryAndItsRedIsASymbol() throws {
+        let sheet = try swiftSources().first { $0.name == "UISheet.swift" }
+        let text = try XCTUnwrap(sheet).lines.joined(separator: "\n")
+        XCTAssertTrue(text.contains("Image(systemName: \"trash\").foregroundStyle(spec.isEnabled ? Color.red"), "the red is on the symbol")
+        XCTAssertTrue(text.contains("Text(spec.title)"), "the words carry no colour of their own")
+        XCTAssertFalse(text.contains(".tint(.red)"))
+        XCTAssertFalse(text.contains("foregroundStyle(spec.isEnabled ? Color.red : Color.secondary)"))
     }
 
     /// The allowance list is not stale: each allowed line still exists, so it cannot hide a new one by accident.
