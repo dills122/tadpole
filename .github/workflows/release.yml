@@ -388,6 +388,84 @@ jobs:
           } > "$out/RELEASE_NOTES.md"
           scripts/verify-release.sh "$out/Tadpole-$VERSION.dmg"
 
+      # ---- The update feed entry. OWNER DECISION PENDING: whether the Sparkle private key may be a GitHub
+      # secret (docs/brief.md, X5; owner answer 2 of 2026-12-09 said no). This block is its own commit so it can
+      # be dropped. It reads ONE secret, SPARKLE_ED25519_PRIVATE_KEY of the environment `release`, in ONE step; the
+      # key goes to Sparkle's tools on standard input (`--ed-key-file -`), never to a file or an argument, and is
+      # never printed. The step writes the signature and the signed appcast.xml to files; it does not publish them:
+      # appcast.yml commits the feed to the `site` branch only after the owner publishes the draft release.
+      # Without the secret the step says so and the release has no update entry (set the secret BEFORE tagging:
+      # a re-run signs a new, different image).
+      - name: Fetch Sparkle's signing tools (the version the app is pinned to)
+        run: cd app && swift package resolve
+
+      - name: Sign the image for updates and write the signed appcast (needs SPARKLE_ED25519_PRIVATE_KEY)
+        id: sparkle
+        env:
+          SPARKLE_ED25519_PRIVATE_KEY: ${{ secrets.SPARKLE_ED25519_PRIVATE_KEY }}
+        run: |
+          set -eu
+          umask 077
+          if [ -z "${SPARKLE_ED25519_PRIVATE_KEY:-}" ]; then
+            echo "::warning::SPARKLE_ED25519_PRIVATE_KEY is not in the release environment: this release is signed and notarized but gets NO update feed entry."
+            echo "made=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          . scripts/lib-sparkle.sh
+          SP="$(sparkle_bin_dir .)"
+          for t in generate_appcast sign_update; do
+            [ -x "$SP/$t" ] || { echo "::error::Sparkle's $t is not in $SP"; exit 1; }
+          done
+          out="$RUNNER_TEMP/signed"
+          work="$RUNNER_TEMP/appcast-work"
+          dest="$RUNNER_TEMP/sparkle"
+          dmg="Tadpole-$VERSION.dmg"
+          mkdir -p "$work" "$dest"
+          cp "$out/$dmg" "$work/"
+          # The key reaches each tool on standard input only. printf is a shell builtin, so it is on no command line.
+          with_key() { printf '%s' "$SPARKLE_ED25519_PRIVATE_KEY" | tr -d '[:space:]' | "$@"; }
+          with_key "$SP/generate_appcast" --ed-key-file - --download-url-prefix "$SPARKLE_DOWNLOAD_BASE/$GITHUB_REF_NAME/" "$work" >"$RUNNER_TEMP/appcast.log" 2>&1 \
+            || { echo "::error::generate_appcast failed (its own messages are not shown: they may name the key)."; exit 1; }
+          # generate_appcast only WARNS when the key is not the one the app carries; that would break every update.
+          if grep -q 'does not match' "$RUNNER_TEMP/appcast.log"; then
+            echo "::error::The update key in the release environment is not the one committed in scripts/sparkle-public-key.txt (and so built into the app). Nothing was written."
+            exit 1
+          fi
+          [ -f "$work/appcast.xml" ] || { echo "::error::generate_appcast wrote no appcast.xml"; exit 1; }
+          sig="$(with_key "$SP/sign_update" --ed-key-file - -p "$out/$dmg")"
+          [ -n "$sig" ] || { echo "::error::no update signature was made"; exit 1; }
+          with_key "$SP/sign_update" --verify --ed-key-file - "$out/$dmg" "$sig" >/dev/null 2>&1 \
+            || { echo "::error::the update signature does not verify against the finished image"; exit 1; }
+          grep -qF "sparkle:edSignature=\"$sig\"" "$work/appcast.xml" \
+            || { echo "::error::the appcast's signature is not the image's"; exit 1; }
+          [ "$(grep -o '<item>' "$work/appcast.xml" | wc -l | tr -d ' ')" = 1 ] || { echo "::error::the appcast should hold exactly this one release"; exit 1; }
+          expect="$SPARKLE_DOWNLOAD_BASE/$GITHUB_REF_NAME/$dmg"
+          grep -qF "url=\"$expect\"" "$work/appcast.xml" || { echo "::error::the appcast does not point at $expect"; exit 1; }
+          build="$(plutil -extract CFBundleVersion raw "$out/Tadpole.app/Contents/Info.plist")"
+          grep -qF ">$build</sparkle:version>" "$work/appcast.xml" || { echo "::error::the appcast's build number is not the app's ($build)"; exit 1; }
+          # The feed itself must be signed (the app requires it, #548). generate_appcast signs it; check, and sign if not.
+          if ! with_key "$SP/sign_update" --verify --ed-key-file - "$work/appcast.xml" >/dev/null 2>&1; then
+            with_key "$SP/sign_update" --ed-key-file - "$work/appcast.xml" >/dev/null 2>&1 || { echo "::error::the feed could not be signed"; exit 1; }
+          fi
+          with_key "$SP/sign_update" --verify --ed-key-file - "$work/appcast.xml" >/dev/null 2>&1 \
+            || { echo "::error::the feed's signature does not verify"; exit 1; }
+          cp "$work/appcast.xml" "$dest/appcast.xml"
+          printf '%s\n' "$sig" > "$dest/$dmg.edsig"
+          (cd "$out" && shasum -a 256 "$dmg") > "$dest/dmg.sha256"
+          echo "made=true" >> "$GITHUB_OUTPUT"
+          echo "Signed the image for updates and wrote a signed appcast.xml (not published; appcast.yml does that after the owner publishes the release)."
+
+      # Holds no secret: the appcast, the image's update signature and its checksum. 30 days: the owner has
+      # that long to publish the draft before the feed entry must be made again.
+      - name: Keep the signed appcast until the owner publishes the release
+        if: ${{ steps.sparkle.outputs.made == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sparkle-appcast
+          path: ${{ runner.temp }}/sparkle/*
+          if-no-files-found: error
+          retention-days: 30
+
       # The attestation is made by the next job, `attest`, over exactly these bytes (the artifact below), so
       # the job that holds the Apple secrets never gets id-token: write.
       - name: Keep the signed release files
