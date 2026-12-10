@@ -4,7 +4,11 @@ name: Release
 # docs/design/install-and-setup.md section 7; how to run it and what the owner does: docs/release.md.
 #
 # - A pushed tag `v*` runs everything. Nothing is published: the last job makes a draft that the
-#   owner publishes by hand. There is no path that publishes an unsigned image.
+#   owner publishes by hand. There is no path that publishes an unsigned image. This is THE release
+#   path (owner decision X5, 2026-12-10); scripts/release-local.sh is the fallback and a dev tool.
+# - After sign: `attest` attests the final signed files (GitHub build provenance); `publish` waits for it.
+# - The update feed (appcast.xml) is NOT touched by this workflow. appcast.yml commits it to the `site`
+#   branch only after the owner publishes the draft.
 # - A manual run (Actions, Run workflow, on any branch) builds an UNSIGNED image and uploads it as
 #   a workflow artifact for the owner's own testing. It never signs, never touches a secret and
 #   never creates a release.
@@ -375,16 +379,17 @@ jobs:
             echo "- Built by this workflow run: $RUN_URL"
             echo "- SHA-256 of the files (the same lines are in SHA256SUMS):"
             sed 's/^/      /' "$out/SHA256SUMS"
-            # TODO(#391, waits for the owner's yes in #387): a build provenance attestation of the
-            # image, SHA256SUMS and the SBOM, and its verify command, `gh attestation verify
-            # <file> --repo <owner>/<repo>`, in these notes.
+            echo
+            echo "Check where it was built (needs the GitHub command line, gh, signed in): the files carry a"
+            echo "build provenance attestation made by this workflow run. In the folder holding the files, run:"
+            echo "      gh attestation verify Tadpole-$VERSION.dmg --repo $GITHUB_REPOSITORY"
+            echo "  and the same for SHA256SUMS and tadpole-$VERSION.sbom.cdx.json. It says which commit and which"
+            echo "  workflow made the file; it does not say the code is free of bugs."
           } > "$out/RELEASE_NOTES.md"
           scripts/verify-release.sh "$out/Tadpole-$VERSION.dmg"
 
-      # TODO(#391, waits for the owner's yes in #387): attest the final bytes here, after signing
-      # and stapling and before the files are kept. The exact text to paste (job permissions,
-      # the step, the notes lines, the verify commands) is in docs/release.md, "Turning on the
-      # build provenance attestation". `contents: write` stays in `publish` only.
+      # The attestation is made by the next job, `attest`, over exactly these bytes (the artifact below), so
+      # the job that holds the Apple secrets never gets id-token: write.
       - name: Keep the signed release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -406,14 +411,57 @@ jobs:
           rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary-key.p8"
           echo "Temporary keychain and decoded files removed."
 
+  # Tags only, after `sign`. Attests the FINAL signed bytes (the image, SHA256SUMS and the bill of
+  # materials, exactly the files `sign` kept and `publish` attaches) with GitHub's build provenance
+  # attestation. A separate job on purpose: it holds id-token: write and attestations: write and nothing
+  # else; it has no environment, reads no secret and runs nothing from the build. A public repository, so
+  # this costs nothing. Never runs on a pull request, a fork or a manual (unsigned) run.
+  attest:
+    name: attest
+    needs: [verify, sign]
+    if: ${{ !github.event.repository.fork && needs.verify.outputs.release == 'true' && needs.sign.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Fetch the signed release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-release
+          path: release-files
+
+      - name: Check the files are what the checksums say, and that none is unsigned
+        run: |
+          set -eu
+          cd release-files
+          for f in *; do
+            case "$f" in *unsigned*) echo "::error::$f looks like an unsigned build; refusing to attest it."; exit 1 ;; esac
+          done
+          sha256sum -c SHA256SUMS
+
+      # With no predicate-type and no sbom-path the action makes a SLSA build provenance attestation.
+      # create-storage-record is off: it needs artifact-metadata: write, which a personal repository
+      # has no use for.
+      - name: Attest where these files were built (build provenance)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release-files/Tadpole-*.dmg
+            release-files/SHA256SUMS
+            release-files/tadpole-*.sbom.cdx.json
+          create-storage-record: false
+
   # The only job that can write to the repository. Runs only after `sign` succeeded, so a draft
   # always holds a signed, notarized image. Creates a DRAFT pre-release; the owner reads it and
   # clicks Publish.
   publish:
     name: publish
-    needs: [verify, sign]
+    needs: [verify, sign, attest]
     # Both conditions, so a later edit to `sign` cannot expose contents: write on a manual run.
-    if: ${{ needs.verify.outputs.release == 'true' && needs.sign.result == 'success' }}
+    if: ${{ needs.verify.outputs.release == 'true' && needs.sign.result == 'success' && needs.attest.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
