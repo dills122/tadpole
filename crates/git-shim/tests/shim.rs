@@ -740,8 +740,10 @@ fn fail_open_skips_the_shims_own_directory_and_other_shims_with_the_same_inode()
 
 #[test]
 fn fail_open_with_a_copy_of_the_shim_ahead_of_real_git_still_terminates() {
-    // A copy has its own inode, so it is not skipped; the recursion guard ends
-    // the chain instead of looping.
+    // A copy has its own inode, so the fail-open search does not skip it: the
+    // two copies run each other until the recursion guard's depth limit. There
+    // the copy is recognised by its bytes and the fixed fallback, real Git, runs
+    // (audit C F10): the chain ends in Git, not in a refusal.
     let side = Side::new();
     let a = shim_dir(&side, false);
     let b = side.root.join("shimbin-copy");
@@ -757,8 +759,9 @@ fn fail_open_with_a_copy_of_the_shim_ahead_of_real_git_still_terminates() {
         &[],
         None,
     );
-    assert_ne!(out.code, Some(0), "{out:?}");
-    assert_ne!(out.code, None, "killed by a signal: {out:?}");
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert!(out.stdout.starts_with("git version"), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
 }
 
 /// A `git` that exists and is executable but cannot start: its interpreter is gone.
@@ -969,7 +972,7 @@ fn a_shim_pinned_to_itself_does_not_loop_and_fails_open() {
 }
 
 #[test]
-fn a_chain_of_distinct_shims_ends_at_the_depth_limit() {
+fn a_chain_of_distinct_shims_ends_in_real_git_at_the_depth_limit() {
     let side = Side::new();
     let a = shim_dir(&side, false);
     let b = side.root.join("shimbin2");
@@ -987,14 +990,54 @@ fn a_chain_of_distinct_shims_ends_at_the_depth_limit() {
         format!("real_git = {}\n", a.join("git").display()),
     )
     .unwrap();
+    // At the depth limit the pin (the other shim) is skipped and the next Git
+    // on PATH that is not a shim runs (audit C F10, tenet 2).
+    let args = ["rev-parse", "--is-inside-work-tree"];
+    let plain = run_with(REAL_GIT, &side.repo(), &args, "/usr/bin", &[], None);
     let out = run_with(
         a.join("git").to_str().unwrap(),
         &side.repo(),
-        &["status"],
+        &args,
         "/usr/bin",
         &[],
         None,
     );
+    assert_eq!(out, plain);
+}
+
+#[test]
+fn a_too_deep_marker_runs_the_pinned_real_git_with_the_next_marker() {
+    let side = Side::new();
+    let dir = shim_dir(&side, true);
+    let path = format!("{}:/usr/bin:/bin", dir.display());
+    let deep = OsString::from("16");
+    let out = run_with(
+        dir.join("git").to_str().unwrap(),
+        &side.repo(),
+        &["-c", "alias.m=!echo marker=$TADPOLE_GIT_SHIM_ACTIVE", "m"],
+        &path,
+        &[("TADPOLE_GIT_SHIM_ACTIVE", &deep)],
+        None,
+    );
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert_eq!(out.stdout, "marker=17\n", "{out:?}");
+}
+
+#[test]
+fn the_hard_depth_limit_still_refuses_with_126() {
+    let side = Side::new();
+    let dir = shim_dir(&side, true);
+    let path = format!("{}:/usr/bin:/bin", dir.display());
+    let limit = OsString::from("32");
+    let out = run_with(
+        dir.join("git").to_str().unwrap(),
+        &side.repo(),
+        &["--version"],
+        &path,
+        &[("TADPOLE_GIT_SHIM_ACTIVE", &limit)],
+        None,
+    );
     assert_eq!(out.code, Some(126), "{out:?}");
     assert!(out.stderr.contains("nested too deeply"), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
 }

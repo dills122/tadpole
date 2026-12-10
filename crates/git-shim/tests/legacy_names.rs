@@ -293,12 +293,17 @@ fn when_both_guard_names_are_set_the_deeper_one_counts() {
 }
 
 #[test]
-fn the_depth_limit_stops_a_chain_under_either_name() {
+fn the_depth_limits_apply_under_either_name() {
     for var in ["TADPOLE_GIT_SHIM_ACTIVE", "TREEPOOL_GIT_SHIM_ACTIVE"] {
         // legacy-name: old name still limits depth
         let f = Fixture::new();
-        let out = f.shim(&["status"], &[(var, "16")]);
-        assert_ne!(out.code, Some(0), "{var}");
+        // At the depth limit the pinned real Git still runs (audit C F10).
+        let deep = f.shim(&["rev-parse", "--is-inside-work-tree"], &[(var, "16")]);
+        assert_eq!(deep.code, Some(0), "{var}: {}", deep.stderr);
+        assert_eq!(deep.stdout.trim(), "true", "{var}");
+        // At the hard limit nothing runs.
+        let out = f.shim(&["status"], &[(var, "32")]);
+        assert_eq!(out.code, Some(126), "{var}");
         assert!(
             out.stderr.contains("tadpole git shim nested too deeply"),
             "{var}: {}",
