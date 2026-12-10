@@ -1410,6 +1410,97 @@ fn interruption_keeps_user_data_and_leaves_a_recoverable_visible_state() {
     }
 }
 
+/// A backend whose Git handle carries the cancel token, as the shim's does, so
+/// a cancel stops every Git call of the creation (#565).
+fn backend_cancelled_by(fx: &Fx, token: &CancelToken) -> CloneBackend {
+    let git = fx.git().with_cancel(Arc::clone(token));
+    CloneBackend::new(Arc::new(PathRepoResolver::with_git(fx.git()))).with_git(git)
+}
+
+#[test]
+fn a_cancel_in_register_that_left_nothing_is_abandoned_at_once() {
+    // #565, stress-style: every cancel lands in `register` before Git is asked to
+    // add anything. The creation's own Git handle is cancelled by then, so the
+    // check for what Git left must be made with one that is not.
+    let fx = Fx::new("cancel-register-nothing");
+    for i in 0..5 {
+        let token: CancelToken = Arc::new(AtomicBool::new(false));
+        let b = backend_cancelled_by(&fx, &token);
+        let t = Arc::clone(&token);
+        b.set_step_hook(Box::new(move |step| {
+            if step == "register" {
+                t.store(true, Ordering::SeqCst);
+            }
+        }));
+        let req = fx.branch(&format!("c{i}"), &format!("cancelled-{i}"));
+        let opts = CreateOptions {
+            cancel: Some(token),
+            ..CreateOptions::default()
+        };
+        let err = b.create(&req, &opts).unwrap_err();
+        assert!(matches!(err, BackendError::Busy), "run {i}: {err:?}");
+        // Undone on the spot: nothing listed, nothing on disk, no record, and the
+        // journal says the registration was taken back.
+        assert!(!fx.listed().contains(&req.worktree_path), "run {i}");
+        assert!(!req.worktree_path.exists(), "run {i}");
+        assert_eq!(fs::read_dir(fx.ops_dir()).map_or(0, Iterator::count), 0);
+        let entries = fx
+            .backend()
+            .journal(&fx.repo_id())
+            .unwrap()
+            .entries()
+            .unwrap();
+        let last = entries.last().unwrap();
+        assert_eq!(
+            (last.step.as_str(), last.state),
+            ("register", JournalState::Undone),
+            "run {i}"
+        );
+        let settled = fx.backend().recover_repo(&fx.repo_id()).unwrap();
+        assert!(settled.handled.is_empty(), "run {i}: {settled:?}");
+        // The same name and branch work again with no recovery pass.
+        let again = created(
+            fx.backend()
+                .create(&req, &CreateOptions::default())
+                .unwrap(),
+        );
+        assert_same_as_plain_git(&fx, &again.path);
+    }
+}
+
+#[test]
+fn a_cancel_after_git_registered_the_worktree_still_needs_recovery() {
+    // The other direction of #565: Git did register the worktree, so the
+    // attempt stays visible with its record. A fix that always abandoned would
+    // lose a registered worktree's record.
+    let fx = Fx::new("cancel-register-left");
+    let token: CancelToken = Arc::new(AtomicBool::new(false));
+    let b = backend_cancelled_by(&fx, &token);
+    let t = Arc::clone(&token);
+    b.set_step_hook(Box::new(move |step| {
+        if step == "registered" {
+            t.store(true, Ordering::SeqCst);
+        }
+    }));
+    let req = fx.branch("left", "left-branch");
+    let opts = CreateOptions {
+        cancel: Some(token),
+        ..CreateOptions::default()
+    };
+    let err = b.create(&req, &opts).unwrap_err();
+    let BackendError::NeedsRecovery { op_id } = err else {
+        panic!("expected NeedsRecovery, got {err:?}");
+    };
+    assert!(fx.listed().contains(&req.worktree_path));
+    assert_eq!(fs::read_dir(fx.ops_dir()).map_or(0, Iterator::count), 1);
+    let entries = b.journal(&fx.repo_id()).unwrap().entries().unwrap();
+    let last = entries.iter().rfind(|e| e.op_id == op_id).unwrap();
+    assert_eq!(
+        (last.step.as_str(), last.state),
+        ("register", JournalState::Intent)
+    );
+}
+
 #[test]
 fn disk_full_mid_creation_is_recoverable_and_visible() {
     let Some(vol) = volume_or_skip("disk_full_mid_creation_is_recoverable_and_visible", 48) else {
