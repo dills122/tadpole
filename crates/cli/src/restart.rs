@@ -35,6 +35,9 @@ pub struct Inputs {
     pub service_agent_stale: Option<String>,
     /// The same for the login agent and the installed app bundle.
     pub app_agent_stale: Option<String>,
+    /// The startup file `tadpole setup` would write for bash, as `~/name` (#610): the first of
+    /// `.bash_profile`, `.bash_login` and `.profile` that exists, else `.bash_profile`.
+    pub bash_file: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -77,7 +80,10 @@ pub fn steps(i: &Inputs) -> Vec<Step> {
             say: "The shim is not first on this terminal's PATH, so `git worktree add` here runs plain Git and Tadpole sees nothing of it.".into(),
             command: format!("export PATH={}:\"$PATH\"", sh_quote(dir)),
             then: vec![
-                "Put that line in ~/.zprofile (zsh) or ~/.bash_profile (bash), the files `tadpole setup` uses, so every new terminal has it, then open a new terminal.".into(),
+                format!(
+                    "Put that line in ~/.zprofile (zsh) or {} (bash), the files `tadpole setup` uses, so every new terminal has it, then open a new terminal. Or let `tadpole setup --add-path-line` pick the file and add the line.",
+                    i.bash_file
+                ),
                 format!(
                     "For fish, put this line in ~/.config/fish/config.fish instead: {}",
                     shim::fish_line(dir)
@@ -243,6 +249,20 @@ pub fn gather(
         bundle,
         service_agent_stale,
         app_agent_stale,
+        bash_file: bash_file_name(probe.home.as_deref()),
+    }
+}
+
+/// The bash startup file `tadpole setup` would write, as `~/name`. Reuses setup's own choice, so
+/// advice cannot send someone to create a `~/.bash_profile` that hides their `~/.profile` (#516).
+fn bash_file_name(home: Option<&Path>) -> String {
+    let Some(home) = home else {
+        return "~/.bash_profile".into();
+    };
+    let file = crate::setup::path_line::Shell::Bash.file(home);
+    match file.strip_prefix(home) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => "~/.bash_profile".into(),
     }
 }
 
@@ -312,6 +332,7 @@ mod tests {
             bundle: PathBuf::from("/Users/a/.tadpole/Tadpole.app"),
             service_agent_stale: None,
             app_agent_stale: None,
+            bash_file: "~/.bash_profile".into(),
         }
     }
 
@@ -424,6 +445,78 @@ mod tests {
             None,
         );
         assert_eq!(i.shim, ShimRestart::NotFirst { dir: shimbin });
+    }
+
+    /// The shim advice as one string, for a home and a bash startup file layout.
+    fn shim_advice_for(home: &Path) -> String {
+        let running = |_: &Path, _: &Path| true;
+        let probe = Probe {
+            home: Some(home.to_path_buf()),
+            app_running: &running,
+            installed_daemon: None,
+        };
+        let mut i = gather(&probe, true, false, None, None);
+        i.shim = ShimRestart::NotFirst {
+            dir: home.join(".tadpole/shimbin"),
+        };
+        let all: Vec<String> = steps(&i)
+            .into_iter()
+            .filter(|s| s.id == "shim")
+            .flat_map(|s| s.then)
+            .collect();
+        all.join("\n")
+    }
+
+    #[test]
+    fn bash_advice_names_the_file_setup_would_pick_and_never_hides_another_g610() {
+        // (files already there, the file bash advice must name, files it must not name)
+        let cases: [(&[&str], &str, &[&str]); 5] = [
+            (&[], "~/.bash_profile", &[".bash_login", "~/.profile"]),
+            (
+                &[".profile"],
+                "~/.profile",
+                &["~/.bash_profile", ".bash_login"],
+            ),
+            (
+                &[".bash_login"],
+                "~/.bash_login",
+                &["~/.bash_profile", "~/.profile"],
+            ),
+            (
+                &[".bash_profile", ".profile"],
+                "~/.bash_profile",
+                &[".bash_login", "~/.profile"],
+            ),
+            (
+                &[".bash_login", ".profile"],
+                "~/.bash_login",
+                &["~/.bash_profile", "~/.profile"],
+            ),
+        ];
+        for (present, named, not_named) in cases {
+            let home = tempfile::tempdir().unwrap();
+            for f in present {
+                touch(&home.path().join(f));
+            }
+            let advice = shim_advice_for(home.path());
+            assert!(
+                advice.contains(&format!("or {named} (bash)")),
+                "{present:?}: {advice}"
+            );
+            for other in not_named {
+                assert!(
+                    !advice.contains(other),
+                    "{present:?} names {other}: {advice}"
+                );
+            }
+            // The file named is the file setup writes.
+            let file = crate::setup::path_line::Shell::Bash.file(home.path());
+            assert_eq!(
+                file,
+                home.path().join(named.trim_start_matches("~/")),
+                "{present:?}"
+            );
+        }
     }
 
     // ---- #288: the installed launchd agents must point at what is installed ----------

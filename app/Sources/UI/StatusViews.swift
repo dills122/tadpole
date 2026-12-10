@@ -45,7 +45,7 @@ public struct StatusChip: View {
     }
 }
 
-/// Healthy and neutral states: secondary text, with the symbol when there is one. No capsule.
+/// Healthy and neutral states: primary words (`UITextColor.content`) beside a toned symbol when there is one. No capsule.
 public struct StatusLabel: View {
     private let descriptor: StatusDescriptor
     public init(_ descriptor: StatusDescriptor) { self.descriptor = descriptor }

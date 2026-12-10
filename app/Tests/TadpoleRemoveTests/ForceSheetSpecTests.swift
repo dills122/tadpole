@@ -38,6 +38,7 @@ final class ForceSheetSpecTests: XCTestCase {
         XCTAssertEqual(button.kind, .destructive)
         XCTAssertFalse(button.answersReturn, "even with the exact path typed, Return does not force remove")
         XCTAssertEqual(button.title, "Force Remove")
+        XCTAssertEqual(button.symbol, SheetSymbol.deletes, "it deletes the folder")
         XCTAssertTrue(spec.followsTheRules)
         XCTAssertTrue(spec.isWarning, "a red header")
         XCTAssertFalse(spec.buttons.contains { $0.answersReturn })

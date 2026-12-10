@@ -953,36 +953,67 @@ const COMMAND_NAMES: [&str; 21] = [
     "help",
 ];
 
+/// Commands that remove something. A near miss may name one of these only after a single slip:
+/// two edits away is a different word (`install` is two from `uninstall`), and a hint that points
+/// a person at the command that takes Tadpole or their worktrees away is worse than no hint.
+const DESTRUCTIVE_COMMANDS: [&str; 4] = ["uninstall", "remove", "release", "cleanup"];
+
+/// Words a person types when they want to install Tadpole. Nothing named `install` exists at the top
+/// level; the answer is `setup`.
+const INSTALL_WORDS: [&str; 3] = ["install", "installs", "instal"];
+
 /// ` Did you mean `status`?` when `typed` is a close miss of one command, else nothing. Close
-/// means one edit away, or two for a word of four letters or more (a swap counts as two).
+/// means one slip (an insert, a delete, a replaced letter or two letters swapped), or two for a
+/// word of six letters or more. A command that removes things needs the one slip, whatever the
+/// length. A word for installing is answered with `setup`.
 fn did_you_mean(typed: &str) -> String {
     let typed = typed.to_lowercase();
-    let allowed = if typed.chars().count() >= 4 { 2 } else { 1 };
+    if INSTALL_WORDS.contains(&typed.as_str()) || edit_distance(&typed, "install") <= 1 {
+        return " Did you mean `setup`? (`tadpole setup` installs Tadpole.)".into();
+    }
+    let allowed = if typed.chars().count() >= 6 { 2 } else { 1 };
     COMMAND_NAMES
         .iter()
         .map(|name| (edit_distance(&typed, name), name))
-        .filter(|(d, _)| *d <= allowed)
+        .filter(|(d, name)| {
+            let limit = if DESTRUCTIVE_COMMANDS.contains(name) {
+                allowed.min(1)
+            } else {
+                allowed
+            };
+            *d <= limit
+        })
         .min_by_key(|(d, _)| *d)
         .map(|(_, name)| format!(" Did you mean `{name}`?"))
         .unwrap_or_default()
 }
 
-/// Levenshtein distance: insertions, deletions and replacements, one each.
+/// Edit distance with insertions, deletions, replacements and a swap of two neighbouring letters,
+/// one each (optimal string alignment).
 fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let above = row[j + 1];
-            row[j + 1] = (diagonal + usize::from(ca != *cb))
-                .min(row[j] + 1)
-                .min(above + 1);
-            diagonal = above;
+    let mut grid: Vec<Vec<usize>> = (0..=a.len())
+        .map(|i| {
+            let mut row = vec![0usize; b.len() + 1];
+            row[0] = i;
+            row
+        })
+        .collect();
+    grid[0] = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let same = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (grid[i - 1][j - 1] + same)
+                .min(grid[i][j - 1] + 1)
+                .min(grid[i - 1][j] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(grid[i - 2][j - 2] + 1);
+            }
+            grid[i][j] = best;
         }
     }
-    row[b.len()]
+    grid[a.len()][b.len()]
 }
 
 #[cfg(test)]
@@ -1145,6 +1176,100 @@ mod tests {
                 "{typed}: {m}"
             );
         }
+    }
+
+    #[test]
+    fn a_word_for_installing_is_pointed_at_setup_never_at_uninstall() {
+        for typed in ["install", "Install", "installs", "instal", "intall"] {
+            let Err(CliError::Usage(m)) = p(&[typed]) else {
+                panic!("{typed}: not a usage error");
+            };
+            assert!(!m.contains("uninstall"), "{typed}: {m}");
+            assert!(m.contains("Did you mean `setup`?"), "{typed}: {m}");
+            assert!(
+                m.contains("`tadpole setup` installs Tadpole"),
+                "{typed}: {m}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_destructive_command_is_only_guessed_for_a_single_slip() {
+        // Two edits from a command that removes things is a different word, not a typo of it.
+        for typed in [
+            "install",
+            "uninst",
+            "unins",
+            "uninstal-all",
+            "reinstall",
+            "clean",
+            "clea",
+            "remotes",
+            "removal",
+            "relay",
+            "reload",
+            "unmount",
+            "uni",
+            "stall",
+        ] {
+            let Err(CliError::Usage(m)) = p(&[typed]) else {
+                panic!("{typed}: not a usage error");
+            };
+            for destructive in DESTRUCTIVE_COMMANDS {
+                assert!(
+                    !m.contains(&format!("`{destructive}`")),
+                    "{typed} must not suggest {destructive}: {m}"
+                );
+            }
+        }
+        // One slip still finds it.
+        for (typed, wanted) in [
+            ("unistall", "uninstall"),
+            ("uninstal", "uninstall"),
+            ("uninstalll", "uninstall"),
+            ("remov", "remove"),
+            ("remvoe", "remove"),
+            ("cleaup", "cleanup"),
+            ("relase", "release"),
+        ] {
+            let Err(CliError::Usage(m)) = p(&[typed]) else {
+                panic!("{typed}: not a usage error");
+            };
+            assert!(
+                m.contains(&format!("Did you mean `{wanted}`?")),
+                "{typed}: {m}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_two_edit_slip_of_a_destructive_command_suggests_it() {
+        // Every way to drop two letters from each destructive name: never a suggestion for it.
+        for name in DESTRUCTIVE_COMMANDS {
+            let chars: Vec<char> = name.chars().collect();
+            for i in 0..chars.len() {
+                for j in (i + 1)..chars.len() {
+                    let typed: String = chars
+                        .iter()
+                        .enumerate()
+                        .filter(|(k, _)| *k != i && *k != j)
+                        .map(|(_, c)| *c)
+                        .collect();
+                    assert!(
+                        !did_you_mean(&typed).contains(&format!("`{name}`")),
+                        "{typed} suggests {name}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_word_gets_a_guess_for_one_slip_only() {
+        // `stop` is not a slip of `setup`; a swapped pair still is one slip.
+        assert_eq!(did_you_mean("stop"), "");
+        assert_eq!(did_you_mean("pasue"), " Did you mean `pause`?");
+        assert_eq!(did_you_mean("stauts"), " Did you mean `status`?");
     }
 
     #[test]

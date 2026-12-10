@@ -5,6 +5,17 @@ import SwiftUI
 // confirms a destructive step. The rules are values (`SheetButtonSpec`), so they are tested without a
 // view.
 
+/// The symbols a destructive button may wear. The trash can means a file or folder is deleted, and only that;
+/// a button that forgets or takes back something says so with its own symbol (issue #612).
+public enum SheetSymbol {
+    /// The action deletes a folder or file on disk.
+    public static let deletes = "trash"
+    /// The action only makes Tadpole forget something; no file is deleted.
+    public static let forgets = "minus.circle"
+    /// The action takes back a change Tadpole made earlier.
+    public static let undoes = "arrow.uturn.backward"
+}
+
 /// One button of a sheet's footer, as a value: what it is called, how it looks, and which keys reach it.
 public struct SheetButtonSpec: Equatable, Sendable, Identifiable {
     public enum Kind: Equatable, Sendable {
@@ -29,10 +40,12 @@ public struct SheetButtonSpec: Equatable, Sendable, Identifiable {
     public let help: String?
     /// What VoiceOver reads when it is not the title: a destructive button names what it deletes.
     public let accessibilityLabel: String?
+    /// A symbol drawn before a destructive button's words (`SheetSymbol`); `nil` draws none. Ignored by other kinds.
+    public let symbol: String?
 
     public init(
         _ id: String, _ title: String, _ kind: Kind, enabled: Bool = true, leading: Bool = false,
-        returnKey: Bool = false, help: String? = nil, accessibilityLabel: String? = nil
+        returnKey: Bool = false, help: String? = nil, accessibilityLabel: String? = nil, symbol: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -42,6 +55,7 @@ public struct SheetButtonSpec: Equatable, Sendable, Identifiable {
         self.answersReturn = kind == .destructive ? false : returnKey
         self.help = help
         self.accessibilityLabel = accessibilityLabel
+        self.symbol = symbol
     }
 
     public var answersEscape: Bool { kind == .cancel }
@@ -150,7 +164,9 @@ struct SheetFooter: View {
                 // The red is a symbol, the words are primary: red words measured 3.57:1 on white in light, under the 4.5:1
                 // floor (design 4.9, issue #600). The words still say what it deletes; colour is not the only cue.
                 HStack(spacing: UISpacing.scale[0]) {
-                    Image(systemName: "trash").foregroundStyle(spec.isEnabled ? Color.red : Color.gray).accessibilityHidden(true)
+                    if let symbol = spec.symbol {
+                        Image(systemName: symbol).foregroundStyle(spec.isEnabled ? Color.red : Color.gray).accessibilityHidden(true)
+                    }
                     Text(spec.title)
                 }
             } else {

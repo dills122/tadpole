@@ -189,6 +189,8 @@ final class LaunchersPresentationTests: XCTestCase {
         let confirm = try XCTUnwrap(sheet.spec.buttons.first { $0.id == "confirm" })
         XCTAssertEqual(confirm.kind, .destructive)
         XCTAssertFalse(confirm.answersReturn)
+        XCTAssertEqual(confirm.symbol, SheetSymbol.undoes, "it takes back a setup; it deletes no file")
+        XCTAssertNotEqual(confirm.symbol, SheetSymbol.deletes)
         XCTAssertTrue(confirm.accessibilityLabel?.contains("removes its record") == true)
         XCTAssertTrue(sheet.spec.followsTheRules)
     }

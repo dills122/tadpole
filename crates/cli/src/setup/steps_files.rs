@@ -378,10 +378,15 @@ impl Step for Shim {
     }
     fn data(&self, ctx: &Ctx<'_>) -> Option<serde_json::Value> {
         let plan = Shim::plan(ctx).ok()?;
-        let version = ctx.host.git_version(&plan.pin).unwrap_or_default();
+        // `null` when Git will not say, as every other unknown in `data` is (H10).
+        let version = ctx
+            .host
+            .git_version(&plan.pin)
+            .map(|v| v.trim().trim_start_matches("git version ").to_string())
+            .filter(|v| !v.is_empty());
         Some(serde_json::json!({
             "real_git": plan.pin.display().to_string(),
-            "version": version.trim().trim_start_matches("git version "),
+            "version": version,
         }))
     }
     fn apply(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {

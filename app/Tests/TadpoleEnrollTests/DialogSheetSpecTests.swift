@@ -54,6 +54,15 @@ final class DialogSheetSpecTests: XCTestCase {
         XCTAssertFalse(try button(spec, "confirm").answersReturn)
     }
 
+    /// Issue #612: forgetting a repository deletes no file, so its button has no trash can.
+    func testRemoveFromTadpoleDoesNotWearTheTrashCan() async throws {
+        let m = await opened(.remove(ref()))
+        let spec = RepoDialogSheet.spec(phase: m.phase, confirmation: m.confirmation, action: m.action, pathIsValid: false)
+        let symbol = try button(spec, "confirm").symbol
+        XCTAssertEqual(symbol, SheetSymbol.forgets)
+        XCTAssertNotEqual(symbol, SheetSymbol.deletes)
+    }
+
     func testWhilePerformingNothingCanBeCancelledOrSentAgain() async throws {
         let m = await opened(.pause(ref()))
         let spec = RepoDialogSheet.spec(phase: .performing, confirmation: m.confirmation, action: m.action, pathIsValid: false)
@@ -95,6 +104,7 @@ final class DialogSheetSpecTests: XCTestCase {
         XCTAssertFalse(confirm.answersReturn, "Return never deletes")
         XCTAssertEqual(confirm.isEnabled, review.canConfirm)
         XCTAssertEqual(confirm.title, "Remove Worktree")
+        XCTAssertEqual(confirm.symbol, SheetSymbol.deletes, "it deletes the folder")
         XCTAssertTrue(try button(spec, "cancel").answersEscape)
         XCTAssertFalse(spec.buttons.contains { $0.answersReturn }, "nothing answers Return while data is at risk")
     }
@@ -116,6 +126,7 @@ final class DialogSheetSpecTests: XCTestCase {
         let force = try button(offered, "force")
         XCTAssertEqual(force.kind, .destructive)
         XCTAssertTrue(force.leading, "a separate step, away from Done")
+        XCTAssertEqual(force.symbol, SheetSymbol.deletes, "it deletes the folder")
         XCTAssertFalse(force.answersReturn)
         XCTAssertTrue(try button(offered, "done").answersReturn)
         XCTAssertTrue(offered.followsTheRules)
