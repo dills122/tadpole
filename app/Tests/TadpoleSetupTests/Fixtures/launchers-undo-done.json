@@ -12,6 +12,7 @@
   "names": [
     "Terminal"
   ],
+  "needs_terminal": false,
   "notes": [
     "What does not change: the programs themselves, their settings, your repositories and your other apps.",
     "After this: a program that is already running keeps the shim on its PATH until it is quit and opened again. That is harmless: Git still works. Set it up again any time with `tadpole launchers setup <name>`."

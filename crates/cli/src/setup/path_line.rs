@@ -130,7 +130,12 @@ pub fn remove_line(file: &Path, line: &str, created: bool) -> Result<Removal, St
     }
     let kept: Vec<u8> = bytes
         .split_inclusive(|b| *b == b'\n')
-        .filter(|piece| piece.strip_suffix(b"\n").unwrap_or(piece) != line.as_bytes())
+        // The same rule `lines_of` matches by: the piece without its `\n` and then its `\r`, so a
+        // CRLF file, a last line without a newline and mixed endings all lose the line (#582).
+        .filter(|piece| {
+            let l = piece.strip_suffix(b"\n").unwrap_or(piece);
+            l.strip_suffix(b"\r").unwrap_or(l) != line.as_bytes()
+        })
         .flatten()
         .copied()
         .collect();
@@ -158,6 +163,14 @@ pub fn remove_line(file: &Path, line: &str, created: bool) -> Result<Removal, St
     if let Err(e) = result {
         let _ = fs::remove_file(&tmp);
         return Err(format!("Cannot update {}: {e}.", real.display()));
+    }
+    // Read it back: "removed" is said only when the line is really gone, so a caller never drops
+    // its record of a line that is still there (#582).
+    if has_line(file, line) {
+        return Err(format!(
+            "The line is still in {} after it was taken out.",
+            file.display()
+        ));
     }
     Ok(Removal::Removed)
 }

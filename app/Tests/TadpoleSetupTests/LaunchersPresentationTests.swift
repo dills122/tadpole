@@ -175,6 +175,20 @@ final class LaunchersPresentationTests: XCTestCase {
         XCTAssertEqual(working.spec.buttons.map(\.isEnabled), [false])
     }
 
+    func testALineBehindALinkOffersNoConfirmAndSaysWhy() throws {
+        let json = """
+        {"dry_run": true, "outcome": "would_change", "changed": false, "needs_terminal": true, "names": ["Claude (desktop)"],
+         "steps": [{"n": 1, "id": "path-line", "status": "would_do", "detail": "add one line to ~/.zprofile"}],
+         "notes": [], "line": {"file": "~/.zprofile", "text": "x"}, "tail": "Nothing was changed."}
+        """
+        guard case .value(let linked) = LauncherReply<LauncherChange>.parse(stdout: json) else { return XCTFail("parse") }
+        let sheet = LauncherSheet(kind: .setUp, id: "claude_desktop", name: "Claude (desktop)", phase: .preview(linked))
+        XCTAssertFalse(sheet.canConfirm)
+        XCTAssertEqual(sheet.spec.buttons.map(\.id), ["done"])
+        XCTAssertEqual(LauncherChangeText.make(linked, name: "Claude (desktop)").notes.first, LauncherStrings.sheetNeedsTerminal.text)
+        XCTAssertFalse(try change("launchers-setup-dryrun").needsTerminal)
+    }
+
     func testEveryStringIsPlainWords() {
         for s in LauncherStrings.allCases {
             XCTAssertFalse(s.text.contains("tadpole "), "\(s): no command on screen")

@@ -100,9 +100,12 @@ public struct LauncherChange: Decodable, Equatable, Sendable {
     public let fix: String?
     /// The programs' display names, in the order of the ids.
     public let names: [String]
+    /// The line would be added through a link: only a question in Terminal may allow that.
+    public let needsTerminal: Bool
 
     enum CodingKeys: String, CodingKey {
         case dryRun = "dry_run", outcome, changed, steps, notes, line, tail, reason, fix, names
+        case needsTerminal = "needs_terminal"
     }
 
     public init(from decoder: Decoder) throws {
@@ -117,6 +120,7 @@ public struct LauncherChange: Decodable, Equatable, Sendable {
         reason = try? c.decodeIfPresent(String.self, forKey: .reason)
         fix = try? c.decodeIfPresent(String.self, forKey: .fix)
         names = (try? c.decode([String].self, forKey: .names)) ?? []
+        needsTerminal = (try? c.decode(Bool.self, forKey: .needsTerminal)) ?? false
     }
 }
 

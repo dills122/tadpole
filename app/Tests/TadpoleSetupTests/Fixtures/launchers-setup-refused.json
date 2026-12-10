@@ -10,6 +10,7 @@
   "names": [
     "Cursor"
   ],
+  "needs_terminal": false,
   "notes": [
     "Cannot go ahead: Cursor was not found on this Mac.",
     "How to fix: Install it first, or pick another program from `tadpole launchers list`."

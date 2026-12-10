@@ -899,7 +899,7 @@ fn a_setup_cut_off_after_its_record_is_settled_by_undo_or_finished_by_a_retry() 
 }
 
 #[test]
-fn an_undo_confirmed_after_another_program_was_set_up_keeps_the_line_and_its_record() {
+fn an_undo_confirmed_after_another_program_was_set_up_stops_and_keeps_the_line_and_its_record() {
     let home = set_up_home();
     let fake = orchestrator(claude_desktop(home.path()));
     setup(&fake, "claude_desktop", app_yes());
@@ -916,29 +916,21 @@ fn an_undo_confirmed_after_another_program_was_set_up_keeps_the_line_and_its_rec
         },
     )
     .unwrap();
-    assert_eq!(out.json["outcome"], "done", "{}", out.text);
-    assert_eq!(
-        statuses(&out),
-        pairs(&[("record", "done"), ("path-line", "stays")])
-    );
-    assert!(
-        out.text
-            .contains("1 other program still uses it: Orchestrator"),
-        "{}",
-        out.text
-    );
+    // The preview said the line goes; the plan changed while asking, so nothing is done
+    // (independent review F3: the real run does what was shown, or nothing).
+    assert_eq!(out.json["outcome"], "stopped", "{}", out.text);
+    assert!(record(home.path()).launchers.contains_key("claude_desktop"));
     assert_eq!(
         fs::read_to_string(home.path().join(".zprofile")).unwrap(),
         format!("{ZSH_LINE}\n")
     );
     let m = record(home.path());
     assert!(m.launchers.contains_key("orchestrator"), "not written over");
-    assert!(!m.launchers.contains_key("claude_desktop"));
     assert!(m.path_line.is_some());
 }
 
 #[test]
-fn a_setup_confirmed_after_another_added_the_line_records_without_a_second_line() {
+fn a_setup_confirmed_after_another_added_the_line_stops_without_a_second_line() {
     let home = set_up_home();
     let fake = orchestrator(claude_desktop(home.path()));
     let out = wire::setup(
@@ -955,14 +947,17 @@ fn a_setup_confirmed_after_another_added_the_line_records_without_a_second_line(
         },
     )
     .unwrap();
-    assert_eq!(out.json["outcome"], "done", "{}", out.text);
+    // The preview added the line; another program added it meanwhile: stop, nothing changed.
+    assert_eq!(out.json["outcome"], "stopped", "{}", out.text);
     assert_eq!(
         fs::read_to_string(home.path().join(".zprofile")).unwrap(),
         format!("{ZSH_LINE}\n"),
         "one line"
     );
     let m = record(home.path());
-    assert!(m.launchers.contains_key("orchestrator") && m.launchers.contains_key("claude_desktop"));
+    assert!(
+        m.launchers.contains_key("orchestrator") && !m.launchers.contains_key("claude_desktop")
+    );
 }
 
 #[test]
@@ -985,4 +980,187 @@ fn a_setup_whose_existing_line_vanished_while_asking_adds_nothing() {
     assert_eq!(out.json["outcome"], "stopped", "{}", out.text);
     assert_eq!(fs::read_to_string(&zprofile).unwrap(), "# mine\n");
     assert!(record(home.path()).launchers.is_empty());
+}
+
+// ---- independent review of #577 (F1-F3, P3) ------------------------------------------------
+
+#[test]
+fn remove_line_takes_the_line_out_of_crlf_unterminated_and_mixed_files_582() {
+    use crate::setup::path_line::{remove_line, Removal};
+    let dir = tempfile::tempdir().unwrap();
+    let cases: [(&[u8], &[u8]); 5] = [
+        (b"a\r\nLINE\r\nb\r\n", b"a\r\nb\r\n"),
+        (b"a\nLINE", b"a\n"),
+        (b"a\r\nLINE\nb\r\n", b"a\r\nb\r\n"),
+        (b"a\nLINE\r", b"a\n"),
+        (b"LINE\r\n", b""),
+    ];
+    for (n, (before, after)) in cases.iter().enumerate() {
+        let f = dir.path().join(format!("rc{n}"));
+        fs::write(&f, before).unwrap();
+        assert_eq!(
+            remove_line(&f, "LINE", false),
+            Ok(Removal::Removed),
+            "case {n}"
+        );
+        assert_eq!(fs::read(&f).unwrap(), *after, "case {n}");
+    }
+}
+
+#[test]
+fn undo_on_a_crlf_shell_file_really_removes_the_line_before_dropping_the_record() {
+    let home = set_up_home();
+    let zprofile = home.path().join(".zprofile");
+    fs::write(&zprofile, b"# mine\r\n").unwrap();
+    let fake = claude_desktop(home.path());
+    setup(&fake, "claude_desktop", app_yes());
+    // An editor turns the file into CRLF afterwards.
+    let crlf = fs::read_to_string(&zprofile)
+        .unwrap()
+        .replace("\r\n", "\n")
+        .replace('\n', "\r\n");
+    fs::write(&zprofile, &crlf).unwrap();
+    let out = undo(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.json["outcome"], "done", "{}", out.text);
+    assert_eq!(fs::read(&zprofile).unwrap(), b"# mine\r\n");
+    let m = record(home.path());
+    assert!(m.launchers.is_empty() && m.path_line.is_none());
+}
+
+/// A program set up on a line Tadpole did not add (here a fish line that was already there),
+/// next to the zsh line `launchers setup` added for another program.
+fn two_lines(home: &Path) {
+    let fish = home.join(".config/fish/config.fish");
+    fs::create_dir_all(fish.parent().unwrap()).unwrap();
+    fs::write(&fish, format!("{}\n", Shell::Fish.line())).unwrap();
+    let mut m = record(home);
+    m.launchers.insert(
+        "orchestrator".into(),
+        crate::setup::manifest::LauncherRecord {
+            mechanism: "path_line".into(),
+            file: fish.display().to_string(),
+            line: Shell::Fish.line().into(),
+            set_up_at: "2027-01-15T08:00:00Z".into(),
+            relaunch_required: false,
+        },
+    );
+    m.save(&home.join(".tadpole/install.json")).unwrap();
+}
+
+#[test]
+fn the_undo_preview_counts_only_programs_on_the_same_line() {
+    let home = set_up_home();
+    let fake = orchestrator(claude_desktop(home.path()));
+    setup(&fake, "claude_desktop", app_yes()); // the zsh line, added by launchers setup
+    two_lines(home.path());
+    let out = undo(&fake, "orchestrator", dry());
+    assert_eq!(out.json["line"]["file"], "~/.config/fish/config.fish");
+    assert!(
+        out.text.contains("it stays because it was there before"),
+        "Claude relies on another line, not this one: {}",
+        out.text
+    );
+}
+
+#[test]
+fn undo_all_names_the_line_it_removes() {
+    let home = set_up_home();
+    let fake = orchestrator(claude_desktop(home.path()));
+    setup(&fake, "claude_desktop", app_yes());
+    two_lines(home.path());
+    let out = undo(&fake, "all", dry());
+    assert_eq!(out.json["line"]["file"], "~/.zprofile", "{}", out.text);
+    assert_eq!(out.json["line"]["text"], ZSH_LINE);
+}
+
+#[test]
+fn an_undo_whose_plan_changed_while_asking_stops_and_changes_nothing() {
+    let home = set_up_home();
+    let fake = orchestrator(claude_desktop(home.path()));
+    setup(&fake, "claude_desktop", app_yes());
+    setup(&fake, "orchestrator", app_yes());
+    // The preview says the line stays (Orchestrator uses it); meanwhile Orchestrator is undone.
+    let out = wire::undo(
+        &wire(&fake),
+        "claude_desktop",
+        WireOptions::default(),
+        true,
+        &mut |_| {
+            assert_eq!(
+                undo(&fake, "orchestrator", app_yes()).json["outcome"],
+                "done"
+            );
+            Ok(true)
+        },
+    )
+    .unwrap();
+    assert_eq!(out.json["outcome"], "stopped", "{}", out.text);
+    assert!(
+        out.text.contains("changed while you were asked"),
+        "{}",
+        out.text
+    );
+    assert!(
+        home.path().join(".zprofile").exists(),
+        "the line the preview said stays, stays"
+    );
+    assert!(record(home.path()).launchers.contains_key("claude_desktop"));
+}
+
+#[test]
+fn a_change_held_by_another_tadpole_command_waits_then_stops_without_writing() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let held = fs::File::open(home.path().join(".tadpole")).unwrap();
+    held.lock().unwrap();
+    let before = install_bytes(home.path());
+    let out = setup(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.json["outcome"], "stopped", "{}", out.text);
+    assert!(out.text.contains("another Tadpole change"), "{}", out.text);
+    assert!(!home.path().join(".zprofile").exists());
+    assert_eq!(install_bytes(home.path()), before);
+    // Undo waits for it too: set up with the lock free, then hold it again.
+    drop(held);
+    assert_eq!(
+        setup(&fake, "claude_desktop", app_yes()).json["outcome"],
+        "done"
+    );
+    let before = install_bytes(home.path());
+    let held = fs::File::open(home.path().join(".tadpole")).unwrap();
+    held.lock().unwrap();
+    let out = undo(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.json["outcome"], "stopped", "{}", out.text);
+    assert!(home.path().join(".zprofile").exists());
+    assert_eq!(install_bytes(home.path()), before);
+    drop(held);
+}
+
+#[test]
+fn a_shell_file_behind_a_link_is_marked_as_needing_a_terminal() {
+    let home = set_up_home();
+    let real = home.path().join("dotfiles/zprofile");
+    fs::create_dir_all(real.parent().unwrap()).unwrap();
+    fs::write(&real, "# mine\n").unwrap();
+    std::os::unix::fs::symlink(&real, home.path().join(".zprofile")).unwrap();
+    let fake = claude_desktop(home.path());
+    assert_eq!(
+        setup(&fake, "claude_desktop", dry()).json["needs_terminal"],
+        true
+    );
+    let plain = set_up_home();
+    let fake = claude_desktop(plain.path());
+    assert_eq!(
+        setup(&fake, "claude_desktop", dry()).json["needs_terminal"],
+        false
+    );
+}
+
+#[test]
+fn a_failed_write_is_told_in_plain_words_not_os_error_text() {
+    let home = set_up_home();
+    fs::create_dir(home.path().join(".zprofile")).unwrap();
+    let fake = claude_desktop(home.path());
+    let out = setup(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.json["outcome"], "stopped");
+    assert!(!out.json.to_string().contains("os error"), "{}", out.json);
 }

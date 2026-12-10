@@ -50,6 +50,7 @@ public enum LauncherStrings: String, CaseIterable, Sendable {
     case sheetUndoHint = "To undo: press Undo… next to {name} any time."
     case sheetCannot = "Tadpole cannot do this: {reason}"
     case sheetHowToFix = "What to do: {fix}"
+    case sheetNeedsTerminal = "Your shell file is a link to another file. Tadpole changes a file through a link only after asking you in Terminal, so it cannot be set up from here."
 
     // MARK: Step words (never colour alone)
     case stepWouldDo = "Will do"

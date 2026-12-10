@@ -12,6 +12,7 @@
   "names": [
     "Terminal"
   ],
+  "needs_terminal": false,
   "notes": [
     "What it needs: Terminal uses the PATH of the terminal window it starts in.",
     "What does not change: Terminal, its settings, your repositories and your other apps.",

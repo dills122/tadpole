@@ -140,7 +140,8 @@ public struct LauncherSheet: Equatable, Sendable {
 
     /// The confirm button is offered only over a dry run that says something would change.
     public var canConfirm: Bool {
-        if case .preview(let change) = phase { return change.outcome == .wouldChange }
+        // A line that only a Terminal question may add through a link: no confirm that cannot work.
+        if case .preview(let change) = phase { return change.outcome == .wouldChange && !change.needsTerminal }
         return false
     }
 
@@ -212,7 +213,8 @@ public struct LauncherChangeText: Equatable, Sendable {
                 return Line(id: step.n, word: word(step.status), text: sentence(detail))
             },
             line: showsLine ? change.line : nil,
-            notes: notes(change.notes, name: name),
+            notes: (change.needsTerminal && change.dryRun ? [LauncherStrings.sheetNeedsTerminal.text] : [])
+                + notes(change.notes, name: name),
             tail: change.tail)
     }
 
