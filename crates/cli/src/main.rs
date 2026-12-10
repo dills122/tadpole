@@ -8,6 +8,7 @@ mod args;
 mod client;
 mod commands;
 mod deps;
+mod durable;
 mod error;
 mod install_epoch;
 mod launchd;

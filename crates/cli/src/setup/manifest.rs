@@ -24,6 +24,9 @@ pub struct FileEntry {
 pub struct PathLine {
     pub file: String,
     pub line: String,
+    /// Setup created `file` to hold the line (it did not exist before). Uninstall then removes
+    /// the file too when, without the line, it is empty (#516). Absent in older manifests: false.
+    pub created: bool,
 }
 
 /// A launchd agent setup installed.
@@ -71,7 +74,7 @@ impl Manifest {
                 .map(|f| json!({"path": f.path, "sha256": f.sha256}))
                 .collect::<Vec<_>>(),
             "path_line": self.path_line.as_ref()
-                .map(|p| json!({"file": p.file, "line": p.line})),
+                .map(|p| json!({"file": p.file, "line": p.line, "created": p.created})),
             "agents": self.agents.iter()
                 .map(|a| json!({"label": a.label, "plist": a.plist}))
                 .collect::<Vec<_>>(),
@@ -128,7 +131,12 @@ impl Manifest {
             None | Some(Value::Null) => None,
             Some(v) => {
                 let (file, line) = pair(v, "file", "line", "PATH line")?;
-                Some(PathLine { file, line })
+                let created = v.get("created").and_then(Value::as_bool).unwrap_or(false);
+                Some(PathLine {
+                    file,
+                    line,
+                    created,
+                })
             }
         };
         Ok(Manifest {
