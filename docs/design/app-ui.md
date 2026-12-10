@@ -142,7 +142,7 @@ All sizes are points. "Evidence" says where a number comes from; where it says *
 | **Inspector** | **ideal 320, min 280, max 420**, closed by default | `inspector` (U28) [inferred sizes]. At the default window, opening it leaves the table 570 wide, so the table scrolls sideways by about 70 pt (F15); acceptable, or hide the "Last active" column |
 | **Table rows** | system row height at the regular control size (about 24 pt [inferred]); Overview cards 64; Cleanup rows 48 | the system table draws its own rows; check in item UI-4 |
 | **Table columns (Worktrees)** | Branch 160 to 320 flexible; Coverage 100; Changes 90; Cleanup 120; Space 80 (right-aligned); Last active 90 | sum at minimum = 640 [measured arithmetic] |
-| Sheets | **520** wide, content scrolls above a fixed button row, max **600** tall; the force sheet is **560** | the existing rule "buttons stay reachable" (`Views.swift`); [inferred] widths |
+| Sheets | **520** wide, content scrolls above a fixed button row, max **500** tall (was 600; **changed 2026-12-10, issue #603**: the smallest window is 540 tall, so a sheet is capped at that less a 40 pt margin and its content scrolls above the fixed buttons); the force sheet is **560** wide | the existing rule "buttons stay reachable" (`Views.swift`); [inferred] widths |
 | Settings page | form sections, content column max **640** | readable line length [inferred] |
 | Hit targets | at least **20**, default **28** tall | U8 |
 | Menu bar icon | the existing 18 pt template mark; attention state in 4.6.1 | [brand.md](../brand.md), U1 (24 pt bar) |
