@@ -126,24 +126,71 @@ struct Previous {
     record: Value,
 }
 
+/// Every kept version with a readable record, by folder name (sorted, so the answer does not
+/// depend on the order `read_dir` happens to give).
+fn kept_versions(ctx: &Ctx<'_>) -> Vec<Previous> {
+    let Some(Ok(rd)) = previous_dir(ctx).map(fs::read_dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Previous> = rd
+        .flatten()
+        .filter_map(|entry| {
+            let dir = entry.path();
+            let text = fs::read_to_string(dir.join("before.json")).ok()?;
+            let record = serde_json::from_str::<Value>(&text).ok()?;
+            Some(Previous {
+                dir,
+                version: entry.file_name().to_string_lossy().into_owned(),
+                record,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.version.cmp(&b.version));
+    out
+}
+
+/// The one kept version. `None` when there is none, and when there are several: setup keeps
+/// only one, so a second (a copy made by hand, say) makes the choice a guess (audit C F13);
+/// [`several_kept`] says so where it matters.
 fn find_previous(ctx: &Ctx<'_>) -> Option<Previous> {
-    let root = previous_dir(ctx)?;
-    for entry in fs::read_dir(root).ok()?.flatten() {
-        let dir = entry.path();
-        let Ok(text) = fs::read_to_string(dir.join("before.json")) else {
-            continue;
-        };
-        let Ok(record) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        let version = entry.file_name().to_string_lossy().into_owned();
-        return Some(Previous {
-            dir,
-            version,
-            record,
-        });
+    let mut all = kept_versions(ctx);
+    (all.len() == 1).then(|| all.remove(0))
+}
+
+/// Why setup will not pick a kept version: there is more than one with a record.
+fn several_kept(ctx: &Ctx<'_>) -> Option<Problem> {
+    let all = kept_versions(ctx);
+    (all.len() > 1).then(|| {
+        let names: Vec<String> = all.iter().map(|p| format!("`{}`", p.version)).collect();
+        problem(
+            format!(
+                "~/.tadpole/previous holds more than one kept version ({}); setup keeps only one, and will not guess which is the right one.",
+                names.join(", ")
+            ),
+            "Move the folders you made yourself out of ~/.tadpole/previous, then run the command again. Nothing was changed.",
+        )
+    })
+}
+
+/// Moves `install.json` to the version being installed, flushed to the disk, BEFORE the record
+/// says the upgrade is done (audit C F13). A stop in between then leaves an upgrade that is not
+/// marked done, which the next run checks again; the other order left the old version in
+/// `install.json` for good, and the next upgrade kept the new programs under the old name. On
+/// an error the engine puts the record in memory, and on disk, back as it was.
+fn move_version_forward(ctx: &mut Ctx<'_>) -> Result<(), Problem> {
+    ctx.manifest.version = ctx.version.to_string();
+    if !ctx.manifest_on_disk {
+        return Ok(());
     }
-    None
+    let Some(path) = ctx.manifest_path() else {
+        return Ok(());
+    };
+    ctx.manifest.save(&path).map_err(|e| {
+        problem(
+            format!("Cannot update {}: {e}.", ctx.tilde(&path)),
+            "Check that your home folder has room, then run setup again.",
+        )
+    })
 }
 
 /// Write the record through a temporary name, flushed to the disk, and a rename, so a crash never
@@ -284,6 +331,9 @@ impl Step for UpgradePrep {
         } else {
             ("stop the app and the service", "")
         };
+        if let Some(p) = several_kept(ctx) {
+            return Check::Refuse(p);
+        }
         if let Some(prev) = interrupted_upgrade(ctx) {
             return Check::Todo(format!(
                 "finish an interrupted upgrade from {} to {}: {stop}, leave the copy of version {} that the first try kept in ~/.tadpole/previous as it is, then replace the programs{app}",
@@ -301,6 +351,9 @@ impl Step for UpgradePrep {
     fn apply(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
         let root = previous_dir(ctx)
             .ok_or_else(|| problem("HOME is not set.", "Run setup from a normal terminal."))?;
+        if let Some(p) = several_kept(ctx) {
+            return Err(p);
+        }
         // #514: never replace a kept copy that may be the only complete one (the check refused
         // already; this holds even if the step is run without it).
         if interrupted_upgrade(ctx).is_none() {
@@ -444,7 +497,17 @@ impl Step for UpgradeVerify {
     }
     fn check(&self, ctx: &Ctx<'_>) -> Check {
         let unverified = find_previous(ctx).is_some_and(|p| p.record["verified"] == json!(false));
-        if ctx.flags.no_service && (unverified || upgrade_pending(ctx)) {
+        // Audit C F8: an upgrade made in this run without the service is recorded as installed
+        // but not checked (`verified: "skipped"`), so the next upgrade keeps this version, not the
+        // one before it. An unverified record from an earlier run (a check that failed, or never
+        // ran) is left as it is: only the service can settle it.
+        if ctx.flags.no_service && upgrade_pending(ctx) {
+            return Check::Todo(format!(
+                "not checked: it needs the service (--no-service). Record version {} as installed but not checked",
+                ctx.version
+            ));
+        }
+        if ctx.flags.no_service && unverified {
             return Check::Skip("not checked: it needs the service (--no-service)".into());
         }
         match find_previous(ctx) {
@@ -467,6 +530,17 @@ impl Step for UpgradeVerify {
             "Run `tadpole setup --rollback` to put version {} back.",
             prev.version
         );
+        if ctx.flags.no_service {
+            // Only reached when this run made the upgrade (see `check`).
+            let mut record = prev.record.clone();
+            record["verified"] = json!("skipped");
+            move_version_forward(ctx)?;
+            write_record(&prev, &record)?;
+            return Ok(format!(
+                "version {} is installed but not checked: that needs the service (--no-service). `tadpole setup --rollback` puts version {} back",
+                ctx.version, prev.version
+            ));
+        }
         if !ctx.services.answers() {
             return Err(problem("The new service does not answer.", back));
         }
@@ -494,10 +568,10 @@ impl Step for UpgradeVerify {
                 ));
             }
         }
+        move_version_forward(ctx)?;
         let mut record = prev.record.clone();
         record["verified"] = json!(true);
         write_record(&prev, &record)?;
-        ctx.manifest.version = ctx.version.to_string();
         Ok(format!(
             "version {} runs, and what was there before is still there",
             ctx.version
@@ -684,6 +758,9 @@ pub fn rollback(
             ctx.manifest = existing;
             ctx.manifest_on_disk = true;
         }
+    }
+    if let Some(p) = several_kept(ctx) {
+        return Ok(refused(format!("{} {}", p.what, p.fix)));
     }
     let Some(prev) = find_previous(ctx) else {
         return Ok(refused(
