@@ -159,6 +159,10 @@ break_app autooption 'plutil -replace SUAllowsAutomaticUpdates -bool true "$(PL)
 expect_fail "the auto-install option turned on fails the updates check" "$D/autooption/Tadpole-$VER-unsigned.dmg" "updates: SUAllowsAutomaticUpdates"
 break_app profile 'plutil -replace SUEnableSystemProfiling -bool true "$(PL)"'
 expect_fail "system profiling turned on fails the updates check" "$D/profile/Tadpole-$VER-unsigned.dmg" "updates: SUEnableSystemProfiling"
+break_app sendprofile 'plutil -replace SUSendProfileInfo -bool true "$(PL)"'
+expect_fail "a system profile sent with the check fails the updates check" "$D/sendprofile/Tadpole-$VER-unsigned.dmg" "updates: SUSendProfileInfo"
+break_app unsignedfeed 'plutil -remove SURequireSignedFeed "$(PL)"'
+expect_fail "a feed that need not be signed fails the updates check" "$D/unsignedfeed/Tadpole-$VER-unsigned.dmg" "updates: SURequireSignedFeed"
 break_app noverify 'plutil -replace SUVerifyUpdateBeforeExtraction -bool false "$(PL)"'
 expect_fail "verify-before-extraction turned off fails the updates check" "$D/noverify/Tadpole-$VER-unsigned.dmg" "updates: SUVerifyUpdateBeforeExtraction"
 break_app otherfeed 'plutil -replace SUFeedURL -string "https://github.com/dills122/tadpole/releases/download/appcast/appcast.xml" "$(PL)"'

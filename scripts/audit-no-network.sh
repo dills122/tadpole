@@ -18,11 +18,16 @@
 #      the exact version pinned in scripts/lib-sparkle.sh. THE TENET-10 EXCEPTION: the owner's decision of 2026-12-09
 #      (docs/brief.md, docs/design/updates.md) is the consent for this one opt-in client and covers nothing else.
 #      The app now HOLDS a network client; rules 6 to 8 hold it shut.
-#   6  When Sparkle is a dependency, scripts/make-app-bundle.sh writes SUEnableAutomaticChecks, SUAutomaticallyUpdate,
-#      SUAllowsAutomaticUpdates and SUEnableSystemProfiling as false (the check of the built app is rule 8).
+#   6  When Sparkle is a dependency, scripts/make-app-bundle.sh writes the off keys (SPARKLE_OFF_KEYS in lib-sparkle.sh:
+#      no automatic check, no automatic install, no auto-install option, no system profile, SUSendProfileInfo being the
+#      key Sparkle actually reads for that) as false, and the signature keys (SPARKLE_ON_KEYS: verify before extraction,
+#      require a signed feed) as true. The check of the built app is rule 8.
 #   7  Only app/Sources/App/SparkleUpdateChecker.swift imports Sparkle, so nothing else can reach it.
-#   8  With --app: the BUILT Info.plist has those four keys false, the update address is SPARKLE_FEED_URL, and the
-#      app carries no other network client keys. Needs macOS (plutil). Without --app it is reported as not run.
+#   8  With --app: the BUILT Info.plist has those keys as rule 6 says and the update address is SPARKLE_FEED_URL.
+#      Needs macOS (plutil). Without --app it is reported as not run.
+#   9  SparkleUpdateChecker.swift turns nothing on by itself (#549): no background check, no controller that starts
+#      itself, no `automaticallyChecksForUpdates = true`, and at most ONE place each that starts the client, checks, or
+#      sets the daily check (the person's own actions; the logic around them is tested in UpdateClientTests).
 #
 # "Shipped" Rust code means crates/*/src outside test files (a tests/ folder, tests.rs, *_tests.rs,
 # testutil.rs) and outside #[cfg(test)] items. Comment lines are skipped.
@@ -145,11 +150,16 @@ fi
 # --- rule 6: the plist the app bundle script writes, when Sparkle is there ---------------------------
 if [ "$HAS_SPARKLE" = 1 ]; then
     missing=""
-    for k in SUEnableAutomaticChecks SUAutomaticallyUpdate SUAllowsAutomaticUpdates SUEnableSystemProfiling; do
-        grep -Eq "<key>$k</key><false/>" "$ROOT/scripts/make-app-bundle.sh" 2>/dev/null || missing="$missing $k"
+    for k in $SPARKLE_OFF_KEYS; do
+        grep -Eq "<key>$k</key><false/>" "$ROOT/scripts/make-app-bundle.sh" 2>/dev/null || missing="$missing $k(not false)"
+        grep -Eq "<key>$k</key><true/>" "$ROOT/scripts/make-app-bundle.sh" 2>/dev/null && missing="$missing $k(true)"
     done
-    if [ -z "$missing" ]; then pass 6 "scripts/make-app-bundle.sh writes the four Sparkle keys as false (no automatic check, no automatic install, no profile)"
-    else fail 6 "scripts/make-app-bundle.sh writes the four Sparkle keys as false"; echo "     not false there:$missing"; fi
+    for k in $SPARKLE_ON_KEYS; do
+        grep -Eq "<key>$k</key><true/>" "$ROOT/scripts/make-app-bundle.sh" 2>/dev/null || missing="$missing $k(not true)"
+        grep -Eq "<key>$k</key><false/>" "$ROOT/scripts/make-app-bundle.sh" 2>/dev/null && missing="$missing $k(false)"
+    done
+    if [ -z "$missing" ]; then pass 6 "scripts/make-app-bundle.sh writes the Sparkle off keys as false (no automatic check, no automatic install, no profile) and requires signed updates and a signed feed"
+    else fail 6 "scripts/make-app-bundle.sh writes the Sparkle off keys as false and the signature keys as true"; echo "     wrong there:$missing"; fi
 else
     pass 6 "no update client in the app, so no Sparkle keys to check"
 fi
@@ -158,6 +168,25 @@ fi
 sparkle_imports="$(swift_lines | grep -E ':[0-9]+:[[:space:]]*(@preconcurrency[[:space:]]+)?import[[:space:]]+Sparkle' | grep -v "app/Sources/App/SparkleUpdateChecker.swift:" || true)"
 if [ -z "$sparkle_imports" ]; then pass 7 "only app/Sources/App/SparkleUpdateChecker.swift imports Sparkle"; else fail 7 "only app/Sources/App/SparkleUpdateChecker.swift imports Sparkle"; printf '%s\n' "$sparkle_imports" | show; fi
 
+# --- rule 9: the Sparkle file starts nothing by itself --------------------------------------------
+adapter="$ROOT/app/Sources/App/SparkleUpdateChecker.swift"
+if [ -f "$adapter" ]; then
+    code="$(grep -nEv '^[[:space:]]*//' "$adapter" | sed "s|^|app/Sources/App/SparkleUpdateChecker.swift:|")"
+    count() { printf '%s\n' "$code" | grep -cE "$1" || true; }
+    r9=""
+    for pat in 'checkForUpdatesInBackground' 'automaticallyChecksForUpdates[[:space:]]*=[[:space:]]*true' 'startingUpdater:[[:space:]]*true' 'automaticallyDownloadsUpdates[[:space:]]*=' 'sendsSystemProfile[[:space:]]*='; do
+        hits9="$(printf '%s\n' "$code" | grep -E "$pat" || true)"
+        [ -z "$hits9" ] || r9="$r9$hits9"$'\n'
+    done
+    [ "$(count 'automaticallyChecksForUpdates[[:space:]]*=[^=]')" -le 1 ] || r9="${r9}more than one place sets automaticallyChecksForUpdates"$'\n'
+    [ "$(count '\.startUpdater\(|\.start\(\)')" -le 1 ] || r9="${r9}more than one place starts the client"$'\n'
+    [ "$(count '\.checkForUpdates\(')" -le 1 ] || r9="${r9}more than one place checks for updates"$'\n'
+    if [ -z "$r9" ]; then pass 9 "SparkleUpdateChecker.swift starts nothing by itself (one start, one check, one daily-check setter, no background check)"
+    else fail 9 "SparkleUpdateChecker.swift starts nothing by itself"; printf '%s' "$r9" | sed 's|^|     |'; fi
+else
+    pass 9 "no Sparkle adapter file, so nothing to check"
+fi
+
 # --- rule 8: the built app ----------------------------------------------------------------------
 if [ -n "$APP_PATH" ]; then
     plist="$APP_PATH/Contents/Info.plist"
@@ -165,11 +194,14 @@ if [ -n "$APP_PATH" ]; then
     elif [ ! -f "$plist" ]; then fail 8 "the built app's Info.plist (no $plist)"
     else
         bad=""
-        for k in SUEnableAutomaticChecks SUAutomaticallyUpdate SUAllowsAutomaticUpdates SUEnableSystemProfiling; do
+        for k in $SPARKLE_OFF_KEYS; do
             [ "$(plutil -extract "$k" raw "$plist" 2>/dev/null || true)" = "false" ] || bad="$bad $k"
         done
+        for k in $SPARKLE_ON_KEYS; do
+            [ "$(plutil -extract "$k" raw "$plist" 2>/dev/null || true)" = "true" ] || bad="$bad $k(not true)"
+        done
         [ "$(plutil -extract SUFeedURL raw "$plist" 2>/dev/null || true)" = "$SPARKLE_FEED_URL" ] || bad="$bad SUFeedURL(not $SPARKLE_FEED_URL)"
-        if [ -z "$bad" ]; then pass 8 "the built app: automatic checks, automatic install, auto-install option and profiling are all off, and the update address is $SPARKLE_FEED_URL"
+        if [ -z "$bad" ]; then pass 8 "the built app: automatic checks, automatic install, auto-install option and profiling are all off, updates and the feed must be signed, and the update address is $SPARKLE_FEED_URL"
         else fail 8 "the built app's Info.plist keeps the updater shut"; echo "     wrong or missing:$bad"; fi
     fi
 else

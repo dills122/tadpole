@@ -13,8 +13,8 @@
 #                (read from the files; nothing is run)
 #   4b updates   the update client is carried and held shut (docs/design/updates.md): Contents/Frameworks holds
 #                Sparkle.framework and nothing else, with its updater tools; the Info.plist has automatic checks,
-#                automatic install, the auto-install option and system profiling all OFF, verify-before-extraction
-#                ON, and the update address scripts/lib-sparkle.sh names (the Cloudflare Pages appcast). The tenet-10
+#                automatic install, the auto-install option and system profiling (SUEnableSystemProfiling and
+#                SUSendProfileInfo) all OFF, verify-before-extraction and a signed feed (SURequireSignedFeed) ON, and the update address scripts/lib-sparkle.sh names (the Cloudflare Pages appcast). The tenet-10
 #                audit (scripts/audit-no-network.sh) reads the same keys.
 #   5 signature  `codesign --verify --strict` on every Mach-O inside and on the app
 #   6 Developer ID, only when the app is signed: the Authority is Developer ID Application, the
@@ -131,13 +131,15 @@ FW="$APP/Contents/Frameworks/Sparkle.framework"
     || { fail "updates: Contents/Frameworks/Sparkle.framework is missing or not whole (Versions/B/Sparkle, the Current link, Autoupdate, Updater.app)"; UPD_BAD=1; }
 OTHER_FW="$(find "$APP/Contents/Frameworks" -mindepth 1 -maxdepth 1 ! -name Sparkle.framework 2>/dev/null | head -n 1)"
 [ -z "$OTHER_FW" ] || { fail "updates: Contents/Frameworks holds something besides Sparkle.framework (${OTHER_FW##*/})"; UPD_BAD=1; }
-for k in SUEnableAutomaticChecks SUAutomaticallyUpdate SUAllowsAutomaticUpdates SUEnableSystemProfiling; do
+for k in $SPARKLE_OFF_KEYS; do
     [ "$(plutil -extract "$k" raw "$APP/Contents/Info.plist" 2>/dev/null || true)" = "false" ] || { fail "updates: $k is not false in Info.plist"; UPD_BAD=1; }
 done
-[ "$(plutil -extract SUVerifyUpdateBeforeExtraction raw "$APP/Contents/Info.plist" 2>/dev/null || true)" = "true" ] || { fail "updates: SUVerifyUpdateBeforeExtraction is not true in Info.plist"; UPD_BAD=1; }
+for k in $SPARKLE_ON_KEYS; do
+    [ "$(plutil -extract "$k" raw "$APP/Contents/Info.plist" 2>/dev/null || true)" = "true" ] || { fail "updates: $k is not true in Info.plist"; UPD_BAD=1; }
+done
 FEED="$(plutil -extract SUFeedURL raw "$APP/Contents/Info.plist" 2>/dev/null || true)"
 [ "$FEED" = "$SPARKLE_FEED_URL" ] || { fail "updates: SUFeedURL is '$FEED', not $SPARKLE_FEED_URL"; UPD_BAD=1; }
-[ "$UPD_BAD" = 0 ] && pass "updates: Sparkle is carried; automatic checks, automatic install and profiling are off; the address is $SPARKLE_FEED_URL"
+[ "$UPD_BAD" = 0 ] && pass "updates: Sparkle is carried; automatic checks, automatic install and profiling are off; updates and the feed must be signed; the address is $SPARKLE_FEED_URL"
 
 # 5. signature on every Mach-O and on the app
 NBAD=0; NMACHO=0

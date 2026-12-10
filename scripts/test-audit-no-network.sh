@@ -91,10 +91,15 @@ expect_fail "rule 5: .package( dependency fails" "$D" 5
 sparkle_manifest() { # sparkle_manifest <dir> <the dependency text>
     printf '// swift-tools-version:6.0\nimport PackageDescription\nlet package = Package(name: "A", dependencies: [\n    %s,\n], targets: [])\n' "$2" >"$1/app/Package.swift"
 }
-add_plist_template() { # the four keys the bundle script writes, as the real one does
-    mkdir -p "$1/scripts"
-    for k in SUEnableAutomaticChecks SUAutomaticallyUpdate SUAllowsAutomaticUpdates SUEnableSystemProfiling; do printf '    <key>%s</key><false/>\n' "$k"; done >"$1/scripts/make-app-bundle.sh"
+# The keys the bundle script must write as false, and as true, as the real one does (rule 6).
+FALSE_KEYS="SUEnableAutomaticChecks SUAutomaticallyUpdate SUAllowsAutomaticUpdates SUEnableSystemProfiling SUSendProfileInfo"
+TRUE_KEYS="SUVerifyUpdateBeforeExtraction SURequireSignedFeed"
+plist_template() { # plist_template <file> [key-to-leave-out] [key-to-flip]
+    local k
+    for k in $FALSE_KEYS; do [ "$k" = "${2:-}" ] && continue; if [ "$k" = "${3:-}" ]; then printf '    <key>%s</key><true/>\n' "$k"; else printf '    <key>%s</key><false/>\n' "$k"; fi; done >"$1"
+    for k in $TRUE_KEYS; do [ "$k" = "${2:-}" ] && continue; if [ "$k" = "${3:-}" ]; then printf '    <key>%s</key><false/>\n' "$k"; else printf '    <key>%s</key><true/>\n' "$k"; fi; done >>"$1"
 }
+add_plist_template() { mkdir -p "$1/scripts"; plist_template "$1/scripts/make-app-bundle.sh"; }
 D="$SB/sparkle-ok"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"$SPARKLE_PACKAGE_URL\", exact: \"$SPARKLE_PINNED_VERSION\")"; add_plist_template "$D"
 mkdir -p "$D/app/Sources/App"; printf 'import Foundation\nimport Sparkle\nstruct U {}\n' >"$D/app/Sources/App/SparkleUpdateChecker.swift"
 out="$("$AUDIT" "$D" 2>&1)"; rc=$?
@@ -110,10 +115,24 @@ expect_fail "rule 5: Sparkle plus any other package fails" "$D" 5
 D="$SB/sparkle-other-url"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"https://example.invalid/Sparkle\", exact: \"$SPARKLE_PINNED_VERSION\")"; add_plist_template "$D"
 expect_fail "rule 5: a package named Sparkle from another address fails" "$D" 5
 
-# Rule 6: the bundle script must write the four keys as false.
+# Rule 6: the bundle script must write the off keys as false and the signature keys as true.
 D="$SB/r6"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"$SPARKLE_PACKAGE_URL\", exact: \"$SPARKLE_PINNED_VERSION\")"
-mkdir -p "$D/scripts"; printf '    <key>SUEnableAutomaticChecks</key><true/>\n    <key>SUAutomaticallyUpdate</key><false/>\n    <key>SUAllowsAutomaticUpdates</key><false/>\n    <key>SUEnableSystemProfiling</key><false/>\n' >"$D/scripts/make-app-bundle.sh"
+mkdir -p "$D/scripts"; plist_template "$D/scripts/make-app-bundle.sh" "" SUEnableAutomaticChecks
 expect_fail "rule 6: automatic checks turned on fails" "$D" 6
+# #549 F5: Sparkle sends a system profile when SUSendProfileInfo is true (SUEnableSystemProfiling only drives its prompt).
+D="$SB/r6-profile"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"$SPARKLE_PACKAGE_URL\", exact: \"$SPARKLE_PINNED_VERSION\")"
+mkdir -p "$D/scripts"; plist_template "$D/scripts/make-app-bundle.sh" "" SUSendProfileInfo
+expect_fail "rule 6: SUSendProfileInfo turned on fails" "$D" 6
+D="$SB/r6-noprofile"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"$SPARKLE_PACKAGE_URL\", exact: \"$SPARKLE_PINNED_VERSION\")"
+mkdir -p "$D/scripts"; plist_template "$D/scripts/make-app-bundle.sh" SUSendProfileInfo
+expect_fail "rule 6: SUSendProfileInfo not written as false fails" "$D" 6
+# #548: an unsigned feed can show a made-up informational update; the app must require a signed one.
+D="$SB/r6-feed"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"$SPARKLE_PACKAGE_URL\", exact: \"$SPARKLE_PINNED_VERSION\")"
+mkdir -p "$D/scripts"; plist_template "$D/scripts/make-app-bundle.sh" SURequireSignedFeed
+expect_fail "rule 6: SURequireSignedFeed not written as true fails" "$D" 6
+D="$SB/r6-feed-off"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"$SPARKLE_PACKAGE_URL\", exact: \"$SPARKLE_PINNED_VERSION\")"
+mkdir -p "$D/scripts"; plist_template "$D/scripts/make-app-bundle.sh" "" SURequireSignedFeed
+expect_fail "rule 6: SURequireSignedFeed written as false fails" "$D" 6
 D="$SB/r6b"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"$SPARKLE_PACKAGE_URL\", exact: \"$SPARKLE_PINNED_VERSION\")"
 mkdir -p "$D/scripts"; : >"$D/scripts/make-app-bundle.sh"
 expect_fail "rule 6: a bundle script that does not write the keys fails" "$D" 6
@@ -123,11 +142,39 @@ D="$SB/r7"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"$SPARKLE_PAC
 printf 'import Sparkle\n' >"$D/app/Sources/Client/Other.swift"
 expect_fail "rule 7: Sparkle imported outside SparkleUpdateChecker.swift fails" "$D" 7
 
+# Rule 9 (#549 F6): the one Sparkle file starts nothing and turns nothing on by itself. Each mutation below would make a
+# request at launch with no consent.
+r9() { # r9 <name> <swift text>: a Sparkle project whose adapter file holds the text
+    D="$SB/r9-$1"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"$SPARKLE_PACKAGE_URL\", exact: \"$SPARKLE_PINNED_VERSION\")"; add_plist_template "$D"
+    mkdir -p "$D/app/Sources/App"; printf 'import Sparkle\n%s\n' "$2" >"$D/app/Sources/App/SparkleUpdateChecker.swift"
+}
+r9 bg 'func f() { updater.checkForUpdatesInBackground() }'
+expect_fail "rule 9: a background check in the Sparkle file fails" "$D" 9
+r9 on 'func f() { updater.automaticallyChecksForUpdates = true }'
+expect_fail "rule 9: turning the daily check on in code fails" "$D" 9
+r9 starting 'let c = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)'
+expect_fail "rule 9: a controller that starts itself fails" "$D" 9
+r9 twice 'func a() { updater.startUpdater() }
+func b() { updater.startUpdater() }'
+expect_fail "rule 9: a second place that starts the client fails" "$D" 9
+r9 checks 'func a() { updater.checkForUpdates() }
+init() { updater.checkForUpdates() }'
+expect_fail "rule 9: a second place that checks fails" "$D" 9
+r9 sets 'func a(_ on: Bool) { updater.automaticallyChecksForUpdates = on }
+init() { updater.automaticallyChecksForUpdates = flag }'
+expect_fail "rule 9: a second place that sets the daily check fails" "$D" 9
+r9 good 'func setDaily(_ on: Bool) { updater.automaticallyChecksForUpdates = on }
+func start() { try? updater.start() }
+func check() { updater.checkForUpdates() }
+var daily: Bool { updater.automaticallyChecksForUpdates }'
+out="$("$AUDIT" "$D" 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q "^PASS rule 9"; then ok "rule 9: one setter, one start and one check pass"; else bad "rule 9: one setter, one start and one check pass (exit $rc)"; printf '%s\n' "$out" | sed 's/^/     /' >&2; fi
+
 # Rule 8: the built app's Info.plist (macOS only).
 if command -v plutil >/dev/null 2>&1; then
-    mkapp() { # mkapp <app> <checks> <auto> <allows> <feed>
+    mkapp() { # mkapp <app> <checks> <auto> <allows> <feed> [send-profile] [signed-feed]
         mkdir -p "$1/Contents"
-        printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>SUFeedURL</key><string>%s</string><key>SUEnableAutomaticChecks</key><%s/><key>SUAutomaticallyUpdate</key><%s/><key>SUAllowsAutomaticUpdates</key><%s/><key>SUEnableSystemProfiling</key><false/></dict></plist>\n' "$5" "$2" "$3" "$4" >"$1/Contents/Info.plist"
+        printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>SUFeedURL</key><string>%s</string><key>SUEnableAutomaticChecks</key><%s/><key>SUAutomaticallyUpdate</key><%s/><key>SUAllowsAutomaticUpdates</key><%s/><key>SUEnableSystemProfiling</key><false/><key>SUSendProfileInfo</key><%s/><key>SUVerifyUpdateBeforeExtraction</key><true/><key>SURequireSignedFeed</key><%s/></dict></plist>\n' "$5" "$2" "$3" "$4" "${6:-false}" "${7:-true}" >"$1/Contents/Info.plist"
     }
     D="$SB/r8"; make_clean "$D"; sparkle_manifest "$D" ".package(url: \"$SPARKLE_PACKAGE_URL\", exact: \"$SPARKLE_PINNED_VERSION\")"; add_plist_template "$D"
     mkapp "$SB/app-good.app" false false false "$SPARKLE_FEED_URL"
@@ -138,6 +185,12 @@ if command -v plutil >/dev/null 2>&1; then
         out="$("$AUDIT" "$D" --app "$SB/app-bad.app" 2>&1)"; rc=$?
         if [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -q "^FAIL rule 8"; then ok "rule 8: ${case_#*:} in the built app fails"; else bad "rule 8: ${case_#*:} in the built app fails (exit $rc)"; fi
     done
+    mkapp "$SB/app-profile.app" false false false "$SPARKLE_FEED_URL" true true
+    out="$("$AUDIT" "$D" --app "$SB/app-profile.app" 2>&1)"; rc=$?
+    if [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -q "^FAIL rule 8"; then ok "rule 8: SUSendProfileInfo on in the built app fails"; else bad "rule 8: SUSendProfileInfo on in the built app fails (exit $rc)"; fi
+    mkapp "$SB/app-unsigned-feed.app" false false false "$SPARKLE_FEED_URL" false false
+    out="$("$AUDIT" "$D" --app "$SB/app-unsigned-feed.app" 2>&1)"; rc=$?
+    if [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -q "^FAIL rule 8"; then ok "rule 8: a built app that does not require a signed feed fails"; else bad "rule 8: a built app that does not require a signed feed fails (exit $rc)"; fi
     mkapp "$SB/app-url.app" false false false "https://github.com/dills122/tadpole/releases/download/appcast/appcast.xml"
     out="$("$AUDIT" "$D" --app "$SB/app-url.app" 2>&1)"; rc=$?
     if [ "$rc" -eq 1 ] && printf '%s\n' "$out" | grep -q "^FAIL rule 8"; then ok "rule 8: another update address in the built app fails"; else bad "rule 8: another update address in the built app fails (exit $rc)"; fi

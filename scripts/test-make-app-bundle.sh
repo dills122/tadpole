@@ -247,7 +247,9 @@ expect SUEnableAutomaticChecks false
 expect SUAutomaticallyUpdate false
 expect SUAllowsAutomaticUpdates false
 expect SUEnableSystemProfiling false
+expect SUSendProfileInfo false
 expect SUVerifyUpdateBeforeExtraction true
+expect SURequireSignedFeed true
 expect SUScheduledCheckInterval 86400
 case "$(plist SUPublicEDKey)" in PLACEHOLDER-*) ok "with no key made yet SUPublicEDKey is the marked placeholder" ;; *) bad "SUPublicEDKey is the marked placeholder (got '$(plist SUPublicEDKey)')" ;; esac
 FWAPP="$APP/Contents/Frameworks/Sparkle.framework"

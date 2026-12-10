@@ -127,12 +127,25 @@ cat > "$dir/appcast.xml" <<XML
 <item><title>test</title><sparkle:version>$build</sparkle:version><sparkle:shortVersionString>x</sparkle:shortVersionString>
 <enclosure url="${FAKE_URL_OVERRIDE:-$prefix$name}"$sigattr length="1" type="application/octet-stream"/></item></channel></rss>
 XML
+# The real tool may sign the feed itself when the app requires a signed feed (its --help says so).
+[ "${FAKE_APPCAST_SIGNS_FEED:-0}" = 1 ] && printf '<!-- sparkle-signatures:\nedSignature: FAKEFEEDSIG==\nlength: 1\n-->\n' >> "$dir/appcast.xml"
 exit 0
 FAKE
+# Like Sparkle's sign_update: `--verify <image> <sig>` checks an image; `--verify <feed.xml>` checks the signature embedded
+# in a feed; `<feed.xml>` alone signs the feed in place (with the key in the keychain; here, a made-up comment).
 cat > "$SPBIN/sign_update" <<'FAKE'
 #!/bin/bash
 echo "sign_update $*" >> "$FAKE_LOG"
-[ "${FAKE_VERIFY_SIG_FAIL:-0}" = 1 ] && exit 1
+if [ "$1" = "--verify" ]; then
+    case "$2" in
+        *.xml) [ "${FAKE_FEED_VERIFY_FAIL:-0}" = 1 ] && exit 1; grep -q 'sparkle-signatures' "$2" || exit 1; exit 0 ;;
+        *) [ "${FAKE_VERIFY_SIG_FAIL:-0}" = 1 ] && exit 1; exit 0 ;;
+    esac
+fi
+case "$1" in
+    *.xml) [ "${FAKE_FEED_SIGN_FAIL:-0}" = 1 ] && { echo "keychain refused" >&2; exit 1; }
+           printf '<!-- sparkle-signatures:\nedSignature: FAKEFEEDSIG==\nlength: 1\n-->\n' >> "$1"; exit 0 ;;
+esac
 exit 0
 FAKE
 chmod 755 "$SPBIN"/*
@@ -319,6 +332,25 @@ eq "the update signing is the LAST thing done to the image: after stapling and v
 eq "the keychain was asked only for the PUBLIC key (generate_keys -p)" "$(grep '^generate_keys' "$FAKE_LOG" | grep -vc -- ' -p$')" "0"
 eq "the appcast step did not push anything" "$(grep -c '^git push\|^gh release' "$FAKE_LOG")" "0"
 has "the summary says the appcast is not on the site yet and names the next command" "release-local.sh --publish-appcast" "$D/out.log"
+# #548: the app requires a signed feed (SURequireSignedFeed), so the feed itself is signed with the same key and checked.
+has "the feed was signed in place with sign_update" "^sign_update .*dist/appcast.xml$" "$FAKE_LOG"
+has "  ...and its embedded signature was checked with sign_update --verify" "^sign_update --verify .*dist/appcast.xml$" "$FAKE_LOG"
+grep -q 'sparkle-signatures' "$REPO/dist/appcast.xml" && ok "  ...and the appcast in dist carries the feed signature" || bad "  ...and the appcast in dist carries the feed signature"
+eq "  ...and the feed is signed after the entry checks and checked last" "$(awk '/^sign_update --verify .*\.dmg / {d=NR} /^sign_update [^-].*appcast.xml$/ {s=NR} /^sign_update --verify .*appcast.xml$/ {v=NR} END {print (s > d && v > s) ? "yes" : "no"}' "$FAKE_LOG")" "yes"
+reset_repo
+XENV=(FAKE_APPCAST_SIGNS_FEED=1); rel; rc=$?; XENV=()
+eq "a feed generate_appcast already signed passes (exit 0)" "$rc" "0"
+eq "  ...and is not signed a second time" "$(grep -c '^sign_update [^-].*appcast.xml$' "$FAKE_LOG")" "0"
+has "  ...and is still checked" "^sign_update --verify .*dist/appcast.xml$" "$FAKE_LOG"
+reset_repo
+XENV=(FAKE_FEED_VERIFY_FAIL=1); rel; rc=$?; XENV=()
+eq "a feed whose signature does not verify fails with exit 1" "$rc" "1"
+has "  ...and says so in plain words" "feed signature" "$D/out.log"
+[ ! -e "$REPO/dist/appcast.xml" ] && ok "  ...and leaves no appcast to publish" || bad "  ...and leaves no appcast to publish"
+reset_repo
+XENV=(FAKE_FEED_SIGN_FAIL=1); rel; rc=$?; XENV=()
+eq "a feed the keychain will not sign fails with exit 1" "$rc" "1"
+[ ! -e "$REPO/dist/appcast.xml" ] && ok "  ...and leaves no appcast to publish" || bad "  ...and leaves no appcast to publish"
 has "the plan counts nine steps on a tag" "\[9/9\] Signing the disk image for updates" "$D/out.log"
 reset_repo
 FAKE_APPCAST_FAIL=1 rel; rc=$?
@@ -341,6 +373,11 @@ eq "an appcast whose build number is not the app's fails with exit 1" "$rc" "1"
 reset_repo
 if rel --dry-run; then ok "--dry-run lists the appcast step"; else bad "--dry-run lists the appcast step"; fi
 has "  ...and says it signs for updates" "sign the finished image for updates" "$D/out.log"
+has "  ...and that it signs the feed" "sign the feed" "$D/out.log"
+has "  ...and names the later --publish-appcast step without --publish-draft" "release-local.sh --publish-appcast" "$D/out.log"
+reset_repo
+rel --dry-run --publish-draft >/dev/null 2>&1
+has "--dry-run --publish-draft names the later --publish-appcast step too (#549 F11)" "release-local.sh --publish-appcast" "$D/out.log"
 eq "  ...and signed nothing" "$(grep -c '^generate_appcast\|^sign_update' "$FAKE_LOG")" "0"
 
 # --- 3c. --publish-appcast: no rebuild; the files of the last run go to the site branch, never main ---------
@@ -377,6 +414,21 @@ XENV=(FAKE_DOWNLOAD_SRC="$D/other.dmg"); rel --publish-appcast; rc=$?; XENV=()
 if [ "$rc" = 2 ] && grep -q "NOT the one that was signed" "$D/out.log" && [ "$(OG branch --list site | wc -l | tr -d ' ')" = 0 ]; then ok "a different image on GitHub is refused, nothing pushed"; else bad "a different image on GitHub is refused (exit $rc)"; sed 's/^/  | /' "$D/out.log" >&2; fi
 XENV=(FAKE_RELEASE_VIEW_FAIL=1); rel --publish-appcast; rc=$?; XENV=()
 if [ "$rc" = 2 ] && grep -q "could not ask GitHub" "$D/out.log"; then ok "a release GitHub cannot show is refused"; else bad "a release GitHub cannot show is refused (exit $rc)"; fi
+# #549 F10: run on its own, publish-appcast checks both signatures itself, not only that one is present.
+: > "$FAKE_LOG"
+XENV=(FAKE_DOWNLOAD_SRC="$DMGF" FAKE_VERIFY_SIG_FAIL=1); rel --publish-appcast; rc=$?; XENV=()
+if [ "$rc" = 2 ] && grep -q "does not verify" "$D/out.log" && [ "$(OG branch --list site | wc -l | tr -d ' ')" = 0 ]; then ok "an image signature that does not verify is refused, nothing pushed"; else bad "an image signature that does not verify is refused (exit $rc)"; sed 's/^/  | /' "$D/out.log" >&2; fi
+has "  ...it was checked with sign_update --verify on the image" "^sign_update --verify .*Tadpole-0.1.0-alpha.1.dmg FAKESIGNATURE==" "$FAKE_LOG"
+XENV=(FAKE_DOWNLOAD_SRC="$DMGF" FAKE_FEED_VERIFY_FAIL=1); rel --publish-appcast; rc=$?; XENV=()
+if [ "$rc" = 2 ] && grep -q "feed signature" "$D/out.log" && [ "$(OG branch --list site | wc -l | tr -d ' ')" = 0 ]; then ok "a feed whose signature does not verify is refused, nothing pushed"; else bad "a feed whose signature does not verify is refused (exit $rc)"; sed 's/^/  | /' "$D/out.log" >&2; fi
+# The feed on the site must never go back to an older build.
+OLDW="$D/site-newer"; rm -rf "$OLDW"; mkdir -p "$OLDW"
+OGW() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$OLDW" -c user.name=t -c user.email=t@example.invalid "$@"; }
+OGW init -q -b site; sed 's|<sparkle:version>[0-9]*</sparkle:version>|<sparkle:version>99</sparkle:version>|' "$REPO/dist/appcast.xml" > "$OLDW/appcast.xml"
+OGW add appcast.xml; OGW commit -q -m newer; OG update-ref -d refs/heads/site 2>/dev/null; OGW push -q "$D/origin.git" site:refs/heads/site
+XENV=(FAKE_DOWNLOAD_SRC="$DMGF"); rel --publish-appcast; rc=$?; XENV=()
+if [ "$rc" = 2 ] && grep -q "older" "$D/out.log" && [ "$(OG rev-list --count site)" = 1 ]; then ok "an appcast older than the one on the site is refused, nothing pushed"; else bad "an older appcast is refused (exit $rc)"; sed 's/^/  | /' "$D/out.log" >&2; fi
+OG update-ref -d refs/heads/site
 rm -rf "$REPO/dist"
 rel --publish-appcast; rc=$?
 if [ "$rc" = 2 ] && grep -q "no .*appcast.xml\|There is no" "$D/out.log"; then ok "no appcast from an earlier run is refused in plain words"; else bad "no appcast is refused (exit $rc)"; fi

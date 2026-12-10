@@ -30,7 +30,9 @@
 #   8 checks: stapler validate, spctl (Gatekeeper), then scripts/verify-release.sh
 #   9 on a tag: sign the finished image for updates and write appcast.xml (Sparkle's generate_appcast, which signs
 #     with the key in your keychain), then check that signature again with sign_update, and that the entry names this
-#     image's address, version and build. Signing is last on purpose: stapling changes the image's bytes.
+#     image's address, version and build; then sign the feed itself with the same key (sign_update on appcast.xml) and
+#     check that signature, because the app accepts only a signed feed (SURequireSignedFeed, #548). Signing is last on
+#     purpose: stapling changes the image's bytes, and any edit of the feed after its signature breaks it.
 #  10 only with --publish-draft: a DRAFT pre-release on GitHub with the files
 # Everything is left in dist/ (or --out) with a short summary.
 #
@@ -328,7 +330,7 @@ if [ "$DRY" = 1 ]; then
     say "    7. write $SBOM_NAME (bill of materials) and SHA256SUMS"
     say "    8. check with stapler, spctl (Gatekeeper) and scripts/verify-release.sh"
     if [ "$MODE" = tag ]; then
-        say "    9. sign the finished image for updates with the key in your keychain and write appcast.xml, then check the signature and the entry"
+        say "    9. sign the finished image for updates with the key in your keychain and write appcast.xml, then check the signature and the entry, then sign the feed itself with the same key and check that signature"
     else
         say "    9. no appcast: a build of main is not a release"
     fi
@@ -336,8 +338,8 @@ if [ "$DRY" = 1 ]; then
         say "    10. make a DRAFT pre-release $TAG on GitHub with the image, SHA256SUMS and the bill of materials; it is never published"
     else
         say "    10. no GitHub release (add --publish-draft for a draft)"
-    say "    later, after you publish the release yourself: scripts/release-local.sh --publish-appcast (puts appcast.xml on the update site)"
     fi
+    [ "$MODE" = tag ] && say "    later, after you publish the release yourself: scripts/release-local.sh --publish-appcast (puts appcast.xml on the update site)"
     say "==> Dry run finished. Nothing was changed."
     exit 0
 fi
@@ -455,6 +457,17 @@ if [ "$MODE" = tag ]; then
     BUILD_NO="$(plutil -extract CFBundleVersion raw "$APP/Contents/Info.plist" 2>/dev/null || true)"
     { [ -n "$BUILD_NO" ] && grep -qF ">$BUILD_NO</sparkle:version>" "$OUT/appcast.xml"; } || fail "The appcast's build number is not the app's (${BUILD_NO:-unknown})." "Read $OUT/appcast.xml."
     say "    PASS  the appcast names $EXPECT_URL, build $BUILD_NO"
+    # #548: the app requires a signed feed (SURequireSignedFeed), so an edited site cannot show a made-up update. The feed
+    # is signed LAST, after every check above, with the same key in your keychain (Sparkle's sign_update edits the file
+    # in place and prints no key). generate_appcast may already have signed it; then it is only checked.
+    no_feed() { rm -f "$OUT/appcast.xml"; fail "$1" "$2"; }
+    if ! "$SP_BIN/sign_update" --verify "$OUT/appcast.xml" >/dev/null 2>&1; then
+        "$SP_BIN/sign_update" "$OUT/appcast.xml" >>"$OUT/appcast.log" 2>&1 \
+            || no_feed "Sparkle's sign_update could not sign the appcast feed (its messages are in $OUT/appcast.log)." "If your keychain asked for permission, choose Allow and run this script again from the start."
+    fi
+    "$SP_BIN/sign_update" --verify "$OUT/appcast.xml" >/dev/null 2>&1 \
+        || no_feed "The appcast's feed signature does not verify with your update key." "Do not publish an appcast. Run this script again from the start; the app refuses an unsigned or wrongly signed feed."
+    say "    PASS  the feed signature verifies"
 fi
 
 {
