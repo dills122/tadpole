@@ -75,6 +75,10 @@ pub struct WireOptions {
     pub yes: bool,
     /// The person agreed to the PATH line (`--add-path-line`). `--yes` alone never adds it.
     pub add_path_line: bool,
+    /// `undo --expect-line`: what the preview the person confirmed (in another process, the
+    /// app's) said about the line. `Some(true)` remove, `Some(false)` keep; a plan that disagrees
+    /// stops with nothing changed.
+    pub expect_remove_line: Option<bool>,
 }
 
 pub type Ask<'a> = &'a mut dyn FnMut(&str) -> Result<bool, CliError>;
@@ -308,6 +312,26 @@ fn lock(home: &Path) -> Result<std::fs::File, String> {
         }
     }
     Err("another Tadpole change is running on this account.".into())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test builds only: whether the lock was held when the first write was about to happen.
+    pub(super) static LOCK_HELD_AT_WRITE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Test builds only: note whether `~/.tadpole` is locked right before the writes, by trying it
+/// from a second handle (an exclusive `flock` held by this run makes that try fail). A run that
+/// dropped its lock too early is caught by a test. Does nothing in a real build.
+fn probe_lock(_home: &Path) {
+    #[cfg(test)]
+    {
+        let held = std::fs::File::open(_home.join(".tadpole"))
+            .map(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+            .unwrap_or(false);
+        LOCK_HELD_AT_WRITE.with(|c| c.set(Some(held)));
+    }
 }
 
 const LOCK_TRIES: u32 = 40;
@@ -632,6 +656,7 @@ pub fn setup(
             &format!("the PATH line in {shown} changed while you were asked."),
         ));
     }
+    probe_lock(&home);
     let before_apply = m.clone();
     let record = LauncherRecord {
         mechanism: MECHANISM.into(),
@@ -778,6 +803,16 @@ struct UndoPlan {
     line: String,
     /// `tadpole setup` recorded this very line (it stays for `tadpole uninstall`).
     setup_owns: bool,
+    /// The line is in its file now. A record left by an interrupted setup may name a line that
+    /// was never written: then only the record goes, and the words say so.
+    present: bool,
+}
+
+impl UndoPlan {
+    /// Whether this undo changes the shell file (the thing `--expect-line` speaks for).
+    fn removes_from_file(&self) -> bool {
+        self.remove_line && self.present
+    }
 }
 
 fn undo_plan(m: &Manifest, entry: Option<&Entry>) -> Option<UndoPlan> {
@@ -807,7 +842,9 @@ fn undo_plan(m: &Manifest, entry: Option<&Entry>) -> Option<UndoPlan> {
         .map(|(id, _)| display(id).to_string())
         .collect();
     let ours = recorded.filter(|pl| pl.by_launchers).cloned();
+    let present = path_line::has_line(Path::new(&file), &line);
     Some(UndoPlan {
+        present,
         remove_line: ours.is_some() && remaining.is_empty(),
         setup_owns: recorded.is_some_and(|pl| !pl.by_launchers),
         ids,
@@ -820,6 +857,12 @@ fn undo_plan(m: &Manifest, entry: Option<&Entry>) -> Option<UndoPlan> {
 
 /// The path-line step of a plan, in words.
 fn undo_line_step(plan: &UndoPlan, line_shown: &str) -> (Status, String) {
+    if plan.remove_line && !plan.present {
+        return (
+            Status::AlreadyDone,
+            format!("the line Tadpole recorded for {line_shown} is not in it exactly as added: nothing there to remove, only the record goes"),
+        );
+    }
     if let (true, Some(pl)) = (plan.remove_line, &plan.ours) {
         return (
             Status::WouldDo,
@@ -922,7 +965,7 @@ pub fn undo(
     r.notes.push(
         "What does not change: the programs themselves, their settings, your repositories and your other apps.".into(),
     );
-    if plan.remove_line {
+    if plan.removes_from_file() {
         r.notes.push(
             "After this: a program that is already running keeps the shim on its PATH until it is quit and opened again. That is harmless: Git still works. Set it up again any time with `tadpole launchers setup <name>`."
                 .to_string(),
@@ -955,6 +998,17 @@ pub fn undo(
             exit::FAILURE,
         )
     };
+    // `--expect-line`: the preview the person confirmed ran in another process (the app's), so
+    // this run's own plan must say the same about the line, or nothing is done.
+    if opts
+        .expect_remove_line
+        .is_some_and(|remove| remove != shown_plan.removes_from_file())
+    {
+        return Ok(stop(
+            r,
+            "what happens to the PATH line is no longer what the preview you confirmed showed.",
+        ));
+    }
     let _held = match lock(&home) {
         Ok(h) => h,
         Err(why) => return Ok(stop(r, &why)),
@@ -975,10 +1029,23 @@ pub fn undo(
         Some(now) if now == shown_plan => now,
         _ => return Ok(stop(r, "the record changed while you were asked.")),
     };
+    probe_lock(&home);
+
+    if plan.remove_line && !plan.present {
+        // A record without its line (an interrupted setup): only the record goes.
+        m.path_line = None;
+        r.set(
+            "path-line",
+            Status::AlreadyDone,
+            Some(format!(
+                "the line was not in {line_shown} exactly as added: nothing there was changed. If you edited it, look for `# added by Tadpole` there"
+            )),
+        );
+    }
 
     // The line first: if it cannot be taken out, the record still lists it, so a retry (or
     // `tadpole uninstall`) can.
-    if let (true, Some(pl)) = (plan.remove_line, plan.ours.clone()) {
+    if let (true, Some(pl)) = (plan.removes_from_file(), plan.ours.clone()) {
         match path_line::remove_line(Path::new(&pl.file), &pl.line, pl.created) {
             Ok(Removal::Removed) => {
                 r.set(

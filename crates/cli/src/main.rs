@@ -196,16 +196,23 @@ fn run(invocation: &Invocation) -> Result<Output, CliError> {
                 dry_run: *dry_run,
                 yes: *yes,
                 add_path_line: *add_path_line,
+                expect_remove_line: None,
             };
             launchers::setup(&w, name, opts, std::io::stdin().is_terminal(), &mut ask)
         }
-        Command::LaunchersUndo { name, dry_run, yes } => {
+        Command::LaunchersUndo {
+            name,
+            dry_run,
+            yes,
+            expect_remove_line,
+        } => {
             use std::io::IsTerminal;
             let w = launchers::Wire::real(&launchers::RealHost, &client, None);
             let opts = launchers::WireOptions {
                 dry_run: *dry_run,
                 yes: *yes,
                 add_path_line: false,
+                expect_remove_line: *expect_remove_line,
             };
             launchers::undo(&w, name, opts, std::io::stdin().is_terminal(), &mut ask)
         }

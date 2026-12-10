@@ -85,7 +85,25 @@ final class LaunchersModelTests: XCTestCase {
         XCTAssertEqual(runner.calls[0], ["launchers", "undo", "plain_terminal", "--dry-run", "--json"])
         XCTAssertEqual(model.sheet?.name, "Terminal", "named from the answer even before the list was read")
         await model.confirm()
-        XCTAssertEqual(runner.calls[1], ["launchers", "undo", "plain_terminal", "--yes", "--json"])
+        // The confirmed preview removed the line: the run must plan the same, or stop.
+        XCTAssertEqual(runner.calls[1], ["launchers", "undo", "plain_terminal", "--yes", "--expect-line", "remove", "--json"])
+    }
+
+    /// The undo preview said the line stays: the real run is told so, and stops if it would remove it.
+    func testUndoTellsTheProgramWhatThePreviewSaidAboutTheLine() async {
+        let keeps = """
+        {"dry_run": true, "outcome": "would_change", "changed": false, "names": ["Claude (desktop)"],
+         "steps": [{"n": 1, "id": "record", "status": "would_do", "detail": "remove the record"},
+                   {"n": 2, "id": "path-line", "status": "stays", "detail": "the PATH line in ~/.zprofile: it stays because 1 other program still uses it: Terminal"}],
+         "notes": [], "line": {"file": "~/.zprofile", "text": "x"}, "tail": "Nothing was changed."}
+        """
+        let runner = FakeRunner([
+            .success(SetupRunOutput(exitCode: 0, stdout: keeps, stderr: "")), output("launchers-undo-done"), output("launchers-list"),
+        ])
+        let model = LaunchersModel(runner: runner)
+        await model.begin(.undo, id: "claude_desktop")
+        await model.confirm()
+        XCTAssertEqual(runner.calls[1], ["launchers", "undo", "claude_desktop", "--yes", "--expect-line", "keep", "--json"])
     }
 
     func testNothingRunsWhenTheDryRunWasRefused() async {

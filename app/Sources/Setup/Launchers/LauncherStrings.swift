@@ -59,6 +59,7 @@ public enum LauncherStrings: String, CaseIterable, Sendable {
     case stepFailed = "Failed"
     case stepStays = "Stays"
     case stepUnknown = "Not known"
+    case stepLineNotAdded = "The PATH line was not added: it was not part of the plan you confirmed, or it needs a question in Terminal. Press Set Up… again to see the plan as it is now."
 
     // MARK: Problems
     case problemProgramMissing = "Tadpole could not find its own command-line program, so nothing was changed. Run setup from the app again, or open Tadpole from your Applications folder."

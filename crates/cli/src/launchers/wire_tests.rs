@@ -652,7 +652,13 @@ fn a_line_the_user_changed_is_left_alone() {
     fs::write(&zprofile, edited).unwrap();
     let out = undo(&fake, "claude_desktop", app_yes());
     assert_eq!(out.json["outcome"], "done", "{}", out.text);
-    assert!(out.text.contains("left ~/.zprofile alone"), "{}", out.text);
+    // Said as what is really there (final review F3): the recorded line is not in the file.
+    assert!(
+        out.text
+            .contains("was not in ~/.zprofile exactly as added: nothing there was changed"),
+        "{}",
+        out.text
+    );
     assert_eq!(fs::read_to_string(&zprofile).unwrap(), edited);
     assert!(record(home.path()).launchers.is_empty());
 }
@@ -1163,4 +1169,101 @@ fn a_failed_write_is_told_in_plain_words_not_os_error_text() {
     let out = setup(&fake, "claude_desktop", app_yes());
     assert_eq!(out.json["outcome"], "stopped");
     assert!(!out.json.to_string().contains("os error"), "{}", out.json);
+}
+
+// ---- final independent review of #577 (F1-F3) ----------------------------------------------
+
+fn undo_expecting(fake: &Fake, name: &str, remove: bool) -> Output {
+    let opts = WireOptions {
+        yes: true,
+        expect_remove_line: Some(remove),
+        ..WireOptions::default()
+    };
+    wire::undo(&wire(fake), name, opts, false, &mut no_question).unwrap()
+}
+
+#[test]
+fn an_undo_whose_line_plan_is_not_the_confirmed_preview_stops_and_changes_nothing() {
+    let home = set_up_home();
+    let fake = orchestrator(claude_desktop(home.path()));
+    setup(&fake, "claude_desktop", app_yes());
+    setup(&fake, "orchestrator", app_yes());
+    // The app's preview (another process) says the line stays: Orchestrator uses it.
+    let preview = undo(&fake, "claude_desktop", dry());
+    assert!(statuses(&preview).contains(&("path-line".into(), "stays".into())));
+    // Meanwhile Orchestrator is undone in a terminal; the line stays for Claude.
+    assert_eq!(
+        undo(&fake, "orchestrator", app_yes()).json["outcome"],
+        "done"
+    );
+    let before = install_bytes(home.path());
+    // The app confirms what it showed: keep the line. This run would remove it, so it stops.
+    let out = undo_expecting(&fake, "claude_desktop", false);
+    assert_eq!(out.json["outcome"], "stopped", "{}", out.text);
+    assert!(
+        out.text
+            .contains("no longer what the preview you confirmed showed"),
+        "{}",
+        out.text
+    );
+    assert!(home.path().join(".zprofile").exists());
+    assert_eq!(install_bytes(home.path()), before);
+    // A confirmed preview that matches goes ahead.
+    let out = undo_expecting(&fake, "claude_desktop", true);
+    assert_eq!(out.json["outcome"], "done", "{}", out.text);
+    assert!(!home.path().join(".zprofile").exists());
+}
+
+#[test]
+fn the_lock_is_held_when_setup_and_undo_write() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let held = || super::wire::LOCK_HELD_AT_WRITE.with(|c| c.take());
+    held();
+    assert_eq!(
+        setup(&fake, "claude_desktop", app_yes()).json["outcome"],
+        "done"
+    );
+    assert_eq!(held(), Some(true), "setup writes under the lock");
+    assert_eq!(
+        undo(&fake, "claude_desktop", app_yes()).json["outcome"],
+        "done"
+    );
+    assert_eq!(held(), Some(true), "undo writes under the lock");
+}
+
+#[test]
+fn a_record_whose_line_never_reached_the_file_previews_as_record_only() {
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    setup(&fake, "claude_desktop", app_yes());
+    // As an interrupted setup leaves it: the record, no line.
+    fs::remove_file(home.path().join(".zprofile")).unwrap();
+    let preview = undo(&fake, "claude_desktop", dry());
+    assert_eq!(
+        statuses(&preview),
+        pairs(&[("record", "would_do"), ("path-line", "already_done")])
+    );
+    assert!(
+        preview
+            .text
+            .contains("is not in it exactly as added: nothing there to remove"),
+        "{}",
+        preview.text
+    );
+    assert!(
+        !preview.text.contains("After this:"),
+        "no relaunch note when no file changes"
+    );
+    // The app's confirm for that preview is "keep the line", and it goes through.
+    let out = undo_expecting(&fake, "claude_desktop", false);
+    assert_eq!(out.json["outcome"], "done", "{}", out.text);
+    assert!(
+        out.text.contains("nothing there was changed"),
+        "{}",
+        out.text
+    );
+    let m = record(home.path());
+    assert!(m.launchers.is_empty() && m.path_line.is_none());
+    assert!(!home.path().join(".zprofile").exists());
 }

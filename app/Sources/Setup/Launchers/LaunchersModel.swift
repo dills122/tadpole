@@ -56,8 +56,9 @@ public final class LaunchersModel {
         }
     }
 
-    /// The real run. `--add-path-line` is the person's yes to the line, so it is passed only when the preview they
-    /// confirmed showed the line being added (`path-line` would do). The dry run and the real run are two processes:
+    /// The real run, built from the preview the person confirmed. For a set up, `--add-path-line` is their yes to the
+    /// line, so it is passed only when that preview showed the line being added (`path-line` would do); for an undo,
+    /// `--expect-line` says whether that preview removed the line or kept it. The dry run and the real run are two processes:
     /// if the line went away in between, the run without the flag adds nothing and comes back `skipped`, and the sheet
     /// says why. `--yes` alone never adds the line.
     static func realArguments(_ kind: LauncherChangeKind, id: String, preview: LauncherChange) -> [String] {
@@ -66,7 +67,10 @@ public final class LaunchersModel {
             let showsLine = preview.steps.contains { $0.id == "path-line" && $0.status == .wouldDo }
             return ["launchers", "setup", id, "--yes"] + (showsLine ? ["--add-path-line"] : []) + ["--json"]
         case .undo:
-            return ["launchers", "undo", id, "--yes", "--json"]
+            // Tied to the preview too: the program stops, changing nothing, when its own plan for the line is not
+            // the one the person confirmed (the dry run and the real run are two processes).
+            let removesLine = preview.steps.contains { $0.id == "path-line" && $0.status == .wouldDo }
+            return ["launchers", "undo", id, "--yes", "--expect-line", removesLine ? "remove" : "keep", "--json"]
         }
     }
 

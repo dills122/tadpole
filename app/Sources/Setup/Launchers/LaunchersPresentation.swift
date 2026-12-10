@@ -210,6 +210,10 @@ public struct LauncherChangeText: Equatable, Sendable {
             steps: change.steps.map { step in
                 var detail = step.detail
                 if let text = shownLine, let range = detail.range(of: ": " + text) { detail.removeSubrange(range) }
+                // The program's skipped line names a terminal command; the sheet says it in words.
+                if step.id == "path-line", step.status == .skipped {
+                    return Line(id: step.n, word: word(step.status), text: LauncherStrings.stepLineNotAdded.text)
+                }
                 return Line(id: step.n, word: word(step.status), text: sentence(detail))
             },
             line: showsLine ? change.line : nil,

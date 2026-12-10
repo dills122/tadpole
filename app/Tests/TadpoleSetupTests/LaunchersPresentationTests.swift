@@ -137,6 +137,10 @@ final class LaunchersPresentationTests: XCTestCase {
     func testASkippedLineIsNotDoneInWords() throws {
         let text = LauncherChangeText.make(try change("launchers-setup-skipped"), name: "Terminal")
         XCTAssertEqual(text.steps.map(\.word), ["Not done", "Not done"])
+        for step in text.steps {
+            XCTAssertFalse(step.text.contains("tadpole "), "no command on screen: \(step.text)")
+        }
+        XCTAssertEqual(text.steps.first?.text, LauncherStrings.stepLineNotAdded.text)
         XCTAssertNil(text.line, "a line that was not added is not shown as the change")
     }
 

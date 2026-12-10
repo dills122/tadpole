@@ -58,9 +58,11 @@ commands:
                        will change and asks first (default no); --yes never adds the line, only
                        --add-path-line or your answer in a terminal does. Never quits or restarts
                        the program: it says when to quit and reopen it.
-  launchers undo <name|all> [--dry-run] [--yes]
+  launchers undo <name|all> [--dry-run] [--yes] [--expect-line keep|remove]
                        Take back exactly what `launchers setup` recorded. The line goes only when
                        `launchers setup` added it and no other program set up still relies on it.
+                       --expect-line says what the preview you agreed to showed for the line; the
+                       run stops, changing nothing, when its own plan differs.
   doctor               Check the shim, the service and the repository markers; say what to fix.
     --shim-dir <dir>   Also check the shim installed in <dir> (default: look along PATH).
   trust                Print the facts about this Tadpole to check or paste into an issue: version,
@@ -306,11 +308,14 @@ pub enum Command {
         add_path_line: bool,
         shell: Option<String>,
     },
-    /// `launchers undo <name|all> [--dry-run] [--yes]`.
+    /// `launchers undo <name|all> [--dry-run] [--yes] [--expect-line keep|remove]`.
     LaunchersUndo {
         name: String,
         dry_run: bool,
         yes: bool,
+        /// What the preview the person confirmed said about the PATH line: `Some(true)` remove,
+        /// `Some(false)` keep. The run stops when its own plan disagrees.
+        expect_remove_line: Option<bool>,
     },
     Inventory {
         repo: Option<String>,
@@ -433,6 +438,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
     let mut shim = None;
     let mut daemon = None;
     let mut shim_dir = None;
+    let mut expect_line: Option<String> = None;
     let mut repo_opt = None;
     let mut repos_all: Vec<String> = Vec::new();
     let mut purge = false;
@@ -495,6 +501,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 *slot = Some(v);
                 setup_given.get_or_insert(name);
             }
+            "--expect-line" => {
+                let v = args
+                    .next()
+                    .ok_or_else(|| CliError::Usage("--expect-line needs keep or remove.".into()))?;
+                expect_line = Some(v);
+            }
             "--dir" | "--shim" | "--daemon" | "--shim-dir" | "--repo" => {
                 let v = args
                     .next()
@@ -541,6 +553,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             ("--shim", shim.is_some()),
             ("--daemon", daemon.is_some()),
             ("--shim-dir", shim_dir.is_some()),
+            ("--expect-line", expect_line.is_some()),
             ("--repo", repo_opt.is_some()),
             ("--purge", purge),
             ("--apply", apply),
@@ -761,11 +774,22 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 }))
             }
             [sub, which] if sub == "undo" => {
-                only(&["--dry-run", "--yes"])?;
+                only(&["--dry-run", "--yes", "--expect-line"])?;
+                let expect_remove_line = match expect_line.as_deref() {
+                    None => None,
+                    Some("remove") => Some(true),
+                    Some("keep") => Some(false),
+                    Some(other) => {
+                        return Err(CliError::Usage(format!(
+                            "`--expect-line {other}`: use keep or remove."
+                        )))
+                    }
+                };
                 Ok(make(Command::LaunchersUndo {
                     name: which.clone(),
                     dry_run,
                     yes,
+                    expect_remove_line,
                 }))
             }
             _ => Err(CliError::Usage(
@@ -1120,8 +1144,22 @@ mod tests {
                 name: "all".into(),
                 dry_run: false,
                 yes: true,
+                expect_remove_line: None,
             }
         );
+        assert_eq!(
+            p(&["launchers", "undo", "x", "--yes", "--expect-line", "keep"])
+                .unwrap()
+                .command,
+            Command::LaunchersUndo {
+                name: "x".into(),
+                dry_run: false,
+                yes: true,
+                expect_remove_line: Some(false),
+            }
+        );
+        assert!(p(&["launchers", "undo", "x", "--expect-line", "maybe"]).is_err());
+        assert!(p(&["launchers", "setup", "x", "--expect-line", "keep"]).is_err());
         // Only the two PATH-line options of setup apply, and only to `launchers setup`.
         assert!(p(&["launchers", "setup", "x", "--login-app"]).is_err());
         assert!(p(&["launchers", "setup", "x", "--add-path-line", "--rollback"]).is_err());
