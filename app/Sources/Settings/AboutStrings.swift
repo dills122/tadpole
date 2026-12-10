@@ -4,7 +4,7 @@ import Foundation
 /// review the wording; the raw value is the sentence and `{name}` marks a place that is filled in.
 public enum AboutStrings: String, CaseIterable, Sendable {
     case title = "About Tadpole"
-    case tagline = "Tadpole makes new Git worktrees fast, by copying files the quick way."
+    case tagline = "Tadpole lets new Git worktrees share disk space instead of each holding a full copy of your files. Making a worktree takes longer than with plain Git: about three times as long in a repository of many small files."
     case versionLine = "Version {version}"
     case versionUnknown = "Version not known. This copy of the app was not packaged as Tadpole.app."
     case installedLine = "The programs Tadpole set up on this Mac are version {version}."

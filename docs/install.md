@@ -1,6 +1,6 @@
 # Install Tadpole
 
-Tadpole makes new Git worktrees as copy-on-write clones on APFS, so a second, third and tenth worktree of a big repository take a fraction of the disk and of the time. This guide installs it, checks it works, and takes it out again. It is for someone who has never read this repository.
+Tadpole makes new Git worktrees as copy-on-write clones on APFS, so a second, third and tenth worktree of a big repository share disk space instead of each holding a full copy. The saving is disk, not time: making a worktree takes longer than with plain Git, about three times as long in a repository of many small files (1,229 ms against 435 ms at 2,000 files) [measured, [Gate 1](gates/gate-1.md#line-2-creation-latency-pass-line-2); see [the alpha guide](alpha.md#known-gaps-what-does-not-work-or-is-not-in-the-alpha), gap 4]. This guide installs it, checks it works, and takes it out again. It is for someone who has never read this repository.
 
 **What setup asks, in this order:** (1) the main question: copy the programs and the Git shim into `~/.tadpole` and start the service (`--no-service` leaves the service out); (2) one line in one shell file; (3) a login agent for the service; (4) putting the repository you are standing in under Tadpole; (5) a quick self-test on a throwaway repository; (6) a login agent for the app, if you gave it an app. Everything after the first is a separate question whose default is No, and `tadpole uninstall` undoes what was done. **Setup never changes your files, branches or worktrees.** The one thing it writes in a repository is a small `.git/tadpole` marker, and only if you enrol it. Tadpole never uses `sudo`, never downloads anything while it installs, and sends nothing anywhere (no telemetry; the only request the app can ever make is the update check you ask for in About, and it is off until you do).
 
@@ -23,11 +23,11 @@ Setup checks all of this before it writes anything and says what is wrong in pla
 | A developer who builds from source | [B: build from source](#4-install-from-source) |
 | Running agents (several at once, in many worktrees) | A or B, then [using it with agents](#7-using-it-with-agents) |
 
-Either way the same thing does the work: `tadpole setup`. A first-run window in the app that runs the same steps one at a time is planned ([#347](https://github.com/dills122/tadpole/issues/347)); it does not exist yet.
+Either way the same thing does the work: `tadpole setup`. The app also has a first-run window, **Set up Tadpole**, that runs the same steps one at a time ([#347](https://github.com/dills122/tadpole/issues/347), closed 2026-12-09); this guide uses the terminal command, because that is what was run.
 
 ## 3. Install by download
 
-> **[unverified] No release is published yet.** The steps below are the design's ([install and setup, section 3.2](design/install-and-setup.md#32-the-alpha-tester-who-downloads-a-release)); the downloaded image, the macOS dialogs and the Welcome window have not been run by anyone. Only the `tadpole` commands, which are the same in both paths, were run.
+> **The first alpha, `v0.1.0-alpha.1`, was published on 2026-12-09 as a pre-release.** Its signature and notarization were checked on the published image ([trust page, section 1](trust.md#1-is-this-the-real-tadpole)) [measured]. The steps below follow the design ([install and setup, section 3.2](design/install-and-setup.md#32-the-alpha-tester-who-downloads-a-release)); walking through them in order, the macOS dialogs and the app's setup window have not been recorded here [unverified]. The `tadpole` commands, which are the same in both paths, were run. (Until 2026-12-09 this note said no release was published.)
 
 1. **Download** `Tadpole-<version>.dmg` and `SHA256SUMS` from the project's Releases page. Only signed and notarized images are published.
 2. **Check the download** (put both files in one folder):
@@ -42,7 +42,7 @@ Either way the same thing does the work: `tadpole setup`. A first-run window in 
 3. **Open the image** and drag **Tadpole** onto **Applications**. Open it from Applications. macOS says it was downloaded from the Internet: click **Open**.
 
    **[Screenshot S2: the macOS dialog about an app downloaded from the Internet]**
-4. **Run setup.** Until the planned Welcome window exists ([#347](https://github.com/dills122/tadpole/issues/347); it is meant to list the same steps one sentence each, with **Preview** and a switch for each optional one), run the app's own copy of the command in a terminal. It does exactly what `tadpole setup` does:
+4. **Run setup.** When the app opens and finds nothing set up (no `~/.tadpole/install.json`), it offers its **Set up Tadpole** window ([#347](https://github.com/dills122/tadpole/issues/347): the same steps, one sentence each) [unverified: not clicked through for this guide]. Or run the app's own copy of the command in a terminal. It does exactly what `tadpole setup` does:
 
    ```sh
    /Applications/Tadpole.app/Contents/Helpers/tadpole setup
@@ -114,7 +114,7 @@ What each question means:
 | Add this one line to your shell file? | Adds exactly one line to `~/.zprofile` (zsh), `~/.bash_profile` (bash) or `~/.config/fish/config.fish` (fish), so new terminals use the shim. For other shells setup prints the line and edits nothing | No file is touched; you can add the line yourself later |
 | Start the service at every login? | Makes a launchd agent so the service starts by itself after a restart | The service runs now, as an ordinary background process, and stops when you restart the Mac |
 | Enrol this repository? | Puts the repository you are standing in under Tadpole, after showing what it holds (disk, worktrees, submodules, filters, hooks). Existing worktrees are not touched | Not enrolled; run `tadpole enroll` later |
-| Run a quick self-test? | Makes a throwaway repository in the temporary folder, creates one worktree through the shim, checks it was made the fast way, deletes everything | Skipped |
+| Run a quick self-test? | Makes a throwaway repository in the temporary folder, creates one worktree through the shim, checks it was made by cloning (setup calls this "the fast way"; it saves disk, not time), deletes everything | Skipped |
 | Open the app at every login? | A launchd agent opens the app at login | Not set up |
 
 **[Screenshot S5: the PATH-line question in the app, with the file and the line shown]**
@@ -159,7 +159,7 @@ Safe to repeat: a step that is already done says `already done`, and a run that 
    ```
 
    Setup's own question and `tadpole setup --repo <path>` do the same after a read-only look at what the repository holds. Things Tadpole leaves to plain Git (submodules, Git LFS and filters, some hooks, sparse checkouts) are named in that look and in [the alpha guide](alpha.md#what-works-today). Existing worktrees stay as they are (`unmanaged`).
-3. **Make a worktree.** It is made the fast way [measured]:
+3. **Make a worktree.** It is made by cloning, so it shares disk space with your other worktrees [measured]:
 
    ```sh
    git worktree add -b try ../try
@@ -187,7 +187,7 @@ The menu bar icon and window **[Screenshot S8]** come from the app; if the icon 
 
 ## 7. Using it with agents
 
-An agent (or an IDE) only gets a fast worktree when **its** `git` is the shim, which means the shim folder must be first on **that program's** `PATH`. Terminals read the PATH line. Programs started from the Dock or by launchd do not read shell files and see a minimal `PATH`, so they run the real Git. Plain Git still makes a correct worktree (the shim fails open), but Tadpole does not manage it. Give such a launcher its own `PATH` that starts with `~/.tadpole/shimbin`.
+An agent (or an IDE) only gets a worktree that shares disk space when **its** `git` is the shim, which means the shim folder must be first on **that program's** `PATH`. Terminals read the PATH line. Programs started from the Dock or by launchd do not read shell files and see a minimal `PATH`, so they run the real Git. Plain Git still makes a correct worktree (the shim fails open), but Tadpole does not manage it. Give such a launcher its own `PATH` that starts with `~/.tadpole/shimbin`.
 
 *Proposed, not built:* Tadpole will detect which agent programs are installed (Orchestrator, Claude, Codex, editors) and offer a **Set up** button in the app and `tadpole launchers setup <name>` that wires each one, shows what it will change and can undo it. See the [launcher setup design](design/launcher-setup.md).
 
@@ -268,11 +268,11 @@ Tadpole uninstall (dry run: nothing will be changed)
 It leaves, and does not touch:
   - your repositories and every worktree (they are ordinary files)
   - the Tadpole app, wherever you put it
-  - ~/Library/Application Support/Tadpole, ~/Library/Logs/Tadpole (the registry and the log) and each repository's `.git/tadpole` marker; `tadpole uninstall --purge` removes them
+  - ~/Library/Application Support/Tadpole, ~/Library/Logs/Tadpole (the registry and the log) and each enrolled repository's `.git/tadpole` marker; `tadpole uninstall --purge` removes the registry and the log, and the markers of the repositories setup enrolled (for one enrolled with `tadpole enroll`, run `tadpole release --purge <repo>`)
 Nothing was changed.
 ```
 
-Then `tadpole uninstall` (it asks `Remove these? [y/N]`) ends with `Tadpole is uninstalled.` [measured]. It removes only what setup recorded and only while those files are still the ones setup placed. It is safe to stop half way and to run again. `--purge` also removes the registry, the log and each enrolled repository's `.git/tadpole` folder, after a second question that names them; it never deletes a worktree. Last, drag `Tadpole.app` from Applications to the Trash.
+Then `tadpole uninstall` (it asks `Remove these? [y/N]`) ends with `Tadpole is uninstalled.` [measured]. It removes only what setup recorded and only while those files are still the ones setup placed. It is safe to stop half way and to run again. `--purge` also removes the registry and the log, and releases and removes the `.git/tadpole` folder of **each repository setup enrolled** (the ones you picked during setup or passed with `--repo`), after a second question that names them; it never deletes a worktree. A repository you enrolled later with `tadpole enroll` (section 6) is not in setup's record, so `--purge` leaves its `.git/tadpole` folder and, once the registry is gone, nothing lists it any more: run `tadpole release --purge <repo>` in each such repository **before** `tadpole uninstall --purge`, while the service is still running ([#553](https://github.com/dills122/tadpole/issues/553)). (The dry-run text above is the 2026-12-09 wording; the run that was measured printed "each repository's `.git/tadpole` marker; `tadpole uninstall --purge` removes them".) Last, drag `Tadpole.app` from Applications to the Trash.
 
 ## 10. Troubleshooting
 
@@ -300,7 +300,7 @@ Quoted text is what the program prints. Rows marked [measured] were reproduced o
 
 ## 11. Report a problem
 
-`tadpole trust` prints the facts to paste into an issue (version, checksums, the shim, what it manages); it reads only and makes no network call. Add what you ran and what you saw. **Leave out** repository contents, private paths and names (the command hides repository paths unless you add `--paths`). The list of what helps is in [the alpha guide](alpha.md#what-to-report).
+`tadpole trust` prints the facts to paste into an issue (version, checksums, the shim, what it manages); it reads only and opens no network connection itself (the `spctl` check it runs on the app is macOS's own, and macOS may ask Apple about the app's notarization when it checks, as it does for any app) [unverified: whether `spctl` contacts Apple was not observed]. Add what you ran and what you saw. **Leave out** repository contents, private paths and names (the command hides repository paths unless you add `--paths`). The list of what helps is in [the alpha guide](alpha.md#what-to-report).
 
 ## What this guide did not check
 

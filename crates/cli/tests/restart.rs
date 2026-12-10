@@ -136,7 +136,7 @@ fn after_a_simulated_reboot_doctor_lists_the_three_things_in_order_and_exits_non
         )),
         "{out}"
     );
-    assert!(out.contains("~/.zshrc"), "{out}");
+    assert!(out.contains("~/.zprofile"), "{out}");
     assert!(
         out.contains(&format!(
             "fish_add_path --global --move --prepend '{}'",

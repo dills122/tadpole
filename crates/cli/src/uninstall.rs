@@ -331,10 +331,13 @@ fn leaves(home: &Path, purge: bool) -> Vec<String> {
         "the Tadpole app, wherever you put it".to_string(),
     ];
     if purge {
-        v.push("each repository's `.git/tadpole` folder only where `release --purge` refused (it is listed above)".into());
+        v.push(
+            "the `.git/tadpole` folder of a repository setup enrolled where `release --purge` refused (it is listed above), and of every repository enrolled with `tadpole enroll` (setup has no record of those; run `tadpole release --purge <repo>` in each first, while the service is up)"
+                .into(),
+        );
     } else {
         v.push(format!(
-            "{}, {} (the registry and the log) and each repository's `.git/tadpole` marker; `tadpole uninstall --purge` removes them",
+            "{}, {} (the registry and the log) and each enrolled repository's `.git/tadpole` marker; `tadpole uninstall --purge` removes the registry and the log, and the markers of the repositories setup enrolled (for one enrolled with `tadpole enroll`, run `tadpole release --purge <repo>`)",
             tilde(home, &purge_dirs(home)[0]),
             tilde(home, &purge_dirs(home)[1])
         ));
