@@ -1,3 +1,0 @@
-scan_sees_closed_fd_mapping_in_test_binary_child: false
-scan_sees_closed_fd_mapping_in_platform_python3: Some(false)
-platform_python3: descriptor retained on the probe file: false; class application, name , region_first ok, regions 75, listfds ok

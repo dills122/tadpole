@@ -1,2 +1,0 @@
-# gate: 100 runs of 'a_flagged an_unflagged s3_catches' (4 S3 tests), --test-threads=4, nice 15, no burners; host load1 at start 8.25
-gate SUMMARY runs=100 failures=0 load1_end=8.01

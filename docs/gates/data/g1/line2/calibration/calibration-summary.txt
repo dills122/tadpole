@@ -1,3 +1,0 @@
-G1 cold calibration (remount of a fresh image; reads of the whole working tree), median ms [min to max], 5 reps per shape; 0 noisy
-20 x 8388608 B: warm 16 [16-44]  cold 90 [87-91]  re-warm 15 [14-15]  remount 372 [362-398]  cold/warm 5.6x
-2000 x 2048 B: warm 34 [34-35]  cold 296 [290-305]  re-warm 33 [32-35]  remount 460 [439-485]  cold/warm 8.7x

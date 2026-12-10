@@ -1,4 +1,0 @@
-# First 60-run blocks of the same loop (same binaries, same command, --test-threads=4, nice 15, no burners; host load1 4.2 to 8.5), printed to the terminal, copied verbatim:
-main (gate present): 60 runs, failures=0
-no gate: 60 runs, failures=1
-run 18 FAILED:   - subject: branch burst/0 has 0 winners|  - subject: 2 requests won, 3 expected|  - subject: Git lists 3 worktrees, 4 expected|

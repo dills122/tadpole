@@ -1,5 +1,0 @@
-{"head": "822db60662c915507178fe0072ce6285f471d328", "value": 7, "hit": false, "tamper_rejected": false, "exit": 7, "shared": 20480, "private_absent": true}
-{"head": "822db60662c915507178fe0072ce6285f471d328", "value": 7, "hit": true, "tamper_rejected": false, "exit": 7, "shared": 20480, "private_absent": true}
-{"head": "822db60662c915507178fe0072ce6285f471d328", "value": 11, "hit": false, "tamper_rejected": false, "exit": 11, "shared": 20480, "private_absent": true}
-{"head": "822db60662c915507178fe0072ce6285f471d328", "value": 11, "hit": true, "tamper_rejected": false, "exit": 11, "shared": 20480, "private_absent": true}
-{"head": "822db60662c915507178fe0072ce6285f471d328", "value": 7, "hit": false, "tamper_rejected": true, "exit": 7, "shared": 20480, "private_absent": true}

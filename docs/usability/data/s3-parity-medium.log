@@ -1,6 +1,0 @@
-tp/t2:twin/t2: diff -r (excluding .git, target): no differences
-/tmp/up1/repos/t2 tree=e1ddc8f1b8e4129e07d139456dbcc93ad6805278 status=0
-/tmp/up1/twin/t2 tree=e1ddc8f1b8e4129e07d139456dbcc93ad6805278 status=0
-footy-stats/f2:twin/f2: diff -r (excluding .git, target): no differences
-/tmp/up1/repos/f2 tree=99fc66315e72b0aae5b9fe4e99fa89fe87c98b11 status=0
-/tmp/up1/twin/f2 tree=99fc66315e72b0aae5b9fe4e99fa89fe87c98b11 status=0

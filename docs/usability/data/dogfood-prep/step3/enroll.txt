@@ -1,2 +1,0 @@
-Enrolled repo. Worktrees created from now on use Tadpole.
-repo (repo_ba332b28142e851ba4910cbdbb0ed59f): enabled, available, 4 worktrees (0 managed, 0 pending, 0 missed, 0 unmanaged, 4 unknown)

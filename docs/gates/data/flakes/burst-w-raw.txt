@@ -1,4 +1,0 @@
-# Bare 'git worktree add --no-checkout -b' bursts, no Treepool code, no burners, host load1 2 to 4, 2026-12-07 [measured]
-# script: burst-w.sh <width>; one fresh tiny repo per burst; 'failing add' = any add that exited non-zero
-3-wide: 0 of 300 bursts had a failing add
-10-wide: 2 of 60 bursts had a failing add; both: 'fatal: failed to read .git/worktrees/wN/commondir: Undefined error: 0' (exit 128)

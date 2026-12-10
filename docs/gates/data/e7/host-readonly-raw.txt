@@ -1,7 +1,0 @@
-## read-only host facts (no change made)
-tmutil isexcluded <image mount>: [Excluded]  /private<image-mount>/mnt
-tmutil destinationinfo: tmutil: No destinations configured.
-diskutil apfs listSnapshots /System/Volumes/Data:
-No snapshots for disk3s5
-diskutil apfs listSnapshots / (count line):
-Snapshots for disk3s1s1 (3 found)

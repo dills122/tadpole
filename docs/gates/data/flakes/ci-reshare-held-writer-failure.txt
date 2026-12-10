@@ -1,5 +1,0 @@
-# CI run 47744920787 (failed step log), lines verbatim (with their log line numbers)
-503:check	scripts/check.sh	2026-12-07T04:16:44.3015140Z test clone::reshare::tests::a_write_through_a_handle_opened_before_the_swap_undoes_the_swap ... FAILED
-604:check	scripts/check.sh	2026-12-07T04:17:47.1938800Z ---- clone::reshare::tests::a_write_through_a_handle_opened_before_the_swap_undoes_the_swap stdout ----
-606:check	scripts/check.sh	2026-12-07T04:17:47.1941720Z thread 'clone::reshare::tests::a_write_through_a_handle_opened_before_the_swap_undoes_the_swap' (235282) panicked at crates/core/src/clone/reshare/tests.rs:581:9:
-607:check	scripts/check.sh	2026-12-07T04:17:47.1944040Z assertion `left == right` failed: the write is in the file
