@@ -615,6 +615,72 @@ fn worktrees_list_never_waits_for_a_space_scan() {
     assert_eq!(reporter.scans(), 1, "numbers are fresh: no new scan");
 }
 
+/// #203, what a person sees above the file cap: the scan says "too large" for every
+/// worktree of the repository, and the list and inspect show the one documented "not
+/// measured" value (all zero, see `space_report.rs`), never a partial or invented number.
+/// The answer is kept for the cache time, so a screen that refreshes does not start a scan
+/// each time. The scan is a stand-in that refuses as the real one does past `MAX_FILES`.
+#[test]
+fn above_the_file_cap_every_worktree_shows_not_measured_and_is_not_rescanned() {
+    use crate::space_report::{SpaceReporter, CACHE_TTL};
+    use tadpole_core::space::measure::{MeasureOptions, NotMeasured, SpaceState};
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    sb.linked(&main, "wts/feature", "feature");
+    let reporter = SpaceReporter::with_hooks(
+        CACHE_TTL,
+        MeasureOptions::default(),
+        Box::new(std::time::Instant::now),
+        Box::new(|trees, opts| {
+            trees
+                .iter()
+                .map(|t| {
+                    let why = NotMeasured::TooLarge {
+                        limit: opts.max_files,
+                    };
+                    (t.id.clone(), SpaceState::NotMeasured(why))
+                })
+                .collect()
+        }),
+    );
+    let reporter: &'static _ = Box::leak(Box::new(reporter));
+    let server = sb.server().with_space(reporter);
+    let id = ok(&server, "repos.enroll", json!({"path": s(&main)}))["repo"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (conn, rx) = server.connect();
+    let sub = server.handle_line(
+        &conn,
+        &req(1, "events.subscribe", json!({"topics": ["worktrees"]})),
+    );
+    server.activate(&sub);
+
+    let not_measured = json!({
+        "shared_bytes": 0, "private_bytes": 0, "estimated_reclaimable_bytes": 0,
+        "unmeasurable": {"files": 0, "allocated_upper_bound_bytes": 0},
+    });
+    ok(&server, "worktrees.list", json!({"repo_id": id}));
+    // The scan has finished when it has announced its (first) result.
+    rx.recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the scan announces its result");
+    for _ in 0..3 {
+        let list = ok(&server, "worktrees.list", json!({"repo_id": id}));
+        let rows = list["worktrees"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        for w in rows {
+            assert_eq!(w["space"], not_measured, "{w}");
+            let one = ok(
+                &server,
+                "worktrees.inspect",
+                json!({"worktree_id": w["id"]}),
+            );
+            assert_eq!(one["worktree"]["space"], not_measured);
+        }
+    }
+    assert_eq!(reporter.scans(), 1, "kept for the cache time: no rescan");
+}
+
 /// An idle probe that blocks until the test lets one call through, and counts and
 /// overlaps what it saw.
 struct SlowIdle {
