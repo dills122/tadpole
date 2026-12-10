@@ -64,6 +64,8 @@ target/release/tadpole setup
 
 For the menu bar app, `scripts/make-app-bundle.sh` builds `~/.tadpole/Tadpole.app` (ad hoc signed: it runs on the Mac that built it). Then `target/release/tadpole setup --app ~/.tadpole/Tadpole.app` remembers it.
 
+**Working in Rust repositories?** Each worktree builds its own `target/` folder, which is usually most of its size. [Rust worktrees and build output](rust-build-output.md) has the measured cost and the options.
+
 ## 5. Run `tadpole setup`
 
 **Which `tadpole`?** Until the PATH line is in place and you have opened a new terminal, a bare `tadpole` is not found. In this guide `tadpole` means the copy you started setup with (`target/release/tadpole`, or `/Applications/Tadpole.app/Contents/Helpers/tadpole`) and, once setup has run, `~/.tadpole/bin/tadpole`. After the PATH line and a new terminal, plain `tadpole` works.
