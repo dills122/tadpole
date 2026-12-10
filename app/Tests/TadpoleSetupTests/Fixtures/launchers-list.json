@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "service_running": true,
+  "shim_dir": "/Users/example/.tadpole/shimbin",
+  "launchers": [
+    {"id": "orchestrator", "name": "Orchestrator", "supported": true, "installed": true, "installed_as": "app", "running": true,
+     "state": "working", "state_text": "Working", "relaunch_required": false,
+     "wired": {"mechanism": "path_line", "file": "~/.zprofile", "set_up_at": "2026-12-10T14:00:00Z", "relaunch_required": true},
+     "seen_within_7_days": true},
+    {"id": "claude_cli", "name": "Claude Code (terminal)", "supported": true, "installed": true, "installed_as": "command", "running": false,
+     "state": "waiting_for_first_worktree", "state_text": "Set up. Waiting for a first worktree", "relaunch_required": false,
+     "wired": null, "seen_within_7_days": false},
+    {"id": "claude_desktop", "name": "Claude (desktop)", "supported": true, "installed": true, "installed_as": "app", "running": false,
+     "state": "not_set_up", "state_text": "Installed, not set up", "relaunch_required": false, "wired": null, "seen_within_7_days": false},
+    {"id": "codex_cli", "name": "Codex (terminal)", "supported": true, "installed": true, "installed_as": "inside_app", "running": false,
+     "state": "used_through_app", "state_text": "Used through the ChatGPT app", "relaunch_required": false, "wired": null, "seen_within_7_days": false},
+    {"id": "codex_desktop", "name": "Codex (ChatGPT app)", "supported": true, "installed": true, "installed_as": "app", "running": true,
+     "state": "relaunch_needed", "state_text": "Set up. Relaunch needed", "relaunch_required": true,
+     "wired": {"mechanism": "path_line", "file": "~/.zprofile", "set_up_at": "2026-12-10T14:05:00Z", "relaunch_required": true},
+     "seen_within_7_days": false},
+    {"id": "cursor", "name": "Cursor", "supported": true, "installed": false, "installed_as": null, "running": false,
+     "state": "not_installed", "state_text": "Not installed", "relaunch_required": false, "wired": null, "seen_within_7_days": false},
+    {"id": "plain_terminal", "name": "Terminal", "supported": true, "installed": true, "installed_as": "built_in", "running": false,
+     "state": "unknown", "state_text": "Installed. Tadpole cannot tell yet", "relaunch_required": false, "wired": null, "seen_within_7_days": null,
+     "future_key": "ignored"}
+  ],
+  "found_not_supported": [
+    {"id": "jetbrains", "name": "JetBrains IDEs", "supported": false, "installed": true, "installed_as": "app", "running": false,
+     "state": "not_set_up", "state_text": "Installed, not set up", "relaunch_required": false, "wired": null, "seen_within_7_days": false}
+  ],
+  "not_installed": ["cursor"]
+}

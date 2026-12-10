@@ -44,6 +44,7 @@ fn full_manifest() -> Manifest {
         file: "/h/.zprofile".into(),
         line: "export PATH=\"$HOME/x:$PATH\" # added by Tadpole".into(),
         created: true,
+        by_launchers: false,
     });
     m.agents.push(AgentEntry {
         label: "io.github.dills122.tadpole.service".into(),

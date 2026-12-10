@@ -14,7 +14,8 @@ use crate::error::exit;
 const HOME: &str = "/Users/t";
 const SHIM: &str = "/Users/t/.tadpole/shimbin";
 
-struct Fake {
+pub(super) struct Fake {
+    home: PathBuf,
     apps: Vec<(PathBuf, Option<String>)>,
     files: HashSet<PathBuf>,
     links: HashMap<PathBuf, PathBuf>,
@@ -32,8 +33,9 @@ fn entries(list: &[&str]) -> PathRead {
 
 impl Fake {
     /// A Mac with plain system Git and a login PATH that does not reach the shim.
-    fn new() -> Fake {
+    pub(super) fn new() -> Fake {
         let mut f = Fake {
+            home: HOME.into(),
             apps: Vec::new(),
             files: HashSet::new(),
             links: HashMap::new(),
@@ -48,23 +50,23 @@ impl Fake {
         f
     }
 
-    fn app(mut self, path: &str, id: Option<&str>) -> Fake {
+    pub(super) fn app(mut self, path: &str, id: Option<&str>) -> Fake {
         self.apps.push((path.into(), id.map(str::to_owned)));
         self
     }
 
-    fn file(mut self, path: &str) -> Fake {
+    pub(super) fn file(mut self, path: &str) -> Fake {
         self.files.insert(path.into());
         self
     }
 
-    fn link(mut self, from: &str, to: &str) -> Fake {
+    pub(super) fn link(mut self, from: &str, to: &str) -> Fake {
         self.files.insert(from.into());
         self.links.insert(from.into(), to.into());
         self
     }
 
-    fn proc(mut self, pid: u32, exe: &str, path: PathRead) -> Fake {
+    pub(super) fn proc(mut self, pid: u32, exe: &str, path: PathRead) -> Fake {
         self.procs.get_or_insert_with(Vec::new).push(Proc {
             pid,
             exe: exe.into(),
@@ -73,7 +75,22 @@ impl Fake {
         self
     }
 
-    fn login_with_shim(mut self) -> Fake {
+    /// The same fake Mac with its home folder at `home` (a temporary folder), so a test of
+    /// `setup` and `undo` writes only there. The login PATH is the system one.
+    pub(super) fn at_home(mut self, home: &Path) -> Fake {
+        self.home = home.to_path_buf();
+        self.files.insert(home.join(".tadpole/shimbin/git"));
+        self
+    }
+
+    /// The login shell's PATH from now on: the shim folder under this fake's home first.
+    pub(super) fn login_reaches_shim(mut self) -> Fake {
+        let shim = self.home.join(".tadpole/shimbin").display().to_string();
+        self.login = entries(&[&shim, "/usr/bin", "/bin"]);
+        self
+    }
+
+    pub(super) fn login_with_shim(mut self) -> Fake {
         self.login = entries(&[SHIM, "/usr/bin", "/bin"]);
         self
     }
@@ -81,7 +98,7 @@ impl Fake {
 
 impl Host for Fake {
     fn home(&self) -> PathBuf {
-        HOME.into()
+        self.home.clone()
     }
     fn app_bundles(&self) -> Vec<PathBuf> {
         self.apps.iter().map(|(p, _)| p.clone()).collect()

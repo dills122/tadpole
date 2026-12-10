@@ -146,6 +146,23 @@ struct Planned {
     run: Action,
 }
 
+/// The programs `tadpole launchers setup` wired to the PATH line, named before the line goes
+/// (`docs/design/launcher-setup.md` 4.1: uninstall lists every dependant first).
+fn dependants(m: &Manifest) -> String {
+    if m.launchers.is_empty() {
+        return String::new();
+    }
+    let names: Vec<&str> = m
+        .launchers
+        .keys()
+        .map(|id| crate::launchers::display_name(id))
+        .collect();
+    format!(
+        ". These programs rely on it and stop using Tadpole once they are restarted: {}",
+        names.join(", ")
+    )
+}
+
 fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
     let mut out: Vec<Planned> = Vec::new();
     let bin = env.home.join(".tadpole/bin");
@@ -188,9 +205,10 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
         out.push(Planned {
             id: "path-line",
             plan: format!(
-                "remove the one line setup added to {} (only if it is still exactly that line){}",
+                "remove the one line setup added to {} (only if it is still exactly that line){}{}",
                 tilde(&env.home, &file),
-                if created { ", and the file itself if setup created it and nothing else is in it" } else { "" }
+                if created { ", and the file itself if setup created it and nothing else is in it" } else { "" },
+                dependants(m)
             ),
             run: Box::new(move |env, m| match path_line::remove_line(&file, &line, created)? {
                 Removal::Removed => {
@@ -857,12 +875,55 @@ mod tests {
             file: rc.display().to_string(),
             line: line.into(),
             created: false,
+            by_launchers: false,
         });
         m.save(&home.path().join(".tadpole/install.json")).unwrap();
         go(home.path(), &Fake::default(), yes(), false, &mut |q| {
             panic!("asked: {q}")
         });
         assert_eq!(fs::read_to_string(&rc).unwrap(), "# mine\nalias g=git\n");
+    }
+
+    #[test]
+    fn the_programs_that_rely_on_the_line_are_named_before_it_goes() {
+        let home = tempfile::tempdir().unwrap();
+        let mut m = placed(home.path());
+        let rc = home.path().join(".zprofile");
+        let line = "export PATH=\"$HOME/.tadpole/shimbin:$PATH\" # added by Tadpole";
+        fs::write(&rc, format!("{line}\n")).unwrap();
+        m.path_line = Some(PathLine {
+            file: rc.display().to_string(),
+            line: line.into(),
+            created: false,
+            by_launchers: true,
+        });
+        m.launchers.insert(
+            "claude_desktop".into(),
+            crate::setup::manifest::LauncherRecord {
+                mechanism: "path_line".into(),
+                file: rc.display().to_string(),
+                line: line.into(),
+                set_up_at: "2027-01-15T08:00:00Z".into(),
+                relaunch_required: false,
+            },
+        );
+        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        let dry = Options {
+            dry_run: true,
+            ..yes()
+        };
+        let out = go(home.path(), &Fake::default(), dry, false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert!(
+            out.text.contains("These programs rely on it and stop using Tadpole once they are restarted: Claude (desktop)"),
+            "{}",
+            out.text
+        );
+        go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(fs::read_to_string(&rc).unwrap(), "");
     }
 
     /// Write a service agent file at the known path, running `program`, carrying our owner line

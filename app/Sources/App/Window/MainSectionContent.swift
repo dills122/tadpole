@@ -147,7 +147,11 @@ struct MainSectionContent: View {
         case .attention:
             AttentionList(model: model)
         case .launcherCoverage:
-            LauncherCoverageView(explanation: model.coverage, showsHeading: false)
+            VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
+                // Set Up and Undo per program (launcher setup slice 2), above the read-only coverage it changes.
+                LaunchersSectionView(model: model.launchers)
+                LauncherCoverageView(explanation: model.coverage, showsHeading: false)
+            }
         case .settings:
             if let settings = model.workspace.settings {
                 SettingsScreen(

@@ -70,6 +70,10 @@ public struct MainWindowView: View {
         .sheet(isPresented: Binding(get: { model.windowSetupOpen && !model.anotherDialogOpen }, set: { _ in })) {
             SetupSheetView(model: model.setup).updateHeldLine(model.updateHeldNotice)
         }
+        // The Launchers section's Set Up and Undo sheet: only its buttons close it.
+        .sheet(isPresented: Binding(get: { model.windowLaunchersOpen && !model.anotherDialogOpen && !model.windowSetupOpen }, set: { _ in })) {
+            LauncherSheetView(model: model.launchers).updateHeldLine(model.updateHeldNotice)
+        }
         // About and the update guide (item #348): small sheets of their own, only their buttons close them.
         .sheet(isPresented: Binding(get: { model.windowAboutOpen && !model.anotherDialogOpen && !model.windowSetupOpen }, set: { _ in })) {
             AboutSheetView(model: model.about)

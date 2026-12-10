@@ -10,7 +10,8 @@
 //! verify: { "schema": 1, "service_running": bool, "shim_dir": str, "launchers": [ Launcher with "tiers" ] }
 //! Launcher: { "id", "name", "supported": bool, "installed": bool, "installed_as": "app"|"command"|"app_and_command"|"inside_app"|"built_in"|null,
 //!             "running": bool, "state": str, "state_text": str, "relaunch_required": bool,
-//!             "wired": null,                    // nothing is recorded until Set up exists
+//!             "wired": null | { "mechanism": "path_line", "file": str, "set_up_at": str, "relaunch_required": bool },
+//!                                               // what `launchers setup` recorded; null when it set nothing up
 //!             "seen_within_7_days": bool|null,  // null = the service did not answer
 //!             "tiers": [ { "tier": 1|2|3, "name": str, "result": "ok"|"look"|"unknown", "reason": str } ] }
 //! ```
@@ -20,9 +21,13 @@
 
 use serde_json::{json, Value};
 
+use std::collections::BTreeMap;
+use std::path::Path;
+
 use super::{home_short, Install, Row, Scan, State, Verdict};
 use crate::commands::Output;
 use crate::error::exit;
+use crate::setup::manifest::LauncherRecord;
 
 fn installed_as(install: &Install) -> Value {
     match install {
@@ -38,7 +43,22 @@ fn installed_as(install: &Install) -> Value {
     }
 }
 
-fn launcher_json(r: &Row, with_tiers: bool) -> Value {
+/// What `launchers setup` recorded for each program, by id (empty when nothing was).
+pub type Wired = BTreeMap<String, LauncherRecord>;
+
+fn wired_json(r: &Row, wired: &Wired, home: &Path) -> Value {
+    match wired.get(r.entry.id) {
+        None => Value::Null,
+        Some(rec) => json!({
+            "mechanism": rec.mechanism,
+            "file": home_short(Path::new(&rec.file), home),
+            "set_up_at": rec.set_up_at,
+            "relaunch_required": rec.relaunch_required,
+        }),
+    }
+}
+
+fn launcher_json(r: &Row, with_tiers: bool, wired: &Wired, home: &Path) -> Value {
     let mut v = json!({
         "id": r.entry.id,
         "name": r.entry.display,
@@ -49,7 +69,7 @@ fn launcher_json(r: &Row, with_tiers: bool) -> Value {
         "state": r.state.wire(),
         "state_text": r.state_text(),
         "relaunch_required": r.state == State::RelaunchNeeded,
-        "wired": Value::Null,
+        "wired": wired_json(r, wired, home),
         "seen_within_7_days": r.seen,
     });
     if with_tiers {
@@ -79,7 +99,14 @@ fn header(scan: &Scan<'_>, service_running: bool) -> Value {
     })
 }
 
-pub fn list(rows: &[Row], scan: &Scan<'_>, service_running: bool, all: bool) -> Output {
+pub fn list(
+    rows: &[Row],
+    scan: &Scan<'_>,
+    service_running: bool,
+    all: bool,
+    wired: &Wired,
+) -> Output {
+    let home = scan.host.home();
     let shown: Vec<&Row> = rows
         .iter()
         .filter(|r| r.entry.supported && (all || r.install.installed()))
@@ -94,11 +121,16 @@ pub fn list(rows: &[Row], scan: &Scan<'_>, service_running: bool, all: bool) -> 
         .collect();
 
     let mut doc = header(scan, service_running);
-    doc["launchers"] = Value::Array(shown.iter().map(|r| launcher_json(r, false)).collect());
+    doc["launchers"] = Value::Array(
+        shown
+            .iter()
+            .map(|r| launcher_json(r, false, wired, &home))
+            .collect(),
+    );
     doc["found_not_supported"] = Value::Array(
         unsupported
             .iter()
-            .map(|r| launcher_json(r, false))
+            .map(|r| launcher_json(r, false, wired, &home))
             .collect(),
     );
     doc["not_installed"] = Value::Array(absent.iter().map(|r| json!(r.entry.id)).collect());
@@ -150,7 +182,22 @@ pub fn list(rows: &[Row], scan: &Scan<'_>, service_running: bool, all: bool) -> 
                 .to_string(),
         );
     }
+    let set_up: Vec<&str> = shown
+        .iter()
+        .filter(|r| wired.contains_key(r.entry.id))
+        .map(|r| r.entry.display)
+        .collect();
+    if !set_up.is_empty() {
+        lines.push(format!(
+            "Set up with `tadpole launchers setup`: {}",
+            set_up.join(", ")
+        ));
+    }
     lines.push("Check one: tadpole launchers verify <name>   (names: claude_cli, claude_desktop, codex_cli, codex_desktop, ...)".to_string());
+    lines.push(
+        "Set one up: tadpole launchers setup <name> --dry-run   (shows what would change)"
+            .to_string(),
+    );
     Output::ok(doc, lines.join("\n"))
 }
 
@@ -161,9 +208,14 @@ fn names(rows: &[&Row]) -> String {
         .join(", ")
 }
 
-pub fn verify(rows: &[Row], scan: &Scan<'_>, service_running: bool) -> Output {
+pub fn verify(rows: &[Row], scan: &Scan<'_>, service_running: bool, wired: &Wired) -> Output {
+    let home = scan.host.home();
     let mut doc = header(scan, service_running);
-    doc["launchers"] = Value::Array(rows.iter().map(|r| launcher_json(r, true)).collect());
+    doc["launchers"] = Value::Array(
+        rows.iter()
+            .map(|r| launcher_json(r, true, wired, &home))
+            .collect(),
+    );
 
     let mut lines = Vec::new();
     let mut look = false;
