@@ -137,6 +137,8 @@ pub(super) struct RemovalState {
     looks: Arc<Mutex<Looks>>,
     /// The looks running inside each worktree now, and the removals holding them off.
     own: Arc<OwnLooks>,
+    /// How long a removal waits for them ([`OWN_LOOK_WAIT`]; tests change it).
+    own_wait: Duration,
     /// Counts finished background looks; waiters sleep on it.
     settled: Arc<(Mutex<u64>, Condvar)>,
     /// How long one `worktrees.list` or `repos.list` call waits, in all, for looks that
@@ -157,6 +159,7 @@ impl Default for RemovalState {
             served: Arc::default(),
             looks: Arc::default(),
             own: Arc::default(),
+            own_wait: OWN_LOOK_WAIT,
             settled: Arc::default(),
             retry_failed: FAILED_LOOK_RETRY,
             // Tests drive small repositories and want each first call to be complete, so
@@ -201,10 +204,15 @@ pub(super) struct LookJob {
 /// them and answered `busy`. So a removal first stops new looks of its worktrees from
 /// starting, then waits for the running ones to end, and only then reads Git and checks the
 /// worktree; the looks start again when it is done. The idle check itself is unchanged:
-/// every other process is judged exactly as before. Waiting is bounded
-/// ([`OWN_LOOK_WAIT`]); past it the removal goes ahead and its check may answer `busy`,
-/// which deletes nothing. It also keeps the service's own Git from running inside a
-/// worktree while `git worktree remove` deletes it.
+/// every other process is judged exactly as before. It also keeps the service's own Git
+/// from running inside a worktree while `git worktree remove` deletes it.
+///
+/// Waiting is bounded by [`OWN_LOOK_WAIT`], well inside the app's 10 s request timeout
+/// (`DaemonClient`) and the CLI's 30 s, so a removal never starts after its caller has
+/// given up. If the looks have not ended by then, a destructive call does not go ahead: it
+/// answers `skipped`/`busy` (the service itself is still reading the worktree), deletes
+/// nothing and leaves the kept review in place, so trying again works. A dry run only reads,
+/// so it goes ahead and may show `busy`.
 #[derive(Default)]
 pub(super) struct OwnLooks {
     state: Mutex<OwnUse>,
@@ -223,8 +231,9 @@ struct OwnUse {
     looks_waiting: usize,
 }
 
-/// How long a removal waits for the service's own looks of its worktrees to end.
-const OWN_LOOK_WAIT: Duration = Duration::from_secs(30);
+/// How long a removal waits for the service's own looks of its worktrees to end. Short on
+/// purpose: the app gives a request 10 s in all, and the removal still has to run.
+const OWN_LOOK_WAIT: Duration = Duration::from_secs(3);
 
 impl OwnLooks {
     /// A look at `path` starts. Waits while a removal of `path` is under way.
@@ -276,6 +285,7 @@ impl OwnLooks {
             st.waiting -= 1;
         }
         OwnHold {
+            drained: !running(&st),
             own: Arc::clone(self),
             paths: paths.to_vec(),
         }
@@ -309,6 +319,9 @@ impl Drop for OwnLook {
 
 /// A removal under way; lets looks of its worktrees start again when dropped.
 pub(super) struct OwnHold {
+    /// Every look of these worktrees had ended when the hold was taken. When false, a
+    /// destructive call must not go ahead (see [`OwnLooks`]).
+    pub(super) drained: bool,
     own: Arc<OwnLooks>,
     paths: Vec<PathBuf>,
 }
@@ -402,6 +415,13 @@ impl RemovalState {
     #[cfg(test)]
     pub(super) fn with_failed_retry(mut self, after: Duration) -> Self {
         self.retry_failed = after;
+        self
+    }
+
+    /// How long a removal waits for the service's own looks to end (tests).
+    #[cfg(test)]
+    pub(super) fn with_own_look_wait(mut self, wait: Duration) -> Self {
+        self.own_wait = wait;
         self
     }
 
@@ -1209,7 +1229,7 @@ impl Server {
     /// a removal's idle check never sees the service's own Git (issue #541). Hold the guard
     /// until the removal is done.
     fn hold_looks(&self, paths: &[PathBuf]) -> OwnHold {
-        self.removal.own.hold(paths, OWN_LOOK_WAIT)
+        self.removal.own.hold(paths, self.removal.own_wait)
     }
 
     /// How many removals are waiting for the service's own looks to end. For tests.
@@ -1483,7 +1503,24 @@ impl Server {
         }
         // Nothing of the service's own is inside the worktree while it is checked and
         // removed (issue #541).
-        let _own = self.hold_looks(std::slice::from_ref(&s.wt.path));
+        let own = self.hold_looks(std::slice::from_ref(&s.wt.path));
+        if !dry_run && !own.drained {
+            // The service's own look did not end in time: delete nothing, keep the review.
+            return Ok(Reply::ok(json!({
+                "dry_run": false,
+                "preview": {
+                    "worktree_id": s.id(),
+                    "path": s.wt.path.to_string_lossy(),
+                    "local_data": {"staged_files": null, "unstaged_files": null,
+                                   "untracked_files": null, "ignored_files": null},
+                    "commits_at_risk": null,
+                    "blockers": ["busy"],
+                    "nested_repositories": [],
+                    "estimated_reclaimable_bytes": 0,
+                },
+                "result": result_value(s.id(), &s.wt.path, "skipped", Some("busy"), 0),
+            })));
+        }
         let clock = SystemClock;
         let remover = self
             .remover(&clock, s.settings.clone())
@@ -1598,7 +1635,7 @@ impl Server {
             return Ok(skipped("skipped", why.reason()));
         }
         // See `worktrees_remove` (issue #541).
-        let _own = self.hold_looks(std::slice::from_ref(&s.wt.path));
+        let own = self.hold_looks(std::slice::from_ref(&s.wt.path));
         // Only the review the user was shown can be confirmed. None kept (never
         // previewed, a restart, already used): nothing is reviewed or deleted now.
         let mismatch = || {
@@ -1627,6 +1664,10 @@ impl Server {
         let Ok(confirm) = ForceConfirmation::new(&review, &typed) else {
             return Err(mismatch());
         };
+        if !own.drained {
+            // The service's own look did not end in time: delete nothing, keep the review.
+            return Ok(skipped("skipped", "busy"));
+        }
         lock(&self.removal.kept).force.remove(id.as_str());
 
         let free_before = free_now(&s.repo);
@@ -1842,7 +1883,15 @@ impl Server {
             let repo = &group[0].repo;
             // See `worktrees_remove` (issue #541).
             let paths: Vec<PathBuf> = group.iter().map(|s| s.wt.path.clone()).collect();
-            let _own = self.hold_looks(&paths);
+            let own = self.hold_looks(&paths);
+            if !dry_run && !own.drained {
+                // The service's own look did not end in time: delete nothing in this
+                // repository, and keep what its dry run offered for another try.
+                for s in group {
+                    skipped.push(result_value(s.id(), &s.wt.path, "skipped", Some("busy"), 0));
+                }
+                continue;
+            }
             let cleaner = Cleaner::new(self.remover(&clock, group[0].settings.clone()));
             let subject_of = |path: &Path| group.iter().find(|s| s.wt.path == path).copied();
             let skip = |s: &Subject, reason: &str| {
@@ -2036,12 +2085,20 @@ mod own_looks_tests {
     }
 
     #[test]
-    fn a_removal_goes_ahead_after_its_limit_and_its_own_check_decides() {
+    fn a_hold_whose_looks_did_not_end_in_time_says_so() {
         let own = Arc::new(OwnLooks::default());
-        let p = PathBuf::from("/w/a");
-        let _look = own.look(&p);
-        // A zero limit: the removal does not wait at all, as before #541.
-        drop(own.hold(std::slice::from_ref(&p), Duration::ZERO));
+        let (p, other) = (PathBuf::from("/w/a"), PathBuf::from("/w/b"));
+        assert!(own.hold(std::slice::from_ref(&p), Duration::ZERO).drained);
+        let look = own.look(&p);
+        // The limit passes with the look still running: not drained, and no wait left over.
+        assert!(!own.hold(std::slice::from_ref(&p), Duration::ZERO).drained);
         assert_eq!(own.waiting(), 0);
+        // A look of another worktree does not count.
+        assert!(
+            own.hold(std::slice::from_ref(&other), Duration::ZERO)
+                .drained
+        );
+        drop(look);
+        assert!(own.hold(&[p], Duration::ZERO).drained);
     }
 }

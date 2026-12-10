@@ -1771,3 +1771,62 @@ fn a_removal_waits_for_the_services_own_look_of_that_worktree() {
     assert_eq!(r["result"]["status"], "removed", "{r}");
     assert!(!done.exists());
 }
+
+/// Review of #541: the wait for the service's own looks must stay inside the callers' request
+/// budget (the app gives up after 10 s). When a look does not end in time, the removal deletes
+/// nothing, answers `busy`, and keeps the review, so the person can simply try again.
+#[test]
+fn a_removal_whose_own_look_does_not_end_in_time_deletes_nothing_and_keeps_the_review() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::mpsc;
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let done = sb.root.join("wts/done");
+    sb.merged(&main, &done, "done");
+
+    // A look of `done` that holds until the test lets it end.
+    let armed = Arc::new(AtomicBool::new(false));
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let idle: IdleFn = {
+        let (armed, target) = (Arc::clone(&armed), done.clone());
+        let started_tx = Mutex::new(started_tx);
+        let release_rx = Mutex::new(release_rx);
+        Arc::new(move |p: &Path, _, _| {
+            let look = std::thread::current().name() == Some("tadpole-look");
+            if p == target && look && armed.swap(false, SeqCst) {
+                started_tx.lock().unwrap().send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+            }
+            Idle::Yes
+        })
+    };
+    // No time at all for the look to end: the budget is already spent.
+    let server = sb.server_with_idle(idle).with_own_look_wait(Duration::ZERO);
+    let (_repo, ids) = enroll(&server, &main);
+    let id = ids[&done].clone();
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    assert_eq!(p["preview"]["blockers"], json!([]), "{p}");
+
+    armed.store(true, SeqCst);
+    server.prewarm_looks();
+    started_rx.recv().unwrap(); // the look of `done` is under way
+    let r = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
+    assert_eq!(r["result"]["status"], "skipped", "{r}");
+    assert_eq!(r["result"]["reason"], "busy", "{r}");
+    assert!(done.join("done.txt").is_file(), "nothing was deleted");
+    let finished = server.looks_finished();
+    release_tx.send(()).unwrap();
+    while server.looks_finished() == finished {
+        std::thread::yield_now();
+    }
+
+    // Once the look has ended the same review still removes it.
+    let r = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
+    assert_eq!(r["result"]["status"], "removed", "{r}");
+    assert!(!done.exists());
+}
