@@ -143,14 +143,45 @@ fn find_previous(ctx: &Ctx<'_>) -> Option<Previous> {
     None
 }
 
+/// Write the record through a temporary name and a rename, so a crash never leaves a torn
+/// `before.json` (a torn one hides the kept version from `find_previous`, and from `--rollback`).
 fn write_record(prev: &Previous, record: &Value) -> Result<(), Problem> {
     let text = serde_json::to_string_pretty(record).unwrap_or_default();
-    fs::write(prev.dir.join("before.json"), text + "\n").map_err(|e| {
-        problem(
-            format!("Cannot write {}: {e}.", prev.dir.display()),
-            "Check that your home folder has room.",
-        )
-    })
+    let tmp = prev.dir.join(".before.json.tmp");
+    fs::write(&tmp, text + "\n")
+        .and_then(|()| fs::rename(&tmp, prev.dir.join("before.json")))
+        .map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            problem(
+                format!("Cannot write {}: {e}.", prev.dir.display()),
+                "Check that your home folder has room.",
+            )
+        })
+}
+
+/// #494: the kept version of an upgrade that was interrupted, when it is still the only complete
+/// copy of what the install was. A crash between replacing `bin/tadpole` and `bin/tadpoled`
+/// leaves a mixed pair installed; a rerun still counts as an upgrade, and copying the installed
+/// programs then would destroy the one complete old set. So the copy is kept, as it is, when ALL
+/// of these hold: the record was written (it is written after every file was copied), the
+/// upgrade never reached its check (`verified` is false), the kept version is the one
+/// `install.json` still says is installed (that file only moves forward after the check), it was
+/// not already rolled back to (then the installed programs are the old ones again and the next
+/// upgrade should take a fresh copy, state included), and the old pair of programs is there.
+/// Anything else (an older build's folder, a damaged one) is not "known complete": the normal
+/// path replaces it, as before.
+fn interrupted_upgrade(ctx: &Ctx<'_>) -> Option<Previous> {
+    let prev = find_previous(ctx)?;
+    let record = &prev.record;
+    let whole = ["bin/tadpole", "bin/tadpoled"]
+        .iter()
+        .all(|rel| prev.dir.join(rel).is_file());
+    (record["verified"] == json!(false)
+        && record["rolled_back"] != json!(true)
+        && record["from_version"] == json!(prev.version)
+        && prev.version == ctx.manifest.version
+        && whole)
+        .then_some(prev)
 }
 
 /// Is an upgrade about to happen in this run? The service steps need to know: the upgrade stops
@@ -208,6 +239,12 @@ impl Step for UpgradePrep {
         } else {
             ("stop the app and the service", "")
         };
+        if let Some(prev) = interrupted_upgrade(ctx) {
+            return Check::Todo(format!(
+                "finish an interrupted upgrade from {} to {}: {stop}, leave the copy of version {} that the first try kept in ~/.tadpole/previous as it is, then replace the programs{app}",
+                ctx.manifest.version, ctx.version, prev.version
+            ));
+        }
         Check::Todo(format!(
             "upgrade from {} to {}: {stop}, keep the old programs and a copy of the service's state in ~/.tadpole/previous (one version only), then replace the programs{app}",
             ctx.manifest.version, ctx.version
@@ -244,6 +281,20 @@ impl Step for UpgradePrep {
             return Err(problem(
                 "Something still answers on the service's socket after stopping it.",
                 "Run `tadpole service status`, stop it, then run setup again. Nothing has been replaced.",
+            ));
+        }
+        // #494: an upgrade that was interrupted already kept the complete old set. The installed
+        // programs may be a mix of old and new now, so they are NOT copied over it: it stays,
+        // and `--rollback` still goes back to it.
+        if let Some(prev) = interrupted_upgrade(ctx) {
+            let mut record = prev.record.clone();
+            record["to_version"] = json!(ctx.version);
+            write_record(&prev, &record)?;
+            return Ok(format!(
+                "stopped the service and kept the copy of version {} that the interrupted upgrade made in {}, as it was{}",
+                prev.version,
+                ctx.tilde(&prev.dir),
+                if ctx.flags.keep_app { APP_STAYS_OPEN } else { "" }
             ));
         }
         // One previous version: the older copy goes first.
