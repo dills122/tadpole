@@ -170,6 +170,8 @@ public final class CleanupModel {
     public private(set) var idleError: String?
     /// The last removal as three lists, until its result is dismissed.
     public private(set) var resultLists: CleanupResultLists?
+    /// The time the Last active words are worked out at; moved on each minute once the list is loaded (issue #526 F7).
+    public let clock: MinuteClock
     @ObservationIgnored private var candidates: CandidatesResult?
     @ObservationIgnored private let performer: CleanupPerformer
     /// Bumped on every phase change away from the list; a stale answer is dropped.
@@ -182,8 +184,10 @@ public final class CleanupModel {
     /// `pollInterval` and `maxPolls` bound how long the model keeps asking for sizes the service has not
     /// measured yet; after that the size is said to be unknown.
     public init(
-        repoId: String? = nil, performer: CleanupPerformer, pollInterval: Duration = .seconds(3), maxPolls: Int = 10
+        repoId: String? = nil, performer: CleanupPerformer, pollInterval: Duration = .seconds(3), maxPolls: Int = 10,
+        clock: MinuteClock = MinuteClock()
     ) {
+        self.clock = clock
         self.repoId = repoId
         self.performer = performer
         self.pollInterval = pollInterval
@@ -213,6 +217,7 @@ public final class CleanupModel {
     }
 
     public func refresh() async {
+        clock.start()
         do {
             candidates = try await performer.candidates(repoId: repoId)
             let selectable = Set((candidates?.candidates ?? []).filter(\.selectable).map(\.worktree.id))
@@ -256,6 +261,7 @@ public final class CleanupModel {
     public func stop() {
         pollTask?.cancel()
         pollTask = nil
+        clock.stop()
     }
 
     /// A header was clicked: that column leads. Clicking it again reverses it. A first click on Size shows the

@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import TadpoleClient
 
 /// The words of the worktree and cleanup tables, in plain language (owner feedback 2026-12-08, issue
@@ -114,16 +115,45 @@ public enum PlainWords {
     }
 }
 
-/// One minute tick for a screen that shows relative times ("Just now", "3 days ago"). A screen keeps one `now`
-/// and runs this once from `.task`, so its cells are worded again each minute (issue #526 F7). One loop per
-/// screen, not a timer per cell: a timeline in every table cell made tables much slower to draw.
-public enum MinuteTick {
-    @MainActor
-    public static func run(_ update: @MainActor (Date) -> Void) async {
-        while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(60))
-            if Task.isCancelled { return }
-            update(Date())
+/// The time a screen's relative times ("Just now", "3 days ago") are worded at, moved on once a minute while
+/// the screen's model runs (issue #526 F7). One per model, never a timer per cell. The sleeper is injected so a
+/// test moves time by hand.
+@MainActor
+@Observable
+public final class MinuteClock {
+    public typealias Sleeper = @MainActor (Duration) async -> Void
+
+    public private(set) var now: Date
+    @ObservationIgnored private let read: @MainActor () -> Date
+    @ObservationIgnored private let sleeper: Sleeper
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    public init(
+        now: @escaping @MainActor () -> Date = { Date() },
+        sleeper: @escaping Sleeper = { try? await Task.sleep(for: $0) }
+    ) {
+        self.read = now
+        self.sleeper = sleeper
+        self.now = now()
+    }
+
+    public var isRunning: Bool { task != nil }
+
+    /// Starts the minute tick. Does nothing when it is already running.
+    public func start() {
+        guard task == nil else { return }
+        let sleeper = self.sleeper
+        task = Task { [weak self] in
+            while !Task.isCancelled {
+                await sleeper(.seconds(60))
+                guard !Task.isCancelled, let self else { return }
+                self.now = self.read()
+            }
         }
+    }
+
+    public func stop() {
+        task?.cancel()
+        task = nil
     }
 }

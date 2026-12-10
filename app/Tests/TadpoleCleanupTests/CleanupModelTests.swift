@@ -503,6 +503,16 @@ final class CleanupCachedListTests: XCTestCase {
         XCTAssertTrue(rows.allSatisfy { !$0.activityIsCurrent }, "a failed refresh leaves a list that may be old")
     }
 
+    // Issue #526 F7: the Last active clock runs once the list is read and stops with the model.
+    func testTheMinuteClockRunsOnceTheListIsReadAndStopsWithTheModel() async throws {
+        let m = CleanupModel(repoId: nil, performer: try FakePerformer())
+        XCTAssertFalse(m.clock.isRunning)
+        await m.refresh()
+        XCTAssertTrue(m.clock.isRunning)
+        m.stop()
+        XCTAssertFalse(m.clock.isRunning)
+    }
+
     func testTheSnapshotIsOnlyAListTheServiceJustAnswered() async throws {
         let m = CleanupModel(repoId: nil, performer: try FakePerformer())
         XCTAssertNil(m.candidatesSnapshot, "nothing loaded")

@@ -38,7 +38,8 @@ public struct WorktreesTableView: View {
     public var body: some View {
         WorktreesTable(
             table: model.table, hasLoaded: model.hasLoaded, loadError: model.loadError, loadErrorDetails: model.loadErrorDetails,
-            onRemove: onRemove, onForceRemove: onForceRemove, onRetry: { Task { await model.refresh() } })
+            onRemove: onRemove, onForceRemove: onForceRemove, onRetry: { Task { await model.refresh() } },
+            now: model.clock.now)
     }
 }
 
@@ -51,10 +52,13 @@ public struct WorktreesTable: View {
     let onRemove: ((String) -> Void)?
     let onForceRemove: ((String) -> Void)?
     let onRetry: (() -> Void)?
+    /// The time the Last active cells are worded at: the model's minute clock (issue #526 F7).
+    let now: Date
 
     public init(
         table: WorktreeTableState, hasLoaded: Bool = true, loadError: String? = nil, loadErrorDetails: String? = nil,
-        onRemove: ((String) -> Void)? = nil, onForceRemove: ((String) -> Void)? = nil, onRetry: (() -> Void)? = nil
+        onRemove: ((String) -> Void)? = nil, onForceRemove: ((String) -> Void)? = nil, onRetry: (() -> Void)? = nil,
+        now: Date = Date()
     ) {
         self.table = table
         self.hasLoaded = hasLoaded
@@ -63,6 +67,7 @@ public struct WorktreesTable: View {
         self.onRemove = onRemove
         self.onForceRemove = onForceRemove
         self.onRetry = onRetry
+        self.now = now
     }
 
     /// What the body shows. A failed first load is `failed`, never `loading`: nothing is loading then,
@@ -85,8 +90,6 @@ public struct WorktreesTable: View {
     static func failedMessage(_ reason: String) -> String { "Could not load the worktrees: \(reason)" }
 
     @FocusState private var searchFocused: Bool
-    /// The time the Last active cells are worded at; moved on each minute while the table is up (issue #526 F7).
-    @State private var now = Date()
 
     /// The width of the inspector column. It sits beside the table, never over it (issue #480).
     static let inspectorWidth: CGFloat = 280
@@ -139,7 +142,6 @@ public struct WorktreesTable: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .task { await MinuteTick.run { now = $0 } }
         // Escape closes the inspector; the selection stays.
         .onExitCommand { if table.inspectorVisible { table.showsInspector = false } }
     }
@@ -296,7 +298,7 @@ struct BranchCell: View {
     }
 }
 
-/// "3 days ago", with the date on hover; "Unknown" says why on hover. `now` is the table's minute tick, so
+/// "3 days ago", with the date on hover; "Unknown" says why on hover. `now` is the model's minute clock, so
 /// "Just now" does not stay on screen for hours; `current` is false after a failed refresh, so the cell does
 /// not say "Active now" from a list that may be old (issue #526 F7).
 struct LastActiveCell: View {

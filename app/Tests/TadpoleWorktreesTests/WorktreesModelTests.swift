@@ -89,6 +89,18 @@ final class WorktreesModelTests: XCTestCase {
         XCTAssertEqual(model.presentation.rows.count, 5, "the previous list stays on screen")
     }
 
+    // Issue #526 F7: the Last active clock runs while the model observes and stops with it.
+    func testTheMinuteClockRunsWhileObservingAndStopsWithTheModel() async throws {
+        let source = FakeWorktreesSource([.success(try goldenWorktrees())])
+        let model = WorktreesModel(repoId: "repo_a1b2c3", source: source)
+        XCTAssertFalse(model.clock.isRunning)
+        let (events, _) = AsyncStream<ClientEvent>.makeStream()
+        model.observe(events)
+        XCTAssertTrue(model.clock.isRunning)
+        model.stop()
+        XCTAssertFalse(model.clock.isRunning)
+    }
+
     func testOnlyEventsForThisRepositoryTriggerARefetch() async throws {
         let source = FakeWorktreesSource([.success(try goldenWorktrees())])
         let model = WorktreesModel(repoId: "repo_a1b2c3", source: source)

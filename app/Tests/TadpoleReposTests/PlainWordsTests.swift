@@ -111,3 +111,54 @@ final class PlainWordsTests: XCTestCase {
         XCTAssertFalse(PlainWords.isUnmeasured(try space(priv: 1)))
     }
 }
+
+/// A sleeper the test wakes by hand. Records each requested wait.
+@MainActor
+final class ManualSleeper {
+    private(set) var durations: [Duration] = []
+    private var parked: [CheckedContinuation<Void, Never>] = []
+
+    func sleep(_ d: Duration) async {
+        durations.append(d)
+        await withCheckedContinuation { parked.append($0) }
+    }
+
+    /// Lets every parked wait end.
+    func wakeAll() {
+        let all = parked
+        parked = []
+        all.forEach { $0.resume() }
+    }
+
+    /// Yields (never sleeps) until `n` waits have been asked for.
+    func waitForSleeps(_ n: Int) async {
+        for _ in 0..<10_000 where durations.count < n { await Task.yield() }
+    }
+}
+
+@MainActor
+final class MinuteClockTests: XCTestCase {
+    // Issue #526 F7: the screens' "now" moves on once a minute while the model runs, and stops with it.
+    func testTheClockMovesOnEachMinuteAndStopsWhenAsked() async {
+        var t = Date(timeIntervalSince1970: 1_000_000)
+        let sleeper = ManualSleeper()
+        let clock = MinuteClock(now: { t }, sleeper: { await sleeper.sleep($0) })
+        XCTAssertEqual(clock.now, t)
+        clock.start()
+        clock.start()  // a second start does not add a second loop
+        await sleeper.waitForSleeps(1)
+        XCTAssertEqual(sleeper.durations, [.seconds(60)])
+        t = t.addingTimeInterval(60)
+        sleeper.wakeAll()
+        await sleeper.waitForSleeps(2)
+        XCTAssertEqual(clock.now, t, "moved on after a minute")
+        XCTAssertEqual(sleeper.durations, [.seconds(60), .seconds(60)], "one loop only")
+        clock.stop()
+        XCTAssertFalse(clock.isRunning)
+        let stoppedAt = clock.now
+        t = t.addingTimeInterval(60)
+        sleeper.wakeAll()
+        for _ in 0..<100 { await Task.yield() }
+        XCTAssertEqual(clock.now, stoppedAt, "a stopped clock does not move")
+    }
+}
