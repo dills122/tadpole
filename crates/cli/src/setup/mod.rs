@@ -718,6 +718,9 @@ fn run_selected(
                 changed = true;
                 lines[n].status = Status::Done;
                 lines[n].detail = done;
+                // What was looked at before the change is no longer true: read it again now
+                // that the step has been applied and read back.
+                lines[n].data = step.data(ctx);
             }
             Err(p) => {
                 // The failed step is not recorded: put the record back as it was.

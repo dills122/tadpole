@@ -4200,3 +4200,46 @@ fn a_preparation_is_not_taken_as_done_while_the_service_still_answers() {
     assert_eq!(out.code, exit::REFUSED, "{}", out.text);
     assert!(detail_of(&out, "binaries").contains("upgrade-prep"));
 }
+
+#[test]
+fn data_describes_the_state_after_a_step_was_applied_not_before() {
+    let s = scratch();
+    let host = Fake::good();
+    let root = repo_dir(&s, "acme");
+    host.repos.borrow_mut().push(facts(&root));
+    let mut c = with_shell(&s, &host, "zsh");
+    c.flags.add_path_line = true;
+    c.flags.repos = vec![root.display().to_string()];
+    let out = setup_run(&mut c, yes());
+    assert_eq!(status_of(&out, "path-line"), "done", "{}", out.text);
+    assert_eq!(status_of(&out, "enrol"), "done", "{}", out.text);
+    assert_eq!(data_of(&out, "path-line")["present"], true);
+    assert_eq!(data_of(&out, "enrol")["repos"][0]["enrolled"], true);
+    // The same when one step is run on its own.
+    let s = scratch();
+    let host = Fake::good();
+    let mut c = with_shell(&s, &host, "zsh");
+    c.flags.add_path_line = true;
+    c.flags.only = only(&["manifest", "binaries", "shim", "path-line"]);
+    let out = setup_run(&mut c, yes());
+    assert_eq!(status_of(&out, "path-line"), "done", "{}", out.text);
+    assert_eq!(data_of(&out, "path-line")["present"], true);
+}
+
+#[test]
+fn a_preparation_made_for_another_version_is_not_taken_as_done() {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    let flags = |ids: &[&str]| Flags {
+        only: only(ids),
+        ..Flags::default()
+    };
+    run_as(&s, &host, "1.3.0", flags(&["upgrade-prep"]), yes());
+    // A later build is in the source folder now: the kept copy was made for 1.3.0, not 1.4.0.
+    let out = run_as(&s, &host, "1.4.0", flags(&["binaries"]), yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert!(detail_of(&out, "binaries").contains("upgrade-prep"));
+}
