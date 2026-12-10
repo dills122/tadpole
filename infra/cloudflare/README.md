@@ -2,7 +2,7 @@
 
 Owner decision X1 (2026-12-09): build the Cloudflare side with OpenTofu instead of clicking through the dashboard. Owner decision X2 (2026-12-09, amends X1): the OpenTofu state lives in a **private Cloudflare R2 bucket**, through OpenTofu's S3-compatible backend, not in a local file. Decision Q1 (2026-12-09): the site is `https://tadpole.shrimpworks.dev/` and the appcast is `https://tadpole.shrimpworks.dev/appcast.xml`. Disk images may stay GitHub release files.
 
-This directory only describes the setup. **Nothing here has been applied.** No worker holds the Cloudflare API token or the R2 keys, and no worker ran `tofu init`, `plan` or `apply`; you run them, in your own shell. Everything below marked [unverified] has not been seen on a real account.
+This directory describes the setup, and it has had one real run. On 2026-12-10 a worker, with the owner's written permission for that one task (decision X3), ran `tofu init`, `plan` and `apply` against the owner's real account; see "First real run (2026-12-10)" below. Everything below still marked [unverified] was not exercised in that run. The state and the three resources now exist in the account.
 
 ## What it creates
 
@@ -87,7 +87,7 @@ Run everything in your own terminal. OpenTofu is `/opt/homebrew/bin/tofu`.
 
 1. Dashboard → **Workers & Pages** → **Create application** → at the bottom, the link **Get started** / **Continue to Pages** → **Import an existing Git repository** → **GitHub**.
 2. GitHub opens. **Authorize** the "Cloudflare Workers and Pages" app, then **install** it on your `dills122` account. Choose **Only select repositories → tadpole**.
-3. Back in Cloudflare you can stop at the repository list. **Do not click Begin setup**; OpenTofu creates the project.
+3. Back in Cloudflare you can stop at the repository list. **Do not click Begin setup**; OpenTofu creates the project. Check that the repository list actually shows `tadpole` before you leave. On the first real run the API refused to create the project (HTTP 401, error 8000011, "internal issue with your Cloudflare Pages Git installation") until the owner re-checked and reconnected the GitHub connection in the dashboard; after that the same plan applied. The exact fix the owner made was not recorded, so treat "authorized and installed once" as not proven by itself: if you see 8000011, redo this step (reauthorize or reinstall the app, with `tadpole` selected) and run `tofu plan` and `apply` again. No wizard needs to be finished and no project needs to be made by hand.
 4. Check on GitHub: https://github.com/settings/apps/authorizations (authorized) and https://github.com/settings/installations (installed, with `tadpole`).
 
 **4. Make the Cloudflare API token.** Dashboard → profile → **API Tokens** → **Create Token** → **Create Custom Token**. Add the two permissions in the table above, set the two resource scopes, set an expiry, create it, copy it once.
@@ -125,7 +125,7 @@ tofu apply tfplan
 unset CLOUDFLARE_API_TOKEN      # fish: set -e CLOUDFLARE_API_TOKEN
 ```
 
-**8. Verify.** (The site shows content only after the other worker's pages are on the `site` branch; before that you will see the placeholder `README.md` or a 404. That is expected.)
+**8. Verify.** (The site shows content only after a first deployment. Creating the project does not start a build: push to the `site` branch, or retry a deployment in the dashboard. Until then the name answers HTTP 522, not a 404; see "First real run".)
 
 ```sh
 tofu output -raw domain_status               # should reach "active"; re-run `tofu refresh` while it says pending
@@ -136,6 +136,25 @@ curl -sI https://tadpole.shrimpworks.dev/    # a valid TLS certificate and an HT
 Also in the dashboard: Workers & Pages → `tadpole` → **Custom domains** shows `tadpole.shrimpworks.dev` as active, and **Settings → Build → Branch control** shows production branch `site`. R2 → `tadpole-tofu-state` shows the object `cloudflare-pages/terraform.tfstate`.
 
 **9. Clean up.** Delete the Cloudflare API token (Dashboard → API Tokens), or let it expire, and unset the shell variables (`unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL_S3`). Make a new Cloudflare token the next time you run this.
+
+## First real run (2026-12-10)
+
+Run by a worker under decision X3 with the owner's R2 keys and API token in the environment. Results, with no ids or secrets:
+
+| Item | Result |
+|------|--------|
+| `tofu init` against the R2 bucket | **Worked** with `backend.tf` unchanged [measured]. |
+| State locking, `use_lockfile = true` | **Worked** on `plan` and `apply`; the fallback `use_lockfile = false` was not needed [measured]. |
+| Token permissions | **Enough**: Pages Edit and DNS Edit gave no 403 on plan or apply [measured]. |
+| Plan | Exactly 3 to add, 0 to change, 0 to destroy; no Pages project named `tadpole` existed beforehand [measured]. |
+| First apply | **Failed** on the Pages project: 401, error 8000011 (see step 3 and Troubleshooting). Nothing was created. |
+| Second apply, after the owner reconnected the GitHub app | **Worked**: 3 added, 0 changed, 0 destroyed [measured]. |
+| `domain_status` | `error`, then `pending`, then `active`, about five minutes after the apply [measured]. |
+| `dig +short` on the site name | Two Cloudflare addresses, as expected for a proxied record [measured]. |
+| `curl -sI` on the site name | **HTTP 522 until the first deployment exists**, on the custom domain and on the project's `pages.dev` name alike. A new Pages project builds only on a push to the production branch (`site`), and creating the project does not push, so the first build needs a push to `site` (or a retry from the dashboard). Do not read the 522 as a DNS or domain fault [measured]. |
+| `pages.dev` name | The project's name is `tadpole` but its `pages.dev` host has a short random suffix (`tadpole-<suffix>.pages.dev`), not `tadpole.pages.dev`. The CNAME target comes from the resource, so nothing needs changing, but do not type the name by hand [measured]. |
+
+Not yet seen: a successful HTTP 200 from a real deployment, the drift check after apply, and the import formats (still [unverified]).
 
 ## State
 
@@ -161,6 +180,7 @@ The import formats come from the provider docs for each resource [unverified] on
 - **`tofu init` complains about a checksum or about an AWS account or credential check.** The `skip_*` flags in `backend.tf` are there to prevent that; if one still appears, copy the exact message into the PR.
 - **A lock error or a `412` on `plan` or `apply`.** See X2-3: first check that no other `tofu` run is open; if a crashed run left a lock, `tofu force-unlock <lock id>`; if locking itself is unsupported, set `use_lockfile = false`.
 - **The API refuses the Pages project with a message about the repository or its id.** Look up the numeric ids with `gh api repos/dills122/tadpole --jq '.id, .owner.id'` and set `github_repo_id` and `github_owner_id` in `terraform.tfvars` as strings.
+- **HTTP 401 with error 8000011 ("internal issue with your Cloudflare Pages Git installation") on creating the project.** Seen on the first real run, with the repository id and owner id set and unset alike, so setting `github_repo_id` and `github_owner_id` did not help. The GitHub connection was not usable by the API. Reauthorize or reinstall the Cloudflare Workers and Pages app (step 3) and run again; nothing is created by the failed apply, so the state stays empty.
 - **The API says the GitHub account is not connected.** Step 3 did not finish. Redo it and check both GitHub pages listed there.
 - **A DNS record named `tadpole` already exists.** The apply fails on the CNAME. Delete the old record in the dashboard (or import it) and apply again.
 - **`domain_status` stays `pending`.** Wait a few minutes first. Then check for CAA records on `shrimpworks.dev` that do not allow Cloudflare's certificate authorities (list in the custom-domains page above).
