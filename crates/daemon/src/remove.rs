@@ -463,7 +463,7 @@ impl<'a> Remover<'a> {
 
         let branch = branch_ref(worktree);
         // Journal before acting (tenet 3): no line on disk, no removal.
-        let entry = match Entry::begin(&self.git, req.repo_dir, "remove") {
+        let entry = match Entry::begin(&self.git, req.repo_dir, "remove", &worktree.path) {
             Ok(entry) => entry,
             Err(detail) => {
                 return Outcome::Failed {
