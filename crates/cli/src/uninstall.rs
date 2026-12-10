@@ -515,6 +515,35 @@ pub fn run(
         }
     }
 
+    // Apply under the record lock, from the record as it is now (#581 item 1, audit G2): a
+    // `tadpole launchers setup` or `undo` (or another setup) may have written it while the
+    // question was open. The plan shown is carried out only when the record is still the one it
+    // was made from; otherwise nothing is changed. The lock is held until the record is gone.
+    let stop_unchanged = |why: &str| {
+        let mut json = doc(&lines, "stopped", false);
+        json["reason"] = json!(why);
+        Output {
+            json,
+            text: render(
+                &lines,
+                &format!("Stopped: {why} Nothing was changed. Run `tadpole uninstall` again to see the new plan."),
+            ),
+            code: exit::FAILURE,
+        }
+    };
+    let _held = match crate::setup::manifest::lock(&env.home) {
+        Ok(held) => held,
+        Err(why) => return Ok(stop_unchanged(&why)),
+    };
+    match Manifest::load(&record) {
+        Ok(Some(now)) if now == manifest => {}
+        _ => {
+            return Ok(stop_unchanged(
+                "~/.tadpole/install.json changed after this plan was made (another Tadpole command, such as `tadpole launchers setup`, wrote it).",
+            ))
+        }
+    }
+
     let mut changed = false;
     let mut shim_step_ran = false;
     for (n, p) in planned.iter().enumerate() {
@@ -610,6 +639,19 @@ mod tests {
         answering: Cell<bool>,
         refuse: RefCell<Vec<String>>,
         fail_agent: Cell<bool>,
+        /// A home whose `~/.tadpole` lock is looked at each time a step changes something.
+        lock_probe: RefCell<Option<PathBuf>>,
+        locked_at: RefCell<Vec<bool>>,
+    }
+
+    impl Fake {
+        fn probe(&self) {
+            if let Some(home) = self.lock_probe.borrow().as_ref() {
+                self.locked_at
+                    .borrow_mut()
+                    .push(crate::setup::manifest::is_locked(home));
+            }
+        }
     }
 
     impl Services for Fake {
@@ -638,6 +680,7 @@ mod tests {
             Ok(())
         }
         fn uninstall_agent(&self) -> Result<(), String> {
+            self.probe();
             self.calls.borrow_mut().push("uninstall_agent".into());
             if self.fail_agent.get() {
                 return Err("launchd said no".into());
@@ -645,6 +688,7 @@ mod tests {
             Ok(())
         }
         fn stop_service(&self) -> Result<(), String> {
+            self.probe();
             self.calls.borrow_mut().push("stop_service".into());
             self.answering.set(false);
             Ok(())
@@ -654,6 +698,7 @@ mod tests {
             Ok(())
         }
         fn quit_app(&self, app: &Path) -> Result<(), String> {
+            self.probe();
             self.calls
                 .borrow_mut()
                 .push(format!("quit_app {}", app.display()));
@@ -1168,5 +1213,135 @@ mod tests {
             &mut |q| panic!("asked: {q}"),
         );
         assert!(!dry.text.contains("hash -r"), "{}", dry.text);
+    }
+
+    // ---- the record lock (#581 item 1, audit G2) ---------------------------------------------
+
+    const ZLINE: &str =
+        "export PATH=\"$HOME/.tadpole/shimbin:$HOME/.tadpole/bin:$PATH\" # added by Tadpole";
+
+    /// What `tadpole launchers setup claude_desktop --add-path-line` writes, record first, then
+    /// the line (`launchers/wire.rs`), done here by hand so the test controls the moment.
+    fn launchers_setup_by_hand(home: &Path) {
+        let path = home.join(".tadpole/install.json");
+        let rc = home.join(".zprofile");
+        let mut m = Manifest::load(&path).unwrap().unwrap();
+        m.path_line = Some(PathLine {
+            file: rc.display().to_string(),
+            line: ZLINE.into(),
+            created: true,
+            by_launchers: true,
+        });
+        m.launchers.insert(
+            "claude_desktop".into(),
+            crate::setup::manifest::LauncherRecord {
+                mechanism: "path_line".into(),
+                file: rc.display().to_string(),
+                line: ZLINE.into(),
+                set_up_at: "2027-01-15T08:00:00Z".into(),
+                relaunch_required: false,
+            },
+        );
+        m.save(&path).unwrap();
+        fs::write(&rc, format!("{ZLINE}\n")).unwrap();
+    }
+
+    fn assert_untouched_with_the_new_record(home: &Path, out: &Output) {
+        assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+        assert_eq!(out.json["outcome"], "stopped", "{}", out.json);
+        assert_eq!(out.json["changed"], false, "{}", out.json);
+        assert!(out.text.contains("Nothing was changed"), "{}", out.text);
+        // Nothing of setup's went, and the launchers record and its line are both still there:
+        // never a line that no record owns.
+        assert!(home.join(".tadpole/shimbin/git").exists());
+        assert!(home.join(".tadpole/bin/tadpole").exists());
+        let m = Manifest::load(&home.join(".tadpole/install.json"))
+            .unwrap()
+            .expect("the record is kept");
+        assert!(m.launchers.contains_key("claude_desktop"), "{m:?}");
+        assert!(m.path_line.is_some(), "{m:?}");
+        assert_eq!(
+            fs::read_to_string(home.join(".zprofile")).unwrap(),
+            format!("{ZLINE}\n")
+        );
+    }
+
+    #[test]
+    fn a_launchers_setup_while_uninstall_asks_stops_the_uninstall_and_loses_no_record() {
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        let h = home.path().to_path_buf();
+        let out = go(
+            home.path(),
+            &Fake::default(),
+            Options::default(),
+            true,
+            &mut |_| {
+                launchers_setup_by_hand(&h);
+                Ok(true)
+            },
+        );
+        assert!(out.text.contains("changed after"), "{}", out.text);
+        assert_untouched_with_the_new_record(home.path(), &out);
+    }
+
+    #[test]
+    fn uninstall_waits_for_a_launchers_change_under_way_and_then_stops_on_its_record() {
+        // Two threads: one holds the record lock the way `launchers setup` does while it
+        // writes; uninstall is answered during that, so it has to wait for the lock, then see
+        // the new record and stop. If the other change took longer than the bounded wait,
+        // uninstall stops without the lock instead; either way it changes nothing.
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        let h = home.path().to_path_buf();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let other = std::thread::spawn(move || {
+            let held = crate::setup::manifest::lock(&h).unwrap();
+            locked_tx.send(()).unwrap();
+            go_rx.recv().unwrap();
+            // Uninstall has its answer now and is waiting for the lock.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            launchers_setup_by_hand(&h);
+            drop(held);
+        });
+        locked_rx.recv().unwrap();
+        let out = go(
+            home.path(),
+            &Fake::default(),
+            Options::default(),
+            true,
+            &mut |_| {
+                go_tx.send(()).unwrap();
+                Ok(true)
+            },
+        );
+        other.join().unwrap();
+        assert_untouched_with_the_new_record(home.path(), &out);
+    }
+
+    #[test]
+    fn uninstall_holds_the_record_lock_while_it_changes_things() {
+        let home = tempfile::tempdir().unwrap();
+        let mut m = placed(home.path());
+        m.agents.push(AgentEntry {
+            label: SERVICE_LABEL.into(),
+            plist: "/x".into(),
+        });
+        m.app_path = Some("/Applications/Tadpole.app".into());
+        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        let fake = Fake::default();
+        fake.answering.set(true);
+        *fake.lock_probe.borrow_mut() = Some(home.path().to_path_buf());
+        let out = go(home.path(), &fake, yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        let seen = fake.locked_at.borrow().clone();
+        assert_eq!(
+            seen,
+            vec![true, true, true],
+            "quit_app, uninstall_agent, stop_service"
+        );
     }
 }

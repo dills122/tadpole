@@ -687,7 +687,30 @@ fn run_selected(
         }
     }
 
-    // 3. Apply in order. Each applied step is read back, then recorded; a failure stops here.
+    // 3. Apply in order, under the record lock, from the record the plan was made from (#581
+    //    item 1, #605, audit G2): a `tadpole launchers setup` or `undo`, or another setup, may have
+    //    written it while the question was open. Each applied step is read back, then recorded;
+    //    a failure stops here.
+    let mut held = match lock_and_recheck(ctx) {
+        Ok(held) => Some(held),
+        Err(why) => {
+            for l in lines.iter_mut() {
+                if l.status == Status::WouldDo {
+                    l.status = Status::NotChecked;
+                    l.detail = "not run: setup stopped before it changed anything".into();
+                }
+            }
+            return Ok(report(
+                &heading,
+                &lines,
+                "stopped",
+                opts,
+                false,
+                &format!("Stopped: {why} Nothing was changed. Run `tadpole setup` again to see the new plan."),
+                exit::FAILURE,
+            ));
+        }
+    };
     let mut changed = false;
     for (n, (step, check)) in steps.iter().zip(&checks).enumerate() {
         if !selected[n] || !matches!(check, Check::Todo(_)) {
@@ -695,7 +718,36 @@ fn run_selected(
         }
         if asks[n] {
             if let Consent::Own { question, .. } = step.consent(ctx) {
-                if !ask(&question)? {
+                // The lock is never held while a person thinks: let it go for the question, then
+                // take it again and read the record again before anything else is written.
+                drop(held.take());
+                let answer = ask(&question)?;
+                match lock_and_recheck(ctx) {
+                    Ok(again) => held = Some(again),
+                    Err(why) => {
+                        for l in lines.iter_mut().skip(n) {
+                            if l.status == Status::WouldDo {
+                                l.status = Status::NotChecked;
+                                l.detail = "not run: setup stopped here".into();
+                            }
+                        }
+                        let tail = if changed {
+                            format!("STOPPED at step {}: {why} The steps above that say done are kept. Run `tadpole setup` again to see the new plan.", n + 1)
+                        } else {
+                            format!("Stopped: {why} Nothing was changed. Run `tadpole setup` again to see the new plan.")
+                        };
+                        return Ok(report(
+                            &heading,
+                            &lines,
+                            "stopped",
+                            opts,
+                            changed,
+                            &tail,
+                            exit::FAILURE,
+                        ));
+                    }
+                }
+                if !answer {
                     lines[n].status = Status::Skipped;
                     lines[n].detail = "left out, as you answered".into();
                     continue;
@@ -768,6 +820,36 @@ fn run_selected(
         exit::OK,
     );
     Ok(finish(ctx, out, only_mode))
+}
+
+/// Take the shared record lock (`manifest::lock`, the one `tadpole launchers` and `tadpole
+/// uninstall` take) and check that `install.json` is still the record this run is working from:
+/// the same record when it was on disk, still absent when it was not. `Err` is the reason in
+/// plain words; nothing was written. Creates `~/.tadpole` first (setup would anyway), since the
+/// lock is taken on that folder.
+pub(crate) fn lock_and_recheck(ctx: &Ctx<'_>) -> Result<std::fs::File, String> {
+    let (Some(home), Some(path)) = (ctx.home.as_deref(), ctx.manifest_path()) else {
+        return Err("HOME is not set.".into());
+    };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| {
+            format!(
+                "Tadpole could not make ~/.tadpole ({}).",
+                manifest::plain(&e)
+            )
+        })?;
+    }
+    let held = manifest::lock(home)?;
+    let same = match Manifest::load(&path) {
+        Ok(Some(now)) => ctx.manifest_on_disk && now == ctx.manifest,
+        Ok(None) => !ctx.manifest_on_disk,
+        Err(_) => false,
+    };
+    if same {
+        Ok(held)
+    } else {
+        Err("~/.tadpole/install.json changed after this plan was made (another Tadpole command, such as `tadpole launchers setup`, wrote it).".into())
+    }
 }
 
 /// A run that went through ends with the doctor and what to do now. A run of chosen steps

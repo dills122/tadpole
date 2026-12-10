@@ -158,6 +158,10 @@ struct Fake {
     doctor: RefCell<(String, u8)>,
     /// A folder made read-only when the upgrade check asks doctor (inside `upgrade-verify`).
     lock_at_doctor: RefCell<Option<PathBuf>>,
+    /// A home whose `~/.tadpole` record lock is looked at each time the service or the app is
+    /// changed (inside the apply phase).
+    lock_probe: RefCell<Option<PathBuf>>,
+    locked_at: RefCell<Vec<bool>>,
 }
 
 impl Fake {
@@ -193,6 +197,16 @@ impl Fake {
             selftest: RefCell::new(Ok("made a worktree by cloning".into())),
             doctor: RefCell::new(("  all checks pass".into(), 0)),
             lock_at_doctor: RefCell::new(None),
+            lock_probe: RefCell::new(None),
+            locked_at: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn probe(&self) {
+        if let Some(home) = self.lock_probe.borrow().as_ref() {
+            self.locked_at
+                .borrow_mut()
+                .push(super::manifest::is_locked(home));
         }
     }
 }
@@ -262,6 +276,7 @@ impl Services for Fake {
         Ok(())
     }
     fn start_plain(&self, daemon: &Path) -> Result<(), String> {
+        self.probe();
         self.calls
             .borrow_mut()
             .push(format!("start_plain {}", daemon.display()));
@@ -287,6 +302,7 @@ impl Services for Fake {
         Ok(())
     }
     fn stop_service(&self) -> Result<(), String> {
+        self.probe();
         self.calls.borrow_mut().push("stop_service".into());
         if self.stop_fails.get() {
             return Err("launchctl could not stop it".into());
@@ -4386,4 +4402,186 @@ fn a_failed_check_with_the_service_clears_the_mark_of_a_split_no_service_prepara
     assert_eq!(before_record(&s, "1.2.3")["verified"], false);
     let m = Manifest::load(&tad.join("install.json")).unwrap().unwrap();
     assert_eq!(m.version, "1.2.3", "install.json did not move forward");
+}
+
+// ---- the record lock (#581 item 1, #605, audit G2) ---------------------------------------------
+
+const ZLINE: &str =
+    "export PATH=\"$HOME/.tadpole/shimbin:$HOME/.tadpole/bin:$PATH\" # added by Tadpole";
+
+/// What `tadpole launchers setup claude_desktop --add-path-line` writes, record first, then the
+/// line (`launchers/wire.rs`), done by hand so the test controls the moment.
+fn launchers_setup_by_hand(home: &Path) {
+    let path = home.join(".tadpole/install.json");
+    let rc = home.join(".zprofile");
+    let mut m = Manifest::load(&path).unwrap().unwrap();
+    m.path_line = Some(super::manifest::PathLine {
+        file: rc.display().to_string(),
+        line: ZLINE.into(),
+        created: true,
+        by_launchers: true,
+    });
+    m.launchers.insert(
+        "claude_desktop".into(),
+        super::manifest::LauncherRecord {
+            mechanism: "path_line".into(),
+            file: rc.display().to_string(),
+            line: ZLINE.into(),
+            set_up_at: "2027-01-15T08:00:00Z".into(),
+            relaunch_required: false,
+        },
+    );
+    m.save(&path).unwrap();
+    std::fs::write(&rc, format!("{ZLINE}\n")).unwrap();
+}
+
+fn launchers_record_kept(s: &Scratch) {
+    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
+        .unwrap()
+        .unwrap();
+    assert!(m.launchers.contains_key("claude_desktop"), "{m:?}");
+    assert!(
+        m.path_line.as_ref().is_some_and(|p| p.by_launchers),
+        "{m:?}"
+    );
+}
+
+/// A finished install with the PATH line left out and the service stopped since, so a second
+/// run has the line (its own question) and the service start (a save after it) to do.
+fn installed_without_the_line(s: &Scratch, host: &Fake) {
+    let out = setup_run(&mut with_shell(s, host, "zsh"), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(status_of(&out, "path-line"), "skipped");
+    host.answers.set(false);
+}
+
+#[test]
+fn a_launchers_setup_while_setup_asks_stops_setup_and_loses_no_record() {
+    // Audit G2 (b): before the lock, the stale record setup read at step 0 was saved again
+    // after a later step, without the launcher entry and without `path_line`.
+    let s = scratch();
+    let host = Fake::good();
+    installed_without_the_line(&s, &host);
+    let home = s.home.path().to_path_buf();
+    let mut asked = Vec::new();
+    let out = run(
+        &mut with_shell(&s, &host, "zsh"),
+        Options::default(),
+        true,
+        &mut |q| {
+            asked.push(q.to_string());
+            if q.starts_with("Make these changes?") {
+                launchers_setup_by_hand(&home);
+            }
+            Ok(true)
+        },
+    )
+    .unwrap();
+    assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+    assert_eq!(out.json["outcome"], "stopped", "{}", out.json);
+    assert_eq!(out.json["changed"], false, "{}", out.json);
+    assert!(out.text.contains("changed after"), "{}", out.text);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(!host.answers.get(), "the service was not started");
+    launchers_record_kept(&s);
+}
+
+#[test]
+fn a_launchers_setup_while_setup_asks_about_the_line_stops_setup_there() {
+    // The step's own question is asked in the middle of the run: the lock is let go for it
+    // (never held while a person thinks), then taken again and the record read again.
+    let s = scratch();
+    let host = Fake::good();
+    installed_without_the_line(&s, &host);
+    let home = s.home.path().to_path_buf();
+    let out = run(
+        &mut with_shell(&s, &host, "zsh"),
+        Options::default(),
+        true,
+        &mut |q| {
+            if q.starts_with("Add this one line") {
+                assert!(
+                    !super::manifest::is_locked(&home),
+                    "the lock is not held while a person is asked"
+                );
+                launchers_setup_by_hand(&home);
+                return Ok(false);
+            }
+            Ok(true)
+        },
+    )
+    .unwrap();
+    assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+    assert_eq!(out.json["outcome"], "stopped", "{}", out.json);
+    assert!(out.text.contains("changed after"), "{}", out.text);
+    assert!(!host.answers.get(), "the service was not started");
+    launchers_record_kept(&s);
+}
+
+#[test]
+fn setup_holds_the_record_lock_while_it_applies_and_a_second_setup_waits_then_stops() {
+    let s = scratch();
+    let host = Fake::good();
+    *host.lock_probe.borrow_mut() = Some(s.home.path().to_path_buf());
+    let out = setup_run(&mut ctx(&s, &host), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    let seen = host.locked_at.borrow().clone();
+    assert!(!seen.is_empty() && seen.iter().all(|&l| l), "{seen:?}");
+    assert!(
+        !super::manifest::is_locked(s.home.path()),
+        "released at the end"
+    );
+
+    // #605: a second setup (`--only` or not) while another holds the lock changes nothing.
+    host.answers.set(false);
+    let before = bytes(&s.home.path().join(".tadpole/install.json"));
+    let held = super::manifest::lock(s.home.path()).unwrap();
+    let out = setup_run(&mut ctx(&s, &host), yes());
+    drop(held);
+    assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+    assert!(
+        out.text.contains("another Tadpole change is running"),
+        "{}",
+        out.text
+    );
+    assert!(!host.answers.get(), "the service was not started");
+    assert_eq!(bytes(&s.home.path().join(".tadpole/install.json")), before);
+}
+
+#[test]
+fn a_launchers_setup_while_rollback_asks_stops_the_rollback_and_loses_no_record() {
+    // Audit G2 (c).
+    let s = scratch();
+    let host = Fake::good();
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    let tad = s.home.path().join(".tadpole");
+    let now = bytes(&tad.join("bin/tadpole"));
+    host.calls.borrow_mut().clear();
+    let home = s.home.path().to_path_buf();
+    let mut c = ctx(&s, &host);
+    c.version = "1.3.0";
+    c.flags.rollback = true;
+    let out = run(&mut c, Options::default(), true, &mut |_| {
+        launchers_setup_by_hand(&home);
+        Ok(true)
+    })
+    .unwrap();
+    assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+    assert!(out.text.contains("changed after"), "{}", out.text);
+    assert_eq!(bytes(&tad.join("bin/tadpole")), now);
+    assert!(host.calls.borrow().is_empty(), "{:?}", host.calls.borrow());
+    launchers_record_kept(&s);
+
+    // Unchanged meanwhile: the rollback goes through, under the lock, and keeps the record.
+    *host.lock_probe.borrow_mut() = Some(home.clone());
+    let mut c = ctx(&s, &host);
+    c.version = "1.3.0";
+    c.flags.rollback = true;
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    let seen = host.locked_at.borrow().clone();
+    assert!(!seen.is_empty() && seen.iter().all(|&l| l), "{seen:?}");
+    launchers_record_kept(&s);
 }

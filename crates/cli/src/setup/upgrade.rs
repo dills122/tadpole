@@ -843,6 +843,19 @@ pub fn rollback(
             ));
         }
     }
+    // Under the record lock from here to the record's last write, and only from the record the
+    // plan was made from (#581 item 1, audit G2 (c)): a `tadpole launchers setup` that ran while
+    // the question was open would otherwise lose its entry to the save at the end.
+    let _held = match super::lock_and_recheck(ctx) {
+        Ok(held) => held,
+        Err(why) => {
+            return Ok(Output {
+                json: json!({"outcome": "stopped", "reason": why}),
+                text: format!("Stopped: {why} Nothing was changed. Run `tadpole setup --rollback` again to see the new plan."),
+                code: exit::FAILURE,
+            })
+        }
+    };
     let fail = |what: String, state_restored: bool| {
         Output {
         json: json!({"outcome": "failed", "reason": what, "state_restored": state_restored}),

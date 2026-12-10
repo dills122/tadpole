@@ -274,6 +274,56 @@ impl Manifest {
     }
 }
 
+/// Only one Tadpole command changes `install.json` (and the shell file it records) at a time:
+/// an exclusive `flock` on the `~/.tadpole` folder itself (no lock file is left behind). Every
+/// read-modify-write of the record takes it: `launchers setup` and `undo`, `setup`, `setup
+/// --rollback` and `uninstall`, each once the record is read again after its question, and holds
+/// it until its last write; it is released when the returned handle is dropped. Another holder
+/// is waited for a short, bounded time (a launchers change takes milliseconds), then this one
+/// stops without writing. `~/.tadpole` must exist.
+pub fn lock(home: &Path) -> Result<fs::File, String> {
+    let dir = fs::File::open(home.join(".tadpole"))
+        .map_err(|e| format!("Tadpole could not open ~/.tadpole ({}).", plain(&e)))?;
+    for _ in 0..LOCK_TRIES {
+        match dir.try_lock() {
+            Ok(()) => return Ok(dir),
+            Err(fs::TryLockError::WouldBlock) => std::thread::sleep(LOCK_PAUSE),
+            Err(fs::TryLockError::Error(e)) => {
+                return Err(format!(
+                    "Tadpole could not take its lock on ~/.tadpole ({}).",
+                    plain(&e)
+                ))
+            }
+        }
+    }
+    Err("another Tadpole change is running on this account.".into())
+}
+
+const LOCK_TRIES: u32 = 40;
+const LOCK_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Test builds only: whether `~/.tadpole` is locked right now by someone else (another handle of
+/// this process included), found by trying it from a fresh handle.
+#[cfg(test)]
+pub fn is_locked(home: &Path) -> bool {
+    fs::File::open(home.join(".tadpole"))
+        .map(|f| matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock)))
+        .unwrap_or(false)
+}
+
+/// An I/O failure in plain words, never the system's own text (review checklist 5.1).
+pub fn plain(e: &std::io::Error) -> &'static str {
+    use std::io::ErrorKind as K;
+    match e.kind() {
+        K::PermissionDenied => "permission denied",
+        K::NotFound => "it is not there",
+        K::IsADirectory => "it is a folder, not a file",
+        K::StorageFull => "the disk is full",
+        K::ReadOnlyFilesystem => "the disk is read-only",
+        _ => "it could not be read or written",
+    }
+}
+
 /// `(year, month, day, seconds into the day)` in UTC for seconds since the Unix epoch (days to
 /// date by the civil calendar rule, Howard Hinnant's algorithm).
 pub fn civil_utc(secs: i64) -> (i64, i64, i64, i64) {

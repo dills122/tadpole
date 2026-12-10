@@ -32,7 +32,7 @@ use super::catalog::{self, Entry, Wiring, CATALOG};
 use super::{home_short, Host, Install, Scan};
 use crate::commands::Output;
 use crate::error::{exit, CliError};
-use crate::setup::manifest::{rfc3339_utc, LauncherRecord, Manifest, PathLine};
+use crate::setup::manifest::{plain, rfc3339_utc, LauncherRecord, Manifest, PathLine};
 use crate::setup::path_line::{self, Removal, Shell};
 
 /// What `setup` and `undo` look at. The writes go to the files under `host.home()`.
@@ -291,27 +291,10 @@ fn shell_of(file: &Path) -> &'static str {
     }
 }
 
-/// Only one `launchers setup` or `undo` changes the shell file and the record at a time: an
-/// exclusive lock on the `~/.tadpole` folder itself (no lock file is left behind), held from the
-/// moment the record is read again after the question until the last write, and released when
-/// the returned handle is dropped. Another holder is waited for a short, bounded time (a change
-/// takes milliseconds), then this one stops without writing.
+/// Only one Tadpole command changes the record at a time: the shared `~/.tadpole` lock, taken
+/// once the record is read again after the question and held until the last write.
 fn lock(home: &Path) -> Result<std::fs::File, String> {
-    let dir = std::fs::File::open(home.join(".tadpole"))
-        .map_err(|e| format!("Tadpole could not open ~/.tadpole ({}).", plain(&e)))?;
-    for _ in 0..LOCK_TRIES {
-        match dir.try_lock() {
-            Ok(()) => return Ok(dir),
-            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(LOCK_PAUSE),
-            Err(std::fs::TryLockError::Error(e)) => {
-                return Err(format!(
-                    "Tadpole could not take its lock on ~/.tadpole ({}).",
-                    plain(&e)
-                ))
-            }
-        }
-    }
-    Err("another Tadpole change is running on this account.".into())
+    crate::setup::manifest::lock(home)
 }
 
 #[cfg(test)]
@@ -327,26 +310,8 @@ thread_local! {
 fn probe_lock(_home: &Path) {
     #[cfg(test)]
     {
-        let held = std::fs::File::open(_home.join(".tadpole"))
-            .map(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
-            .unwrap_or(false);
+        let held = crate::setup::manifest::is_locked(_home);
         LOCK_HELD_AT_WRITE.with(|c| c.set(Some(held)));
-    }
-}
-
-const LOCK_TRIES: u32 = 40;
-const LOCK_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
-
-/// An I/O failure in plain words, never the system's own text (review checklist 5.1).
-fn plain(e: &std::io::Error) -> &'static str {
-    use std::io::ErrorKind as K;
-    match e.kind() {
-        K::PermissionDenied => "permission denied",
-        K::NotFound => "it is not there",
-        K::IsADirectory => "it is a folder, not a file",
-        K::StorageFull => "the disk is full",
-        K::ReadOnlyFilesystem => "the disk is read-only",
-        _ => "it could not be read or written",
     }
 }
 

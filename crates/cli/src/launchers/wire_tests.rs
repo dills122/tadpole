@@ -1332,3 +1332,139 @@ fn a_record_whose_line_never_reached_the_file_previews_as_record_only() {
     assert!(m.launchers.is_empty() && m.path_line.is_none());
     assert!(!home.path().join(".zprofile").exists());
 }
+
+// ---- the other writers of the record (#581 item 1, audit G2) -------------------------------
+
+/// The machine as `tadpole uninstall` sees it: nothing running, nothing to stop.
+struct QuietMachine;
+
+impl crate::setup::Services for QuietMachine {
+    fn answers(&self) -> bool {
+        false
+    }
+    fn manual_running(&self) -> bool {
+        false
+    }
+    fn stop_manual(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn agent_runs(&self, _: &Path) -> bool {
+        false
+    }
+    fn install_agent(&self, _: &Path) -> Result<(), String> {
+        Ok(())
+    }
+    fn start_plain(&self, _: &Path) -> Result<(), String> {
+        Ok(())
+    }
+    fn app_login_installed(&self, _: &Path) -> bool {
+        false
+    }
+    fn install_app_login(&self, _: &Path) -> Result<(), String> {
+        Ok(())
+    }
+    fn uninstall_agent(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn stop_service(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn uninstall_app_login(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn quit_app(&self, _: &Path) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl crate::uninstall::Purger for QuietMachine {
+    fn release_purge(&self, _: &Path) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_real_launchers_setup_while_uninstall_asks_is_never_left_as_a_line_no_record_owns() {
+    // Audit G2 (a): uninstall waits at "Remove these?" while the app's Set Up adds the line.
+    // Before the lock, uninstall went on from its old plan (no path-line step), removed
+    // install.json, and left the launchers line in ~/.zprofile with nothing recording it.
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let env = crate::uninstall::Env {
+        home: home.path().to_path_buf(),
+        services: &QuietMachine,
+        purger: &QuietMachine,
+    };
+    let mut asked = Vec::new();
+    let out = crate::uninstall::run(&env, crate::uninstall::Options::default(), true, &mut |q| {
+        asked.push(q.to_string());
+        let done = setup(&fake, "claude_desktop", app_yes());
+        assert_eq!(done.json["outcome"], "done", "{}", done.text);
+        Ok(true)
+    })
+    .unwrap();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(out.json["outcome"], "stopped", "{}", out.text);
+    assert_eq!(out.json["changed"], false);
+    // The line and the record that owns it are both still there, and so is the shim.
+    let m = record(home.path());
+    assert!(m.launchers.contains_key("claude_desktop"), "{m:?}");
+    assert!(m.path_line.as_ref().is_some_and(|p| p.by_launchers));
+    assert!(fs::read_to_string(home.path().join(".zprofile"))
+        .unwrap()
+        .contains(ZSH_LINE));
+    assert!(home.path().join(".tadpole/shimbin/git").exists());
+
+    // Run again: the new plan names the line and the program, and takes both away together.
+    let preview = crate::uninstall::run(
+        &env,
+        crate::uninstall::Options {
+            dry_run: true,
+            ..Default::default()
+        },
+        false,
+        &mut |q| panic!("asked: {q}"),
+    )
+    .unwrap();
+    assert!(
+        preview.text.contains("path-line") && preview.text.contains("Claude (desktop)"),
+        "{}",
+        preview.text
+    );
+    let out = crate::uninstall::run(
+        &env,
+        crate::uninstall::Options {
+            yes: true,
+            ..Default::default()
+        },
+        false,
+        &mut |q| panic!("asked: {q}"),
+    )
+    .unwrap();
+    assert_eq!(out.json["outcome"], "done", "{}", out.text);
+    assert!(!home.path().join(".tadpole/install.json").exists());
+    assert!(
+        !home.path().join(".zprofile").exists(),
+        "setup created it for the line"
+    );
+}
+
+#[test]
+fn a_launchers_setup_while_uninstall_holds_the_lock_waits_and_writes_nothing() {
+    // The other order: uninstall is applying (it holds the lock) when Set Up runs. Set Up
+    // waits its bounded time, then stops without a record or a line.
+    let home = set_up_home();
+    let held = crate::setup::manifest::lock(home.path()).unwrap();
+    let fake = claude_desktop(home.path());
+    let before = install_bytes(home.path());
+    let out = setup(&fake, "claude_desktop", app_yes());
+    drop(held);
+    assert_eq!(out.json["outcome"], "stopped", "{}", out.text);
+    assert!(
+        out.text.contains("another Tadpole change is running"),
+        "{}",
+        out.text
+    );
+    assert_eq!(install_bytes(home.path()), before);
+    assert!(!home.path().join(".zprofile").exists());
+}
