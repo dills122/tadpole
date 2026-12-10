@@ -4,13 +4,63 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Page not found: Tadpole</title>
-<link rel="icon" href="/assets/logo-light.svg" type="image/svg+xml">
+<meta name="description" content="This page of the Tadpole site does not exist.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#F7F4EA">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0F1B16">
+<link rel="icon" href="/assets/logo-light.svg" type="image/svg+xml" media="(prefers-color-scheme: light)">
+<link rel="icon" href="/assets/logo-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="/assets/style.css">
 </head>
 <body>
-<main class="wrap">
-<h1>Page not found</h1>
-<p><a href="/">Back to the Tadpole home page</a>, or <a href="/download/">download</a>.</p>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+<div class="shell header-row">
+<a class="brand" href="/"><picture><source media="(prefers-color-scheme: dark)" srcset="/assets/logo-dark.svg"><img src="/assets/logo-light.svg" alt="" width="28" height="28"></picture>Tadpole <span class="brand-tag">alpha</span></a>
+<nav class="site-nav" aria-label="Main">
+<ul>
+<li><a href="/how-it-works/">How it works</a></li>
+<li><a href="/download/">Download</a></li>
+<li><a href="/trust/">Trust</a></li>
+<li><a href="/faq/">FAQ</a></li>
+<li><a href="https://github.com/dills122/tadpole">GitHub</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main id="main">
+<header class="page-head">
+<div class="shell">
+<p class="eyebrow">404</p>
+<h1>This page is not here.</h1>
+<p class="lede">It may have moved. Try one of these instead.</p>
+<div class="actions">
+<a class="btn btn--primary" href="/">Tadpole home</a>
+<a class="btn btn--quiet" href="/download/">Download</a>
+<a class="btn btn--quiet" href="/faq/">FAQ</a>
+</div>
+</div>
+</header>
+<div class="page-body"></div>
 </main>
+<footer class="site-footer">
+<div class="shell footer-grid">
+<div>
+<p class="credit">Made by <a href="https://dsteele.dev">Dylan Steele</a> at <a href="https://shwimp.studio">Shrimpworks</a>.</p>
+<p>Open source under the <a href="https://github.com/dills122/tadpole/blob/main/LICENSE">Apache License 2.0</a>. The Tadpole name and logo are not under that license.</p>
+</div>
+<nav class="footer-nav" aria-label="Footer">
+<ul>
+<li><a href="/how-it-works/">How it works</a></li>
+<li><a href="/download/">Download</a></li>
+<li><a href="/trust/">Trust and privacy</a></li>
+<li><a href="/faq/">FAQ</a></li>
+<li><a href="https://github.com/dills122/tadpole">Source on GitHub</a></li>
+<li><a href="https://github.com/dills122/tadpole/issues">Report an issue</a></li>
+</ul>
+</nav>
+<p class="fine">Tadpole is an early alpha for macOS on Apple silicon. This site sets no cookies and runs no scripts or analytics.</p>
+</div>
+</footer>
 </body>
 </html>
