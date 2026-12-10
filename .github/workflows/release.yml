@@ -4,7 +4,11 @@ name: Release
 # docs/design/install-and-setup.md section 7; how to run it and what the owner does: docs/release.md.
 #
 # - A pushed tag `v*` runs everything. Nothing is published: the last job makes a draft that the
-#   owner publishes by hand. There is no path that publishes an unsigned image.
+#   owner publishes by hand. There is no path that publishes an unsigned image. This is THE release
+#   path (owner decision X5, 2026-12-10); scripts/release-local.sh is the fallback and a dev tool.
+# - After sign: `attest` attests the final signed files (GitHub build provenance); `publish` waits for it.
+# - The update feed (appcast.xml) is NOT touched by this workflow. appcast.yml commits it to the `site`
+#   branch only after the owner publishes the draft.
 # - A manual run (Actions, Run workflow, on any branch) builds an UNSIGNED image and uploads it as
 #   a workflow artifact for the owner's own testing. It never signs, never touches a secret and
 #   never creates a release.
@@ -96,6 +100,20 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "release=$release" >> "$GITHUB_OUTPUT"
 
+      # A release is refused while scripts/sparkle-public-key.txt holds the placeholder (make-app-bundle.sh
+      # and verify-release.sh refuse it too, but only after a 30 minute build): the app could never verify an
+      # update. The same test scripts/release-local.sh makes before it builds.
+      - name: A real update public key is committed (tags only)
+        if: ${{ steps.v.outputs.release == 'true' }}
+        run: |
+          set -eu
+          . scripts/lib-sparkle.sh
+          if ! sparkle_key_is_real "$(sparkle_public_key .)"; then
+            echo "::error::scripts/sparkle-public-key.txt holds only the placeholder. Make the update key once and commit its public half (docs/release/owner-signing-checklist.md, Part 11), then tag again."
+            exit 1
+          fi
+          echo "A real update public key is committed."
+
   # One release build. Makes the ad hoc signed bundle and the unsigned image, checks them
   # (scripts/verify-release.sh, with the smoke test) and uploads them as a workflow artifact.
   # For a tag it also hands the compiled programs to the signing job so nothing is built twice.
@@ -159,8 +177,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Hand the compiled programs to the signing job (tags only)
-        if: env.RELEASE == 'true'
+      # What the signing job builds its app from. Made on EVERY run (not only on a tag) and then used once
+      # to make an ad hoc app, so a manual run proves the handoff is complete: a prebuilt binary is useless
+      # without its resource bundle and Sparkle.framework, and make-app-bundle.sh refuses it without them.
+      - name: Hand the compiled programs to the signing job
         run: |
           set -eu
           in="$RUNNER_TEMP/inputs"
@@ -168,8 +188,24 @@ jobs:
           cp "$RUNNER_TEMP"/sbom/tadpole-*.sbom.cdx.json "$in/sbom/"
           cp target/release/tadpole target/release/tadpoled target/release/git "$in/helpers/"
           bin_dir="$(cd app && swift build -c release --show-bin-path)"
-          cp -R "$bin_dir/TadpoleMenuBar" "$bin_dir/Tadpole_TadpoleApp.bundle" "$in/appbin/"
+          cp "$bin_dir/TadpoleMenuBar" "$in/appbin/"
+          # ditto keeps the framework's links (a copy that follows them breaks its signature).
+          ditto "$bin_dir/Tadpole_TadpoleApp.bundle" "$in/appbin/Tadpole_TadpoleApp.bundle"
+          ditto "$bin_dir/Sparkle.framework" "$in/appbin/Sparkle.framework"
           tar czf "$RUNNER_TEMP/build-inputs.tgz" -C "$in" .
+
+      - name: Rehearse the signing job's first step on those files (ad hoc, no secret)
+        run: |
+          set -eu
+          re="$RUNNER_TEMP/rehearse"
+          mkdir -p "$re/in"
+          tar xzf "$RUNNER_TEMP/build-inputs.tgz" -C "$re/in"
+          scripts/make-app-bundle.sh --bin "$re/in/appbin/TadpoleMenuBar" --helpers "$re/in/helpers" \
+            --out "$re/out" --version "$VERSION"
+          test -d "$re/out/Tadpole.app/Contents/Frameworks/Sparkle.framework"
+          test -x "$re/out/Tadpole.app/Contents/Helpers/tadpole"
+          codesign --verify --strict "$re/out/Tadpole.app"
+          echo "The handed-over files make a valid app."
 
       - name: Upload the compiled programs (tags only)
         if: env.RELEASE == 'true'
@@ -194,6 +230,8 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+    outputs:
+      sparkle: ${{ steps.sparkle.outputs.made }}
     env:
       VERSION: ${{ needs.verify.outputs.version }}
       COMMIT: ${{ github.sha }}
@@ -325,17 +363,26 @@ jobs:
           cp "$RUNNER_TEMP"/inputs/sbom/tadpole-"$VERSION".sbom.cdx.json "$out/"
           (cd "$out" && shasum -a 256 "Tadpole-$VERSION.dmg" "tadpole-$VERSION.sbom.cdx.json" > SHA256SUMS && cat SHA256SUMS)
           {
-            echo "Tadpole $VERSION, an early alpha for testers."
+            # The public text lives in the repository, at the tag: docs/release-notes/<version>.md is the whole
+            # body (written for the release page, reviewed in a pull request). The owner edits no notes by hand.
+            # Without such a file (a rehearsal tag) a short generic text is used.
+            if [ -f "docs/release-notes/$VERSION.md" ]; then
+              cat "docs/release-notes/$VERSION.md"
+            else
+              echo "Tadpole $VERSION, an early alpha for testers."
+              echo
+              echo "- Download Tadpole-$VERSION.dmg, open it and drag Tadpole to Applications."
+              echo "- The image is signed with a Developer ID and notarized by Apple; the checks in the"
+              echo "  release workflow (scripts/verify-release.sh) passed on exactly this file."
+              echo "- tadpole-$VERSION.sbom.cdx.json is the software bill of materials (CycloneDX): the crates inside the programs, with versions and checksums."
+              echo "- Check your download: put SHA256SUMS next to the files and run: shasum -a 256 -c SHA256SUMS"
+              echo "- Apple silicon Macs, macOS 14 or later. Nothing is installed outside your own folders;"
+              echo "  every setup step asks first and can be undone."
+              echo
+              echo "This is a pre-release. Known gaps are in the project's alpha guide."
+            fi
             echo
-            echo "- Download Tadpole-$VERSION.dmg, open it and drag Tadpole to Applications."
-            echo "- The image is signed with a Developer ID and notarized by Apple; the checks in the"
-            echo "  release workflow (scripts/verify-release.sh) passed on exactly this file."
-            echo "- tadpole-$VERSION.sbom.cdx.json is the software bill of materials (CycloneDX): the crates inside the programs, with versions and checksums."
-            echo "- Check your download: put SHA256SUMS next to the files and run: shasum -a 256 -c SHA256SUMS"
-            echo "- Apple silicon Macs, macOS 14 or later. Nothing is installed outside your own folders;"
-            echo "  every setup step asks first and can be undone."
-            echo
-            echo "This is a pre-release. Known gaps are in the project's alpha guide."
+            echo "---"
             echo
             echo "Where it came from:"
             echo "- Tag: ${GITHUB_REF_NAME}"
@@ -343,16 +390,103 @@ jobs:
             echo "- Built by this workflow run: $RUN_URL"
             echo "- SHA-256 of the files (the same lines are in SHA256SUMS):"
             sed 's/^/      /' "$out/SHA256SUMS"
-            # TODO(#391, waits for the owner's yes in #387): a build provenance attestation of the
-            # image, SHA256SUMS and the SBOM, and its verify command, `gh attestation verify
-            # <file> --repo <owner>/<repo>`, in these notes.
+            echo
+            echo "Check where it was built (needs the GitHub command line, gh, signed in): the files carry a"
+            echo "build provenance attestation made by this workflow run. In the folder holding the files, run:"
+            echo "      gh attestation verify Tadpole-$VERSION.dmg --repo $GITHUB_REPOSITORY"
+            echo "  and the same for SHA256SUMS and tadpole-$VERSION.sbom.cdx.json. It says which commit and which"
+            echo "  workflow made the file; it does not say the code is free of bugs."
           } > "$out/RELEASE_NOTES.md"
           scripts/verify-release.sh "$out/Tadpole-$VERSION.dmg"
 
-      # TODO(#391, waits for the owner's yes in #387): attest the final bytes here, after signing
-      # and stapling and before the files are kept. The exact text to paste (job permissions,
-      # the step, the notes lines, the verify commands) is in docs/release.md, "Turning on the
-      # build provenance attestation". `contents: write` stays in `publish` only.
+      # ---- The update feed entry. Owner decision (2026-12-10, docs/brief.md X5): the Sparkle private key MAY be a
+      # GitHub secret in this protected environment; the owner keeps an offline backup. This block is its own
+      # commit. It reads ONE secret, SPARKLE_ED25519_PRIVATE_KEY of the environment `release`, in ONE step; the
+      # key goes to Sparkle's tools on standard input (`--ed-key-file -`), never to a file or an argument, and is
+      # never printed. The step writes the signature and the signed appcast.xml to files; it does not publish them:
+      # appcast.yml commits the feed to the `site` branch only after the owner publishes the draft release.
+      # A key that is not the app's means no in-app update for ever, so it fails the run here, before `publish`
+      # makes a draft (three checks: the public key built into the app is the committed one; Sparkle's own check
+      # that the key matches the app's public key; and `publish` verifies the signature against the committed
+      # public key with OpenSSL before the draft exists).
+      # Without the secret the step says so and the release has no update entry (set the secret BEFORE tagging:
+      # a re-run signs a new, different image).
+      - name: Fetch Sparkle's signing tools (the version the app is pinned to)
+        run: cd app && swift package resolve
+
+      - name: Sign the image for updates and write the signed appcast (needs SPARKLE_ED25519_PRIVATE_KEY)
+        id: sparkle
+        env:
+          SPARKLE_ED25519_PRIVATE_KEY: ${{ secrets.SPARKLE_ED25519_PRIVATE_KEY }}
+        run: |
+          set -eu
+          umask 077
+          if [ -z "${SPARKLE_ED25519_PRIVATE_KEY:-}" ]; then
+            echo "::warning::SPARKLE_ED25519_PRIVATE_KEY is not in the release environment: this release is signed and notarized but gets NO update feed entry."
+            echo "made=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          . scripts/lib-sparkle.sh
+          SP="$(sparkle_bin_dir .)"
+          for t in generate_appcast sign_update; do
+            [ -x "$SP/$t" ] || { echo "::error::Sparkle's $t is not in $SP"; exit 1; }
+          done
+          out="$RUNNER_TEMP/signed"
+          work="$RUNNER_TEMP/appcast-work"
+          dest="$RUNNER_TEMP/sparkle"
+          dmg="Tadpole-$VERSION.dmg"
+          # The public key built into this very app must be the committed one, or no installed copy could verify
+          # anything this key signs.
+          app_key="$(plutil -extract SUPublicEDKey raw "$out/Tadpole.app/Contents/Info.plist")"
+          [ "$app_key" = "$(sparkle_public_key .)" ] || { echo "::error::The app's SUPublicEDKey is not the public key committed in scripts/sparkle-public-key.txt. Nothing was written."; exit 1; }
+          mkdir -p "$work" "$dest"
+          cp "$out/$dmg" "$work/"
+          # The key reaches each tool on standard input only. printf is a shell builtin, so it is on no command line.
+          with_key() { printf '%s' "$SPARKLE_ED25519_PRIVATE_KEY" | tr -d '[:space:]' | "$@"; }
+          with_key "$SP/generate_appcast" --ed-key-file - --download-url-prefix "$SPARKLE_DOWNLOAD_BASE/$GITHUB_REF_NAME/" "$work" >"$RUNNER_TEMP/appcast.log" 2>&1 \
+            || { echo "::error::generate_appcast failed (its own messages are not shown: they may name the key)."; exit 1; }
+          # generate_appcast only WARNS when the key is not the one the app carries; that would break every update.
+          if grep -q 'does not match' "$RUNNER_TEMP/appcast.log"; then
+            echo "::error::The update key in the release environment is not the one committed in scripts/sparkle-public-key.txt (and so built into the app). Nothing was written."
+            exit 1
+          fi
+          [ -f "$work/appcast.xml" ] || { echo "::error::generate_appcast wrote no appcast.xml"; exit 1; }
+          sig="$(with_key "$SP/sign_update" --ed-key-file - -p "$out/$dmg")"
+          [ -n "$sig" ] || { echo "::error::no update signature was made"; exit 1; }
+          with_key "$SP/sign_update" --verify --ed-key-file - "$out/$dmg" "$sig" >/dev/null 2>&1 \
+            || { echo "::error::the update signature does not verify against the finished image"; exit 1; }
+          grep -qF "sparkle:edSignature=\"$sig\"" "$work/appcast.xml" \
+            || { echo "::error::the appcast's signature is not the image's"; exit 1; }
+          [ "$(grep -o '<item>' "$work/appcast.xml" | wc -l | tr -d ' ')" = 1 ] || { echo "::error::the appcast should hold exactly this one release"; exit 1; }
+          expect="$SPARKLE_DOWNLOAD_BASE/$GITHUB_REF_NAME/$dmg"
+          grep -qF "url=\"$expect\"" "$work/appcast.xml" || { echo "::error::the appcast does not point at $expect"; exit 1; }
+          build="$(plutil -extract CFBundleVersion raw "$out/Tadpole.app/Contents/Info.plist")"
+          grep -qF ">$build</sparkle:version>" "$work/appcast.xml" || { echo "::error::the appcast's build number is not the app's ($build)"; exit 1; }
+          # The feed itself must be signed (the app requires it, #548). generate_appcast signs it; check, and sign if not.
+          if ! with_key "$SP/sign_update" --verify --ed-key-file - "$work/appcast.xml" >/dev/null 2>&1; then
+            with_key "$SP/sign_update" --ed-key-file - "$work/appcast.xml" >/dev/null 2>&1 || { echo "::error::the feed could not be signed"; exit 1; }
+          fi
+          with_key "$SP/sign_update" --verify --ed-key-file - "$work/appcast.xml" >/dev/null 2>&1 \
+            || { echo "::error::the feed's signature does not verify"; exit 1; }
+          cp "$work/appcast.xml" "$dest/appcast.xml"
+          printf '%s\n' "$sig" > "$dest/$dmg.edsig"
+          (cd "$out" && shasum -a 256 "$dmg") > "$dest/dmg.sha256"
+          echo "made=true" >> "$GITHUB_OUTPUT"
+          echo "Signed the image for updates and wrote a signed appcast.xml (not published; appcast.yml does that after the owner publishes the release)."
+
+      # Holds no secret: the appcast, the image's update signature and its checksum. 30 days: the owner has
+      # that long to publish the draft before the feed entry must be made again.
+      - name: Keep the signed appcast until the owner publishes the release
+        if: ${{ steps.sparkle.outputs.made == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sparkle-appcast
+          path: ${{ runner.temp }}/sparkle/*
+          if-no-files-found: error
+          retention-days: 30
+
+      # The attestation is made by the next job, `attest`, over exactly these bytes (the artifact below), so
+      # the job that holds the Apple secrets never gets id-token: write.
       - name: Keep the signed release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -374,24 +508,94 @@ jobs:
           rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary-key.p8"
           echo "Temporary keychain and decoded files removed."
 
-  # The only job that can write to the repository. Runs only after `sign` succeeded, so a draft
-  # always holds a signed, notarized image. Creates a DRAFT pre-release; the owner reads it and
-  # clicks Publish.
-  publish:
-    name: publish
+  # Tags only, after `sign`. Attests the FINAL signed bytes (the image, SHA256SUMS and the bill of
+  # materials, exactly the files `sign` kept and `publish` attaches) with GitHub's build provenance
+  # attestation. A separate job on purpose: it holds id-token: write and attestations: write and nothing
+  # else; it has no environment, reads no secret and runs nothing from the build. A public repository, so
+  # this costs nothing. Never runs on a pull request, a fork or a manual (unsigned) run.
+  attest:
+    name: attest
     needs: [verify, sign]
-    # Both conditions, so a later edit to `sign` cannot expose contents: write on a manual run.
-    if: ${{ needs.verify.outputs.release == 'true' && needs.sign.result == 'success' }}
+    if: ${{ !github.event.repository.fork && needs.verify.outputs.release == 'true' && needs.sign.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - name: Fetch the signed release files
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signed-release
           path: release-files
+
+      - name: Check the files are what the checksums say, and that none is unsigned
+        run: |
+          set -eu
+          cd release-files
+          for f in *; do
+            case "$f" in *unsigned*) echo "::error::$f looks like an unsigned build; refusing to attest it."; exit 1 ;; esac
+          done
+          sha256sum -c SHA256SUMS
+
+      # With no predicate-type and no sbom-path the action makes a SLSA build provenance attestation.
+      # create-storage-record is off: it needs artifact-metadata: write, which a personal repository
+      # has no use for.
+      - name: Attest where these files were built (build provenance)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release-files/Tadpole-*.dmg
+            release-files/SHA256SUMS
+            release-files/tadpole-*.sbom.cdx.json
+          create-storage-record: false
+
+  # The only job that can write to the repository. Runs only after `sign` succeeded, so a draft
+  # always holds a signed, notarized image. Creates a DRAFT pre-release; the owner reads it and
+  # clicks Publish.
+  publish:
+    name: publish
+    needs: [verify, sign, attest]
+    # Both conditions, so a later edit to `sign` cannot expose contents: write on a manual run.
+    if: ${{ needs.verify.outputs.release == 'true' && needs.sign.result == 'success' && needs.attest.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # First, and only to read the scripts and the committed public key: checkout empties the workspace, so it must
+      # come before any download (a download made first would be deleted).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ needs.sign.outputs.sparkle == 'true' }}
+        with:
+          persist-credentials: false
+
+      - name: Fetch the signed release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-release
+          path: release-files
+
+      # Before the draft exists: the update signature must verify against the PUBLIC key committed at this tag
+      # (OpenSSL 3, Ed25519), the image must be the signed one and the appcast must name it. A wrong update key
+      # means no in-app update for ever, so this stops the run here and no draft is made.
+      - name: Fetch the signed appcast the sign job kept
+        if: ${{ needs.sign.outputs.sparkle == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sparkle-appcast
+          path: sparkle-files
+
+      - name: Check the update signature against the committed public key
+        if: ${{ needs.sign.outputs.sparkle == 'true' }}
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          mkdir check
+          cp release-files/* sparkle-files/* check/
+          scripts/appcast-ci.sh check --dir check --tag "$TAG"
 
       - name: Create the draft pre-release
         env:

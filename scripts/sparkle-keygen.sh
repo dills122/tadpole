@@ -10,12 +10,14 @@
 #     never replaced.
 #   2 prints ONLY the PUBLIC key, the one line the app needs as SUPublicEDKey. With --write it also puts that line in
 #     scripts/sparkle-public-key.txt (a public file; you commit it in a normal change).
-#   3 tells you how to make an offline backup of the private key. This script never prints, copies, exports or stores
-#     the private key, and it never reads it.
+#   3 tells you the next step. This script never prints, copies, exports or stores the private key, and it never reads it.
 #
-# Why it matters: the private key in your keychain is what signs each update. If it is lost, every installed Tadpole
-# needs a manual download to get the next version, so back it up (step 3 of the output). It is never put in GitHub
-# secrets, and no worker, script or server ever sees it.
+# Why it matters: the private key is what signs each update. If it is lost, every installed Tadpole needs a manual
+# download to get the next version, so it is backed up offline. Since 2026-12-10 (owner decision, docs/brief.md X5) the
+# key also lives in the GitHub secret SPARKLE_ED25519_PRIVATE_KEY of the protected environment "release", so CI can sign
+# updates. Both the offline backup and the secret are made by the NEXT script, scripts/set-sparkle-key.sh, which reads
+# the key from your keychain into a private temporary folder, copies it to your backup disks, loads the secret and
+# deletes the temporary file. No worker or other script sees the key, and it never goes through chat, Git or a log.
 #
 # Needs: Sparkle's tools, which SwiftPM fetches with the pinned package:  cd app && swift package resolve
 # (or set TADPOLE_SPARKLE_BIN to a folder holding generate_keys). No sudo, no installs, nothing leaves your Mac.
@@ -72,10 +74,9 @@ else
     echo "To put it in the app: run again with --write, or paste the line into scripts/sparkle-public-key.txt yourself."
 fi
 echo
-echo "BACK UP THE PRIVATE KEY (I do not do this for you, and I never see it):"
-echo "  1. Run this yourself, in this Terminal, once:"
-echo "       \"$GK\" -x ~/Desktop/tadpole-sparkle-private-key"
-echo "  2. Move that file to somewhere offline (an encrypted disk image or a password manager). Delete it from the Desktop."
-echo "  3. Never commit it, never paste it into a chat or a GitHub secret. Losing it means a manual download for every user."
+echo "NEXT, ONCE (this script did not touch the private key):"
+echo "  1. Commit scripts/sparkle-public-key.txt (a normal pull request; it holds only the public line above)."
+echo "  2. Plug in your backup disk(s), then:  bash scripts/set-sparkle-key.sh --backup-to /Volumes/<disk 1> --backup-to /Volumes/<disk 2>"
+echo "     It backs the key up to those disks, loads it into the GitHub secret, and deletes its temporary copy."
+echo "     Two separate disks, kept in two places, nothing in iCloud, Dropbox or Git: docs/release.md, 'The update key'."
 echo
-echo "Done. The private key is in your login keychain only."
