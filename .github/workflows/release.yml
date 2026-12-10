@@ -96,6 +96,20 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "release=$release" >> "$GITHUB_OUTPUT"
 
+      # A release is refused while scripts/sparkle-public-key.txt holds the placeholder (make-app-bundle.sh
+      # and verify-release.sh refuse it too, but only after a 30 minute build): the app could never verify an
+      # update. The same test scripts/release-local.sh makes before it builds.
+      - name: A real update public key is committed (tags only)
+        if: ${{ steps.v.outputs.release == 'true' }}
+        run: |
+          set -eu
+          . scripts/lib-sparkle.sh
+          if ! sparkle_key_is_real "$(sparkle_public_key .)"; then
+            echo "::error::scripts/sparkle-public-key.txt holds only the placeholder. Make the update key once and commit its public half (docs/release/owner-signing-checklist.md, Part 11), then tag again."
+            exit 1
+          fi
+          echo "A real update public key is committed."
+
   # One release build. Makes the ad hoc signed bundle and the unsigned image, checks them
   # (scripts/verify-release.sh, with the smoke test) and uploads them as a workflow artifact.
   # For a tag it also hands the compiled programs to the signing job so nothing is built twice.
@@ -159,8 +173,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Hand the compiled programs to the signing job (tags only)
-        if: env.RELEASE == 'true'
+      # What the signing job builds its app from. Made on EVERY run (not only on a tag) and then used once
+      # to make an ad hoc app, so a manual run proves the handoff is complete: a prebuilt binary is useless
+      # without its resource bundle and Sparkle.framework, and make-app-bundle.sh refuses it without them.
+      - name: Hand the compiled programs to the signing job
         run: |
           set -eu
           in="$RUNNER_TEMP/inputs"
@@ -168,8 +184,24 @@ jobs:
           cp "$RUNNER_TEMP"/sbom/tadpole-*.sbom.cdx.json "$in/sbom/"
           cp target/release/tadpole target/release/tadpoled target/release/git "$in/helpers/"
           bin_dir="$(cd app && swift build -c release --show-bin-path)"
-          cp -R "$bin_dir/TadpoleMenuBar" "$bin_dir/Tadpole_TadpoleApp.bundle" "$in/appbin/"
+          cp "$bin_dir/TadpoleMenuBar" "$in/appbin/"
+          # ditto keeps the framework's links (a copy that follows them breaks its signature).
+          ditto "$bin_dir/Tadpole_TadpoleApp.bundle" "$in/appbin/Tadpole_TadpoleApp.bundle"
+          ditto "$bin_dir/Sparkle.framework" "$in/appbin/Sparkle.framework"
           tar czf "$RUNNER_TEMP/build-inputs.tgz" -C "$in" .
+
+      - name: Rehearse the signing job's first step on those files (ad hoc, no secret)
+        run: |
+          set -eu
+          re="$RUNNER_TEMP/rehearse"
+          mkdir -p "$re/in"
+          tar xzf "$RUNNER_TEMP/build-inputs.tgz" -C "$re/in"
+          scripts/make-app-bundle.sh --bin "$re/in/appbin/TadpoleMenuBar" --helpers "$re/in/helpers" \
+            --out "$re/out" --version "$VERSION"
+          test -d "$re/out/Tadpole.app/Contents/Frameworks/Sparkle.framework"
+          test -x "$re/out/Tadpole.app/Contents/Helpers/tadpole"
+          codesign --verify --strict "$re/out/Tadpole.app"
+          echo "The handed-over files make a valid app."
 
       - name: Upload the compiled programs (tags only)
         if: env.RELEASE == 'true'
