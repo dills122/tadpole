@@ -1,0 +1,86 @@
+name: Appcast
+
+# Puts the signed update feed (appcast.xml) on the `site` branch, and only AFTER the owner has clicked Publish on
+# the draft release the Release workflow made. The feed must not change when the draft is created: a feed that
+# goes live before the image is public sends every tester to a missing file (docs/design/updates.md, section 5).
+# Design and what the owner does: docs/release.md, "Release in CI".
+#
+# - Runs only on a release being published (a click by a person: events made by a workflow's own token start
+#   no workflow, so the draft being created does not start this). Never on a pull request, push or fork.
+# - Ubuntu, no key and no environment secret. The feed was signed by the Release workflow's sign job (the
+#   only place with both the update key and Sparkle's macOS tools) and kept as the artifact `sparkle-appcast`.
+#   This job re-checks the published image against SHA256SUMS, against its build attestation and against the
+#   signing job's record, checks the update signature against the PUBLIC key committed in the repository, and
+#   commits appcast.xml through the contents API (one file at a known blob: no force, no other file, signed by
+#   GitHub). scripts/appcast-ci.sh does the checks and the commit; scripts/test-release-appcast.sh tests it.
+# - The only write permission is contents: write on this one job, and the only branch it can name is `site`
+#   (scripts/lib-sparkle.sh refuses main). A release made without the update key has no artifact: this job
+#   says so and does nothing.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: appcast
+  cancel-in-progress: false
+
+jobs:
+  appcast:
+    name: appcast
+    if: ${{ !github.event.repository.fork && !github.event.release.draft && startsWith(github.event.release.tag_name, 'v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      # The tagged commit: the scripts and the committed public key are the ones that were released.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find the signed appcast the Release run kept
+        id: feed
+        run: |
+          set -eu
+          run_id="$(gh api "repos/$REPO/actions/workflows/release.yml/runs?event=push&head_sha=$GITHUB_SHA&per_page=30" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")] | sort_by(.created_at) | last | .id // empty')"
+          if [ -z "$run_id" ]; then
+            echo "::notice::No successful Release run for this commit, so there is no signed appcast to publish. Nothing was committed."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p work
+          if ! gh run download "$run_id" --repo "$REPO" --name sparkle-appcast --dir work 2>work/err; then
+            echo "::notice::Release run $run_id kept no sparkle-appcast artifact (no update key was in the release environment, or it expired after 30 days). Nothing was committed."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "found=true" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch the PUBLISHED image and checksums
+        if: ${{ steps.feed.outputs.found == 'true' }}
+        run: |
+          set -eu
+          gh release download "$TAG" --repo "$REPO" --dir work --pattern 'Tadpole-*.dmg' --pattern SHA256SUMS
+
+      # The bytes people can download must be the bytes the build attested to.
+      - name: Check the build attestation of the published files
+        if: ${{ steps.feed.outputs.found == 'true' }}
+        run: |
+          set -eu
+          for f in work/Tadpole-*.dmg work/SHA256SUMS; do
+            gh attestation verify "$f" --repo "$REPO"
+          done
+
+      - name: Check the published image against SHA256SUMS and the appcast, then commit it to the site branch
+        if: ${{ steps.feed.outputs.found == 'true' }}
+        run: scripts/appcast-ci.sh commit --dir work --tag "$TAG" --repo "$REPO"
