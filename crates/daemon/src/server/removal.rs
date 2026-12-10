@@ -89,7 +89,7 @@ use crate::cleanup::{Cleaner, Item, Offer, Offered, SkipReason};
 use crate::enroll::{reach, Reach};
 use crate::force::{self, ForceConfirmation, ForceRemover, ForceReview, Risk};
 use crate::registry::{Management, Registry, RepoRecord, WorktreeId, WorktreeRecord};
-use crate::remove::{self, Confirmation, Preview, Remover, Request, Settings};
+use crate::remove::{self, Confirmation, Held, Preview, Remover, Request, Settings};
 
 /// The methods item WIRE-1 wires, for tests that tell them from the rest.
 #[cfg(test)]
@@ -1214,19 +1214,31 @@ impl Server {
 
     fn preview_value(&self, s: &Subject, p: &Preview, review: Option<&ForceReview>) -> Value {
         let c = &p.classification;
-        let nested: Vec<String> = review
-            .map(|r| {
-                r.risks
-                    .iter()
-                    .filter_map(|risk| match risk {
-                        Risk::NestedRepositories(paths) => Some(paths),
-                        _ => None,
-                    })
-                    .flatten()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect()
+        // Repositories below untracked entries (force's search) and inside ignored ones
+        // (every preview), absolute as the schema says.
+        let mut nested: Vec<PathBuf> = review
+            .into_iter()
+            .flat_map(|r| &r.risks)
+            .filter_map(|risk| match risk {
+                Risk::NestedRepositories(paths) => Some(paths),
+                _ => None,
             })
-            .unwrap_or_default();
+            .flatten()
+            .chain(
+                p.at_risk
+                    .ignored_held
+                    .iter()
+                    .filter(|h| h.held == Held::Repository)
+                    .map(|h| &h.path),
+            )
+            .map(|rel| p.path.join(rel))
+            .collect();
+        nested.sort();
+        nested.dedup();
+        let nested: Vec<String> = nested
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
         // A branch stays after removal, so its commits are not at risk. A detached HEAD's
         // commit may be on no branch; how many is not counted, so the count is unknown.
         let commits_at_risk = if p.branch.is_some() {

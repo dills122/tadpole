@@ -658,6 +658,62 @@ fn force_on_a_dirty_worktree_needs_the_exact_path() {
     assert!(branches.contains(&"dirty".to_owned()), "branch kept");
 }
 
+/// Audit A F1: a repository inside an ignored directory is named in the preview (as an
+/// absolute path, as the schema says), normal removal skips it, and force still works.
+#[test]
+fn a_repository_inside_an_ignored_directory_is_named_kept_by_remove_and_forceable() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.root.join("wts/held");
+    sb.merged(&main, &wt, "held");
+    std::fs::write(wt.join(".gitignore"), "vendor/\n").unwrap();
+    sb.git(&wt, &["add", "-A"]);
+    sb.git(&wt, &["commit", "-q", "-m", "ignore"]);
+    sb.git(&main, &["merge", "-q", "--no-ff", "-m", "ignore", "held"]);
+    let dep = wt.join("vendor/dep");
+    std::fs::create_dir_all(&dep).unwrap();
+    sb.git(&dep, &["init", "-q", "-b", "main"]);
+    std::fs::write(dep.join("only-here.txt"), "unpushed\n").unwrap();
+    sb.git(&dep, &["add", "-A"]);
+    sb.git(&dep, &["commit", "-q", "-m", "unpushed"]);
+    let server = sb.server();
+    let (_repo, ids) = enroll(&server, &main);
+    let id = &ids[&wt];
+
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    assert_eq!(
+        p["preview"]["nested_repositories"],
+        json!([dep.to_str().unwrap()]),
+        "{p}"
+    );
+    let r = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
+    assert_eq!(r["result"]["status"], "skipped", "{r}");
+    assert_eq!(r["result"]["reason"], "protected");
+    // No force review rides on this reply: the name comes from the normal preview alone.
+    assert_eq!(
+        r["preview"]["nested_repositories"],
+        json!([dep.to_str().unwrap()])
+    );
+    assert!(dep.join("only-here.txt").is_file());
+
+    ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    let f = ok(
+        &server,
+        "worktrees.forceRemove",
+        json!({"worktree_id": id, "confirm_path": wt.to_str().unwrap()}),
+    );
+    assert_eq!(f["result"]["status"], "removed", "{f}");
+    assert!(!wt.exists());
+}
+
 #[test]
 fn force_is_refused_for_main_and_for_a_worktree_normal_removal_can_take() {
     let sb = Sandbox::new();
