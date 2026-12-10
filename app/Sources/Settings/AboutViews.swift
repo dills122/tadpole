@@ -20,10 +20,20 @@ public struct AboutSheetView: View {
                 }
                 UISection(AboutStrings.updateTitle.text) {
                     Text(p.updateNote).uiExplanation()
-                    HStack(spacing: UISpacing.betweenRows) {
-                        Button(AboutStrings.checkForUpdates.text) { model.checkForUpdates() }
-                            .help(AboutStrings.checkForUpdatesHelp.text)
-                            .accessibilityLabel(AboutStrings.a11yOpensBrowser.filled(["title": AboutStrings.checkForUpdates.text]))
+                    if p.updatesInApp {
+                        Toggle(AboutStrings.dailyCheck.text, isOn: Binding(get: { model.dailyCheckOn }, set: { model.setDailyCheck($0) }))
+                            .help(AboutStrings.dailyCheckHelp.text)
+                        HStack(spacing: UISpacing.betweenRows) {
+                            Button(AboutStrings.checkNow.text) { model.checkNow() }
+                                .help(AboutStrings.checkNowHelp.text)
+                                .accessibilityLabel(AboutStrings.a11yCheckNow.text)
+                        }
+                    } else {
+                        HStack(spacing: UISpacing.betweenRows) {
+                            Button(AboutStrings.openReleases.text) { model.checkNow() }
+                                .help(AboutStrings.openReleasesHelp.text)
+                                .accessibilityLabel(AboutStrings.a11yOpensBrowser.filled(["title": AboutStrings.openReleases.text]))
+                        }
                     }
                     if p.offersFinishUpdating {
                         Text(AboutStrings.finishUpdatingNote.text).font(UIType.font(.callout)).uiWrapping().frame(maxWidth: .infinity, alignment: .leading)

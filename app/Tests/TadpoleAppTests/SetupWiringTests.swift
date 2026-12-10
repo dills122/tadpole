@@ -102,6 +102,20 @@ final class SetupWiringTests: XCTestCase {
         }
     }
 
+    func testNoTestBuildsTheRealUpdateClient() throws {
+        var dir = URL(fileURLWithPath: #filePath)
+        dir.deleteLastPathComponent()
+        dir.deleteLastPathComponent()
+        let me = URL(fileURLWithPath: #filePath).lastPathComponent
+        // The real client is Sparkle and would ask the real update address; tests use a fake `UpdateChecking`.
+        let names = ["SparkleUpdate" + "Checker" + "(", "SPUStandard" + "UpdaterController", "import " + "Sparkle"]
+        for case let url as URL in FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)! where url.pathExtension == "swift" {
+            if url.lastPathComponent == me { continue }
+            let text = try String(contentsOf: url, encoding: .utf8)
+            for name in names { XCTAssertFalse(text.contains(name), "\(url.lastPathComponent) uses the real update client (\(name))") }
+        }
+    }
+
     func testNoTestBuildsTheRealSetupModel() throws {
         var dir = URL(fileURLWithPath: #filePath)
         dir.deleteLastPathComponent()
