@@ -66,11 +66,11 @@ TREEPOOL_T1C_PREFLIGHT="$TMPDIR/t1c-preflight" nice -n 10 \
   cargo test -p treepool-conformance --test deps_seed real_yarn_classic_fixture -- --ignored --nocapture --test-threads=1
 ```
 
-Raw output: [`real-npm.txt`](../data/t1c/real-npm.txt) and [`real-yarn-classic.txt`](../data/t1c/real-yarn-classic.txt) (host: Darwin 25.6.0 arm64, macOS 26.6.2, node v22.23.3, npm 10.9.9, yarn 1.22.19). The files hold no home directory, repository name or credential: paths in them are image-relative.
+Raw output: [`real-npm.txt`](../data/README.md) and [`real-yarn-classic.txt`](../data/README.md) (host: Darwin 25.6.0 arm64, macOS 26.6.2, node v22.23.3, npm 10.9.9, yarn 1.22.19). The files hold no home directory, repository name or credential: paths in them are image-relative.
 
 ## 2026-12-08 addendum: re-run with the real idle scan (FIX-3, #152)
 
-Authority: the orchestrator's request after FIX-3 merged ("re-run once the rows that used the test-only mtime fallback, now with the real idle scan"). Build: `origin/main` at `d872ea9` (T1c #149, T2a #150, T2b #151, FIX-3 #152). Raw output: [`data/t1c/real-idle/`](../data/t1c/real-idle/) (`default-tests.txt`, `real-npm.txt`, `real-yarn-classic.txt`). **The earlier files in [`data/t1c/`](../data/t1c/) and the results above are kept and marked superseded for the idle-dependent rows; nothing was deleted.**
+Authority: the orchestrator's request after FIX-3 merged ("re-run once the rows that used the test-only mtime fallback, now with the real idle scan"). Build: `origin/main` at `d872ea9` (T1c #149, T2a #150, T2b #151, FIX-3 #152). Raw output: [`data/t1c/real-idle/`](../data/README.md) (`default-tests.txt`, `real-npm.txt`, `real-yarn-classic.txt`). **The earlier files in [`data/t1c/`](../data/t1c/) and the results above are kept and marked superseded for the idle-dependent rows; nothing was deleted.**
 
 **One test-file change** (`crates/conformance/tests/deps_seed.rs`, no assertion touched): `HostIdle` used to call the old policy directly (`IgnoreUnreadableOtherUid`), which FIX-3 no longer uses in the engine, so a first re-run still printed `IDLE-FALLBACK`. It now delegates to the engine's own `SystemIdle`, and every answer is printed (`IDLE answer ...`). The mtime-only fallback stays in the file but fires only if the product detector answers `Unknown(Permission)` for an empty directory; **it did not fire in any run below**. That first re-run (default tests, before the delegation change) is discarded and not recorded.
 

@@ -1,6 +1,6 @@
 # Gate 1e: build-output advice measurements (P-1, C-1, G-1)
 
-2026-12-08 · worker for BO-7 of [build-output-adapters.md](../design/build-output-adapters.md) (merged, #270), owner-approved 2026-12-08 ("approve as recommended") · parent: [gate-1d.md](gate-1d.md) (the method) · harnesses: `crates/conformance/tests/g1e_python.rs`, `g1e_cpp.rs`, `g1e_go.rs` (copies of [`g1d_space.rs`](../../crates/conformance/tests/g1d_space.rs), which is unchanged) · data: `data/g1e/`.
+2026-12-08 · worker for BO-7 of [build-output-adapters.md](../design/build-output-adapters.md) (merged, #270), owner-approved 2026-12-08 ("approve as recommended") · parent: [gate-1d.md](gate-1d.md) (the method) · harnesses: `crates/conformance/tests/g1e_python.rs` (archived in tag `archive/conformance-g1e-g1c-harnesses-2026-12-09`), `g1e_cpp.rs`, `g1e_go.rs` (copies of `g1d_space.rs` (archived in tag `archive/conformance-g1-latency-harnesses-2026-12-09`), which is unchanged) · data: `data/g1e/`.
 
 Source IDs (B7, B10) are those of [build-output-sources.md](../design/build-output-sources.md).
 
@@ -89,7 +89,7 @@ What it means for the advice text (BO-6): the `uv` sentence may be shown, and ma
 
 ## 3. C-1: skipped, `ccache` is not installed
 
-[measured] `ccache` and `sccache` were looked for at their absolute locations (`/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, `~/.local/bin`, `/usr/bin`), **not found** ([`data/g1e/c1.jsonl`](data/g1e/c1.jsonl), written by `record_g1e_cpp_prerequisite`, which searches only those five directories and not `PATH`). A manual listing before the run, **not recorded in `c1.jsonl`**, also found nothing through `PATH`, in the Homebrew Cellar, or in `/opt/local`, `/usr/local` and `~/.local` to depth 3. Per the task and section 0.2, nothing was installed and no run was made. R13's CMake and Ninja build was **not** run for C-1 (it is G1d's, unchanged).
+[measured] `ccache` and `sccache` were looked for at their absolute locations (`/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, `~/.local/bin`, `/usr/bin`), **not found** ([`data/g1e/c1.jsonl`](data/README.md), written by `record_g1e_cpp_prerequisite`, which searches only those five directories and not `PATH`). A manual listing before the run, **not recorded in `c1.jsonl`**, also found nothing through `PATH`, in the Homebrew Cellar, or in `/opt/local`, `/usr/local` and `~/.local` to depth 3. Per the task and section 0.2, nothing was installed and no run was made. R13's CMake and Ninja build was **not** run for C-1 (it is G1d's, unchanged).
 
 `g1e_cpp.rs` therefore holds only the prerequisite check and its record, with two default tests. A measurement harness for a tool that cannot run here would be untested code, so none was written.
 
@@ -111,9 +111,9 @@ What it means for the advice: **no Go advice is shown.** `-trimpath` takes the w
 
 ## 5. What ran
 
-* Tools, all already installed, run by absolute path: `uv` 0.11.24 (Homebrew) at `/opt/homebrew/bin/uv`; Python 3.12.13 at `/opt/homebrew/opt/python@3.12/bin/python3.12`; Go 1.27.2 at `/opt/homebrew/bin/go` (`GOTOOLCHAIN=local`). Versions are in [`data/g1e/host.jsonl`](data/g1e/host.jsonl).
-* **One networked fetch per repository**, as in G1d ([`fetch.jsonl`](data/g1e/fetch.jsonl)): R14 `uv sync --frozen --no-install-project --no-build` into a seed (106.6 MiB, 2,834 files: `uv`'s cache holds the wheels extracted); R3 `go mod download` (13.9 MiB). Each image got a real copy of its seed before the baseline, so the cache is on the image's volume and costs both arms the same; **the cache's own size is in neither per-worktree number** (for R14 it is a one-time 106.6 MiB per machine, not per worktree).
-* **A preflight** (plain arm, 2 worktrees, once per repository: [`preflight.jsonl`](data/g1e/preflight.jsonl)) ran first; both valid; nothing changed afterwards. Then **one measured run per line, 3 pairs, no retries.** Every record is kept.
+* Tools, all already installed, run by absolute path: `uv` 0.11.24 (Homebrew) at `/opt/homebrew/bin/uv`; Python 3.12.13 at `/opt/homebrew/opt/python@3.12/bin/python3.12`; Go 1.27.2 at `/opt/homebrew/bin/go` (`GOTOOLCHAIN=local`). Versions are in [`data/g1e/host.jsonl`](data/README.md).
+* **One networked fetch per repository**, as in G1d ([`fetch.jsonl`](data/README.md)): R14 `uv sync --frozen --no-install-project --no-build` into a seed (106.6 MiB, 2,834 files: `uv`'s cache holds the wheels extracted); R3 `go mod download` (13.9 MiB). Each image got a real copy of its seed before the baseline, so the cache is on the image's volume and costs both arms the same; **the cache's own size is in neither per-worktree number** (for R14 it is a one-time 106.6 MiB per machine, not per worktree).
+* **A preflight** (plain arm, 2 worktrees, once per repository: [`preflight.jsonl`](data/README.md)) ran first; both valid; nothing changed afterwards. Then **one measured run per line, 3 pairs, no retries.** Every record is kept.
 * **Safety as pre-registered:** disposable `hdiutil` images, per-process `sandbox-exec` (no network after the fetch, no write outside the image), `env_clear`, throwaway `HOME`, `TMPDIR` and caches inside the image, no `sudo`, nothing installed, no tool allowed to fetch an interpreter (`UV_PYTHON_DOWNLOADS=never`, `--no-build`). The sandbox additionally denied **reads** of `~/.cache`, `~/Library/Caches`, `~/go`, `~/.ccache`, `~/.cargo`, `~/.npm`. R14 ran no project script (a lock-pinned, wheels-only sync; the repository's own package not installed). R3's `go build` ran no script. The lock of R14 has 88 entries: 87 from the public index and the project itself.
 * Load was high (one-minute load average 10 to 36 at arm starts, other sessions on the machine). Space is not timing; nothing about time is claimed.
 * Host, 2026-12-08: Apple M1 Max, macOS 26.6.2.
@@ -137,6 +137,8 @@ What it means for the advice: **no Go advice is shown.** `-trimpath` takes the w
 
 ## 8. Reproduce
 
+
+> **Archived harness (2026-12-09, owner decision, refactor tracker #454).** The harness files `g1e_python.rs`, `g1e_go.rs`, `g1e_cpp.rs` were removed from the working tree. To reproduce, restore them from tag `archive/conformance-g1e-g1c-harnesses-2026-12-09`: `git checkout archive/conformance-g1e-g1c-harnesses-2026-12-09 -- crates/conformance/tests/g1e_python.rs crates/conformance/tests/g1e_go.rs crates/conformance/tests/g1e_cpp.rs`. The raw data files are in tag `archive/docs-run-data-2026-12-09` (restore: see [data/README.md](data/README.md)).
 ```sh
 # maps: tab separated, kept outside Git (columns documented in the harness header and read_map)
 export TREEPOOL_G1E_PRIVATE=<dir outside Git> TREEPOOL_G1E_OUT=$PWD/docs/gates/data/g1e
@@ -148,4 +150,4 @@ cargo test --release -p treepool-conformance --test g1e_cpp record_g1e_cpp_prere
 python3 -I docs/gates/data/g1e/summarize_g1e.py docs/gates/data/g1e > docs/gates/data/g1e/summary.md
 ```
 
-Raw data: [`line1e.jsonl`](data/g1e/line1e.jsonl) (12 arm records, R14 and R3), [`preflight.jsonl`](data/g1e/preflight.jsonl), [`fetch.jsonl`](data/g1e/fetch.jsonl), [`host.jsonl`](data/g1e/host.jsonl), [`c1.jsonl`](data/g1e/c1.jsonl); generated tables: [`summary.md`](data/g1e/summary.md).
+Raw data: [`line1e.jsonl`](data/README.md) (12 arm records, R14 and R3), [`preflight.jsonl`](data/README.md), [`fetch.jsonl`](data/README.md), [`host.jsonl`](data/README.md), [`c1.jsonl`](data/README.md); generated tables: [`summary.md`](data/g1e/summary.md).

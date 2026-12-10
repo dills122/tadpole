@@ -1,6 +1,6 @@
 # E1b · Faster clone-arm creation: what was done, what it bought, what is left
 
-2026-12-07 · backlog v2 item E1b (from [E1](e1.md)'s change list) · code: PR #88 (`perf(clone): E1b directory-move publish …`) · harness [`crates/conformance/tests/latency.rs`](../../../crates/conformance/tests/latency.rs) · raw data [`docs/gates/data/e1b/`](../data/e1b/)
+2026-12-07 · backlog v2 item E1b (from [E1](e1.md)'s change list) · code: PR #88 (`perf(clone): E1b directory-move publish …`) · harness `crates/conformance/tests/latency.rs` (archived in tag `archive/conformance-g1-latency-harnesses-2026-12-09`) · raw data [`docs/gates/data/e1b/`](../data/e1b/)
 
 Labels follow the [charter](../../swarm-charter.md) section 7: a number read from the committed raw data is [measured]; a ratio or projection computed from them is [modeled]; a reading I did not test is [inferred] or [unverified]. **These are not the Gate 1 numbers.** Gate 1 line 2 comes from G1 (at least 5 pairs, warm and cold, after the code freeze). Earlier measurements ([E1](e1.md)) are preserved, not edited.
 
@@ -34,12 +34,12 @@ Labels follow the [charter](../../swarm-charter.md) section 7: a number read fro
 
 | Item | Value |
 |---|---|
-| Host | Apple M1 Max, 10 cores, 64 GiB, macOS 26.6.2 (25G83), Apple Git 2.50.1, rustc 1.97.1 [measured], [`host.json`](../data/e1b/host.json) |
+| Host | Apple M1 Max, 10 cores, 64 GiB, macOS 26.6.2 (25G83), Apple Git 2.50.1, rustc 1.97.1 [measured], [`host.json`](../data/README.md) |
 | Build | `cargo test --release`; each variant is its own binary, built from the stated commit state |
 | Images, arms, request, fixtures | As [E1](e1.md): a fresh APFS sparse image per arm per pair, `plain` = `git worktree add -b`, `clone` = `CloneBackend::create_view`, branch-creating add, "ready" = first clean `git status`, 2 KiB files in 20 directories. Warm only |
 | Width and pairs | Width 1 only. 2,000 files: 5 sequential adds per arm, 3 pairs. 20,000 files: 3 sequential adds per arm, 3 pairs (E1: 3). Arm order rotated by pair. **Gate 1 needs 5 pairs; G1 runs them** |
 | Load rule and timing lock | Load 1-minute average read after taking the shared lock `/tmp/tp-timing.lock` (one pair at a time, orchestrator rule 2026-12-07), waited up to 5 minutes for below 4, recorded at pair start, before and after each arm. `noisy` = did not settle. `lock_wait_s` is in every record. The harness change that takes the lock (`TimingLock` in `latency.rs`) is in PR #88 |
-| Raw data | [`latency.jsonl`](../data/e1b/latency.jsonl) (one record per arm per pair; set names below), [`profile.jsonl`](../data/e1b/profile.jsonl), [`drive.log`](../data/e1b/drive.log) (the harness's one-line-per-arm output, in run order), [`summarize.py`](../data/e1b/summarize.py) (`python3 -I summarize.py latency.jsonl` prints the per-pair figures quoted below) |
+| Raw data | [`latency.jsonl`](../data/README.md) (one record per arm per pair; set names below), [`profile.jsonl`](../data/README.md), [`drive.log`](../data/README.md) (the harness's one-line-per-arm output, in run order), [`summarize.py`](../data/e1b/summarize.py) (`python3 -I summarize.py latency.jsonl` prints the per-pair figures quoted below) |
 
 Variant binaries (set name in `latency.jsonl`): `base` = main before E1b (f00b735 plus the lock in the harness); `b1` = change 1 only (kept walks disabled, trust off); `b2` = changes 1 and 2; `b3` = changes 1 to 3 (trust on, before change 4); `final` and `final_trust` = changes 1 to 4 **with** stat trust (the build that was reviewed and rejected); `final2` = what merged (changes 1, 2 and 4, no trust, before the P2 fix, which adds one `readdir` pass over staging and is [inferred] to cost milliseconds). Runs of `b1` and the first two pairs of `base` and `b2` were on a loaded host and are flagged; they are kept.
 
@@ -73,7 +73,7 @@ The two trust-on runs were made hours apart and agree (2.1 to 2.3×). **Dropping
 
 ## What is left
 
-**2,000 files (limit about 670 ms; `final2` 1,259 ms; gap about 590 ms).** From the one phase profile I have, of the build with trust ([`profile.jsonl`](../data/e1b/profile.jsonl); 3 unwrapped and 3 Git-stamped runs, width 1, load 7 to 10 at the start of every run, **all flagged noisy**), unwrapped medians, ms: before registration 225, register 69, register to stage 13, **stage 614**, stage to publish 35, publish 23, publish to fill 11, fill 74, fill to refresh 12, **refresh 392**, refresh to finish 16, finish 48, return 11, total 1,565. 16 Git processes (E1: 24). `F_FULLFSYNC`: 20 calls, 252 to 315 ms [measured]. E1's numbers for the same rows were 310, 57, 912 (stage), 820 (publish), 69, 131 (refresh), 31, 36 with a total of 2,464.
+**2,000 files (limit about 670 ms; `final2` 1,259 ms; gap about 590 ms).** From the one phase profile I have, of the build with trust ([`profile.jsonl`](../data/README.md); 3 unwrapped and 3 Git-stamped runs, width 1, load 7 to 10 at the start of every run, **all flagged noisy**), unwrapped medians, ms: before registration 225, register 69, register to stage 13, **stage 614**, stage to publish 35, publish 23, publish to fill 11, fill 74, fill to refresh 12, **refresh 392**, refresh to finish 16, finish 48, return 11, total 1,565. 16 Git processes (E1: 24). `F_FULLFSYNC`: 20 calls, 252 to 315 ms [measured]. E1's numbers for the same rows were 310, 57, 912 (stage), 820 (publish), 69, 131 (refresh), 31, 36 with a total of 2,464.
 
 The **fixed costs** (everything except stage and refresh) are about 540 ms here; with Git's refresh at its untrusted 130 ms they are about 670 ms [modeled]: **already equal to the whole line-2 limit before a single file is cloned.** Plain Git's entire creation at this size is 420 to 510 ms. So at 2,000 small files line 2 is unreachable with a design that runs about 16 Git processes and journals every step, whatever is done per file. Where the fixed 540 ms sits: the 16 Git processes (about 180 ms in the Git-stamped runs before registration and about 64 to 70 ms in register and in fill each), the journal's 20 syncs (about 250 ms, partly overlapping those intervals), `finish` (48 ms: marker write and sync, record removal).
 

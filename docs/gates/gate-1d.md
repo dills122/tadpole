@@ -1,6 +1,6 @@
 # Gate 1d: line 4 on non-Node repositories (Rust, C#, C++, Go, Python)
 
-2026-12-07 · worker for the owner-authorized evidence task G1d (2026-12-07) · parent: [gate-1b.md](gate-1b.md) (the Node run this repeats), [gate-1c.md](gate-1c.md) (same-volume pnpm store) · harness: [`g1d_space.rs`](../../crates/conformance/tests/g1d_space.rs) · raw data and summarizer: [`data/g1d/`](data/g1d/).
+2026-12-07 · worker for the owner-authorized evidence task G1d (2026-12-07) · parent: [gate-1b.md](gate-1b.md) (the Node run this repeats), [gate-1c.md](gate-1c.md) (same-volume pnpm store) · harness: `g1d_space.rs` (archived in tag `archive/conformance-g1-latency-harnesses-2026-12-09`) · raw data and summarizer: [`data/g1d/`](data/g1d/).
 
 Labels: **[measured]** (a committed raw record), **[modeled]** (arithmetic on measured numbers), **[inferred]**, **[unverified]**. Repositories are labels only. `R3` is the repository of the same label in G1b (its Go module this time, not its pnpm part), `R8` is G1b's `R8`; `R12`, `R13`, `R14` are new in this run. Names are held by the owner outside Git.
 
@@ -71,10 +71,10 @@ Approval: the owner's task of 2026-12-07 (same terms as G1b). Same safety rules:
   * R13: the top-level CMake file has no `execute_process`, custom command, `FetchContent` or download; the declared build is `cmake` configure and `cmake --build` of one target.
   * R3: `go build` only; the module has no cgo; the `go:generate` line in the tree is not run by a build.
   * R14: wheels only (`--only-binary=:all:`), hash-checked (`--require-hashes`), so no `setup.py` or build backend runs at all.
-* **One network fetch per repository** ([`record_g1d_fetch`](../../crates/conformance/tests/g1d_space.rs)): lockfile-pinned packages only (`cargo fetch --locked`, `dotnet restore`, `go mod download`, the lock exported to hashed requirements and `pip download`) into a seed directory outside Git, in a disposable clone. No project script runs in the fetch. R13 needs no fetch. Seed sizes: R3 14 MiB, R12 565 MiB, R8 337 MiB, R14 19 MiB.
+* **One network fetch per repository** (`record_g1d_fetch` (archived in tag `archive/conformance-g1-latency-harnesses-2026-12-09`)): lockfile-pinned packages only (`cargo fetch --locked`, `dotnet restore`, `go mod download`, the lock exported to hashed requirements and `pip download`) into a seed directory outside Git, in a disposable clone. No project script runs in the fetch. R13 needs no fetch. Seed sizes: R3 14 MiB, R12 565 MiB, R8 337 MiB, R14 19 MiB.
 * **Every image gets a real copy of its seed before the baseline reading**, so the package caches (Cargo registry, NuGet packages, Go module cache, pip wheelhouse) live on the same volume as the worktrees and cost both arms the same. The per-worktree columns are what each worktree adds on top; the caches' starting size is in neither arm's number.
 * **A stricter sandbox than G1b.** Every measured command ran under `sandbox-exec` with: no outbound network except loopback; **no file write anywhere except the image**, `/dev` and the per-user temporary folders; for C# only, writes to three name prefixes under `/tmp` that .NET and MSBuild insist on and that ignore `TMPDIR` (found when a multi-project restore hung under the first profile; the denial was read from the system log). `env_clear` plus a short list: throwaway `HOME` and `TMPDIR` in the image, caches by explicit variable, offline switches (`CARGO_NET_OFFLINE`, `GOPROXY=off`, `PIP_NO_INDEX`), telemetry off, no build servers left running. The fetch used the same write restriction with the network on.
-* **Toolchains** were the ones already on this machine, by path: the default Rust toolchain (its own `cargo`, not the rustup shim), .NET SDK 10.0.400 (the repository pins 10.0.302 with roll-forward), Go 1.27.2, Python 3.12.13 for the venv, CMake and Ninja with LLVM 22.1.8. Versions are in [`host.jsonl`](data/g1d/host.jsonl).
+* **Toolchains** were the ones already on this machine, by path: the default Rust toolchain (its own `cargo`, not the rustup shim), .NET SDK 10.0.400 (the repository pins 10.0.302 with roll-forward), Go 1.27.2, Python 3.12.13 for the venv, CMake and Ninja with LLVM 22.1.8. Versions are in [`host.jsonl`](data/README.md).
 
 ### The workload, per arm per pair
 
@@ -85,7 +85,7 @@ Approval: the owner's task of 2026-12-07 (same terms as G1b). Same safety rules:
 5. **edited:** one tracked source file (the first by path under a fixed folder, same file on both arms, one appended newline, even worktrees in place and odd ones by atomic rename) and a rebuild.
 6. **reverted:** the edit reverted with `git checkout` and a rebuild. This is the pass-line reading.
 
-Space only: free-space delta of the image read until two readings agree, with the extent accounting of items 0.8 and E24 as the second measure. 3 pairs, **one run, no retries**. A 2-worktree plain-arm preflight per repository (5 records, [`preflight.jsonl`](data/g1d/preflight.jsonl)) ran first to check that the workload runs inside the sandbox at all; all 5 were valid and none changed the plan. Load was high (one-minute load average 6 to 60 at arm starts, other sessions on the machine). Space is not timing; no latency is claimed.
+Space only: free-space delta of the image read until two readings agree, with the extent accounting of items 0.8 and E24 as the second measure. 3 pairs, **one run, no retries**. A 2-worktree plain-arm preflight per repository (5 records, [`preflight.jsonl`](data/README.md)) ran first to check that the workload runs inside the sandbox at all; all 5 were valid and none changed the plan. Load was high (one-minute load average 6 to 60 at arm starts, other sessions on the machine). Space is not timing; no latency is claimed.
 
 ## Per stage
 
@@ -174,9 +174,11 @@ R13 is the near miss: 1.2% of its private bytes (about 5 MiB of 413) is the whol
 * Before the PR the whole diff and `docs/gates/data/g1d/` were searched for every repository name in the map, every census name in the owner's list and the parent directory of the originals: no hit. No package name or file path of an owner repository is in this document.
 * No original was modified (read-only listing, clone and size only). One command that would have touched an original's index (a checkout used to inspect a single file) was blocked by the harness's safety check and was **not** run; the file was inspected read-only instead.
 * After the run: no image of this run attached (four images of other sessions were attached and were not touched); no `cargo`, `dotnet`, `go`, `cmake`, `ninja` or `sandbox-exec` process of this run left.
-* Frozen files, product code, and every file outside `crates/conformance/tests/g1d_space.rs`, `docs/gates/gate-1d.md` and `docs/gates/data/g1d/` are untouched.
+* Frozen files, product code, and every file outside `crates/conformance/tests/g1d_space.rs` (archived in tag `archive/conformance-g1-latency-harnesses-2026-12-09`), `docs/gates/gate-1d.md` and `docs/gates/data/g1d/` are untouched.
 
 ## Reproduce
+
+> **Archived harness (2026-12-09, owner decision, refactor tracker #454).** The harness file `g1d_space.rs` was removed from the working tree. To reproduce, restore it from tag `archive/conformance-g1-latency-harnesses-2026-12-09`: `git checkout archive/conformance-g1-latency-harnesses-2026-12-09 -- crates/conformance/tests/g1d_space.rs`. The raw data files are in tag `archive/docs-run-data-2026-12-09` (restore: see [data/README.md](data/README.md)).
 
 ```sh
 # map: tab separated, kept outside Git (columns documented in the harness header and in read_map)
@@ -188,4 +190,4 @@ TREEPOOL_G1D_PAIRS=3 TREEPOOL_G1D_WIDTH=3 ... record_g1d -- --ignored --exact --
 python3 -I docs/gates/data/g1d/summarize_g1d.py docs/gates/data/g1d > docs/gates/data/g1d/summary.md
 ```
 
-Raw data: [`line4d.jsonl`](data/g1d/line4d.jsonl) (30 arm records), [`preflight.jsonl`](data/g1d/preflight.jsonl), [`fetch.jsonl`](data/g1d/fetch.jsonl), [`host.jsonl`](data/g1d/host.jsonl); generated tables: [`summary.md`](data/g1d/summary.md).
+Raw data: [`line4d.jsonl`](data/README.md) (30 arm records), [`preflight.jsonl`](data/README.md), [`fetch.jsonl`](data/README.md), [`host.jsonl`](data/README.md); generated tables: [`summary.md`](data/g1d/summary.md).
