@@ -572,7 +572,13 @@ fn run_selected(
             if !selected[i] || lines[i].status == Status::Refused {
                 continue;
             }
-            let needed = (0..i).find(|&j| !selected[j] && blocks_later_steps(&checks[j], own[j]));
+            let needed = (0..i).find(|&j| {
+                !selected[j]
+                    && blocks_later_steps(&checks[j], own[j])
+                    // Prepared by an earlier `--only upgrade-prep` call: its check says "to do"
+                    // for as long as the old programs are in place, but it must not run twice.
+                    && !(steps[j].id() == "upgrade-prep" && upgrade::prep_done(ctx))
+            });
             if let Some(j) = needed {
                 let id = steps[j].id();
                 let why = match &checks[j] {

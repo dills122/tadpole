@@ -303,6 +303,18 @@ fn is_upgrade(ctx: &Ctx<'_>) -> Option<PathBuf> {
     differs.then_some(from)
 }
 
+/// Did an earlier call (`setup --only upgrade-prep`) already prepare this upgrade, and is it
+/// still safe to replace the programs? Read-only. Yes when the old version is kept whole for
+/// this very target version (the record `upgrade-prep` writes) and nothing answers on the
+/// service socket: the preparation stops the service, so one that answers again (started by
+/// launchd, a reboot or a person) has not been stopped for these files. `--only` uses this to
+/// tell a prepared upgrade from one that still has to be prepared; the step itself is unchanged.
+pub(super) fn prep_done(ctx: &Ctx<'_>) -> bool {
+    is_upgrade(ctx).is_some()
+        && interrupted_upgrade(ctx).is_some_and(|p| p.record["to_version"] == json!(ctx.version))
+        && !ctx.services.answers()
+}
+
 /// Added to the plan and the result of `upgrade-prep` when `--keep-app` leaves the app open.
 const APP_STAYS_OPEN: &str = ". The app stays open (--keep-app); restart it when this is done";
 

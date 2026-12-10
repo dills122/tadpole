@@ -4139,3 +4139,64 @@ fn only_is_not_held_up_by_an_optional_step_that_asks_its_own_question() {
     assert_eq!(ids_of(&out), ["service"]);
     assert!(!s.home.path().join(".zprofile").exists());
 }
+
+#[test]
+fn an_upgrade_can_be_run_one_step_at_a_time_with_only() {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    assert_eq!(
+        run_as(&s, &host, "1.2.3", Flags::default(), yes()).code,
+        exit::OK
+    );
+    assert!(host.answers.get());
+    new_build(&s, "v2");
+    let tad = s.home.path().join(".tadpole");
+    let old_tadpole = bytes(&tad.join("bin/tadpole"));
+    let step = |ids: &[&str]| {
+        let flags = Flags {
+            only: only(ids),
+            ..Flags::default()
+        };
+        run_as(&s, &host, "1.3.0", flags, yes())
+    };
+    // Without the preparation, the programs are not replaced, and the output says why.
+    let out = step(&["binaries"]);
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert!(detail_of(&out, "binaries").contains("upgrade-prep"));
+    assert_eq!(bytes(&tad.join("bin/tadpole")), old_tadpole);
+    // The preparation stops the service; asking for the programs next goes through.
+    let out = step(&["upgrade-prep"]);
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(status_of(&out, "upgrade-prep"), "done");
+    assert!(!host.answers.get(), "the preparation stopped the service");
+    let out = step(&["binaries"]);
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(status_of(&out, "binaries"), "done");
+    assert_ne!(bytes(&tad.join("bin/tadpole")), old_tadpole);
+    // The old version is still the one kept, from the preparation.
+    assert_eq!(bytes(&tad.join("previous/1.2.3/bin/tadpole")), old_tadpole);
+    let out = step(&["shim", "service", "upgrade-verify"]);
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(status_of(&out, "upgrade-verify"), "done", "{}", out.text);
+    assert!(host.answers.get());
+}
+
+#[test]
+fn a_preparation_is_not_taken_as_done_while_the_service_still_answers() {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    let flags = |ids: &[&str]| Flags {
+        only: only(ids),
+        ..Flags::default()
+    };
+    run_as(&s, &host, "1.3.0", flags(&["upgrade-prep"]), yes());
+    // Something started the old service again since: the programs must not be replaced under it.
+    host.answers.set(true);
+    let out = run_as(&s, &host, "1.3.0", flags(&["binaries"]), yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert!(detail_of(&out, "binaries").contains("upgrade-prep"));
+}
