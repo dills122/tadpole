@@ -50,7 +50,15 @@ final class InspectorWordsTests: XCTestCase {
         XCTAssertEqual(l["protection"], "Locked")
         XCTAssertEqual(l["changes"], "Has changes: untracked")
         XCTAssertEqual(l["cleanup"],
-                       "Needs review: idle past your threshold, not merged into origin/main, has local data, main checkout or locked")
+                       "Needs review: idle past your threshold, merge not confirmed against origin/main, has local data, main checkout or locked")
+    }
+
+    /// A squash or rebase merge can leave a branch "not confirmed" although its work is in the target, so the cleanup reason never
+    /// says "not merged" (review of #607, checklist 4.3).
+    func testNoCleanupReasonClaimsAnUnconfirmedMergeIsNotMerged() {
+        XCTAssertEqual(InspectorWords.reason(.integrationUnconfirmed, mergeTarget: "origin/main"), "merge not confirmed against origin/main")
+        XCTAssertEqual(InspectorWords.reason(.integrationUnconfirmed, mergeTarget: nil), "merge not confirmed")
+        XCTAssertFalse(InspectorWords.reason(.integrationUnconfirmed, mergeTarget: nil).contains("not merged"))
     }
 
     func testAWorktreeMadeWithoutTadpoleAndUnknownFacts() throws {

@@ -61,13 +61,14 @@ enum InspectorWords {
         return reasons.isEmpty ? group : "\(group): " + reasons.joined(separator: ", ")
     }
 
-    /// The service's reasons in plain words, the same ideas as Cleanup's "cannot be selected" lines.
+    /// The service's reasons in plain words. An unconfirmed merge stays unconfirmed: a squash or rebase merge can look unmerged
+    /// although its work is in the target (the same care as `StatusMapping.merge`).
     static func reason(_ r: CleanupReason, mergeTarget: String?) -> String {
         switch r {
         case .recentlyActive: return "used recently"
         case .idleBeyondThreshold: return "idle past your threshold"
         case .integrationConfirmed: return "merged"
-        case .integrationUnconfirmed: return mergeTarget.map { "not merged into \($0)" } ?? "not merged"
+        case .integrationUnconfirmed: return mergeTarget.map { "merge not confirmed against \($0)" } ?? "merge not confirmed"
         case .integrationUnknown: return "can't tell if it is merged"
         case .localData: return "has local data"
         case .commitsAtRisk: return "has commits that exist nowhere else"
