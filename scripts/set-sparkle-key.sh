@@ -58,7 +58,7 @@ LEN="$(base64 -D < "$KEYFILE.clean" 2>/dev/null | wc -c | tr -d ' ')"
 echo "Key file shape ok ($LEN bytes). Target: $REPO, environment '$ENVNAME', secret SPARKLE_ED25519_PRIVATE_KEY"
 echo "(The release workflow checks the key against the public key committed in scripts/sparkle-public-key.txt and refuses a mismatch.)"
 if [ "$DRY" = 1 ]; then echo "(dry run) would set SPARKLE_ED25519_PRIVATE_KEY. Nothing changed."; exit 0; fi
-gh secret set SPARKLE_ED25519_PRIVATE_KEY --env "$ENVNAME" --repo "$REPO" < "$KEYFILE.clean" >/dev/null && echo "set SPARKLE_ED25519_PRIVATE_KEY"
+if gh secret set SPARKLE_ED25519_PRIVATE_KEY --env "$ENVNAME" --repo "$REPO" < "$KEYFILE.clean" >/dev/null; then echo "set SPARKLE_ED25519_PRIVATE_KEY"; else die "GitHub refused to set SPARKLE_ED25519_PRIVATE_KEY; nothing was set. Check 'gh auth status' and that you may write secrets for $REPO, then run this again."; fi
 echo; echo "Secrets now in the '$ENVNAME' environment (names only):"
 gh api "repos/$REPO/environments/$ENVNAME/secrets" --jq '.secrets[].name' | sort | sed 's/^/  /'
 echo; echo "DONE. The temporary copy is removed when this script ends. Tell the orchestrator the update key is in place."

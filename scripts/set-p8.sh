@@ -24,6 +24,10 @@ P8="$(printf '%s' "$P8" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
 case "$P8" in "~/"*) P8="$HOME/${P8#\~/}";; esac
 
 die() { printf '\nSTOP: %s\n' "$*" >&2; exit 1; }
+# Sets one secret from standard input. A failed upload STOPS the script: a missing secret must never end in "DONE".
+put_secret() {
+  if gh secret set "$1" --env "$ENVNAME" --repo "$REPO" >/dev/null; then echo "set $1"; else die "GitHub refused to set $1 (nothing more was set). Check 'gh auth status' and that you may write secrets for $REPO, then run this again."; fi
+}
 command -v gh >/dev/null || die "the gh command is not installed"
 gh auth status >/dev/null 2>&1 || die "gh is not logged in (run: gh auth login)"
 [ -f "$P8" ] || die "I cannot find a file at: $P8"
@@ -45,8 +49,8 @@ echo "Key ID   : $KEY_ID"
 echo "Target   : $REPO, environment '$ENVNAME'"
 if [ "$DRY" = 1 ]; then echo "(dry run) would set APPLE_NOTARY_KEY_P8_BASE64 and APPLE_NOTARY_KEY_ID. Nothing changed."; exit 0; fi
 
-base64 -i "$P8" | tr -d '\n' | gh secret set APPLE_NOTARY_KEY_P8_BASE64 --env "$ENVNAME" --repo "$REPO" >/dev/null && echo "set APPLE_NOTARY_KEY_P8_BASE64"
-printf '%s' "$KEY_ID"          | gh secret set APPLE_NOTARY_KEY_ID        --env "$ENVNAME" --repo "$REPO" >/dev/null && echo "set APPLE_NOTARY_KEY_ID"
+base64 -i "$P8" | tr -d '\n' | put_secret APPLE_NOTARY_KEY_P8_BASE64 || exit 1
+printf '%s' "$KEY_ID" | put_secret APPLE_NOTARY_KEY_ID || exit 1
 
 echo; echo "Secrets now in the '$ENVNAME' environment (names only):"
 gh api "repos/$REPO/environments/$ENVNAME/secrets" --jq '.secrets[].name' | sort | sed 's/^/  /'

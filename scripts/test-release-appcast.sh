@@ -143,6 +143,9 @@ printf '<rss><channel><item><sparkle:version>999999</sparkle:version></item></ch
 if [ "$rc" = 2 ] && [ ! -e "$FAKE_BODY" ] && printf '%s' "$out" | grep -q 'older build'; then ok "commit: a feed older than the site's is refused"; else bad "older feed"; printf '%s\n' "$out" | sed 's/^/     /' >&2; fi
 site_json "$SB/pub/appcast.xml"; out="$(commit)"; rc=$?
 if [ "$rc" = 0 ] && [ ! -e "$FAKE_BODY" ] && printf '%s' "$out" | grep -q 'nothing to commit'; then ok "commit: an identical feed is not committed again"; else bad "identical feed"; printf '%s\n' "$out" | sed 's/^/     /' >&2; fi
+# the scratch folder is removed after a SUCCESSFUL commit too, with no shell error from the exit trap (review finding on PR 619)
+mkdir -p "$SB/tmpd"; site_json ""; out="$(TMPDIR="$SB/tmpd" commit)"; rc=$?
+if [ "$rc" = 0 ] && [ -e "$FAKE_BODY" ] && ! printf '%s' "$out" | grep -q -i 'unbound' && [ -z "$(ls -A "$SB/tmpd")" ]; then ok "commit: a successful run leaves no scratch folder and no trap error"; else bad "scratch folder after a successful commit"; printf '%s\n' "$out" | sed 's/^/     /' >&2; ls -A "$SB/tmpd" >&2; fi
 site_json ""; out="$(FAKE_PUT_RC=1 commit)"; rc=$?
 if [ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'refused the commit'; then ok "commit: GitHub refusing the commit is reported"; else bad "refused put"; printf '%s\n' "$out" | sed 's/^/     /' >&2; fi
 if grep -q -E 'main|--force|-f ' "$FAKE_LOG"; then bad "the commit touched main or forced something"; else ok "the commit names only the site branch and never forces"; fi

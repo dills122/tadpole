@@ -109,8 +109,10 @@ commit() {
     check || exit $?
     for t in gh jq; do command -v "$t" >/dev/null 2>&1 || refuse "$t is not installed."; done
     new_build="$(sed -n 's/.*<sparkle:version>\([0-9][0-9]*\)<\/sparkle:version>.*/\1/p' "$appcast" | head -n 1)"
-    t="$(mktemp -d "${TMPDIR:-/tmp}/appcast-ci.XXXXXX")" || refuse "no scratch folder."
-    trap 'rm -rf "$t"' EXIT
+    # COMMIT_TMP is global on purpose: the EXIT trap runs after this function has returned, when a local is gone.
+    COMMIT_TMP="$(mktemp -d "${TMPDIR:-/tmp}/appcast-ci.XXXXXX")" || refuse "no scratch folder."
+    t="$COMMIT_TMP"
+    trap 'rm -rf "${COMMIT_TMP:-}"' EXIT
     cur_sha=""
     if cur="$(gh api "repos/$repo/contents/appcast.xml?ref=$SPARKLE_SITE_BRANCH" 2>"$t/err")"; then
         cur_sha="$(printf '%s' "$cur" | jq -r '.sha // empty')"

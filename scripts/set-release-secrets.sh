@@ -88,14 +88,15 @@ fi
 
 say "3. Set the six environment secrets (values are not shown)"
 setsecret() { # name, then the value on stdin
-  if [ "$DRY" = 1 ]; then cat >/dev/null; echo "  (dry run) would set $1"; else gh secret set "$1" --env "$ENVNAME" --repo "$REPO" >/dev/null && echo "  set $1"; fi
+  if [ "$DRY" = 1 ]; then cat >/dev/null; echo "  (dry run) would set $1"; return 0; fi
+  if gh secret set "$1" --env "$ENVNAME" --repo "$REPO" >/dev/null; then echo "  set $1"; else echo "STOP: GitHub refused to set $1 (nothing more was set). Check 'gh auth status' and your rights on $REPO, then run this again." >&2; return 1; fi
 }
-printf '%s' "$TEAM_ID"   | setsecret APPLE_TEAM_ID
-printf '%s' "$KEY_ID"    | setsecret APPLE_NOTARY_KEY_ID
-printf '%s' "$ISSUER_ID" | setsecret APPLE_NOTARY_ISSUER_ID
-printf '%s' "$P12_PASS"  | setsecret APPLE_DEVELOPER_ID_CERT_PASSWORD
-base64 -i "$P12_PATH" | tr -d '\n' | setsecret APPLE_DEVELOPER_ID_CERT_P12_BASE64
-base64 -i "$P8_PATH"  | tr -d '\n' | setsecret APPLE_NOTARY_KEY_P8_BASE64
+printf '%s' "$TEAM_ID"   | setsecret APPLE_TEAM_ID || exit 1
+printf '%s' "$KEY_ID"    | setsecret APPLE_NOTARY_KEY_ID || exit 1
+printf '%s' "$ISSUER_ID" | setsecret APPLE_NOTARY_ISSUER_ID || exit 1
+printf '%s' "$P12_PASS"  | setsecret APPLE_DEVELOPER_ID_CERT_PASSWORD || exit 1
+base64 -i "$P12_PATH" | tr -d '\n' | setsecret APPLE_DEVELOPER_ID_CERT_P12_BASE64 || exit 1
+base64 -i "$P8_PATH"  | tr -d '\n' | setsecret APPLE_NOTARY_KEY_P8_BASE64 || exit 1
 unset P12_PASS KEY_ID ISSUER_ID
 
 say "4. Check (names only; GitHub never shows values)"

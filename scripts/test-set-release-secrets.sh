@@ -26,7 +26,7 @@ cat >"$FAKE/gh" <<'GH'
 echo "gh $*" >>"$FAKE_DIR/argv.log"
 case "$1 $2" in
   "auth status") exit 0 ;;
-  "secret set") cat >"$FAKE_DIR/secret.$3"; exit 0 ;;
+  "secret set") cat >"$FAKE_DIR/secret.$3"; exit "${FAKE_SET_RC:-0}" ;;
 esac
 if [ "$1" = api ]; then
   case "$*" in
@@ -41,7 +41,7 @@ exit 0
 GH
 chmod +x "$FAKE/gh"
 export FAKE_DIR="$SB/fake"
-reset() { rm -rf "$FAKE_DIR"; mkdir -p "$FAKE_DIR"; : >"$FAKE_DIR/argv.log"; unset FAKE_NO_ENV; }
+reset() { rm -rf "$FAKE_DIR"; mkdir -p "$FAKE_DIR"; : >"$FAKE_DIR/argv.log"; unset FAKE_NO_ENV FAKE_SET_RC; }
 run() { # run <stdin text> <script> args...: output to $SB/out
     local input="$1"; shift
     printf '%b' "$input" | PATH="$FAKE:$PATH" bash "$ROOT/scripts/$1" "${@:2}" >"$SB/out" 2>&1
@@ -111,6 +111,17 @@ if [ "$(names)" = "SPARKLE_ED25519_PRIVATE_KEY " ] && [ "$(cat "$FAKE_DIR/secret
 printf 'not base64 !!\n' >"$SB/f/bad.key"; reset; run "I CONFIRM\n" set-sparkle-key.sh --from-file "$SB/f/bad.key"
 if [ -z "$(names)" ] && grep -q 'does not look like' "$SB/out"; then ok "set-sparkle-key refuses a file that is not a key"; else bad "set-sparkle-key bad file"; fi
 if ls "${TMPDIR:-/tmp}"/tadpole-sparkle-key.* >/dev/null 2>&1; then bad "set-sparkle-key left its temporary folder behind"; else ok "set-sparkle-key removes its temporary folder"; fi
+
+# --- a failed upload must stop the script and never end in DONE (review finding on PR 619)
+failing() { # failing <name> <stdin> <script> args...
+    local name="$1" input="$2"; shift 2
+    reset; export FAKE_SET_RC=1; run "$input" "$@"; local rc=$?; unset FAKE_SET_RC
+    if [ "$rc" -ne 0 ] && grep -q 'refused to set' "$SB/out" && ! grep -q 'DONE' "$SB/out"; then ok "$name: a failed upload stops the script (exit $rc, no DONE)"; else bad "$name: a failed upload did not stop it (exit $rc)"; cat "$SB/out" >&2; fi
+}
+failing set-p8 "" set-p8.sh "$P8"
+failing set-p12 "$CAN_PW\n" set-p12.sh "$SB/f/good.p12"
+failing set-release-secrets "$ANS" set-release-secrets.sh
+failing set-sparkle-key "I CONFIRM\n" set-sparkle-key.sh --from-file "$SB/f/sparkle.key"
 
 # --- none of the four may put a value on a command line by construction
 if grep -n -E 'gh secret set [A-Z_0-9]+ .*(--body|-b)' "$ROOT"/scripts/set-p8.sh "$ROOT"/scripts/set-p12.sh "$ROOT"/scripts/set-release-secrets.sh "$ROOT"/scripts/set-sparkle-key.sh; then bad "a script passes a secret with --body"; else ok "no script passes a secret with --body"; fi

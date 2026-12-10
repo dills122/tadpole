@@ -26,6 +26,10 @@ P12="$(printf '%s' "$P12" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
 case "$P12" in "~/"*) P12="$HOME/${P12#\~/}";; esac
 
 die() { printf '\nSTOP: %s\n' "$*" >&2; exit 1; }
+# Sets one secret from standard input. A failed upload STOPS the script: a missing secret must never end in "DONE".
+put_secret() {
+  if gh secret set "$1" --env "$ENVNAME" --repo "$REPO" >/dev/null; then echo "set $1"; else die "GitHub refused to set $1 (nothing more was set). Check 'gh auth status' and that you may write secrets for $REPO, then run this again."; fi
+}
 command -v gh >/dev/null || die "the gh command is not installed"
 gh auth status >/dev/null 2>&1 || die "gh is not logged in (run: gh auth login)"
 [ -f "$P12" ] || die "I cannot find a file at: $P12"
@@ -52,8 +56,8 @@ echo "Certificate : Developer ID Application, team $TEAM (private key present, p
 echo "Target      : $REPO, environment '$ENVNAME'"
 if [ "$DRY" = 1 ]; then echo "(dry run) would set APPLE_DEVELOPER_ID_CERT_P12_BASE64 and APPLE_DEVELOPER_ID_CERT_PASSWORD. Nothing changed."; unset P12_PASS; exit 0; fi
 
-base64 -i "$P12" | tr -d '\n' | gh secret set APPLE_DEVELOPER_ID_CERT_P12_BASE64 --env "$ENVNAME" --repo "$REPO" >/dev/null && echo "set APPLE_DEVELOPER_ID_CERT_P12_BASE64"
-printf '%s' "$P12_PASS"        | gh secret set APPLE_DEVELOPER_ID_CERT_PASSWORD   --env "$ENVNAME" --repo "$REPO" >/dev/null && echo "set APPLE_DEVELOPER_ID_CERT_PASSWORD"
+base64 -i "$P12" | tr -d '\n' | put_secret APPLE_DEVELOPER_ID_CERT_P12_BASE64 || exit 1
+printf '%s' "$P12_PASS" | put_secret APPLE_DEVELOPER_ID_CERT_PASSWORD || exit 1
 unset P12_PASS
 
 echo; echo "Secrets now in the '$ENVNAME' environment (names only):"
