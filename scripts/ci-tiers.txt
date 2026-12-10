@@ -118,10 +118,6 @@ override fast bundled_cases_are_the_fifteen_of_the_spike_in_order
 target tadpole-conformance test:prune extended
 override measure a_really_unmounted_volume_behaves_like_the_renamed_directory
 
-target tadpole-conformance test:s2_idle_disk extended
-override measure idle_gate_override_is_labelled_and_keeps_every_file_intact
-override measure lenient_experiment_reports_its_outcomes_and_keeps_every_file_intact
-override measure off_arm_measures_the_work_and_nothing_returns_by_itself
 
 target tadpole-conformance test:snapshots fast
 override measure with_no_holder_the_freed_claim_is_confirmed
@@ -131,7 +127,7 @@ override measure creating_a_snapshot_as_a_normal_user_is_refused_and_leaves_none
 
 target tadpole-conformance test:swarm extended
 
-# core unit tests. Fast by default; the slow image and kill-at-every-step tests of clone::{backend,reshare,recovery} are overrides into clone.
+# core unit tests. Fast by default; the slow image and kill-at-every-step tests of clone::{backend,recovery} are overrides into clone.
 target tadpole-core lib fast
 override clone clone::backend::tests::a_burst_of_distinct_requests_all_succeed_and_equal_plain_git
 override clone clone::backend::tests::a_clean_aged_source_of_many_files_equals_plain_git
@@ -161,45 +157,10 @@ override clone clone::backend::tests::two_restarts_leave_every_unfinished_creati
 override clone clone::recovery::tests::a_branch_creation_killed_midway_recovers_with_one_registration_and_one_branch
 override clone clone::recovery::tests::a_creation_killed_at_every_step_recovers_hidden
 override clone clone::recovery::tests::a_creation_killed_at_every_step_recovers_in_place
-override clone clone::recovery::tests::a_file_somebody_holds_open_is_never_unlinked_by_recovery
-override clone clone::recovery::tests::a_removed_file_keeps_the_kept_original
-override clone clone::recovery::tests::a_reshare_batch_killed_at_each_step_recovers_twice_with_no_byte_lost
 override clone clone::recovery::tests::a_reshare_that_never_swapped_anything_recovers_to_a_closed_record
-override clone clone::recovery::tests::an_edit_in_a_swapped_file_keeps_both_copies_and_the_rest_settle
 override clone clone::recovery::tests::an_edit_saved_before_recovery_is_kept_and_reported_until_the_owner_resolves_it
 override clone clone::recovery::tests::git_worktree_remove_outside_the_service_leaves_nothing_to_recover
 override clone clone::recovery::tests::records_name_what_they_work_on
-override clone clone::reshare::tests::a_batch_shares_every_file_in_one_swap_and_one_verify_step
-override clone clone::reshare::tests::a_branch_switch_replacing_the_file_mid_swap_is_not_overwritten
-override clone clone::reshare::tests::a_change_that_hides_its_timestamps_is_caught_by_rehashing_the_original
-override clone clone::reshare::tests::a_forked_child_that_has_not_exec_d_yet_makes_the_file_look_held_then_not
-override clone clone::reshare::tests::a_handle_on_the_new_copy_is_never_orphaned
-override clone clone::reshare::tests::a_held_file_handle_is_seen_by_the_real_detector
-override clone clone::reshare::tests::a_hold_that_goes_away_costs_one_fresh_fixture_not_a_failure
-override clone clone::reshare::tests::a_hold_that_stays_is_still_reported_after_every_attempt
-override clone clone::reshare::tests::a_holder_found_before_the_swap_means_nothing_is_swapped
-override clone clone::reshare::tests::a_refusal_before_the_swap_is_retried_not_judged_in_the_held_writer_scenario
-override clone clone::reshare::tests::a_rewritten_copy_is_shared_again_and_nothing_is_left_behind
-override clone clone::reshare::tests::a_store_through_a_writable_mapping_with_a_closed_descriptor_is_not_lost
-override clone clone::reshare::tests::a_write_just_before_the_original_is_deleted_is_caught
-override clone clone::reshare::tests::a_write_through_a_handle_opened_before_the_swap_undoes_the_swap
-override clone clone::reshare::tests::a_write_to_the_new_copy_is_kept
-override clone clone::reshare::tests::adversarial_writers_never_lose_a_write
-override clone clone::reshare::tests::an_unflushed_store_through_a_closed_descriptor_mapping_is_not_lost
-override clone clone::reshare::tests::both_copies_changed_is_a_conflict_that_keeps_both_and_names_the_newer
-override clone clone::reshare::tests::conflict_copies_are_kept_outside_the_worktree
-override clone clone::reshare::tests::deleting_the_new_copy_after_the_original_was_edited_restores_the_edit
-override clone clone::reshare::tests::deleting_the_new_copy_outside_the_service_loses_nothing
-override measure clone::reshare::tests::disk_full_while_staging_the_copy_leaves_the_original
-override clone clone::reshare::tests::executable_files_keep_their_mode
-override clone clone::reshare::tests::files_without_an_identical_base_are_skipped_with_the_right_reason
-override clone clone::reshare::tests::removing_the_original_by_name_outside_the_service_keeps_the_shared_copy_correct
-override clone clone::reshare::tests::removing_the_worktree_mid_swap_does_not_touch_anything_else
-override clone clone::reshare::tests::resharing_refreshes_the_index_so_reset_hard_keeps_the_sharing
-override clone clone::reshare::tests::the_kept_original_is_invisible_to_git_while_a_batch_is_in_flight
-override clone clone::reshare::tests::the_operation_record_lists_the_files_of_the_batch
-override clone clone::reshare::tests::two_operations_on_one_view_never_overlap
-override clone clone::reshare::tests::when_both_copies_are_held_both_are_kept
 override measure clone::primitive::tests::case_only_directory_collision_is_rejected
 override measure clone::primitive::tests::case_only_file_collision_is_rejected_and_first_name_is_kept
 override measure clone::probe::tests::detached_volume_path_is_volume_offline_and_nothing_is_created

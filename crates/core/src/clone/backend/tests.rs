@@ -1606,7 +1606,7 @@ fn estimate_reclaim_is_the_private_bytes_of_the_view() {
 }
 
 #[test]
-fn reshare_candidates_are_real_files_and_reshare_checks_the_expectation() {
+fn reshare_candidates_are_real_files_and_reshare_is_retired() {
     let fx = Fx::new("candidates");
     let b = fx.backend();
     let v = created(
@@ -1640,19 +1640,22 @@ fn reshare_candidates_are_real_files_and_reshare_checks_the_expectation() {
         size: c.observed.size + 1,
         ..c.observed
     };
-    assert_eq!(
-        b.reshare(c, &stale).unwrap(),
-        ReshareOutcome::Skipped {
-            reason: SkipReason::ChangedSinceObserved
-        }
-    );
-    // A file made by cloning already shares with its base.
-    assert_eq!(
-        b.reshare(c, &c.observed).unwrap(),
-        ReshareOutcome::Skipped {
-            reason: SkipReason::AlreadyShared
-        }
-    );
+    // Re-share is retired (archive/reshare-lane-2026-12-09): a stale or a fresh
+    // expectation both get the same answer, and neither is ever `Shared`.
+    let declined = ReshareOutcome::Skipped {
+        reason: SkipReason::Unsupported,
+    };
+    assert_eq!(b.reshare(c, &stale).unwrap(), declined);
+    assert_eq!(b.reshare(c, &c.observed).unwrap(), declined);
+    // A view this backend never created is still refused by name.
+    let ghost = Candidate {
+        view: fx.view("never-created"),
+        ..c.clone()
+    };
+    assert!(matches!(
+        b.reshare(&ghost, &c.observed),
+        Err(BackendError::ViewNotFound { .. })
+    ));
     // The file was not touched by either call.
     assert_eq!(fx.g(&v.path, &["status", "--porcelain=v1"]), "");
 }
@@ -2284,40 +2287,21 @@ fn a_journal_failure_after_registration_keeps_a_pending_worktree_that_recover_fl
 }
 
 #[test]
-fn a_full_volume_on_the_batch_record_skips_every_item_untouched() {
-    use crate::clone::idle::Idle;
-    let fx = Fx::new("batch-enospc");
-    let b = fx
-        .backend()
-        .with_idle_check(Arc::new(|_: &Path, _: Duration| Idle::Yes));
-    let v = created(
-        b.create(&fx.detached("v"), &CreateOptions::default())
-            .unwrap(),
+fn a_full_volume_on_the_creation_record_creates_nothing() {
+    let fx = Fx::new("create-record-enospc");
+    let b = fx.backend();
+    let req = fx.detached("v");
+    // The creation's own record is the first op-record write.
+    journal::seam::fail_record_write(0);
+    let err = b.create(&req, &CreateOptions::default()).unwrap_err();
+    assert_eq!(err, BackendError::NoSpace);
+    assert!(
+        !req.worktree_path.exists(),
+        "nothing was created at the path"
     );
-    // Make the file a private copy so it is a candidate worth sharing.
-    let p = v.path.join("src/a.txt");
-    let bytes = fs::read(&p).unwrap();
-    fs::remove_file(&p).unwrap();
-    fs::write(&p, &bytes).unwrap();
-    let cands = b.reshare_candidates(&v).unwrap();
-    let c = cands
-        .iter()
-        .find(|c| c.rel_path == Path::new("src/a.txt"))
-        .expect("candidate");
-    // Record writes: the operation's own record first, then the batch's.
-    journal::seam::fail_record_write(1);
-    let out = b
-        .reshare_many(&v, &[(c.rel_path.clone(), c.observed)])
-        .unwrap();
+    assert_eq!(fx.listed().len(), 1, "Git lists only the main worktree");
     assert_eq!(
-        out,
-        vec![ReshareOutcome::Skipped {
-            reason: SkipReason::InsufficientSpace
-        }]
-    );
-    assert_eq!(fs::read(&p).unwrap(), bytes, "nothing was touched");
-    assert_eq!(
-        fs::read_dir(fx.ops_dir()).unwrap().count(),
+        fs::read_dir(fx.ops_dir()).map_or(0, Iterator::count),
         0,
         "no record left behind"
     );
@@ -2782,148 +2766,6 @@ fn the_early_writer_trace_parses_and_both_modes_equal_plain_git_after_the_edits(
     .expect("trace parses");
     let report = run_parity(&CloneArm::new(), &case);
     assert!(report.passed(), "{report}");
-}
-
-// ---------------------------------------------------------------------------
-// E20 measurement: creation latency of plain Git, in-place and hidden
-// ---------------------------------------------------------------------------
-
-/// 1-minute load average of the host.
-fn load1() -> f64 {
-    let mut l = [0f64; 3];
-    // SAFETY: `l` has room for three samples.
-    let n = unsafe { libc::getloadavg(l.as_mut_ptr(), 3) };
-    if n >= 1 {
-        l[0]
-    } else {
-        f64::NAN
-    }
-}
-
-/// Waits up to five minutes for the 1-minute load average to fall below 4.
-/// Returns the load seen and whether it settled.
-fn settle_load() -> (f64, bool) {
-    let start = std::time::Instant::now();
-    loop {
-        let l = load1();
-        if l < 4.0 {
-            return (l, true);
-        }
-        if start.elapsed() > Duration::from_secs(300) {
-            return (l, false);
-        }
-        std::thread::sleep(Duration::from_secs(5));
-    }
-}
-
-/// Paired creation-latency run (E20 decision rule). Not a test of behaviour:
-/// it writes `TREEPOOL_E20_OUT` (CSV) and does nothing without it.
-///
-/// `TREEPOOL_E20_FILES` (default 2000) files; `TREEPOOL_E20_PAIRS` (default 6)
-/// fresh isolated APFS images, one round of the three arms per image, the arm
-/// order rotating and then reversing from image to image. Every timed
-/// creation is preceded by a load-average read (the run waits up to five
-/// minutes for it to fall below 4 and marks the row noisy if it did not). The
-/// created worktree is removed outside the timer, so each arm sees only the
-/// main checkout as a source.
-#[test]
-#[ignore = "measurement; run with --ignored and TREEPOOL_E20_OUT"]
-fn e20_creation_latency_pairs() {
-    use std::io::Write as _;
-    let Ok(out_path) = std::env::var("TREEPOOL_E20_OUT") else {
-        return;
-    };
-    let files: usize = std::env::var("TREEPOOL_E20_FILES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(2000);
-    let pairs: usize = std::env::var("TREEPOOL_E20_PAIRS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(6);
-    let mut out = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&out_path)
-        .unwrap();
-    if out.metadata().unwrap().len() == 0 {
-        writeln!(
-            out,
-            "pair,round,position,arm,files,ms,load1_before,settled,noisy"
-        )
-        .unwrap();
-    }
-    let arms = ["git", "clone-in-place", "clone-hidden"];
-    for pair in 0..pairs {
-        let Some(vol) = volume_or_skip("e20_creation_latency_pairs", 400) else {
-            return;
-        };
-        let extra: Vec<(String, Vec<u8>)> = (0..files)
-            .map(|i| {
-                (
-                    format!("tree/d{:02}/f{i:05}.txt", i % 40),
-                    noise(100 + i as u64, 1500 + (i % 7) * 300),
-                )
-            })
-            .collect();
-        let extra_ref: Vec<(&str, Vec<u8>)> =
-            extra.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
-        let fx = Fx::on(vol.mount_path(), &extra_ref);
-        // One round per image: the first order rotates every image and the
-        // second set of three images runs it backwards, so over six images
-        // every arm holds every position twice.
-        for round in 0..1 {
-            let mut order: Vec<&str> = (0..3).map(|k| arms[(pair + k) % 3]).collect();
-            if (pair / 3) % 2 == 1 {
-                order.reverse();
-            }
-            for (position, arm) in order.into_iter().enumerate() {
-                let name = format!("m-{pair}-{round}-{position}");
-                let path = fx.wt(&name);
-                let (load, settled) = settle_load();
-                let t = std::time::Instant::now();
-                match arm {
-                    "git" => {
-                        fx.g(
-                            &fx.main,
-                            &[
-                                "worktree",
-                                "add",
-                                "-q",
-                                "--detach",
-                                path.to_str().unwrap(),
-                                fx.commit.as_str(),
-                            ],
-                        );
-                    }
-                    other => {
-                        let mode = if other == "clone-hidden" {
-                            Publication::Hidden
-                        } else {
-                            Publication::InPlace
-                        };
-                        let b = fx.backend_with(mode);
-                        created(
-                            b.create(&fx.detached(&name), &CreateOptions::default())
-                                .unwrap(),
-                        );
-                    }
-                }
-                let ms = t.elapsed().as_secs_f64() * 1000.0;
-                writeln!(
-                    out,
-                    "{pair},{round},{position},{arm},{files},{ms:.1},{load:.2},{settled},{}",
-                    !settled
-                )
-                .unwrap();
-                out.flush().unwrap();
-                fx.g(
-                    &fx.main,
-                    &["worktree", "remove", "--force", path.to_str().unwrap()],
-                );
-            }
-        }
-    }
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! Crash recovery of creations and re-share batches (backlog item 1.11).
+//! Crash recovery of creations (backlog item 1.11), and a report of what a retired re-share left.
 //!
 //! [`CloneBackend::recover_repo`](crate::clone::backend::CloneBackend::recover_repo)
 //! settles what a dead process left in one repository. The file journal and the
@@ -17,10 +17,8 @@
 //!    reported.
 //! 2. **Nothing is deleted without proof.** What recovery deletes: scaffolding
 //!    named after the dead operation (its staging directory, its private index
-//!    file, its empty hidden-build directories); the kept original of a re-share
-//!    swap, only when it is byte-identical to the file at the path and no process
-//!    holds either; the operation's own record, only when the operation is
-//!    settled. Nothing else is ever unlinked: not an edit, not a staged change,
+//!    file, its empty hidden-build directories); the operation's own record, only
+//!    when the operation is settled. Nothing else is ever unlinked: not an edit, not a staged change,
 //!    not a half-written file, not Git's registration.
 //! 3. **Nothing is guessed from the journal alone.** A journal `Done` is a claim
 //!    the disk must back. The journal is annotated afterwards: every step recovery
@@ -52,19 +50,16 @@
 //! managed marker is written and the record removed, in creation's own order.
 //! A stale `index.lock` is **reported**, never removed: another Git may hold it.
 //!
-//! # A re-share batch
+//! # A leftover re-share record
 //!
-//! Re-share swaps a file with a verified clone and keeps the original at
-//! `<state>/swap/<op>/<i>`, where `i` is the file's place in the record. After a
-//! crash each file is in one of two states: untouched (or settled), or both
-//! copies on disk. Recovery settles a pair only when the two files are regular,
-//! equal in size and **byte-identical**, and a scan of every process's open files
-//! and writable mappings shows nobody holds either (a scan that could not see
-//! everything counts as held). It then removes the kept copy: whichever side it
-//! was, the file at the path is whole and the bytes exist nowhere else less. A
-//! pair that differs (an edit landed), is held, lost one side, or cannot be read
-//! is **kept as both copies and reported**. The record, and the view's `Pending`
-//! state, stay until every file is settled.
+//! The re-share lane was retired on 2026-12-09 (archive tag
+//! `archive/reshare-lane-2026-12-09`); it never ran in the product. A repository
+//! could still hold a `reshare` record and a kept original at
+//! `<state>/swap/<op>/<i>` only if someone ran the lane in an old build. Recovery
+//! **never settles one and never deletes a kept copy**: the file at the path and
+//! the kept original are both left on disk, and the files are **reported**
+//! (`BothCopies`). A record whose swap directory is empty or absent has nothing
+//! to keep and is closed. Reading the old record is all that remains of the lane.
 //!
 //! # Limits
 //!
@@ -85,13 +80,12 @@
 //! - Power-loss behaviour is the journal's ([`crate::clone::journal`]); recovery
 //!   adds no new durability claim. [unverified]: no test cuts power.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read};
+use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -105,7 +99,6 @@ use crate::clone::journal::{
     scan_op_records, state_dir, write_durable, FileJournal, OpRecord, RecordState,
 };
 use crate::clone::publish;
-use crate::clone::reshare::{FileId, HolderScan};
 use crate::git::{Git, Worktree};
 use crate::types::{BackendError, JournalEntry, JournalState, OpId, RecoveryReport};
 
@@ -113,7 +106,7 @@ use crate::types::{BackendError, JournalEntry, JournalState, OpId, RecoveryRepor
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// A creation was completed (published, marker written, record removed), or
-    /// a re-share batch was settled. The operation is over.
+    /// a leftover re-share record with nothing kept was closed. The operation is over.
     Finished,
     /// The operation had built nothing that still exists. Its scaffolding and
     /// record are gone and its steps are `Undone`.
@@ -147,8 +140,8 @@ pub enum Reason {
     IndexLocked,
     /// A directory is at our name but Git does not list it.
     Unregistered,
-    /// Re-share files with both copies kept (or entries recovery does not
-    /// understand), relative to the worktree.
+    /// Files a retired re-share left with both copies kept (or entries recovery
+    /// does not understand), relative to the worktree. Nothing was deleted.
     BothCopies(Vec<PathBuf>),
     /// The files to write would be transformed by configuration or attributes.
     Transformed,
@@ -209,9 +202,6 @@ pub fn unfinished_creations(common: &Path) -> Vec<Unfinished> {
 pub(crate) struct Env<'a> {
     pub git: &'a Git,
     pub common: &'a Path,
-    /// The policy of the re-share scan (the backend's configuration).
-    pub ignore_unreadable: bool,
-    pub scan: &'a dyn Fn(&HashSet<FileId>, bool) -> HolderScan,
 }
 
 // ---------------------------------------------------------------------------
@@ -523,7 +513,7 @@ pub(crate) fn run(env: &Env<'_>) -> Result<Recovered, BackendError> {
             Owner::Dead => match record {
                 RecordState::Unknown => Err(Stop::Report(Reason::UnreadableRecord)),
                 RecordState::Known(r) if r.kind == "create" => create_op(&rx, op, r, &steps),
-                RecordState::Known(r) => reshare_op(&rx, op, r, &steps),
+                RecordState::Known(r) => leftover_reshare_op(&rx, op, r, &steps),
             },
         };
         let action = match outcome {
@@ -858,39 +848,9 @@ fn safe_rel(p: &Path) -> bool {
     !p.as_os_str().is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
-fn file_id(m: &fs::Metadata) -> FileId {
-    (m.dev() as u32, m.ino())
-}
-
-fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
-    let (mut fa, mut fb) = (File::open(a)?, File::open(b)?);
-    let (mut ba, mut bb) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
-    loop {
-        let na = read_full(&mut fa, &mut ba)?;
-        let nb = read_full(&mut fb, &mut bb)?;
-        if na != nb || ba[..na] != bb[..nb] {
-            return Ok(false);
-        }
-        if na == 0 {
-            return Ok(true);
-        }
-    }
-}
-
-fn read_full(f: &mut File, buf: &mut [u8]) -> io::Result<usize> {
-    let mut n = 0;
-    while n < buf.len() {
-        match f.read(&mut buf[n..]) {
-            Ok(0) => break,
-            Ok(k) => n += k,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(n)
-}
-
-fn reshare_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Action> {
+/// A `reshare` record left by the retired re-share lane. Report-only: it never
+/// compares, swaps or deletes a kept copy. With nothing kept the record is closed.
+fn leftover_reshare_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Action> {
     let wt = rec.worktree.as_path();
     if !rec.files.iter().all(|f| safe_rel(f)) {
         // A record that names a path outside the worktree is not one we wrote.
@@ -900,102 +860,28 @@ fn reshare_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Act
         return Err(Stop::Pending(Pending::VolumeOffline));
     }
     let swap = state_dir(rx.env.common).join("swap").join(op.as_str());
-    let tmp_of = |i: usize| swap.join(i.to_string());
-
-    struct Pair {
-        i: usize,
-        tmp: PathBuf,
-        path: PathBuf,
-        tmp_meta: fs::Metadata,
-        path_meta: fs::Metadata,
-    }
+    // Everything in the swap directory is a kept copy or something recovery does
+    // not understand: both are named, neither is touched.
     let mut kept: BTreeSet<usize> = BTreeSet::new();
-    let mut pairs: Vec<Pair> = Vec::new();
-    for (i, rel) in rec.files.iter().enumerate() {
-        // A half-made temp copy: ours alone, in this operation's private
-        // directory, and a clone of bytes the file at the path has.
-        let stage = swap.join(format!("{i}.d"));
-        if lstat(&stage).is_ok_and(|m| m.is_dir()) {
-            fs::remove_dir_all(&stage).map_err(|e| io_fail("stage directory", &e))?;
-        }
-        let tmp = tmp_of(i);
-        let tmp_meta = match lstat(&tmp) {
-            // Untouched, or settled by the operation itself.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(_) => {
-                kept.insert(i);
-                continue;
-            }
-            Ok(m) => m,
-        };
-        let path = wt.join(rel);
-        let path_meta = match lstat(&path) {
-            Ok(m) => m,
-            Err(_) => {
-                // The path is gone: the kept copy may be the only one.
-                kept.insert(i);
-                continue;
-            }
-        };
-        if !tmp_meta.is_file() || !path_meta.is_file() || tmp_meta.len() != path_meta.len() {
-            kept.insert(i);
-            continue;
-        }
-        pairs.push(Pair {
-            i,
-            tmp,
-            path,
-            tmp_meta,
-            path_meta,
-        });
-    }
-    if !pairs.is_empty() {
-        let ids: HashSet<FileId> = pairs
-            .iter()
-            .flat_map(|p| [file_id(&p.tmp_meta), file_id(&p.path_meta)])
-            .collect();
-        let scan = (rx.env.scan)(&ids, rx.env.ignore_unreadable);
-        for p in pairs {
-            let held = scan.inconclusive()
-                || scan.held.contains(&file_id(&p.tmp_meta))
-                || scan.held.contains(&file_id(&p.path_meta));
-            let identical = !held && same_bytes(&p.tmp, &p.path).unwrap_or(false);
-            // Still the very file that was compared.
-            let unchanged = lstat(&p.tmp).is_ok_and(|m| {
-                (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec())
-                    == (
-                        p.tmp_meta.dev(),
-                        p.tmp_meta.ino(),
-                        p.tmp_meta.len(),
-                        p.tmp_meta.mtime(),
-                        p.tmp_meta.mtime_nsec(),
-                    )
-            });
-            let removed = identical
-                && unchanged
-                && match fs::remove_file(&p.tmp) {
-                    Ok(()) => true,
-                    Err(e) => e.kind() == io::ErrorKind::NotFound,
-                };
-            if !removed {
-                kept.insert(p.i);
-            }
-        }
-    }
-
-    // Anything else in the swap directory is not something we can read.
     let mut extra: Vec<PathBuf> = Vec::new();
-    if let Ok(rd) = fs::read_dir(&swap) {
-        for e in rd.flatten() {
-            let name = e.file_name();
-            let known = name
-                .to_str()
-                .and_then(|n| n.parse::<usize>().ok())
-                .is_some_and(|i| kept.contains(&i));
-            if !known {
-                extra.push(PathBuf::from("swap").join(name));
+    match fs::read_dir(&swap) {
+        Ok(rd) => {
+            for e in rd.flatten() {
+                let name = e.file_name();
+                match name
+                    .to_str()
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .filter(|&i| i < rec.files.len())
+                {
+                    Some(i) => {
+                        kept.insert(i);
+                    }
+                    None => extra.push(PathBuf::from("swap").join(name)),
+                }
             }
         }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_fail("swap directory", &e)),
     }
     if kept.is_empty() && extra.is_empty() {
         match fs::remove_dir(&swap) {
@@ -1007,6 +893,7 @@ fn reshare_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Act
         remove_record(rx.env.common, op)?;
         return Ok(Action::Finished);
     }
+    extra.sort();
     let mut named: Vec<PathBuf> = kept.iter().map(|&i| rec.files[i].clone()).collect();
     named.extend(extra);
     Err(Reason::BothCopies(named).into())
@@ -1102,37 +989,21 @@ mod tests {
 
     use super::*;
     use crate::backend::StorageBackend;
-    use crate::clone::backend::tests::{created, noise, raw, snapshot, Fx};
-    use crate::clone::backend::{
-        expectation_of, CloneBackend, CreateOptions, PathRepoResolver, Publication,
-    };
-    use crate::clone::idle::Idle;
+    use crate::clone::backend::tests::{created, raw, snapshot, Fx};
+    use crate::clone::backend::{CloneBackend, CreateOptions, PathRepoResolver, Publication};
     use crate::clone::journal::RecordState;
     use crate::clone::journal::{read_op_record, scan_op_records, state_dir, write_op_record};
-    use crate::clone::reshare::{Phase, ReshareConfig};
     use crate::types::{
-        CommitId, Coverage, CreateRequest, JournalState, PendingReason, RepoId, ReshareOutcome,
-        Target, ViewHandle,
+        CommitId, Coverage, CreateRequest, JournalState, PendingReason, RepoId, Target, ViewHandle,
     };
-    use std::collections::HashSet;
     use std::fs;
-    use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::ExitStatusExt;
     use std::process::Command;
     use std::sync::Arc;
-    use std::time::Duration;
 
     const CHILD_ENV: &str = "TREEPOOL_S8_CHILD";
     const A: &str = "src/a.txt";
     const B: &str = "src/b.txt";
-
-    fn fast() -> ReshareConfig {
-        ReshareConfig {
-            settle: Duration::ZERO,
-            grace: Duration::from_millis(40),
-            ignore_unreadable: true,
-        }
-    }
 
     /// The fixture seen from any process: paths only.
     struct Ctx {
@@ -1167,8 +1038,6 @@ mod tests {
             CloneBackend::new(Arc::new(PathRepoResolver::with_git(self.git())))
                 .with_git(self.git())
                 .with_publication(mode)
-                .with_reshare_config(fast())
-                .with_idle_check(Arc::new(|_: &Path, _: Duration| Idle::Yes))
         }
 
         fn repo(&self) -> RepoId {
@@ -1303,58 +1172,6 @@ mod tests {
                     _ => b.set_done_hook(Box::new(move |s| at(s))),
                 }
                 let _ = b.create(&req, &CreateOptions::default());
-                std::process::exit(3);
-            }
-            "reshare" => {
-                // `point` is `phase:index`, `scan2` or `end`.
-                let (point, name) = (p[2].to_owned(), p[3]);
-                let rels: Vec<PathBuf> = p[4].split(',').map(PathBuf::from).collect();
-                let view = ViewHandle {
-                    backend: ctx.backend(Publication::InPlace).id(),
-                    repo: ctx.repo(),
-                    path: ctx.wt(name),
-                };
-                let items: Vec<(PathBuf, crate::types::Expectation)> = rels
-                    .iter()
-                    .map(|r| {
-                        let m = fs::symlink_metadata(view.path.join(r)).unwrap();
-                        (r.clone(), expectation_of(&m))
-                    })
-                    .collect();
-                let b = ctx.backend(Publication::InPlace);
-                let (kind, idx) = point.split_once(':').unwrap_or((point.as_str(), "0"));
-                let (kind, idx) = (kind.to_owned(), idx.parse::<usize>().unwrap());
-                match kind.as_str() {
-                    "scan2" => {
-                        let calls = std::sync::atomic::AtomicUsize::new(0);
-                        b.set_scan_override(Box::new(move |_, ignore| {
-                            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
-                                die();
-                            }
-                            crate::clone::reshare::scan_holders(&HashSet::new(), ignore)
-                        }));
-                    }
-                    "end" => b.set_done_hook(Box::new(|s| {
-                        if s == "reshare-end" {
-                            die();
-                        }
-                    })),
-                    _ => {
-                        let want = match kind.as_str() {
-                            "before-swap" => Phase::BeforeSwap,
-                            "after-rename" => Phase::AfterRename,
-                            "after-swap" => Phase::AfterSwap,
-                            _ => Phase::BeforeUnlink,
-                        };
-                        let target = rels[idx].clone();
-                        b.set_reshare_hook(Box::new(move |phase, rel| {
-                            if phase == want && rel == target {
-                                die();
-                            }
-                        }));
-                    }
-                }
-                let _ = b.reshare_many(&view, &items);
                 std::process::exit(3);
             }
             other => panic!("unknown child kind {other}"),
@@ -2336,206 +2153,74 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Re-share batches: each file untouched or both copies on disk
+    // A leftover re-share record (the lane is retired): reported, never settled
     // -----------------------------------------------------------------------
 
     struct Batch {
         fx: Fx,
         ctx: Ctx,
-        originals: Vec<(String, Vec<u8>)>,
     }
 
-    /// A view with private duplicates of `A` and `B` (same bytes, new files).
+    /// A repository with one view and no operation running.
     fn batch(label: &str) -> Batch {
         let fx = Fx::new(label);
         let ctx = Ctx::of(&fx);
         let b = ctx.backend(Publication::InPlace);
         created(b.create(&ctx.req("v"), &CreateOptions::default()).unwrap());
-        let mut originals = Vec::new();
-        for rel in [A, B] {
-            let p = ctx.wt("v").join(rel);
-            let bytes = fs::read(&p).unwrap();
-            fs::remove_file(&p).unwrap();
-            fs::write(&p, &bytes).unwrap();
-            originals.push((rel.to_owned(), bytes));
-        }
-        Batch { fx, ctx, originals }
+        Batch { fx, ctx }
     }
 
     impl Batch {
-        fn kill_at(&self, point: &str) -> OpId {
-            killed(format!(
-                "{};reshare;{point};v;{A},{B}",
-                self.ctx.root.display()
-            ));
-            let b = self.ctx.backend(Publication::InPlace);
-            last_op(&self.ctx, &b)
-        }
-
         fn swap_dir(&self, op: &OpId) -> PathBuf {
             self.ctx.common().join("tadpole/swap").join(op.as_str())
         }
 
-        fn path(&self, rel: &str) -> PathBuf {
-            self.ctx.wt("v").join(rel)
-        }
-
-        fn original(&self, rel: &str) -> &[u8] {
-            &self.originals.iter().find(|(r, _)| r == rel).unwrap().1
-        }
-
-        /// Every file is a whole copy of what it was, wherever the copies are.
-        fn assert_no_byte_lost(&self, op: &OpId, tag: &str) {
-            for (i, (rel, bytes)) in self.originals.iter().enumerate() {
-                assert_eq!(&fs::read(self.path(rel)).unwrap(), bytes, "{tag}: {rel}");
-                let tmp = self.swap_dir(op).join(i.to_string());
-                if let Ok(kept) = fs::read(&tmp) {
-                    assert_eq!(&kept, bytes, "{tag}: kept copy of {rel}");
-                }
-            }
+        /// A `reshare` record of a dead process, as an old build would have left it.
+        fn leftover(&self, serial: u32, files: &[&str]) -> OpId {
+            let op = OpId::new(format!("{:x}-{serial}-1", std::process::id()));
+            let wt = self.ctx.wt("v");
+            let rels: Vec<&Path> = files.iter().map(Path::new).collect();
+            write_op_record(&self.ctx.common(), &op, &wt, &wt, "reshare", &rels).unwrap();
+            op
         }
     }
 
     #[test]
-    fn a_reshare_batch_killed_at_each_step_recovers_twice_with_no_byte_lost() {
-        let points = [
-            "before-swap:0",
-            "after-rename:0",
-            "after-swap:0",
-            "after-swap:1",
-            "scan2",
-            "before-unlink:0",
-            "end",
-        ];
-        for point in points {
-            let s = batch("s8-reshare");
-            let b = s.ctx.backend(Publication::InPlace);
-            let op = s.kill_at(point);
-            // What the dead process left: never less than one whole copy.
-            s.assert_no_byte_lost(&op, point);
-            let had_swap_dir = s.swap_dir(&op).exists();
-
-            let r1 = b.recover_repo(&s.ctx.repo()).unwrap();
-            let r2 = b.recover_repo(&s.ctx.repo()).unwrap();
-            assert_eq!(r1.report, r2.report, "{point}");
-            assert!(r2.handled.is_empty(), "{point}: {:?}", r2.handled);
-            // Identical copies and nobody holding either: settled.
-            assert!(r1.report.completed.contains(&op), "{point}: {r1:?}");
-            assert!(r1.report.needs_attention.is_empty(), "{point}: {r1:?}");
-            assert_eq!(
-                r1.handled,
-                vec![Handled {
-                    op_id: op.clone(),
-                    action: Action::Finished
-                }],
-                "{point}"
-            );
-            s.assert_no_byte_lost(&op, point);
-            assert!(!s.swap_dir(&op).exists(), "{point}: swap directory");
-            assert_eq!(s.ctx.records(), Vec::<String>::new(), "{point}");
-            assert_eq!(
-                last_entry(&s.ctx, &op),
-                ("verify".to_owned(), JournalState::Done),
-                "{point}"
-            );
-            // The view is whole and Git sees no change.
-            assert_eq!(
-                s.ctx.g(&s.ctx.wt("v"), &["status", "--porcelain=v1"]),
-                "",
-                "{point}"
-            );
-            assert_eq!(
-                b.inspect(&s.ctx.view("v")).unwrap().coverage,
-                Coverage::Managed,
-                "{point}"
-            );
-            let _ = had_swap_dir;
-        }
-    }
-
-    #[test]
-    fn an_edit_in_a_swapped_file_keeps_both_copies_and_the_rest_settle() {
-        let s = batch("s8-reshare-edit");
-        let b = s.ctx.backend(Publication::InPlace);
-        let op = s.kill_at("after-swap:1");
-        let edit = b"the editor wrote this after the swap\n";
-        save_atomically(&s.path(A), edit);
-        for _ in 0..2 {
-            let r = b.recover_repo(&s.ctx.repo()).unwrap();
-            assert_eq!(
-                reported(&r, &op),
-                Reason::BothCopies(vec![PathBuf::from(A)]),
-                "{r:?}"
-            );
-            assert_eq!(r.report.needs_attention, vec![op.clone()]);
-            assert_eq!(fs::read(s.path(A)).unwrap(), edit, "the edit");
-            assert_eq!(
-                fs::read(s.swap_dir(&op).join("0")).unwrap(),
-                s.original(A),
-                "the original kept beside it"
-            );
-            assert!(
-                !s.swap_dir(&op).join("1").exists(),
-                "the other file settled"
-            );
-            assert_eq!(fs::read(s.path(B)).unwrap(), s.original(B));
-            assert_eq!(s.ctx.records(), vec![op.to_string()], "record kept");
-        }
-    }
-
-    #[test]
-    fn a_removed_file_keeps_the_kept_original() {
-        let s = batch("s8-reshare-removed");
-        let b = s.ctx.backend(Publication::InPlace);
-        let op = s.kill_at("after-swap:1");
-        fs::remove_file(s.path(A)).unwrap();
-        let r = b.recover_repo(&s.ctx.repo()).unwrap();
-        assert_eq!(
-            reported(&r, &op),
-            Reason::BothCopies(vec![PathBuf::from(A)])
+    fn a_leftover_reshare_record_with_kept_copies_is_reported_and_nothing_is_deleted() {
+        let s = batch("s8-reshare-kept");
+        let (kept_a, kept_b) = (
+            b"kept original of a".to_vec(),
+            b"kept original of b".to_vec(),
         );
-        assert_eq!(fs::read(s.swap_dir(&op).join("0")).unwrap(), s.original(A));
-        assert!(!s.path(A).exists(), "nothing resurrected over a removal");
-    }
-
-    #[test]
-    fn a_file_somebody_holds_open_is_never_unlinked_by_recovery() {
-        // What the scan says, and whether the policy lets a refusal to look count
-        // as "not ours".
-        for (scan, blocked) in [
-            ("held", true),
-            ("broken", true),
-            ("unreadable, strict", true),
-            ("unreadable, lenient", false),
-        ] {
-            let s = batch("s8-reshare-held");
-            let strict = scan.ends_with("strict");
-            let b = s.ctx.backend(Publication::InPlace);
-            let op = s.kill_at("after-swap:1");
-            let which = scan.to_owned();
-            b.set_scan_override(Box::new(move |ids, _| crate::clone::reshare::HolderScan {
-                held: if which == "held" {
-                    ids.clone()
-                } else {
-                    HashSet::new()
-                },
-                broken: which == "broken",
-                unreadable: usize::from(which.starts_with("unreadable")),
-                ignore_unreadable: !strict,
-            }));
+        let op = s.leftover(1, &[A, B]);
+        let swap = s.swap_dir(&op);
+        fs::create_dir_all(swap.join("1.d")).unwrap();
+        fs::write(swap.join("0"), &kept_a).unwrap();
+        fs::write(swap.join("1"), &kept_b).unwrap();
+        fs::write(swap.join("1.d/half-made"), b"half made").unwrap();
+        let on_disk = fs::read(s.ctx.wt("v").join(A)).unwrap();
+        let b = s.ctx.backend(Publication::InPlace);
+        for round in 0..2 {
             let r = b.recover_repo(&s.ctx.repo()).unwrap();
-            if !blocked {
-                assert!(r.report.completed.contains(&op), "{scan}: {r:?}");
-                assert!(r.report.needs_attention.is_empty(), "{scan}: {r:?}");
-                continue;
-            }
             assert_eq!(
                 reported(&r, &op),
-                Reason::BothCopies(vec![PathBuf::from(A), PathBuf::from(B)]),
-                "{scan}"
+                Reason::BothCopies(vec![
+                    PathBuf::from(A),
+                    PathBuf::from(B),
+                    PathBuf::from("swap/1.d")
+                ]),
+                "round {round}"
             );
-            s.assert_no_byte_lost(&op, scan);
-            assert!(s.swap_dir(&op).join("0").exists() && s.swap_dir(&op).join("1").exists());
+            assert!(r.report.needs_attention.contains(&op), "{r:?}");
+            assert_eq!(fs::read(swap.join("0")).unwrap(), kept_a);
+            assert_eq!(fs::read(swap.join("1")).unwrap(), kept_b);
+            assert_eq!(fs::read(swap.join("1.d/half-made")).unwrap(), b"half made");
+            assert_eq!(fs::read(s.ctx.wt("v").join(A)).unwrap(), on_disk);
+            assert_eq!(
+                s.ctx.records().len(),
+                1,
+                "the record stays until a person settles it"
+            );
         }
     }
 
@@ -2625,34 +2310,19 @@ mod tests {
     fn a_reshare_that_never_swapped_anything_recovers_to_a_closed_record() {
         let s = batch("s8-reshare-noop");
         let b = s.ctx.backend(Publication::InPlace);
-        let id = format!("{:x}-1-2", std::process::id());
-        let op = OpId::new(&id);
-        let wt = s.ctx.wt("v");
-        write_op_record(&s.ctx.common(), &op, &wt, &wt, "reshare", &[]).unwrap();
+        let op = s.leftover(2, &[]);
         let r = b.recover_repo(&s.ctx.repo()).unwrap();
         assert!(r.report.completed.contains(&op), "{r:?}");
         assert_eq!(r.handled.len(), 1, "{r:?}");
         assert_eq!(s.ctx.records(), Vec::<String>::new());
-        assert!(matches!(
-            b.reshare(
-                &crate::types::Candidate {
-                    view: s.ctx.view("v"),
-                    rel_path: PathBuf::from(A),
-                    observed: expectation_of(&fs::symlink_metadata(s.path(A)).unwrap()),
-                },
-                &expectation_of(&fs::symlink_metadata(s.path(A)).unwrap()),
-            )
-            .unwrap(),
-            ReshareOutcome::Shared { .. }
-        ));
     }
 
     #[test]
     fn records_name_what_they_work_on() {
-        // The recovery below relies on the op record listing the batch's files,
-        // in order, so file `i` is `swap/<op>/<i>`.
+        // A leftover record lists the batch's files in order, so file `i` is
+        // `swap/<op>/<i>`; recovery names files by that rule.
         let s = batch("s8-record-files");
-        let op = s.kill_at("after-swap:1");
+        let op = s.leftover(3, &[A, B]);
         let scan = scan_op_records(&s.ctx.common());
         let (id, rec) = &scan.records[0];
         assert_eq!(id, &op);
@@ -2665,7 +2335,5 @@ mod tests {
             RecordState::Known(rec.clone())
         );
         let _ = s.fx;
-        let _ = noise(1, 1);
-        let _ = MetadataExt::ino(&fs::metadata(&s.ctx.main).unwrap());
     }
 }
