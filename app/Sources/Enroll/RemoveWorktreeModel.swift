@@ -63,7 +63,9 @@ public struct RemovalReview: Equatable, Sendable {
         guard let idleMinutes, idleMinutes >= 1 else {
             return head + ", but how long it has been idle was not measured. Remove it?"
         }
-        return head + " and has been idle for \(idleText(minutes: idleMinutes)). Remove it?"
+        // The number is how long Tadpole saw no activity. It may not have been watching all that time,
+        // so it does not claim the worktree was idle (issue #526 F10).
+        return head + ", and Tadpole has seen no activity in it for \(idleText(minutes: idleMinutes)). Remove it?"
     }
 
     static func idleText(minutes: Int) -> String {
@@ -83,7 +85,12 @@ public struct RemovalReview: Equatable, Sendable {
         count(d.stagedFiles, "staged files")
         count(d.unstagedFiles, "changed files not staged")
         count(d.untrackedFiles, "untracked files")
-        count(d.ignoredFiles, "ignored files")
+        // The service counts an ignored folder as one entry (#538 item 2).
+        if let n = d.ignoredFiles {
+            if n > 0 { risk.append("\(n) ignored item\(n == 1 ? "" : "s") (a folder counts as one)") }
+        } else {
+            risk.append("ignored items: not known")
+        }
         if let n = p.commitsAtRisk {
             if n > 0 { risk.append("\(n) commit\(n == 1 ? "" : "s") only in this worktree's branch") }
         } else {

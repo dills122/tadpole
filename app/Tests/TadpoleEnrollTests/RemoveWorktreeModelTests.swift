@@ -89,9 +89,27 @@ final class RemoveWorktreeModelTests: XCTestCase {
         await m.open(worktreeId: "wt_feat01")
         guard case .reviewing(let r) = m.phase else { return XCTFail() }
         XCTAssertEqual(r.atRisk, [
-            "staged files: not known", "2 changed files not staged", "ignored files: not known",
+            // Approved wording change (#538 item 2): the service counts an ignored folder as one entry.
+            "staged files: not known", "2 changed files not staged", "ignored items: not known",
             "commits only in this worktree's branch: could not be checked",
         ])
+    }
+
+    // #538 item 2: the service counts an ignored folder as one entry, so the words say "items".
+    func testIgnoredEntriesAreCalledItemsAndAFolderCountsAsOne() async throws {
+        for (n, words) in [(3, "3 ignored items (a folder counts as one)"), (1, "1 ignored item (a folder counts as one)")] {
+            let fake = FakeRemoval()
+            fake.preview = { r in
+                var p = r["preview"] as! [String: Any]
+                p["local_data"] = ["staged_files": 0, "unstaged_files": 0, "untracked_files": 0, "ignored_files": n]
+                r["preview"] = p
+            }
+            let m = RemoveWorktreeModel(performer: fake)
+            await m.open(worktreeId: "wt_feat01")
+            guard case .reviewing(let r) = m.phase else { return XCTFail() }
+            XCTAssertTrue(r.atRisk.contains(words), "\(r.atRisk)")
+            XCTAssertFalse(r.atRisk.contains { $0.contains("ignored files") })
+        }
     }
 
     func testAtRiskWorkIsListed() async throws {
@@ -289,7 +307,8 @@ final class RemoveWorktreeLenientNoteTests: XCTestCase {
         let r = try XCTUnwrap(review(m))
         XCTAssertEqual(
             r.processNote,
-            "Tadpole could not check some system processes. This worktree is clean and has been idle for 12 minutes. Remove it?")
+            // Wording change (#526 F10): the number is how long Tadpole saw no activity, not proven idleness.
+            "Tadpole could not check some system processes. This worktree is clean, and Tadpole has seen no activity in it for 12 minutes. Remove it?")
         XCTAssertTrue(r.canConfirm)
         XCTAssertEqual(fake.dryRuns, [true], "opening only previews")
     }
