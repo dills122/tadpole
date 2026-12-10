@@ -2,6 +2,8 @@
 
 Measured 2026-12-07 on the worker machine (Apple Silicon, macOS, `nice -n 10`), one test per process, one at a time, `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` as in CI, commit `54ae7fe`. Seconds are wall time of that process, including its start-up and any disk-image setup, so they add up to more than a parallel `cargo test` run. Cut ignored tests (run by hand) are listed as `ignored`. See [CI pipeline](ci.md#test-tiers-ci-5-2026-12-07) for how the tiers are used. Generated: do not edit by hand.
 
+> **Removed 2026-12-09.** The re-share tests (`clone::reshare::tests::*`, the re-share recovery tests), the conformance `s2_idle_disk` and `mmap` suites, the ignored benchmarks and the npm `verify_tree` tests named below no longer exist; the code is kept at annotated tags ([what and how to restore](archived/core-retirements-2026-12-09.md)). The numbers are a dated measurement and are unchanged.
+
 
 ## cli bin:treepool
 

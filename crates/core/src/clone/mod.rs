@@ -10,4 +10,3 @@ pub mod probe;
 pub mod publish;
 pub mod recovery;
 pub mod removals;
-pub mod reshare;

@@ -10,20 +10,18 @@
 //! Set `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1` to make a missing image a failure.
 
 use std::fs;
-use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 
 use tadpole_conformance::clone_arm::{CloneArm, Decided};
 use tadpole_conformance::fixtures::{Fixture, FixtureKind, FixtureOptions, Scale, ScratchDir};
 use tadpole_conformance::parity::{run_parity, ParityCase};
-use tadpole_conformance::physical::{volume_block_size, IsolatedVolume};
+use tadpole_conformance::physical::volume_block_size;
 use tadpole_conformance::runner::{run_trace, Side, StepOutcome, Trace};
 use tadpole_core::backend::backend_contract::{self, ContractFixture, ContractOptions};
-use tadpole_core::backend::StorageBackend;
 use tadpole_core::clone::backend::{CloneBackend, PathRepoResolver};
 use tadpole_core::git::Git;
-use tadpole_core::types::{CommitId, CreateRequest, RepoId, ReshareOutcome, Target};
+use tadpole_core::types::{CommitId, RepoId};
 
 // ---------------------------------------------------------------------------
 // S1 and S2, the scenario runner on the clone arm
@@ -445,105 +443,5 @@ fn clone_backend_passes_backend_contract_with_real_backend_options() {
             worktrees: root.join("wts"),
         },
         &ContractOptions::real_backend(),
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Real sharing on an isolated volume
-// ---------------------------------------------------------------------------
-
-const MIB: u64 = 1024 * 1024;
-
-fn large_assets_on(vol: &IsolatedVolume) -> Fixture {
-    Fixture::try_build(
-        FixtureKind::LargeAssets,
-        &vol.mount_path().join("fx"),
-        FixtureOptions {
-            scale: Scale::Standard,
-            ..FixtureOptions::default()
-        },
-    )
-    .expect("fixture on the isolated volume")
-}
-
-fn new_branch(fx: &Fixture, to: PathBuf, branch: &str) -> CreateRequest {
-    CreateRequest {
-        repo: RepoId::new(fx.root.to_string_lossy()),
-        worktree_path: to,
-        target: Target::NewBranch {
-            name: branch.into(),
-            at: CommitId::new(fx.head.clone()),
-        },
-    }
-}
-
-/// S2 idle-disk return (docs/use-cases.md: "Disk returns toward baseline after
-/// idle"). Needs re-share, item 1.10, which is not merged: `reshare` declines
-/// with `SkipReason::Unsupported`. Until then this is ignored with that reason;
-/// it must not pass without 1.10. Run it with
-/// `cargo test -p tadpole-conformance --test parity -- --ignored s2_disk`.
-///
-/// Target fixed before any run: after four 8 MiB files are rewritten and
-/// restored (private copies, about 32 MiB), re-sharing every candidate brings
-/// the volume's free space back within 2 MiB of the post-creation baseline.
-#[test]
-#[ignore = "needs re-share (item 1.10, not merged): CloneBackend::reshare declines with SkipReason::Unsupported, so disk cannot return toward baseline"]
-fn s2_disk_returns_toward_baseline_after_idle_reshare() {
-    let name = "s2_disk_returns_toward_baseline_after_idle_reshare";
-    let Some(vol) = IsolatedVolume::create_or_skip(name, 1024) else {
-        return;
-    };
-    let fx = large_assets_on(&vol);
-    let arm = CloneArm::new();
-    let wt = vol.mount_path().join("s2");
-    let view = backend_contract::expect_created(
-        arm.backend()
-            .create_view(&new_branch(&fx, wt.clone(), "s2"))
-            .expect("clone worktree"),
-        "clone worktree",
-    );
-    let baseline = vol.free_bytes().unwrap();
-
-    // S2: edit, save again by atomic rename (new bytes), restore from the index.
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .current_dir(&wt)
-            .args(args)
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", vol.mount_path().join("fx/home"))
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .output()
-            .expect("spawn git");
-        assert!(out.status.success(), "git {args:?} failed");
-    };
-    for i in 0..4u8 {
-        let rel = format!("assets/a{i:02}.bin");
-        let tmp = wt.join(format!("assets/.a{i:02}.save"));
-        fs::write(&tmp, vec![0xA5 ^ i; 8 * MIB as usize]).unwrap();
-        fs::rename(&tmp, wt.join(&rel)).unwrap();
-        git(&["restore", &rel]);
-    }
-    let after_work = baseline - vol.free_bytes().unwrap();
-    assert!(
-        after_work >= 28 * MIB,
-        "the rewrites must show up as private disk use, saw {after_work}"
-    );
-
-    // Idle: re-share every candidate.
-    let mut shared = 0u64;
-    for c in arm.reshare_candidates(&view).expect("candidates") {
-        if let ReshareOutcome::Shared { bytes } = arm.reshare(&c, &c.observed).expect("reshare") {
-            shared += bytes;
-        }
-    }
-    let after_idle = baseline as i64 - vol.free_bytes().unwrap() as i64;
-    eprintln!(
-        "S2 idle: private use after work {after_work} B, re-shared {shared} B, delta from baseline after idle {after_idle} B"
-    );
-    assert!(
-        after_idle <= (2 * MIB) as i64,
-        "disk did not return toward baseline: {after_idle} B above it"
     );
 }

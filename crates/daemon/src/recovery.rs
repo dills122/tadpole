@@ -3,7 +3,7 @@
 //! When `tadpoled` starts it must find nothing half-done from the last run. The shim
 //! creates worktrees through the clone backend, and a kill (crash, `SIGKILL`, a reboot) can
 //! land at any step. The backend already knows how to settle one repository's interrupted
-//! creations and re-share batches from its file journal and the disk
+//! creations from its file journal and the disk
 //! ([`CloneBackend::recover_repo`], item 1.11). This module is the daemon's half: it
 //! decides **which repositories** to settle, calls the backend for each, and says what
 //! happened. It never decides what is safe to delete: that rule belongs to the backend
@@ -40,7 +40,9 @@
 //! - Mirroring operation ids into the registry journal (`Registry::append_journal`) is not
 //!   done: the file journal stays the authority for shim operations.
 //! - Adoption has nothing to replay: while re-share is off it only reports (item 2.7r).
-//! - Nothing here is told about re-share batches directly; the backend settles any it finds.
+//! - The re-share lane is retired (archive tag `archive/reshare-lane-2026-12-09`). Nothing here
+//!   is told about re-share records; the backend only reports an old one it finds, and never
+//!   deletes the kept copy.
 
 // Only `at_startup` is called from `main.rs`; the rest is for tests.
 #![allow(dead_code)]

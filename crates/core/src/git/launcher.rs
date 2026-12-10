@@ -320,27 +320,4 @@ mod tests {
         assert!(same_version(launcher, got), "{} vs launcher", got.display());
         assert_eq!(spawn_path(Path::new("/opt/x/git")), Path::new("/opt/x/git"));
     }
-
-    /// Per-call cost of the launcher and the resolved binary. Records only.
-    /// `cargo test -p tadpole-core --lib launcher::tests::bench -- --ignored --nocapture`
-    #[test]
-    #[ignore = "microbenchmark: records per-call time, asserts nothing"]
-    fn bench_per_call_launcher_vs_resolved() {
-        let launcher = Path::new(DEFAULT_GIT_PROGRAM);
-        let resolved = resolve_unverified(launcher);
-        let calls = 15;
-        for (label, p) in [("launcher", launcher), ("resolved", resolved.as_path())] {
-            let start = std::time::Instant::now();
-            for _ in 0..calls {
-                let ok = Command::new(p)
-                    .arg("--version")
-                    .stdout(Stdio::null())
-                    .status()
-                    .unwrap();
-                assert!(ok.success());
-            }
-            let ms = start.elapsed().as_secs_f64() * 1000.0 / f64::from(calls);
-            eprintln!("{label}: {} {ms:.1} ms/call", p.display());
-        }
-    }
 }

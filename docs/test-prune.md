@@ -2,6 +2,8 @@
 
 Owner order, verbatim: "Stop doing tests on random strings that are flakey tests, remove any test that doesnt provide value."
 
+> **Removed 2026-12-09.** The re-share tests (`clone::reshare::tests::*`, the re-share recovery tests), the conformance `s2_idle_disk` and `mmap` suites, the ignored benchmarks and the npm `verify_tree` tests named below no longer exist; the code is kept at annotated tags ([what and how to restore](archived/core-retirements-2026-12-09.md)). The numbers are a dated measurement and are unchanged.
+
 Source tree: `main` at `58242bde` (sections 1 to 6; section 7 was added on `c7e75cd`, 2026-12-09). Follows [ci-flake-audit.md](ci-flake-audit.md) (#459) and the follow-ups in #465. This file is the record of what was deleted, what was made deterministic, and what was kept on purpose.
 
 ## What counts as no value

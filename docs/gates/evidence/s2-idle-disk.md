@@ -2,6 +2,8 @@
 
 2026-12-06 · worker for backlog v2 item 1.7b · reported separately from Gate 1 (owner decision 2 of 2026-12-06 [S87]: Gate 1 is creation-only with re-share off; S2's idle-disk return is reported separately). Code: [`crates/conformance/tests/s2_idle_disk.rs`](../../../crates/conformance/tests/s2_idle_disk.rs). Raw data: [`docs/gates/data/s2-idle-disk/`](../data/s2-idle-disk/). Synthetic files only; no private repository was touched.
 
+> **Harness archived 2026-12-09.** The `s2_idle_disk` suite and the re-share engine it exercised were removed; they are kept at the tag `archive/reshare-lane-2026-12-09` ([archived](../../archived/core-retirements-2026-12-09.md)). The numbers and raw data are unchanged.
+
 **No pass line is implied by anything in this file.** The use case ("Disk returns toward baseline after idle", `docs/use-cases.md` S2) is reported as measured.
 
 ## Result in one paragraph

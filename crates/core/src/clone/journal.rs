@@ -490,11 +490,6 @@ fn scan_ops_dir(dir: &Path) -> OpScan {
     scan
 }
 
-/// Canonical worktree paths of operations that have not finished.
-pub(crate) fn in_progress_paths(common: &Path) -> HashSet<PathBuf> {
-    scan_op_records(common).busy_paths()
-}
-
 /// Steps after which an operation is over. Any other step ending in `Done`
 /// has a next step that has not been announced.
 const TERMINAL_STEPS: [&str; 3] = ["finish", "release", "verify"];

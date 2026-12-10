@@ -3,9 +3,10 @@
 //! New worktrees share storage with an existing checkout of the same
 //! repository by APFS clones. Git still owns registration, refs and the index.
 //! This module implements `probe`, `create_view`, `inspect` and `release`.
-//! `reshare_candidates`, `estimate_reclaim` and `reshare` are real: `reshare`
-//! checks its expectation and then runs the re-share engine (`reshare_many`,
-//! item 1.10); no shipped program calls it yet. The trait's `recover` only
+//! `reshare_candidates` and `estimate_reclaim` are real. `reshare` is retired
+//! (2026-12-09, archive tag `archive/reshare-lane-2026-12-09`): the trait method
+//! stays because the trait is frozen, and it always answers `Skipped` with
+//! `Unsupported` after checking that the view is ours. The trait's `recover` only
 //! reports from the journal. Acting on an
 //! interrupted operation is [`CloneBackend::recover_repo`] (item 1.11).
 //!
@@ -94,13 +95,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::backend::{JournalReader, StorageBackend};
-use crate::clone::eligibility::{
-    self, decide, gather_facts, AddFlags, CloneEntry, Decision, FileMode,
-};
+use crate::clone::eligibility::{decide, gather_facts, AddFlags, CloneEntry, Decision, FileMode};
 use crate::clone::journal::{
-    classify, ensure_state_dirs, in_progress_paths, new_op_id, op_record, read_failure_cause,
-    remove_op_record, scan_op_records, state_dir, write_durable, write_failure_cause,
-    write_op_record, OpScan, RecordState,
+    classify, ensure_state_dirs, new_op_id, read_failure_cause, remove_op_record, scan_op_records,
+    state_dir, write_durable, write_failure_cause, write_op_record, OpScan, RecordState,
 };
 use crate::clone::post_checkout;
 use crate::clone::primitive::{
@@ -110,7 +108,6 @@ use crate::clone::probe;
 pub use crate::clone::publish::Publication;
 use crate::clone::publish::{self, Layout};
 use crate::clone::recovery;
-use crate::clone::reshare::{self, IdleCheck, ReshareConfig};
 use crate::git::{Git, GitError, Worktree};
 pub use crate::types::CreateOutcome;
 use crate::types::{
@@ -211,13 +208,7 @@ pub struct CreateOptions {
 pub struct CloneBackend {
     resolver: Arc<dyn RepoResolver>,
     git: Git,
-    reshare_cfg: ReshareConfig,
-    idle: IdleCheck,
     publication: Publication,
-    #[cfg(test)]
-    reshare_hook: std::sync::Mutex<Option<ReshareHook>>,
-    #[cfg(test)]
-    scan_override: std::sync::Mutex<Option<ScanOverride>>,
     #[cfg(test)]
     step_hook: std::sync::Mutex<Option<StepHook>>,
     #[cfg(test)]
@@ -229,26 +220,13 @@ pub struct CloneBackend {
 #[cfg(test)]
 type StepHook = Box<dyn Fn(&str) + Send + Sync>;
 
-#[cfg(test)]
-type ScanOverride =
-    Box<dyn Fn(&HashSet<reshare::FileId>, bool) -> reshare::HolderScan + Send + Sync>;
-
-#[cfg(test)]
-type ReshareHook = Box<dyn Fn(reshare::Phase, &Path) + Send + Sync>;
-
 impl CloneBackend {
     /// A backend using `/usr/bin/git`. See [`CloneBackend::with_git`].
     pub fn new(resolver: Arc<dyn RepoResolver>) -> Self {
         Self {
             resolver,
             git: Git::new(),
-            reshare_cfg: ReshareConfig::default(),
-            idle: reshare::strict_idle(),
             publication: Publication::default(),
-            #[cfg(test)]
-            reshare_hook: std::sync::Mutex::new(None),
-            #[cfg(test)]
-            scan_override: std::sync::Mutex::new(None),
             #[cfg(test)]
             step_hook: std::sync::Mutex::new(None),
             #[cfg(test)]
@@ -271,32 +249,6 @@ impl CloneBackend {
         self
     }
 
-    /// Settle and grace periods for re-sharing. See [`ReshareConfig`].
-    #[must_use]
-    pub fn with_reshare_config(mut self, cfg: ReshareConfig) -> Self {
-        self.reshare_cfg = cfg;
-        self
-    }
-
-    /// Replaces the idle check that gates re-sharing. The default is the
-    /// strict detector (`idle::is_idle`): anything it cannot read is `Unknown`
-    /// and nothing is touched.
-    #[must_use]
-    pub fn with_idle_check(mut self, idle: IdleCheck) -> Self {
-        self.idle = idle;
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_scan_override(&self, f: ScanOverride) {
-        *self.scan_override.lock().unwrap() = Some(f);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_reshare_hook(&self, hook: ReshareHook) {
-        *self.reshare_hook.lock().unwrap() = Some(hook);
-    }
-
     /// The journal of `repo`. Pass it to [`StorageBackend::recover`].
     pub fn journal(&self, repo: &RepoId) -> Result<FileJournal, BackendError> {
         let common = self.resolver.common_dir(repo)?;
@@ -315,20 +267,9 @@ impl CloneBackend {
     /// and the daemon at restart) calls this.
     pub fn recover_repo(&self, repo: &RepoId) -> Result<recovery::Recovered, BackendError> {
         let common = self.resolver.common_dir(repo)?;
-        #[cfg(test)]
-        let scan_guard = self.scan_override.lock().unwrap();
-        let scan = |ids: &HashSet<reshare::FileId>, ignore: bool| {
-            #[cfg(test)]
-            if let Some(f) = scan_guard.as_ref() {
-                return f(ids, ignore);
-            }
-            reshare::scan_holders(ids, ignore)
-        };
         recovery::run(&recovery::Env {
             git: &self.git,
             common: &common,
-            ignore_unreadable: self.reshare_cfg.ignore_unreadable,
-            scan: &scan,
         })
     }
 
@@ -526,207 +467,6 @@ impl CloneBackend {
     pub fn failure_cause(&self, repo: &RepoId, op: &OpId) -> Option<String> {
         let common = self.resolver.common_dir(repo).ok()?;
         read_failure_cause(&common, op)
-    }
-
-    /// Re-shares several files of one view in one batch: one idle gate, every
-    /// swap, one grace period, then every check. Outcomes are in `items` order.
-    /// `Busy` if another operation is running on the view. See [`reshare`].
-    pub fn reshare_many(
-        &self,
-        view: &ViewHandle,
-        items: &[(PathBuf, Expectation)],
-    ) -> Result<Vec<ReshareOutcome>, BackendError> {
-        let l = self.locate_ready(view)?;
-        let op = new_op_id();
-        let _running = recovery::Active::enter(&op);
-        {
-            // One operation per view at a time; the record makes it visible.
-            let _lock = RepoLock::acquire(&l.common)?;
-            if in_progress_paths(&l.common).contains(&canon(&view.path)) {
-                return Err(BackendError::Busy);
-            }
-            write_op_record(&l.common, &op, &view.path, &view.path, "reshare", &[])?;
-        }
-        let _record = RemoveOnDrop(op_record(&l.common, &op));
-        let journal = FileJournal::at(state_dir(&l.common).join("journal.log"));
-
-        let skipped = |reason| ReshareOutcome::Skipped { reason };
-        let mut results: Vec<Option<ReshareOutcome>> = items.iter().map(|_| None).collect();
-
-        // Which items can be tried at all.
-        let tracked = tracked_files(&self.git, &view.path)?;
-        let config = self
-            .git
-            .effective_config(&view.path)
-            .map_err(|e| map_git("read config", &e))?;
-        let config_transforms = config.get_bool("core.autocrlf") == Some(true)
-            || config
-                .get_str("core.eol")
-                .is_some_and(|v| v.eq_ignore_ascii_case("crlf"));
-        let mut tryable: Vec<usize> = Vec::new();
-        for (i, (rel, _)) in items.iter().enumerate() {
-            let safe = !rel.is_absolute()
-                && rel
-                    .components()
-                    .all(|c| matches!(c, std::path::Component::Normal(_)));
-            if !safe || !tracked.iter().any(|f| f.rel == *rel) {
-                results[i] = Some(skipped(SkipReason::NotACandidate));
-            } else if config_transforms {
-                results[i] = Some(skipped(SkipReason::Transformed));
-            } else {
-                tryable.push(i);
-            }
-        }
-        if !tryable.is_empty() {
-            let paths: Vec<PathBuf> = tryable.iter().map(|&i| items[i].0.clone()).collect();
-            let attrs = self
-                .git
-                .check_attr_cached(&view.path, &eligibility::CHECKOUT_ATTRS, &paths)
-                .map_err(|e| map_git("read attributes", &e))?;
-            let transformed = eligibility::transformed_paths(&attrs);
-            tryable.retain(|&i| {
-                if transformed.contains(&items[i].0) {
-                    results[i] = Some(skipped(SkipReason::Transformed));
-                    false
-                } else {
-                    true
-                }
-            });
-        }
-
-        // Bases: other finished checkouts of the repository.
-        let me = canon(&view.path);
-        let scan = scan_op_records(&l.common);
-        let busy = scan.busy_paths();
-        let volume = fs::metadata(&view.path).map(|m| m.dev()).ok();
-        let others: Vec<&Worktree> = l
-            .all
-            .iter()
-            .enumerate()
-            .filter(|(i, w)| {
-                !matches!(w.head, crate::git::WorktreeHead::Bare)
-                    && w.prunable.is_none()
-                    && canon(&w.path) != me
-                    && settled(*i, w, &scan, &busy, &l.common)
-                    && w.path.is_dir()
-            })
-            .map(|(_, w)| w)
-            .collect();
-        let bases: Vec<PathBuf> = others
-            .iter()
-            .filter(|w| fs::metadata(&w.path).map(|m| m.dev()).ok() == volume)
-            .map(|w| w.path.clone())
-            .collect();
-        if bases.is_empty() && !tryable.is_empty() {
-            let reason = if others.is_empty() {
-                SkipReason::NoMatchingBase
-            } else {
-                SkipReason::CrossVolume
-            };
-            for &i in &tryable {
-                results[i] = Some(skipped(reason));
-            }
-            tryable.clear();
-        }
-
-        if !tryable.is_empty() {
-            // Name every file of the batch before anything moves, so a crash can
-            // be paired up again.
-            let rels: Vec<&Path> = tryable.iter().map(|&i| items[i].0.as_path()).collect();
-            match write_op_record(&l.common, &op, &view.path, &view.path, "reshare", &rels) {
-                Ok(()) => {}
-                // No room even for bookkeeping: nothing was touched. A full
-                // volume is `NoSpace` (`StorageFull` kept for other writers).
-                Err(BackendError::NoSpace)
-                | Err(BackendError::Io {
-                    kind: io::ErrorKind::StorageFull,
-                    ..
-                }) => {
-                    for &i in &tryable {
-                        results[i] = Some(skipped(SkipReason::InsufficientSpace));
-                    }
-                    tryable.clear();
-                }
-                Err(e) => return Err(e),
-            }
-            let jobs: Vec<reshare::Job> = tryable
-                .iter()
-                .map(|&i| reshare::Job {
-                    rel: items[i].0.clone(),
-                    expect: items[i].1,
-                    sha256: tracked
-                        .iter()
-                        .find(|f| f.rel == items[i].0)
-                        .is_some_and(|f| f.sha256),
-                })
-                .collect();
-            #[cfg(test)]
-            let hook_guard = self.reshare_hook.lock().unwrap();
-            let hook = |phase: reshare::Phase, rel: &Path| {
-                #[cfg(test)]
-                if let Some(h) = hook_guard.as_ref() {
-                    h(phase, rel);
-                }
-                #[cfg(not(test))]
-                let _ = (phase, rel);
-            };
-            #[cfg(test)]
-            let scan_guard = self.scan_override.lock().unwrap();
-            let scan = |ids: &HashSet<reshare::FileId>, ignore: bool| {
-                #[cfg(test)]
-                if let Some(f) = scan_guard.as_ref() {
-                    return f(ids, ignore);
-                }
-                reshare::scan_holders(ids, ignore)
-            };
-            let state = state_dir(&l.common);
-            let env = reshare::Env {
-                wt: &view.path,
-                state: &state,
-                cfg: self.reshare_cfg,
-                idle: &self.idle,
-                journal: &journal,
-                op: &op,
-                hook: &hook,
-                scan: &scan,
-            };
-            let outcomes = reshare::run(&env, &jobs, &bases);
-            #[cfg(test)]
-            if let Some(h) = self.done_hook.lock().unwrap().as_ref() {
-                h("reshare-end");
-            }
-            for (&i, o) in tryable.iter().zip(outcomes) {
-                results[i] = Some(match o {
-                    reshare::Outcome::Shared(bytes) => ReshareOutcome::Shared { bytes },
-                    reshare::Outcome::Skipped(reason) => skipped(reason),
-                    reshare::Outcome::Conflict(path) => ReshareOutcome::Failed {
-                        error: BackendError::Conflict { path },
-                    },
-                    reshare::Outcome::Failed(error) => ReshareOutcome::Failed { error },
-                });
-            }
-        }
-        // A swap gives the file a new inode and ctime. Refresh Git's stat data so
-        // a later `reset --hard` keeps the shared file instead of rewriting it.
-        // Best effort, and not while another Git holds the index.
-        if results
-            .iter()
-            .any(|r| matches!(r, Some(ReshareOutcome::Shared { .. })))
-            && !l.admin.join("index.lock").exists()
-        {
-            let _ = run_git(
-                &self.git,
-                &view.path,
-                &[
-                    OsStr::new("update-index"),
-                    OsStr::new("-q"),
-                    OsStr::new("--refresh"),
-                ],
-                None,
-                None,
-            );
-        }
-        Ok(results.into_iter().flatten().collect())
     }
 
     /// `self.git` with `-c` values passed as `GIT_CONFIG_*` variables.
@@ -955,9 +695,14 @@ impl StorageBackend for CloneBackend {
         Ok(out)
     }
 
-    fn reshare(&self, c: &Candidate, exp: &Expectation) -> Result<ReshareOutcome, BackendError> {
-        let mut out = self.reshare_many(&c.view, &[(c.rel_path.clone(), *exp)])?;
-        Ok(out.remove(0))
+    /// Retired: the re-share lane was removed (archive tag
+    /// `archive/reshare-lane-2026-12-09`). A view this backend does not manage is
+    /// still `ViewNotFound`; for ours, nothing is read or written.
+    fn reshare(&self, c: &Candidate, _exp: &Expectation) -> Result<ReshareOutcome, BackendError> {
+        self.locate_ready(&c.view)?;
+        Ok(ReshareOutcome::Skipped {
+            reason: SkipReason::Unsupported,
+        })
     }
 
     fn estimate_reclaim(&self, view: &ViewHandle) -> Result<ReclaimEstimate, BackendError> {
@@ -2181,8 +1926,6 @@ fn branch_exists(git: &Git, cwd: &Path, name: &str) -> Result<bool, BackendError
 
 pub(crate) struct Tracked {
     pub(crate) rel: PathBuf,
-    /// The repository uses SHA-256 object ids.
-    pub(crate) sha256: bool,
 }
 
 /// Regular files (`100644`, `100755`) in the index of the worktree at `wt`.
@@ -2205,10 +1948,8 @@ fn tracked_files(git: &Git, wt: &Path) -> Result<Vec<Tracked>, BackendError> {
         };
         let meta = &rec[..tab];
         if meta.starts_with(b"100644 ") || meta.starts_with(b"100755 ") {
-            let oid_len = meta.split(|b| *b == b' ').nth(1).map_or(0, <[u8]>::len);
             files.push(Tracked {
                 rel: PathBuf::from(OsStr::from_bytes(&rec[tab + 1..])),
-                sha256: oid_len == 64,
             });
         }
     }
@@ -2469,15 +2210,6 @@ pub(crate) fn overlap_bytes(a: &[Range<u64>], b: &[Range<u64>]) -> u64 {
         }
     }
     total
-}
-
-/// Removes a file when dropped, whatever path leaves the scope.
-struct RemoveOnDrop(PathBuf);
-
-impl Drop for RemoveOnDrop {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
 }
 
 #[cfg(test)]
