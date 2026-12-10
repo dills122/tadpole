@@ -16,7 +16,7 @@
 #       xcrun notarytool store-credentials "tadpole-notary" --key /path/to/AuthKey_KEYID.p8 \
 #           --key-id KEYID --issuer ISSUER-UUID
 #   - the update signing key (docs/design/updates.md), made once with `bash scripts/sparkle-keygen.sh --write`: its
-#     private half stays in your login keychain (never in a GitHub secret), and its public half is committed in
+#     private half stays in your login keychain (on this fallback route; the CI route holds a copy in the protected GitHub environment, docs/release.md), and its public half is committed in
 #     scripts/sparkle-public-key.txt. Sparkle's tools come with the pinned package: `cd app && swift package resolve`.
 #
 # What it does, in order (the existing scripts do the work; nothing here repeats them):

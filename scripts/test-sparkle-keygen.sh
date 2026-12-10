@@ -49,7 +49,9 @@ OUT="$("$K" 2>&1)"; rc=$?
 eq "a plain run exits 0" "$rc" "0"
 case "$OUT" in *"$PUB"*) ok "it prints the public key" ;; *) bad "it prints the public key" ;; esac
 case "$OUT" in *"$CANARY"*) bad "it never prints what generate_keys says (the canary leaked)" ;; *) ok "it never prints what generate_keys says (no canary)" ;; esac
-case "$OUT" in *"-x "*"tadpole-sparkle-private-key"*) ok "it tells the owner how to back up the key, to run by hand" ;; *) bad "it tells the owner how to back up the key" ;; esac
+# Wording changed on purpose (owner decision X5, 2026-12-10): the backup and the GitHub secret are made by set-sparkle-key.sh, not by hand.
+case "$OUT" in *"scripts/set-sparkle-key.sh --backup-to"*) ok "it points the owner to set-sparkle-key.sh for the offline backup and the secret" ;; *) bad "it points the owner to set-sparkle-key.sh for the backup" ;; esac
+case "$OUT" in *"private-key"*"~/Desktop"*) bad "it must not tell the owner to export the key to the Desktop any more" ;; *) ok "it no longer suggests a plain export to the Desktop" ;; esac
 eq "it never runs an export itself" "$(grep -c 'export asked' "$FAKE_LOG")" "0"
 eq "it asked generate_keys for the public key only with -p" "$(grep '^generate_keys' "$FAKE_LOG" | grep -c -- ' -p$')" "1"
 eq "without --write the public key file is untouched" "$(grep -c "$PUB" "$D/repo/scripts/sparkle-public-key.txt")" "0"

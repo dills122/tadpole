@@ -100,17 +100,58 @@ if [ -z "$(names)" ] && grep -q -- '--create-environment' "$SB/out" && [ ! -f "$
 reset; export FAKE_NO_ENV=1; run "$ANS" set-release-secrets.sh --create-environment; unset FAKE_NO_ENV
 if [ "$(names)" = "$SIX" ] && grep -q 'environments/release' "$FAKE_DIR/puts.log"; then ok "set-release-secrets --create-environment makes it, then sets the six"; else bad "set-release-secrets --create-environment"; cat "$SB/out" >&2; fi
 
-# --- set-sparkle-key --------------------------------------------------------------------------------------
-KEYTXT="$(head -c32 /dev/urandom | base64)"; printf '%s\n' "$KEYTXT" >"$SB/f/sparkle.key"
-reset; run "no\n" set-sparkle-key.sh --from-file "$SB/f/sparkle.key"
-if [ -z "$(names)" ] && grep -q 'not confirmed' "$SB/out"; then ok "set-sparkle-key stops unless the owner types the confirmation"; else bad "set-sparkle-key no confirm"; fi
-reset; run "I CONFIRM\n" set-sparkle-key.sh --from-file "$SB/f/sparkle.key" --dry-run
-if [ -z "$(names)" ] && grep -q 'dry run' "$SB/out" && nothing_leaked "$KEYTXT"; then ok "set-sparkle-key --dry-run sets nothing and prints no key"; else bad "set-sparkle-key dry run"; cat "$SB/out" >&2; fi
-reset; run "I CONFIRM\n" set-sparkle-key.sh --from-file "$SB/f/sparkle.key"
-if [ "$(names)" = "SPARKLE_ED25519_PRIVATE_KEY " ] && [ "$(cat "$FAKE_DIR/secret.SPARKLE_ED25519_PRIVATE_KEY")" = "$KEYTXT" ] && nothing_leaked "$KEYTXT"; then ok "set-sparkle-key sets only the one secret, from the file, and leaks nothing"; else bad "set-sparkle-key real run"; cat "$SB/out" >&2; fi
-printf 'not base64 !!\n' >"$SB/f/bad.key"; reset; run "I CONFIRM\n" set-sparkle-key.sh --from-file "$SB/f/bad.key"
-if [ -z "$(names)" ] && grep -q 'does not look like' "$SB/out"; then ok "set-sparkle-key refuses a file that is not a key"; else bad "set-sparkle-key bad file"; fi
-if ls "${TMPDIR:-/tmp}"/tadpole-sparkle-key.* >/dev/null 2>&1; then bad "set-sparkle-key left its temporary folder behind"; else ok "set-sparkle-key removes its temporary folder"; fi
+# --- set-sparkle-key (owner confirmed 2026-12-10: the key may be a secret; the script also makes the offline backups) ---
+O3="${OPENSSL:-openssl}"; case "$("$O3" version 2>/dev/null)" in "OpenSSL 3"*) ;; *) O3=/opt/homebrew/opt/openssl@3/bin/openssl ;; esac
+if case "$("$O3" version 2>/dev/null)" in "OpenSSL 3"*) true ;; *) false ;; esac; then
+  export OPENSSL="$O3"
+  KEYTXT="$(head -c32 /dev/urandom | base64)"; printf '%s\n' "$KEYTXT" >"$SB/f/sparkle.key"
+  printf '%s' "302e020100300506032b657004220420$(printf '%s' "$KEYTXT" | base64 -D | xxd -p -c 64)" | xxd -r -p | "$O3" pkey -inform DER -pubout -outform DER 2>/dev/null | tail -c 32 | base64 | tr -d '\n' >"$SB/f/pub.txt"
+  PUB="$(cat "$SB/f/pub.txt")"; printf '%s\n' "$PUB" >"$SB/f/committed.txt"; export TADPOLE_SPARKLE_KEY_FILE="$SB/f/committed.txt"
+  mkdir -p "$SB/disk1" "$SB/disk2"; export TADPOLE_TEST_SKIP_DISK_CHECK=1
+  SK() { run "" set-sparkle-key.sh "$@"; }
+  reset; SK --from-file "$SB/f/sparkle.key"
+  if [ -z "$(names)" ] && grep -q 'name where the offline backup goes' "$SB/out"; then ok "set-sparkle-key refuses when no backup is named"; else bad "set-sparkle-key no backup"; cat "$SB/out" >&2; fi
+  reset; SK --from-file "$SB/f/sparkle.key" --backup-to "$SB/disk1" --dry-run
+  if [ -z "$(names)" ] && [ -z "$(ls -A "$SB/disk1")" ] && grep -q 'dry run' "$SB/out" && nothing_leaked "$KEYTXT"; then ok "set-sparkle-key --dry-run sets nothing, copies nothing, prints no key"; else bad "set-sparkle-key dry run"; cat "$SB/out" >&2; fi
+  reset; SK --from-file "$SB/f/sparkle.key" --backup-to "$SB/disk1" --backup-to "$SB/disk2"
+  B1="$(ls "$SB/disk1"/tadpole-sparkle-private-key-* 2>/dev/null | head -1)"; B2="$(ls "$SB/disk2"/tadpole-sparkle-private-key-* 2>/dev/null | head -1)"
+  if [ "$(names)" = "SPARKLE_ED25519_PRIVATE_KEY " ] && [ "$(cat "$FAKE_DIR/secret.SPARKLE_ED25519_PRIVATE_KEY")" = "$KEYTXT" ] && [ -n "$B1" ] && [ -n "$B2" ] \
+     && cmp -s "$B1" "$SB/f/sparkle.key" && [ "$(stat -f %Lp "$B1")" = 600 ] && [ "$(stat -f %Lp "$B2")" = 600 ] && nothing_leaked "$KEYTXT"; then ok "set-sparkle-key makes two 0600 backup copies, sets only the one secret, and leaks nothing"; else bad "set-sparkle-key real run"; cat "$SB/out" >&2; fi
+  reset; SK --from-file "$SB/f/sparkle.key" --backup-to "$SB/disk1"
+  if [ -z "$(names)" ] && grep -q 'already exists' "$SB/out"; then ok "set-sparkle-key never overwrites a backup (and sets nothing when one cannot be made)"; else bad "set-sparkle-key overwrite"; cat "$SB/out" >&2; fi
+  reset; SK --from-file "$SB/f/sparkle.key" --already-backed-up
+  if [ "$(names)" = "SPARKLE_ED25519_PRIVATE_KEY " ]; then ok "set-sparkle-key --already-backed-up sets the secret without a copy"; else bad "set-sparkle-key already backed up"; cat "$SB/out" >&2; fi
+  mkdir -p "$SB/iCloud Drive/x" "$SB/gitplace"; git -C "$SB/gitplace" init -q 2>/dev/null
+  reset; SK --from-file "$SB/f/sparkle.key" --backup-to "$SB/iCloud Drive/x"
+  if [ -z "$(names)" ] && grep -q 'cloud-synced' "$SB/out"; then ok "set-sparkle-key refuses a cloud-synced backup place"; else bad "set-sparkle-key icloud"; fi
+  reset; SK --from-file "$SB/f/sparkle.key" --backup-to "$SB/gitplace"
+  if [ -z "$(names)" ] && grep -q 'inside a Git checkout' "$SB/out"; then ok "set-sparkle-key refuses a backup place inside Git"; else bad "set-sparkle-key git"; fi
+  unset TADPOLE_TEST_SKIP_DISK_CHECK; reset; SK --from-file "$SB/f/sparkle.key" --backup-to "$SB/disk2"
+  if [ -z "$(names)" ] && grep -q "own disk" "$SB/out"; then ok "set-sparkle-key refuses a backup place on this Mac's own disk"; else bad "set-sparkle-key same disk"; cat "$SB/out" >&2; fi
+  export TADPOLE_TEST_SKIP_DISK_CHECK=1
+  head -c32 /dev/urandom | base64 >"$SB/f/other.key"
+  reset; SK --from-file "$SB/f/other.key" --already-backed-up
+  if [ -z "$(names)" ] && grep -q 'not the one whose public half is committed' "$SB/out"; then ok "set-sparkle-key refuses a key that is not the committed public key's"; else bad "set-sparkle-key wrong key"; cat "$SB/out" >&2; fi
+  printf 'PLACEHOLDER\n' >"$SB/f/placeholder.txt"
+  reset; TADPOLE_SPARKLE_KEY_FILE="$SB/f/placeholder.txt" SK --from-file "$SB/f/sparkle.key" --already-backed-up
+  if [ -z "$(names)" ] && grep -q 'no real update public key' "$SB/out"; then ok "set-sparkle-key refuses while the public key is the placeholder"; else bad "set-sparkle-key placeholder"; fi
+  # the keychain route, with a fake generate_keys (-p prints the public key, -x writes the private key file)
+  mkdir -p "$SB/sp"; cat >"$SB/sp/generate_keys" <<GK
+#!/bin/bash
+case "\$1" in -p) printf '%s\n' "$PUB" ;; -x) cp "$SB/f/sparkle.key" "\$2" ;; esac
+GK
+  chmod +x "$SB/sp/generate_keys"
+  reset; TADPOLE_SPARKLE_BIN="$SB/sp" SK --already-backed-up
+  if [ "$(names)" = "SPARKLE_ED25519_PRIVATE_KEY " ] && [ "$(cat "$FAKE_DIR/secret.SPARKLE_ED25519_PRIVATE_KEY")" = "$KEYTXT" ] && nothing_leaked "$KEYTXT"; then ok "set-sparkle-key reads the keychain key through Sparkle's tool and sets the secret"; else bad "set-sparkle-key keychain route"; cat "$SB/out" >&2; fi
+  printf 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n' >"$SB/f/committed2.txt"
+  reset; TADPOLE_SPARKLE_KEY_FILE="$SB/f/committed2.txt" TADPOLE_SPARKLE_BIN="$SB/sp" SK --already-backed-up
+  if [ -z "$(names)" ] && grep -q 'in your login keychain is not the one' "$SB/out"; then ok "set-sparkle-key refuses a keychain key that is not the committed public key's"; else bad "set-sparkle-key keychain mismatch"; cat "$SB/out" >&2; fi
+  printf 'not base64 !!\n' >"$SB/f/bad.key"; reset; SK --from-file "$SB/f/bad.key" --already-backed-up
+  if [ -z "$(names)" ] && grep -q 'does not look like' "$SB/out"; then ok "set-sparkle-key refuses a file that is not a key"; else bad "set-sparkle-key bad file"; fi
+  if ls "${TMPDIR:-/tmp}"/tadpole-sparkle-key.* >/dev/null 2>&1; then bad "set-sparkle-key left its temporary folder behind"; else ok "set-sparkle-key removes its temporary folder"; fi
+else
+  echo "SKIP set-sparkle-key cases: need OpenSSL 3 (OPENSSL=...)"
+fi
 
 # --- a failed upload must stop the script and never end in DONE (review finding on PR 619)
 failing() { # failing <name> <stdin> <script> args...
@@ -121,7 +162,7 @@ failing() { # failing <name> <stdin> <script> args...
 failing set-p8 "" set-p8.sh "$P8"
 failing set-p12 "$CAN_PW\n" set-p12.sh "$SB/f/good.p12"
 failing set-release-secrets "$ANS" set-release-secrets.sh
-failing set-sparkle-key "I CONFIRM\n" set-sparkle-key.sh --from-file "$SB/f/sparkle.key"
+[ -n "${OPENSSL:-}" ] && failing set-sparkle-key "" set-sparkle-key.sh --from-file "$SB/f/sparkle.key" --already-backed-up
 
 # --- none of the four may put a value on a command line by construction
 if grep -n -E 'gh secret set [A-Z_0-9]+ .*(--body|-b)' "$ROOT"/scripts/set-p8.sh "$ROOT"/scripts/set-p12.sh "$ROOT"/scripts/set-release-secrets.sh "$ROOT"/scripts/set-sparkle-key.sh; then bad "a script passes a secret with --body"; else ok "no script passes a secret with --body"; fi
