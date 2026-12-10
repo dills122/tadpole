@@ -595,7 +595,10 @@ step "KILL-3: after Git removed the worktree, before the closing line"
 kill_run after_git "$ROOT/k3"
 verdict KILL-3 "killed after Git removed k3, before the closing line: Intent open, Git no longer lists it, folder gone, branch kept, nothing of k3 left to prune, nothing outside touched" \
     '[ "$K_FIRED/$K_NEW_INTENTS/$K_NEW_CLOSES/$K_LISTED/$K_ON_DISK/$K_BRANCH/${K_PRUNE:-none}/$K_OUTSIDE/$KILLED_ALIVE" = "yes/1/0/no/no/yes/none/yes/no" ]'
-verdict KILL-3r "after the restart doctor names the open removal of k3" 'has "$K_DOCTOR" "$ROOT/k3"'
+# Git removed k3 and its folder is gone, so doctor settles the open Intent as finished and
+# does not name it (#542, PR #560). Before #560 doctor named it for ever.
+verdict KILL-3r "after the restart doctor does not name k3: Git finished it and its folder is gone, so the open Intent is settled as finished" \
+    '! has "$K_DOCTOR" "$ROOT/k3"'
 
 step "KILL-4: two more restarts give the same answer; creation recovery never sees removals"
 INV1="$(inv_rows)"
