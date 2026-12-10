@@ -252,6 +252,17 @@ Fix the cause, build again, and submit again; a rejected submission cannot be re
 
 Everything except signing and notarizing: build, ad hoc sign, an unsigned disk image, checksums, the draft release and the whole install flow on your own Macs. Those unsigned builds are for **your own testing** (workflow artifacts), **not a published release**. See [section 7.2 of the design](../design/install-and-setup.md#72-what-works-without-signing-the-unsigned-build-and-gatekeeper).
 
+## 11. Updates: the update key and the Cloudflare site
+
+For the in-app updater ([design/updates.md](../design/updates.md)). You do these once. Nothing here goes into GitHub secrets, and no deploy token is created on your Mac.
+
+1. **Fetch Sparkle's tools** (they come with the pinned package; nothing is installed): `cd app && swift package resolve`.
+2. **Make the update key**: `bash scripts/sparkle-keygen.sh --write`. macOS may ask whether `generate_keys` may use your keychain: click **Allow**. The script prints **only the public key** and puts it in `scripts/sparkle-public-key.txt`; the private key stays in your login keychain and is never shown. Commit that one public file.
+3. **Back up the private key yourself**, as the script's last lines say (`generate_keys -x <file>`), keep the file offline, and delete it from the Desktop. If you lose the key, every installed Tadpole needs a manual download for the next version.
+4. **Create the Cloudflare Pages project** (the one dashboard visit): Workers & Pages, create a Pages project **from this GitHub repository** (authorize Cloudflare's GitHub app when asked). Production branch: **`site`** (it may not exist yet: the first appcast push creates it; set it under Settings, Build, Branch control). Build command: empty (or `exit 0`). **Preview branches: None**, or every branch anyone pushes starts a build against the 500 a month of the free plan. Custom domain: `tadpole.shrimpworks.dev`. [Facts and what is unverified: design/updates.md, section 5.2.]
+5. **On release day:** after the draft release is checked and **published** on GitHub, run `scripts/release-local.sh --publish-appcast`. It refuses unless the release is public and its disk image is exactly the one that was signed, then pushes `appcast.xml` to the `site` branch (never `main`).
+6. **One real update test**, once, before wider sharing: install an older signed build, publish a newer one, open About, press **Check now**, install the update, then use **Finish Updating**. Say what you see: this is the first time anything is run against the real site and the real key.
+
 ## Quick checklist
 
 - [ ] 0. Membership active, Xcode installed, GitHub admin
@@ -262,3 +273,4 @@ Everything except signing and notarizing: build, ad hoc sign, an unsigned disk i
 - [ ] 5a. Certificate and credential checked · 5b. Rehearsal passed (after #343 and #345)
 - [ ] 6. (GitHub route only, optional) Environment `release` with you as reviewer; six secrets by name; deployment limited to `v*` tags
 - [ ] 7. On your Mac: tag pushed by you, `scripts/release-local.sh --publish-draft`, draft checked, then **Publish release** (GitHub route: tag pushed, Approve clicked, draft checked, then Publish release)
+- [ ] 11. (Updates) `swift package resolve`, `scripts/sparkle-keygen.sh --write` and committed, private key backed up by hand, Cloudflare Pages project (production branch `site`, previews None, domain set), then per release `release-local.sh --publish-appcast` after publishing; one real update tested
