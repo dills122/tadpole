@@ -1,0 +1,17 @@
+# OpenTofu local state, plans, variable files and the plugin cache stay out of Git.
+# State can hold the Cloudflare account id; variable files hold the account id and zone id.
+# The lock file .terraform.lock.hcl is NOT ignored: it pins the provider checksums.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+*.tfvars
+*.tfvars.json
+!*.tfvars.example

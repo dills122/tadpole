@@ -1,0 +1,13 @@
+# Copy to terraform.tfvars (untracked, ignored by Git) and fill in the two ids.
+# Both are 32 hex characters. Neither is a secret by itself, but they stay out of the repository.
+# The API token does NOT go here. It goes in the CLOUDFLARE_API_TOKEN environment variable.
+
+cloudflare_account_id = "00000000000000000000000000000000" # Workers & Pages overview, right-hand side
+cloudflare_zone_id    = "00000000000000000000000000000000" # shrimpworks.dev overview page, right-hand side
+
+# Optional overrides (the defaults are shown):
+# project_name      = "tadpole"
+# domain            = "tadpole.shrimpworks.dev"
+# production_branch = "site"
+# github_owner      = "dills122"
+# github_repo       = "treepool"
