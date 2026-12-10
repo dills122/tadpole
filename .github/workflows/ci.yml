@@ -274,11 +274,13 @@ jobs:
     concurrency:
       group: ci-mac-swift-${{ github.event_name == 'push' && 'main' || github.run_id }}
       cancel-in-progress: false
-    # macOS only: the SwiftUI app. No SwiftPM cache: app/Package.swift has no
-    # external dependencies (nothing to fetch), and a cached .build adds
-    # stale-artifact risk for little gain. [measured 2026-12-09, dispatch run 48377004522] A cargo
-    # cache restore plus toolchain install was tried here: 4 min 17 s with it against a 4 min 11 s
-    # median without, and about 21 s of extra steps, so it was removed.
+    # macOS only: the SwiftUI app. It has one SwiftPM dependency, Sparkle, a binary target that
+    # SwiftPM downloads from a GitHub release; main run 48582100279 went red on one HTTP 502 from
+    # that download (#589). So: the package artifacts and checkout are cached (below), and the
+    # resolve step is retried. Nothing else in this job is cached or retried: a cached .build
+    # adds stale-artifact risk for little gain. [measured 2026-12-09, dispatch run 48377004522] A
+    # cargo cache restore plus toolchain install was tried here: 4 min 17 s with it against a
+    # 4 min 11 s median without, and about 21 s of extra steps, so it was removed.
     runs-on: macos-latest
     # [measured 2026-12-09] 251 s median, 313 s slowest successful run (49 runs). 15 min is three
     # times that; the wait for a runner is not counted (see `rust`).
@@ -287,6 +289,52 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # SwiftPM's downloaded binary artifact (Sparkle, ~26 MB) and its checkout (~23 MB). Same
+      # policy as the rust cache: every run restores, only main saves (the nightly is main too).
+      # The key is the pinned versions in app/Package.resolved, with no restore-keys: a changed
+      # pin starts cold instead of restoring the old artifact. A hit makes the resolve step below
+      # a no-op that touches no network (checked in a temp copy, see the PR for #589).
+      - name: Restore the SwiftPM package cache
+        id: spm-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            app/.build/artifacts
+            app/.build/checkouts
+            app/.build/workspace-state.json
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('app/Package.resolved') }}
+
+      # The only step that touches the network. Up to 3 tries, 20 s then 40 s apart, so one 502
+      # from GitHub does not fail the run. A run of `swift build` or `swift test` is NOT in this
+      # loop: a real build or test failure fails the next step at once and is never retried.
+      # A resolve that fails for a real reason (a bad manifest, an unknown version) fails all 3
+      # tries and then the job, about a minute later than it would have.
+      - name: swift package resolve (3 tries)
+        run: |
+          cd app
+          for attempt in 1 2 3; do
+            if swift package resolve; then exit 0; fi
+            if [ "$attempt" -lt 3 ]; then
+              delay=$((attempt * 20))
+              echo "::warning::swift package resolve failed (try $attempt of 3); trying again in ${delay}s"
+              sleep "$delay"
+            fi
+          done
+          echo "::error::swift package resolve failed 3 times"
+          exit 1
+
+      # After a good resolve only, so a failed or half-done download is never saved. Skipped on
+      # a hit (nothing new) and on every run that is not main.
+      - name: Save the SwiftPM package cache
+        if: github.ref == 'refs/heads/main' && steps.spm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            app/.build/artifacts
+            app/.build/checkouts
+            app/.build/workspace-state.json
+          key: ${{ steps.spm-cache.outputs.cache-primary-key }}
 
       - name: scripts/check.sh swift
         run: scripts/check.sh swift
