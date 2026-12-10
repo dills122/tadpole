@@ -1289,7 +1289,9 @@ fn unfinished_check(repos: &[Value]) -> Check {
 /// deleted. A removal Git finished (not listed, folder gone) is counted, not warned about;
 /// every other one is reported with what is known, and "unknown" is never "finished".
 fn removals_check(repos: &[Value], list: &dyn Fn(&Path) -> Option<Vec<PathBuf>>) -> Check {
-    use tadpole_core::clone::removals::{folder_present, observe, open_removals, Observed};
+    use tadpole_core::clone::removals::{
+        absent_is_vouched, folder_present, observe, open_removals, Observed,
+    };
     let mut lines = Vec::new();
     let mut checked = 0;
     let mut finished = 0;
@@ -1328,7 +1330,29 @@ fn removals_check(repos: &[Value], list: &dyn Fn(&Path) -> Option<Vec<PathBuf>>)
                 .as_ref()
                 .map(|ps| ps.iter().any(|p| same_place(p, path)));
             let shown = path.display();
-            let line = match observe(still_listed, folder_present(path)) {
+            let folder = folder_present(path);
+            // Nothing at the path is only "gone" when the disk it was on is known to be
+            // attached (the same evidence reconcile asks); otherwise its files may still be
+            // on a disk that is not connected, and that is never "finished".
+            if let (Some(false), Some(listed)) = (folder, still_listed) {
+                if !absent_is_vouched(path) {
+                    let git = if listed {
+                        "Git still lists it"
+                    } else {
+                        "Git no longer lists it"
+                    };
+                    lines.push(format!(
+                        "{name}: removing {shown} was begun and never recorded as finished \
+                         (operation {id}). Nothing is at that path now and {git}, but doctor \
+                         cannot tell that the disk it was on is attached, so its files may \
+                         still be on a disk that is not connected. Doctor did not change \
+                         anything. Attach that disk and run `tadpole doctor` again, or check \
+                         with `git worktree list` in the repository"
+                    ));
+                    continue;
+                }
+            }
+            let line = match observe(still_listed, folder) {
                 Observed::Gone => {
                     finished += 1;
                     continue;
@@ -1566,6 +1590,7 @@ mod unfinished_tests {
     fn an_open_removal_git_finished_is_settled_as_finished_and_not_warned_about() {
         let tmp = tempfile::tempdir().unwrap();
         let gone = tmp.path().join("wts/k3");
+        std::fs::create_dir_all(tmp.path().join("wts/k1")).unwrap(); // the disk is there
         open_intent(tmp.path(), "k3-op", &gone);
         let before = std::fs::read(tmp.path().join("tadpole/removals.log")).unwrap();
         let c = removals_check(&[repo(tmp.path())], &|_| Some(Vec::new()));
@@ -1585,6 +1610,7 @@ mod unfinished_tests {
     fn an_open_removal_a_later_retry_finished_is_not_warned_about() {
         let tmp = tempfile::tempdir().unwrap();
         let k2 = tmp.path().join("wts/k2");
+        std::fs::create_dir_all(tmp.path().join("wts/k1")).unwrap(); // the disk is there
         open_intent(tmp.path(), "first", &k2);
         open_intent(tmp.path(), "retry", &k2);
         let log = tmp.path().join("tadpole/removals.log");
@@ -1641,12 +1667,50 @@ mod unfinished_tests {
     fn a_worktree_git_still_lists_whose_folder_is_gone_is_reported() {
         let tmp = tempfile::tempdir().unwrap();
         let wt = tmp.path().join("wts/half");
+        std::fs::create_dir_all(tmp.path().join("wts/other")).unwrap(); // the disk is there
         open_intent(tmp.path(), "half-op", &wt);
         let listed = wt.clone();
         let c = removals_check(&[repo(tmp.path())], &move |_| Some(vec![listed.clone()]));
         assert_eq!(c.status, "warn");
         assert!(c.detail.contains("folder is gone"), "{}", c.detail);
         assert!(c.detail.contains("Git still lists it"), "{}", c.detail);
+    }
+
+    /// Review of #542: a worktree on a disk that is not attached. Git no longer lists it
+    /// and nothing is at its path, but the parent is gone (or an empty mount-point folder),
+    /// so nothing vouches that the files are gone. It is reported, never settled.
+    #[test]
+    fn a_removal_whose_disk_may_not_be_attached_is_not_settled_as_finished() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (op, wt) in [
+            ("unplugged", tmp.path().join("Volumes/X/wt")),
+            ("empty-mount", tmp.path().join("mnt/wt")),
+        ] {
+            open_intent(tmp.path(), op, &wt);
+        }
+        std::fs::create_dir_all(tmp.path().join("mnt")).unwrap();
+        let c = removals_check(&[repo(tmp.path())], &|_| Some(Vec::new()));
+        assert_eq!(c.status, "warn", "{}", c.detail);
+        assert!(
+            !c.detail.contains("finished (Git no longer"),
+            "{}",
+            c.detail
+        );
+        for op in ["unplugged", "empty-mount"] {
+            assert!(
+                c.detail.contains(&format!("(operation {op})")),
+                "{}",
+                c.detail
+            );
+        }
+        assert!(
+            c.detail
+                .contains("cannot tell that the disk it was on is attached"),
+            "{}",
+            c.detail
+        );
+        assert!(c.detail.contains("Git no longer lists it"), "{}", c.detail);
+        assert!(!c.detail.contains("Nothing was changed"), "{}", c.detail);
     }
 
     /// Git's list could not be read: the removal stays reported, worded honestly.

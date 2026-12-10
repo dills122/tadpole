@@ -106,6 +106,29 @@ pub fn folder_present(path: &Path) -> Option<bool> {
     }
 }
 
+/// Whether an absent `path` can be believed gone, rather than on a disk that is not
+/// attached (review of #542). The same evidence the daemon's reconcile asks before it
+/// drops a missing worktree (`parent_is_live`): the parent directory exists and either holds
+/// something or is itself the root of a mounted volume. An unmounted volume leaves no
+/// parent, or an empty mount-point folder, so neither vouches. Read-only.
+pub fn absent_is_vouched(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Ok(meta) = fs::metadata(parent) else {
+        return false;
+    };
+    if !meta.is_dir() {
+        return false;
+    }
+    let mount_root = parent
+        .parent()
+        .and_then(|gp| fs::metadata(gp).ok())
+        .is_some_and(|g| g.dev() != meta.dev());
+    mount_root || fs::read_dir(parent).is_ok_and(|mut entries| entries.next().is_some())
+}
+
 /// The removals of the repository at `common` that have an `Intent` and no closing line.
 /// No journal means none. Read-only.
 pub fn open_removals(common: &Path) -> Removals {
@@ -387,6 +410,23 @@ mod tests {
         if unsafe { libc::geteuid() } != 0 {
             assert_eq!(seen, None);
         }
+    }
+
+    #[test]
+    fn an_absent_path_is_believed_gone_only_from_a_parent_that_is_there_and_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // A populated parent: believed.
+        fs::create_dir_all(root.join("wts/other")).unwrap();
+        assert!(absent_is_vouched(&root.join("wts/gone")));
+        // No parent (the volume it was on is not mounted): not believed.
+        assert!(!absent_is_vouched(&root.join("Volumes/X/wt")));
+        // An empty folder where a volume would be mounted: not believed.
+        fs::create_dir_all(root.join("empty")).unwrap();
+        assert!(!absent_is_vouched(&root.join("empty/wt")));
+        // A parent that is a file: not believed.
+        fs::write(root.join("file"), "x").unwrap();
+        assert!(!absent_is_vouched(&root.join("file/wt")));
     }
 
     #[test]
