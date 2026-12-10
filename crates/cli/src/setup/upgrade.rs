@@ -315,6 +315,20 @@ pub(super) fn prep_done(ctx: &Ctx<'_>) -> bool {
         && !ctx.services.answers()
 }
 
+/// Was the kept copy made by an upgrade run without the service (`--no-service`) for this target
+/// version, with the programs now replaced? Then no check ever ran or can run for it, and an
+/// `--only upgrade-verify` call has to finish what the whole run does: record the version as
+/// installed but not checked. An unverified record from a run with the service (a check that
+/// failed, or never ran) is not that: only the service can settle it.
+fn prepared_without_service(ctx: &Ctx<'_>) -> bool {
+    is_upgrade(ctx).is_none()
+        && find_previous(ctx).is_some_and(|p| {
+            p.record["verified"] == json!(false)
+                && p.record["prepared_without_service"] == json!(true)
+                && p.record["to_version"] == json!(ctx.version)
+        })
+}
+
 /// Added to the plan and the result of `upgrade-prep` when `--keep-app` leaves the app open.
 const APP_STAYS_OPEN: &str = ". The app stays open (--keep-app); restart it when this is done";
 
@@ -409,6 +423,7 @@ impl Step for UpgradePrep {
         if let Some(prev) = interrupted_upgrade(ctx) {
             let mut record = prev.record.clone();
             record["to_version"] = json!(ctx.version);
+            record["prepared_without_service"] = json!(ctx.flags.no_service);
             // What is there NOW is what the check compares with: the old service may have run
             // again since the first try (a reboot, launchd), and work done in that time is not
             // a difference. A missing snapshot makes the check skip the comparison, as before.
@@ -469,6 +484,7 @@ impl Step for UpgradePrep {
                 "from_version": version,
                 "to_version": ctx.version,
                 "verified": false,
+                "prepared_without_service": ctx.flags.no_service,
                 "before": before.as_ref().map(Snapshot::to_json),
             }),
         )?;
@@ -520,6 +536,14 @@ impl Step for UpgradeVerify {
             ));
         }
         if ctx.flags.no_service && unverified {
+            // The programs were replaced by an earlier call of a run without the service, which
+            // is how `--only` splits an upgrade: this call settles that run, as a whole run would.
+            if prepared_without_service(ctx) {
+                return Check::Todo(format!(
+                    "not checked: it needs the service (--no-service). Record version {} as installed but not checked",
+                    ctx.version
+                ));
+            }
             return Check::Skip("not checked: it needs the service (--no-service)".into());
         }
         match find_previous(ctx) {
@@ -543,7 +567,8 @@ impl Step for UpgradeVerify {
             prev.version
         );
         if ctx.flags.no_service {
-            // Only reached when this run made the upgrade (see `check`).
+            // Only reached when this run made the upgrade, or an earlier call of a run without
+            // the service prepared it (see `check`).
             let mut record = prev.record.clone();
             record["verified"] = json!("skipped");
             move_version_forward(ctx)?;

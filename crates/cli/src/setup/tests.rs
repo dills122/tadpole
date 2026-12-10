@@ -4243,3 +4243,66 @@ fn a_preparation_made_for_another_version_is_not_taken_as_done() {
     assert_eq!(out.code, exit::REFUSED, "{}", out.text);
     assert!(detail_of(&out, "binaries").contains("upgrade-prep"));
 }
+
+#[test]
+fn a_split_upgrade_without_the_service_still_records_the_new_version_as_installed() {
+    // The same job as `upgrades_without_the_service_keep_the_version_just_replaced`, one step
+    // per call: the programs are replaced before `upgrade-verify` is asked for.
+    let s = scratch();
+    let host = Fake::good();
+    let tad = s.home.path().join(".tadpole");
+    let no_service = Flags {
+        no_service: true,
+        ..Flags::default()
+    };
+    run_as(&s, &host, "1.2.3", no_service.clone(), yes());
+    new_build(&s, "v2");
+    for id in ["upgrade-prep", "binaries", "shim", "upgrade-verify"] {
+        let flags = Flags {
+            only: only(&[id]),
+            ..no_service.clone()
+        };
+        let out = run_as(&s, &host, "1.3.0", flags, yes());
+        assert_eq!(out.code, exit::OK, "{id}: {}", out.text);
+        assert_eq!(status_of(&out, id), "done", "{id}: {}", out.text);
+    }
+    assert_eq!(before_record(&s, "1.2.3")["verified"], "skipped");
+    let m = Manifest::load(&tad.join("install.json")).unwrap().unwrap();
+    assert_eq!(m.version, "1.3.0");
+    // So the next upgrade keeps 1.3.0, not the version before it.
+    let v2 = bytes(&tad.join("bin/tadpole"));
+    new_build(&s, "v3");
+    let out = run_as(&s, &host, "1.4.0", no_service, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(names_in(&tad.join("previous")), ["1.3.0"]);
+    assert_eq!(bytes(&tad.join("previous/1.3.0/bin/tadpole")), v2);
+}
+
+#[test]
+fn an_upgrade_prepared_with_the_service_is_not_settled_by_a_no_service_verify() {
+    // The preparation (and so any failed check) belongs to a run with the service: only the
+    // service can settle it, as `no_service_never_turns_a_failed_check_into_a_skipped_one` holds.
+    let s = scratch();
+    let host = Fake::good();
+    let tad = s.home.path().join(".tadpole");
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    for id in ["upgrade-prep", "binaries", "shim"] {
+        let flags = Flags {
+            only: only(&[id]),
+            ..Flags::default()
+        };
+        let out = run_as(&s, &host, "1.3.0", flags, yes());
+        assert_eq!(out.code, exit::OK, "{id}: {}", out.text);
+    }
+    let flags = Flags {
+        only: only(&["upgrade-verify"]),
+        no_service: true,
+        ..Flags::default()
+    };
+    let out = run_as(&s, &host, "1.3.0", flags, yes());
+    assert_eq!(status_of(&out, "upgrade-verify"), "skipped", "{}", out.text);
+    assert_eq!(before_record(&s, "1.2.3")["verified"], false);
+    let m = Manifest::load(&tad.join("install.json")).unwrap().unwrap();
+    assert_ne!(m.version, "1.3.0", "the record did not move forward");
+}
