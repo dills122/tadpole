@@ -12,9 +12,9 @@
 //! # What is driven
 //!
 //! The backend API is called directly from threads
-//! ([`StorageBackend::create_view`]). **The git-shim (item 1.6) is not wired to
-//! the backend yet, so no shim is involved and the bypass rate is measured in
-//! process**: a request the backend delegates to plain Git comes back from
+//! ([`StorageBackend::create_view`]). **No git-shim is involved (the shim, items 1.6
+//! and 1.6b, is not driven here), so the bypass rate is measured in process**: a
+//! request the backend delegates to plain Git comes back from
 //! `create_view` as `CreateOutcome::Delegate(reason)`. It is counted as a bypass
 //! under its typed reason (the per-reason tally is where the Gate 1 delegate
 //! rate comes from) and, as before, is not a win.
