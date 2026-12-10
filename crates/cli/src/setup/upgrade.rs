@@ -8,11 +8,14 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::steps_files::{copy_checked, is_executable_file, record, sha_of, source_dir};
+use super::steps_files::{
+    copy_checked, is_executable_file, record, recorded_sha, sha_of, source_dir,
+};
 use super::{Check, Ctx, Problem, Step};
 use crate::commands::Output;
 use crate::error::{exit, CliError};
@@ -143,20 +146,25 @@ fn find_previous(ctx: &Ctx<'_>) -> Option<Previous> {
     None
 }
 
-/// Write the record through a temporary name and a rename, so a crash never leaves a torn
-/// `before.json` (a torn one hides the kept version from `find_previous`, and from `--rollback`).
+/// Write the record through a temporary name, flushed to the disk, and a rename, so a crash never
+/// leaves a torn `before.json` (a torn one hides the kept version from `find_previous`, and from
+/// `--rollback`), and the mark of a rollback under way (#514) survives a power loss.
 fn write_record(prev: &Previous, record: &Value) -> Result<(), Problem> {
     let text = serde_json::to_string_pretty(record).unwrap_or_default();
     let tmp = prev.dir.join(".before.json.tmp");
-    fs::write(&tmp, text + "\n")
-        .and_then(|()| fs::rename(&tmp, prev.dir.join("before.json")))
-        .map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            problem(
-                format!("Cannot write {}: {e}.", prev.dir.display()),
-                "Check that your home folder has room.",
-            )
-        })
+    let written = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all((text + "\n").as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, prev.dir.join("before.json"))
+    })();
+    written.map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        problem(
+            format!("Cannot write {}: {e}.", prev.dir.display()),
+            "Check that your home folder has room.",
+        )
+    })
 }
 
 /// #494: the kept version of an upgrade that was interrupted, when it is still the only complete
@@ -178,10 +186,47 @@ fn interrupted_upgrade(ctx: &Ctx<'_>) -> Option<Previous> {
         .all(|rel| prev.dir.join(rel).is_file());
     (record["verified"] == json!(false)
         && record["rolled_back"] != json!(true)
+        && record["rolling_back"] != json!(true)
         && record["from_version"] == json!(prev.version)
         && prev.version == ctx.manifest.version
         && whole)
         .then_some(prev)
+}
+
+/// #514: why the kept version must not be replaced, when it may be the only complete copy of
+/// what the install was. Two signs: the record says a rollback is under way (`rolling_back`,
+/// written before the rollback puts the first file back and cleared when it is done), or the
+/// installed pair of programs is not the one `install.json` records (a rollback, from this build
+/// or an older one, that stopped between two copies: `install.json` only moves at its end).
+/// Copying the installed set over the kept one would then destroy the one complete old set and
+/// keep a mixed one instead. `None` when there is no kept version with a record, or neither sign.
+/// An interrupted upgrade (#494) is handled before this, by `interrupted_upgrade`.
+fn kept_copy_at_risk(ctx: &Ctx<'_>) -> Option<Problem> {
+    let prev = find_previous(ctx)?;
+    let home = ctx.install_dir()?;
+    let under_way = prev.record["rolling_back"] == json!(true);
+    let mixed = ["bin/tadpole", "bin/tadpoled"].iter().any(|rel| {
+        let path = home.join(rel);
+        sha_of(&path).as_deref() != recorded_sha(ctx, &path)
+    });
+    if !under_way && !mixed {
+        return None;
+    }
+    let what = if under_way {
+        format!("A rollback to version {} did not finish.", prev.version)
+    } else {
+        "The programs in ~/.tadpole/bin are not the ones ~/.tadpole/install.json records: a rollback may have stopped half way.".to_string()
+    };
+    Some(problem(
+        format!(
+            "{what} ~/.tadpole/previous/{} holds the only complete copy of version {}, so setup leaves it alone.",
+            prev.version, prev.version
+        ),
+        format!(
+            "Run `tadpole setup --rollback` to finish putting version {} back, then run setup again to upgrade. Nothing was changed.",
+            prev.version
+        ),
+    ))
 }
 
 /// Is an upgrade about to happen in this run? The service steps need to know: the upgrade stops
@@ -245,6 +290,9 @@ impl Step for UpgradePrep {
                 ctx.manifest.version, ctx.version, prev.version
             ));
         }
+        if let Some(p) = kept_copy_at_risk(ctx) {
+            return Check::Refuse(p);
+        }
         Check::Todo(format!(
             "upgrade from {} to {}: {stop}, keep the old programs and a copy of the service's state in ~/.tadpole/previous (one version only), then replace the programs{app}",
             ctx.manifest.version, ctx.version
@@ -253,6 +301,13 @@ impl Step for UpgradePrep {
     fn apply(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
         let root = previous_dir(ctx)
             .ok_or_else(|| problem("HOME is not set.", "Run setup from a normal terminal."))?;
+        // #514: never replace a kept copy that may be the only complete one (the check refused
+        // already; this holds even if the step is run without it).
+        if interrupted_upgrade(ctx).is_none() {
+            if let Some(p) = kept_copy_at_risk(ctx) {
+                return Err(p);
+            }
+        }
         let before = ctx.upgrader.snapshot();
         // Stop first: the files are replaced and the agent reloaded only with the old service gone.
         // With --keep-app the app is left running (#435): setup may have been started from it.
@@ -458,8 +513,159 @@ impl Step for UpgradeVerify {
 
 // ---- rollback ---------------------------------------------------------------------------------
 
+/// What the old service prints when the registry was migrated by a newer build (the daemon's
+/// `RegistryError::SchemaTooNew`, the last line of the start error). The one sign, short of the
+/// person asking with `--restore-state`, that the old version needs the saved state (#513). A
+/// slow start or any other error is doubt, not proof, and leaves the state as it is.
+const SCHEMA_TOO_NEW: &str = "is newer than this build supports";
+
+/// The end of the temporary names the saved state is staged under, beside the live files.
+const RESTORING: &str = ".rollback-restore";
+
+/// The files of a state folder that are copied: files only, never the socket or the pid of a
+/// service, and never a temporary file of a copy or of a restore.
+fn state_files(dir: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        let temporary =
+            name.starts_with('.') && (name.ends_with(RESTORING) || name.contains(".tmp-"));
+        if e.path().is_file() && !name.ends_with(".sock") && !name.ends_with(".pid") && !temporary {
+            out.push((name, e.path()));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// `copy_checked`, then the copy is flushed to the disk: a state copy is what a person goes back
+/// to, so it must survive a power loss.
+fn copy_synced(src: &Path, dst: &Path) -> Result<(), String> {
+    copy_checked(src, dst, 0o600)?;
+    fs::File::open(dst)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| format!("Cannot flush {} to the disk: {e}.", dst.display()))
+}
+
+/// Flush a folder's names (the files just made or renamed in it). Best effort: not every file
+/// system can flush a folder, and the files themselves are flushed already.
+fn sync_dir(dir: &Path) {
+    if let Ok(f) = fs::File::open(dir) {
+        let _ = f.sync_all();
+    }
+}
+
+/// `dir/base`, or `dir/base-2`, `-3` and so on: the first name not taken. A copy kept by an
+/// earlier rollback is never overwritten.
+fn free_name(dir: &Path, base: &str) -> PathBuf {
+    let mut n = 1;
+    loop {
+        let path = if n == 1 {
+            dir.join(base)
+        } else {
+            dir.join(format!("{base}-{n}"))
+        };
+        if fs::symlink_metadata(&path).is_err() {
+            return path;
+        }
+        n += 1;
+    }
+}
+
+/// #513: put the service's state saved before the upgrade back, and return where the state as it
+/// was is kept. In order: stop the service and make sure nothing answers; copy every file of the
+/// current state, checked and flushed, to a new folder in the kept version
+/// (`state-at-rollback`); copy the saved files beside the live ones under temporary names,
+/// checked and flushed; and only then change the live state: remove the database's `-wal`,
+/// `-shm` and `-journal` files that the saved set does not have (beside the old registry, SQLite
+/// would apply the newer version's changes to it), and rename each saved file into place. Any
+/// error before that last part leaves the live state as it was; every error says what happened.
+fn restore_state(ctx: &Ctx<'_>, prev: &Previous) -> Result<PathBuf, String> {
+    const UNCHANGED: &str = "The service's state was not changed.";
+    let state = state_dir(ctx).ok_or_else(|| format!("HOME is not set. {UNCHANGED}"))?;
+    let saved_dir = prev.dir.join("state");
+    let saved = state_files(&saved_dir).map_err(|e| {
+        format!(
+            "Cannot read the saved state in {}: {e}. {UNCHANGED}",
+            ctx.tilde(&saved_dir)
+        )
+    })?;
+    if saved.is_empty() {
+        return Err(format!(
+            "There is no saved state in {}. {UNCHANGED}",
+            ctx.tilde(&saved_dir)
+        ));
+    }
+    // 1. Nothing may have the state open.
+    ctx.services
+        .stop_service()
+        .map_err(|e| format!("Could not stop the service: {e}. {UNCHANGED}"))?;
+    if ctx.services.answers() {
+        return Err(format!(
+            "Something still answers on the service's socket after stopping it. {UNCHANGED}"
+        ));
+    }
+    // 2. Keep the state as it is now.
+    let live = state_files(&state)
+        .map_err(|e| format!("Cannot read {}: {e}. {UNCHANGED}", ctx.tilde(&state)))?;
+    let keep = free_name(&prev.dir, "state-at-rollback");
+    for (name, path) in &live {
+        copy_synced(path, &keep.join(name)).map_err(|e| {
+            format!(
+                "Cannot keep a copy of the current state: {e} {UNCHANGED} The part copied so far is in {}.",
+                ctx.tilde(&keep)
+            )
+        })?;
+    }
+    sync_dir(&keep);
+    sync_dir(&prev.dir);
+    // 3. Stage the saved files beside the live ones.
+    let mut staged: Vec<(&str, PathBuf)> = Vec::new();
+    let unstage = |staged: &[(&str, PathBuf)]| {
+        for (_, tmp) in staged {
+            let _ = fs::remove_file(tmp);
+        }
+    };
+    for (name, path) in &saved {
+        let tmp = state.join(format!(".{name}{RESTORING}"));
+        staged.push((name, tmp.clone()));
+        if let Err(e) = copy_synced(path, &tmp) {
+            unstage(&staged);
+            return Err(format!(
+                "Cannot put the saved state back: {e} {UNCHANGED} A copy of it is also in {}.",
+                ctx.tilde(&keep)
+            ));
+        }
+    }
+    // 4. Only now does the live state change.
+    let partly = |what: String| {
+        unstage(&staged);
+        format!(
+            "{what} The saved state was not fully put back. The state as it was is kept in {}.",
+            ctx.tilde(&keep)
+        )
+    };
+    for (name, path) in &live {
+        let sidecar = ["-wal", "-shm", "-journal"]
+            .iter()
+            .any(|end| name.ends_with(end));
+        if sidecar && !saved.iter().any(|(n, _)| n == name) {
+            fs::remove_file(path)
+                .map_err(|e| partly(format!("Cannot remove {}: {e}.", ctx.tilde(path))))?;
+        }
+    }
+    for (name, tmp) in &staged {
+        fs::rename(tmp, state.join(name))
+            .map_err(|e| partly(format!("Cannot put {name} back: {e}.")))?;
+    }
+    sync_dir(&state);
+    Ok(keep)
+}
+
 /// `tadpole setup --rollback`: put the kept version back and start it. The service's state copy
-/// is restored only when the old programs cannot run on the state the new service migrated.
+/// is put back only when the old service says the state is too new for it, or when the person
+/// asks (`--restore-state`), and always after keeping a copy of the state as it is (#513).
 pub fn rollback(
     ctx: &mut Ctx<'_>,
     yes: bool,
@@ -488,8 +694,15 @@ pub fn rollback(
         .install_dir()
         .ok_or_else(|| CliError::Usage("HOME is not set.".into()))?;
     let plan = format!(
-        "Roll back to version {}: stop the service, put its programs and shim back from ~/.tadpole/previous/{}, start it, and restore the service's saved state only if the old version cannot start without it.",
-        prev.version, prev.version
+        "Roll back to version {}: stop the service, put its programs and shim back from ~/.tadpole/previous/{}, and start it. The service's state is left as it is, unless {}; then a copy of it is kept in ~/.tadpole/previous/{}/ first, and the state saved before the upgrade is put back.",
+        prev.version,
+        prev.version,
+        if ctx.flags.restore_state {
+            "you asked for the saved state (--restore-state)"
+        } else {
+            "the old version says it is too new for it"
+        },
+        prev.version
     );
     if dry_run {
         return Ok(Output::ok(
@@ -509,9 +722,9 @@ pub fn rollback(
             ));
         }
     }
-    let fail = |what: String| {
+    let fail = |what: String, state_restored: bool| {
         Output {
-        json: json!({"outcome": "failed", "reason": what}),
+        json: json!({"outcome": "failed", "reason": what, "state_restored": state_restored}),
         text: format!("{what}\nThe old programs are put back as far as it got. Run `tadpole doctor` to see what is left."),
         code: exit::FAILURE,
     }
@@ -521,68 +734,135 @@ pub fn rollback(
     }
     if ctx.services.answers() {
         if let Err(e) = ctx.services.stop_service() {
-            return Ok(fail(format!("Could not stop the service: {e}")));
+            return Ok(fail(format!("Could not stop the service: {e}"), false));
         }
+    }
+    // #514: say on disk, before the first file is put back, that a rollback is under way. Until
+    // it is done, `tadpole setup` leaves ~/.tadpole/previous alone and says to finish it.
+    let mut under_way = prev.record.clone();
+    under_way["rolling_back"] = json!(true);
+    if let Err(p) = write_record(&prev, &under_way) {
+        return Ok(fail(p.what, false));
     }
     for rel in KEPT {
         let kept = prev.dir.join(rel);
         if kept.is_file() {
             let mode = if rel.ends_with(".conf") { 0o644 } else { 0o755 };
             if let Err(e) = copy_checked(&kept, &home.join(rel), mode) {
-                return Ok(fail(e));
+                return Ok(fail(e, false));
             }
             if let Err(p) = record(ctx, &home.join(rel)) {
-                return Ok(fail(p.what));
+                return Ok(fail(p.what, false));
             }
         }
     }
     let daemon = home.join("bin/tadpoled");
-    let mut restored_state = false;
-    let started = if ctx.flags.no_service {
-        Ok(())
-    } else {
-        ctx.services.start_plain(&daemon)
-    };
-    if !ctx.flags.no_service && (started.is_err() || !ctx.services.answers()) {
-        // The old programs may refuse the newer state: put back the copy taken before.
-        if let Some(state) = state_dir(ctx) {
-            let _ = ctx.services.stop_service();
-            if let Ok(rd) = fs::read_dir(prev.dir.join("state")) {
-                for e in rd.flatten() {
-                    let _ = fs::copy(e.path(), state.join(e.file_name()));
-                    restored_state = true;
-                }
-            }
-        }
-        if let Err(e) = ctx.services.start_plain(&daemon) {
-            return Ok(fail(format!(
-                "The old programs are back but the service did not start: {e}"
-            )));
-        }
-        if !ctx.services.answers() {
-            return Ok(fail(
-                "The old programs are back but the service does not answer.".into(),
-            ));
+    // Where the state as it was is kept, once the saved state is back.
+    let mut kept_state: Option<PathBuf> = None;
+    if ctx.flags.restore_state {
+        // The person chose the saved state: it goes back before the old service starts on it.
+        match restore_state(ctx, &prev) {
+            Ok(keep) => kept_state = Some(keep),
+            Err(why) => return Ok(fail(why, false)),
         }
     }
+    if !ctx.flags.no_service {
+        let started = ctx.services.start_plain(&daemon);
+        if started.is_err() || !ctx.services.answers() {
+            let head = match &started {
+                Err(e) => format!("The old programs are back but the service did not start: {e}"),
+                Ok(()) => "The old programs are back but the service does not answer.".into(),
+            };
+            // The daemon prints its error as the last line of its log, and the start error ends
+            // with the log's tail; an older line may be from an earlier start, so only the last
+            // one counts.
+            let too_new = matches!(&started, Err(e) if e.lines().last().is_some_and(|l| l.contains(SCHEMA_TOO_NEW)));
+            if let Some(keep) = &kept_state {
+                return Ok(fail(
+                    format!(
+                        "{head}\nThe saved state was put back; the state as it was is kept in {}.",
+                        ctx.tilde(keep)
+                    ),
+                    true,
+                ));
+            }
+            if !too_new {
+                return Ok(fail(
+                    format!(
+                        "{head}\nThe service's state was left as it is: nothing says the old version cannot read it. If it cannot, run `tadpole setup --rollback --restore-state --yes`: it keeps a copy of the current state in ~/.tadpole/previous/{}/ first, then puts back the state saved before the upgrade.",
+                        prev.version
+                    ),
+                    false,
+                ));
+            }
+            // The old service says the state is too new for it: put back the copy taken before.
+            match restore_state(ctx, &prev) {
+                Ok(keep) => kept_state = Some(keep),
+                Err(why) => {
+                    return Ok(fail(
+                        format!("The old version cannot read the newer state, and the saved state was not put back: {why}"),
+                        false,
+                    ))
+                }
+            }
+            let kept = kept_state
+                .as_deref()
+                .map(|k| ctx.tilde(k))
+                .unwrap_or_default();
+            if let Err(e) = ctx.services.start_plain(&daemon) {
+                return Ok(fail(
+                    format!("The old programs and the saved state are back (the state as it was is kept in {kept}) but the service did not start: {e}"),
+                    true,
+                ));
+            }
+            if !ctx.services.answers() {
+                return Ok(fail(
+                    format!("The old programs and the saved state are back (the state as it was is kept in {kept}) but the service does not answer."),
+                    true,
+                ));
+            }
+        }
+    }
+    let restored_state = kept_state.is_some();
     ctx.manifest.version = prev.version.clone();
     if let Some(path) = ctx.manifest_path() {
         if let Err(e) = ctx.manifest.save(&path) {
-            return Ok(fail(format!("Cannot update ~/.tadpole/install.json: {e}")));
+            return Ok(fail(
+                format!("Cannot update ~/.tadpole/install.json: {e}"),
+                restored_state,
+            ));
         }
     }
     let mut record = prev.record.clone();
     record["rolled_back"] = json!(true);
-    let _ = write_record(&prev, &record);
+    if let Some(fields) = record.as_object_mut() {
+        fields.remove("rolling_back");
+    }
+    if let Err(p) = write_record(&prev, &record) {
+        return Ok(fail(
+            format!(
+                "Version {} is back, but the rollback could not be marked as done: {} Run `tadpole setup --rollback` again.",
+                prev.version, p.what
+            ),
+            restored_state,
+        ));
+    }
     let failing = ctx.upgrader.doctor_failures();
+    let state_line = match &kept_state {
+        Some(keep) => format!(
+            " {} The state as it was is kept in {}.",
+            if ctx.flags.restore_state {
+                "The saved state was put back, as you asked (--restore-state)."
+            } else {
+                "The old programs would not start on the newer state, so the saved state was put back."
+            },
+            ctx.tilde(keep)
+        ),
+        None => String::new(),
+    };
     let mut text = format!(
-        "Rolled back to version {}.{}\n{}",
+        "Rolled back to version {}.{state_line}\n{}",
         prev.version,
-        if restored_state {
-            " The old programs would not start on the newer state, so the saved state was put back."
-        } else {
-            ""
-        },
         if ctx.flags.no_service {
             "The service was not started (--no-service)."
         } else {
@@ -596,7 +876,8 @@ pub fn rollback(
         ));
     }
     Ok(Output::ok(
-        json!({"outcome": "rolled_back", "version": prev.version, "state_restored": restored_state, "doctor_failures": failing}),
+        json!({"outcome": "rolled_back", "version": prev.version, "state_restored": restored_state,
+               "state_kept": kept_state.map(|k| k.display().to_string()), "doctor_failures": failing}),
         text,
     ))
 }

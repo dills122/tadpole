@@ -136,8 +136,13 @@ struct Fake {
     /// What the service reports once it has been stopped and started again (the new version).
     snapshot_after_stop: RefCell<Option<Snapshot>>,
     doctor_failing: RefCell<Vec<String>>,
-    /// Make the next `start_plain` fail (the old programs refusing a newer state).
+    /// Make the next `start_plain` fail, with `start_error` as the reason.
     fail_next_start: Cell<bool>,
+    /// What a failed start says. By default what the real old service prints when the registry
+    /// was migrated by a newer build (the daemon's `RegistryError::SchemaTooNew`).
+    start_error: RefCell<String>,
+    /// Make `stop_service` fail.
+    stop_fails: Cell<bool>,
     /// A file to read at the moment the service is stopped (proves what is still in place then).
     watch: RefCell<Option<PathBuf>>,
     seen_at_stop: RefCell<Option<Vec<u8>>>,
@@ -169,6 +174,10 @@ impl Fake {
             snapshot_after_stop: RefCell::new(None),
             doctor_failing: RefCell::new(Vec::new()),
             fail_next_start: Cell::new(false),
+            start_error: RefCell::new(
+                "The service exited right away (exit status: 1). The end of its log:\n  tadpoled: registry /x/registry.db: registry schema 3 is newer than this build supports (2)".into(),
+            ),
+            stop_fails: Cell::new(false),
             watch: RefCell::new(None),
             seen_at_stop: RefCell::new(None),
             repos: RefCell::new(Vec::new()),
@@ -246,7 +255,7 @@ impl Services for Fake {
             .borrow_mut()
             .push(format!("start_plain {}", daemon.display()));
         if self.fail_next_start.replace(false) {
-            return Err("the registry is newer than this version".into());
+            return Err(self.start_error.borrow().clone());
         }
         self.answers.set(true);
         Ok(())
@@ -268,6 +277,9 @@ impl Services for Fake {
     }
     fn stop_service(&self) -> Result<(), String> {
         self.calls.borrow_mut().push("stop_service".into());
+        if self.stop_fails.get() {
+            return Err("launchctl could not stop it".into());
+        }
         if let Some(p) = self.watch.borrow().as_ref() {
             *self.seen_at_stop.borrow_mut() = std::fs::read(p).ok();
         }
@@ -2397,6 +2409,217 @@ fn rollback_without_a_previous_version_or_without_consent_changes_nothing() {
     assert!(host.calls.borrow().is_empty());
 }
 
+// ---- the saved state on rollback (#513) -------------------------------------------------------
+
+/// Install 1.2.3 with state, upgrade to 1.3.0 (verified), and let the new service migrate the
+/// registry.
+fn upgraded_and_migrated(s: &Scratch, host: &Fake) {
+    put_state(s);
+    run_as(s, host, "1.2.3", Flags::default(), yes());
+    new_build(s, "v2");
+    let out = run_as(s, host, "1.3.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    std::fs::write(
+        state_dir_of(s).join("registry.db"),
+        "registry v2 (migrated)",
+    )
+    .unwrap();
+}
+
+fn roll_back(s: &Scratch, host: &Fake, restore_state: bool) -> Output {
+    let mut c = ctx(s, host);
+    c.version = "1.3.0";
+    c.flags.rollback = true;
+    c.flags.restore_state = restore_state;
+    setup_run(&mut c, yes())
+}
+
+fn kept_at_rollback(s: &Scratch) -> PathBuf {
+    s.home
+        .path()
+        .join(".tadpole/previous/1.2.3/state-at-rollback")
+}
+
+#[test]
+fn rollback_keeps_a_copy_of_the_newer_state_before_it_puts_the_saved_one_back() {
+    let s = scratch();
+    let host = Fake::good();
+    upgraded_and_migrated(&s, &host);
+    host.fail_next_start.set(true);
+    let back = roll_back(&s, &host, false);
+    assert_eq!(back.code, exit::OK, "{}", back.text);
+    assert!(
+        back.text.contains("saved state was put back"),
+        "{}",
+        back.text
+    );
+    assert_eq!(back.json["state_restored"], json!(true));
+    assert_eq!(bytes(&state_dir_of(&s).join("registry.db")), b"registry v1");
+    let kept = kept_at_rollback(&s);
+    assert_eq!(
+        bytes(&kept.join("registry.db")),
+        b"registry v2 (migrated)",
+        "the newer registry is kept, not lost"
+    );
+    assert!(
+        !kept.join("tadpole.sock").exists() && !kept.join("tadpoled.pid").exists(),
+        "never the socket or the pid"
+    );
+    assert!(
+        back.text.contains("state-at-rollback"),
+        "the output says where the newer state is: {}",
+        back.text
+    );
+}
+
+#[test]
+fn a_stale_wal_and_shm_are_not_left_beside_the_restored_registry() {
+    let s = scratch();
+    let host = Fake::good();
+    upgraded_and_migrated(&s, &host);
+    let state = state_dir_of(&s);
+    std::fs::write(state.join("registry.db-wal"), "new wal frames").unwrap();
+    std::fs::write(state.join("registry.db-shm"), "new shm").unwrap();
+    host.fail_next_start.set(true);
+    let back = roll_back(&s, &host, false);
+    assert_eq!(back.code, exit::OK, "{}", back.text);
+    assert_eq!(bytes(&state.join("registry.db")), b"registry v1");
+    assert!(
+        !state.join("registry.db-wal").exists() && !state.join("registry.db-shm").exists(),
+        "the newer version's -wal/-shm must not sit beside the old registry: {:?}",
+        names_in(&state)
+    );
+    let kept = kept_at_rollback(&s);
+    assert_eq!(bytes(&kept.join("registry.db-wal")), b"new wal frames");
+    assert_eq!(bytes(&kept.join("registry.db-shm")), b"new shm");
+}
+
+#[test]
+fn rollback_leaves_the_state_alone_when_the_old_service_fails_for_another_reason() {
+    // A slow start or any error that is not "the registry is newer" is doubt, not proof. A line
+    // of the log left by an earlier start does not count either: only the last one does.
+    let s = scratch();
+    let host = Fake::good();
+    upgraded_and_migrated(&s, &host);
+    *host.start_error.borrow_mut() = "The service did not open /x/tadpole.sock within 10 seconds, so it was stopped. Its log:\n  tadpoled: registry /x/registry.db: registry schema 3 is newer than this build supports (2)\n  tadpoled: starting".into();
+    host.fail_next_start.set(true);
+    let back = roll_back(&s, &host, false);
+    assert_eq!(back.code, exit::FAILURE, "{}", back.text);
+    assert!(
+        !back.text.contains("saved state was put back"),
+        "{}",
+        back.text
+    );
+    assert!(
+        back.text.contains("left as it is") && back.text.contains("--restore-state"),
+        "{}",
+        back.text
+    );
+    assert_eq!(back.json["state_restored"], json!(false));
+    assert_eq!(
+        bytes(&state_dir_of(&s).join("registry.db")),
+        b"registry v2 (migrated)"
+    );
+    assert!(!kept_at_rollback(&s).exists());
+
+    // The person can then choose to put the saved state back; the newer one is kept first.
+    let again = roll_back(&s, &host, true);
+    assert_eq!(again.code, exit::OK, "{}", again.text);
+    assert!(
+        again.text.contains("saved state was put back"),
+        "{}",
+        again.text
+    );
+    assert_eq!(bytes(&state_dir_of(&s).join("registry.db")), b"registry v1");
+    assert_eq!(
+        bytes(&kept_at_rollback(&s).join("registry.db")),
+        b"registry v2 (migrated)"
+    );
+    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(m.version, "1.2.3");
+}
+
+#[test]
+fn a_restore_that_cannot_write_says_so_keeps_the_live_registry_and_stops() {
+    let s = scratch();
+    let host = Fake::good();
+    upgraded_and_migrated(&s, &host);
+    host.fail_next_start.set(true);
+    let state = state_dir_of(&s);
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let root = std::fs::write(state.join("probe"), "").is_ok();
+    let back = roll_back(&s, &host, false);
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if root {
+        return; // running as a user who ignores modes (root): nothing to prove
+    }
+    assert_eq!(back.code, exit::FAILURE, "{}", back.text);
+    assert!(
+        !back.text.contains("saved state was put back"),
+        "{}",
+        back.text
+    );
+    assert_eq!(back.json["state_restored"], json!(false));
+    assert_eq!(bytes(&state.join("registry.db")), b"registry v2 (migrated)");
+    assert!(
+        names_in(&state).iter().all(|n| !n.starts_with('.')),
+        "no temporary file is left: {:?}",
+        names_in(&state)
+    );
+}
+
+#[test]
+fn a_copy_of_the_newer_state_that_fails_changes_nothing() {
+    let s = scratch();
+    let host = Fake::good();
+    upgraded_and_migrated(&s, &host);
+    host.fail_next_start.set(true);
+    let unreadable = state_dir_of(&s).join("installed_at");
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let root = std::fs::read(&unreadable).is_ok();
+    let back = roll_back(&s, &host, false);
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o600)).unwrap();
+    if root {
+        return; // running as a user who ignores modes (root): nothing to prove
+    }
+    assert_eq!(back.code, exit::FAILURE, "{}", back.text);
+    assert!(
+        !back.text.contains("saved state was put back"),
+        "{}",
+        back.text
+    );
+    assert_eq!(back.json["state_restored"], json!(false));
+    assert_eq!(
+        bytes(&state_dir_of(&s).join("registry.db")),
+        b"registry v2 (migrated)"
+    );
+}
+
+#[test]
+fn the_saved_state_is_not_put_back_while_the_service_cannot_be_stopped() {
+    let s = scratch();
+    let host = Fake::good();
+    upgraded_and_migrated(&s, &host);
+    host.answers.set(false);
+    host.fail_next_start.set(true);
+    host.stop_fails.set(true);
+    let back = roll_back(&s, &host, false);
+    assert_eq!(back.code, exit::FAILURE, "{}", back.text);
+    assert!(
+        back.text.contains("Could not stop the service"),
+        "{}",
+        back.text
+    );
+    assert_eq!(back.json["state_restored"], json!(false));
+    assert_eq!(
+        bytes(&state_dir_of(&s).join("registry.db")),
+        b"registry v2 (migrated)"
+    );
+    assert!(!kept_at_rollback(&s).exists());
+}
+
 // ---- an upgrade interrupted between the two programs (#494) -----------------------------------
 
 /// What a crash between the two replacements leaves behind: the first upgrade steps are done
@@ -2652,6 +2875,123 @@ fn a_verified_upgrade_is_followed_by_a_normal_new_copy() {
     assert_eq!(
         names_in(&s.home.path().join(".tadpole/previous")),
         ["1.3.0"]
+    );
+}
+
+// ---- a rollback interrupted after a verified upgrade (#514) -----------------------------------
+
+/// A verified upgrade from 1.2.3 to 1.3.0, with state. Returns the old set.
+fn verified_upgrade(s: &Scratch, host: &Fake) -> OldInstall {
+    put_state(s);
+    run_as(s, host, "1.2.3", Flags::default(), yes());
+    let old = old_install(s);
+    new_build(s, "v2");
+    let out = run_as(s, host, "1.3.0", Flags::default(), yes());
+    assert_eq!(status_of(&out, "upgrade-verify"), "done", "{}", out.text);
+    old
+}
+
+fn assert_rolled_back_to(s: &Scratch, old: &OldInstall) {
+    let tad = s.home.path().join(".tadpole");
+    assert_eq!(bytes(&tad.join("bin/tadpole")), old.tadpole);
+    assert_eq!(bytes(&tad.join("bin/tadpoled")), old.tadpoled);
+    assert_eq!(bytes(&tad.join("shimbin/git")), old.shim);
+    let m = Manifest::load(&tad.join("install.json")).unwrap().unwrap();
+    assert_eq!(m.version, "1.2.3");
+    for f in &m.files {
+        assert_eq!(sha_file(Path::new(&f.path)), f.sha256, "{}", f.path);
+    }
+}
+
+#[test]
+fn a_setup_rerun_after_a_crash_between_two_rollback_copies_keeps_the_complete_old_set() {
+    let s = scratch();
+    let host = Fake::good();
+    let old = verified_upgrade(&s, &host);
+    let tad = s.home.path().join(".tadpole");
+    // The crash: the rollback put the old `tadpole` back and died before `tadpoled`.
+    steps_files::copy_checked(
+        &tad.join("previous/1.2.3/bin/tadpole"),
+        &tad.join("bin/tadpole"),
+        0o755,
+    )
+    .unwrap();
+    host.answers.set(false);
+    // What `tadpole doctor` tells the user to run: plain setup from the app (1.3.0).
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert!(
+        out.text.contains("tadpole setup --rollback"),
+        "{}",
+        out.text
+    );
+    assert_previous_holds(&s, &old);
+    assert_eq!(
+        bytes(&tad.join("previous/1.2.3/state/registry.db")),
+        b"registry v1"
+    );
+    assert_eq!(names_in(&tad.join("previous")), ["1.2.3"]);
+    // Running the rollback again finishes it.
+    let back = roll_back(&s, &host, false);
+    assert_eq!(back.code, exit::OK, "{}", back.text);
+    assert_rolled_back_to(&s, &old);
+}
+
+#[test]
+fn a_rollback_stopped_between_two_copies_makes_setup_wait_and_running_it_again_finishes_it() {
+    let s = scratch();
+    let host = Fake::good();
+    let old = verified_upgrade(&s, &host);
+    let tad = s.home.path().join(".tadpole");
+    // Make the copy of `tadpoled` fail: a folder where its temporary file goes.
+    let blocker = tad.join(format!("bin/.tadpoled.tmp-{}", std::process::id()));
+    std::fs::create_dir_all(blocker.join("x")).unwrap();
+    let stopped = roll_back(&s, &host, false);
+    assert_eq!(stopped.code, exit::FAILURE, "{}", stopped.text);
+    assert_eq!(
+        bytes(&tad.join("bin/tadpole")),
+        old.tadpole,
+        "the first copy was made"
+    );
+    assert_ne!(
+        bytes(&tad.join("bin/tadpoled")),
+        old.tadpoled,
+        "the second was not"
+    );
+    std::fs::remove_dir_all(&blocker).unwrap();
+
+    let dry = run_as(
+        &s,
+        &host,
+        "1.3.0",
+        Flags::default(),
+        Options {
+            dry_run: true,
+            yes: false,
+        },
+    );
+    assert_eq!(status_of(&dry, "upgrade-prep"), "refused", "{}", dry.text);
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert!(
+        out.text.contains("did not finish") && out.text.contains("tadpole setup --rollback"),
+        "{}",
+        out.text
+    );
+    assert_previous_holds(&s, &old);
+    assert_eq!(names_in(&tad.join("previous")), ["1.2.3"]);
+
+    let back = roll_back(&s, &host, false);
+    assert_eq!(back.code, exit::OK, "{}", back.text);
+    assert_rolled_back_to(&s, &old);
+    // And after the rollback, the next upgrade is a normal one again.
+    let again = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(again.code, exit::OK, "{}", again.text);
+    assert_eq!(
+        status_of(&again, "upgrade-verify"),
+        "done",
+        "{}",
+        again.text
     );
 }
 

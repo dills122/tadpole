@@ -62,6 +62,9 @@ pub struct Flags {
     pub self_test: bool,
     /// Put the previous version back (`--rollback`).
     pub rollback: bool,
+    /// With `--rollback`: put the saved state back even without a sign that the old version
+    /// needs it, after keeping a copy of the current one (`--restore-state`).
+    pub restore_state: bool,
     /// During an upgrade, do not ask the running app to quit (`--keep-app`).
     pub keep_app: bool,
 }

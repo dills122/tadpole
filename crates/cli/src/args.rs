@@ -161,9 +161,12 @@ or is a link (it is never overwritten).
                      repository you are standing in and never searches your folders.
   --self-test        Make a throwaway repository in the temporary folder, create one worktree through the
                      shim, check it was made the fast way, delete everything. Touches none of your repositories.
-  --rollback         Put the one previous version back (kept in ~/.tadpole/previous by the last upgrade), start
-                     it, and restore the service's saved state only if the old version cannot start without it.
-                     Combine only with --yes or --dry-run.
+  --rollback         Put the one previous version back (kept in ~/.tadpole/previous by the last upgrade) and start
+                     it. The service's state is put back from the copy taken before the upgrade only when the old
+                     service says the state is too new for it; a copy of the current state is kept first.
+                     Combine only with --yes, --dry-run or --restore-state.
+  --restore-state    With --rollback: put the saved state back even when the old service gave no such sign (it
+                     did not start for another reason). A copy of the current state is kept first.
   --keep-app         When setup upgrades the programs, leave the Tadpole app that is running open instead of
                      asking it to quit. Restart the app yourself afterwards. (--rollback still asks it to quit.)
   --from <dir>       The folder holding tadpole, tadpoled and the shim (default: where this program is).
@@ -436,13 +439,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             "--paths" => paths = true,
             "--all" => all = true,
             "--add-path-line" | "--login-service" | "--login-app" | "--no-service"
-            | "--self-test" | "--rollback" | "--keep-app" => {
+            | "--self-test" | "--rollback" | "--restore-state" | "--keep-app" => {
                 let (name, slot): (&'static str, &mut bool) = match arg.as_str() {
                     "--add-path-line" => ("--add-path-line", &mut setup.add_path_line),
                     "--login-service" => ("--login-service", &mut setup.login_service),
                     "--login-app" => ("--login-app", &mut setup.login_app),
                     "--self-test" => ("--self-test", &mut setup.self_test),
                     "--rollback" => ("--rollback", &mut setup.rollback),
+                    "--restore-state" => ("--restore-state", &mut setup.restore_state),
                     "--keep-app" => ("--keep-app", &mut setup.keep_app),
                     _ => ("--no-service", &mut setup.no_service),
                 };
@@ -623,6 +627,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             only(&["--yes", "--dry-run", "--repo"])?;
             if !rest.is_empty() {
                 return Err(CliError::Usage("`setup` takes no arguments.".into()));
+            }
+            if setup.restore_state && !setup.rollback {
+                return Err(CliError::Usage(
+                    "`--restore-state` goes only with `--rollback`.".into(),
+                ));
             }
             setup.repos = repos_all.clone();
             if let Some(shell) = &setup.shell {
@@ -1038,6 +1047,25 @@ mod tests {
             err.contains("`--keep-app` does not apply to `status`"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn restore_state_goes_only_with_rollback() {
+        // #513: putting the saved state back is the person's choice, made with --rollback.
+        let Command::Setup { flags, .. } = p(&["setup", "--rollback", "--restore-state"])
+            .unwrap()
+            .command
+        else {
+            panic!("not `setup`");
+        };
+        assert!(flags.rollback && flags.restore_state);
+        let err = p(&["setup", "--restore-state"]).unwrap_err().human();
+        assert!(
+            err.contains("--restore-state") && err.contains("--rollback"),
+            "{err}"
+        );
+        let err = p(&["status", "--restore-state"]).unwrap_err().human();
+        assert!(err.contains("does not apply to `status`"), "{err}");
     }
 
     #[test]
