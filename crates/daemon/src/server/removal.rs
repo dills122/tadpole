@@ -25,9 +25,10 @@
 //!   `failed` results, because the schema declares nothing else for it.
 //! - Git refusing is a `failed` result with `git_refused`: only when Git still lists the
 //!   worktree afterwards (and did not say it began deleting). A removal Git stopped
-//!   part-way (it unregistered the worktree and left its folder, say), one whose outcome
-//!   could not be read, and one that could not be journaled first are `failed` with
-//!   `error`: Git did not refuse them, and some files may be gone (issue #528).
+//!   part-way (it unregistered the worktree and left its folder, say) and one whose
+//!   outcome could not be read are `failed` with `error`: Git did not refuse them, and some
+//!   files may be gone (issue #528). One that could not be journaled first never reached
+//!   Git and touched nothing: `skipped` with `error` (issue #531 F8).
 //! - A paused repository is not touched, and a repository on an absent volume is not read.
 //! - An unknown id is `changed` for `worktrees.remove`, `confirmation_mismatch` for
 //!   `worktrees.forceRemove` (the typed path cannot match a worktree that is not there)
@@ -1548,6 +1549,14 @@ impl Server {
             .remover(&clock, s.settings.clone())
             .with_clean_settled_exception();
         let req = s.request();
+        // A real call uses up the kept confirmation whatever its outcome (module docs), so
+        // it is taken before the fresh look: a call the look refuses, or one whose look
+        // fails, cannot leave it behind for a later call to remove on (issue #531 F5).
+        let kept = if dry_run {
+            None
+        } else {
+            lock(&self.removal.kept).normal.remove(id.as_str())
+        };
 
         let preview = remover.preview(&req).map_err(|e| match e {
             remove::Refused::NotRegistered => changed(id.as_str()),
@@ -1581,8 +1590,7 @@ impl Server {
         let mut free_before = None;
         let (status, reason) = if preview.removable() {
             // Only what was shown is confirmed, never what is found now. The kept
-            // confirmation is used up by this call.
-            let kept = lock(&self.removal.kept).normal.remove(id.as_str());
+            // confirmation was used up by this call above.
             let Some(confirm) = kept else {
                 return Err(changed(id.as_str()));
             };
@@ -1591,6 +1599,8 @@ impl Server {
                 remove::Outcome::Removed(_) => ("removed", ""),
                 remove::Outcome::Refused(r) => refusal(id.as_str(), &r)?,
                 remove::Outcome::Withdrawn(_) => return Err(changed(id.as_str())),
+                // Git never ran: nothing was touched (issue #531 F8).
+                remove::Outcome::NotJournaled { .. } => ("skipped", "error"),
                 remove::Outcome::Failed {
                     still_registered, ..
                 } => ("failed", failed_reason(still_registered, false)),
@@ -1701,6 +1711,8 @@ impl Server {
             }
             // The files are not what was reviewed. Nothing was deleted; review again.
             force::Outcome::Withdrawn(_) => ("skipped", Some("changed")),
+            // Git never ran: nothing was touched (issue #531 F8).
+            force::Outcome::NotJournaled { .. } => ("skipped", Some("error")),
             force::Outcome::Failed {
                 still_registered, ..
             } => ("failed", Some(failed_reason(still_registered, false))),
@@ -2003,6 +2015,8 @@ impl Server {
                     .find(|w| w.path == path)
                     .and_then(|w| w.last_activity)
             });
+            // By the registry's path, as skipped and failed items are: Git's spelling of
+            // the same place may differ (issue #531 F7).
             for r in &report.removed {
                 if let Some(s) = subject_of(&r.path) {
                     removed.push(result_value(
@@ -2021,6 +2035,7 @@ impl Server {
                         SkipReason::Refused(remove::Refused::NotRegistered) => "unavailable",
                         SkipReason::Refused(remove::Refused::ListFailed(_)) => "error",
                         SkipReason::Withdrawn(_) => "changed",
+                        SkipReason::NotJournaled(_) => "error",
                     };
                     skipped.push(skip(s, reason));
                 }

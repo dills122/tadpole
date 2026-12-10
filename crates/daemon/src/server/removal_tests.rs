@@ -721,6 +721,206 @@ fn a_kept_review_authorises_one_call_only() {
     assert_eq!(listed.len(), 4, "nothing was removed: {listed:?}");
 }
 
+/// Issue #531 F5: a kept `worktrees.remove` review is used up by a call that the fresh
+/// check refused, not only by one it allowed. Without that, the later call removes on the
+/// old review with no second preview.
+#[test]
+fn a_refused_apply_uses_up_the_kept_review() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.root.join("wts/feat");
+    sb.merged(&main, &wt, "feat");
+    let server = sb.server();
+    let (_repo, ids) = enroll(&server, &main);
+
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&wt], "dry_run": true}),
+    );
+    assert_eq!(p["preview"]["blockers"], json!([]), "{p}");
+    // A file appears: the apply is refused, nothing is removed.
+    std::fs::write(wt.join("notes.txt"), "mine\n").unwrap();
+    let r = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&wt]}),
+    );
+    assert_eq!(
+        (
+            r["result"]["status"].as_str(),
+            r["result"]["reason"].as_str()
+        ),
+        (Some("skipped"), Some("protected")),
+        "{r}"
+    );
+    assert!(wt.join("notes.txt").is_file());
+    // It goes away again: the old review is spent, so nothing is removed without a
+    // second preview.
+    std::fs::remove_file(wt.join("notes.txt")).unwrap();
+    assert_eq!(
+        err_kind(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": ids[&wt]})
+        ),
+        "changed"
+    );
+    assert!(wt.join("feat.txt").is_file(), "nothing was removed");
+    // A fresh preview still works.
+    ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&wt], "dry_run": true}),
+    );
+    let r = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&wt]}),
+    );
+    assert_eq!(r["result"]["status"], "removed", "{r}");
+}
+
+/// Issue #531 F5, the preview-error path: an apply whose fresh look fails (the worktree is
+/// no longer registered) uses up the kept review too. Git may later register the same
+/// path again under the same admin name (and so the same id); that is not what was shown.
+#[test]
+fn an_apply_whose_look_fails_uses_up_the_kept_review() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.root.join("wts/feat");
+    sb.merged(&main, &wt, "feat");
+    let server = sb.server();
+    let (_repo, ids) = enroll(&server, &main);
+
+    ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&wt], "dry_run": true}),
+    );
+    sb.git(&main, &["worktree", "remove", wt.to_str().unwrap()]);
+    assert_eq!(
+        err_kind(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": ids[&wt]})
+        ),
+        "changed"
+    );
+    // The same path and branch come back under the same admin name.
+    sb.git(
+        &main,
+        &["worktree", "add", "-q", wt.to_str().unwrap(), "feat"],
+    );
+    assert_eq!(
+        err_kind(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": ids[&wt]})
+        ),
+        "changed"
+    );
+    assert!(wt.join("feat.txt").is_file(), "nothing was removed");
+}
+
+/// Issue #531 F8: a removal that could not be journaled first never ran Git, so it is
+/// not `git_refused` and not a `failed` "Git may have deleted part of it": it is skipped
+/// with `error`, and nothing is touched. For all three destructive calls.
+#[test]
+fn a_removal_that_cannot_be_journaled_is_skipped_not_git_refused() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let one = sb.root.join("wts/one");
+    let bulk = sb.root.join("wts/bulk");
+    let forced = sb.root.join("wts/forced");
+    sb.merged(&main, &one, "one");
+    sb.merged(&main, &bulk, "bulk");
+    sb.dirty(&main, &forced, "forced");
+    let server = sb.server();
+    let (_repo, ids) = enroll(&server, &main);
+    for wt in [&one, &forced] {
+        ok(
+            &server,
+            "worktrees.remove",
+            json!({"worktree_id": ids[wt], "dry_run": true}),
+        );
+    }
+    ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": [ids[&bulk]], "dry_run": true}),
+    );
+    // The journal cannot be written: its file is a directory.
+    std::fs::create_dir_all(main.join(".git/tadpole/removals.log")).unwrap();
+
+    let r = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&one]}),
+    );
+    let f = ok(
+        &server,
+        "worktrees.forceRemove",
+        json!({"worktree_id": ids[&forced], "confirm_path": forced.to_str().unwrap()}),
+    );
+    let c = ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": [ids[&bulk]]}),
+    );
+    for (what, result) in [("remove", &r["result"]), ("force", &f["result"])] {
+        assert_eq!(
+            (result["status"].as_str(), result["reason"].as_str()),
+            (Some("skipped"), Some("error")),
+            "{what}: {result}"
+        );
+    }
+    assert_eq!(c["removed"], json!([]), "{c}");
+    assert_eq!(c["failed"], json!([]), "{c}");
+    assert_eq!(c["skipped"][0]["reason"], "error", "{c}");
+    assert!(one.join("one.txt").is_file() && bulk.join("bulk.txt").is_file());
+    assert!(forced.join("notes.txt").is_file());
+    let (listed, _) = sb.git_state(&main);
+    assert_eq!(listed.len(), 4, "nothing was removed: {listed:?}");
+}
+
+/// Issue #531 F7: `cleanup.remove` reports a removed worktree by the registry's path, as
+/// it reports skipped and failed ones, not by Git's spelling of it. A worktree that was
+/// removed is never missing from all three lists.
+#[test]
+fn cleanup_reports_a_removed_worktree_whose_path_git_spells_differently() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.root.join("wts/feat");
+    sb.merged(&main, &wt, "feat");
+    let server = sb.server();
+    let (_repo, ids) = enroll(&server, &main);
+    // The registry holds the same place, spelled another way.
+    let id = WorktreeId::new(ids[&wt].clone());
+    let mut reg = server.registry();
+    let mut row = reg.worktree(&id).unwrap().unwrap();
+    row.path = wt.join("..").join("feat");
+    reg.upsert_worktree(&row).unwrap();
+    drop(reg);
+
+    let p = ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": [ids[&wt]], "dry_run": true}),
+    );
+    assert_eq!(p["removed"].as_array().unwrap().len(), 1, "{p}");
+    let r = ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": [ids[&wt]]}),
+    );
+    assert!(!wt.exists(), "{r}");
+    assert_eq!(r["removed"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["removed"][0]["worktree_id"], ids[&wt], "{r}");
+    assert_eq!(r["skipped"], json!([]), "{r}");
+    assert_eq!(r["failed"], json!([]), "{r}");
+}
+
 // ---- force removal ----------------------------------------------------------
 
 #[test]

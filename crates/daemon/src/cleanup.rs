@@ -168,6 +168,9 @@ pub enum SkipReason {
     Refused(Refused),
     /// Still ready, but different from what was offered.
     Withdrawn(Vec<Changed>),
+    /// Still ready, but the removal could not be journaled first, so Git was never called
+    /// (issue #531 F8). The words say why.
+    NotJournaled(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,10 +189,19 @@ pub struct Failed {
     pub partly_removed: bool,
 }
 
+/// A worktree the run removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cleared {
+    /// The selected item's path, as the caller gave it (as in [`Skipped`] and [`Failed`]);
+    /// Git may spell the same place differently in `removed.path` (issue #531 F7).
+    pub path: PathBuf,
+    pub removed: Removed,
+}
+
 /// The per-item result of a run, in selection order within each list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
-    pub removed: Vec<Removed>,
+    pub removed: Vec<Cleared>,
     pub skipped: Vec<Skipped>,
     pub failed: Vec<Failed>,
 }
@@ -292,7 +304,11 @@ impl<'a> Cleaner<'a> {
                 ..o.item.request()
             };
             match self.remover.remove(&req, &o.confirmation) {
-                Outcome::Removed(r) => report.removed.push(r),
+                Outcome::Removed(removed) => report.removed.push(Cleared { path, removed }),
+                Outcome::NotJournaled { detail } => report.skipped.push(Skipped {
+                    path,
+                    why: SkipReason::NotJournaled(detail),
+                }),
                 Outcome::Refused(why) => report.skipped.push(Skipped {
                     path,
                     why: SkipReason::Refused(why),
@@ -968,7 +984,10 @@ mod tests {
         let report = c.run(&selection, |_| QUIET);
         assert_eq!(report.removed.len(), 2, "{report:?}");
         assert!(report.skipped.is_empty() && report.failed.is_empty());
-        assert!(report.removed.iter().all(|r| r.branch_intact == Some(true)));
+        assert!(report
+            .removed
+            .iter()
+            .all(|r| r.removed.branch_intact == Some(true)));
         assert!(!a.exists() && !b.exists());
         assert!(!fx.registered(&main, &a) && !fx.registered(&main, &b));
         assert!(keep.join("keep.txt").exists() && fx.registered(&main, &keep));

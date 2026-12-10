@@ -646,6 +646,27 @@ fn purge_keeps_the_only_copy_of_a_conflicted_file() {
     }
 }
 
+/// Issue #531 F10: the removal journal is the only record that a removal stopped part-way.
+#[test]
+fn purge_keeps_the_record_of_an_unfinished_removal() {
+    let w = World::new();
+    let common = fake_repo(&w);
+    let log = common.join("tadpole/removals.log");
+    fs::write(&log, "op1\tremove\tintent\n").unwrap();
+    fs::write(common.join("tadpole/removals.paths"), "op1\t/w/half-gone\n").unwrap();
+    let d = Daemon::start();
+    with_repo_at(&d, &common, "enabled");
+    let run = purge(&d, &["--purge", "--yes"], None);
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains("/w/half-gone"), "{}", run.stderr);
+    assert!(run.stderr.contains("Nothing was changed"), "{}", run.stderr);
+    assert_eq!(fs::read_to_string(&log).unwrap(), "op1\tremove\tintent\n");
+    assert!(
+        !d.seen_methods().contains(&"repos.remove".to_string()),
+        "refused before releasing"
+    );
+}
+
 #[test]
 fn purge_ignores_empty_conflict_and_swap_directories() {
     let w = World::new();

@@ -161,6 +161,77 @@ fn anything_that_blocks_or_is_at_risk_refuses_before_a_real_request() {
     }
 }
 
+/// Issue #543: on a real Mac the strict idle check is unknown for every worktree that is
+/// not clean, so the service's blockers say `unavailable`. The refusal still names the real
+/// reason (local changes, a commit at risk, another repository, a commit on no branch),
+/// and keeps the blocker too.
+#[test]
+fn the_real_reason_is_named_before_a_generic_blocker() {
+    let cases = [
+        (
+            preview([0, 1, 0, 0], json!(0), json!(["unavailable"]), json!([])),
+            "It has 1 unstaged file.",
+        ),
+        (
+            preview([0, 0, 2, 0], json!(0), json!(["unavailable"]), json!([])),
+            "It has 2 untracked files.",
+        ),
+        (
+            preview(
+                [0; 4],
+                json!(0),
+                json!(["unavailable"]),
+                json!(["/x/y/.git"]),
+            ),
+            "It contains another repository.",
+        ),
+        (
+            preview(
+                [0; 4],
+                json!(3),
+                json!(["locked", "unavailable"]),
+                json!([]),
+            ),
+            "It has 3 commits that exist nowhere else.",
+        ),
+    ];
+    for (answer, want) in cases {
+        let d = Daemon::start();
+        d.override_result("worktrees.remove", answer);
+        let run = tadpole(&d.socket, &["remove", WT, "--yes"], None);
+        let all = format!("{}{}", run.stdout, run.stderr);
+        assert_eq!(run.code, 4, "{want}: {all}");
+        assert!(all.contains(want), "{want}: {all}");
+        assert!(
+            all.contains("unavailable"),
+            "the blocker is still named: {all}"
+        );
+        assert!(all.contains("Nothing was removed"), "{all}");
+        assert_eq!(removals(&d), vec![(json!("wt_feat01"), json!(true))]);
+    }
+
+    // A detached HEAD: the commit count is unknown, and the reason is that it is on no
+    // branch, not only "unavailable".
+    let d = Daemon::start();
+    let mut list = golden("worktrees.list.response")["result"].clone();
+    for w in list["worktrees"].as_array_mut().unwrap() {
+        if w["id"] == "wt_feat01" {
+            w["detached"] = json!(true);
+            w["branch"] = Value::Null;
+        }
+    }
+    d.override_result("worktrees.list", list);
+    d.override_result(
+        "worktrees.remove",
+        preview([0; 4], Value::Null, json!(["unavailable"]), json!([])),
+    );
+    let run = tadpole(&d.socket, &["remove", WT, "--yes"], None);
+    let all = format!("{}{}", run.stdout, run.stderr);
+    assert_eq!(run.code, 4, "{all}");
+    assert!(all.contains("not on a branch"), "{all}");
+    assert_eq!(removals(&d), vec![(json!("wt_feat01"), json!(true))]);
+}
+
 #[test]
 fn ignored_files_alone_do_not_refuse() {
     let d = Daemon::start();

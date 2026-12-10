@@ -398,6 +398,11 @@ pub enum Outcome {
     Refused(Refused),
     /// The worktree differs from what was confirmed. Nothing was changed.
     Withdrawn(Vec<Changed>),
+    /// The recheck passed but the removal could not be journaled first (tenet 3), so Git
+    /// was never called and nothing was changed (issue #531 F8). `detail` says why.
+    NotJournaled {
+        detail: String,
+    },
     /// The recheck passed but Git did not remove it (or its answer could not be checked).
     /// Never retried with force.
     Failed {
@@ -565,12 +570,7 @@ impl<'a> Remover<'a> {
         // Journal before acting (tenet 3): no line on disk, no removal.
         let entry = match Entry::begin(&self.git, req.repo_dir, "remove", &worktree.path) {
             Ok(entry) => entry,
-            Err(detail) => {
-                return Outcome::Failed {
-                    detail,
-                    still_registered: None,
-                };
-            }
+            Err(detail) => return Outcome::NotJournaled { detail },
         };
         let git_result = self.git_remove(req.repo_dir, &worktree.path);
         // Plain Git is the oracle: believe the listing and the disk, not the exit code.
@@ -2172,11 +2172,12 @@ mod tests {
         // A directory where the journal file should be: it cannot be opened for appending.
         fs::create_dir_all(main.join(".git/tadpole/removals.log")).unwrap();
 
+        // Issue #531 F8: Git never ran, so this is not a Git failure.
         match r.remove(&rq, &confirm) {
-            Outcome::Failed { detail, .. } => {
+            Outcome::NotJournaled { detail } => {
                 assert!(detail.contains("nothing was removed"), "{detail}")
             }
-            other => panic!("expected a failure, got {other:?}"),
+            other => panic!("expected NotJournaled, got {other:?}"),
         }
         assert!(wt.exists() && registered(&fx, &main, &wt));
     }
