@@ -1,42 +1,149 @@
 # Can I trust Tadpole?
 
-**DRAFT, 2026-12-09.** Tadpole is an early alpha. This page says what you can check for yourself, what we have and have not proven, and what is not built yet. Where something is **planned**, it says so and links the issue; nothing on this page is claimed that was not checked. The first signed release does not exist yet, so the download checks below describe what you will be able to do, and will be re-run on the real file before the first public alpha ([#394](https://github.com/dills122/tadpole/issues/394)). The reasoning, sources and open questions are in the [design](design/trust-and-provenance.md).
+**Checked against the real release `v0.1.0-alpha.1`, 2026-12-09. Wording awaits the owner's approval ([#387](https://github.com/dills122/tadpole/issues/387)).** Tadpole is an early alpha. This page says what you can check for yourself, what we have and have not proven, and what is not built yet. Every command below was run on 2026-12-09 on one Apple silicon Mac (macOS 26.6.2) against the files of the published [release](https://github.com/dills122/tadpole/releases/tag/v0.1.0-alpha.1), downloaded into an empty folder and not opened or run before the checks; the output shown is what it printed (folder names shortened). Each claim carries a label: **[measured]** means a command printed it, **[unverified]** means it was not run or not seen on a real Mac, **[inferred]** means read from code or documents. Where something is not built yet, the line names the open issue. The statements in sections 2 to 4 about what the code reads, writes, runs and deletes were read from `main` on 2026-12-09 (77 commits after the release commit), not re-read at the release commit [inferred]; the checks in section 1 and the `tadpole trust` output are of the released files. The reasoning, sources and open questions are in the [design](design/trust-and-provenance.md).
 
 Tadpole sits in front of `git` and can delete a worktree folder, so it should earn your trust with checks you can run, not with a promise.
 
 ## 1. Is this the real Tadpole?
 
-When the first alpha is published, every release file will come with four independent checks. Each says something different, and none says "this software is harmless" on its own.
+Each release file can be checked in independent ways. Each says something different, and none says "this software is harmless" on its own.
 
-| Check | What it tells you | What it does not tell you |
-|---|---|---|
-| **Apple Developer ID signature and notarization** | The app was signed by one Apple Developer account and has not been changed since; Apple's automated scan found no known malicious content. "Notarization of macOS software is not App Review", says Apple ([source](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution.md)). | That a person reviewed the code. The signer will be the individual who holds the membership (the project's owner). |
-| **GitHub build attestation** (planned, [#391](https://github.com/dills122/tadpole/issues/391)) | This exact file was built by this repository's release workflow, from the commit named in the release notes. | That the source at that commit is harmless. |
-| **Checksums** (`SHA256SUMS`, planned, [#345](https://github.com/dills122/tadpole/issues/345)) | The file you have is the file that was published. | Where it came from (the attestation covers that). |
-| **Software bill of materials** (planned, [#390](https://github.com/dills122/tadpole/issues/390)) | A list of every library inside it, with versions. | Whether those libraries are free of bugs. |
+| Check | What it tells you | What it does not tell you | Status for 0.1.0-alpha.1 |
+|---|---|---|---|
+| **Apple Developer ID signature and notarization** | The app was signed by one Apple Developer account and has not been changed since; Apple's automated scan found no known malicious content. "Notarization of macOS software is not App Review", says Apple ([source](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution.md)). | That a person reviewed the code. The signer is the individual who holds the membership (the project's owner); the name is in the output below. | **Passes** [measured]. |
+| **Checksums** (`SHA256SUMS`, [#345](https://github.com/dills122/tadpole/issues/345)) | The file you have is the file that was published. | Where it came from. | **Passes** [measured]. The sums come from the same release, so they catch a damaged or swapped download but not a swapped release. |
+| **Software bill of materials** (CycloneDX, [#390](https://github.com/dills122/tadpole/issues/390)) | A list of every Rust library inside the programs, with versions and checksums. | Whether those libraries are free of bugs. The app itself has no third-party packages, so it adds none. | **Published, matches `Cargo.lock`** [measured]. |
+| **GitHub build attestation** ([#391](https://github.com/dills122/tadpole/issues/391)) | This exact file was built by this repository's release workflow, from the commit named in the release notes. | That the source at that commit is harmless. | **Not available for this release**: `gh attestation verify` finds none [measured]. It waits for the owner's yes in [#387](https://github.com/dills122/tadpole/issues/387); [#391](https://github.com/dills122/tadpole/issues/391) is open. |
 
-**How to check a download** (planned; these commands exist on macOS and in the GitHub CLI, but have not been run against a real Tadpole release yet):
+### How to check a download
 
-```sh
-shasum -a 256 -c SHA256SUMS
-gh attestation verify Tadpole-<version>.dmg --repo dills122/tadpole
-xcrun stapler validate Tadpole-<version>.dmg
-codesign --verify --deep --strict --verbose=2 /Applications/Tadpole.app
-spctl --assess --type execute --verbose=4 /Applications/Tadpole.app
+The release has three files: `Tadpole-0.1.0-alpha.1.dmg`, `SHA256SUMS` and `tadpole-0.1.0-alpha.1.sbom.cdx.json`. Put them in an empty folder, `cd` there, and run these. Nothing here opens or runs the download.
+
+**1. Checksums** [measured]
+
+```text
+$ shasum -a 256 -c SHA256SUMS
+Tadpole-0.1.0-alpha.1.dmg: OK
+tadpole-0.1.0-alpha.1.sbom.cdx.json: OK
+$ shasum -a 256 Tadpole-0.1.0-alpha.1.dmg
+052303db47a2101564915ae46f6f462f4db806f9a122f198da623e2a22df3bd5  Tadpole-0.1.0-alpha.1.dmg
 ```
 
-The release notes will name the commit and the build run so you can look at them. The build is **not reproducible bit for bit** (a signed disk image differs on every build by design, and we have not tested the unsigned programs). If you do not want to trust a download, you can [build it yourself from source](../README.md#quick-start).
+The same value is in the release notes and in the API's file digest (`sha256:052303db…`) [measured with `gh release view`].
+
+**2. Notarization ticket** [measured]
+
+```text
+$ xcrun stapler validate Tadpole-0.1.0-alpha.1.dmg
+Processing: Tadpole-0.1.0-alpha.1.dmg
+The validate action worked!
+```
+
+**3. Signature of the image** [measured]
+
+```text
+$ codesign -dv --verbose=4 Tadpole-0.1.0-alpha.1.dmg
+Identifier=image
+Format=disk image
+CodeDirectory v=20200 size=293 flags=0x0(none) hashes=1+6 location=embedded
+Hash type=sha256 size=32
+CDHash=84148f958f478f34cab54b02d2129c197cc1bd20
+Authority=Developer ID Application: Dylan Steele (3DDR84M4JS)
+Authority=Developer ID Certification Authority
+Authority=Apple Root CA
+Timestamp=Dec 9, 2026 at 11:30:00 AM
+Notarization Ticket=stapled
+TeamIdentifier=3DDR84M4JS
+$ codesign --verify --strict --verbose=2 Tadpole-0.1.0-alpha.1.dmg
+Tadpole-0.1.0-alpha.1.dmg: valid on disk
+Tadpole-0.1.0-alpha.1.dmg: satisfies its Designated Requirement
+$ spctl -a -vv -t open --context context:primary-signature Tadpole-0.1.0-alpha.1.dmg
+Tadpole-0.1.0-alpha.1.dmg: accepted
+source=Notarized Developer ID
+origin=Developer ID Application: Dylan Steele (3DDR84M4JS)
+```
+
+(Some lines of `codesign -dv` are left out. The signer's name and Team ID are public in every signed Mac app.)
+
+**4. The app inside, once the image is mounted or the app is in `/Applications`** [measured]. I mounted the downloaded image read-only at a private folder (not opened by Finder) and ran these on the app inside; the installed `/Applications/Tadpole.app` of the same release printed the same results and is byte-for-byte identical (`diff -r`), with the same `CDHash=64988e0f5842effffa03ae1b65ad3dad4a133334`.
+
+```text
+$ codesign --verify --deep --strict --verbose=2 /Applications/Tadpole.app
+--prepared:/Applications/Tadpole.app/Contents/Helpers/tadpole
+--validated:/Applications/Tadpole.app/Contents/Helpers/tadpole
+--prepared:/Applications/Tadpole.app/Contents/Helpers/tadpole-git-shim
+--validated:/Applications/Tadpole.app/Contents/Helpers/tadpole-git-shim
+--prepared:/Applications/Tadpole.app/Contents/Helpers/tadpoled
+--validated:/Applications/Tadpole.app/Contents/Helpers/tadpoled
+/Applications/Tadpole.app: valid on disk
+/Applications/Tadpole.app: satisfies its Designated Requirement
+$ spctl --assess --type execute --verbose=4 /Applications/Tadpole.app
+/Applications/Tadpole.app: accepted
+source=Notarized Developer ID
+$ xcrun stapler validate /Applications/Tadpole.app
+The validate action worked!
+$ codesign -dv --verbose=4 /Applications/Tadpole.app      # key lines
+Identifier=io.github.dills122.tadpole
+Format=app bundle with Mach-O thin (arm64)
+CodeDirectory v=20500 size=15622 flags=0x10000(runtime) hashes=481+3 location=embedded
+Authority=Developer ID Application: Dylan Steele (3DDR84M4JS)
+Notarization Ticket=stapled
+TeamIdentifier=3DDR84M4JS
+```
+
+`flags=0x10000(runtime)` means the hardened runtime is on.
+
+**5. The bill of materials** [measured]
+
+```sh
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["bomFormat"], d["specVersion"], len(d["components"]), "components"); [print(c["name"], c["version"]) for c in d["components"]]' tadpole-0.1.0-alpha.1.sbom.cdx.json
+```
+
+It printed `CycloneDX 1.5 33 components`: the three programs (`tadpole-cli`, `tadpole-daemon`, `tadpole-git-shim`, each `0.1.0-alpha.1`) and 30 Rust libraries, each with a `pkg:cargo/` identifier and a SHA-256. I compared the 30 against `Cargo.lock` at the release commit `15aecbf858e26b1136e43914929d89939177951f` (`git show <commit>:Cargo.lock`): all 30 are there with the same versions. `Cargo.lock` lists more packages than the SBOM (for example `jsonschema` and `tempfile`); that these are only used by tests or tools and not shipped is **[inferred]**, not checked here. The SBOM is generated from the lock by [`scripts/make-sbom.sh`](../scripts/make-sbom.sh), so it is only as good as that script; it does not cover system libraries.
+
+**6. All of the above in one command, from a checkout of this repository** [measured]. [`scripts/verify-release.sh`](../scripts/verify-release.sh) runs the checksum, mount, layout, version, signature, Developer ID, notarization and stapling checks. It mounts the image read-only at a private folder and runs `tadpole --version` from it only after every earlier check has passed. I ran it with `--no-smoke`, which skips the longer test run the release workflow already did:
+
+```text
+$ scripts/verify-release.sh Tadpole-0.1.0-alpha.1.dmg --no-smoke
+==> Checking Tadpole-0.1.0-alpha.1.dmg
+PASS  checksum: sha256 matches (052303db47a2101564915ae46f6f462f4db806f9a122f198da623e2a22df3bd5)
+PASS  mount: the image mounts read-only
+PASS  layout: app, Applications link, Read Me.txt, three programs in Contents/Helpers
+PASS  version: the file name and the bundle both say 0.1.0-alpha.1
+PASS  signature: codesign --verify --strict passes for 4 program files and the app
+PASS  Developer ID: signed by a Developer ID Application, hardened runtime on
+PASS  Developer ID: spctl accepts the app
+PASS  Developer ID: spctl accepts the image
+PASS  Developer ID: the app has a stapled notarization ticket
+PASS  Developer ID: the image has a stapled notarization ticket
+PASS  version: tadpole --version says 0.1.0-alpha.1 too
+SKIP  smoke: alpha-smoke.sh skipped (--no-smoke)
+==> all checks passed
+```
+
+**7. The build attestation** is the one check that does not work yet [measured]:
+
+```text
+$ gh attestation verify Tadpole-0.1.0-alpha.1.dmg --repo dills122/tadpole
+Error: HTTP 404: Not Found (https://api.github.com/repos/dills122/tadpole/attestations/sha256:052303db…)
+```
+
+The release notes name the tag, the commit (`15aecbf858e26b1136e43914929d89939177951f`) and the [build run](https://github.com/dills122/tadpole/actions/runs/48339212793) so you can look at them yourself. The release workflow's own `verify-release.sh` pass is reported in the notes, not something this page can show you.
+
+**What was not checked [unverified]:** the first launch of a browser-downloaded copy on a clean account, with quarantine and the Gatekeeper prompt (the clean-account walkthrough, [#351](https://github.com/dills122/tadpole/issues/351), is open); Intel Macs (the release is Apple silicon only); and `spctl` and `codesign` on any macOS version other than the one used here.
+
+The build is **not reproducible bit for bit** (a signed disk image differs on every build by design, and we have not tested the unsigned programs). If you do not want to trust a download, you can [build it yourself from source](../README.md#quick-start).
 
 ## 2. What is inside it?
 
 - **The programs are small.** The command line tool, the Git shim and the background service use a handful of well-known Rust libraries (`libc`, `serde_json`, `sha1`, `sha2`, and `rusqlite` with its bundled SQLite in the service). The menu bar app uses **no third-party packages**, only Apple's own frameworks. [Measured 2026-12-09 from `Cargo.lock`, `cargo tree` and `app/Package.swift`; the full list is in the [design, section 4](design/trust-and-provenance.md#4-supply-chain-b).]
 - **Some of those libraries run build steps** when you compile Tadpole from source (for example SQLite is compiled from C). We do not claim there is no build-time code.
-- **Pinned and checked.** The Rust compiler version is pinned, `Cargo.lock` is committed, and the workflow actions are pinned to exact commits [measured]. A license and advisory policy is planned ([#389](https://github.com/dills122/tadpole/issues/389)).
-- It is open source under the [Apache License 2.0](../LICENSE). One known inconsistency: the Cargo workspace still says `UNLICENSED` in its manifest ([#342](https://github.com/dills122/tadpole/issues/342)); the license file is the Apache one.
+- **Pinned and checked.** The Rust compiler version is pinned, `Cargo.lock` is committed, and the workflow actions are pinned to exact commits [measured]. A license, ban and source policy is in [`deny.toml`](../deny.toml); `scripts/check-deps.sh` printed `bans ok, licenses ok, sources ok` and `PASS dependency policy` on 2026-12-09 [measured]. It is a local check: no workflow runs it [measured: no match in `.github/workflows`], and its advisory check (needs the network once) was not run [unverified] ([#389](https://github.com/dills122/tadpole/issues/389), closed). A [Dependabot](../.github/dependabot.yml) file exists and GitHub's Dependabot security updates are on [measured with `gh api`, 2026-12-09].
+- It is open source under the [Apache License 2.0](../LICENSE); the Cargo workspace manifest says `license = "Apache-2.0"` too (the old `UNLICENSED` value, [#342](https://github.com/dills122/tadpole/issues/342), is fixed) [measured: `Cargo.toml`].
 
 ## 3. What does it do on my Mac?
 
-**It makes no network calls and sends no data anywhere.** There is no telemetry, no update check, no crash reporting. That is a rule the project owner confirmed on 2026-12-09 ([tenet 10](standards/core-tenets.md#10-no-telemetry-and-no-network-calls-without-consent)). We checked the code and the dependency list for any network library or network call and found none in the programs we ship [measured by search, 2026-12-09]. You can check it yourself:
+**It makes no network calls and sends no data anywhere.** There is no telemetry, no update check, no crash reporting in the released alpha. That is a rule the project owner confirmed on 2026-12-09 ([tenet 10](standards/core-tenets.md#10-no-telemetry-and-no-network-calls-without-consent)). We checked the code and the dependency list for any network library or network call and found none in the programs we ship [measured by search, 2026-12-09]. You can check it yourself:
 
 ```sh
 cargo tree --offline -e normal -p tadpole-daemon          # no networking library in the list
@@ -44,7 +151,7 @@ grep -rnE 'TcpStream|UdpSocket|URLSession|NWConnection' crates app/Sources
 lsof -nP -i -a -c tadpoled                                # internet sockets of the service: expect none
 ```
 
-A one-command version, `scripts/audit-no-network.sh`, runs five checks (network libraries, TCP and UDP use, Apple's network APIs, Git commands that contact a remote, Swift package dependencies) and prints PASS or FAIL for each ([#388](https://github.com/dills122/tadpole/issues/388)). Your own `git fetch` or `git push` still use the network, because they are plain Git; Tadpole adds nothing to them.
+A one-command version, `scripts/audit-no-network.sh`, runs five checks (network libraries, TCP and UDP use, Apple's network APIs, Git commands that contact a remote, Swift package dependencies) and prints PASS or FAIL for each ([#388](https://github.com/dills122/tadpole/issues/388)). Run on this repository's `main` (77 commits after the release commit) it printed `PASS` for rules 1 to 5 and `audit-no-network: all rules passed` [measured, 2026-12-09]. **Planned, not built:** the owner decided on 2026-12-09 to add in-app updates with Sparkle, the one opt-in network client the app would have, off by default and never installing by itself ([update design](design/updates.md), [brief](brief.md#2026-12-09-design-decisions)). When that ships, this section and the audit script will say so; until then nothing in the app or the programs calls out. It scans source, not the shipped binary, and does not scan the parked `vfs/` experiment or the test harnesses (it says so); `tadpole trust` prints `network: none by design`, which is a statement, not a measurement. Your own `git fetch` or `git push` still use the network, because they are plain Git; Tadpole adds nothing to them.
 
 **What it writes.**
 
@@ -66,9 +173,30 @@ A one-command version, `scripts/audit-no-network.sh`, runs five checks (network 
 
 **If it breaks, Git still works.** The shim runs the next real `git` unchanged when it cannot do its job (the "fail open" rule, tenet 2). One cost: about 3 ms on every `git` call, and it adds one environment variable (the shim's recursion guard; its name is in finding P1 of the [passthrough check](usability/passthrough-1.md)) to every process Git starts.
 
-**How to undo it.** Today: `tadpole pause`, `tadpole release`, `tadpole service uninstall`, `tadpole app uninstall-login`, then delete the shim folder and the app; your worktrees stay as ordinary files ([guide](alpha.md#turn-it-all-off)). **A single `tadpole uninstall` is planned and is not built yet** ([#339](https://github.com/dills122/tadpole/issues/339)).
+**How to undo it.** Today: `tadpole pause`, `tadpole release`, `tadpole service uninstall`, `tadpole app uninstall-login`, then delete the shim folder and the app; your worktrees stay as ordinary files ([guide](alpha.md#turn-it-all-off)). **`tadpole uninstall` undoes what `tadpole setup` did, and only that** ([#339](https://github.com/dills122/tadpole/issues/339), closed). It works from the record `~/.tadpole/install.json` and removes the PATH line (only if it is still exactly the line setup added), the login agents, the service, and the programs and shim setup placed (only while they are still the files setup placed). **It does not remove the Tadpole app, your repositories or your worktrees.** Without `--purge` it also leaves the registry and log folders and each repository's `.git/tadpole` marker, and says so; `--purge` additionally releases and purges the repositories setup enrolled and, after a second question that names them, deletes the registry and log folders. `--dry-run` prints what it would remove and changes nothing. If you did not use `tadpole setup`, or you want to go step by step, the manual list above still applies. I read its `--help` from the installed alpha and from the source on `main` [measured: same text]; I did not run it, because that would undo the installed copy [unverified in this check].
 
-**A report you can paste into an issue:** `tadpole trust` prints the version, the build commit (when the build records one), each program's checksum and whether it matches the install record, where the shim is and which Git it is pinned to, the app's signature checks (each skipped with a reason when a tool or the app is missing), whether the service is running, what Tadpole manages, and the last few actions from its journals. It only reads, never starts the service, and shows no repository names or paths unless you add `--paths`. `tadpole --json trust` prints the same facts in a fixed layout ([#392](https://github.com/dills122/tadpole/issues/392)). Not yet checked on a real signed build.
+**A report you can paste into an issue:** `tadpole trust` prints the version, the build commit (when the build records one), each program's checksum and whether it matches the install record, where the shim is and which Git it is pinned to, the app's signature checks (each skipped with a reason when a tool or the app is missing), whether the service is running, what Tadpole manages, and the last few actions from its journals. It only reads, never starts the service, and shows no repository names or paths unless you add `--paths`. `tadpole --json trust` prints the same facts in a fixed layout ([#392](https://github.com/dills122/tadpole/issues/392)). Run on the installed alpha (same `CDHash` as the downloaded image) on 2026-12-09 it printed, in part [measured]:
+
+```text
+$ /Applications/Tadpole.app/Contents/Helpers/tadpole trust
+Tadpole 0.1.0-alpha.1 (build commit 15aecbf858e26b1136e43914929d89939177951f)
+programs
+  tadpole   /Applications/Tadpole.app/Contents/Helpers/tadpole  sha256 b0ccce6e22fd3b0ca73bbff01d2628f18d8dc2253fe5d3c110648413e31018e3
+  tadpoled  /Applications/Tadpole.app/Contents/Helpers/tadpoled  sha256 be631bbc8d09d5e92cab40f2df183f5b3b73942994c97effd35d8408c4cd67a8
+  git shim  ~/.tadpole/shimbin/git  sha256 db3f072a…  (matches the install record: yes)
+  the shim is pinned to the real Git at /usr/bin/git (git version 2.50.1 (Apple Git-155))
+app
+  /Applications/Tadpole.app
+    ok   codesign: the signature is valid
+    ok   spctl: macOS accepts the app
+    ok   stapler: The validate action worked!
+…
+network
+  none by design: this program makes no network calls. Check: scripts/audit-no-network.sh
+Nothing here needs a look.
+```
+
+The build commit it reports is the one in the release notes. The report was not tried on a second Mac or a clean account [unverified].
 
 ## 4. Why believe it is safe, and what is not proven
 
@@ -76,7 +204,7 @@ What exists today, each linked to the evidence:
 
 - **It is tested against plain Git.** A [pass-through check](usability/passthrough-1.md) ran 3,926 command pairs, plain Git against the Tadpole shim, in five repository states: 3,851 identical, and every one of the other 75 is listed and explained; no blocking difference [measured, 2026-12-08].
 - **It was used for real work.** In a [dogfood trial](usability/dogfood-trial-1.md) the maintainers' own tooling created a worktree through the shim and every Git command in the normal flow matched plain Git [measured, one worktree on one machine].
-- **A creation interrupted at any step is recovered or rolled back**, by design and by tests that kill it at each step ([clone engine and journal](architecture/04-clone-engine-and-journal.md)). **A creation did fail once in about 12 during the trial and left a half-built worktree; it is open as [#262](https://github.com/dills122/tadpole/issues/262).**
+- **A creation interrupted at any step is recovered or rolled back**, by design and by tests that kill it at each step ([clone engine and journal](architecture/04-clone-engine-and-journal.md)). **A creation did fail once in about 12 during the trial and left a half-built worktree ([#262](https://github.com/dills122/tadpole/issues/262)).** The cause was a race with `git fetch` moving the start point; the issue is closed as fixed (the registration is now taken back and the request goes to plain Git, with tests) [read from the issue's closing notes; not re-measured in this check].
 - **Removal is guarded** by the engine rules above and Git's own refusals.
 - The project's [measurements and gates](gates/README.md), including the ones that missed, and its [CI](../.github/workflows/ci.yml) are public.
 
@@ -95,10 +223,13 @@ The [safety evidence page](safety-evidence.md) ties each safety claim to the exa
 
 - **Open source**, Apache-2.0, public CI, copyright held by "Tadpole contributors".
 - **Most of the code, tests and documents were written by AI coding agents**, working in parallel under a written [charter](swarm-charter.md) and the project owner's direction. What gates a change: one item per pull request, tests first and never weakened, green checks on the exact commit, an independent reviewing agent's approval on that exact commit, 16 written [tenets](standards/core-tenets.md) and a [review checklist](standards/review-checklist.md), and the owner decides every rule about what Tadpole may delete. This is **not** a substitute for an independent human audit, which has not happened.
-- **No secrets in the repository**, by rule; GitHub secret scanning is not yet switched on to check it ([#387](https://github.com/dills122/tadpole/issues/387)).
-- Release signing keys live only in a protected GitHub environment that the owner must approve before a signing job can use them.
-- Credit: the Shrimpworks credit is pending the owner's links.
+- **No secrets in the repository**, by rule. GitHub secret scanning is on; push protection is not [measured with `gh api`, 2026-12-09] ([#387](https://github.com/dills122/tadpole/issues/387) is still open for the owner's other decisions).
+- Release signing keys live only in a GitHub environment named `release` that has required reviewers and a branch policy [measured: environment settings via `gh api`, 2026-12-09; the secrets themselves are not readable and were not checked].
+- `main` is protected on GitHub [measured: `gh api` branch `protected: true`]; what the rules require was not read.
+- The AI-assisted paragraph above is the wording proposed in the design; the owner's approval is still open ([#387](https://github.com/dills122/tadpole/issues/387), item 6). "A human reads the gate reports" in the design is the owner's to confirm and is left out here.
+- Maintainers are named "Tadpole contributors" in [`NOTICE`](../NOTICE), as the owner decided on 2026-12-08 [measured].
+- Credit: the Shrimpworks credit is pending the owner's links ([#297](https://github.com/dills122/tadpole/issues/297), open); this page names and links nothing until then.
 
 ## 6. Report a problem
 
-Please report a security problem through GitHub's private advisory form (**Security** tab, **Report a vulnerability**) as [SECURITY.md](../SECURITY.md) says. **That route is not switched on yet** ([#387](https://github.com/dills122/tadpole/issues/387), [#397](https://github.com/dills122/tadpole/issues/397)); until it is, please do not post details publicly; open an issue that says only that you have a security report, and a maintainer will try to arrange a private channel (best effort, as in SECURITY.md). Everything else goes in a normal issue.
+Please report a security problem through GitHub's private advisory form (**Security** tab, **Report a vulnerability**) as [SECURITY.md](../SECURITY.md) says. GitHub reports private vulnerability reporting as enabled for this repository [measured with `gh api`, 2026-12-09; I did not open the form]. If you do not see the button, please do not post details publicly; open an issue that says only that you have a security report, and a maintainer will try to arrange a private channel (best effort, as in SECURITY.md). SECURITY.md still has a placeholder for a contact line for people without a GitHub account, and still says no release is published; both are for the owner to fix ([#397](https://github.com/dills122/tadpole/issues/397) is closed). Everything else goes in a normal issue.

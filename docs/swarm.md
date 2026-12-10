@@ -1,5 +1,7 @@
 # Planning swarm · How should agent worktrees share disk space?
 
+> **Historical, superseded (marked 2026-12-09, fixes [#187](https://github.com/dills122/tadpole/issues/187)).** This is the 2026-12-05 discussion agenda for the planning swarm. It is no longer open for discussion. It compares a virtual-filesystem route with a central store of ordinary files before the owner's 2026-12-06 decisions; since then the **clone backend** (APFS file clones, Git as the source of truth) is the MVP path and the virtual filesystem is a parked research track ([brief](brief.md)). **Where to read now:** the current plan is the [install and setup design](design/install-and-setup.md) and the [brief](brief.md) (every owner decision, dated); the build plan is [backlog v2](superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md); the [README](../README.md) is the short summary. The text below is kept as the 2026-12-05 record and is not edited.
+
 2026-12-05 · Open for discussion. Read [the full design](architecture.md) first. The [earlier experiments](study.md) supply failure cases and baselines. The narrow helper recommendation and the 50% savings hurdle were researcher proposals. Neither binds this discussion.
 
 ## Walk one file through both systems
