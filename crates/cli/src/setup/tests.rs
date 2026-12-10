@@ -4585,3 +4585,55 @@ fn a_launchers_setup_while_rollback_asks_stops_the_rollback_and_loses_no_record(
     assert!(!seen.is_empty() && seen.iter().all(|&l| l), "{seen:?}");
     launchers_record_kept(&s);
 }
+
+// ---- a record written by a newer build (#581 item 3, audit G2) ---------------------------------
+
+/// A schema-1 record as a later build could write it: one launcher wired through the PATH line
+/// (with a field this build does not know), one through a mechanism this build does not know.
+fn record_from_a_newer_build() -> Value {
+    let mut doc = full_manifest().to_json();
+    doc["launchers"] = json!({
+        "claude_desktop": {
+            "mechanism": "path_line",
+            "file": "/h/.zprofile",
+            "line": "export PATH=\"$HOME/x:$PATH\" # added by Tadpole",
+            "set_up_at": "2027-01-15T08:00:00Z",
+            "relaunch_required": false,
+            "added_newline": true
+        },
+        "vscode": {
+            "mechanism": "launchctl_setenv",
+            "variable": "PATH",
+            "set_up_at": "2027-02-01T08:00:00Z"
+        }
+    });
+    doc
+}
+
+#[test]
+fn a_launcher_entry_of_an_unknown_mechanism_is_kept_as_it_was_not_refused() {
+    let doc = record_from_a_newer_build();
+    let m = Manifest::from_json(&doc.to_string()).expect("a newer launcher entry is tolerated");
+    // The one this build knows is read; the field it does not know is ignored.
+    assert_eq!(
+        m.launchers.keys().collect::<Vec<_>>(),
+        vec!["claude_desktop"]
+    );
+    // The one it does not know is kept, byte for byte, and written back as it was.
+    assert_eq!(m.foreign_launchers().collect::<Vec<_>>(), vec!["vscode"]);
+    let back = m.to_json();
+    assert_eq!(back["launchers"]["vscode"], doc["launchers"]["vscode"]);
+    assert_eq!(Manifest::from_json(&back.to_string()).unwrap(), m);
+
+    // An entry of the known mechanism that misses what undo needs is still refused, and so is
+    // one that does not say its mechanism: those are damage, not a newer layout.
+    for broken in [
+        json!({"mechanism": "path_line", "set_up_at": "x"}),
+        json!({"file": "/h/.zprofile", "line": "l", "set_up_at": "x"}),
+    ] {
+        let mut doc = full_manifest().to_json();
+        doc["launchers"] = json!({ "claude_desktop": broken });
+        let why = Manifest::from_json(&doc.to_string()).unwrap_err();
+        assert!(why.contains("`claude_desktop` is incomplete"), "{why}");
+    }
+}

@@ -13,6 +13,9 @@ use serde_json::{json, Value};
 /// The manifest layout this build reads and writes.
 pub const SCHEMA: u64 = 1;
 
+/// The one launcher mechanism this build knows: a program relies on the PATH line.
+pub const PATH_LINE_MECHANISM: &str = "path_line";
+
 /// One program setup placed, with the checksum it had when placed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileEntry {
@@ -69,6 +72,11 @@ pub struct Manifest {
     pub repos: Vec<String>,
     /// Programs `tadpole launchers setup` wired, by launcher id. Absent in older manifests.
     pub launchers: BTreeMap<String, LauncherRecord>,
+    /// Launcher entries a newer Tadpole wrote with a mechanism this build does not know, kept
+    /// exactly as read and written back unchanged (#581 item 3): the layout stays `1` for
+    /// additive changes, so such an entry is not damage. This build never undoes them, so
+    /// `tadpole uninstall` and `tadpole launchers` refuse, in plain words, while any is listed.
+    foreign: BTreeMap<String, Value>,
 }
 
 impl Manifest {
@@ -84,7 +92,13 @@ impl Manifest {
             app_path: None,
             repos: Vec::new(),
             launchers: BTreeMap::new(),
+            foreign: BTreeMap::new(),
         }
+    }
+
+    /// The ids of the launcher entries this build does not know how to undo (a newer mechanism).
+    pub fn foreign_launchers(&self) -> impl Iterator<Item = &str> {
+        self.foreign.keys().map(String::as_str)
     }
 
     pub fn to_json(&self) -> Value {
@@ -111,6 +125,7 @@ impl Manifest {
                     "set_up_at": r.set_up_at,
                     "relaunch_required": r.relaunch_required,
                 })))
+                .chain(self.foreign.iter().map(|(id, v)| (id.clone(), v.clone())))
                 .collect::<serde_json::Map<String, Value>>(),
         })
     }
@@ -176,33 +191,44 @@ impl Manifest {
                 })
             }
         };
-        let launchers = match doc.get("launchers") {
+        let mut launchers = BTreeMap::new();
+        let mut foreign = BTreeMap::new();
+        match doc.get("launchers") {
             // Absent in a manifest written before `tadpole launchers setup` existed.
-            None | Some(Value::Null) => BTreeMap::new(),
-            Some(Value::Object(map)) => map
-                .iter()
-                .map(|(id, v)| {
+            None | Some(Value::Null) => {}
+            Some(Value::Object(map)) => {
+                for (id, v) in map {
                     let get = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
-                    match (get("mechanism"), get("file"), get("line"), get("set_up_at")) {
-                        (Some(mechanism), Some(file), Some(line), Some(set_up_at)) => Ok((
-                            id.clone(),
-                            LauncherRecord {
-                                mechanism,
-                                file,
-                                line,
-                                set_up_at,
-                                relaunch_required: v
-                                    .get("relaunch_required")
-                                    .and_then(Value::as_bool)
-                                    .unwrap_or(false),
-                            },
-                        )),
-                        _ => Err(format!("the launcher entry `{id}` is incomplete")),
+                    let incomplete = || format!("the launcher entry `{id}` is incomplete");
+                    match get("mechanism") {
+                        None => return Err(incomplete()),
+                        // A newer mechanism: kept as it is, never guessed at (#581 item 3).
+                        Some(m) if m != PATH_LINE_MECHANISM => {
+                            foreign.insert(id.clone(), v.clone());
+                        }
+                        Some(mechanism) => match (get("file"), get("line"), get("set_up_at")) {
+                            (Some(file), Some(line), Some(set_up_at)) => {
+                                launchers.insert(
+                                    id.clone(),
+                                    LauncherRecord {
+                                        mechanism,
+                                        file,
+                                        line,
+                                        set_up_at,
+                                        relaunch_required: v
+                                            .get("relaunch_required")
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(false),
+                                    },
+                                );
+                            }
+                            _ => return Err(incomplete()),
+                        },
                     }
-                })
-                .collect::<Result<BTreeMap<_, _>, _>>()?,
+                }
+            }
             Some(_) => return Err("its `launchers` entry is not a map".into()),
-        };
+        }
         Ok(Manifest {
             version: text_field("version")?,
             created_at: text_field("created_at")?,
@@ -226,6 +252,7 @@ impl Manifest {
                 })
                 .unwrap_or_default(),
             launchers,
+            foreign,
         })
     }
 

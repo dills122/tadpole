@@ -442,6 +442,25 @@ pub fn run(
             })
         }
     };
+    // #581 item 3: a program a newer Tadpole wired in a way this version does not know cannot be
+    // undone here, and removing the record that lists it would leave it wired with no record.
+    let newer: Vec<&str> = manifest
+        .foreign_launchers()
+        .map(crate::launchers::display_name)
+        .collect();
+    if !newer.is_empty() {
+        let why = format!(
+            "it lists programs that a newer Tadpole set up in a way this version does not know: {}",
+            newer.join(", ")
+        );
+        return Ok(Output {
+            json: json!({"dry_run": opts.dry_run, "outcome": "refused", "steps": [], "reason": why}),
+            text: format!(
+                "Cannot uninstall: ~/.tadpole/install.json {why}.\nHow to fix: run `tadpole uninstall` with that newer Tadpole, or undo those programs with its `tadpole launchers undo` first. Nothing was changed."
+            ),
+            code: exit::REFUSED,
+        });
+    }
     let planned = plan(env, &manifest, opts.purge);
     let dirs = purge_dirs(&env.home);
     let heading = if opts.dry_run {
@@ -1343,5 +1362,40 @@ mod tests {
             vec![true, true, true],
             "quit_app, uninstall_agent, stop_service"
         );
+    }
+
+    #[test]
+    fn a_launcher_a_newer_tadpole_wired_another_way_is_refused_in_plain_words_not_dropped() {
+        // #581 item 3: a later build may add a mechanism without `file`/`line` under layout 1.
+        // This build cannot undo it, so it does not remove the record that lists it.
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        let path = home.path().join(".tadpole/install.json");
+        let mut doc: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        doc["launchers"] = json!({"vscode": {"mechanism": "launchctl_setenv", "set_up_at": "x"}});
+        fs::write(&path, doc.to_string()).unwrap();
+        let before = fs::read(&path).unwrap();
+        for opts in [
+            yes(),
+            Options {
+                dry_run: true,
+                ..Options::default()
+            },
+        ] {
+            let out = go(home.path(), &Fake::default(), opts, false, &mut |q| {
+                panic!("asked: {q}")
+            });
+            assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+            assert_eq!(out.json["outcome"], "refused");
+            assert!(
+                out.text.contains("VS Code") && out.text.contains("newer Tadpole"),
+                "{}",
+                out.text
+            );
+            assert!(out.text.contains("Nothing was changed"), "{}", out.text);
+            assert!(!out.text.contains("os error"), "{}", out.text);
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(home.path().join(".tadpole/shimbin/git").exists());
     }
 }

@@ -1468,3 +1468,27 @@ fn a_launchers_setup_while_uninstall_holds_the_lock_waits_and_writes_nothing() {
     assert_eq!(install_bytes(home.path()), before);
     assert!(!home.path().join(".zprofile").exists());
 }
+
+#[test]
+fn a_launcher_entry_from_a_newer_mechanism_stops_setup_and_undo_in_plain_words() {
+    // #581 item 3: kept as it is, and never written over or guessed at by this build.
+    let home = set_up_home();
+    let path = home.path().join(".tadpole/install.json");
+    let mut doc: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    doc["launchers"] =
+        serde_json::json!({"vscode": {"mechanism": "launchctl_setenv", "set_up_at": "x"}});
+    fs::write(&path, doc.to_string()).unwrap();
+    let before = install_bytes(home.path());
+    let fake = claude_desktop(home.path());
+    for out in [
+        setup(&fake, "claude_desktop", app_yes()),
+        undo(&fake, "all", app_yes()),
+        undo(&fake, "claude_desktop", app_yes()),
+    ] {
+        assert_eq!(out.json["outcome"], "refused", "{}", out.text);
+        assert!(out.text.contains("newer Tadpole"), "{}", out.text);
+        assert!(out.text.contains("VS Code"), "{}", out.text);
+    }
+    assert_eq!(install_bytes(home.path()), before);
+    assert!(!home.path().join(".zprofile").exists());
+}

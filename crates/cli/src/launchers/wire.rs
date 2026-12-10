@@ -84,7 +84,7 @@ pub struct WireOptions {
 pub type Ask<'a> = &'a mut dyn FnMut(&str) -> Result<bool, CliError>;
 
 /// The mechanism recorded for every program wired here (L1).
-const MECHANISM: &str = "path_line";
+const MECHANISM: &str = crate::setup::manifest::PATH_LINE_MECHANISM;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {
@@ -228,6 +228,21 @@ fn manifest_path(home: &Path) -> PathBuf {
 /// The record, or the plain-words reason it cannot be used.
 fn load(home: &Path) -> Result<Option<Manifest>, String> {
     Manifest::load(&manifest_path(home))
+}
+
+/// Launcher entries a newer Tadpole wrote with a mechanism this build does not know (#581 item
+/// 3): the refusal and its fix, in plain words. This build never writes over or undoes them.
+fn newer_entries(m: &Manifest) -> Option<(String, String)> {
+    let ids: Vec<&str> = m.foreign_launchers().map(display).collect();
+    (!ids.is_empty()).then(|| {
+        (
+            format!(
+                "~/.tadpole/install.json lists programs that a newer Tadpole set up in a way this version does not know: {}.",
+                ids.join(", ")
+            ),
+            "Use that newer Tadpole for `tadpole launchers` (it is the one that can undo them). Nothing is guessed.".to_string(),
+        )
+    })
 }
 
 /// Which file and which line this program would rely on, and whether the line is there.
@@ -425,6 +440,9 @@ pub fn setup(
                 ))
             }
         };
+    if let Some((what, fix)) = newer_entries(&m) {
+        return Ok(r.refuse(&what, &fix));
+    }
     let t = match target(w, &home, &m) {
         Ok(t) => t,
         Err(NoTarget::UnknownShell(seen_name)) => {
@@ -608,6 +626,12 @@ pub fn setup(
             ))
         }
     };
+    if newer_entries(&m).is_some() {
+        return Ok(changed_meanwhile(
+            r,
+            "~/.tadpole/install.json changed while you were asked.",
+        ));
+    }
     let now = match target(w, &home, &m) {
         Ok(now) if now.file == t.file && now.line == t.line => now,
         _ => {
@@ -922,6 +946,9 @@ pub fn undo(
             ))
         }
     };
+    if let Some((what, fix)) = newer_entries(&m) {
+        return Ok(r.refuse(&what, &fix));
+    }
     let Some(plan) = undo_plan(&m, entry) else {
         return Ok(nothing(r, ""));
     };
@@ -1008,6 +1035,9 @@ pub fn undo(
     };
     // The real run does what was shown, or nothing.
     let plan = match undo_plan(&m, entry) {
+        Some(_) if newer_entries(&m).is_some() => {
+            return Ok(stop(r, "the record changed while you were asked."))
+        }
         Some(now) if now == shown_plan => now,
         _ => return Ok(stop(r, "the record changed while you were asked.")),
     };
