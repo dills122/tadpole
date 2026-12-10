@@ -1421,8 +1421,8 @@ mod tests {
             let held = crate::setup::manifest::lock(&h).unwrap();
             locked_tx.send(()).unwrap();
             go_rx.recv().unwrap();
-            // Uninstall has its answer now and is waiting for the lock.
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            // Uninstall has its answer now; it either waits for this lock or has not reached it
+            // yet. Both orders end the same: it reads the new record under the lock and stops.
             launchers_setup_by_hand(&h);
             drop(held);
         });
