@@ -11,6 +11,13 @@ public actor DaemonClient {
     private let socketPath: String
     private let policy: ReconnectPolicy
     private let requestTimeout: Duration
+    /// The timeout of the calls that delete: `worktrees.remove`, `worktrees.forceRemove` and
+    /// `cleanup.remove` (issue #525). Longer than `requestTimeout`, because a removal deletes files
+    /// and the service reads free space before and after it; #252 measured a plain list at 11 s.
+    /// Five minutes is a chosen bound, not a measurement [inferred]: a lost connection still ends the
+    /// wait at once, and a timeout is still worded "check the list before trying again".
+    public nonisolated let removalTimeout: Duration
+    private let timer: RequestTimer
     private let decoder = TadpoleCoding.makeDecoder()
     private let encoder = TadpoleCoding.makeEncoder()
 
@@ -22,14 +29,29 @@ public actor DaemonClient {
     private var nextId = 1
     private var pending: [RequestId: CheckedContinuation<Data, Error>] = [:]
 
+    /// Arms a request's timeout: after the duration, call the closure. The real one sleeps on a task;
+    /// tests pass one they fire by hand, so no test waits on the clock (checklist 3.4).
+    public typealias RequestTimer = @Sendable (Duration, @escaping @Sendable () async -> Void) -> Void
+
+    public static let sleepingTimer: RequestTimer = { duration, fire in
+        Task {
+            try? await Task.sleep(for: duration)
+            await fire()
+        }
+    }
+
     public init(
         socketPath: String,
         policy: ReconnectPolicy = .standard,
-        requestTimeout: Duration = .seconds(10)
+        requestTimeout: Duration = .seconds(10),
+        removalTimeout: Duration = .seconds(300),
+        timer: @escaping RequestTimer = DaemonClient.sleepingTimer
     ) {
         self.socketPath = socketPath
         self.policy = policy
         self.requestTimeout = requestTimeout
+        self.removalTimeout = removalTimeout
+        self.timer = timer
     }
 
     // MARK: Observation
@@ -207,14 +229,17 @@ public actor DaemonClient {
     // MARK: Calls
 
     /// Sends one request and decodes its result. Throws `ClientError`.
+    /// `timeout` nil means `requestTimeout`.
     public func call<P: Codable & Sendable, R: Codable & Sendable>(
-        _ method: String, _ params: P, as: R.Type = R.self
+        _ method: String, _ params: P, as: R.Type = R.self, timeout: Duration? = nil
     ) async throws -> R {
         guard state.isConnected else { throw ClientError.notConnected }
-        return try await rawCall(method, params)
+        return try await rawCall(method, params, timeout: timeout)
     }
 
-    private func rawCall<P: Codable & Sendable, R: Codable & Sendable>(_ method: String, _ params: P) async throws -> R {
+    private func rawCall<P: Codable & Sendable, R: Codable & Sendable>(
+        _ method: String, _ params: P, timeout: Duration? = nil
+    ) async throws -> R {
         guard let conn = connection else { throw ClientError.notConnected }
         let id = RequestId.int(nextId)
         nextId += 1
@@ -225,7 +250,8 @@ public actor DaemonClient {
             throw ClientError.decoding("encode \(P.self)")
         }
 
-        let timeout = requestTimeout
+        let timeout = timeout ?? requestTimeout
+        let timer = self.timer
         let data: Data = try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
             do {
@@ -237,10 +263,7 @@ public actor DaemonClient {
                 continuation.resume(throwing: (error as? ClientError) ?? ClientError.connectionLost)
                 return
             }
-            Task { [weak self] in
-                try? await Task.sleep(for: timeout)
-                await self?.expire(id)
-            }
+            timer(timeout) { [weak self] in await self?.expire(id) }
         }
         do {
             return try decoder.decode(RPCResponse<R>.self, from: data).result

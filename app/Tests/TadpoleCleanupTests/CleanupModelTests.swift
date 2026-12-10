@@ -130,6 +130,26 @@ final class CleanupModelTests: XCTestCase {
         XCTAssertTrue(m.selection.isEmpty)
     }
 
+    // Issue #526 F6: Cancel while the removal runs is refused; the answer and result lists still land.
+    func testCancelWhileRemovingKeepsRemovingAndTheOutcomeLands() async throws {
+        let p = try FakePerformer()
+        let gate = Gate()
+        p.realGate = gate
+        let m = make(p)
+        await m.refresh()
+        m.toggle("wt_feat01")
+        await m.review()
+        let confirm = Task { await m.confirm() }
+        await gate.reached()
+        XCTAssertEqual(m.phase, .removing)
+        m.cancel()
+        XCTAssertEqual(m.phase, .removing, "Cancel does nothing while the removal runs")
+        gate.open()
+        await confirm.value
+        guard case .finished(.done) = m.phase else { return XCTFail("\(m.phase)") }
+        XCTAssertNotNil(m.resultLists)
+    }
+
     func testMeasuredBelowTheNoiseFloorIsNotClaimed() async throws {
         let p = try FakePerformer(real: .success(try removeResult(
             dryRun: false, removed: [removal("wt_feat01", status: "removed", estimated: 48_000_000, measured: 1_000_000)],
@@ -465,6 +485,32 @@ final class CleanupCachedListTests: XCTestCase {
         m.toggle("wt_feat01")
         XCTAssertTrue(m.selection.isEmpty)
         XCTAssertNil(m.candidatesSnapshot, "a list that could not be refreshed is not kept for next time")
+    }
+
+    // Issue #526 F7: rows say whether their activity is from a current list, so "Active now" is only
+    // said of a list the service has just answered.
+    func testRowsKnowWhetherTheirActivityIsFromACurrentList() async throws {
+        let p = try FakePerformer()
+        let m = CleanupModel(repoId: nil, performer: p)
+        m.seed(try await snapshot())
+        var rows: [CleanupPresentation.Row] { m.presentation.groups.flatMap(\.rows) }
+        XCTAssertFalse(rows.isEmpty)
+        XCTAssertTrue(rows.allSatisfy { !$0.activityIsCurrent }, "a seed is from the last time")
+        await m.refresh()
+        XCTAssertTrue(rows.allSatisfy(\.activityIsCurrent))
+        p.candidatesResult = .failure(ClientError.timeout)
+        await m.refresh()
+        XCTAssertTrue(rows.allSatisfy { !$0.activityIsCurrent }, "a failed refresh leaves a list that may be old")
+    }
+
+    // Issue #526 F7: the Last active clock runs once the list is read and stops with the model.
+    func testTheMinuteClockRunsOnceTheListIsReadAndStopsWithTheModel() async throws {
+        let m = CleanupModel(repoId: nil, performer: try FakePerformer())
+        XCTAssertFalse(m.clock.isRunning)
+        await m.refresh()
+        XCTAssertTrue(m.clock.isRunning)
+        m.stop()
+        XCTAssertFalse(m.clock.isRunning)
     }
 
     func testTheSnapshotIsOnlyAListTheServiceJustAnswered() async throws {

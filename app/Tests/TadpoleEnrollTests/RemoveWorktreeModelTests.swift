@@ -35,6 +35,30 @@ final class RemoveWorktreeModelTests: XCTestCase {
         XCTAssertEqual(m.phase, .finished(.done("/Users/dev/code/acme-web-worktrees/fix-login was removed.")))
     }
 
+    // Issue #526 F6: Cancel or close while the removal runs is refused; the real answer still lands.
+    func testCancelWhileRemovingKeepsRemovingAndTheOutcomeLands() async throws {
+        let fake = FakeRemoval()
+        fake.final = try golden("worktrees.remove") { r in
+            r["dry_run"] = false
+            r["result"] = ["worktree_id": "wt_feat01", "path": "/p", "status": "removed", "reason": NSNull(),
+                           "estimated_bytes": 1, "measured_reclaimed_bytes": NSNull(), "pending_free_bytes": 0]
+        }
+        let gate = Gate()
+        fake.realGate = gate
+        let m = RemoveWorktreeModel(performer: fake)
+        await m.open(worktreeId: "wt_feat01")
+        let confirm = Task { await m.confirm() }
+        await gate.reached()
+        XCTAssertEqual(m.phase, .removing)
+        m.cancel()
+        m.close()
+        XCTAssertEqual(m.phase, .removing, "Cancel does nothing while the removal runs")
+        XCTAssertEqual(m.worktreeId, "wt_feat01")
+        gate.open()
+        await confirm.value
+        XCTAssertEqual(m.phase, .finished(.done("/Users/dev/code/acme-web-worktrees/fix-login was removed.")))
+    }
+
     func testBlockersRemoveTheConfirmButtonAndNothingIsDeleted() async throws {
         let fake = FakeRemoval()
         fake.preview = { r in
@@ -65,9 +89,27 @@ final class RemoveWorktreeModelTests: XCTestCase {
         await m.open(worktreeId: "wt_feat01")
         guard case .reviewing(let r) = m.phase else { return XCTFail() }
         XCTAssertEqual(r.atRisk, [
-            "staged files: not known", "2 changed files not staged", "ignored files: not known",
+            // Approved wording change (#538 item 2): the service counts an ignored folder as one entry.
+            "staged files: not known", "2 changed files not staged", "ignored items: not known",
             "commits only in this worktree's branch: could not be checked",
         ])
+    }
+
+    // #538 item 2: the service counts an ignored folder as one entry, so the words say "items".
+    func testIgnoredEntriesAreCalledItemsAndAFolderCountsAsOne() async throws {
+        for (n, words) in [(3, "3 ignored items (a folder counts as one)"), (1, "1 ignored item (a folder counts as one)")] {
+            let fake = FakeRemoval()
+            fake.preview = { r in
+                var p = r["preview"] as! [String: Any]
+                p["local_data"] = ["staged_files": 0, "unstaged_files": 0, "untracked_files": 0, "ignored_files": n]
+                r["preview"] = p
+            }
+            let m = RemoveWorktreeModel(performer: fake)
+            await m.open(worktreeId: "wt_feat01")
+            guard case .reviewing(let r) = m.phase else { return XCTFail() }
+            XCTAssertTrue(r.atRisk.contains(words), "\(r.atRisk)")
+            XCTAssertFalse(r.atRisk.contains { $0.contains("ignored files") })
+        }
     }
 
     func testAtRiskWorkIsListed() async throws {
@@ -265,7 +307,8 @@ final class RemoveWorktreeLenientNoteTests: XCTestCase {
         let r = try XCTUnwrap(review(m))
         XCTAssertEqual(
             r.processNote,
-            "Tadpole could not check some system processes. This worktree is clean and has been idle for 12 minutes. Remove it?")
+            // Wording change (#526 F10): the number is how long Tadpole saw no activity, not proven idleness.
+            "Tadpole could not check some system processes. This worktree is clean, and Tadpole has seen no activity in it for 12 minutes. Remove it?")
         XCTAssertTrue(r.canConfirm)
         XCTAssertEqual(fake.dryRuns, [true], "opening only previews")
     }

@@ -38,7 +38,8 @@ public struct WorktreesTableView: View {
     public var body: some View {
         WorktreesTable(
             table: model.table, hasLoaded: model.hasLoaded, loadError: model.loadError, loadErrorDetails: model.loadErrorDetails,
-            onRemove: onRemove, onForceRemove: onForceRemove)
+            onRemove: onRemove, onForceRemove: onForceRemove, onRetry: { Task { await model.refresh() } },
+            now: model.clock.now)
     }
 }
 
@@ -50,10 +51,14 @@ public struct WorktreesTable: View {
     let loadErrorDetails: String?
     let onRemove: ((String) -> Void)?
     let onForceRemove: ((String) -> Void)?
+    let onRetry: (() -> Void)?
+    /// The time the Last active cells are worded at: the model's minute clock (issue #526 F7).
+    let now: Date
 
     public init(
         table: WorktreeTableState, hasLoaded: Bool = true, loadError: String? = nil, loadErrorDetails: String? = nil,
-        onRemove: ((String) -> Void)? = nil, onForceRemove: ((String) -> Void)? = nil
+        onRemove: ((String) -> Void)? = nil, onForceRemove: ((String) -> Void)? = nil, onRetry: (() -> Void)? = nil,
+        now: Date = Date()
     ) {
         self.table = table
         self.hasLoaded = hasLoaded
@@ -61,7 +66,28 @@ public struct WorktreesTable: View {
         self.loadErrorDetails = loadErrorDetails
         self.onRemove = onRemove
         self.onForceRemove = onForceRemove
+        self.onRetry = onRetry
+        self.now = now
     }
+
+    /// What the body shows. A failed first load is `failed`, never `loading`: nothing is loading then,
+    /// the next try waits for Retry or a change from the service (issue #526 F8).
+    enum Content: Equatable {
+        case loading
+        case failed(String)
+        case empty
+        case rows
+    }
+
+    static func content(hasLoaded: Bool, loadError: String?, isEmpty: Bool) -> Content {
+        if !hasLoaded { return loadError.map { .failed($0) } ?? .loading }
+        return isEmpty ? .empty : .rows
+    }
+
+    /// The "Could not refresh" banner is for a list already on screen; a failed first load says it itself.
+    static func showsRefreshBanner(hasLoaded: Bool, loadError: String?) -> Bool { hasLoaded && loadError != nil }
+
+    static func failedMessage(_ reason: String) -> String { "Could not load the worktrees: \(reason)" }
 
     @FocusState private var searchFocused: Bool
 
@@ -84,14 +110,19 @@ public struct WorktreesTable: View {
             // The Find command (Cmd-F) asks for the search field; each request is a new value.
             Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
                 .onChange(of: table.searchFocusRequest) { _, _ in searchFocused = true }
-            if let loadError {
+            if let loadError, Self.showsRefreshBanner(hasLoaded: hasLoaded, loadError: loadError) {
                 RefreshFailedBanner(loadError, details: loadErrorDetails)
             }
-            if !hasLoaded {
+            switch Self.content(hasLoaded: hasLoaded, loadError: loadError, isEmpty: table.rows.isEmpty) {
+            case .loading:
                 CenteredLoading("Loading worktrees")
-            } else if table.rows.isEmpty {
+            case .failed(let reason):
+                InlineBanner(
+                    tone: .caution, message: Self.failedMessage(reason), details: loadErrorDetails,
+                    actionTitle: onRetry == nil ? nil : "Retry", action: onRetry)
+            case .empty:
                 EmptyStateView(symbol: "tray", title: "No worktrees", message: "This repository has no worktrees yet.")
-            } else {
+            case .rows:
                 controls
                 // The inspector is a column of its own beside the table: opening it narrows the table (which
                 // scrolls sideways if it must) and never covers a column. It starts at the table's header row.
@@ -185,7 +216,7 @@ public struct WorktreesTable: View {
                     }
                     .width(min: 72, ideal: 76)
                     TableColumn("Last active", sortUsing: WorktreeComparator(column: .lastActive)) { row in
-                        LastActiveCell(activity: row.activity).dimmed(row)
+                        LastActiveCell(activity: row.activity, now: now, current: loadError == nil).dimmed(row)
                     }
                     .width(min: 100, ideal: 104)
                     TableColumn("State", sortUsing: WorktreeComparator(column: .changes)) { row in
@@ -267,12 +298,16 @@ struct BranchCell: View {
     }
 }
 
-/// "3 days ago", with the date on hover; "Unknown" says why on hover.
+/// "3 days ago", with the date on hover; "Unknown" says why on hover. `now` is the model's minute clock, so
+/// "Just now" does not stay on screen for hours; `current` is false after a failed refresh, so the cell does
+/// not say "Active now" from a list that may be old (issue #526 F7).
 struct LastActiveCell: View {
     let activity: Activity
+    var now = Date()
+    var current = true
 
     var body: some View {
-        let w = PlainWords.lastActive(activity)
+        let w = PlainWords.lastActive(activity, now: now, current: current)
         Text(w.text)
             .font(UIType.font(.body))
             .foregroundStyle(w.text == "Unknown" ? .secondary : .primary)

@@ -50,6 +50,25 @@ final class PlainWordsTests: XCTestCase {
         XCTAssertNil(counted.date)
     }
 
+    // Issue #526 F7: "Active now" is a present-tense claim. From a list that may be out of date it is
+    // worded as what Tadpole saw when it last looked (checklist 4.3).
+    func testActiveFromAListThatMayBeOldSaysAtLastLookNotNow() throws {
+        let old = PlainWords.lastActive(try activity("active"), now: now, current: false)
+        XCTAssertEqual(old.text, "Active at last look")
+        XCTAssertEqual(old.help, "Tadpole saw activity in this worktree when it last looked. This list may be out of date.")
+        XCTAssertEqual(PlainWords.lastActive(try activity("active"), now: now, current: true).text, "Active now")
+        let idle = PlainWords.lastActive(try activity("idle", days: 12), now: now, current: false)
+        XCTAssertEqual(idle.text, "12 days ago", "only the present-tense claim changes")
+    }
+
+    // Issue #526 F7: the age is worked out from the time it is drawn at, so a ticking view moves it on.
+    func testTheAgeMovesOnWithTheTimeItIsDrawnAt() throws {
+        let observed = ISO8601DateFormatter().string(from: now)
+        let a = try activity("idle", observed: observed)
+        XCTAssertEqual(PlainWords.lastActive(a, now: now).text, "Just now")
+        XCTAssertEqual(PlainWords.lastActive(a, now: now.addingTimeInterval(3 * 3600)).text, "3 hours ago")
+    }
+
     func testUnknownSaysWhyOnHoverAndNeverGuesses() throws {
         let u = PlainWords.lastActive(try activity("unknown"), now: now)
         XCTAssertEqual(u.text, "Unknown")
@@ -90,5 +109,56 @@ final class PlainWordsTests: XCTestCase {
     func testAnUnmeasuredRowIsOneWhoseThreeNumbersAreZero() throws {
         XCTAssertTrue(PlainWords.isUnmeasured(try space()))
         XCTAssertFalse(PlainWords.isUnmeasured(try space(priv: 1)))
+    }
+}
+
+/// A sleeper the test wakes by hand. Records each requested wait.
+@MainActor
+final class ManualSleeper {
+    private(set) var durations: [Duration] = []
+    private var parked: [CheckedContinuation<Void, Never>] = []
+
+    func sleep(_ d: Duration) async {
+        durations.append(d)
+        await withCheckedContinuation { parked.append($0) }
+    }
+
+    /// Lets every parked wait end.
+    func wakeAll() {
+        let all = parked
+        parked = []
+        all.forEach { $0.resume() }
+    }
+
+    /// Yields (never sleeps) until `n` waits have been asked for.
+    func waitForSleeps(_ n: Int) async {
+        for _ in 0..<10_000 where durations.count < n { await Task.yield() }
+    }
+}
+
+@MainActor
+final class MinuteClockTests: XCTestCase {
+    // Issue #526 F7: the screens' "now" moves on once a minute while the model runs, and stops with it.
+    func testTheClockMovesOnEachMinuteAndStopsWhenAsked() async {
+        var t = Date(timeIntervalSince1970: 1_000_000)
+        let sleeper = ManualSleeper()
+        let clock = MinuteClock(now: { t }, sleeper: { await sleeper.sleep($0) })
+        XCTAssertEqual(clock.now, t)
+        clock.start()
+        clock.start()  // a second start does not add a second loop
+        await sleeper.waitForSleeps(1)
+        XCTAssertEqual(sleeper.durations, [.seconds(60)])
+        t = t.addingTimeInterval(60)
+        sleeper.wakeAll()
+        await sleeper.waitForSleeps(2)
+        XCTAssertEqual(clock.now, t, "moved on after a minute")
+        XCTAssertEqual(sleeper.durations, [.seconds(60), .seconds(60)], "one loop only")
+        clock.stop()
+        XCTAssertFalse(clock.isRunning)
+        let stoppedAt = clock.now
+        t = t.addingTimeInterval(60)
+        sleeper.wakeAll()
+        for _ in 0..<100 { await Task.yield() }
+        XCTAssertEqual(clock.now, stoppedAt, "a stopped clock does not move")
     }
 }

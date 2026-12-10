@@ -1,5 +1,6 @@
 import SwiftUI
 import TadpoleClient
+import TadpoleRepos
 import TadpoleUI
 
 /// The cleanup screen. Selecting and previewing delete nothing; only the confirm button
@@ -39,7 +40,8 @@ public struct CleanupView: View {
                         onSort: { model.sortBy($0) },
                         onToggle: { model.toggle($0) }, onSelectGroup: { model.selectGroup($0) },
                         onShowCurrent: { model.setShowCurrent($0) },
-                        onIdleDays: { days in Task { await model.setIdleDays(days) } })
+                        onIdleDays: { days in Task { await model.setIdleDays(days) } },
+                        now: model.clock.now)
                 } else if model.loadError == nil {
                     CenteredLoading("Loading cleanup candidates")
                 }
@@ -113,13 +115,17 @@ public struct CleanupListView: View {
     let onSelectGroup: (CleanupGroup) -> Void
     let onShowCurrent: (Bool) -> Void
     let onIdleDays: (Int) -> Void
+    /// The time the Last active words are worked out at: the model's minute clock (issue #526 F7).
+    let now: Date
 
     public init(
         presentation: CleanupPresentation, showCurrent: Bool = false, idleDays: Int? = nil, idleError: String? = nil, sort: CleanupSort = CleanupSort(),
         onSort: @escaping (CleanupColumn) -> Void = { _ in },
         onToggle: @escaping (String) -> Void = { _ in }, onSelectGroup: @escaping (CleanupGroup) -> Void = { _ in },
-        onShowCurrent: @escaping (Bool) -> Void = { _ in }, onIdleDays: @escaping (Int) -> Void = { _ in }
+        onShowCurrent: @escaping (Bool) -> Void = { _ in }, onIdleDays: @escaping (Int) -> Void = { _ in },
+        now: Date = Date()
     ) {
+        self.now = now
         self.presentation = presentation
         self.showCurrent = showCurrent
         self.idleDays = idleDays
@@ -151,7 +157,7 @@ public struct CleanupListView: View {
                                     .buttonStyle(.bordered).controlSize(.small)
                             }
                         }
-                        ForEach(g.rows) { CleanupRowView(row: $0, onToggle: onToggle) }
+                        ForEach(g.rows) { CleanupRowView(row: $0, now: now, onToggle: onToggle) }
                     }
                 }
             }
@@ -237,6 +243,7 @@ struct CleanupHeaderRow: View {
 /// last active and state. A worktree that cannot be selected says why in words. The raw evidence is under Details.
 struct CleanupRowView: View {
     let row: CleanupPresentation.Row
+    var now = Date()
     let onToggle: (String) -> Void
     @State private var showsDetails = false
 
@@ -295,9 +302,11 @@ struct CleanupRowView: View {
             Text(row.sizeText).font(UIType.font(.body)).uiNumeric()
                 .foregroundStyle(row.sizeBytes == nil ? .secondary : .primary)
                 .frame(width: CleanupColumns.size, alignment: .trailing).help(row.sizeHelp)
-            Text(row.lastActiveText).font(UIType.font(.body)).uiWrapping()
-                .foregroundStyle(row.lastActiveText == "Unknown" ? .secondary : .primary)
-                .frame(width: CleanupColumns.lastActive, alignment: .leading).help(row.lastActiveHelp)
+            // Worded at the model's minute clock, so "Just now" does not stay on screen for hours (issue #526 F7).
+            let last = row.lastActive(now: now)
+            Text(last.text).font(UIType.font(.body)).uiWrapping()
+                .foregroundStyle(last.text == "Unknown" ? .secondary : .primary)
+                .frame(width: CleanupColumns.lastActive, alignment: .leading).help(last.help)
             StatusView(row.state).help(row.state.help ?? "").frame(width: CleanupColumns.state, alignment: .leading)
         }
     }

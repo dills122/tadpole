@@ -17,6 +17,8 @@ public final class WorktreesModel {
     public private(set) var loadError: String?
     /// Technical text behind `loadError`, shown only behind a Details control.
     public private(set) var loadErrorDetails: String?
+    /// The time the Last active cells are worded at; moved on each minute while the model observes (issue #526 F7).
+    public let clock: MinuteClock
 
     @ObservationIgnored private let source: WorktreesSource
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -34,8 +36,9 @@ public final class WorktreesModel {
     /// wait sooner, because every event refreshes.
     public init(
         repoId: String, source: WorktreesSource, sortStore: WorktreeSortStore = UserDefaultsWorktreeSortStore(),
-        pollInterval: Duration = .seconds(3), maxPolls: Int = 10
+        pollInterval: Duration = .seconds(3), maxPolls: Int = 10, clock: MinuteClock = MinuteClock()
     ) {
+        self.clock = clock
         self.repoId = repoId
         self.source = source
         self.table = WorktreeTableState(store: sortStore)
@@ -80,6 +83,7 @@ public final class WorktreesModel {
     public func observe(_ events: AsyncStream<ClientEvent>, refreshNow: Bool = true) {
         task?.cancel()
         coalescer?.cancel()
+        clock.start()
         let repoId = self.repoId
         let coalescer = RefreshCoalescer { [weak self] in await self?.refresh() }
         self.coalescer = coalescer
@@ -107,5 +111,6 @@ public final class WorktreesModel {
         coalescer = nil
         pollTask?.cancel()
         pollTask = nil
+        clock.stop()
     }
 }

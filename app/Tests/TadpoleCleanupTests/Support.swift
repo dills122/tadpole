@@ -37,6 +37,8 @@ final class FakePerformer: CleanupPerformer, @unchecked Sendable {
     /// The per-repository idle days the service would answer, and the error a change would meet.
     var idleDaysValue: Int?
     var setIdleError: Error?
+    /// When set, the real removal waits here until the test opens it.
+    var realGate: Gate?
 
     init(
         candidates: Result<CandidatesResult, Error>? = nil,
@@ -58,6 +60,7 @@ final class FakePerformer: CleanupPerformer, @unchecked Sendable {
 
     func remove(worktreeIds: [String], dryRun: Bool) async throws -> CleanupRemoveResult {
         lock.withLock { _calls.append("remove \(worktreeIds.joined(separator: ",")) dry=\(dryRun)") }
+        if !dryRun, let realGate { await realGate.pass() }
         return try (dryRun ? dryRunResult : realResult).get()
     }
 

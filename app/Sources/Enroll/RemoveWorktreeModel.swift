@@ -63,7 +63,9 @@ public struct RemovalReview: Equatable, Sendable {
         guard let idleMinutes, idleMinutes >= 1 else {
             return head + ", but how long it has been idle was not measured. Remove it?"
         }
-        return head + " and has been idle for \(idleText(minutes: idleMinutes)). Remove it?"
+        // The number is how long Tadpole saw no activity. It may not have been watching all that time,
+        // so it does not claim the worktree was idle (issue #526 F10).
+        return head + ", and Tadpole has seen no activity in it for \(idleText(minutes: idleMinutes)). Remove it?"
     }
 
     static func idleText(minutes: Int) -> String {
@@ -83,7 +85,12 @@ public struct RemovalReview: Equatable, Sendable {
         count(d.stagedFiles, "staged files")
         count(d.unstagedFiles, "changed files not staged")
         count(d.untrackedFiles, "untracked files")
-        count(d.ignoredFiles, "ignored files")
+        // The service counts an ignored folder as one entry (#538 item 2).
+        if let n = d.ignoredFiles {
+            if n > 0 { risk.append("\(n) ignored item\(n == 1 ? "" : "s") (a folder counts as one)") }
+        } else {
+            risk.append("ignored items: not known")
+        }
         if let n = p.commitsAtRisk {
             if n > 0 { risk.append("\(n) commit\(n == 1 ? "" : "s") only in this worktree's branch") }
         } else {
@@ -122,6 +129,11 @@ public final class RemoveWorktreeModel {
 
     public private(set) var phase: Phase = .closed
     public private(set) var worktreeId: String?
+    /// True only when the service answered the real removal with a result that says it did not remove
+    /// the worktree (`skipped` or `failed`). False after a timeout, a lost connection, an unreadable
+    /// reply, a reply with no result, or a failed preview: then the first removal may still be running,
+    /// so force must not be offered (issue #525).
+    public private(set) var serviceRefused = false
     /// The three-way explanation, with this one marked as the one being asked for.
     public let choice = RemovalGuide.choice(.removeWorktree)
     public var otherChoices: [RemovalChoice] { RemovalGuide.alternatives(to: .removeWorktree) }
@@ -144,6 +156,7 @@ public final class RemoveWorktreeModel {
         session += 1
         let mine = session
         self.worktreeId = worktreeId
+        serviceRefused = false
         phase = .previewing
         do {
             let r = try await performer.remove(worktreeId: worktreeId, dryRun: true)
@@ -181,8 +194,14 @@ public final class RemoveWorktreeModel {
         return minutes >= 1 ? minutes : nil
     }
 
-    public func cancel() { reset() }
-    public func close() { reset() }
+    /// Refused while the removal runs: closing then would drop its answer and read the lists again
+    /// mid-removal (issue #526 F6, as Force and Cleanup do).
+    public func cancel() {
+        guard phase != .removing else { return }
+        reset()
+    }
+
+    public func close() { cancel() }
 
     /// Sends the real removal, only from a review with no blockers.
     public func confirm() async {
@@ -193,6 +212,7 @@ public final class RemoveWorktreeModel {
             // The id that was reviewed, so what is removed is what was shown.
             let r = try await performer.remove(worktreeId: review.worktreeId, dryRun: false)
             guard mine == session else { return }
+            serviceRefused = r.result.map { $0.status == .skipped || $0.status == .failed } ?? false
             phase = .finished(Self.outcome(r, path: review.path))
         } catch {
             guard mine == session else { return }
@@ -218,5 +238,6 @@ public final class RemoveWorktreeModel {
         session += 1
         phase = .closed
         worktreeId = nil
+        serviceRefused = false
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import TadpoleClient
 
 /// The words of the worktree and cleanup tables, in plain language (owner feedback 2026-12-08, issue
@@ -33,8 +34,17 @@ public enum PlainWords {
         return unit(days / 365, "year")
     }
 
-    public static func lastActive(_ a: Activity, now: Date = Date()) -> LastActive {
+    /// `now` is the time the cell is drawn at; a view that ticks passes its tick (issue #526 F7). `current` is
+    /// false for a list that may be out of date (kept from the last time, or a refresh failed): then "Active now",
+    /// a present-tense claim, becomes what Tadpole saw when it last looked (checklist 4.3).
+    public static func lastActive(_ a: Activity, now: Date = Date(), current: Bool = true) -> LastActive {
         if a.state == .active {
+            guard current else {
+                return LastActive(
+                    text: "Active at last look",
+                    help: "Tadpole saw activity in this worktree when it last looked. This list may be out of date.",
+                    date: a.lastObserved.flatMap(date))
+            }
             return LastActive(text: "Active now", help: "Tadpole sees recent activity in this worktree.", date: a.lastObserved.flatMap(date))
         }
         if let observed = a.lastObserved, let d = date(observed) {
@@ -102,5 +112,48 @@ public enum PlainWords {
         f.timeZone = TimeZone(identifier: "UTC")
         f.dateFormat = "yyyy-MM-dd HH:mm 'UTC'"
         return f.string(from: d)
+    }
+}
+
+/// The time a screen's relative times ("Just now", "3 days ago") are worded at, moved on once a minute while
+/// the screen's model runs (issue #526 F7). One per model, never a timer per cell. The sleeper is injected so a
+/// test moves time by hand.
+@MainActor
+@Observable
+public final class MinuteClock {
+    public typealias Sleeper = @MainActor (Duration) async -> Void
+
+    public private(set) var now: Date
+    @ObservationIgnored private let read: @MainActor () -> Date
+    @ObservationIgnored private let sleeper: Sleeper
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    public init(
+        now: @escaping @MainActor () -> Date = { Date() },
+        sleeper: @escaping Sleeper = { try? await Task.sleep(for: $0) }
+    ) {
+        self.read = now
+        self.sleeper = sleeper
+        self.now = now()
+    }
+
+    public var isRunning: Bool { task != nil }
+
+    /// Starts the minute tick. Does nothing when it is already running.
+    public func start() {
+        guard task == nil else { return }
+        let sleeper = self.sleeper
+        task = Task { [weak self] in
+            while !Task.isCancelled {
+                await sleeper(.seconds(60))
+                guard !Task.isCancelled, let self else { return }
+                self.now = self.read()
+            }
+        }
+    }
+
+    public func stop() {
+        task?.cancel()
+        task = nil
     }
 }

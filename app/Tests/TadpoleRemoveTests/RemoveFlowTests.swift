@@ -35,6 +35,54 @@ final class RemoveFlowTests: XCTestCase {
         XCTAssertFalse(f.force.isOpen)
     }
 
+    // Issue #525: force is offered only after the service answered the removal with a refusal
+    // (`skipped`) or a failure (`failed`), never when the outcome is uncertain.
+    func testForceIsOfferedAfterTheServiceSkippedTheRemoval() async throws {
+        let normal = try FakeNormal(real: removeReply(dryRun: false, result: removalResult(status: "skipped", reason: "git_refused")))
+        let f = make(normal: normal, force: try FakeForce())
+        await f.openNormal(worktreeId: "wt_feat01")
+        await f.normal.confirm()
+        XCTAssertTrue(f.canEscalate)
+    }
+
+    func testForceIsNeverOfferedAfterAnUncertainRemovalOutcome() async throws {
+        let uncertain: [(String, Error)] = [
+            ("timeout", ClientError.timeout),
+            ("connection lost", ClientError.connectionLost),
+            ("unreadable reply", ClientError.decoding("WorktreeRemoveResult")),
+            ("not connected", ClientError.notConnected),
+        ]
+        for (what, error) in uncertain {
+            let force = try FakeForce()
+            let f = make(normal: try FakeNormal(realError: error), force: force)
+            await f.openNormal(worktreeId: "wt_feat01")
+            await f.normal.confirm()
+            guard case .finished(.failed) = f.normal.phase else { return XCTFail("\(what): expected a failure") }
+            XCTAssertFalse(f.canEscalate, "\(what): the first removal may still be running")
+            await f.escalateToForce()
+            XCTAssertTrue(force.calls.isEmpty, "\(what): no force preview")
+            XCTAssertFalse(f.force.isOpen, what)
+        }
+    }
+
+    func testForceIsNotOfferedWhenTheServiceDidNotSayWhatHappened() async throws {
+        let normal = try FakeNormal(real: removeReply(dryRun: false, result: nil))
+        let f = make(normal: normal, force: try FakeForce())
+        await f.openNormal(worktreeId: "wt_feat01")
+        await f.normal.confirm()
+        guard case .finished(.failed) = f.normal.phase else { return XCTFail("expected a failure") }
+        XCTAssertFalse(f.canEscalate)
+    }
+
+    func testForceIsNotOfferedAfterAFailedPreview() async throws {
+        for error in [ClientError.timeout, .connectionLost, .notConnected] {
+            let f = make(normal: try FakeNormal(previewError: error), force: try FakeForce())
+            await f.openNormal(worktreeId: "wt_feat01")
+            guard case .finished(.failed) = f.normal.phase else { return XCTFail("expected a failure") }
+            XCTAssertFalse(f.canEscalate, "a preview deletes nothing, so there is no refusal to escalate from")
+        }
+    }
+
     func testOnlyOneFlowIsOpenAtATime() async throws {
         let force = try FakeForce()
         let f = make(normal: try FakeNormal(), force: force)

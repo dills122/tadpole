@@ -44,6 +44,8 @@ final class FakeForce: ForceRemovalPerformer, @unchecked Sendable {
     var calls: [String] { lock.withLock { _calls } }
     var previewResult: Result<WorktreeRemoveResult, Error>
     var forceResult: Result<RemovalResult, Error>
+    /// When set, the force removal waits here until the test opens it.
+    var forceGate: Gate?
 
     init(
         preview: Result<WorktreeRemoveResult, Error>? = nil, force: Result<RemovalResult, Error>? = nil
@@ -59,6 +61,7 @@ final class FakeForce: ForceRemovalPerformer, @unchecked Sendable {
 
     func forceRemove(worktreeId: String, confirmPath: String) async throws -> RemovalResult {
         lock.withLock { _calls.append("force \(worktreeId) \(confirmPath)") }
+        if let forceGate { await forceGate.pass() }
         return try forceResult.get()
     }
 }
@@ -70,16 +73,24 @@ final class FakeNormal: WorktreeRemovalPerformer, @unchecked Sendable {
     private let lock = NSLock()
     private var _calls: [String] = []
     var calls: [String] { lock.withLock { _calls } }
-    var dryRunReply: WorktreeRemoveResult
-    var realReply: WorktreeRemoveResult
+    var dryRunReply: Result<WorktreeRemoveResult, Error>
+    var realReply: Result<WorktreeRemoveResult, Error>
 
     init(real: WorktreeRemoveResult? = nil) throws {
-        dryRunReply = try removeReply()
-        realReply = try real ?? removeReply(dryRun: false, result: removalResult(status: "removed"))
+        dryRunReply = .success(try removeReply())
+        realReply = .success(try real ?? removeReply(dryRun: false, result: removalResult(status: "removed")))
+    }
+
+    /// A preview or a real removal that throws instead of answering.
+    init(previewError: Error? = nil, realError: Error? = nil) throws {
+        let preview = try removeReply()
+        let removed = try removeReply(dryRun: false, result: removalResult(status: "removed"))
+        dryRunReply = previewError.map { .failure($0) } ?? .success(preview)
+        realReply = realError.map { .failure($0) } ?? .success(removed)
     }
 
     func remove(worktreeId: String, dryRun: Bool) async throws -> WorktreeRemoveResult {
         lock.withLock { _calls.append("remove \(worktreeId) dry=\(dryRun)") }
-        return dryRun ? dryRunReply : realReply
+        return try (dryRun ? dryRunReply : realReply).get()
     }
 }

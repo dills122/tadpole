@@ -89,6 +89,18 @@ final class WorktreesModelTests: XCTestCase {
         XCTAssertEqual(model.presentation.rows.count, 5, "the previous list stays on screen")
     }
 
+    // Issue #526 F7: the Last active clock runs while the model observes and stops with it.
+    func testTheMinuteClockRunsWhileObservingAndStopsWithTheModel() async throws {
+        let source = FakeWorktreesSource([.success(try goldenWorktrees())])
+        let model = WorktreesModel(repoId: "repo_a1b2c3", source: source)
+        XCTAssertFalse(model.clock.isRunning)
+        let (events, _) = AsyncStream<ClientEvent>.makeStream()
+        model.observe(events)
+        XCTAssertTrue(model.clock.isRunning)
+        model.stop()
+        XCTAssertFalse(model.clock.isRunning)
+    }
+
     func testOnlyEventsForThisRepositoryTriggerARefetch() async throws {
         let source = FakeWorktreesSource([.success(try goldenWorktrees())])
         let model = WorktreesModel(repoId: "repo_a1b2c3", source: source)
@@ -113,6 +125,21 @@ final class WorktreesModelTests: XCTestCase {
         await waitUntil("marker refetch") { source.loads == 3 }
         XCTAssertEqual(source.loads, 3)
         model.stop()
+    }
+
+    // Issue #526 F8: a failed first load shows a failed state with Retry, never "Loading worktrees"
+    // (nothing is loading). A failed refresh over a list keeps the list, with the refresh banner.
+    func testAFailedFirstLoadIsShownAsFailedNotAsLoading() {
+        XCTAssertEqual(WorktreesTable.content(hasLoaded: false, loadError: nil, isEmpty: true), .loading)
+        XCTAssertEqual(WorktreesTable.content(hasLoaded: false, loadError: "x", isEmpty: true), .failed("x"))
+        XCTAssertEqual(WorktreesTable.content(hasLoaded: true, loadError: nil, isEmpty: true), .empty)
+        XCTAssertEqual(WorktreesTable.content(hasLoaded: true, loadError: "x", isEmpty: false), .rows)
+        XCTAssertEqual(WorktreesTable.content(hasLoaded: true, loadError: nil, isEmpty: false), .rows)
+        XCTAssertFalse(WorktreesTable.showsRefreshBanner(hasLoaded: false, loadError: "x"), "the failed state already says it")
+        XCTAssertTrue(WorktreesTable.showsRefreshBanner(hasLoaded: true, loadError: "x"))
+        XCTAssertEqual(
+            WorktreesTable.failedMessage("The Tadpole service is not running."),
+            "Could not load the worktrees: The Tadpole service is not running.")
     }
 
     func testTheTableRendersForEveryShape() throws {

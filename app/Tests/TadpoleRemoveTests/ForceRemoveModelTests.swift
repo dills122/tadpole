@@ -57,6 +57,24 @@ final class ForceRemoveModelTests: XCTestCase {
         XCTAssertEqual(m.phase, .finished(.done("\(reviewedPath) was force removed. Its branch was kept.")))
     }
 
+    // Issue #526 F6: Cancel or close while the force removal runs is refused; the answer still lands.
+    func testCancelWhileRemovingKeepsRemovingAndTheOutcomeLands() async throws {
+        let p = try FakeForce()
+        let gate = Gate()
+        p.forceGate = gate
+        let m = await opened(p)
+        m.typed = reviewedPath
+        let confirm = Task { await m.confirm() }
+        await gate.reached()
+        XCTAssertEqual(m.phase, .removing)
+        m.cancel()
+        m.close()
+        XCTAssertEqual(m.phase, .removing, "Cancel does nothing while the removal runs")
+        gate.open()
+        await confirm.value
+        XCTAssertEqual(m.phase, .finished(.done("\(reviewedPath) was force removed. Its branch was kept.")))
+    }
+
     func testBlockersRefuseForceEvenWithTheRightPath() async throws {
         for blocker in ["main", "locked", "busy", "changing", "unavailable"] {
             let p = try FakeForce(preview: .success(try removeReply(blockers: [blocker])))

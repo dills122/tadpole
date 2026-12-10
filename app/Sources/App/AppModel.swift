@@ -21,6 +21,8 @@ public final class AppModel {
     public private(set) var status: StatusResult?
     /// Set when a user-requested service action failed.
     public private(set) var actionError: String?
+    /// The system's own text behind `actionError`, shown only behind a Details button (checklist 5.1).
+    public private(set) var actionErrorDetails: String?
 
     public var banner: ConnectionBanner? {
         ConnectionBanner.make(state: connection, launchAgent: launchAgent)
@@ -282,8 +284,12 @@ public final class AppModel {
         do {
             try registrar.register()
             actionError = nil
+            actionErrorDetails = nil
         } catch {
-            actionError = "Could not register the service: \(error.localizedDescription)"
+            // One plain sentence on screen; the system's text only behind Details (issue #526 F11).
+            actionError = "The Tadpole service could not be started. Try again. "
+                + "If it still fails, check in System Settings that Tadpole is allowed to run in the background."
+            actionErrorDetails = String(describing: error)
         }
         launchAgent = registrar.status()
     }
