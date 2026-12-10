@@ -29,6 +29,7 @@ final class CleanupSheetSpecTests: XCTestCase {
         XCTAssertEqual(try button(three, "confirm").title, "Remove 3 Worktrees")
         for spec in [one, three] {
             XCTAssertEqual(try button(spec, "confirm").kind, .destructive)
+            XCTAssertEqual(try button(spec, "confirm").symbol, SheetSymbol.deletes, "it deletes folders")
             XCTAssertFalse(try button(spec, "confirm").answersReturn)
             XCTAssertFalse(spec.buttons.contains { $0.answersReturn })
             XCTAssertTrue(try button(spec, "cancel").answersEscape)

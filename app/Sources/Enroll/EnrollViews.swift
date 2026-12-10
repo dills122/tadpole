@@ -30,7 +30,7 @@ public enum RepoDialogSheet {
                 SheetButtonSpec("cancel", "Cancel", .cancel, enabled: !working,
                                 help: working ? "It has started and cannot be cancelled." : nil),
                 SheetButtonSpec("confirm", confirmation?.confirmLabel ?? "Confirm", isRemoval ? .destructive : .primary,
-                                enabled: !working, returnKey: !isRemoval),
+                                enabled: !working, returnKey: !isRemoval, symbol: isRemoval ? SheetSymbol.forgets : nil),
             ])
         case .finished:
             return SheetSpec(title: "Result", buttons: [SheetButtonSpec("done", "Done", .primary, returnKey: true)])
@@ -130,7 +130,7 @@ public enum RemoveWorktreeSheet {
             return SheetSpec(title: title, buttons: [
                 SheetButtonSpec("cancel", "Cancel", .cancel),
                 SheetButtonSpec("confirm", "Remove Worktree", .destructive, enabled: review.canConfirm,
-                                accessibilityLabel: "Remove worktree \(review.path)"),
+                                accessibilityLabel: "Remove worktree \(review.path)", symbol: SheetSymbol.deletes),
             ])
         case .removing:
             return SheetSpec(title: title, buttons: [
@@ -138,7 +138,7 @@ public enum RemoveWorktreeSheet {
             ])
         case .finished:
             var buttons = [SheetButtonSpec("done", "Done", .primary, returnKey: true)]
-            if canEscalate { buttons.insert(SheetButtonSpec("force", "Force Remove…", .destructive, leading: true), at: 0) }
+            if canEscalate { buttons.insert(SheetButtonSpec("force", "Force Remove…", .destructive, leading: true, symbol: SheetSymbol.deletes), at: 0) }
             return SheetSpec(title: "Result", buttons: buttons)
         }
     }

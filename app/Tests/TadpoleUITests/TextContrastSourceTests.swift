@@ -69,7 +69,8 @@ final class TextContrastSourceTests: XCTestCase {
     func testTheDestructiveButtonsWordsArePrimaryAndItsRedIsASymbol() throws {
         let sheet = try swiftSources().first { $0.name == "UISheet.swift" }
         let text = try XCTUnwrap(sheet).lines.joined(separator: "\n")
-        XCTAssertTrue(text.contains("Image(systemName: \"trash\").foregroundStyle(spec.isEnabled ? Color.red"), "the red is on the symbol")
+        XCTAssertTrue(text.contains("Image(systemName: symbol).foregroundStyle(spec.isEnabled ? Color.red"), "the red is on the symbol")
+        XCTAssertFalse(text.contains("Image(systemName: \"trash\")"), "the trash can is a SheetSymbol the spec asks for, not drawn on every button (issue #612)")
         XCTAssertTrue(text.contains("Text(spec.title)"), "the words carry no colour of their own")
         XCTAssertFalse(text.contains(".tint(.red)"))
         XCTAssertFalse(text.contains("foregroundStyle(spec.isEnabled ? Color.red : Color.secondary)"))

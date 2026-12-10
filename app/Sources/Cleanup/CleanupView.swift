@@ -387,7 +387,8 @@ public enum CleanupSheet {
             let n = review.willRemove.count
             return SheetSpec(title: title, buttons: [
                 SheetButtonSpec("cancel", "Cancel", .cancel),
-                SheetButtonSpec("confirm", "Remove \(n) Worktree\(n == 1 ? "" : "s")", .destructive, enabled: review.canConfirm),
+                SheetButtonSpec("confirm", "Remove \(n) Worktree\(n == 1 ? "" : "s")", .destructive, enabled: review.canConfirm,
+                                symbol: SheetSymbol.deletes),
             ])
         case .removing:
             return SheetSpec(title: title, buttons: [

@@ -164,7 +164,7 @@ public struct LauncherSheet: Equatable, Sendable {
             case .undo:
                 confirm = SheetButtonSpec(
                     "confirm", LauncherStrings.buttonConfirmUndo.filled(["name": name]), .destructive,
-                    accessibilityLabel: LauncherStrings.labelConfirmUndo.filled(["name": name]))
+                    accessibilityLabel: LauncherStrings.labelConfirmUndo.filled(["name": name]), symbol: SheetSymbol.undoes)
             }
             return SheetSpec(title: title, buttons: [cancel, confirm])
         case .result:

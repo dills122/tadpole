@@ -16,6 +16,13 @@ final class SheetTests: XCTestCase {
         XCTAssertFalse(SheetButtonSpec("x", "Done", .primary).answersReturn, "Return is opt-in")
     }
 
+    /// Issue #612: no button wears a symbol unless its spec asks, and the trash can is its own name for deleting.
+    func testASymbolIsOnlyDrawnWhenTheSpecAsksForIt() {
+        XCTAssertNil(SheetButtonSpec("x", "Remove", .destructive).symbol)
+        XCTAssertEqual(SheetButtonSpec("x", "Remove", .destructive, symbol: SheetSymbol.deletes).symbol, "trash")
+        XCTAssertEqual(Set([SheetSymbol.deletes, SheetSymbol.forgets, SheetSymbol.undoes]).count, 3)
+    }
+
     func testOnlyCancelAnswersEscape() {
         XCTAssertTrue(SheetButtonSpec("c", "Cancel", .cancel).answersEscape)
         for kind in [SheetButtonSpec.Kind.primary, .secondary, .destructive] {
