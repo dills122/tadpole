@@ -223,7 +223,7 @@ impl Preflight {
             Ok(false) => {
                 return Err(problem(
                     format!(
-                        "{} is not on an APFS disk. Tadpole's fast copies only work on APFS.",
+                        "{} is not on an APFS disk. Tadpole shares disk space by cloning files, which only works on APFS.",
                         probe.display()
                     ),
                     "Use a home folder on the Mac's own (APFS) disk, then run setup again.",

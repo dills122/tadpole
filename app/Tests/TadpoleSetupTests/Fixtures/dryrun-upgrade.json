@@ -64,7 +64,7 @@
       "status": "skipped"
     },
     {
-      "detail": "make a throwaway repository in the temporary folder, create one worktree through the shim, check it was made the fast way, then delete everything again",
+      "detail": "make a throwaway repository in the temporary folder, create one worktree through the shim, check it was made by cloning, then delete everything again",
       "id": "selftest",
       "n": 11,
       "status": "would_do"
