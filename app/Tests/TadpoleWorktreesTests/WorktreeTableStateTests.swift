@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 import TadpoleClient
+import TadpoleTestSupport
 @testable import TadpoleWorktrees
 
 /// UI-4: the table's state (sort remembered, selection kept, filters) and the model's bounded wait
@@ -113,38 +114,32 @@ final class WorktreeTableStateTests: XCTestCase {
         let source = FakeWorktreesSource([.success(unmeasured), .success(unmeasured), .success(measured)])
         let model = WorktreesModel(
             repoId: "r", source: source, sortStore: MemoryWorktreeSortStore(), pollInterval: .milliseconds(10), maxPolls: 10)
+        let sleeps = InstantSleeps()
+        model.pollSleeper = sleeps.sleeper
         await model.refresh()
         XCTAssertTrue(model.table.hasRowsMeasuring)
         XCTAssertEqual(model.table.rows.map(\.space.cellText), Array(repeating: "Measuring…", count: base.count))
-        let deadline = ContinuousClock.now + .seconds(5)
-        while model.table.hasRowsMeasuring, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
-        XCTAssertFalse(model.table.hasRowsMeasuring, "the numbers arrived without anyone asking")
+        await Wait.until("the numbers arrive without anyone asking") { !model.table.hasRowsMeasuring }
         XCTAssertEqual(model.table.rows.first?.space.cellText, "1.0 MB")
-        let loads = source.loads
-        try await Task.sleep(for: .milliseconds(80))
-        XCTAssertEqual(source.loads, loads, "no more asking once everything is measured")
+        // The third load had the numbers: it scheduled no ask, so there were two asks and no more.
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertEqual(source.loads, 3, "no more asking once everything is measured")
+        XCTAssertEqual(sleeps.asked.count, 2)
         model.stop()
-    }
-
-    /// Waits for `condition` with a 5 s ceiling, so a loaded machine delays the test but never fails it
-    /// (#573: a fixed 300 ms sleep failed under parallel load).
-    func waitUntil(_ what: String, _ condition: @escaping () -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !condition() {
-            if ContinuousClock.now > deadline { return XCTFail("timed out: \(what)") }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
     }
 
     func testTheWaitIsBounded() async throws {
         let source = FakeWorktreesSource([.success(try withSpace(try golden(), private: 0))])
         let model = WorktreesModel(
             repoId: "r", source: source, sortStore: MemoryWorktreeSortStore(), pollInterval: .milliseconds(5), maxPolls: 3)
+        let sleeps = InstantSleeps()
+        model.pollSleeper = sleeps.sleeper
         await model.refresh()
-        await waitUntil("three polls") { source.loads >= 1 + 3 }
-        // Twenty more poll intervals: a fourth poll would have come by now.
-        try await Task.sleep(for: .milliseconds(100))
+        // The last ask says "Unknown": that is the state this waits for.
+        await Wait.until("it gives up") { !model.table.hasRowsMeasuring }
+        for _ in 0..<200 { await Task.yield() }
         XCTAssertEqual(source.loads, 1 + 3, "one load and three polls, then it stops asking")
+        XCTAssertEqual(sleeps.asked.count, 3)
         XCTAssertFalse(model.table.hasRowsMeasuring, "after the last ask it says Unknown with a reason, not Measuring… forever")
         XCTAssertEqual(model.table.rows.map(\.space.cellText), Array(repeating: "Unknown", count: model.table.rows.count))
         model.stop()
@@ -156,13 +151,16 @@ final class WorktreeTableStateTests: XCTestCase {
         let source = FakeWorktreesSource([.success(try withSpace(try golden(), private: 0))])
         let model = WorktreesModel(
             repoId: "r", source: source, sortStore: MemoryWorktreeSortStore(), pollInterval: .milliseconds(5), maxPolls: 3)
+        let sleeps = InstantSleeps()
+        model.pollSleeper = sleeps.sleeper
         await model.refresh()
-        await waitUntil("three polls") { source.loads >= 4 }
-        try await Task.sleep(for: .milliseconds(100))
+        await Wait.until("it gives up") { !model.table.hasRowsMeasuring }
+        for _ in 0..<200 { await Task.yield() }
         XCTAssertEqual(source.loads, 4)
         await model.refresh()  // an event
-        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<200 { await Task.yield() }
         XCTAssertEqual(source.loads, 5, "just the one refresh, no new polls")
+        XCTAssertEqual(sleeps.asked.count, 3, "and no new ask was scheduled")
         XCTAssertEqual(model.table.rows.map(\.space.cellText), Array(repeating: "Unknown", count: model.table.rows.count))
         model.stop()
     }
@@ -171,9 +169,12 @@ final class WorktreeTableStateTests: XCTestCase {
         let source = FakeWorktreesSource([.success(try withSpace(try golden(), private: 0, files: 4))])
         let model = WorktreesModel(
             repoId: "r", source: source, sortStore: MemoryWorktreeSortStore(), pollInterval: .milliseconds(5), maxPolls: 3)
+        let sleeps = InstantSleeps()
+        model.pollSleeper = sleeps.sleeper
         await model.refresh()
-        try await Task.sleep(for: .milliseconds(100))
+        for _ in 0..<200 { await Task.yield() }
         XCTAssertEqual(source.loads, 1)
+        XCTAssertTrue(sleeps.asked.isEmpty, "nothing was waited for")
         XCTAssertFalse(model.table.hasRowsMeasuring)
         model.stop()
     }
@@ -182,9 +183,13 @@ final class WorktreeTableStateTests: XCTestCase {
         let source = FakeWorktreesSource([.success(try withSpace(try golden(), private: 0))])
         let model = WorktreesModel(
             repoId: "r", source: source, sortStore: MemoryWorktreeSortStore(), pollInterval: .milliseconds(30), maxPolls: 10)
+        let held = HeldSleeps()
+        model.pollSleeper = held.sleeper
         await model.refresh()
+        await Wait.until("the poll is waiting for its turn") { held.isWaiting }
         model.stop()
-        try await Task.sleep(for: .milliseconds(150))
+        held.release()  // its turn comes after the model was stopped
+        for _ in 0..<200 { await Task.yield() }
         XCTAssertEqual(source.loads, 1)
     }
 

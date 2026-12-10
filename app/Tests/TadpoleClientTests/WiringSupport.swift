@@ -1,4 +1,5 @@
 import XCTest
+import TadpoleTestSupport
 import TadpoleApp
 import TadpoleClient
 
@@ -21,10 +22,6 @@ func connectedAppModel(_ daemon: TestDaemon, waitForStatus: Bool = false) async 
         policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
     let model = AppModel(client: client, registrar: NoLaunchd())
     model.start()
-    let deadline = ContinuousClock.now + .seconds(5)
-    while !model.repos.hasLoaded || (waitForStatus && model.status == nil) {
-        if ContinuousClock.now > deadline { XCTFail("never loaded"); break }
-        try await Task.sleep(for: .milliseconds(5))
-    }
+    await Wait.until("the daemon's data loads") { model.repos.hasLoaded && (!waitForStatus || model.status != nil) }
     return model
 }

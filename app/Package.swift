@@ -85,7 +85,7 @@ let package = Package(
             // against the golden-serving TestDaemon that lives in this target.
             dependencies: [
                 "TadpoleClient", "TadpoleApp", "TadpoleRepos", "TadpoleWorktrees", "TadpoleEnroll",
-                "TadpoleSpace", "TadpoleCleanup", "TadpoleRemove", "TadpoleSettings",
+                "TadpoleSpace", "TadpoleCleanup", "TadpoleRemove", "TadpoleSettings", "TadpoleTestSupport",
             ],
             path: "Tests/TadpoleClientTests"
         ),
@@ -97,7 +97,7 @@ let package = Package(
         ),
         .testTarget(
             name: "TadpoleWorktreesTests",
-            dependencies: ["TadpoleWorktrees", "TadpoleClient", "TadpoleUI"],
+            dependencies: ["TadpoleWorktrees", "TadpoleClient", "TadpoleUI", "TadpoleTestSupport"],
             path: "Tests/TadpoleWorktreesTests",
             exclude: ["Snapshots"]
         ),
@@ -143,7 +143,7 @@ let package = Package(
             // Enroll, Remove and Settings: UpdateSafetyTests drives the removal models with fakes through AppModel.
             dependencies: [
                 "TadpoleApp", "TadpoleClient", "TadpoleRepos", "TadpoleCleanup", "TadpoleSpace", "TadpoleSetup", "TadpoleUI",
-                "TadpoleEnroll", "TadpoleRemove", "TadpoleSettings",
+                "TadpoleEnroll", "TadpoleRemove", "TadpoleSettings", "TadpoleTestSupport",
             ],
             path: "Tests/TadpoleAppTests"
         ),

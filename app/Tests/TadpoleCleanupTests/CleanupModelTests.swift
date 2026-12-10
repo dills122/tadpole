@@ -401,15 +401,14 @@ final class CleanupSizePollTests: XCTestCase {
     func testAnUnmeasuredSizeIsAskedForAgainThenGivenUp() async throws {
         let p = try FakePerformer(candidates: .success(try unmeasured()))
         let m = CleanupModel(repoId: nil, performer: p, pollInterval: .milliseconds(5), maxPolls: 3)
+        let sleeps = InstantSleeps()
+        m.pollSleeper = sleeps.sleeper
         await m.refresh()
         XCTAssertEqual(m.presentation.groups[0].rows[0].sizeText, "Measuring…")
-        let loads = { p.calls.filter { $0.hasPrefix("candidates") }.count }
-        // A 5 s ceiling, not a fixed 300 ms sleep, so a loaded machine cannot fail it (#573).
-        let deadline = ContinuousClock.now + .seconds(5)
-        while loads() < 1 + 3, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
-        // Twenty more poll intervals: a fourth poll would have come by now.
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(loads(), 1 + 3, "one load and three polls")
+        await Wait.until("it gives up") { m.presentation.groups[0].rows[0].sizeText == "Unknown" }
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertEqual(p.calls.filter { $0.hasPrefix("candidates") }.count, 1 + 3, "one load and three polls")
+        XCTAssertEqual(sleeps.asked.count, 3)
         XCTAssertEqual(m.presentation.groups[0].rows[0].sizeText, "Unknown")
         m.stop()
     }
@@ -432,9 +431,12 @@ final class CleanupSizePollTests: XCTestCase {
     func testMeasuredRowsAreNotPolled() async throws {
         let p = try FakePerformer()
         let m = CleanupModel(repoId: nil, performer: p, pollInterval: .milliseconds(5), maxPolls: 3)
+        let sleeps = InstantSleeps()
+        m.pollSleeper = sleeps.sleeper
         await m.refresh()
-        try await Task.sleep(for: .milliseconds(60))
+        for _ in 0..<200 { await Task.yield() }
         XCTAssertEqual(p.calls, ["candidates all"])
+        XCTAssertTrue(sleeps.asked.isEmpty, "nothing was waited for")
         m.stop()
     }
 

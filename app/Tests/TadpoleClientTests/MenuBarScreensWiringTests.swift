@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import XCTest
+import TadpoleTestSupport
 import TadpoleClient
 import TadpoleApp
 @testable import TadpoleCleanup
@@ -23,18 +24,14 @@ final class MenuBarScreensWiringTests: XCTestCase {
         let id = try XCTUnwrap(model.repos.presentation.groups.flatMap(\.rows).first?.id)
         let opened = await model.openRepository(id, section: section)
         XCTAssertTrue(opened)
-        let deadline = ContinuousClock.now + .seconds(5)
-        while true {
-            let ready: Bool
+        await Wait.until("the \(section) screen loads") {
             switch section {
-            case .space: ready = model.workspace.space?.hasLoaded == true
-            case .cleanup: ready = model.workspace.cleanup?.hasLoaded == true
-            default: ready = model.workspace.worktrees?.hasLoaded == true
+            case .space: return model.workspace.space?.hasLoaded == true
+            case .cleanup: return model.workspace.cleanup?.hasLoaded == true
+            default: return model.workspace.worktrees?.hasLoaded == true
             }
-            if ready { return id }
-            if ContinuousClock.now > deadline { XCTFail("\(section) never loaded"); return id }
-            try await Task.sleep(for: .milliseconds(5))
         }
+        return id
     }
 
     func requests(_ daemon: TestDaemon, _ method: String) throws -> [[String: Any]] {

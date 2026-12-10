@@ -1,13 +1,15 @@
 import Foundation
 import XCTest
+import TadpoleTestSupport
 @testable import TadpoleClient
 
 final class DaemonClientTests: XCTestCase {
     static let fast = ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60))
 
-    /// First value from `stream` matching `predicate`, or fails after `timeout`.
+    /// First value from `stream` matching `predicate`. It waits for the value itself; `timeout` is
+    /// only the hang guard that fails a run whose value can never come (see `Wait`).
     func first<S: AsyncSequence & Sendable, T: Sendable>(
-        of stream: S, timeout: Duration = .seconds(5), file: StaticString = #filePath, line: UInt = #line,
+        of stream: S, timeout: Duration = Wait.hangGuard, file: StaticString = #filePath, line: UInt = #line,
         where predicate: @escaping @Sendable (S.Element) -> T?
     ) async throws -> T where S.Element: Sendable {
         try await withThrowingTaskGroup(of: T?.self) { group in
@@ -30,6 +32,12 @@ final class DaemonClientTests: XCTestCase {
 
     func makeClient(_ path: String, timeout: Duration = .seconds(5)) -> DaemonClient {
         DaemonClient(socketPath: path, policy: Self.fast, requestTimeout: timeout)
+    }
+
+    /// A client whose request timeouts only fire when the test fires them: with `ManualTimer` that
+    /// is never, so no call ends because time passed.
+    func makeClient(_ path: String, timer: ManualTimer) -> DaemonClient {
+        DaemonClient(socketPath: path, policy: Self.fast, requestTimeout: .seconds(30), timer: timer.arm)
     }
 
     func connected(_ client: DaemonClient) async throws -> StatusResult {
@@ -217,7 +225,7 @@ final class DaemonClientTests: XCTestCase {
         await client.start()
         _ = try await connected(client)
         let call = Task { try await client.reposList() }
-        while !daemon.receivedMethods.contains("repos.list") { try await Task.sleep(for: .milliseconds(5)) }
+        await Wait.finishes("the daemon got repos.list") { await daemon.waitForRequest("repos.list") }
         daemon.dropConnections()
         do {
             _ = try await call.value
@@ -248,11 +256,19 @@ final class DaemonClientTests: XCTestCase {
             method == "repos.list" ? .silence : TestDaemon.defaultHandler(method)
         }
         try daemon.start()
-        let client = makeClient(daemon.path, timeout: .milliseconds(150))
+        // Time is injected: the call's timeout is armed on a timer the test fires by hand.
+        let timer = ManualTimer()
+        let client = DaemonClient(
+            socketPath: daemon.path, policy: Self.fast, requestTimeout: .milliseconds(150), timer: timer.arm)
         await client.start()
         _ = try await connected(client)
+        let armedBefore = timer.count
+        let call = Task { try await client.reposList() }
+        try await timer.waitForCount(armedBefore + 1)
+        XCTAssertEqual(timer.duration(at: armedBefore), .milliseconds(150))
+        await timer.fire(at: armedBefore)
         do {
-            _ = try await client.reposList()
+            _ = try await call.value
             XCTFail("expected timeout")
         } catch {
             XCTAssertEqual(error as? ClientError, .timeout)
@@ -292,6 +308,8 @@ final class DaemonClientTests: XCTestCase {
             XCTAssertEqual(timer.duration(at: armedBefore), client.removalTimeout, method)
             // Ten seconds pass: every read timeout armed so far fires. The removal is still waiting.
             await timer.fireAll(upTo: .seconds(10))
+            // The timer is armed before the request is written, so wait for the daemon to have it.
+            await Wait.finishes("the daemon got \(method)") { await daemon.waitForRequest(method) }
             XCTAssertTrue(daemon.receivedMethods.contains(method))
             // Only the removal's own timeout ends it.
             await timer.fire(at: armedBefore)
@@ -385,10 +403,11 @@ final class DaemonClientTests: XCTestCase {
             method == "diagnostics.status" ? .drop : TestDaemon.defaultHandler(method)
         }
         try daemon.start()
-        // A 30 s request timeout: only failing the pending call on EOF can pass in time.
-        let client = makeClient(daemon.path, timeout: .seconds(30))
+        // The request timeout never fires (the timer is the test's, and it does not fire it): only
+        // failing the pending call on EOF can end the handshake.
+        let client = makeClient(daemon.path, timer: ManualTimer())
         await client.start()
-        let reason = try await first(of: client.stateUpdates(), timeout: .seconds(2)) { state -> DownReason? in
+        let reason = try await first(of: client.stateUpdates()) { state -> DownReason? in
             if case .daemonDown(.handshakeFailed(let why), _) = state { return .handshakeFailed(why) }
             return nil
         }
@@ -410,7 +429,7 @@ final class DaemonClientTests: XCTestCase {
                 method == "diagnostics.status" ? .drop : TestDaemon.defaultHandler(method)
             }
             try daemon.start()
-            let client = makeClient(daemon.path, timeout: .seconds(30))
+            let client = makeClient(daemon.path, timer: ManualTimer())
             await client.start()
             let stream = client.stateUpdates()
             let failedFast = await withTaskGroup(of: Bool.self) { group -> Bool in
@@ -421,7 +440,7 @@ final class DaemonClientTests: XCTestCase {
                     return false
                 }
                 group.addTask {
-                    try? await Task.sleep(for: .seconds(2))
+                    try? await Task.sleep(for: Wait.hangGuard)
                     return false
                 }
                 let first = await group.next() ?? false
@@ -439,17 +458,17 @@ final class DaemonClientTests: XCTestCase {
         XCTAssertEqual(stalled, [], "handshakes that did not fail fast, of \(drops)")
     }
 
-    func testStopDuringAStalledHandshakeReturnsPromptly() async throws {
+    func testStopDuringAStalledHandshakeReturns() async throws {
         let daemon = try TestDaemon { method in
             method == "diagnostics.status" ? .silence : TestDaemon.defaultHandler(method)
         }
         try daemon.start()
-        let client = makeClient(daemon.path, timeout: .seconds(30))
+        let client = makeClient(daemon.path, timer: ManualTimer())
         await client.start()
-        while !daemon.receivedMethods.contains("diagnostics.status") { try await Task.sleep(for: .milliseconds(5)) }
-        let started = ContinuousClock.now
-        await client.stop()
-        XCTAssertLessThan(ContinuousClock.now - started, .seconds(2))
+        await Wait.finishes("the daemon got diagnostics.status") { await daemon.waitForRequest("diagnostics.status") }
+        // Nothing can end the stalled handshake but `stop` itself: no time passes and no timer fires.
+        // A stop that waited for the handshake would never return, and the guard says so.
+        await Wait.finishes("stop returns") { await client.stop() }
         XCTAssertEqual(client.state, .idle)
         daemon.stop()
     }
@@ -522,14 +541,23 @@ final class Counter: @unchecked Sendable {
 }
 
 /// A request timer the test fires by hand. Records each armed duration in order; nothing waits on
-/// the clock except `waitForCount`, which only waits for the client to arm a timer.
+/// the clock; `waitForCount` waits for the client to arm a timer, not for time.
 final class ManualTimer: @unchecked Sendable {
     // Protected by `lock`.
     private let lock = NSLock()
     private var armed: [(duration: Duration, fire: @Sendable () async -> Void, fired: Bool)] = []
+    private var waiters: [(count: Int, wake: CheckedContinuation<Void, Never>)] = []
 
     var arm: DaemonClient.RequestTimer {
-        { [self] duration, fire in lock.withLock { armed.append((duration, fire, false)) } }
+        { [self] duration, fire in
+            let ready: [CheckedContinuation<Void, Never>] = lock.withLock {
+                armed.append((duration, fire, false))
+                let ready = waiters.filter { $0.count <= armed.count }.map(\.wake)
+                waiters.removeAll { $0.count <= armed.count }
+                return ready
+            }
+            for wake in ready { wake.resume() }
+        }
     }
 
     var count: Int { lock.withLock { armed.count } }
@@ -550,8 +578,18 @@ final class ManualTimer: @unchecked Sendable {
         for i in 0..<count where (duration(at: i) ?? .zero) <= limit { await fire(at: i) }
     }
 
+    /// Returns once the client has armed `n` timeouts in all. Waits for the arming itself, with the
+    /// hang guard of `Wait` as the only limit.
     func waitForCount(_ n: Int, file: StaticString = #filePath, line: UInt = #line) async throws {
-        for _ in 0..<1000 where count < n { try await Task.sleep(for: .milliseconds(5)) }
-        if count < n { XCTFail("the client armed no timeout", file: file, line: line) }
+        await Wait.finishes("the client armed \(n) timeouts", file: file, line: line) { [self] in
+            await withCheckedContinuation { (wake: CheckedContinuation<Void, Never>) in
+                let now: Bool = lock.withLock {
+                    if armed.count >= n { return true }
+                    waiters.append((n, wake))
+                    return false
+                }
+                if now { wake.resume() }
+            }
+        }
     }
 }

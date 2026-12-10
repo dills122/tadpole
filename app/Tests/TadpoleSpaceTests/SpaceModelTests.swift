@@ -1,4 +1,5 @@
 import XCTest
+import TadpoleTestSupport
 import TadpoleClient
 import TadpoleRepos
 @testable import TadpoleSpace
@@ -20,10 +21,12 @@ actor ScanLog {
 struct FakeScanner: IgnoredScanner {
     let log: ScanLog
     let result: IgnoredScan
-    var delayNanos: UInt64 = 0
+    /// When set, a scan waits here until the test opens the gate: a scan that is still running,
+    /// held, with no clock.
+    var gate: Gate?
     func scan(worktreePath: String) async -> IgnoredScan {
         await log.add(worktreePath)
-        if delayNanos > 0 { try? await Task.sleep(nanoseconds: delayNanos) }
+        await gate?.pass()
         return result
     }
 }
@@ -35,12 +38,12 @@ final class SpaceModelTests: XCTestCase {
             files: 2, logicalBytes: 2000, allocatedBytes: 8192, hardLinkedFiles: 0, truncated: false))],
         looseFiles: nil, packageManagers: [.npm])
 
-    func make(presence: String = "present", fail: Bool = false, delay: UInt64 = 0) throws -> (SpaceModel, ScanLog, [Worktree]) {
+    func make(presence: String = "present", fail: Bool = false, gate: Gate? = nil) throws -> (SpaceModel, ScanLog, [Worktree]) {
         let ws = try worktrees(space: ["shared_bytes": 1000, "private_bytes": 2000, "estimated_reclaimable_bytes": 0], presence: presence)
         let log = ScanLog()
         let m = SpaceModel(
             repoId: "repo_a1b2c3", source: FakeSource(list: ws, fail: fail),
-            scanner: FakeScanner(log: log, result: scanResult, delayNanos: delay))
+            scanner: FakeScanner(log: log, result: scanResult, gate: gate))
         return (m, log, ws)
     }
 
@@ -84,12 +87,14 @@ final class SpaceModelTests: XCTestCase {
     }
 
     func testSecondScanWhileOneIsRunningIsDropped() async throws {
-        let (m, log, ws) = try make(delay: 200_000_000)
+        let gate = Gate()
+        let (m, log, ws) = try make(gate: gate)
         await m.refresh()
         let first = Task { await m.scan(worktreeId: ws[0].id) }
-        try await Task.sleep(nanoseconds: 50_000_000)
+        await gate.reached()  // the first scan is running, held
         XCTAssertEqual(m.presentation.sections.first { $0.id == ws[0].id }?.scanText, "Scanning ignored folders")
         await m.scan(worktreeId: ws[0].id)
+        gate.open()
         await first.value
         let n = await log.paths.count
         XCTAssertEqual(n, 1)

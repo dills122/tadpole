@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import TadpoleTestSupport
 import TadpoleClient
 import TadpoleRepos
 @testable import TadpoleEnroll
@@ -14,13 +15,13 @@ final class EnrollDialogsWiringTests: XCTestCase {
             socketPath: daemon.path,
             policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
         await client.start()
-        let deadline = ContinuousClock.now + .seconds(5)
-        while true {
-            do { _ = try await client.status(); break } catch {
-                if ContinuousClock.now > deadline { XCTFail("never connected"); break }
-                try await Task.sleep(for: .milliseconds(10))
+        // Wait for the client's own "connected", then ask: no retry on a clock.
+        await Wait.finishes("the client connects") {
+            for await state in client.stateUpdates() {
+                if case .connected = state { return }
             }
         }
+        _ = try await client.status()
         return client
     }
 

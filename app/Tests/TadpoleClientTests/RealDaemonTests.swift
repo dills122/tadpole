@@ -3,6 +3,7 @@ import SwiftUI
 import XCTest
 import TadpoleClient
 import TadpoleApp
+import TadpoleTestSupport
 @testable import TadpoleRepos
 @testable import TadpoleWorktrees
 @testable import TadpoleEnroll
@@ -33,12 +34,9 @@ final class RealDaemonTests: XCTestCase {
         daemon?.stop()
     }
 
-    func waitFor(_ what: String, timeout: Double = 10, _ cond: @escaping @MainActor () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(timeout)
-        while !cond() {
-            if ContinuousClock.now > deadline { XCTFail("timed out waiting for \(what)"); throw CancellationError() }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+    /// Waits for the state itself, with no deadline (see `Wait`).
+    func waitFor(_ what: String, _ cond: @escaping @MainActor () -> Bool) async throws {
+        await Wait.until(what, cond)
     }
 
     func marker(_ repo: String) -> String? {
@@ -167,7 +165,7 @@ final class RealDaemonTests: XCTestCase {
 
     func testAStoppedDaemonShowsTheNotRunningStateWithTheHowToStart() async throws {
         daemon.stop()
-        try await waitFor("down banner", timeout: 10) { self.model.banner?.title == "Tadpole service is not running" }
+        try await waitFor("down banner") { self.model.banner?.title == "Tadpole service is not running" }
         let banner = try XCTUnwrap(model.banner)
         XCTAssertTrue(banner.message.contains("run `tadpole service start` in a terminal"))
         XCTAssertTrue(banner.message.contains("Git keeps working"))

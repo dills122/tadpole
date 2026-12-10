@@ -1832,27 +1832,20 @@ fn prewarming_makes_the_first_looks_before_anyone_asks() {
     assert_eq!(looks.load(Ordering::SeqCst), 0, "nothing looked at yet");
 
     server.prewarm_looks();
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while looks.load(Ordering::SeqCst) == 0 {
-        assert!(std::time::Instant::now() < deadline, "no look was made");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    // One look per worktree (the main checkout and `done`), each counted when it ends. The
+    // wait is for the workers' own signal; no list call has been made.
+    server.wait_for_looks_finished(2);
+    assert!(looks.load(Ordering::SeqCst) >= 1, "no look was made");
     // Looks were made with no list call at all; a list now shows them.
-    let list = loop {
-        let list = ok(&server, "worktrees.list", json!({}));
-        let row = list["worktrees"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|w| w["path"] == done.to_str().unwrap())
-            .unwrap()
-            .clone();
-        if row["cleanup"]["group"] == "ready_to_remove" {
-            break row;
-        }
-        assert!(std::time::Instant::now() < deadline, "never looked: {row}");
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let list = ok(&server, "worktrees.list", json!({}));
+    let list = list["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["path"] == done.to_str().unwrap())
+        .unwrap()
+        .clone();
+    assert_eq!(list["cleanup"]["group"], "ready_to_remove", "{list}");
     assert_eq!(list["local_changes"]["state"], "clean");
 }
 
