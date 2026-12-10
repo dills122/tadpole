@@ -72,20 +72,22 @@ final class UnixSocketConnection: @unchecked Sendable {
         return UnixSocketConnection(fd: fd)
     }
 
-    /// Writes one message and its newline. Throws if the connection is closed.
+    /// Writes one message and its newline. Throws `notConnected` when not one byte left (the
+    /// request was never sent), and `connectionLost` when the write broke part way (the daemon
+    /// may have read it).
     func send(_ message: Data) throws {
         var out = message
         out.append(0x0A)
         lock.lock()
         defer { lock.unlock() }
-        guard !isClosed else { throw ClientError.connectionLost }
+        guard !isClosed else { throw ClientError.notConnected }
         var offset = 0
         try out.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
             while offset < buf.count {
                 let n = Darwin.write(fd, buf.baseAddress! + offset, buf.count - offset)
                 if n < 0 {
                     if errno == EINTR { continue }
-                    throw ClientError.connectionLost
+                    throw offset == 0 ? ClientError.notConnected : ClientError.connectionLost
                 }
                 offset += n
             }

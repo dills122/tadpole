@@ -143,6 +143,50 @@ final class CleanupModelTests: XCTestCase {
         XCTAssertEqual(o, .done("Removed 1 worktree. Estimated before: about 48.0 MB. Measured after: the change in free space was under 64 MiB, too small to claim."))
     }
 
+    // Issue #522: the service sends 0 when it could not read free space (or saw no rise). That is
+    // not a measurement, so it is never worded as one.
+    func testAZeroMeasurementIsSaidToBeNotKnownNotSmall() async throws {
+        let p = try FakePerformer(real: .success(try removeResult(
+            dryRun: false, removed: [removal("wt_feat01", status: "removed", estimated: 48_000_000)],
+            estimate: 48_000_000, measured: 0)))
+        let m = make(p)
+        await m.refresh()
+        m.toggle("wt_feat01")
+        await m.review()
+        await m.confirm()
+        guard case .finished(let o) = m.phase else { return XCTFail("\(m.phase)") }
+        XCTAssertEqual(o, .done("Removed 1 worktree. Estimated before: about 48.0 MB. Measured after: not known. Free space could not be read, or it did not go up."))
+    }
+
+    // Issue #521: the removal was sent, so the service may already have deleted some worktrees.
+    func testALostConnectionOrUnreadableReplyDuringRemovalNeverSaysNothingWasChanged() async throws {
+        for error in [ClientError.connectionLost, ClientError.decoding("CleanupRemoveResult")] {
+            let p = try FakePerformer(real: .failure(error))
+            let m = make(p)
+            await m.refresh()
+            m.toggle("wt_feat01")
+            await m.review()
+            await m.confirm()
+            XCTAssertEqual(p.calls.last, "remove wt_feat01 dry=false", "\(error)")
+            guard case .finished(.failed(let msg)) = m.phase else { return XCTFail("\(m.phase)") }
+            XCTAssertTrue(msg.contains("may be partly or fully deleted"), "\(error): \(msg)")
+            XCTAssertTrue(msg.contains("Check the list before trying again"), "\(error): \(msg)")
+            XCTAssertFalse(msg.lowercased().contains("nothing was changed"), "\(error): \(msg)")
+        }
+    }
+
+    // Issue #521: a removal that was never sent changed nothing, and may say so.
+    func testNotConnectedBeforeSendingStillSaysNothingWasChanged() async throws {
+        let p = try FakePerformer(real: .failure(ClientError.notConnected))
+        let m = make(p)
+        await m.refresh()
+        m.toggle("wt_feat01")
+        await m.review()
+        await m.confirm()
+        guard case .finished(.failed(let msg)) = m.phase else { return XCTFail("\(m.phase)") }
+        XCTAssertTrue(msg.contains("nothing was changed"), msg)
+    }
+
     func testPartialResultNamesSkippedAndFailedWorktrees() async throws {
         let p = try FakePerformer(real: .success(try removeResult(
             dryRun: false,

@@ -231,8 +231,10 @@ public actor DaemonClient {
             do {
                 try conn.send(payload)
             } catch {
+                // `send` says whether anything left: `notConnected` means never sent, so
+                // nothing can have changed; `connectionLost` means it may have been read.
                 pending[id] = nil
-                continuation.resume(throwing: ClientError.connectionLost)
+                continuation.resume(throwing: (error as? ClientError) ?? ClientError.connectionLost)
                 return
             }
             Task { [weak self] in

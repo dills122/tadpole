@@ -134,6 +134,21 @@ final class RepoDialogModelTests: XCTestCase {
         XCTAssertTrue(o.message.contains("nothing was changed"))
     }
 
+    // Issue #521: enroll writes into the repository, so after the request was sent a lost
+    // connection must not promise that nothing changed.
+    func testAConnectionLostAfterSendingDoesNotSayNothingWasChanged() async {
+        let actions = FakeActions()
+        actions.failure = ClientError.connectionLost
+        let (m, _, _) = make(actions)
+        m.startEnroll()
+        await m.submitPath("/Users/dev/code/acme-web")
+        await m.confirm()
+        guard case .finished(let o, _) = m.phase else { return XCTFail("\(m.phase)") }
+        XCTAssertTrue(o.isFailure)
+        XCTAssertFalse(o.message.lowercased().contains("nothing was changed"), o.message)
+        XCTAssertTrue(o.message.contains("may have been carried out"), o.message)
+    }
+
     func testCoverageThatCannotBeReadIsSaidSoAndDoesNotBlockTheDecision() async {
         let cov = FakeCoverage()
         cov.fail = true

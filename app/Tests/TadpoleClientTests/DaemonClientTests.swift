@@ -229,6 +229,20 @@ final class DaemonClientTests: XCTestCase {
         daemon.stop()
     }
 
+    // Issue #521: a request that could not be written was never sent, so it reads as
+    // `notConnected` ("nothing was changed"). `connectionLost` is kept for a request that was
+    // sent and then lost its answer (the test above).
+    func testAWriteOnAClosedConnectionIsNeverSentNotLost() throws {
+        let daemon = try TestDaemon()
+        try daemon.start()
+        let conn = try UnixSocketConnection.connect(path: daemon.path)
+        conn.close()
+        XCTAssertThrowsError(try conn.send(Data("{}".utf8))) { error in
+            XCTAssertEqual(error as? ClientError, .notConnected)
+        }
+        daemon.stop()
+    }
+
     func testUnansweredCallTimesOut() async throws {
         let daemon = try TestDaemon { method in
             method == "repos.list" ? .silence : TestDaemon.defaultHandler(method)

@@ -130,9 +130,10 @@ public enum ServerNotification: Sendable, Equatable {
 // MARK: - Client errors
 
 public enum ClientError: Error, Sendable, Equatable, CustomStringConvertible {
-    /// No live connection. The client reconnects in the background.
+    /// No live connection, so the request was never sent. The client reconnects in the background.
     case notConnected
-    /// The connection closed while the request was pending.
+    /// The connection closed after the request was sent and before its answer arrived. The
+    /// daemon may have carried it out.
     case connectionLost
     case timeout
     /// The daemon answered with a JSON-RPC error.
