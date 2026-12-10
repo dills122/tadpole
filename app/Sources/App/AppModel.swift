@@ -91,7 +91,8 @@ public final class AppModel {
         self.setup = setup
         self.launchers = launchers
         self.about = AboutModel(
-            info: { AboutInfo(appVersion: aboutSource.appVersion, installedVersion: aboutSource.installedVersion(), updatePending: setup.updatePending) },
+            info: { AboutInfo(appVersion: aboutSource.appVersion, installedVersion: nil, updatePending: setup.updatePending) },
+            installedVersion: aboutSource.installedVersion,
             opener: aboutSource.opener, updater: aboutSource.updater)
         self.client = client
         self.registrar = registrar

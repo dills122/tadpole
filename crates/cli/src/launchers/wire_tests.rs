@@ -984,6 +984,22 @@ fn a_setup_whose_existing_line_vanished_while_asking_adds_nothing() {
     )
     .unwrap();
     assert_eq!(out.json["outcome"], "stopped", "{}", out.text);
+    // #581 item 9: the skipped step says the plan changed, not that it was never confirmed.
+    let line = out.json["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "path-line")
+        .unwrap()
+        .clone();
+    assert_eq!(line["status"], "skipped");
+    assert!(
+        line["detail"]
+            .as_str()
+            .unwrap()
+            .contains("changed while you were asked"),
+        "{line}"
+    );
     assert_eq!(fs::read_to_string(&zprofile).unwrap(), "# mine\n");
     assert!(record(home.path()).launchers.is_empty());
 }
@@ -1169,6 +1185,55 @@ fn a_failed_write_is_told_in_plain_words_not_os_error_text() {
     let out = setup(&fake, "claude_desktop", app_yes());
     assert_eq!(out.json["outcome"], "stopped");
     assert!(!out.json.to_string().contains("os error"), "{}", out.json);
+}
+
+/// #581: the skipped path-line step names why, so the app can tell the person the real reason.
+#[test]
+fn a_record_that_cannot_be_saved_says_so_in_the_skipped_line_step() {
+    let home = set_up_home();
+    let tadpole = home.path().join(".tadpole");
+    // A folder the record cannot be written into: the save fails before the line is added.
+    fs::set_permissions(&tadpole, fs::Permissions::from_mode(0o500)).unwrap();
+    let fake = claude_desktop(home.path());
+    let out = setup(&fake, "claude_desktop", app_yes());
+    fs::set_permissions(&tadpole, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(out.json["outcome"], "stopped", "{}", out.text);
+    let steps = out.json["steps"].as_array().unwrap();
+    let line = steps.iter().find(|s| s["id"] == "path-line").unwrap();
+    assert_eq!(line["status"], "skipped", "{}", out.text);
+    let detail = line["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("could not be saved"),
+        "the reason is the save, not the plan: {detail}"
+    );
+    assert!(!home.path().join(".zprofile").exists(), "nothing was added");
+}
+
+/// #581 item 10: a shared line that is no longer in its file is not said to "stay" in the file.
+#[test]
+fn a_shared_line_that_is_gone_from_its_file_is_not_said_to_stay() {
+    let home = set_up_home();
+    let fake = orchestrator(claude_desktop(home.path()));
+    setup(&fake, "claude_desktop", app_yes());
+    setup(&fake, "orchestrator", app_yes());
+    fs::remove_file(home.path().join(".zprofile")).unwrap();
+    let out = undo(&fake, "claude_desktop", dry());
+    let line = out.json["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "path-line")
+        .unwrap()
+        .clone();
+    let detail = line["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("not in") && detail.contains("Orchestrator"),
+        "{detail}"
+    );
+    assert!(
+        !detail.contains("it stays because"),
+        "the file no longer has it: {detail}"
+    );
 }
 
 // ---- final independent review of #577 (F1-F3) ----------------------------------------------

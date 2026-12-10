@@ -617,7 +617,11 @@ pub fn setup(
     // Apply, under the lock, from the record as it is now: another `launchers setup` or `undo`
     // may have run while the question was open.
     let changed_meanwhile = |mut r: Report, what: &str| {
-        r.set("path-line", Status::Skipped, Some("not changed".into()));
+        r.set(
+            "path-line",
+            Status::Skipped,
+            Some("not changed: the plan changed while you were asked".into()),
+        );
         r.set("record", Status::Skipped, Some("not recorded".into()));
         r.finish(
             "stopped",
@@ -705,7 +709,11 @@ pub fn setup(
         m.launchers.insert(id.clone(), record);
         if let Err(e) = save_checked(&home, &m) {
             let _ = before_apply.save(&manifest_path(&home));
-            r.set("path-line", Status::Skipped, Some("not added".into()));
+            r.set(
+                "path-line",
+                Status::Skipped,
+                Some("not added: the record of it could not be saved first".into()),
+            );
             r.set(
                 "record",
                 Status::Failed,
@@ -873,7 +881,16 @@ fn undo_line_step(plan: &UndoPlan, line_shown: &str) -> (Status, String) {
         );
     }
     let n = plan.remaining.len();
-    let why = if n > 0 {
+    let why = if n > 0 && !plan.present {
+        // The record is shared, but the file no longer has the line: "stays" would be about the
+        // record only (#581).
+        format!(
+            "it is not in that file exactly as added now; {n} other program{} still {} it recorded: {}",
+            if n == 1 { "" } else { "s" },
+            if n == 1 { "has" } else { "have" },
+            plan.remaining.join(", ")
+        )
+    } else if n > 0 {
         format!(
             "it stays because {n} other program{} still use{} it: {}",
             if n == 1 { "" } else { "s" },

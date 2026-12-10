@@ -210,8 +210,10 @@ public struct LauncherChangeText: Equatable, Sendable {
             steps: change.steps.map { step in
                 var detail = step.detail
                 if let text = shownLine, let range = detail.range(of: ": " + text) { detail.removeSubrange(range) }
-                // The program's skipped line names a terminal command; the sheet says it in words.
-                if step.id == "path-line", step.status == .skipped {
+                // The program's skipped line names a terminal command; the sheet says it in words. A skipped
+                // line that names no command gave its own reason (the record could not be saved, the plan changed
+                // while asked): that reason is shown, not the one about a command (#581).
+                if step.id == "path-line", step.status == .skipped, step.detail.contains("`tadpole ") {
                     return Line(id: step.n, word: word(step.status), text: LauncherStrings.stepLineNotAdded.text)
                 }
                 return Line(id: step.n, word: word(step.status), text: sentence(detail))
