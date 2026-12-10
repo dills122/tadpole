@@ -4,55 +4,140 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Download Tadpole</title>
-<meta name="description" content="Download the Tadpole alpha from GitHub Releases and check it before you open it.">
-<link rel="icon" href="/assets/logo-light.svg" type="image/svg+xml">
+<meta name="description" content="Download the Tadpole alpha from GitHub Releases, check it before you open it, and set it up.">
+<link rel="canonical" href="https://tadpole.shrimpworks.dev/download/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Tadpole">
+<meta property="og:title" content="Download Tadpole">
+<meta property="og:description" content="Download the Tadpole alpha from GitHub Releases, check it before you open it, and set it up.">
+<meta property="og:url" content="https://tadpole.shrimpworks.dev/download/">
+<meta property="og:image" content="https://tadpole.shrimpworks.dev/assets/img/social-preview.png">
+<meta property="og:image:alt" content="The Tadpole logo and name">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#F7F4EA">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0F1B16">
+<link rel="icon" href="/assets/logo-light.svg" type="image/svg+xml" media="(prefers-color-scheme: light)">
+<link rel="icon" href="/assets/logo-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="/assets/style.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
-<header class="site">
-<div class="wrap">
-<a class="brand" href="/"><picture><source media="(prefers-color-scheme: dark)" srcset="/assets/logo-dark.svg"><img src="/assets/logo-light.svg" alt="" width="32" height="32"></picture> Tadpole</a>
-<nav aria-label="Main"><ul>
-<li><a href="/">About</a></li>
+<header class="site-header">
+<div class="shell header-row">
+<a class="brand" href="/"><picture><source media="(prefers-color-scheme: dark)" srcset="/assets/logo-dark.svg"><img src="/assets/logo-light.svg" alt="" width="28" height="28"></picture>Tadpole <span class="brand-tag">alpha</span></a>
+<nav class="site-nav" aria-label="Main">
+<ul>
+<li><a href="/how-it-works/">How it works</a></li>
 <li><a href="/download/" aria-current="page">Download</a></li>
-<li><a href="/trust/">Trust and privacy</a></li>
+<li><a href="/trust/">Trust</a></li>
+<li><a href="/faq/">FAQ</a></li>
 <li><a href="https://github.com/dills122/tadpole">GitHub</a></li>
-</ul></nav>
+</ul>
+</nav>
 </div>
 </header>
-<main id="main" class="wrap">
+<main id="main">
 
+<header class="page-head">
+<div class="shell">
+<p class="eyebrow">Download</p>
 <h1>Download Tadpole</h1>
-<p class="note"><strong>Early alpha.</strong> macOS 14 or later, Apple silicon (M1 or newer), home folder on APFS. Releases are marked <em>Pre-release</em> on GitHub because every release is an alpha for now.</p>
-<p><a class="button" href="https://github.com/dills122/tadpole/releases">Open the releases on GitHub</a></p>
-<p>The newest release is at the top. Download <code>Tadpole-&lt;version&gt;.dmg</code> and <code>SHA256SUMS</code> from its <em>Assets</em> list. The files are hosted by GitHub, not by this site.</p>
+<div class="alpha" role="note">
+<p><span class="alpha-label">Early alpha</span>There is no stable release yet. Every release so far is an alpha, marked <em>Pre-release</em> on GitHub. The first, <strong>0.1.0-alpha.1</strong>, was published on 9 December 2026 as a signed and notarized disk image.</p>
+</div>
+<div class="actions">
+<a class="btn btn--primary" href="https://github.com/dills122/tadpole/releases">Open the releases on GitHub</a>
+<a class="btn btn--quiet" href="#source">Build from source instead</a>
+</div>
+<p class="small muted">The newest release is at the top of that page. The files are hosted by GitHub, not by this site.</p>
+</div>
+</header>
 
-<h2>Check the download before you open it</h2>
-<p>Put both files in one folder and run these in Terminal:</p>
-<pre><code>shasum -a 256 -c SHA256SUMS
-xcrun stapler validate Tadpole-&lt;version&gt;.dmg</code></pre>
-<ol>
-<li>The first line should print <code>Tadpole-&lt;version&gt;.dmg: OK</code>. That says the file you have is the file that was published.</li>
-<li>The second checks Apple's notarization ticket attached to the image.</li>
-<li>Open the image and drag Tadpole to <code>Applications</code>. Then check the app: <code>spctl --assess --type execute --verbose=4 /Applications/Tadpole.app</code> should say <code>accepted</code>.</li>
-</ol>
-<p>These commands are the ones in the project's <a href="https://github.com/dills122/tadpole/blob/main/docs/trust.md">trust page</a>; the project says they will be re-run on the first public alpha. These checks tell you the file is intact and that Apple's automated scan found no known malicious content. They do not say a person reviewed the code. <a href="/trust/">More on what each check means and what is not proven.</a></p>
+<div class="page-body">
+<div class="shell">
+<div class="prose">
 
-<h2>Then set it up</h2>
-<p>Run <code>/Applications/Tadpole.app/Contents/Helpers/tadpole setup</code> in a terminal. It asks before it changes anything and never uses <code>sudo</code>. The <a href="https://github.com/dills122/tadpole/blob/main/docs/install.md">install guide</a> has every question, how to check it works, how to update and how to remove it.</p>
-
-<h2>Other ways</h2>
-<ul>
-<li><strong>Build from source:</strong> see the <a href="https://github.com/dills122/tadpole#quick-start">quick start</a>. If you would rather not trust a download, this is the way.</li>
-<li><strong>Updates:</strong> for now, download the new release the same way. An optional in-app update check is planned and will be off until you turn it on (see <a href="/trust/">trust and privacy</a>).</li>
+<h2 id="needs">What you need</h2>
+<ul class="checklist">
+<li>macOS 14 or later.</li>
+<li>An Apple silicon Mac (M1 or newer). Intel Macs are not supported.</li>
+<li>Your home folder on APFS, which is the default.</li>
+<li>Git. The shim uses the real Git it finds, for example Apple's at <code>/usr/bin/git</code>.</li>
 </ul>
 
+<h2 id="steps">Install, step by step</h2>
+<ol class="steps">
+<li>
+<h3>Download two files</h3>
+<p>From the newest release's <em>Assets</em>, download <code>Tadpole-&lt;version&gt;.dmg</code> and <code>SHA256SUMS</code> into one empty folder. The software bill of materials (<code>.sbom.cdx.json</code>) is there too, if you want the list of libraries inside.</p>
+</li>
+<li>
+<h3>Check them before you open anything</h3>
+<p>In Terminal, in that folder:</p>
+<pre><code>shasum -a 256 -c SHA256SUMS
+xcrun stapler validate Tadpole-&lt;version&gt;.dmg</code></pre>
+<p>The first should print <code>Tadpole-&lt;version&gt;.dmg: OK</code>: the file you have is the file that was published. The second should print <code>The validate action worked!</code>: Apple's notarization ticket is attached. Anything else: download again. <a href="/trust/#real">What these checks do and do not tell you.</a></p>
+</li>
+<li>
+<h3>Open it and set it up</h3>
+<p>Open the image, drag <strong>Tadpole</strong> onto <strong>Applications</strong>, and open it from there. macOS says it was downloaded from the Internet: click <strong>Open</strong>. The app offers a <strong>Set up Tadpole</strong> window. Or run the same steps in a terminal:</p>
+<pre><code>/Applications/Tadpole.app/Contents/Helpers/tadpole setup</code></pre>
+<p>Setup asks before it changes anything and never uses <code>sudo</code>. It adds the one <code>PATH</code> line to your shell file, or a login item, only if you say yes. Add <code>--dry-run</code> to see every step first.</p>
+</li>
+<li>
+<h3>Enroll a repository</h3>
+<p>Open a new terminal, go into a repository and run:</p>
+<pre><code>tadpole enroll
+git worktree add -b try ../try
+tadpole doctor</code></pre>
+<p>If you skipped the <code>PATH</code> line, use <code>~/.tadpole/bin/tadpole</code> instead of <code>tadpole</code>. For agents started from the Dock or another app, see <a href="https://github.com/dills122/tadpole/blob/main/docs/install.md#7-using-it-with-agents">using it with agents</a>.</p>
+</li>
+</ol>
+<p>Rather practise first? The <a href="https://github.com/dills122/tadpole/blob/main/docs/alpha.md#try-it-in-10-minutes">10-minute guide</a> runs everything on a throwaway copy and removes it at the end. The <a href="https://github.com/dills122/tadpole/blob/main/docs/install.md">install guide</a> explains every question setup asks, how to check it works, and troubleshooting.</p>
+
+<h2 id="verify-app">Check the installed app (optional)</h2>
+<pre><code>spctl --assess --type execute --verbose=4 /Applications/Tadpole.app</code></pre>
+<p>It should say <code>accepted</code> and <code>source=Notarized Developer ID</code>. From a checkout of the source, <code>scripts/verify-release.sh</code> runs every release check in one go.</p>
+
+<h2 id="updates">Updates</h2>
+<p><strong>0.1.0-alpha.1 has no update check and makes no network calls.</strong> To update, download the new release the same way, quit Tadpole, drag the new app over the old one and open it. The app offers <strong>Finish updating</strong>, which runs setup for the new version. <code>tadpole setup --rollback</code> goes back one version. These steps follow the install guide; there has been no second release yet to try them on.</p>
+<p>The next version adds one optional update check, off until you turn it on. <a href="/trust/#sends">What it sends.</a></p>
+
+<h2 id="source">Build from source</h2>
+<p>If you would rather not trust a download, build it yourself. You need Rust; Xcode with Swift is needed only for the app.</p>
+<pre><code>git clone https://github.com/dills122/tadpole.git &amp;&amp; cd tadpole
+cargo build --release -p tadpole-cli -p tadpole-daemon -p tadpole-git-shim
+target/release/tadpole setup --dry-run
+target/release/tadpole setup</code></pre>
+<p>The <a href="https://github.com/dills122/tadpole#quick-start">quick start</a> has the rest. Never put <code>target/release</code> on your <code>PATH</code>.</p>
+
+<h2 id="remove">Remove it</h2>
+<pre><code>tadpole uninstall --dry-run
+tadpole uninstall</code></pre>
+<p>It undoes what setup did, and only that. It does not remove the app, your repositories or your worktrees, which stay ordinary files. Delete the app from Applications yourself if you want it gone.</p>
+
+</div>
+</div>
+</div>
 </main>
-<footer class="site">
-<div class="wrap">
-<p>Made by <strong>Shrimpworks</strong>. Maker: <span class="placeholder">[PLACEHOLDER: maker name, the owner supplies it later]</span></p>
-<p>Open source under the <a href="https://github.com/dills122/tadpole/blob/main/LICENSE">Apache License 2.0</a>. The Tadpole name and logo are not under that license. This site uses no cookies, no scripts and no analytics.</p>
+<footer class="site-footer">
+<div class="shell footer-grid">
+<div>
+<p class="credit">Made by <a href="https://dsteele.dev">Dylan Steele</a> at <a href="https://shwimp.studio">Shrimpworks</a>.</p>
+<p>Open source under the <a href="https://github.com/dills122/tadpole/blob/main/LICENSE">Apache License 2.0</a>. The Tadpole name and logo are not under that license.</p>
+</div>
+<nav class="footer-nav" aria-label="Footer">
+<ul>
+<li><a href="/how-it-works/">How it works</a></li>
+<li><a href="/download/">Download</a></li>
+<li><a href="/trust/">Trust and privacy</a></li>
+<li><a href="/faq/">FAQ</a></li>
+<li><a href="https://github.com/dills122/tadpole">Source on GitHub</a></li>
+<li><a href="https://github.com/dills122/tadpole/issues">Report an issue</a></li>
+</ul>
+</nav>
+<p class="fine">Tadpole is an early alpha for macOS on Apple silicon. This site sets no cookies and runs no scripts or analytics.</p>
 </div>
 </footer>
 </body>

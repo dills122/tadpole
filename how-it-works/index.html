@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How it works: Tadpole</title>
+<meta name="description" content="How Tadpole clones a new Git worktree on APFS, when it hands the job to plain Git, and the measured results, good and bad.">
+<link rel="canonical" href="https://tadpole.shrimpworks.dev/how-it-works/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Tadpole">
+<meta property="og:title" content="How it works: Tadpole">
+<meta property="og:description" content="How Tadpole clones a new Git worktree on APFS, when it hands the job to plain Git, and the measured results, good and bad.">
+<meta property="og:url" content="https://tadpole.shrimpworks.dev/how-it-works/">
+<meta property="og:image" content="https://tadpole.shrimpworks.dev/assets/img/social-preview.png">
+<meta property="og:image:alt" content="The Tadpole logo and name">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#F7F4EA">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0F1B16">
+<link rel="icon" href="/assets/logo-light.svg" type="image/svg+xml" media="(prefers-color-scheme: light)">
+<link rel="icon" href="/assets/logo-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+<div class="shell header-row">
+<a class="brand" href="/"><picture><source media="(prefers-color-scheme: dark)" srcset="/assets/logo-dark.svg"><img src="/assets/logo-light.svg" alt="" width="28" height="28"></picture>Tadpole <span class="brand-tag">alpha</span></a>
+<nav class="site-nav" aria-label="Main">
+<ul>
+<li><a href="/how-it-works/" aria-current="page">How it works</a></li>
+<li><a href="/download/">Download</a></li>
+<li><a href="/trust/">Trust</a></li>
+<li><a href="/faq/">FAQ</a></li>
+<li><a href="https://github.com/dills122/tadpole">GitHub</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main id="main">
+
+<header class="page-head">
+<div class="shell">
+<p class="eyebrow">How it works</p>
+<h1>A tiny <code>git</code> in front of Git, and a clone instead of a copy.</h1>
+<p class="lede">Tadpole changes one thing: how the files of a new worktree get onto disk. Git still decides everything else, and anything unusual goes straight to plain Git.</p>
+</div>
+</header>
+
+<div class="page-body">
+<div class="shell with-toc">
+<nav class="toc" aria-labelledby="toc-title">
+<h2 id="toc-title">On this page</h2>
+<ol>
+<li><a href="#idea">The idea</a></li>
+<li><a href="#flow">What happens on <code>git worktree add</code></a></li>
+<li><a href="#aside">When it steps aside</a></li>
+<li><a href="#pieces">The pieces</a></li>
+<li><a href="#numbers">The numbers, good and bad</a></li>
+<li><a href="#off">Turning it off</a></li>
+</ol>
+</nav>
+
+<div class="prose">
+
+<h2 id="idea">The idea</h2>
+<p>An <strong>APFS clone</strong> is an ordinary, separate file that shares its disk blocks with the original until someone changes it. APFS is the file system macOS uses on its own disks.</p>
+<p>When a worktree is created, Tadpole makes each tracked file a clone of the same file in a sibling worktree. Each worktree stays a normal folder of normal files. When an agent edits a file, only the changed parts take new space, and only in that worktree.</p>
+<p>So disk use follows what is actually different between worktrees, not how many of them exist. Generated files, such as <code>node_modules</code>, <code>target/</code> and build output, are not shared and take their own space in both cases, which limits the saving.</p>
+
+<h2 id="flow">What happens on <code>git worktree add</code></h2>
+<ol class="pipeline">
+<li>
+<span class="who">Shim</span>
+<h3>A small program named <code>git</code> answers first</h3>
+<p>Setup puts Tadpole's Git shim first on your <code>PATH</code>. It recognises a few <code>git worktree add</code> forms in repositories you enrolled, and passes every other command to the real Git unchanged.</p>
+</li>
+<li>
+<span class="who">Eligibility</span>
+<h3>Any doubt means plain Git</h3>
+<p>It checks the request and the repository. Submodules, Git LFS, sparse checkout, some hooks or an unusual flag each become a reason to hand the whole job to plain Git.</p>
+<div class="fork"><strong>Not eligible?</strong> The real Git makes the worktree exactly as it always would. Nothing is shared and nothing is changed.</div>
+</li>
+<li>
+<span class="who">Clone engine</span>
+<h3>Clone, check, then publish</h3>
+<p>Each file is cloned from a sibling worktree into a staging folder and checked against the Git object it must equal before it is published. Every step is written to a journal, so an interrupted creation is recovered or rolled back. On failure Tadpole cleans up only its own staging; nothing of yours is deleted.</p>
+</li>
+<li>
+<span class="who">Real Git</span>
+<h3>Git registers the worktree and writes the index</h3>
+<p>Git still owns worktrees, branches, the index and history. Tadpole never writes the index.</p>
+</li>
+<li>
+<span class="who">Service and app</span>
+<h3>Keeping track, and cleaning up only when asked</h3>
+<p>A background service keeps a list it can rebuild, the space accounting and the reviewed cleanup. The menu bar app and the <code>tadpole</code> command only talk to it.</p>
+</li>
+</ol>
+
+<h2 id="aside">When it steps aside</h2>
+<p>These repositories and requests get plain Git, with no sharing and no change:</p>
+<ul class="checklist">
+<li>Repositories with submodules.</li>
+<li>Files Git transforms on checkout: filters and Git LFS.</li>
+<li>Sparse checkouts, some hooks and forms of the command Tadpole does not handle (for example <code>-q</code>). A repository with a <code>post-checkout</code> hook is still handled: the shim runs your hook itself.</li>
+<li>A start point that moves while the worktree is being made, for example because a <code>git fetch</code> ran at the same time. Tadpole takes back the worktree it had just registered, only if it is still empty, and hands the request to plain Git.</li>
+<li>A repository you paused with <code>tadpole pause</code>.</li>
+</ul>
+
+<h2 id="pieces">The pieces</h2>
+<dl class="facts">
+<div><dt>Git shim</dt><dd><strong><code>git</code></strong>A tiny program first on the <code>PATH</code>. About 3 ms on every <code>git</code> call. If it cannot do its job, it runs the real Git.</dd></div>
+<div><dt>Service</dt><dd><strong><code>tadpoled</code></strong>Keeps the registry, the on and off switch, space accounting and cleanup.</dd></div>
+<div><dt>Command line</dt><dd><strong><code>tadpole</code></strong><code>setup</code>, <code>enroll</code>, <code>pause</code>, <code>release</code>, <code>doctor</code>, <code>coverage</code>, <code>trust</code>, <code>uninstall</code> and more.</dd></div>
+<div><dt>Menu bar app</dt><dd><strong>Tadpole.app</strong>Status, worktrees, space, reviewed cleanup and settings. Signed and notarized.</dd></div>
+</dl>
+<p>Agents launched from a terminal pick up the shim through the <code>PATH</code> line setup offers to add. Apps started from the Dock see a minimal <code>PATH</code> and use the real Git until you set them up: <code>tadpole launchers list</code> and <code>tadpole coverage</code> show which programs go through the shim. The <a href="https://github.com/dills122/tadpole/blob/main/docs/install.md#7-using-it-with-agents">install guide</a> has the details.</p>
+
+<h2 id="numbers">The numbers, good and bad</h2>
+<p>Every number here comes from the project's own measurements on one Apple silicon Mac, on disposable copies of repositories, not from daily use. A result that missed its target is shown as a miss.</p>
+<div class="table-wrap">
+<table class="stack">
+<caption>Measured results</caption>
+<thead><tr><th scope="col">Question</th><th scope="col">Result</th><th scope="col">Source</th></tr></thead>
+<tbody>
+<tr><th scope="row">Disk for tracked files, 10 worktrees</th><td class="num" data-label="Result">96.2 to 99.4% less physical space than plain Git, on three real repositories (no build)</td><td data-label="Source"><span class="tag">measured</span> <a href="https://github.com/dills122/tadpole/blob/main/docs/gates/gate-1.md">Gate 1</a></td></tr>
+<tr><th scope="row">With <code>node_modules</code> and a build</th><td class="num" data-label="Result">13.2 to 24.7% less on three JavaScript repositories; about 0% on a fourth with very heavy dependencies</td><td data-label="Source"><span class="tag">measured</span> <a href="https://github.com/dills122/tadpole/blob/main/docs/gates/gate-1b.md">Gate 1b</a></td></tr>
+<tr><th scope="row">Build-heavy Rust and Python</th><td class="num" data-label="Result">1.3% (Rust, debug build) and 5.7% (Python with a virtual environment)</td><td data-label="Source"><span class="tag">measured</span> <a href="https://github.com/dills122/tadpole/blob/main/docs/gates/gate-1d.md">Gate 1d</a></td></tr>
+<tr><th scope="row">Time to create a worktree</th><td class="num" data-label="Result">About 3 times slower than plain Git on 2,000 and 20,000 small files; about 1.1 times on a few large files</td><td data-label="Source"><span class="tag tag--miss">missed its target</span> <a href="https://github.com/dills122/tadpole/blob/main/docs/gates/gate-1.md">Gate 1</a></td></tr>
+<tr><th scope="row">Matches plain Git</th><td class="num" data-label="Result">3,926 command pairs compared in five repository states: no blocking difference, and each of the 75 differences listed and explained</td><td data-label="Source"><span class="tag">measured</span> <a href="https://github.com/dills122/tadpole/blob/main/docs/usability/passthrough-1.md">Passthrough check</a></td></tr>
+</tbody>
+</table>
+</div>
+<p class="small muted">Only Apple Git 2.50.1 was compared. Interactive Git sessions and real network remotes were not part of the comparison. Sharing dependency folders is being built and is not part of the alpha.</p>
+
+<h2 id="off">Turning it off</h2>
+<ul class="checklist">
+<li><code>tadpole pause</code> sends new worktrees in a repository to plain Git until <code>tadpole resume</code>.</li>
+<li><code>tadpole release</code> lets go of a repository.</li>
+<li><code>tadpole uninstall</code> undoes what <code>tadpole setup</code> did, and only that. <code>--dry-run</code> shows what it would remove first.</li>
+</ul>
+<p>Your worktrees stay as ordinary files every time. More depth, with diagrams of every component: <a href="https://github.com/dills122/tadpole/blob/main/docs/how-it-works.md">how it works in depth</a> and the <a href="https://github.com/dills122/tadpole/blob/main/docs/design/tech-design.md">technical design</a>.</p>
+
+</div>
+</div>
+</div>
+</main>
+<footer class="site-footer">
+<div class="shell footer-grid">
+<div>
+<p class="credit">Made by <a href="https://dsteele.dev">Dylan Steele</a> at <a href="https://shwimp.studio">Shrimpworks</a>.</p>
+<p>Open source under the <a href="https://github.com/dills122/tadpole/blob/main/LICENSE">Apache License 2.0</a>. The Tadpole name and logo are not under that license.</p>
+</div>
+<nav class="footer-nav" aria-label="Footer">
+<ul>
+<li><a href="/how-it-works/">How it works</a></li>
+<li><a href="/download/">Download</a></li>
+<li><a href="/trust/">Trust and privacy</a></li>
+<li><a href="/faq/">FAQ</a></li>
+<li><a href="https://github.com/dills122/tadpole">Source on GitHub</a></li>
+<li><a href="https://github.com/dills122/tadpole/issues">Report an issue</a></li>
+</ul>
+</nav>
+<p class="fine">Tadpole is an early alpha for macOS on Apple silicon. This site sets no cookies and runs no scripts or analytics.</p>
+</div>
+</footer>
+</body>
+</html>

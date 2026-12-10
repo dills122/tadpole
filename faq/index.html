@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FAQ: Tadpole</title>
+<meta name="description" content="Short answers about Tadpole: who it is for, how much space it saves, safety, privacy and how to remove it.">
+<link rel="canonical" href="https://tadpole.shrimpworks.dev/faq/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Tadpole">
+<meta property="og:title" content="FAQ: Tadpole">
+<meta property="og:description" content="Short answers about Tadpole: who it is for, how much space it saves, safety, privacy and how to remove it.">
+<meta property="og:url" content="https://tadpole.shrimpworks.dev/faq/">
+<meta property="og:image" content="https://tadpole.shrimpworks.dev/assets/img/social-preview.png">
+<meta property="og:image:alt" content="The Tadpole logo and name">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#F7F4EA">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0F1B16">
+<link rel="icon" href="/assets/logo-light.svg" type="image/svg+xml" media="(prefers-color-scheme: light)">
+<link rel="icon" href="/assets/logo-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+<div class="shell header-row">
+<a class="brand" href="/"><picture><source media="(prefers-color-scheme: dark)" srcset="/assets/logo-dark.svg"><img src="/assets/logo-light.svg" alt="" width="28" height="28"></picture>Tadpole <span class="brand-tag">alpha</span></a>
+<nav class="site-nav" aria-label="Main">
+<ul>
+<li><a href="/how-it-works/">How it works</a></li>
+<li><a href="/download/">Download</a></li>
+<li><a href="/trust/">Trust</a></li>
+<li><a href="/faq/" aria-current="page">FAQ</a></li>
+<li><a href="https://github.com/dills122/tadpole">GitHub</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main id="main">
+
+<header class="page-head">
+<div class="shell">
+<p class="eyebrow">Questions</p>
+<h1>Frequently asked questions</h1>
+<p class="lede">Short answers, with links to the long ones.</p>
+</div>
+</header>
+
+<div class="page-body">
+<div class="shell">
+
+<h2 id="basics">The basics</h2>
+<div class="faq">
+<details>
+<summary>Who is Tadpole for?</summary>
+<div class="answer">
+<p>Developers on a Mac who keep many Git worktrees of the same repository open, above all people running several coding agents in parallel, each in its own worktree.</p>
+</div>
+</details>
+<details>
+<summary>Does it make creating a worktree faster?</summary>
+<div class="answer">
+<p>No. It saves disk space, not time. Creating a worktree takes longer than with plain Git: about three times as long in a repository of many small files, and about 1.1 times as long for a few large files. That target was missed, and the project says so.</p>
+</div>
+</details>
+<details>
+<summary>How much space does it save?</summary>
+<div class="answer">
+<p>It depends on how much of your repository is tracked files rather than generated ones. For tracked files alone, ten worktrees took 96.2 to 99.4% less space than with plain Git on three real repositories. With <code>node_modules</code> and a build in each worktree, the saving fell to 13.2 to 24.7%, and for a build-heavy Rust project to 1.3%. <a href="/how-it-works/#numbers">All the numbers.</a></p>
+</div>
+</details>
+<details>
+<summary>Are <code>node_modules</code>, <code>target/</code> and build output shared?</summary>
+<div class="answer">
+<p>Not in the alpha. They are untracked, so each worktree makes its own. Sharing Node dependency folders is being built and is not part of the alpha.</p>
+</div>
+</details>
+<details>
+<summary>Does it work on Intel Macs, Linux or Windows?</summary>
+<div class="answer">
+<p>No. It needs macOS 14 or later on Apple silicon, with APFS. Clones are an APFS feature, so other systems are out of scope by design.</p>
+</div>
+</details>
+</div>
+
+<h2 id="using">Using it</h2>
+<div class="faq">
+<details>
+<summary>Do my agents need new instructions?</summary>
+<div class="answer">
+<p>No. They keep running plain <code>git worktree add</code>. What matters is that the program running the agent finds Tadpole's Git shim first on its <code>PATH</code>. Terminals get it from the line setup offers to add; apps started from the Dock need setting up. <code>tadpole coverage</code> shows which programs go through the shim.</p>
+</div>
+</details>
+<details>
+<summary>Does it change my repository or my Git configuration?</summary>
+<div class="answer">
+<p>It never edits your Git configuration and adds nothing to your working files. In a repository you enroll, it keeps a small folder at <code>.git/tadpole/</code>, and each worktree it makes gets a small marker in Git's own folder for that worktree.</p>
+</div>
+</details>
+<details>
+<summary>Which repositories does it skip?</summary>
+<div class="answer">
+<p>Repositories with submodules, Git LFS or filters that transform files on checkout, and requests it does not handle exactly, such as sparse checkouts or some flags. Those get plain Git, so Tadpole neither helps nor changes anything there.</p>
+</div>
+</details>
+<details>
+<summary>What happens if Tadpole breaks?</summary>
+<div class="answer">
+<p>Git still works. When the shim cannot do its job, it runs the real <code>git</code> unchanged. <code>tadpole pause</code> sends new worktrees to plain Git, and existing worktrees are ordinary files either way.</p>
+</div>
+</details>
+<details>
+<summary>How do I remove it?</summary>
+<div class="answer">
+<p>Run <code>tadpole uninstall --dry-run</code> to see what it would remove, then <code>tadpole uninstall</code>. It undoes what setup did, and only that. Then delete the app from Applications. Your repositories and worktrees stay. <a href="/download/#remove">More on removing it.</a></p>
+</div>
+</details>
+</div>
+
+<h2 id="safety">Safety and privacy</h2>
+<div class="faq">
+<details>
+<summary>Can it delete my work?</summary>
+<div class="answer">
+<p>It removes a worktree folder only after a preview and your confirmation. Normal removal refuses the main checkout, locked or busy worktrees and unmerged branches. A force removal, in the app only, deletes uncommitted work, so it asks you to type the worktree's full path first. Your branches are left alone. <a href="/trust/#deletes">Exactly what it deletes.</a></p>
+</div>
+</details>
+<details>
+<summary>Does it send anything over the network?</summary>
+<div class="answer">
+<p>The released alpha, 0.1.0-alpha.1, makes no network calls at all. The next version adds one optional update check, off until you turn it on. <a href="/trust/#sends">What that check sends.</a></p>
+</div>
+</details>
+<details>
+<summary>How do I know the download is genuine?</summary>
+<div class="answer">
+<p>Check the checksum and Apple's notarization ticket with two Terminal commands before you open it. Both are on the <a href="/download/#steps">download page</a>. They show the file is intact and was signed and notarized; they do not show that a person reviewed the code.</p>
+</div>
+</details>
+<details>
+<summary>Has anyone audited it?</summary>
+<div class="answer">
+<p>No. There has been no third-party security audit. It is tested against plain Git, and every change is approved by an independent AI reviewing agent, but nobody outside the project has reviewed the code.</p>
+</div>
+</details>
+</div>
+
+<h2 id="project">The project</h2>
+<div class="faq">
+<details>
+<summary>Who makes Tadpole?</summary>
+<div class="answer">
+<p><a href="https://dsteele.dev">Dylan Steele</a>, at <a href="https://shwimp.studio">Shrimpworks</a>. Most of the code, tests and documents were written by AI coding agents working under a written charter and the owner's direction, with tests and independent review on every change.</p>
+</div>
+</details>
+<details>
+<summary>Is it free and open source?</summary>
+<div class="answer">
+<p>Yes. The code is under the <a href="https://github.com/dills122/tadpole/blob/main/LICENSE">Apache License 2.0</a> and is <a href="https://github.com/dills122/tadpole">on GitHub</a>. The Tadpole name and logo are not under that license.</p>
+</div>
+</details>
+<details>
+<summary>What does "early alpha" mean here?</summary>
+<div class="answer">
+<p>It works, and its maintainers use it on the project's own worktrees, but it is young. Some pieces have only been checked on one Mac, and some, like the in-app update, have not been run on a real Mac at all. Try it on a throwaway copy first, and read the <a href="https://github.com/dills122/tadpole/blob/main/docs/alpha.md">alpha guide</a> for the known gaps.</p>
+</div>
+</details>
+<details>
+<summary>How do I report a bug or a security problem?</summary>
+<div class="answer">
+<p>Bugs go in a <a href="https://github.com/dills122/tadpole/issues">GitHub issue</a>. For a security problem, use the private <strong>Report a vulnerability</strong> form on the repository's Security tab, as <a href="https://github.com/dills122/tadpole/blob/main/SECURITY.md">SECURITY.md</a> describes.</p>
+</div>
+</details>
+</div>
+
+</div>
+</div>
+</main>
+<footer class="site-footer">
+<div class="shell footer-grid">
+<div>
+<p class="credit">Made by <a href="https://dsteele.dev">Dylan Steele</a> at <a href="https://shwimp.studio">Shrimpworks</a>.</p>
+<p>Open source under the <a href="https://github.com/dills122/tadpole/blob/main/LICENSE">Apache License 2.0</a>. The Tadpole name and logo are not under that license.</p>
+</div>
+<nav class="footer-nav" aria-label="Footer">
+<ul>
+<li><a href="/how-it-works/">How it works</a></li>
+<li><a href="/download/">Download</a></li>
+<li><a href="/trust/">Trust and privacy</a></li>
+<li><a href="/faq/">FAQ</a></li>
+<li><a href="https://github.com/dills122/tadpole">Source on GitHub</a></li>
+<li><a href="https://github.com/dills122/tadpole/issues">Report an issue</a></li>
+</ul>
+</nav>
+<p class="fine">Tadpole is an early alpha for macOS on Apple silicon. This site sets no cookies and runs no scripts or analytics.</p>
+</div>
+</footer>
+</body>
+</html>
