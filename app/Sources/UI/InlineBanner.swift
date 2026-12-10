@@ -43,7 +43,7 @@ public struct InlineBanner: View {
                 Spacer(minLength: UISpacing.scale[1])
                 if details != nil {
                     Button(showsDetails ? "Hide details" : "Details") { showsDetails.toggle() }
-                        .buttonStyle(.plain).font(UIType.font(.subheadline)).foregroundStyle(.secondary).uiPointer()
+                        .buttonStyle(.plain).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint).uiPointer()
                         .accessibilityLabel(showsDetails ? "Hide technical details" : "Show technical details")
                 }
                 if let actionTitle, let action {
@@ -51,7 +51,7 @@ public struct InlineBanner: View {
                 }
             }
             if showsDetails, let details {
-                Text(details).font(UIType.font(.path)).foregroundStyle(.secondary)
+                Text(details).font(UIType.font(.path)).foregroundStyle(UITextColor.content)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -71,7 +71,7 @@ public struct LoadingRow: View {
     public var body: some View {
         HStack(spacing: UISpacing.betweenRows) {
             ProgressView().controlSize(.small)
-            Text(text).font(UIType.font(.body)).foregroundStyle(.secondary)
+            Text(text).font(UIType.font(.body)).foregroundStyle(UITextColor.content)
         }
     }
 }

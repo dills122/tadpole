@@ -107,7 +107,7 @@ public struct SettingsContentView: View {
     /// "Saved" beside the control the service last accepted a change for.
     @ViewBuilder private func savedMark(_ field: SettingsField) -> some View {
         if saved == field {
-            Label("Saved", systemImage: "checkmark").font(UIType.font(.subheadline)).foregroundStyle(.green)
+            UIToneLabel("Saved", symbol: "checkmark", tone: .good, font: UIType.font(.subheadline))
         }
     }
 
@@ -203,8 +203,11 @@ public struct SettingsContentView: View {
             ForEach(presentation.volumes) { v in
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
                     Text("\(v.name): \(v.freeText)").font(UIType.font(.body).weight(.medium)).uiPathLine()
-                    Text(v.minimumText).font(UIType.font(.callout))
-                        .foregroundStyle(v.isBelowMinimum ? Color.orange : Color.secondary).uiWrapping()
+                    if v.isBelowMinimum {
+                        UIToneLabel(v.minimumText, symbol: "exclamationmark.triangle", tone: .caution).uiWrapping()
+                    } else {
+                        Text(v.minimumText).uiExplanation()
+                    }
                     HStack(spacing: UISpacing.betweenRows) {
                         UINumberField(
                             "Minimum free GB for \(v.name)",

@@ -41,6 +41,15 @@ extension AppModel {
     }
 }
 
+/// What a window list shows while the service is away (UI pass 2). With nothing read yet, a "Loading" spinner would
+/// spin until the service comes back; the window says what the popover says instead (docs/design/app-ui.md 4.7). Rows
+/// read earlier stay on screen. Pure, so the rule is tested.
+enum ServiceWait {
+    static let sentence = PopoverSummary.serviceDownNote
+
+    static func shows(connected: Bool, hasLoaded: Bool) -> Bool { !connected && !hasLoaded }
+}
+
 /// The screen of the selected section. Existing views, wrapped and not rewritten.
 struct MainSectionContent: View {
     let model: AppModel
@@ -168,7 +177,24 @@ struct MainSectionContent: View {
         return model.repos.presentation.groups.flatMap(\.rows).first { $0.id == id }?.name ?? "Repository"
     }
 
-    private var repositories: some View {
+    /// The service is away and no list was read yet: say so, centred, instead of loading for ever.
+    private var waitsForService: Bool {
+        ServiceWait.shows(connected: model.connection.isConnected, hasLoaded: model.repos.hasLoaded)
+    }
+
+    private var serviceWait: some View {
+        EmptyStateView(symbol: "bolt.horizontal.circle", title: ServiceWait.sentence)
+    }
+
+    @ViewBuilder private var repositories: some View {
+        if waitsForService {
+            serviceWait
+        } else {
+            repositoryList
+        }
+    }
+
+    private var repositoryList: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             attentionBanner
             ReposView(
@@ -191,7 +217,15 @@ struct MainSectionContent: View {
     }
 
     /// A repository section with no repository open: pick one, and it opens on this section.
-    private func chooser(_ hint: String) -> some View {
+    @ViewBuilder private func chooser(_ hint: String) -> some View {
+        if waitsForService {
+            serviceWait
+        } else {
+            chooserList(hint)
+        }
+    }
+
+    private func chooserList(_ hint: String) -> some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             // With no repository to choose, the list's own empty state says what to do, centred.
             if model.repos.hasLoaded, !model.repos.presentation.isEmpty { Text(hint).uiExplanation() }

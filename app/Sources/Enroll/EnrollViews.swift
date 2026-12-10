@@ -82,8 +82,10 @@ public struct RepoDialogView: View {
                     Text("Path of a Git repository").uiExplanation()
                     TextField("/Users/you/code/project", text: $path)
                         .textFieldStyle(.roundedBorder)
+                        // Without this VoiceOver reads only the example path in the placeholder (UI pass 2).
+                        .accessibilityLabel("Path of a Git repository")
                         .onSubmit { Task { await model.submitPath(path) } }
-                    if let error { Text(error).font(UIType.font(.callout)).foregroundStyle(.red).uiWrapping() }
+                    if let error { UIToneLabel(error, symbol: "xmark.octagon", tone: .critical).uiWrapping() }
                 }
             case .reviewing, .performing:
                 if let c = model.confirmation { ConfirmationBlock(confirmation: c) }
@@ -114,6 +116,8 @@ public struct RepoDialogView: View {
 /// failed removal offers Force Remove… as its own, separate button (`canEscalate`).
 public enum RemoveWorktreeSheet {
     public static let title = "Remove this worktree?"
+    /// The review's line when nothing is at risk. "Service", as in the force sheet and the rest of the app.
+    public static let nothingAtRisk = "The service found no uncommitted files or unique commits."
 
     public static func spec(phase: RemoveWorktreeModel.Phase, canEscalate: Bool = false) -> SheetSpec {
         switch phase {
@@ -179,23 +183,23 @@ public struct RemoveWorktreeView: View {
             case .previewing:
                 HStack(spacing: UISpacing.betweenRows) {
                     ProgressView().controlSize(.small)
-                    Text("Checking what is in this worktree…").font(UIType.font(.body)).foregroundStyle(.secondary)
+                    Text("Checking what is in this worktree…").font(UIType.font(.body)).foregroundStyle(UITextColor.content)
                 }
             case .reviewing(let review):
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
                     Text(review.path).font(UIType.font(.path)).uiPathLine()
-                    Label(model.choice.files, systemImage: "trash").font(UIType.font(.callout)).foregroundStyle(.red).uiWrapping()
+                    UIToneLabel(model.choice.files, symbol: "trash", tone: .critical).uiWrapping()
                 }
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
                     if review.atRisk.isEmpty {
-                        Text("The daemon found no uncommitted files or unique commits.").font(UIType.font(.callout)).uiWrapping()
+                        Text(RemoveWorktreeSheet.nothingAtRisk).font(UIType.font(.callout)).uiWrapping()
                     } else {
                         Text("You would lose:").font(UIType.font(.callout).weight(.semibold))
                         ForEach(review.atRisk, id: \.self) { Text("• \($0)").font(UIType.font(.callout)).uiWrapping() }
                     }
                     ForEach(review.nested, id: \.self) { Text("Contains another repository: \($0)").font(UIType.font(.callout)).uiWrapping() }
                     if let reclaim = review.reclaimText { Text(reclaim).uiExplanation() }
-                    ForEach(review.blockers, id: \.self) { Text($0).font(UIType.font(.callout)).foregroundStyle(.orange).uiWrapping() }
+                    ForEach(review.blockers, id: \.self) { UIToneLabel($0, symbol: "exclamationmark.triangle", tone: .caution).uiWrapping() }
                     if let note = review.processNote {
                         Label(note, systemImage: "info.circle").font(UIType.font(.callout)).uiWrapping()
                     }
@@ -204,7 +208,7 @@ public struct RemoveWorktreeView: View {
             case .removing:
                 HStack(spacing: UISpacing.betweenRows) {
                     ProgressView().controlSize(.small)
-                    Text("Removing…").font(UIType.font(.body)).foregroundStyle(.secondary)
+                    Text("Removing…").font(UIType.font(.body)).foregroundStyle(UITextColor.content)
                 }
             case .finished(let outcome):
                 OutcomeBlock(outcome: outcome)
@@ -224,7 +228,7 @@ struct ConfirmationBlock: View {
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
             ForEach(confirmation.does, id: \.self) { Label($0, systemImage: "checkmark").font(UIType.font(.callout)).uiWrapping() }
             ForEach(confirmation.doesNot, id: \.self) {
-                Label($0, systemImage: "xmark").font(UIType.font(.callout)).foregroundStyle(.secondary).uiWrapping()
+                Label($0, systemImage: "xmark").font(UIType.font(.callout)).foregroundStyle(UITextColor.content).uiWrapping()
             }
         }
     }
@@ -251,7 +255,7 @@ struct CoverageBlock: View {
                                         .frame(width: UIShape.iconColumn)
                                         .accessibilityHidden(true)
                                     Text(l.launcher).font(UIType.font(.body).weight(.medium))
-                                    Text(l.label).font(UIType.font(.body)).foregroundStyle(.secondary)
+                                    Text(l.label).font(UIType.font(.body)).foregroundStyle(UITextColor.content)
                                 }
                                 Text(l.detail).uiExplanation().padding(.leading, UIShape.iconColumn + UISpacing.betweenRows)
                             }
@@ -266,14 +270,14 @@ struct CoverageBlock: View {
                 }
                 if let m = e.missed {
                     UISection {
-                        Text(m.title).font(UIType.font(.headline)).foregroundStyle(.orange).uiWrapping()
+                        UIToneLabel(m.title, symbol: "exclamationmark.triangle", tone: .caution, font: UIType.font(.headline)).uiWrapping()
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Text(m.text).uiExplanation()
                     }
                 }
                 Text(e.footnote).uiExplanation()
             } else if let error {
-                Text(error).font(UIType.font(.callout)).foregroundStyle(.orange).uiWrapping()
+                UIToneLabel(error, symbol: "exclamationmark.triangle", tone: .caution).uiWrapping()
             } else {
                 Text("Reading coverage…").uiExplanation()
             }
@@ -292,7 +296,7 @@ struct OtherChoicesBlock: View {
             ForEach(choices) { c in
                 VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
                     Text(c.title).font(UIType.font(.subheadline).weight(.semibold))
-                    Text("\(c.does) \(c.files) \(c.undo)").font(UIType.font(.subheadline)).foregroundStyle(.secondary).uiWrapping()
+                    Text("\(c.does) \(c.files) \(c.undo)").font(UIType.font(.subheadline)).foregroundStyle(UITextColor.content).uiWrapping()
                 }
             }
         }
@@ -303,9 +307,8 @@ struct OutcomeBlock: View {
     let outcome: RepoActionOutcome
 
     var body: some View {
-        Label(outcome.message, systemImage: outcome.isFailure ? "xmark.octagon" : "checkmark.circle")
-            .font(UIType.font(.callout))
-            .foregroundStyle(outcome.isFailure ? .red : .green)
+        UIToneLabel(outcome.message, symbol: outcome.isFailure ? "xmark.octagon" : "checkmark.circle",
+                    tone: outcome.isFailure ? .critical : .good)
             .uiWrapping()
     }
 }

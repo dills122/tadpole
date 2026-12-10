@@ -37,7 +37,7 @@ struct WorktreeInspector: View {
         } else {
             // Not shown with nothing selected (`WorktreeTableState.inspectorVisible`); centred in the panel if it ever is.
             CenteredState {
-                Text(Self.emptyText).font(UIType.font(.callout)).foregroundStyle(.secondary).uiWrapping()
+                Text(Self.emptyText).font(UIType.font(.callout)).foregroundStyle(UITextColor.content).uiWrapping()
             }
         }
     }
@@ -47,7 +47,7 @@ struct WorktreeInspector: View {
             Text(row.title).font(UIType.font(.headline)).uiWrapping().textSelection(.enabled)
                 .accessibilityAddTraits(.isHeader)
             if let note = row.detachedNote { Text(note).uiExplanation() }
-            if let reason = row.removeBlockedReason { Text(reason).font(UIType.font(.callout)).foregroundStyle(.orange).uiWrapping() }
+            if let reason = row.removeBlockedReason { UIToneLabel(reason, symbol: "hand.raised", tone: .caution).uiWrapping() }
         }
     }
 
@@ -55,7 +55,7 @@ struct WorktreeInspector: View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: UISpacing.betweenRows, verticalSpacing: UISpacing.betweenRows) {
             ForEach(Self.lines(row), id: \.label) { d in
                 GridRow {
-                    Text(d.label).font(UIType.font(.callout)).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+                    Text(d.label).font(UIType.font(.callout)).foregroundStyle(UITextColor.hint).gridColumnAlignment(.trailing)
                     Text(d.value)
                         .font(UIType.font(["path", "branch", "head"].contains(d.label) ? .path : .callout))
                         .textSelection(.enabled).uiWrapping()

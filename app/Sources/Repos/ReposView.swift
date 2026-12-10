@@ -49,7 +49,7 @@ public struct ReposView: View {
                     onCancel: { model.cancelPending() })
             } else {
                 if model.isPerforming {
-                    Label("Working…", systemImage: "hourglass").font(UIType.font(.callout)).foregroundStyle(.secondary)
+                    Label("Working…", systemImage: "hourglass").font(UIType.font(.callout)).foregroundStyle(UITextColor.content)
                 }
                 enrollControls
             }
@@ -70,7 +70,7 @@ public struct ReposView: View {
         } else if model.canAct {
             if enrolling {
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                    Text("Path of a Git repository").font(UIType.font(.callout)).foregroundStyle(.secondary)
+                    Text("Path of a Git repository").font(UIType.font(.callout)).foregroundStyle(UITextColor.hint)
                     TextField("/Users/you/code/project", text: $enrollPath)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(submitEnroll)
@@ -173,12 +173,12 @@ struct VolumeGroupView: View {
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
             HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
                 Image(systemName: group.online ? "externaldrive" : "externaldrive.badge.xmark")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(UITextColor.hint)
                     .frame(width: UIShape.iconColumn)
                     .accessibilityHidden(true)
                 Text(group.title).font(UIType.font(.body).weight(.semibold)).uiPathLine()
-                Text(group.freeSpace).font(UIType.font(.callout)).foregroundStyle(.secondary).fixedSize()
-                if let note = group.note { Text(note).font(UIType.font(.callout)).foregroundStyle(.orange).fixedSize() }
+                Text(group.freeSpace).font(UIType.font(.callout)).foregroundStyle(UITextColor.content).fixedSize()
+                if let note = group.note { UIToneLabel(note, symbol: "exclamationmark.triangle", tone: .caution).fixedSize() }
                 if group.hasAttention { NeedsAttentionLabel() }
                 Spacer(minLength: 0)
             }
@@ -328,7 +328,7 @@ struct RepoRowView: View {
                 ForEach(Array(StatusMapping.repository(management: row.management, availability: row.availability).enumerated()),
                         id: \.offset) { _, d in StatusView(d) }
             }
-            Text(row.path).font(UIType.font(.path)).foregroundStyle(.secondary).uiPathLine()
+            Text(row.path).font(UIType.font(.path)).foregroundStyle(UITextColor.content).uiPathLine()
             // The count and the chips that need a look share one wrapping line (4.6.2).
             let counts = (row.coverageChips + row.cleanupChips).map(RepoCountStyle.descriptor)
             UIFlowLayout {
@@ -345,9 +345,7 @@ struct RepoRowView: View {
 /// bare dot: a coloured dot with no words explains nothing.
 struct NeedsAttentionLabel: View {
     var body: some View {
-        Label("Needs attention", systemImage: "exclamationmark.triangle")
-            .font(UIType.font(.callout))
-            .foregroundStyle(.orange)
+        UIToneLabel("Needs attention", symbol: "exclamationmark.triangle", tone: .caution)
             .fixedSize()
     }
 }
@@ -370,7 +368,7 @@ public struct ActionConfirmationView: View {
             Text(confirmation.title).font(UIType.font(.headline)).uiWrapping()
             ForEach(confirmation.does, id: \.self) { Text($0).font(UIType.font(.callout)).uiWrapping() }
             ForEach(confirmation.doesNot, id: \.self) {
-                Label($0, systemImage: "checkmark.shield").font(UIType.font(.callout)).foregroundStyle(.secondary).uiWrapping()
+                Label($0, systemImage: "checkmark.shield").font(UIType.font(.callout)).foregroundStyle(UITextColor.content).uiWrapping()
             }
             HStack(spacing: UISpacing.betweenRows) {
                 Spacer()

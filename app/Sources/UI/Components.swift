@@ -25,7 +25,7 @@ public extension View {
     /// An explanation or second line: callout, secondary colour, wraps in full, leading edge.
     func uiExplanation() -> some View {
         font(UIType.font(.callout))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(UITextColor.content)
             .uiWrapping()
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -151,6 +151,35 @@ public struct UIRowFramesKey: PreferenceKey {
     }
 }
 
+/// Words that carry a status colour (UI pass 2): the symbol in the tone's system colour, the words in the primary
+/// colour. As text, system orange, red and green measured 2.31:1, 3.57:1 and 2.22:1 on the light window background
+/// (docs/usability/ui-pass-2), under the 4.5:1 floor of docs/design/app-ui.md 4.9; the symbol keeps the cue, so the
+/// status is still words plus a symbol (design 4.4). VoiceOver reads the words; the symbol is hidden from it.
+public struct UIToneLabel: View {
+    private let text: String
+    private let symbol: String
+    private let tone: StatusTone
+    private let font: Font
+
+    public init(_ text: String, symbol: String, tone: StatusTone, font: Font = UIType.font(.callout)) {
+        self.text = text
+        self.symbol = symbol
+        self.tone = tone
+        self.font = font
+    }
+
+    public var body: some View {
+        Label {
+            Text(text).foregroundStyle(.primary)
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(tone.color).accessibilityHidden(true)
+        }
+        .font(font)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
+    }
+}
+
 /// One icon link: a symbol in the fixed icon column, a label that wraps in full, and an optional
 /// chevron on the trailing edge for rows that open something. The whole row is the click target.
 public struct UIActionRow: View {
@@ -188,7 +217,7 @@ public struct UIActionRow: View {
                         Color.clear.preference(key: UIRowFramesKey.self, value: [title: proxy.frame(in: .global)])
                     })
                 if let hint {
-                    Text(hint).font(UIType.font(.subheadline)).foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text(hint).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint).accessibilityHidden(true)
                 }
                 if showsChevron {
                     Image(systemName: "chevron.right")
@@ -295,7 +324,7 @@ public struct UINumberField: View {
                 .frame(width: 72)
                 .onSubmit(onSubmit)
                 .accessibilityLabel(label)
-            Text(unit).font(UIType.font(.body)).foregroundStyle(.secondary)
+            Text(unit).font(UIType.font(.body)).foregroundStyle(UITextColor.hint)
         }
     }
 }

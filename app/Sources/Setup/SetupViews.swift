@@ -11,7 +11,7 @@ public struct SetupSheetView: View {
         UISheet(model.spec, perform: { model.perform($0) }) {
             VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
                 if let count = model.stepCount {
-                    Text(count).font(UIType.font(.subheadline)).foregroundStyle(.secondary)
+                    Text(count).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint)
                 }
                 if let problem = model.problem {
                     InlineBanner(tone: .critical, message: problem)
@@ -84,7 +84,7 @@ private struct StepRow: View {
             HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
                 Text(row.title).font(UIType.font(.body).weight(.semibold)).uiWrapping()
                 if row.isOptional {
-                    Text(SetupStrings.planYouChoose.text).font(UIType.font(.subheadline)).foregroundStyle(.secondary)
+                    Text(SetupStrings.planYouChoose.text).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint)
                 }
                 Spacer(minLength: UISpacing.betweenRows)
                 StatusView(SetupPresentation.chip(for: row.state))
@@ -118,7 +118,7 @@ private struct Loading: View {
     var body: some View {
         HStack(spacing: UISpacing.betweenRows) {
             ProgressView().controlSize(.small)
-            Text(text).font(UIType.font(.body)).foregroundStyle(.secondary)
+            Text(text).font(UIType.font(.body)).foregroundStyle(UITextColor.content)
         }
         .accessibilityElement(children: .combine)
     }
@@ -156,9 +156,9 @@ private struct PathLineScreen: View {
             Sentence(SetupStrings.pathIntro.text)
             switch model.pathLineOffer {
             case .offer(let file, let line):
-                Text(SetupStrings.pathFileLabel.text).font(UIType.font(.subheadline)).foregroundStyle(.secondary)
+                Text(SetupStrings.pathFileLabel.text).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint)
                 CodeText(file)
-                Text(SetupStrings.pathLineLabel.text).font(UIType.font(.subheadline)).foregroundStyle(.secondary)
+                Text(SetupStrings.pathLineLabel.text).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint)
                 CodeText(line, label: SetupStrings.a11yPathLine.text)
                 Toggle(SetupStrings.pathToggle.filled(["file": file]), isOn: $model.choices.addPathLine)
                     .font(UIType.font(.body))
@@ -212,7 +212,7 @@ private struct RepositoriesScreen: View {
                 VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
                     ForEach(model.choices.repositories, id: \.self) { path in
                         HStack(spacing: UISpacing.betweenRows) {
-                            Image(systemName: "folder").foregroundStyle(.secondary).accessibilityHidden(true)
+                            Image(systemName: "folder").foregroundStyle(UITextColor.hint).accessibilityHidden(true)
                             Text(path).font(UIType.font(.path)).uiPathLine().help(path).frame(maxWidth: .infinity, alignment: .leading)
                             Button(SetupStrings.buttonTakeOff.text) { model.remove(repository: path) }
                                 .accessibilityLabel(SetupStrings.a11yTakeOff.filled(["path": path]))
@@ -290,7 +290,7 @@ private struct ResultScreen: View {
                         CodeText(line, label: SetupStrings.a11yPathLine.text)
                         HStack {
                             Button(SetupStrings.buttonCopyLine.text) { model.copyPathLine() }
-                            if let notice = model.copyNotice { Text(notice).font(UIType.font(.callout)).foregroundStyle(.secondary) }
+                            if let notice = model.copyNotice { Text(notice).font(UIType.font(.callout)).foregroundStyle(UITextColor.content) }
                         }
                     }
                 }
@@ -331,7 +331,7 @@ public struct FinishUpdatingSheetView: View {
                 Sentence(SetupStrings.finishGuideIntro.text)
                 Sentence(SetupStrings.finishGuideStep.text)
                 if let command = model.updateCommand { CodeText(command, label: SetupStrings.a11yCommand.text) }
-                if let notice = model.copyNotice { Text(notice).font(UIType.font(.callout)).foregroundStyle(.secondary) }
+                if let notice = model.copyNotice { Text(notice).font(UIType.font(.callout)).foregroundStyle(UITextColor.content) }
                 Explanation(SetupStrings.finishGuideAsks.text)
                 Explanation(SetupStrings.finishGuideBack.text)
             }

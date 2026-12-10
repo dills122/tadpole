@@ -137,4 +137,10 @@ final class RemoveSheetAccessibilityTests: XCTestCase {
         XCTAssertEqual(confirm?.title, "Remove Worktree")
         XCTAssertNil(spec.buttons.first { $0.id == "cancel" }?.accessibilityLabel, "only a destructive button is renamed")
     }
+
+    /// UI pass 2: the review says "service", as the force sheet and the rest of the app do, never "daemon" (checklist 5.1).
+    func testTheNothingAtRiskLineSaysServiceNotDaemon() {
+        XCTAssertEqual(RemoveWorktreeSheet.nothingAtRisk, "The service found no uncommitted files or unique commits.")
+        XCTAssertFalse(RemoveWorktreeSheet.nothingAtRisk.lowercased().contains("daemon"))
+    }
 }

@@ -70,13 +70,13 @@ public struct ForceRemoveView: View {
                 HStack(spacing: UISpacing.betweenRows) {
                     ProgressView().controlSize(.small)
                     Text("Checking what is in this worktree. Nothing is deleted.").font(UIType.font(.body))
-                        .foregroundStyle(.secondary).uiWrapping()
+                        .foregroundStyle(UITextColor.content).uiWrapping()
                 }
             case .reviewing(let review):
                 let w = ForceWarning.make(review)
                 VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
                     ForEach(Array(w.lines.enumerated()), id: \.offset) { Text($0.element).font(UIType.font(.callout)).uiWrapping() }
-                    ForEach(review.blockers, id: \.self) { Text($0).font(UIType.font(.callout)).foregroundStyle(.orange).uiWrapping() }
+                    ForEach(review.blockers, id: \.self) { UIToneLabel($0, symbol: "exclamationmark.triangle", tone: .caution).uiWrapping() }
                 }
                 if review.canConfirm {
                     VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
@@ -88,7 +88,7 @@ public struct ForceRemoveView: View {
             case .removing:
                 HStack(spacing: UISpacing.betweenRows) {
                     ProgressView().controlSize(.small)
-                    Text("Removing").font(UIType.font(.body)).foregroundStyle(.secondary)
+                    Text("Removing").font(UIType.font(.body)).foregroundStyle(UITextColor.content)
                 }
             case .finished(let outcome):
                 RemoveOutcomeLabel(outcome: outcome)
@@ -101,9 +101,8 @@ struct RemoveOutcomeLabel: View {
     let outcome: RepoActionOutcome
 
     var body: some View {
-        Label(outcome.message, systemImage: outcome.isFailure ? "xmark.octagon" : "checkmark.circle")
-            .font(UIType.font(.callout))
-            .foregroundStyle(outcome.isFailure ? .red : .green)
+        UIToneLabel(outcome.message, symbol: outcome.isFailure ? "xmark.octagon" : "checkmark.circle",
+                    tone: outcome.isFailure ? .critical : .good)
             .uiWrapping()
     }
 }

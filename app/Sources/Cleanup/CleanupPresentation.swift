@@ -61,6 +61,8 @@ public struct CleanupPresentation: Equatable, Sendable {
         public let isSelected: Bool
         /// Set when the service does not allow selecting this worktree: a short reason in plain words.
         public let selectionNote: String?
+        /// What VoiceOver adds to a dimmed checkbox, so it says why it cannot be selected. Nil when it can be.
+        public var checkboxHint: String? { selectionNote.map { "Cannot be selected: \($0)" } }
     }
 
     public struct Group: Equatable, Sendable, Identifiable {

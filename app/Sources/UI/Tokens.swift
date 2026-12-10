@@ -99,6 +99,19 @@ public enum UIType {
     public static let chip: Font = .system(.subheadline).weight(.medium)
 }
 
+/// The colour words take (UI pass 2, the orchestrator's answer "A" of 2026-12-10; the owner may revert it). Every
+/// view picks one of these two instead of the system secondary colour directly (`TextContrastSourceTests`).
+public enum UITextColor {
+    /// Content a person reads: explanations, second lines, paths, sizes, states, progress and notices. Primary, because
+    /// the system secondary colour measured 3.95:1 on the light window background [measured: NSColor resolved in the
+    /// aqua appearance], under the 4.5:1 floor of docs/design/app-ui.md 4.9 (dark: 5.89:1). Size and weight carry the
+    /// hierarchy now. To go back to grey second lines, set this one line to `.secondary`.
+    public static let content: HierarchicalShapeStyle = .primary
+    /// What names or decorates content rather than being it: field and column labels, step counters, shortcut hints,
+    /// the Details toggle, and symbols beside words. These may stay secondary.
+    public static let hint: HierarchicalShapeStyle = .secondary
+}
+
 public extension View {
     /// Digits of equal width, so sizes and counts line up in columns.
     func uiNumeric() -> some View { monospacedDigit() }

@@ -152,7 +152,7 @@ public struct WorktreesTable: View {
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
             HStack(spacing: UISpacing.betweenRows) {
                 HStack(spacing: UISpacing.scale[0]) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                    Image(systemName: "magnifyingglass").foregroundStyle(UITextColor.hint).accessibilityHidden(true)
                     TextField("Search branch, folder or commit", text: $table.search)
                         .focused($searchFocused)
                         .textFieldStyle(.plain)
@@ -160,7 +160,7 @@ public struct WorktreesTable: View {
                         .accessibilityLabel("Search worktrees")
                     if !table.search.isEmpty {
                         Button { table.search = "" } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(UITextColor.hint)
                         }
                         .buttonStyle(.plain).uiPointer().help("Clear search").accessibilityLabel("Clear search")
                     }
@@ -201,7 +201,7 @@ public struct WorktreesTable: View {
             if rows.isEmpty {
                 CenteredState {
                     VStack(spacing: UISpacing.betweenRows) {
-                        Text("No worktree matches.").font(UIType.font(.body)).foregroundStyle(.secondary)
+                        Text("No worktree matches.").font(UIType.font(.body)).foregroundStyle(UITextColor.content)
                         Button("Clear filters") { table.clearFilters() }
                     }
                 }
@@ -245,7 +245,7 @@ public struct WorktreesTable: View {
             if table.hasOnlyTheMainCheckout {
                 Text(WorktreeTableQuery.onlyMainCheckoutNote).uiExplanation()
             }
-            Text(table.footer).font(UIType.font(.subheadline)).foregroundStyle(.secondary).uiNumeric()
+            Text(table.footer).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.content).uiNumeric()
         }
     }
 }
@@ -267,13 +267,13 @@ struct WorktreeCell: View {
         VStack(alignment: .leading, spacing: UISpacing.scale[0] / 2) {
             HStack(spacing: UISpacing.betweenRows) {
                 if row.isProtected {
-                    Image(systemName: "lock.fill").font(UIType.font(.subheadline)).foregroundStyle(.secondary)
+                    Image(systemName: "lock.fill").font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint)
                         .accessibilityHidden(true)
                 }
                 Text(row.folder).font(UIType.font(.body).weight(.medium)).uiPathLine()
                 if let presence = StatusMapping.presence(row.presence) { StatusView(presence).fixedSize() }
             }
-            Text(row.shortPath).font(UIType.font(.subheadline)).foregroundStyle(.secondary).uiPathLine()
+            Text(row.shortPath).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.content).uiPathLine()
         }
         .padding(.vertical, UISpacing.scale[0] / 2)
         .dimmed(row)
@@ -291,7 +291,7 @@ struct BranchCell: View {
     var body: some View {
         Text(row.branchText ?? "")
             .font(UIType.font(.body))
-            .foregroundStyle(row.branch == nil ? .secondary : .primary)
+            .foregroundStyle(row.branch == nil ? UITextColor.content : HierarchicalShapeStyle.primary)
             .uiPathTail()
             .dimmed(row)
             .help(row.branch ?? "This worktree is not on a branch (detached HEAD) at commit \(row.shortHead).")
@@ -310,7 +310,7 @@ struct LastActiveCell: View {
         let w = PlainWords.lastActive(activity, now: now, current: current)
         Text(w.text)
             .font(UIType.font(.body))
-            .foregroundStyle(w.text == "Unknown" ? .secondary : .primary)
+            .foregroundStyle(w.text == "Unknown" ? UITextColor.content : HierarchicalShapeStyle.primary)
             .uiWrapping()
             .help(w.help)
     }
@@ -324,7 +324,7 @@ struct SpaceCell: View {
     var body: some View {
         Text(space.cellText)
             .font(UIType.font(.body))
-            .foregroundStyle(space.privateBytes == nil ? .secondary : .primary)
+            .foregroundStyle(space.privateBytes == nil ? UITextColor.content : HierarchicalShapeStyle.primary)
             .uiNumeric()
             .frame(maxWidth: .infinity, alignment: .trailing)
             .help(space.help)
@@ -344,7 +344,7 @@ struct FilterChip: View {
             HStack(spacing: UISpacing.scale[0]) {
                 if isOn { Image(systemName: "checkmark").font(UIType.font(.subheadline).weight(.semibold)) }
                 Text(title)
-                Text("\(count)").foregroundStyle(.secondary).uiNumeric()
+                Text("\(count)").foregroundStyle(UITextColor.content).uiNumeric()
             }
             .font(UIType.chip)
             .padding(.horizontal, UIShape.chipHorizontalPadding)

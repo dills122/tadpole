@@ -50,12 +50,12 @@ struct LauncherSetupRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
-            Image(systemName: row.symbol).foregroundStyle(.secondary)
+            Image(systemName: row.symbol).foregroundStyle(UITextColor.hint)
                 .frame(width: UIShape.iconColumn).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
                 HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
                     Text(row.name).font(UIType.font(.body).weight(.medium))
-                    Text(row.status).font(UIType.font(.body)).foregroundStyle(.secondary).uiWrapping()
+                    Text(row.status).font(UIType.font(.body)).foregroundStyle(UITextColor.content).uiWrapping()
                 }
                 Text(row.detail).uiExplanation()
                 if let note = row.wiredNote { Text(note).uiExplanation() }
