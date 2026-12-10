@@ -2,7 +2,9 @@
 
 2026-12-08 · for the owner, written for someone who has never signed a Mac app · part of the [install and setup design](../design/install-and-setup.md) (section 7.3) · decided by the owner on 2026-12-08: **signed from day one**, so the first alpha is **not published** until Parts 1 to 6 below are done ([brief](../brief.md)).
 
-**Update 2026-12-09 (owner request): sign on your own Mac.** Signing through GitHub (Part 6: an environment and six secrets) proved too painful, so the **recommended route is now your own Mac**, with one script. It needs only Parts 0, 1, 3 and 4 below: the Developer ID certificate in your login keychain and the API key stored once in your keychain as `tadpole-notary`. Parts 2 and 6 (the `.p12` export and the GitHub environment and secrets) and Part 7 (release day on GitHub) are the **optional, later** GitHub route; they are kept, not removed. The two routes are side by side in [`docs/release.md`](../release.md#sign-on-your-own-mac). This supersedes the earlier line above that Parts 1 to 6 must all be done before the first alpha: for the Mac route, Parts 0, 1, 3 and 4 are enough. See also [Sign on your own Mac](#sign-on-your-own-mac) below.
+**Update 2026-12-10 (owner decision X5 and final answers, [brief](../brief.md#2026-12-09-and-2026-12-10-owner-answers)): releases now go through GitHub Actions, and this supersedes the 2026-12-09 note below.** The path is [Release in CI](../release.md#release-in-ci-the-path): Parts 1, 2, 3, 6 and 11 are now the **required** one-time setup (not optional, not "later"), the update key **may** be a GitHub secret in the protected environment `release` (you keep the offline backup), approval of that environment stays one click on every release, and on release day you type no release command (Part 7). The "sign on your own Mac" route (Parts 4 and 5 and the section below) is the **fallback** and a dev tool. The one-time secrets are set by scripts (`scripts/set-release-secrets.sh`, `set-p8.sh`, `set-p12.sh`, `set-sparkle-key.sh`), which never print a value; they replace the paste-by-hand steps in Part 6 (those stay as the manual way).
+
+~~Superseded 2026-12-10, kept as written:~~ **Update 2026-12-09 (owner request): sign on your own Mac.** Signing through GitHub (Part 6: an environment and six secrets) proved too painful, so the **recommended route is now your own Mac**, with one script. It needs only Parts 0, 1, 3 and 4 below: the Developer ID certificate in your login keychain and the API key stored once in your keychain as `tadpole-notary`. Parts 2 and 6 (the `.p12` export and the GitHub environment and secrets) and Part 7 (release day on GitHub) are the **optional, later** GitHub route; they are kept, not removed. The two routes are side by side in [`docs/release.md`](../release.md#sign-on-your-own-mac). This supersedes the earlier line above that Parts 1 to 6 must all be done before the first alpha: for the Mac route, Parts 0, 1, 3 and 4 are enough. See also [Sign on your own Mac](#sign-on-your-own-mac) below.
 
 **Rules that never change.** No certificate, password, key file or secret value goes into this repository, an issue, a pull request, a log or a message to a worker or to the orchestrator. Only **names** appear in the repository. If a step below asks you to paste something, you paste it into Apple's or GitHub's own page, never anywhere else.
 
@@ -99,7 +101,7 @@ security find-identity -v -p codesigning
 
 You should see a line like `"Developer ID Application: Your Name (ABCDE12345)"`. The ten characters in the brackets are your **Team ID** (that bracket format is standard for these names [inferred]). Write down the whole quoted name and the Team ID. If the line is missing, the private key is not in your login keychain: redo step 1 in Xcode on this Mac.
 
-## 2. Export the certificate as a `.p12` file with a password (only for the optional GitHub route)
+## 2. Export the certificate as a `.p12` file with a password (for the CI route)
 
 You need a copy of the certificate **with its private key** for GitHub. Choose a strong password now and save it in your password manager as "Tadpole signing p12 password".
 
@@ -187,9 +189,9 @@ What each Apple command does:
 
 Real files from a rehearsal go in `/tmp`, never in the repository.
 
-## 6. Set up GitHub: the `release` environment and the secrets (optional, later)
+## 6. Set up GitHub: the `release` environment and the secrets (the CI route; required)
 
-**You do not need this part to sign on your own Mac.** It is only for the optional route where GitHub signs for you.
+**This is the path since 2026-12-10.** The quickest way to set the six secrets is the script, `bash scripts/set-release-secrets.sh` (run it with `--dry-run` first): it asks for the values, checks the files and sets the secrets, printing no value. The numbered steps below are the same thing by hand. **You do not need this part to sign on your own Mac** (the fallback).
 
 **Do this before the first release run.** A workflow that names an environment that does not exist *creates it with no protection rules* [verified: G-env], which would let the signing job start with no approval gate.
 
@@ -211,12 +213,12 @@ These secrets are only available to jobs that use the `release` environment, and
 
 5. Tell the orchestrator **"the `release` environment and six secrets are in place"** (names only). It cannot see them. The workflow ([#345](https://github.com/dills122/tadpole/issues/345)) uses them; nothing else needs them.
 
-## 7. Release day on GitHub (optional, later)
+## 7. Release day on GitHub (the path)
 
-This is the optional GitHub route. On your own Mac, see [Sign on your own Mac](#sign-on-your-own-mac) above.
+Superseded in its details 2026-12-10: the current steps, with no release command typed, are in the [alpha.2 release-day checklist](alpha2-checklist.md) (section 3 onwards) and [Release in CI](../release.md#per-release). The older list below is kept for the record. On your own Mac (the fallback), see [Sign on your own Mac](#sign-on-your-own-mac) above.
 
 1. `main` is green and the release issues are merged.
-2. In Terminal, in the repository: `git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1`. Workers and the orchestrator never push a release tag.
+2. ~~In Terminal: `git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1`~~ **Now:** create the tag on GitHub's web page (Code, the branch dropdown, Tags, type the name, Create tag; [alpha.2 checklist 3.2](alpha2-checklist.md)). Workers and the orchestrator never make a release tag.
 3. **Actions** tab → the **Release** run. It stops at the signing job and shows **Review deployments**. Click it, tick `release`, click **Approve and deploy**. [The button wording is [unverified]; the approval gate itself: verified: G-env.]
 4. When the run ends, open **Releases**. There is a **draft pre-release** with the disk image and `SHA256SUMS`. Read the notes.
 5. On your own Mac, download both files from the draft and run `shasum -a 256 -c SHA256SUMS`, `xcrun stapler validate Tadpole-*.dmg` and `spctl -vvv --assess --type open --context context:primary-signature Tadpole-*.dmg` [the second and third commands exist on macOS [inferred]; their exact output is [unverified]]. Then follow the [clean-account walkthrough](https://github.com/dills122/tadpole/issues/351).
@@ -262,23 +264,23 @@ Everything except signing and notarizing: build, ad hoc sign, an unsigned disk i
 
 ## 11. Updates: the update key and the Cloudflare site
 
-For the in-app updater ([design/updates.md](../design/updates.md)). You do these once. Nothing here goes into GitHub secrets, and no deploy token is created on your Mac.
+For the in-app updater ([design/updates.md](../design/updates.md)). You do these once. **Since 2026-12-10 the private key also goes into the GitHub secret `SPARKLE_ED25519_PRIVATE_KEY`** (owner decision), by `scripts/set-sparkle-key.sh`, which also makes your offline backups; no deploy token is created on your Mac.
 
 1. **Fetch Sparkle's tools** (they come with the pinned package; nothing is installed): `cd app && swift package resolve`.
 2. **Make the update key**: `bash scripts/sparkle-keygen.sh --write`. macOS may ask whether `generate_keys` may use your keychain: click **Allow**. The script prints **only the public key** and puts it in `scripts/sparkle-public-key.txt`; the private key stays in your login keychain and is never shown. Commit that one public file.
-3. **Back up the private key yourself**, as the script's last lines say (`generate_keys -x <file>`), keep the file offline, and delete it from the Desktop. If you lose the key, every installed Tadpole needs a manual download for the next version.
+3. **Back up the key and load the secret with one script**: plug in two backup disks and run `bash scripts/set-sparkle-key.sh --backup-to /Volumes/<disk 1> --backup-to /Volumes/<disk 2>` (`--dry-run` first). It exports the key to a private temporary folder, copies it to both disks, sets the secret and deletes its temporary file. Then unplug the disks, keep them in two places, and write down (not on the disks) the file name, where each is and the first eight characters of the public key. Nothing in iCloud, Dropbox or Git. ~~Export by hand to the Desktop~~ is superseded. Details: [release guide](../release.md#the-update-key-made-once-kept-offline-loaded-once). If you lose all copies and the secret, every installed Tadpole needs a manual download for the next version.
 4. **Create the Cloudflare Pages project** (the one dashboard visit): Workers & Pages, create a Pages project **from this GitHub repository** (authorize Cloudflare's GitHub app when asked). Production branch: **`site`** (it may not exist yet: the first appcast push creates it; set it under Settings, Build, Branch control). Build command: empty (or `exit 0`). **Preview branches: None**, or every branch anyone pushes starts a build against the 500 a month of the free plan. Custom domain: `tadpole.shrimpworks.dev`. [Facts and what is unverified: design/updates.md, section 5.2.]
-5. **On release day:** `scripts/release-local.sh` on the tag signs the image **and the feed** (`appcast.xml`) with the same key; the keychain may ask once more for the feed: choose Allow. The app accepts only a signed feed (`SURequireSignedFeed`, #548). After the draft release is checked and **published** on GitHub, run `scripts/release-local.sh --publish-appcast`. It refuses unless the release is public, its disk image is exactly the one that was signed, both signatures verify and the site does not already offer a newer build, then pushes `appcast.xml` to the `site` branch (never `main`). Do not edit `appcast.xml` by hand after it is signed: any edit breaks its signature and every copy of the app ignores it.
+5. **On release day (CI):** the `sign` job signs the image **and the feed** (`appcast.xml`) with the secret key, and the `Appcast` workflow puts the feed on `site` by itself after you click Publish ([release guide](../release.md#the-update-feed-after-you-publish)); you type nothing. **On the fallback Mac route:** `scripts/release-local.sh` on the tag signs the image **and the feed** with the key in your keychain; the keychain may ask once more for the feed: choose Allow. The app accepts only a signed feed (`SURequireSignedFeed`, #548). After the draft release is checked and **published** on GitHub, run `scripts/release-local.sh --publish-appcast`. It refuses unless the release is public, its disk image is exactly the one that was signed, both signatures verify and the site does not already offer a newer build, then pushes `appcast.xml` to the `site` branch (never `main`). Do not edit `appcast.xml` by hand after it is signed: any edit breaks its signature and every copy of the app ignores it.
 6. **One real update test**, once, before wider sharing: install an older signed build, publish a newer one, open About, press **Check now**, install the update, then use **Finish Updating**. Say what you see: this is the first time anything is run against the real site and the real key.
 
 ## Quick checklist
 
 - [ ] 0. Membership active, Xcode installed, GitHub admin
 - [ ] 1. Developer ID **Application** certificate; `security find-identity` shows it; Team ID noted
-- [ ] 2. (GitHub route only, optional) `.p12` exported with a password; base64 text ready
+- [ ] 2. `.p12` exported with a password (the script `set-release-secrets.sh` reads it)
 - [ ] 3. API key: Key ID, Issuer ID, `.p8` saved (downloaded once); base64 text ready
 - [ ] 4. `store-credentials` done; `history` works
 - [ ] 5a. Certificate and credential checked · 5b. Rehearsal passed (after #343 and #345)
-- [ ] 6. (GitHub route only, optional) Environment `release` with you as reviewer; six secrets by name; deployment limited to `v*` tags
-- [ ] 7. On your Mac: tag pushed by you, `scripts/release-local.sh --publish-draft`, draft checked, then **Publish release** (GitHub route: tag pushed, Approve clicked, draft checked, then Publish release)
-- [ ] 11. (Updates) `swift package resolve`, `scripts/sparkle-keygen.sh --write` and committed, private key backed up by hand, Cloudflare Pages project (production branch `site`, previews None, domain set), then per release `release-local.sh --publish-appcast` after publishing; one real update tested
+- [ ] 6. Environment `release` with you as reviewer; six secrets by name (`scripts/set-release-secrets.sh`); deployment limited to `v*` tags
+- [ ] 7. CI route: tag made on the web page, **Approve** clicked, draft looked at, then **Publish release** (fallback on your Mac: `scripts/release-local.sh --publish-draft`)
+- [ ] 11. (Updates) `swift package resolve`, `scripts/sparkle-keygen.sh --write` and committed, `scripts/set-sparkle-key.sh --backup-to ... --backup-to ...` (two disks, kept apart), Cloudflare Pages project (production branch `site`, previews None, domain set); per release the feed is committed by the `Appcast` workflow after you publish; one real update tested
