@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trust and privacy: Tadpole</title>
+<meta name="description" content="What Tadpole sends (nothing unless you turn on update checks), writes and deletes, and what is not proven.">
+<link rel="icon" href="/assets/logo-light.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site">
+<div class="wrap">
+<a class="brand" href="/"><picture><source media="(prefers-color-scheme: dark)" srcset="/assets/logo-dark.svg"><img src="/assets/logo-light.svg" alt="" width="32" height="32"></picture> Tadpole</a>
+<nav aria-label="Main"><ul>
+<li><a href="/">About</a></li>
+<li><a href="/download/">Download</a></li>
+<li><a href="/trust/" aria-current="page">Trust and privacy</a></li>
+<li><a href="https://github.com/dills122/tadpole">GitHub</a></li>
+</ul></nav>
+</div>
+</header>
+<main id="main" class="wrap">
+
+<h1>Trust and privacy</h1>
+<p class="lede">Tadpole sits in front of <code>git</code> and can delete a worktree folder, so it should earn your trust with checks you can run, not with a promise.</p>
+
+<h2>What the app sends</h2>
+<p><strong>Nothing.</strong> There is no telemetry, no crash reporting, no account and no analytics. Today the app makes no network calls at all. The project checks this with a script (<code>scripts/audit-no-network.sh</code>) that looks for network libraries and network calls in what it ships.</p>
+<h3>Update checks (planned, not built yet)</h3>
+<p>The owner has decided on one optional update check, using the open source Sparkle updater. When it exists:</p>
+<ul>
+<li>It is <strong>off</strong> until you press <em>Check now</em> or switch on the daily check.</li>
+<li>It then makes <strong>one request</strong> for one file, <code>https://tadpole.shrimpworks.dev/appcast.xml</code>: the list of releases.</li>
+<li>It sends no hardware or system profile and no list of your repositories. The request is expected to carry only the app's name and version; the exact headers will be captured and published here before the feature ships.</li>
+<li>It installs nothing without your click. Updates are signed twice: by Apple's Developer ID and notarization, and by a separate update key that stays on the owner's Mac.</li>
+</ul>
+<p>The design is <a href="https://github.com/dills122/tadpole/blob/main/docs/design/updates.md">written down</a>. If you never press the button, nothing is ever sent.</p>
+<h3>This website</h3>
+<p>This site has no cookies, no scripts, no trackers and loads no fonts or images from other sites. It is hosted on Cloudflare, which, like any host, handles each request and keeps ordinary server logs. The project does not add analytics on top of that.</p>
+
+<h2>What it writes, runs and deletes</h2>
+<ul>
+<li><strong>Writes</strong> under <code>~/.tadpole</code>, <code>~/Library/Application Support/Tadpole</code> and, only in repositories you enroll, <code>.git/tadpole</code>. Login agents are added only if you ask. It never edits your shell profile, your <code>PATH</code> or your Git configuration; it prints one line for you to run.</li>
+<li><strong>Runs</strong> the real <code>git</code> and a few system tools to manage its own service.</li>
+<li><strong>Deletes</strong> a worktree folder only through <code>git worktree remove</code> without <code>--force</code>, after a preview and your confirmation. It refuses the main checkout, locked or busy worktrees, unmerged branches and anything it cannot check. Your branches are left alone.</li>
+<li><strong>If it breaks, Git still works.</strong> The Git shim runs the real Git unchanged when it cannot do its job.</li>
+<li><strong>To undo it:</strong> <code>tadpole pause</code>, <code>tadpole release</code> and the uninstall steps in the <a href="https://github.com/dills122/tadpole/blob/main/docs/alpha.md#turn-it-all-off">alpha guide</a>. Your worktrees stay as ordinary files.</li>
+</ul>
+
+<h2>Is this the real Tadpole?</h2>
+<table>
+<thead><tr><th>Check</th><th>What it tells you</th></tr></thead>
+<tbody>
+<tr><td>Apple Developer ID signature and notarization</td><td>Signed by one Apple Developer account, unchanged since, and Apple's automated scan found no known malicious content. Notarization is not a review of the code.</td></tr>
+<tr><td><code>SHA256SUMS</code></td><td>The file you have is the file that was published.</td></tr>
+<tr><td>Software bill of materials</td><td>A list of the libraries inside the release.</td></tr>
+<tr><td>GitHub build attestation (planned)</td><td>This file was built by this repository's release workflow.</td></tr>
+</tbody>
+</table>
+<p>The commands are on the <a href="/download/">download page</a>.</p>
+
+<h2>What is not proven</h2>
+<ul>
+<li><strong>No third-party security audit.</strong> Nobody outside the project has reviewed the code.</li>
+<li><strong>Most of the code, tests and documents were written by AI coding agents</strong>, working under a written charter and the owner's direction, with tests and independent review. That is not a substitute for a human audit.</li>
+<li>It is an alpha for macOS on Apple silicon with APFS only. It was compared with plain Git on 3,926 command pairs with no blocking difference, but only Apple Git 2.50.1 and not interactive sessions or real network remotes.</li>
+<li>The build is not reproducible bit for bit.</li>
+</ul>
+<p>The full, dated version with sources and open issues is <a href="https://github.com/dills122/tadpole/blob/main/docs/trust.md">trust.md</a>. It is the page to trust if this one and it ever disagree.</p>
+
+<h2>Report a problem</h2>
+<p>Normal bugs go in a <a href="https://github.com/dills122/tadpole/issues">GitHub issue</a>. For a security problem, follow <a href="https://github.com/dills122/tadpole/blob/main/SECURITY.md">SECURITY.md</a>.</p>
+
+</main>
+<footer class="site">
+<div class="wrap">
+<p>Made by <strong>Shrimpworks</strong>. Maker: <span class="placeholder">[PLACEHOLDER: maker name, the owner supplies it later]</span></p>
+<p>Open source under the <a href="https://github.com/dills122/tadpole/blob/main/LICENSE">Apache License 2.0</a>. The Tadpole name and logo are not under that license. This site uses no cookies, no scripts and no analytics.</p>
+</div>
+</footer>
+</body>
+</html>

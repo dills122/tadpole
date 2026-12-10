@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tadpole: many Git worktrees on a Mac without a full copy in each</title>
+<meta name="description" content="Tadpole makes git worktree add cheap on disk. Early alpha for macOS on Apple silicon.">
+<link rel="icon" href="/assets/logo-light.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site">
+<div class="wrap">
+<a class="brand" href="/"><picture><source media="(prefers-color-scheme: dark)" srcset="/assets/logo-dark.svg"><img src="/assets/logo-light.svg" alt="" width="32" height="32"></picture> Tadpole</a>
+<nav aria-label="Main"><ul>
+<li><a href="/" aria-current="page">About</a></li>
+<li><a href="/download/">Download</a></li>
+<li><a href="/trust/">Trust and privacy</a></li>
+<li><a href="https://github.com/dills122/tadpole">GitHub</a></li>
+</ul></nav>
+</div>
+</header>
+<main id="main" class="wrap">
+
+<h1>Keep many Git worktrees open without paying for a full copy of your code in each one.</h1>
+<p class="lede">Tadpole is a small Mac tool that makes <code>git worktree add</code> cheap on disk. It is for developers who run many worktrees, above all people running several coding agents in parallel.</p>
+<p class="note"><strong>Early alpha.</strong> macOS 14 or later, Apple silicon, APFS only. It is young software that can delete a worktree folder, so read <a href="/trust/">what it does and what is not proven</a> before you use it on work you care about.</p>
+<p><a class="button" href="/download/">Download</a></p>
+
+<h2>The problem</h2>
+<p>Every extra worktree normally costs a full copy of your code on disk. That adds up fast when you keep many open, especially with several agents working at once.</p>
+
+<h2>What Tadpole does</h2>
+<p>Each tracked file in a new worktree is an <strong>APFS clone</strong> of the same file in a sibling worktree. A clone shares disk blocks with the original until you edit it, so a file only takes new space once it changes.</p>
+<ul>
+<li><strong>Git stays in charge.</strong> Git owns worktrees, branches, history and the index. Tadpole checks every file against the Git object it must equal. Anything it cannot reproduce exactly goes to plain Git.</li>
+<li><strong>Agents need no new instructions.</strong> They keep running plain <code>git worktree add</code>. Nothing is installed in your repository.</li>
+<li><strong>If it breaks, Git still works.</strong> One command, <code>tadpole pause</code>, sends the next worktree to plain Git. <code>tadpole release</code> lets go of a repository. Existing worktrees are ordinary files either way.</li>
+<li><strong>Cleanup is reviewed.</strong> A menu bar app shows space use and offers removal of finished worktrees only after a preview and your confirmation.</li>
+</ul>
+
+<h2>What it does not do</h2>
+<ul>
+<li>It saves disk space, not time. Creating a worktree takes a little longer than with plain Git.</li>
+<li>Dependency folders and build output are not shared yet, so how much you save depends on the project.</li>
+<li>It works only on macOS with APFS. There is no Linux or Windows version.</li>
+</ul>
+
+<h2>Look closer</h2>
+<ul>
+<li><a href="/download/">Download and check the file</a></li>
+<li><a href="/trust/">Trust and privacy: what it sends, writes and deletes</a></li>
+<li><a href="https://github.com/dills122/tadpole#readme">The README, with the full explanation and the measurements</a></li>
+<li><a href="https://github.com/dills122/tadpole">Source code on GitHub</a></li>
+</ul>
+
+</main>
+<footer class="site">
+<div class="wrap">
+<p>Made by <strong>Shrimpworks</strong>. Maker: <span class="placeholder">[PLACEHOLDER: maker name, the owner supplies it later]</span></p>
+<p>Open source under the <a href="https://github.com/dills122/tadpole/blob/main/LICENSE">Apache License 2.0</a>. The Tadpole name and logo are not under that license. This site uses no cookies, no scripts and no analytics.</p>
+</div>
+</footer>
+</body>
+</html>
