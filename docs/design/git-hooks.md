@@ -65,7 +65,7 @@ An emulation of the backend's Git steps (`worktree add --no-checkout`, `reset --
 | `pre-commit`, `post-merge`, `post-commit`, `pre-push`, `commit-msg`, others | 0 | 0 |
 | anything for `git worktree move` | n/a | 0 |
 
-So `post-checkout` is the only commonly used hook whose behaviour we change. `post-index-change` and `reference-transaction` are rarely used and differ in call count and directory; that is filed separately (section 9). The hidden directory name is the emulation's, not the product's layout, so the exact paths are [inferred] for the product.
+So `post-checkout` is the only commonly used hook whose behaviour we change. `post-index-change` and `reference-transaction` are rarely used and differ in call count and directory; that is filed separately (section 9), and the `post-index-change` difference is accepted and documented there (owner, 2026-12-09). The hidden directory name is the emulation's, not the product's layout, so the exact paths are [inferred] for the product.
 
 Also [measured, probe H]: a failing hook (exit 7) in plain Git: `git worktree add -b` **exits 7**, the directory exists with the tracked files, the worktree is registered, the branch exists, `HEAD` is right, `git status` is clean. Git does not roll anything back.
 
@@ -138,5 +138,5 @@ Not covered: Linux; real husky, lefthook and git-lfs binaries; a product run of 
 
 ## 9. Filed separately
 
-- [#293](https://github.com/dills122/tadpole/issues/293): the clone path calls `post-index-change` twice and with the hidden directory as cwd, and `reference-transaction` observers see the hidden path; low priority, no known tool depends on it.
+- [#293](https://github.com/dills122/tadpole/issues/293): the clone path calls `post-index-change` twice and with the hidden directory as cwd, and `reference-transaction` observers see the hidden path; low priority, no known tool depends on it. **Accepted, documented (owner, 2026-12-09, answer 18 "accept and document"; [brief](../brief.md#2026-12-09-and-2026-12-10-owner-answers)):** the clone path runs `post-index-change` twice (arguments `1 0`, then `0 1`) with the hidden directory as its working directory, where plain Git runs it once in the new worktree; this is a known difference, not a bug to fix before the first release. The row in section 4 is the measurement [measured, probe 1]; the exact paths are [inferred] for the product. Who is affected: only a tool that installs a `post-index-change` hook and counts or orders its calls; no known tool does.
 - [#294](https://github.com/dills122/tadpole/issues/294): the eligibility scan reads a relative `core.hooksPath` in every registered worktree and over-delegates when only another worktree holds the hook; rule step 1 removes this once the invoking directory is passed in.

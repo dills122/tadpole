@@ -11,7 +11,7 @@
 
 ## 2. Concurrency
 
-- **At most 6 workers run at the same time**, counting Track V workers. The backlog's wave plan uses 5 main slots plus 1 flex slot.
+- **At most 6 workers may run at the same time** (the hard ceiling), counting Track V workers. **The practical number is 4 to 5** (changed 2026-12-10 from the owner's rules of 2026-12-09 on review and CI load: every merge starts a macOS run on `main`, and review and merge, not workers, are the bottleneck; see the [brief](brief.md#2026-12-09-and-2026-12-10-owner-answers)). The orchestrator plans for 4 to 5 and uses the sixth slot only for a short, independent item. *(Superseded: "at most 6 workers" as the working number, and the backlog's wave plan of 5 main slots plus 1 flex slot; kept as the ceiling.)*
 - There is no heartbeat. The orchestrator acts when a worker reports, when CI changes, or when the owner writes. A worker that has nothing to report does not ping.
 
 ## 3. Spawn rules
@@ -34,6 +34,8 @@ The orchestrator merges a PR **only when all of these hold**; it records each ch
 4. **No frozen file is touched**: `crates/core/src/backend.rs`, `crates/core/src/types.rs`, `api/schema.json`, `api/golden/*`, and any file the owner names frozen at a later gate. **Frozen contracts change only at a gate, through a change request the owner approves.** The one planned change is D3c at Gate 1 (backlog v2). Decision 6 says only that the change happens at Gate 1; it does not name the types. **The owner approves the exact types in writing before D3c starts**; the orchestrator never writes the types and treats decision 6 as sufficient. With that written approval, W4 is an approved gate window for this one change, and merging D3c is allowed in it. A D3c PR whose types differ from the approved ones is not mergeable.
 5. For items with numbers: the evidence file and raw data are in the diff (section 7).
 6. The PR is not paused by a gate (section 1) and no hard stop (section 6) is open. The one exception is the self-mend fix PR, which merges while hard stop 1 is open (section 6, self-mend exception).
+
+7. **HIGH RISK pull requests get two independent reviews (owner rule, 2026-12-09, restated 2026-12-10).** A PR whose body says HIGH RISK needs the native review to approve the exact head, **and** a second independent review by the other model family (Claude Code with `claude-opus-5-5`, or Codex with `gpt-6.1-sol` at high effort, whichever the first reviewer was not), run after the native approval and on the same head. The worker reads the second review's comments and fixes what it finds before it reports done. Both reviews are internal: neither is a GitHub approval, and neither replaces the gate reviews of section 5. No Grok model or harness is ever used for a review, an implementation or a fallback.
 
 Workers never merge. The orchestrator never merges its own edits; documentation-only orchestrator edits go through the same PR and review path. Merging does not authorize the next gate: gates need the owner.
 
