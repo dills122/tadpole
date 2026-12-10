@@ -43,6 +43,7 @@ fn full_manifest() -> Manifest {
     m.path_line = Some(PathLine {
         file: "/h/.zprofile".into(),
         line: "export PATH=\"$HOME/x:$PATH\" # added by Tadpole".into(),
+        created: true,
     });
     m.agents.push(AgentEntry {
         label: "io.github.dills122.tadpole.service".into(),
@@ -3265,4 +3266,330 @@ fn keep_app_changes_nothing_when_there_is_no_upgrade() {
     assert!(out.text.contains("Nothing to do"), "{}", out.text);
     assert!(!s.home.path().join(".tadpole/previous").exists());
     assert!(host.calls.borrow().is_empty(), "{:?}", host.calls.borrow());
+}
+
+// ---- audit C, 2026-12-09: durable placement, the PATH line, a half-installed agent --------------
+
+/// The rename onto a target ending in `suffix`, with the temporary name it came from.
+fn rename_onto<'e>(events: &'e [String], suffix: &str) -> (usize, &'e str, &'e str) {
+    events
+        .iter()
+        .enumerate()
+        .find_map(|(i, e)| {
+            let (tmp, target) = e.strip_prefix("rename ")?.split_once(" -> ")?;
+            target.ends_with(suffix).then_some((i, tmp, target))
+        })
+        .unwrap_or_else(|| panic!("no rename onto {suffix}: {events:#?}"))
+}
+
+/// The temporary file was flushed just before the rename, and the folder just after it.
+fn assert_placed_durably(events: &[String], suffix: &str) {
+    let (i, tmp, target) = rename_onto(events, suffix);
+    assert!(
+        i > 0 && events[i - 1] == format!("sync {tmp}"),
+        "{suffix}: the file is not flushed before the rename: {events:#?}"
+    );
+    let dir = Path::new(target).parent().unwrap().display().to_string();
+    assert_eq!(
+        events.get(i + 1).map(String::as_str),
+        Some(format!("sync dir {dir}").as_str()),
+        "{suffix}: the folder is not flushed after the rename: {events:#?}"
+    );
+}
+
+#[test]
+fn the_programs_the_shim_and_its_config_reach_the_disk_before_their_names_do() {
+    // #515: a power loss must not leave an empty `git` (or program) under the real name.
+    let s = scratch();
+    let host = Fake::good();
+    let mut c = ctx(&s, &host);
+    crate::durable::take_events();
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    let events = crate::durable::take_events();
+    for suffix in [
+        "/.tadpole/bin/tadpole",
+        "/.tadpole/bin/tadpoled",
+        "/.tadpole/shimbin/git",
+        "/.tadpole/shimbin/git-shim.conf",
+    ] {
+        assert_placed_durably(&events, suffix);
+    }
+}
+
+#[test]
+fn the_path_line_is_not_added_while_the_placed_shim_is_not_what_setup_recorded() {
+    // #515: the line puts `~/.tadpole/shimbin` first on PATH, so it goes in only over a shim
+    // that reads back as the one setup placed. An empty or missing `git` there would make every
+    // `git` command a silent no-op (empty file) or "command not found".
+    for damage in ["empty", "missing"] {
+        let s = scratch();
+        let host = Fake::good();
+        std::fs::write(s.home.path().join(".zprofile"), "# mine\n").unwrap();
+        let mut c = ctx(&s, &host);
+        assert_eq!(setup_run(&mut c, yes()).code, exit::OK);
+        let shim = s.home.path().join(".tadpole/shimbin/git");
+        if damage == "empty" {
+            std::fs::write(&shim, b"").unwrap();
+        } else {
+            std::fs::remove_file(&shim).unwrap();
+        }
+        let mut c = with_shell(&s, &host, "zsh");
+        c.manifest = Manifest::load(&s.home.path().join(".tadpole/install.json"))
+            .unwrap()
+            .unwrap();
+        c.flags.add_path_line = true;
+        let p = path_line::PathLine
+            .apply(&mut c)
+            .expect_err("a broken shim must not be put on PATH");
+        assert!(p.what.contains("shim"), "{damage}: {}", p.what);
+        assert_eq!(
+            std::fs::read_to_string(s.home.path().join(".zprofile")).unwrap(),
+            "# mine\n",
+            "{damage}: the shell file is untouched"
+        );
+        assert!(c.manifest.path_line.is_none(), "{damage}");
+    }
+}
+
+#[test]
+fn for_bash_the_line_goes_into_the_startup_file_bash_already_reads() {
+    // #516: a bash login shell reads only the first of these that exists; creating
+    // `.bash_profile` would hide the user's `.bash_login` or `.profile`.
+    for (present, expected) in [
+        (&[".profile"][..], ".profile"),
+        (&[".bash_login"][..], ".bash_login"),
+        (&[".bash_login", ".profile"][..], ".bash_login"),
+        (&[".bash_profile", ".profile"][..], ".bash_profile"),
+    ] {
+        let s = scratch();
+        let host = Fake::good();
+        for name in present {
+            std::fs::write(s.home.path().join(name), "export A=1\n").unwrap();
+        }
+        let mut c = with_shell(&s, &host, "bash");
+        c.flags.add_path_line = true;
+        let out = setup_run(&mut c, yes());
+        assert_eq!(
+            status_of(&out, "path-line"),
+            "done",
+            "{present:?}: {}",
+            out.text
+        );
+        if !present.contains(&".bash_profile") {
+            assert!(
+                !s.home.path().join(".bash_profile").exists(),
+                "{present:?}: .bash_profile must not be created"
+            );
+        }
+        let text = std::fs::read_to_string(s.home.path().join(expected)).unwrap();
+        assert!(
+            text.starts_with("export A=1\n") && text.contains("# added by Tadpole"),
+            "{present:?}: {text}"
+        );
+        let rec = Manifest::load(&s.home.path().join(".tadpole/install.json"))
+            .unwrap()
+            .unwrap()
+            .path_line
+            .unwrap();
+        assert!(rec.file.ends_with(&format!("/{expected}")), "{}", rec.file);
+    }
+}
+
+#[test]
+fn a_shell_file_that_is_not_utf8_gets_the_line_once_recorded_and_removed_again() {
+    // #517: one Latin-1 byte must not make the line invisible to setup and uninstall.
+    let s = scratch();
+    let host = Fake::good();
+    let file = s.home.path().join(".zprofile");
+    let original: &[u8] = b"# caf\xe9\nexport A=1\n";
+    std::fs::write(&file, original).unwrap();
+    for run_no in 1..=2 {
+        let mut c = with_shell(&s, &host, "zsh");
+        c.flags.add_path_line = true;
+        let out = setup_run(&mut c, yes());
+        assert_eq!(out.code, exit::OK, "run {run_no}: {}", out.text);
+        let want = if run_no == 1 { "done" } else { "already_done" };
+        assert_eq!(
+            status_of(&out, "path-line"),
+            want,
+            "run {run_no}: {}",
+            out.text
+        );
+        let bytes = std::fs::read(&file).unwrap();
+        assert_eq!(
+            bytes
+                .windows(b"# added by Tadpole".len())
+                .filter(|w| w == b"# added by Tadpole")
+                .count(),
+            1,
+            "run {run_no}: the line is in the file once"
+        );
+        let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
+            .unwrap()
+            .unwrap();
+        assert!(m.path_line.is_some(), "run {run_no}: the line is recorded");
+    }
+    let mut c = with_shell(&s, &host, "zsh");
+    c.manifest = Manifest::load(&s.home.path().join(".tadpole/install.json"))
+        .unwrap()
+        .unwrap();
+    let msg = path_line::PathLine.undo(&mut c).unwrap();
+    assert!(msg.contains("removed"), "{msg}");
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+}
+
+#[test]
+fn removing_the_line_reaches_the_disk_in_order_and_keeps_the_file_mode() {
+    // #519: the user's own startup file is rewritten through a flushed temporary file and a
+    // flushed folder, and keeps its permissions.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(".zprofile");
+    let line = path_line::Shell::Zsh.line();
+    std::fs::write(&file, format!("# mine\n{line}\nalias g=git\n")).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    crate::durable::take_events();
+    assert_eq!(
+        path_line::remove_line(&file, line, false).unwrap(),
+        path_line::Removal::Removed
+    );
+    assert_placed_durably(&crate::durable::take_events(), "/.zprofile");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "# mine\nalias g=git\n"
+    );
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+}
+
+/// A Purger for uninstall runs that enrol nothing.
+struct NoPurge;
+
+impl crate::uninstall::Purger for NoPurge {
+    fn release_purge(&self, repo: &Path) -> Result<(), String> {
+        panic!(
+            "nothing was enrolled, yet asked to purge {}",
+            repo.display()
+        )
+    }
+}
+
+#[test]
+fn a_service_agent_whose_load_failed_is_still_removed_by_uninstall() {
+    // #518: the agent file is written, then `launchctl bootstrap` fails; the step fails and is
+    // not recorded. Uninstall must still remove the agent, because it deletes the program the
+    // agent runs (launchd would otherwise try it at every login).
+    use crate::launchd::testing::{env_in, FakeHost};
+    use crate::launchd::SERVICE_LABEL;
+    // A short home: the service socket path has a length limit.
+    let home = tempfile::Builder::new()
+        .prefix("t")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let s = Scratch {
+        home,
+        bin: tempfile::tempdir().unwrap(),
+        src: tempfile::tempdir().unwrap(),
+    };
+    executable(&s.bin.path().join("git"), "#!/bin/sh\n# the real git\n");
+    for (name, body) in [
+        ("tadpole", "#!/bin/sh\n# tadpole\n"),
+        ("tadpoled", "#!/bin/sh\n# tadpoled\n"),
+        ("tadpole-git-shim", "#!/bin/sh\n# the shim\n"),
+    ] {
+        executable(&s.src.path().join(name), body);
+    }
+    let launchd = FakeHost::default();
+    *launchd.fail_bootstrap.borrow_mut() = Some("Bootstrap failed: 5: Input/output error".into());
+    let env = env_in(s.home.path(), &launchd);
+    let services = RealServices { env: &env };
+    let host = Fake::good();
+    let mut c = ctx(&s, &host);
+    c.services = &services;
+    c.flags.login_service = true;
+    let out = setup_run(&mut c, yes());
+    assert_eq!(status_of(&out, "service-login"), "failed", "{}", out.text);
+    let plist = env.plist_path(SERVICE_LABEL).unwrap();
+    assert!(
+        plist.exists(),
+        "the agent file was written before the load failed"
+    );
+    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
+        .unwrap()
+        .unwrap();
+    assert!(m.agents.is_empty(), "the failed step is not recorded");
+
+    let uenv = crate::uninstall::Env {
+        home: s.home.path().to_path_buf(),
+        services: &services,
+        purger: &NoPurge,
+    };
+    let out = crate::uninstall::run(
+        &uenv,
+        crate::uninstall::Options {
+            yes: true,
+            ..Default::default()
+        },
+        false,
+        &mut no_questions(),
+    )
+    .unwrap();
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert!(!plist.exists(), "the agent is gone: {}", out.text);
+    assert!(!s.home.path().join(".tadpole").exists(), "{}", out.text);
+}
+
+#[test]
+fn a_shell_file_setup_created_goes_with_the_line_only_while_nothing_else_is_in_it() {
+    // #516: exact undo. A file setup created for the line is removed with it; a file the user
+    // has since written to, or a file that was already there, is kept.
+    for (before, user_adds, file_stays) in [
+        (None, "", false),
+        (None, "alias g=git\n", true),
+        (Some(""), "", true),
+    ] {
+        let s = scratch();
+        let host = Fake::good();
+        let file = s.home.path().join(".bash_profile");
+        if let Some(text) = before {
+            std::fs::write(&file, text).unwrap();
+        }
+        let mut c = with_shell(&s, &host, "bash");
+        c.flags.add_path_line = true;
+        assert_eq!(status_of(&setup_run(&mut c, yes()), "path-line"), "done");
+        let rec = c.manifest.path_line.clone().unwrap();
+        assert_eq!(rec.created, before.is_none(), "{before:?}");
+        let on_disk = Manifest::load(&s.home.path().join(".tadpole/install.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(on_disk.path_line, Some(rec), "the flag is in the record");
+        if !user_adds.is_empty() {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&file)
+                .unwrap();
+            std::io::Write::write_all(&mut f, user_adds.as_bytes()).unwrap();
+        }
+        let msg = path_line::PathLine.undo(&mut c).unwrap();
+        assert!(msg.contains("removed"), "{msg}");
+        assert_eq!(file.exists(), file_stays, "{before:?} {user_adds:?}: {msg}");
+        if file_stays {
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), user_adds);
+        }
+        assert!(c.manifest.path_line.is_none());
+    }
+}
+
+#[test]
+fn a_manifest_written_before_the_created_flag_reads_as_not_created() {
+    // Older records have no `created`: never treat that as "setup made the file".
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("install.json");
+    let mut doc = full_manifest().to_json();
+    doc["path_line"].as_object_mut().unwrap().remove("created");
+    std::fs::write(&path, doc.to_string()).unwrap();
+    let m = Manifest::load(&path).unwrap().unwrap();
+    assert!(!m.path_line.unwrap().created);
 }

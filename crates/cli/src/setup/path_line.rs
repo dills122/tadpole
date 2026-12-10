@@ -9,6 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::manifest::PathLine as Recorded;
+use super::steps_files;
 use super::{Check, Consent, Ctx, Problem, Step};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,10 +30,18 @@ impl Shell {
     }
 
     /// The startup file for login shells (decision 2 of the install design: zsh `.zprofile`).
+    /// For bash, the one bash already reads: a bash login shell reads only the first of
+    /// `.bash_profile`, `.bash_login` and `.profile` that exists, so creating `.bash_profile`
+    /// next to a user's `.profile` would hide all of it (#516). `.bash_profile` is created only
+    /// when none of the three exists.
     pub fn file(self, home: &Path) -> PathBuf {
         match self {
             Shell::Zsh => home.join(".zprofile"),
-            Shell::Bash => home.join(".bash_profile"),
+            Shell::Bash => [".bash_profile", ".bash_login", ".profile"]
+                .iter()
+                .map(|n| home.join(n))
+                .find(|p| fs::symlink_metadata(p).is_ok())
+                .unwrap_or_else(|| home.join(".bash_profile")),
             Shell::Fish => home.join(".config/fish/config.fish"),
         }
     }
@@ -63,10 +72,18 @@ fn detect(ctx: &Ctx<'_>) -> Result<Shell, String> {
     Shell::from_name(&name).ok_or(name)
 }
 
-/// Does `file` hold `line` as a whole line?
+/// The lines of `bytes` as `str::lines` splits them (on `\n`, a final `\r` dropped), but on
+/// bytes: a shell file is not always UTF-8, and one Latin-1 byte must not hide the line (#517).
+fn lines_of(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    bytes
+        .split(|b| *b == b'\n')
+        .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
+}
+
+/// Does `file` hold `line` as a whole line? Whatever the file's encoding.
 fn has_line(file: &Path, line: &str) -> bool {
-    fs::read_to_string(file)
-        .map(|t| t.lines().any(|l| l == line))
+    fs::read(file)
+        .map(|t| lines_of(&t).any(|l| l == line.as_bytes()))
         .unwrap_or(false)
 }
 
@@ -92,25 +109,43 @@ pub fn append_line(file: &Path, line: &str) -> std::io::Result<()> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Removal {
     Removed,
+    /// The line was removed, and the file with it: setup had created the file for the line,
+    /// and nothing else is in it (#516).
+    RemovedFile,
     /// The line is not in the file (the user changed or removed it): the file is left alone.
     NotFound,
 }
 
-/// Remove `line`, and nothing else, from `file`.
-pub fn remove_line(file: &Path, line: &str) -> Result<Removal, String> {
-    let text = match fs::read_to_string(file) {
-        Ok(t) => t,
+/// Remove `line`, and nothing else, from `file`. When setup `created` the file and nothing is
+/// left in it without the line, the file goes too, so a created `~/.bash_profile` does not go
+/// on hiding `~/.profile` after uninstall (#516). Works on bytes, whatever the encoding (#517).
+pub fn remove_line(file: &Path, line: &str, created: bool) -> Result<Removal, String> {
+    let bytes = match fs::read(file) {
+        Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Removal::NotFound),
         Err(e) => return Err(format!("Cannot read {}: {e}.", file.display())),
     };
-    if !text.lines().any(|l| l == line) {
+    if !lines_of(&bytes).any(|l| l == line.as_bytes()) {
         return Ok(Removal::NotFound);
     }
-    let kept: String = text
-        .split_inclusive('\n')
-        .filter(|piece| piece.trim_end_matches('\n') != line)
+    let kept: Vec<u8> = bytes
+        .split_inclusive(|b| *b == b'\n')
+        .filter(|piece| piece.strip_suffix(b"\n").unwrap_or(piece) != line.as_bytes())
+        .flatten()
+        .copied()
         .collect();
-    // Write next to the real file (through a link) and rename, keeping its mode.
+    let is_plain_file = fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_file());
+    if created && kept.is_empty() && is_plain_file {
+        fs::remove_file(file).map_err(|e| format!("Cannot remove {}: {e}.", file.display()))?;
+        if let Some(dir) = file.parent() {
+            // The removal itself reaches the disk (best effort: the line is already gone).
+            let _ = fs::File::open(dir).and_then(|d| d.sync_all());
+        }
+        return Ok(Removal::RemovedFile);
+    }
+    // Write next to the real file (through a link), flushed to disk, and rename it over the
+    // file, keeping its mode; then flush the folder (#519: a power loss must not leave the
+    // user's startup file empty or half written).
     let real = file
         .canonicalize()
         .map_err(|e| format!("Cannot resolve {}: {e}.", file.display()))?;
@@ -118,14 +153,40 @@ pub fn remove_line(file: &Path, line: &str) -> Result<Removal, String> {
         .map(|m| m.permissions().mode())
         .unwrap_or(0o644);
     let tmp = real.with_extension(format!("tadpole-tmp-{}", std::process::id()));
-    let result = fs::write(&tmp, kept)
-        .and_then(|()| fs::set_permissions(&tmp, fs::Permissions::from_mode(mode & 0o7777)))
-        .and_then(|()| fs::rename(&tmp, &real));
+    let result = crate::durable::write_synced(&tmp, &kept, mode & 0o7777)
+        .and_then(|()| crate::durable::rename_synced(&tmp, &real));
     if let Err(e) = result {
         let _ = fs::remove_file(&tmp);
         return Err(format!("Cannot update {}: {e}.", real.display()));
     }
     Ok(Removal::Removed)
+}
+
+/// The line puts `~/.tadpole/shimbin` first on PATH, so it goes in only over a shim that reads
+/// back as the one setup placed and recorded: a non-empty, executable regular file with the
+/// recorded checksum (#515). An empty `git` there would run as an empty shell script, so every
+/// `git` command would exit 0 and do nothing; a missing one would leave Git to the next folder
+/// on PATH without the user knowing why Tadpole does nothing.
+fn shim_in_place(ctx: &Ctx<'_>) -> Result<(), Problem> {
+    let Some(shim) = ctx.install_dir().map(|d| d.join("shimbin/git")) else {
+        return Err(Problem {
+            what: "HOME is not set.".into(),
+            fix: "Run setup from a normal terminal window.".into(),
+        });
+    };
+    let file_ok = fs::symlink_metadata(&shim)
+        .is_ok_and(|m| m.is_file() && m.len() > 0 && m.permissions().mode() & 0o111 != 0);
+    let sha = steps_files::sha_of(&shim);
+    if file_ok && sha.is_some() && steps_files::recorded_sha(ctx, &shim) == sha.as_deref() {
+        return Ok(());
+    }
+    Err(Problem {
+        what: format!(
+            "The Git shim at {} is missing, empty or not the one setup placed, so the line that would put it first on PATH was not added.",
+            ctx.tilde(&shim)
+        ),
+        fix: "Run `tadpole setup` again: it puts the shim back before it adds the line.".into(),
+    })
 }
 
 pub struct PathLine;
@@ -217,9 +278,14 @@ impl Step for PathLine {
             fix: "Pass `--shell zsh`, `bash` or `fish`.".into(),
         })?;
         let line = shell.line();
+        // Did setup create the file for the line (#516)? A file that was already there, or a
+        // line only noted, is never "created", so uninstall never removes such a file.
+        let mut created = false;
         let wrote = if has_line(&file, line) {
             false
         } else {
+            shim_in_place(ctx)?;
+            created = fs::symlink_metadata(&file).is_err();
             append_line(&file, line).map_err(|e| Problem {
                 what: format!("Cannot write {}: {e}.", ctx.tilde(&file)),
                 fix: "Check the file's permissions, or add the line yourself.".into(),
@@ -229,6 +295,7 @@ impl Step for PathLine {
         ctx.manifest.path_line = Some(Recorded {
             file: file.display().to_string(),
             line: line.to_string(),
+            created,
         });
         Ok(if wrote {
             format!("added the line to {}", ctx.tilde(&file))
@@ -249,10 +316,17 @@ impl Step for PathLine {
         let Some(r) = ctx.manifest.path_line.clone() else {
             return Ok("setup added no line".into());
         };
-        match remove_line(Path::new(&r.file), &r.line) {
+        match remove_line(Path::new(&r.file), &r.line, r.created) {
             Ok(Removal::Removed) => {
                 ctx.manifest.path_line = None;
                 Ok(format!("removed the line from {}", ctx.tilde(Path::new(&r.file))))
+            }
+            Ok(Removal::RemovedFile) => {
+                ctx.manifest.path_line = None;
+                Ok(format!(
+                    "removed the line and {}, which setup had created for it and which held nothing else",
+                    ctx.tilde(Path::new(&r.file))
+                ))
             }
             Ok(Removal::NotFound) => Ok(format!(
                 "left {} alone: the line setup added is no longer in it exactly as written. If you want it gone, look for `# added by Tadpole` there.",

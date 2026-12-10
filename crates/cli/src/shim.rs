@@ -144,12 +144,13 @@ fn shim_source(given: Option<&str>) -> Result<PathBuf, CliError> {
     Ok(path)
 }
 
-/// Write `bytes` to `target` through a temporary file in the same directory.
+/// Write `bytes` to `target` through a temporary file in the same directory, flushed to disk
+/// before the rename, with the directory flushed after it (#515: a power loss must never leave
+/// an empty `git` first on PATH, which shells run as a no-op that exits 0).
 fn write_atomic(target: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     let tmp = target.with_extension(format!("tmp-{}", std::process::id()));
-    let result = fs::write(&tmp, bytes)
-        .and_then(|()| fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)))
-        .and_then(|()| fs::rename(&tmp, target));
+    let result = crate::durable::write_synced(&tmp, bytes, mode)
+        .and_then(|()| crate::durable::rename_synced(&tmp, target));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }

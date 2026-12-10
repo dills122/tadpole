@@ -154,7 +154,8 @@ or is a link (it is never overwritten).
   --dry-run          Print the steps and what each would do. Changes nothing.
   --yes              Answer the question with yes. Without a terminal and without --yes, nothing runs.
                      It never adds the PATH line or a login agent by itself; those need their own flag below.
-  --add-path-line    Add one line to ~/.zprofile (zsh), ~/.bash_profile (bash) or ~/.config/fish/config.fish (fish).
+  --add-path-line    Add one line to ~/.zprofile (zsh), ~/.config/fish/config.fish (fish) or, for bash, the first of
+                     ~/.bash_profile, ~/.bash_login and ~/.profile that exists (~/.bash_profile if none does).
                      `tadpole uninstall` removes exactly that line. Other shells: setup prints the line, edits nothing.
   --login-service    Make the service start at every login (launchd agent, runs ~/.tadpole/bin/tadpoled).
   --login-app        Open the app at every login (launchd agent, opens the recorded Tadpole.app).

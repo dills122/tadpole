@@ -107,7 +107,8 @@ pub(super) fn recorded_sha<'a>(ctx: &'a Ctx<'_>, path: &Path) -> Option<&'a str>
         .map(|f| f.sha256.as_str())
 }
 
-/// Copy `src` to `dst` through a temporary name next to it: write, read back, compare, rename.
+/// Copy `src` to `dst` through a temporary name next to it: write and flush to disk, read back,
+/// compare, rename, flush the folder (#515: a power loss never leaves an empty file under `dst`).
 pub(super) fn copy_checked(src: &Path, dst: &Path, mode: u32) -> Result<(), String> {
     let bytes = fs::read(src).map_err(|e| format!("Cannot read {}: {e}.", src.display()))?;
     let want = sha256::hex(&bytes);
@@ -116,16 +117,16 @@ pub(super) fn copy_checked(src: &Path, dst: &Path, mode: u32) -> Result<(), Stri
     let name = dst.file_name().unwrap_or_default().to_string_lossy();
     let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
     let result = (|| -> Result<(), String> {
-        fs::write(&tmp, &bytes).map_err(|e| format!("Cannot write {}: {e}.", tmp.display()))?;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))
-            .map_err(|e| format!("Cannot set the mode of {}: {e}.", tmp.display()))?;
+        crate::durable::write_synced(&tmp, &bytes, mode)
+            .map_err(|e| format!("Cannot write {}: {e}.", tmp.display()))?;
         if sha_of(&tmp).as_deref() != Some(want.as_str()) {
             return Err(format!(
                 "The copy of {} did not match the original (checksum differs).",
                 src.display()
             ));
         }
-        fs::rename(&tmp, dst).map_err(|e| format!("Cannot place {}: {e}.", dst.display()))
+        crate::durable::rename_synced(&tmp, dst)
+            .map_err(|e| format!("Cannot place {}: {e}.", dst.display()))
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);

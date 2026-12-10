@@ -290,3 +290,58 @@ fn setup_help_points_at_the_uninstall_command_that_now_exists() {
         help.stdout
     );
 }
+
+#[test]
+fn for_bash_setup_then_uninstall_never_leaves_a_startup_file_that_hides_another() {
+    // #516: a bash login shell reads only the first of ~/.bash_profile, ~/.bash_login and
+    // ~/.profile. Setup must not create ~/.bash_profile next to a ~/.profile, and a
+    // ~/.bash_profile it did create must not outlive uninstall.
+    for existing in [Some(".profile"), None] {
+        let home = tempfile::tempdir().unwrap();
+        let stubs = tempfile::tempdir().unwrap();
+        support::stand_in_programs(stubs.path());
+        if let Some(name) = existing {
+            std::fs::write(home.path().join(name), "export PATH=/opt/foo/bin:$PATH\n").unwrap();
+        }
+        let before = listing(home.path());
+        let run = |line: &[&str]| {
+            tadpole_with(
+                &home.path().join("none.sock"),
+                line,
+                Some(home.path()),
+                &[("HOME", home.path().as_os_str() as &OsStr)],
+                None,
+            )
+        };
+        let from = stubs.path().display().to_string();
+        let setup = run(&[
+            "setup",
+            "--from",
+            &from,
+            "--no-service",
+            "--yes",
+            "--add-path-line",
+            "--shell",
+            "bash",
+        ]);
+        assert_eq!(
+            setup.code, 0,
+            "{existing:?}: {}{}",
+            setup.stdout, setup.stderr
+        );
+        if let Some(name) = existing {
+            assert!(
+                !home.path().join(".bash_profile").exists(),
+                "{existing:?}: ~/.bash_profile would hide ~/{name}"
+            );
+        }
+        let gone = run(&["uninstall", "--yes"]);
+        assert_eq!(gone.code, 0, "{existing:?}: {}{}", gone.stdout, gone.stderr);
+        assert_eq!(
+            listing(home.path()),
+            before,
+            "{existing:?}: {}",
+            gone.stdout
+        );
+    }
+}

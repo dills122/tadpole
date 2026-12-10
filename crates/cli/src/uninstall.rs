@@ -184,14 +184,25 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
         });
     }
     if let Some(pl) = &m.path_line {
-        let (file, line) = (PathBuf::from(&pl.file), pl.line.clone());
+        let (file, line, created) = (PathBuf::from(&pl.file), pl.line.clone(), pl.created);
         out.push(Planned {
             id: "path-line",
-            plan: format!("remove the one line setup added to {} (only if it is still exactly that line)", tilde(&env.home, &file)),
-            run: Box::new(move |env, m| match path_line::remove_line(&file, &line)? {
+            plan: format!(
+                "remove the one line setup added to {} (only if it is still exactly that line){}",
+                tilde(&env.home, &file),
+                if created { ", and the file itself if setup created it and nothing else is in it" } else { "" }
+            ),
+            run: Box::new(move |env, m| match path_line::remove_line(&file, &line, created)? {
                 Removal::Removed => {
                     m.path_line = None;
                     Ok(Done::Removed(format!("removed the line from {}", tilde(&env.home, &file))))
+                }
+                Removal::RemovedFile => {
+                    m.path_line = None;
+                    Ok(Done::Removed(format!(
+                        "removed the line and {}, which setup had created for it and which held nothing else",
+                        tilde(&env.home, &file)
+                    )))
                 }
                 Removal::NotFound => {
                     m.path_line = None;
@@ -233,10 +244,15 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
             }),
         });
     }
-    if m.agents.iter().any(|a| a.label == SERVICE_LABEL) {
+    let service_recorded = m.agents.iter().any(|a| a.label == SERVICE_LABEL);
+    if service_recorded || service_agent_left_behind(env, m) {
         out.push(Planned {
             id: "service-login",
-            plan: "remove the service's launchd agent".into(),
+            plan: if service_recorded {
+                "remove the service's launchd agent".into()
+            } else {
+                "remove the service's launchd agent: it is not in the record (most likely launchd would not load it when setup ran), but it runs ~/.tadpole/bin/tadpoled, which this removes, so it could not work afterwards".into()
+            },
             run: Box::new(|env, m| {
                 env.services.uninstall_agent()?;
                 m.agents.retain(|a| a.label != SERVICE_LABEL);
@@ -315,6 +331,44 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
         }),
     });
     out
+}
+
+/// Is there a service agent setup wrote but could not record (#518)? `service install` writes
+/// the agent file first and then asks launchd to load it; when the load (or the check after
+/// it) fails, the setup step fails and is left out of the record, but the file stays, and
+/// launchd would try it at every login after uninstall deletes the program it runs.
+///
+/// Only an agent file that carries Tadpole's owner line (`read_ours`) and runs exactly the
+/// `~/.tadpole/bin/tadpoled` setup placed and recorded counts: uninstall removes that program,
+/// so the agent cannot work afterwards. Any other agent (another program, a file someone else
+/// wrote) is left alone, as before.
+fn service_agent_left_behind(env: &Env<'_>, m: &Manifest) -> bool {
+    let daemon = env.home.join(".tadpole/bin/tadpoled");
+    let key = daemon.display().to_string();
+    if !m.files.iter().any(|f| f.path == key) {
+        return false;
+    }
+    let plist = env
+        .home
+        .join("Library/LaunchAgents")
+        .join(format!("{SERVICE_LABEL}.plist"));
+    let Ok(Some(text)) = crate::launchd::read_ours(&plist) else {
+        return false;
+    };
+    let Some(program) = crate::launchd::program_arguments(&text).into_iter().next() else {
+        return false;
+    };
+    let program = PathBuf::from(program);
+    program == daemon || same_file(&program, &daemon)
+}
+
+/// The same file on disk (a path through `/tmp` and one through `/private/tmp`, say).
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+        _ => false,
+    }
 }
 
 fn purge_dirs(home: &Path) -> Vec<PathBuf> {
@@ -802,12 +856,82 @@ mod tests {
         m.path_line = Some(PathLine {
             file: rc.display().to_string(),
             line: line.into(),
+            created: false,
         });
         m.save(&home.path().join(".tadpole/install.json")).unwrap();
         go(home.path(), &Fake::default(), yes(), false, &mut |q| {
             panic!("asked: {q}")
         });
         assert_eq!(fs::read_to_string(&rc).unwrap(), "# mine\nalias g=git\n");
+    }
+
+    /// Write a service agent file at the known path, running `program`, carrying our owner line
+    /// or not.
+    fn agent_file(home: &Path, program: &Path, ours: bool) -> PathBuf {
+        let plist = home
+            .join("Library/LaunchAgents")
+            .join(format!("{SERVICE_LABEL}.plist"));
+        fs::create_dir_all(plist.parent().unwrap()).unwrap();
+        let mut text = crate::launchd::service_plist(
+            program,
+            Path::new("/s.sock"),
+            Path::new("/r.db"),
+            Path::new("/l.log"),
+        );
+        if !ours {
+            text = text.replace(crate::launchd::OWNER_MARK, "someone else's");
+        }
+        fs::write(&plist, text).unwrap();
+        plist
+    }
+
+    #[test]
+    fn a_service_agent_left_out_of_the_record_is_removed_only_when_it_runs_the_program_setup_placed(
+    ) {
+        // #518: setup writes the agent file before launchd loads it; a failed load leaves the
+        // file but no record. Uninstall removes it only when it is ours and runs exactly the
+        // ~/.tadpole/bin/tadpoled that setup placed (and that this uninstall deletes).
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path()); // no agents recorded
+        let daemon = home.path().join(".tadpole/bin/tadpoled");
+        agent_file(home.path(), &daemon, true);
+        let fake = Fake::default();
+        let out = go(home.path(), &fake, yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert_eq!(*fake.calls.borrow(), ["uninstall_agent"], "{}", out.text);
+
+        // Not ours, another program, or a program setup did not place: left alone.
+        for case in ["not ours", "another program", "not placed by setup"] {
+            let home = tempfile::tempdir().unwrap();
+            let mut m = placed(home.path());
+            let daemon = home.path().join(".tadpole/bin/tadpoled");
+            match case {
+                "not ours" => {
+                    agent_file(home.path(), &daemon, false);
+                }
+                "another program" => {
+                    agent_file(home.path(), Path::new("/opt/tadpole/tadpoled"), true);
+                }
+                _ => {
+                    agent_file(home.path(), &daemon, true);
+                    let key = daemon.display().to_string();
+                    m.files.retain(|f| f.path != key);
+                    m.save(&home.path().join(".tadpole/install.json")).unwrap();
+                }
+            }
+            let fake = Fake::default();
+            let out = go(home.path(), &fake, yes(), false, &mut |q| {
+                panic!("asked: {q}")
+            });
+            assert_eq!(out.code, exit::OK, "{case}: {}", out.text);
+            assert!(
+                fake.calls.borrow().is_empty(),
+                "{case}: {:?}",
+                fake.calls.borrow()
+            );
+        }
     }
 
     #[test]
