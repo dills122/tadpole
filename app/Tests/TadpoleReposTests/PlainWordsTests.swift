@@ -50,6 +50,25 @@ final class PlainWordsTests: XCTestCase {
         XCTAssertNil(counted.date)
     }
 
+    // Issue #526 F7: "Active now" is a present-tense claim. From a list that may be out of date it is
+    // worded as what Tadpole saw when it last looked (checklist 4.3).
+    func testActiveFromAListThatMayBeOldSaysAtLastLookNotNow() throws {
+        let old = PlainWords.lastActive(try activity("active"), now: now, current: false)
+        XCTAssertEqual(old.text, "Active at last look")
+        XCTAssertEqual(old.help, "Tadpole saw activity in this worktree when it last looked. This list may be out of date.")
+        XCTAssertEqual(PlainWords.lastActive(try activity("active"), now: now, current: true).text, "Active now")
+        let idle = PlainWords.lastActive(try activity("idle", days: 12), now: now, current: false)
+        XCTAssertEqual(idle.text, "12 days ago", "only the present-tense claim changes")
+    }
+
+    // Issue #526 F7: the age is worked out from the time it is drawn at, so a ticking view moves it on.
+    func testTheAgeMovesOnWithTheTimeItIsDrawnAt() throws {
+        let observed = ISO8601DateFormatter().string(from: now)
+        let a = try activity("idle", observed: observed)
+        XCTAssertEqual(PlainWords.lastActive(a, now: now).text, "Just now")
+        XCTAssertEqual(PlainWords.lastActive(a, now: now.addingTimeInterval(3 * 3600)).text, "3 hours ago")
+    }
+
     func testUnknownSaysWhyOnHoverAndNeverGuesses() throws {
         let u = PlainWords.lastActive(try activity("unknown"), now: now)
         XCTAssertEqual(u.text, "Unknown")

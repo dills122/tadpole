@@ -1,5 +1,6 @@
 import SwiftUI
 import TadpoleClient
+import TadpoleRepos
 import TadpoleUI
 
 /// The cleanup screen. Selecting and previewing delete nothing; only the confirm button
@@ -113,6 +114,8 @@ public struct CleanupListView: View {
     let onSelectGroup: (CleanupGroup) -> Void
     let onShowCurrent: (Bool) -> Void
     let onIdleDays: (Int) -> Void
+    /// The time the Last active words are worked out at; moved on each minute while the list is up.
+    @State private var now = Date()
 
     public init(
         presentation: CleanupPresentation, showCurrent: Bool = false, idleDays: Int? = nil, idleError: String? = nil, sort: CleanupSort = CleanupSort(),
@@ -151,13 +154,14 @@ public struct CleanupListView: View {
                                     .buttonStyle(.bordered).controlSize(.small)
                             }
                         }
-                        ForEach(g.rows) { CleanupRowView(row: $0, onToggle: onToggle) }
+                        ForEach(g.rows) { CleanupRowView(row: $0, now: now, onToggle: onToggle) }
                     }
                 }
             }
             Text(CleanupPresentation.estimateNotice).uiExplanation()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .task { await MinuteTick.run { now = $0 } }
     }
 
     /// Show current, and this repository's idle days. Both are views of the list: neither deletes anything.
@@ -237,6 +241,7 @@ struct CleanupHeaderRow: View {
 /// last active and state. A worktree that cannot be selected says why in words. The raw evidence is under Details.
 struct CleanupRowView: View {
     let row: CleanupPresentation.Row
+    var now = Date()
     let onToggle: (String) -> Void
     @State private var showsDetails = false
 
@@ -295,9 +300,11 @@ struct CleanupRowView: View {
             Text(row.sizeText).font(UIType.font(.body)).uiNumeric()
                 .foregroundStyle(row.sizeBytes == nil ? .secondary : .primary)
                 .frame(width: CleanupColumns.size, alignment: .trailing).help(row.sizeHelp)
-            Text(row.lastActiveText).font(UIType.font(.body)).uiWrapping()
-                .foregroundStyle(row.lastActiveText == "Unknown" ? .secondary : .primary)
-                .frame(width: CleanupColumns.lastActive, alignment: .leading).help(row.lastActiveHelp)
+            // Worded at the list's minute tick, so "Just now" does not stay on screen for hours (issue #526 F7).
+            let last = row.lastActive(now: now)
+            Text(last.text).font(UIType.font(.body)).uiWrapping()
+                .foregroundStyle(last.text == "Unknown" ? .secondary : .primary)
+                .frame(width: CleanupColumns.lastActive, alignment: .leading).help(last.help)
             StatusView(row.state).help(row.state.help ?? "").frame(width: CleanupColumns.state, alignment: .leading)
         }
     }

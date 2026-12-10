@@ -33,8 +33,17 @@ public enum PlainWords {
         return unit(days / 365, "year")
     }
 
-    public static func lastActive(_ a: Activity, now: Date = Date()) -> LastActive {
+    /// `now` is the time the cell is drawn at; a view that ticks passes its tick (issue #526 F7). `current` is
+    /// false for a list that may be out of date (kept from the last time, or a refresh failed): then "Active now",
+    /// a present-tense claim, becomes what Tadpole saw when it last looked (checklist 4.3).
+    public static func lastActive(_ a: Activity, now: Date = Date(), current: Bool = true) -> LastActive {
         if a.state == .active {
+            guard current else {
+                return LastActive(
+                    text: "Active at last look",
+                    help: "Tadpole saw activity in this worktree when it last looked. This list may be out of date.",
+                    date: a.lastObserved.flatMap(date))
+            }
             return LastActive(text: "Active now", help: "Tadpole sees recent activity in this worktree.", date: a.lastObserved.flatMap(date))
         }
         if let observed = a.lastObserved, let d = date(observed) {
@@ -102,5 +111,19 @@ public enum PlainWords {
         f.timeZone = TimeZone(identifier: "UTC")
         f.dateFormat = "yyyy-MM-dd HH:mm 'UTC'"
         return f.string(from: d)
+    }
+}
+
+/// One minute tick for a screen that shows relative times ("Just now", "3 days ago"). A screen keeps one `now`
+/// and runs this once from `.task`, so its cells are worded again each minute (issue #526 F7). One loop per
+/// screen, not a timer per cell: a timeline in every table cell made tables much slower to draw.
+public enum MinuteTick {
+    @MainActor
+    public static func run(_ update: @MainActor (Date) -> Void) async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(60))
+            if Task.isCancelled { return }
+            update(Date())
+        }
     }
 }

@@ -229,6 +229,7 @@ public final class CleanupModel {
             loadErrorDetails = RepoActionWording.developerDetails(error)
             // What is on screen may be old now; it is not kept for next time.
             listIsCurrent = false
+            rebuild()  // so the rows stop saying "Active now" (issue #526 F7)
         }
         await refreshIdleDays()
     }
@@ -386,7 +387,9 @@ public final class CleanupModel {
 
     private func rebuild() {
         presentation = candidates.map {
-            .make($0, selection: selection, showCurrent: showCurrent, sort: sort, measuring: polls < maxPolls, selectionOff: isFromLastTime)
+            .make(
+                $0, selection: selection, showCurrent: showCurrent, sort: sort, measuring: polls < maxPolls,
+                selectionOff: isFromLastTime, current: !isFromLastTime && loadError == nil)
         } ?? .empty
     }
 }

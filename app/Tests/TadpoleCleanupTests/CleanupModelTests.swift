@@ -487,6 +487,22 @@ final class CleanupCachedListTests: XCTestCase {
         XCTAssertNil(m.candidatesSnapshot, "a list that could not be refreshed is not kept for next time")
     }
 
+    // Issue #526 F7: rows say whether their activity is from a current list, so "Active now" is only
+    // said of a list the service has just answered.
+    func testRowsKnowWhetherTheirActivityIsFromACurrentList() async throws {
+        let p = try FakePerformer()
+        let m = CleanupModel(repoId: nil, performer: p)
+        m.seed(try await snapshot())
+        var rows: [CleanupPresentation.Row] { m.presentation.groups.flatMap(\.rows) }
+        XCTAssertFalse(rows.isEmpty)
+        XCTAssertTrue(rows.allSatisfy { !$0.activityIsCurrent }, "a seed is from the last time")
+        await m.refresh()
+        XCTAssertTrue(rows.allSatisfy(\.activityIsCurrent))
+        p.candidatesResult = .failure(ClientError.timeout)
+        await m.refresh()
+        XCTAssertTrue(rows.allSatisfy { !$0.activityIsCurrent }, "a failed refresh leaves a list that may be old")
+    }
+
     func testTheSnapshotIsOnlyAListTheServiceJustAnswered() async throws {
         let m = CleanupModel(repoId: nil, performer: try FakePerformer())
         XCTAssertNil(m.candidatesSnapshot, "nothing loaded")

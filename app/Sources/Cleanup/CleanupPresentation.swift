@@ -40,6 +40,14 @@ public struct CleanupPresentation: Equatable, Sendable {
         public let lastActiveText: String
         public let lastActiveHelp: String
         public let lastActiveDate: Date?
+        /// The service's activity facts, so the cell can word the age at the time it is drawn (issue #526 F7).
+        public let activity: Activity
+        /// False when the list may be out of date: then the row never says "Active now".
+        public let activityIsCurrent: Bool
+        /// The Last active words at `now`, for a view that ticks.
+        public func lastActive(now: Date) -> PlainWords.LastActive {
+            PlainWords.lastActive(activity, now: now, current: activityIsCurrent)
+        }
         /// Clean, Has changes or Can't tell: words and a symbol.
         public let state: StatusDescriptor
         /// One plain line: "Merged into main, clean, idle 21 days".
@@ -105,16 +113,17 @@ public struct CleanupPresentation: Equatable, Sendable {
         "Sizes here are estimates. The real amount freed is measured after removal and can differ."
 
     /// `measuring` is true while the app is still asking the service for sizes it has not measured yet.
+    /// `current` is false when the list may be out of date (a seed, or a failed refresh).
     public static func make(
         _ c: CandidatesResult, selection: Set<String>, showCurrent: Bool = false,
-        sort: CleanupSort = CleanupSort(), measuring: Bool = false, selectionOff: Bool = false
+        sort: CleanupSort = CleanupSort(), measuring: Bool = false, selectionOff: Bool = false, current: Bool = true
     ) -> CleanupPresentation {
         let order: [(CleanupGroup, String)] = [
             (.readyToRemove, "Ready to remove"), (.needsReview, "Needs review"), (.current, "Current"),
         ]
         let groups = order.compactMap { g, title -> Group? in
             if g == .current, !showCurrent { return nil }
-            let rows = ordered(c.candidates.filter { $0.worktree.cleanup.group == g }.map { row($0, selection, measuring, selectionOff) }, sort)
+            let rows = ordered(c.candidates.filter { $0.worktree.cleanup.group == g }.map { row($0, selection, measuring, selectionOff, current) }, sort)
             return rows.isEmpty ? nil : Group(group: g, title: title, rows: rows)
         }
         let total = c.combinedEstimateBytes > 0
@@ -164,11 +173,13 @@ public struct CleanupPresentation: Equatable, Sendable {
         }.map(\.element)
     }
 
-    private static func row(_ c: CleanupCandidate, _ selection: Set<String>, _ measuring: Bool, _ selectionOff: Bool) -> Row {
+    private static func row(
+        _ c: CleanupCandidate, _ selection: Set<String>, _ measuring: Bool, _ selectionOff: Bool, _ current: Bool
+    ) -> Row {
         let w = c.worktree
         let s = w.space
         let size = PlainWords.size(s, measuring: measuring)
-        let last = PlainWords.lastActive(w.activity)
+        let last = PlainWords.lastActive(w.activity, current: current)
         let folder = PlainWords.folderName(w.path)
         return Row(
             id: w.id,
@@ -178,6 +189,7 @@ public struct CleanupPresentation: Equatable, Sendable {
             branchText: w.branch ?? "detached \(w.head.prefix(7))",
             sizeText: size.text, sizeHelp: size.help, sizeBytes: size.bytes,
             lastActiveText: last.text, lastActiveHelp: last.help, lastActiveDate: last.date,
+            activity: w.activity, activityIsCurrent: current,
             state: StatusMapping.localChanges(w.localChanges.state),
             why: why(w),
             reasonsText: w.cleanup.reasons.map { reasonLabel($0, mergeTarget: w.merge.target) }.joined(separator: ", "),

@@ -85,6 +85,8 @@ public struct WorktreesTable: View {
     static func failedMessage(_ reason: String) -> String { "Could not load the worktrees: \(reason)" }
 
     @FocusState private var searchFocused: Bool
+    /// The time the Last active cells are worded at; moved on each minute while the table is up (issue #526 F7).
+    @State private var now = Date()
 
     /// The width of the inspector column. It sits beside the table, never over it (issue #480).
     static let inspectorWidth: CGFloat = 280
@@ -137,6 +139,7 @@ public struct WorktreesTable: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .task { await MinuteTick.run { now = $0 } }
         // Escape closes the inspector; the selection stays.
         .onExitCommand { if table.inspectorVisible { table.showsInspector = false } }
     }
@@ -211,7 +214,7 @@ public struct WorktreesTable: View {
                     }
                     .width(min: 72, ideal: 76)
                     TableColumn("Last active", sortUsing: WorktreeComparator(column: .lastActive)) { row in
-                        LastActiveCell(activity: row.activity).dimmed(row)
+                        LastActiveCell(activity: row.activity, now: now, current: loadError == nil).dimmed(row)
                     }
                     .width(min: 100, ideal: 104)
                     TableColumn("State", sortUsing: WorktreeComparator(column: .changes)) { row in
@@ -293,12 +296,16 @@ struct BranchCell: View {
     }
 }
 
-/// "3 days ago", with the date on hover; "Unknown" says why on hover.
+/// "3 days ago", with the date on hover; "Unknown" says why on hover. `now` is the table's minute tick, so
+/// "Just now" does not stay on screen for hours; `current` is false after a failed refresh, so the cell does
+/// not say "Active now" from a list that may be old (issue #526 F7).
 struct LastActiveCell: View {
     let activity: Activity
+    var now = Date()
+    var current = true
 
     var body: some View {
-        let w = PlainWords.lastActive(activity)
+        let w = PlainWords.lastActive(activity, now: now, current: current)
         Text(w.text)
             .font(UIType.font(.body))
             .foregroundStyle(w.text == "Unknown" ? .secondary : .primary)
