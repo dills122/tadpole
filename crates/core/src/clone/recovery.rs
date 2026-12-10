@@ -1210,6 +1210,7 @@ mod tests {
                 };
                 match when {
                     "inside" => b.set_step_hook(Box::new(move |s| at(s))),
+                    "point" => b.set_point_hook(Box::new(move |s| at(s))),
                     _ => b.set_done_hook(Box::new(move |s| at(s))),
                 }
                 let _ = b.create(&req, &CreateOptions::default());
@@ -2112,7 +2113,7 @@ mod tests {
                 let tag = format!("{} {point}", mode_word(mode));
                 let fx = Fx::new("s8-finish-body");
                 let ctx = Ctx::of(&fx);
-                kill_create(&ctx, "killed", point, "inside", mode);
+                kill_create(&ctx, "killed", point, "point", mode);
                 let b = ctx.backend(mode);
                 let op = last_op(&ctx, &b);
                 assert_eq!(ctx.records(), vec![op.to_string()], "{tag}: record kept");

@@ -216,12 +216,15 @@ pub struct CloneBackend {
     step_hook: std::sync::Mutex<Option<StepHook>>,
     #[cfg(test)]
     done_hook: std::sync::Mutex<Option<StepHook>>,
+    #[cfg(test)]
+    point_hook: std::sync::Mutex<Option<StepHook>>,
 }
 
 /// Test seams: `step_hook` is called with each step name right after its
-/// `Intent` is journaled, and with a few points inside a step (`registered`;
-/// `marked` and `closed` inside `finish`). `done_hook` is called right after a
-/// step's `Done`; for `finish`, once the whole step is over (record removed).
+/// `Intent` is journaled (and with `registered` inside `register`), `done_hook`
+/// right after its `Done` (for `finish`, once the whole step is over and the
+/// record is removed). `point_hook` is called at points inside `finish`:
+/// `marked` once the marker is durable, `closed` once `finish` is `Done`.
 #[cfg(test)]
 type StepHook = Box<dyn Fn(&str) + Send + Sync>;
 
@@ -236,6 +239,8 @@ impl CloneBackend {
             step_hook: std::sync::Mutex::new(None),
             #[cfg(test)]
             done_hook: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            point_hook: std::sync::Mutex::new(None),
         }
     }
 
@@ -304,6 +309,11 @@ impl CloneBackend {
     #[cfg(test)]
     pub(crate) fn set_done_hook(&self, hook: StepHook) {
         *self.done_hook.lock().unwrap() = Some(hook);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_point_hook(&self, hook: StepHook) {
+        *self.point_hook.lock().unwrap() = Some(hook);
     }
 
     /// Creates one worktree, or says plain Git must. See the module docs.
@@ -919,11 +929,11 @@ impl Cx<'_> {
         Ok(())
     }
 
-    /// Test seam: the step hook with a point inside a step's body.
+    /// Test seam: a point inside a step's body (see `point_hook`).
     #[cfg_attr(not(test), allow(unused_variables))]
     fn hook(&self, point: &str) {
         #[cfg(test)]
-        if let Some(h) = self.backend.step_hook.lock().unwrap().as_ref() {
+        if let Some(h) = self.backend.point_hook.lock().unwrap().as_ref() {
             h(point);
         }
     }
