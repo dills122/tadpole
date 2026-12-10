@@ -166,7 +166,7 @@ pub fn remove_line(file: &Path, line: &str, created: bool) -> Result<Removal, St
         .map(|m| m.permissions().mode())
         .unwrap_or(0o644);
     let tmp = real.with_extension(format!("tadpole-tmp-{}", std::process::id()));
-    let result = crate::durable::write_synced(&tmp, &kept, mode & 0o7777)
+    let result = crate::durable::write_synced(&tmp, rewritten(&kept, &bytes), mode & 0o7777)
         .and_then(|()| crate::durable::rename_synced(&tmp, &real));
     if let Err(e) = result {
         let _ = fs::remove_file(&tmp);
@@ -181,6 +181,24 @@ pub fn remove_line(file: &Path, line: &str, created: bool) -> Result<Removal, St
         ));
     }
     Ok(Removal::Removed)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test builds only: the rewrite in [`remove_line`] writes the file back unchanged, as a
+    /// rewrite that did not take would leave it, so its read-back is tested (audit G3).
+    pub(crate) static REWRITE_KEEPS_LINE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// The bytes [`remove_line`] writes: the file without the line, or, under the test seam, the
+/// file as it was. A real build always writes `kept`.
+fn rewritten<'a>(kept: &'a [u8], _original: &'a [u8]) -> &'a [u8] {
+    #[cfg(test)]
+    if REWRITE_KEEPS_LINE.with(std::cell::Cell::get) {
+        return _original;
+    }
+    kept
 }
 
 /// The line puts `~/.tadpole/shimbin` first on PATH, so it goes in only over a shim that reads

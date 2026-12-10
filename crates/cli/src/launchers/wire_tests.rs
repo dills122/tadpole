@@ -1492,3 +1492,30 @@ fn a_launcher_entry_from_a_newer_mechanism_stops_setup_and_undo_in_plain_words()
     assert_eq!(install_bytes(home.path()), before);
     assert!(!home.path().join(".zprofile").exists());
 }
+
+#[test]
+fn a_shim_changed_while_setup_asks_stops_it_with_nothing_written_g4() {
+    // Audit G4: the shim is checked again under the lock, after the question, before the
+    // record and the line are written (#515).
+    let home = set_up_home();
+    let fake = claude_desktop(home.path());
+    let before = install_bytes(home.path());
+    let shim = home.path().join(".tadpole/shimbin/git");
+    let opts = WireOptions {
+        add_path_line: true,
+        ..WireOptions::default()
+    };
+    let out = wire::setup(&wire(&fake), "claude_desktop", opts, true, &mut |_| {
+        fs::write(&shim, b"").unwrap();
+        Ok(true)
+    })
+    .unwrap();
+    assert_eq!(out.json["outcome"], "stopped", "{}", out.text);
+    assert!(
+        out.text.contains("no longer the one setup placed"),
+        "{}",
+        out.text
+    );
+    assert_eq!(install_bytes(home.path()), before);
+    assert!(!home.path().join(".zprofile").exists());
+}

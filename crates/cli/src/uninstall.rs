@@ -1668,4 +1668,29 @@ mod tests {
             assert_eq!(said, expect, "{other:?}: {}", out.text);
         }
     }
+
+    #[test]
+    fn a_line_still_there_after_the_rewrite_is_a_failure_and_its_record_is_kept_g3() {
+        // Audit G3: the read-back after the rewrite (#582) is what stops uninstall from saying
+        // "removed" and dropping the record of a line that is still in the file. The fault seam
+        // writes the file back unchanged, as a rewrite that did not take would leave it.
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        wired(home.path(), &["vscode"]);
+        let rc = home.path().join(".zprofile");
+        fs::write(&rc, format!("# mine\n{ZLINE}\n")).unwrap();
+        path_line::REWRITE_KEEPS_LINE.with(|c| c.set(true));
+        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        path_line::REWRITE_KEEPS_LINE.with(|c| c.set(false));
+        assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+        assert!(out.text.contains("still in"), "{}", out.text);
+        let m = Manifest::load(&home.path().join(".tadpole/install.json"))
+            .unwrap()
+            .unwrap();
+        assert!(m.path_line.is_some(), "{m:?}");
+        assert!(m.launchers.contains_key("vscode"), "{m:?}");
+        assert!(fs::read_to_string(&rc).unwrap().contains(ZLINE));
+    }
 }

@@ -934,6 +934,34 @@ fn a_taken_back_registration_whose_undone_line_failed_is_closed_once_by_recovery
     assert!(again.report.needs_attention.is_empty(), "{again:?}");
 }
 
+/// Audit G5: the lone `register` `Intent` is closed as rolled back only while no worktree
+/// carries this operation's marker. One that does was registered and marked, so it is not
+/// closed as "nothing built"; the journal is left as it is.
+#[test]
+fn a_lone_register_intent_whose_marker_is_on_a_worktree_is_not_closed_as_rolled_back() {
+    let fx = Fx::new("moved-lone-intent-marked");
+    let req = fx.branch("late", "late-branch");
+    let b = fx.backend_with(Publication::InPlace);
+    let opts = moving_start_point(&fx, &b);
+    journal::seam::fail_append(1, 0);
+    assert_eq!(
+        b.create(&req, &opts).unwrap(),
+        CreateOutcome::Delegate(DelegateReason::StartPointMoved)
+    );
+    let text = fx.journal_text();
+    let last = text.lines().last().unwrap().to_owned();
+    assert!(last.ends_with("\tregister\tintent"), "{text}");
+    let op = OpId::new(last.split('\t').next().unwrap());
+    // A worktree admin directory that carries the marker this operation writes.
+    let admin = fx.common_dir().join("worktrees/late");
+    fs::create_dir_all(&admin).unwrap();
+    fs::write(admin.join(super::MARKER), format!("op={op}\n")).unwrap();
+
+    let r = b.recover_repo(&req.repo).unwrap();
+    assert!(r.report.rolled_back.is_empty(), "{r:?}");
+    assert_eq!(fx.journal_text(), text, "the journal is left as it is");
+}
+
 /// #512 F8: when no other copy of a file can be mapped (here: unreadable), nothing proves
 /// its blocks are this view's alone. The file is unmeasurable, not private, and not counted
 /// as reclaimable.

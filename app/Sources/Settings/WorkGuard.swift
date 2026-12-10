@@ -78,6 +78,9 @@ public final class WorkGuard {
     /// A quit while a downloaded update waited for the person's answer (#546): the update was cancelled, the quit refused.
     nonisolated public static let updateCancelledForQuitSentence =
         "An update had downloaded and was waiting for your answer, and quitting would have installed it. Tadpole cancelled that update, so nothing was installed. Quit again to quit Tadpole. Check now offers the update again."
+    /// A quit while a chosen update waits for a result to be closed (audit G7): quitting would install it at once.
+    nonisolated public static let updateHeldQuitSentence =
+        "An update is waiting to install, and quitting now would install it at once. Close the result first: the update then installs and Tadpole opens again. After that you can quit."
     /// The one line shown while an update waits for the work and its outcome (#547).
     nonisolated public static let updateHeldNotice =
         "An update is waiting. It installs when Tadpole has finished and you have closed this result."
@@ -91,6 +94,9 @@ public enum QuitDecision {
             return update == .installing ? WorkGuard.updateWaitsForWorkSentence : WorkGuard.stillWorkingSentence
         }
         if update == .awaitingAnswer { return WorkGuard.updateCancelledForQuitSentence }
+        // Audit G7: the person chose to install, and it waits for a result to be closed. A quit now would install it at
+        // once, also the quit a Terminal `tadpole setup` or `--rollback` sends before it copies programs from this bundle.
+        if update == .heldForWork { return WorkGuard.updateHeldQuitSentence }
         return nil
     }
 }
