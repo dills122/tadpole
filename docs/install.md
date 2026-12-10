@@ -64,6 +64,8 @@ target/release/tadpole setup
 
 For the menu bar app, `scripts/make-app-bundle.sh` builds `~/.tadpole/Tadpole.app` (ad hoc signed: it runs on the Mac that built it). Then `target/release/tadpole setup --app ~/.tadpole/Tadpole.app` remembers it.
 
+**Working in Rust repositories?** Each worktree builds its own `target/` folder, which is usually most of its size. [Rust worktrees and build output](rust-build-output.md) has the measured cost and the options.
+
 ## 5. Run `tadpole setup`
 
 **Which `tadpole`?** Until the PATH line is in place and you have opened a new terminal, a bare `tadpole` is not found. In this guide `tadpole` means the copy you started setup with (`target/release/tadpole`, or `/Applications/Tadpole.app/Contents/Helpers/tadpole`) and, once setup has run, `~/.tadpole/bin/tadpole`. After the PATH line and a new terminal, plain `tadpole` works.
@@ -277,6 +279,18 @@ Then `tadpole uninstall` (it asks `Remove these? [y/N]`) ends with `Tadpole is u
 ## 10. Troubleshooting
 
 Quoted text is what the program prints. Rows marked [measured] were reproduced on a throwaway home; [inferred] rows are read from the code.
+
+**Help on the command line** (2026-12-10, [#197](https://github.com/dills122/tadpole/issues/197); [measured] on the built binary in a pseudo-terminal and piped). `tadpole --help` lists every command; on a real terminal at least 24 columns wide and 14 lines tall it opens with the small ASCII Tadpole mark (the owner chose ASCII only, so there is no colour and `NO_COLOR` changes nothing), and it prints the text alone when the output is piped, redirected, under `--json` or on a `dumb` terminal. `tadpole <command> --help` says what that command writes and refuses, and `status`, `cleanup` and `remove` show examples:
+
+```text
+$ tadpole cleanup --help
+tadpole cleanup [<repo>] [--dry-run | --apply [--yes]]
+...
+Examples:
+  tadpole cleanup                 See what is ready to go. Removes nothing.
+```
+
+A mistyped command names the close one, for example `Unknown command `cleaup`. Did you mean `cleanup`?` (exit 2, on stderr).
 
 | What you see | Why | What to do |
 |---|---|---|

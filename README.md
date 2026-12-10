@@ -96,6 +96,7 @@ More, with the safe-create flow, the full component diagram and the rules we hol
 | [First release](docs/first-release.md), [overview](docs/overview.md), [decisions](docs/brief.md) | What the first release includes; every owner decision, dated |
 | [Change requests](docs/change-requests/) | Proposed changes to frozen contracts, such as the [rename](docs/change-requests/r1-rename-to-tadpole.md) |
 | [Brand](docs/brand.md) and [naming](docs/naming.md) | Logo kit, the name decision |
+| [Rust worktrees and build output](docs/rust-build-output.md) | What a `target/` folder costs per worktree, what Tadpole does today (warns, does not share), and optional settings and tools, with measured numbers |
 | [Trust and provenance](docs/trust.md) | How to check a download, what Tadpole reads, writes, runs and deletes, and what is not proven (checked against the 0.1.0-alpha.1 release; wording awaits owner approval) |
 | [Contributing](CONTRIBUTING.md) and [security](SECURITY.md) | Build and test (`scripts/check.sh`), report a vulnerability |
 

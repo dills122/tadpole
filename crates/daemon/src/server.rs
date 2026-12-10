@@ -977,8 +977,9 @@ impl Server {
                     "app_default": app_days,
                     "repo_override": days_override,
                 },
-                // No merge target is detected yet (a later item), so none is in force
-                // unless the repository has an override.
+                // Only a repository override is reported here. When there is none, the
+                // classifier (item 4.3) detects Git's own default per look; that
+                // detected target is not part of this reply.
                 "merge_target": {
                     "effective": merge_override,
                     "app_default": Value::Null,

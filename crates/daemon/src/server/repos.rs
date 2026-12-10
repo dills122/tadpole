@@ -15,8 +15,8 @@
 //! `repos.list`: both answer from what is known (a first call waits about a second for the
 //! first looks, then shows rows as not looked at yet), refresh in the background one
 //! worktree or repository at a time, and announce changes with `events.worktreeChanged`.
-//! `diagnostics.status` reports `launchers` and `delegations` from the shim spool once
-//! the daemon reads it (`live.rs`); before that both are empty lists.
+//! `diagnostics.status` reports `launchers` and `delegations` from the shim spool, which
+//! the daemon's spool watcher reads every second (`live.rs`).
 //!
 //! **Marker ordering.** Pausing and removing write the `paused` marker first and change
 //! the registry second, so a failure between the two leaves the shim on plain Git (the
