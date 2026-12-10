@@ -52,6 +52,32 @@ final class LaunchersModelTests: XCTestCase {
         XCTAssertTrue(model.sheetChecked)
     }
 
+    /// A preview that shows the line as already there (another program relies on it) is not a yes to adding it.
+    func testTheLineFlagIsPassedOnlyWhenThePreviewShowedTheLineBeingAdded() async {
+        let alreadyThere = """
+        {"dry_run": true, "outcome": "would_change", "changed": false, "names": ["Claude (desktop)"],
+         "steps": [{"n": 1, "id": "path-line", "status": "already_done", "detail": "the PATH line is already in ~/.zprofile: no change to it"},
+                   {"n": 2, "id": "record", "status": "would_do", "detail": "record in ~/.tadpole/install.json that Claude (desktop) relies on that line"}],
+         "notes": [], "line": {"file": "~/.zprofile", "text": "x"}, "tail": "Nothing was changed."}
+        """
+        let runner = FakeRunner([
+            .success(SetupRunOutput(exitCode: 0, stdout: alreadyThere, stderr: "")), output("launchers-setup-skipped"),
+            output("launchers-list"),
+        ])
+        let model = LaunchersModel(runner: runner)
+        await model.begin(.setUp, id: "claude_desktop")
+        await model.confirm()
+        XCTAssertEqual(runner.calls[1], ["launchers", "setup", "claude_desktop", "--yes", "--json"])
+        XCTAssertFalse(runner.calls[1].contains("--add-path-line"))
+
+        // The line shown as added: the flag goes with it.
+        let shown = FakeRunner([output("launchers-setup-dryrun"), output("launchers-setup-done"), output("launchers-list")])
+        let other = LaunchersModel(runner: shown)
+        await other.begin(.setUp, id: "plain_terminal")
+        await other.confirm()
+        XCTAssertEqual(shown.calls[1], ["launchers", "setup", "plain_terminal", "--yes", "--add-path-line", "--json"])
+    }
+
     func testUndoPreviewsThenRunsUndoWithoutTheLineFlag() async {
         let runner = FakeRunner([output("launchers-undo-dryrun"), output("launchers-undo-done"), output("launchers-list")])
         let model = LaunchersModel(runner: runner)

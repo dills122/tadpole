@@ -56,11 +56,17 @@ public final class LaunchersModel {
         }
     }
 
-    /// The real run. `--add-path-line` is the person's yes to the line the sheet showed; `--yes` alone never adds it.
-    static func realArguments(_ kind: LauncherChangeKind, id: String) -> [String] {
+    /// The real run. `--add-path-line` is the person's yes to the line, so it is passed only when the preview they
+    /// confirmed showed the line being added (`path-line` would do). The dry run and the real run are two processes:
+    /// if the line went away in between, the run without the flag adds nothing and comes back `skipped`, and the sheet
+    /// says why. `--yes` alone never adds the line.
+    static func realArguments(_ kind: LauncherChangeKind, id: String, preview: LauncherChange) -> [String] {
         switch kind {
-        case .setUp: return ["launchers", "setup", id, "--yes", "--add-path-line", "--json"]
-        case .undo: return ["launchers", "undo", id, "--yes", "--json"]
+        case .setUp:
+            let showsLine = preview.steps.contains { $0.id == "path-line" && $0.status == .wouldDo }
+            return ["launchers", "setup", id, "--yes"] + (showsLine ? ["--add-path-line"] : []) + ["--json"]
+        case .undo:
+            return ["launchers", "undo", id, "--yes", "--json"]
         }
     }
 
@@ -93,9 +99,10 @@ public final class LaunchersModel {
 
     /// The confirm button: the real run, only over a dry run that said something would change.
     public func confirm() async {
-        guard let current = sheet, current.canConfirm else { return }
+        guard let current = sheet, current.canConfirm, case .preview(let preview) = current.phase else { return }
         sheet?.phase = .working
-        let answer = await ask(Self.realArguments(current.kind, id: current.id), as: LauncherChange.self)
+        let arguments = Self.realArguments(current.kind, id: current.id, preview: preview)
+        let answer = await ask(arguments, as: LauncherChange.self)
         switch answer {
         case .success(let change): sheet?.phase = .result(change)
         case .failure(let words): sheet?.phase = .problem(words.text)
