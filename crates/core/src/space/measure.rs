@@ -9,6 +9,9 @@
 //!   (an empty file is not one of them: it holds no bytes, #215 and #228)
 //!   (D3c's Unmeasurable slot). A volume that gives no extents at all therefore yields
 //!   `Measured` with every file unmeasurable and zero bytes: honest, not a measured zero.
+//!   Bytes the scan sees as private but no kernel clone signal could check (a volume
+//!   without the APFS clone attributes) are in `uncertain_bytes`, never in private or
+//!   reclaimable and never dropped (#508).
 //! - [`SpaceState::NotMeasured`]: nothing is known (the tree is missing, the budget was
 //!   exceeded, the scan failed). Never reported as zero bytes.
 //!
@@ -57,13 +60,27 @@ pub struct Measured {
     pub shared_bytes: u64,
     /// Bytes only this tree references (including blocks shared only between its own files).
     pub private_bytes: u64,
-    /// Bytes freed by removing this tree alone. A lower bound when
-    /// `unmeasurable_files > 0`.
+    /// Bytes freed by removing this tree alone, as far as the volume proves it. A
+    /// lower bound when `unmeasurable_files > 0` or `uncertain_bytes > 0`.
     pub reclaimable_bytes: u64,
+    /// Bytes only this tree references as far as the scan can see, but which no
+    /// kernel signal could check against copies outside the scan (the APFS clone
+    /// attributes were unavailable, as on a non-APFS volume). Removing the tree may
+    /// or may not free them, so they are in neither `private_bytes` nor
+    /// `reclaimable_bytes`, and never silently dropped (#508).
+    pub uncertain_bytes: u64,
     /// Files in none of the byte fields (compressed, sparse, unreadable, changed; not empty files).
     pub unmeasurable_files: u64,
     /// Upper bound on what those files occupy, for display only.
     pub unmeasurable_upper_bound_bytes: u64,
+}
+
+impl Measured {
+    /// `reclaimable_bytes` plus the bytes whose fate cannot be told: at most this
+    /// much is freed by removing the tree (`unmeasurable_files` aside).
+    pub fn reclaimable_upper_bound_bytes(&self) -> u64 {
+        self.reclaimable_bytes + self.uncertain_bytes
+    }
 }
 
 /// Why nothing is known about a tree.
@@ -87,6 +104,16 @@ pub enum SpaceState {
 /// is in the result. Trees on different volumes are scanned separately, since physical
 /// offsets of different devices cannot be compared.
 pub fn measure(trees: &[Tree], opts: &MeasureOptions) -> BTreeMap<String, SpaceState> {
+    measure_scan(trees, opts, true)
+}
+
+/// [`measure`], with the kernel clone signals switchable: tests turn them off to see
+/// what a volume without them reports.
+fn measure_scan(
+    trees: &[Tree],
+    opts: &MeasureOptions,
+    kernel_clone_signals: bool,
+) -> BTreeMap<String, SpaceState> {
     let mut out = BTreeMap::new();
     let mut groups: BTreeMap<u64, Vec<&Tree>> = BTreeMap::new();
     for t in trees {
@@ -115,6 +142,7 @@ pub fn measure(trees: &[Tree], opts: &MeasureOptions) -> BTreeMap<String, SpaceS
         let scan = ScanOptions {
             background_io: opts.background_io,
             max_files: Some(budget),
+            kernel_clone_signals,
             ..ScanOptions::default()
         };
         match Inventory::scan(&specs, &scan) {
@@ -141,6 +169,7 @@ pub fn measure(trees: &[Tree], opts: &MeasureOptions) -> BTreeMap<String, SpaceS
                             // references are this tree's own bytes too.
                             private_bytes: rep.private_bytes + rep.shared_within_bytes,
                             reclaimable_bytes: rep.reclaim_bytes(),
+                            uncertain_bytes: rep.uncertain_bytes,
                             unmeasurable_files: rep.unmeasurable_files.saturating_sub(empty) as u64,
                             unmeasurable_upper_bound_bytes: rep.unmeasurable_allocated_bytes,
                         }),
@@ -406,6 +435,45 @@ mod tests {
         assert_eq!(
             (m.private_bytes, m.shared_bytes, m.reclaimable_bytes),
             (0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn bytes_no_kernel_signal_can_vouch_for_are_uncertain_never_a_measured_zero() {
+        // #508: with the APFS clone attributes unavailable (a non-APFS volume, say),
+        // every sole-owner byte is "cannot tell". It must not vanish and read as a
+        // measured 0 reclaimable.
+        let scratch = tadpole_conformance::fixtures::ScratchDir::new("sp-uncertain").unwrap();
+        write_synced(&scratch.path().join("wt/real.bin"), &noise(64 * 1024, 21));
+        let trees = [tree("wt", &scratch.path().join("wt"))];
+        let opts = MeasureOptions::default();
+        let off = measured(&measure_scan(&trees, &opts, false), "wt");
+        assert!(off.uncertain_bytes > 0, "{off:?}");
+        assert_eq!(
+            (
+                off.private_bytes,
+                off.reclaimable_bytes,
+                off.unmeasurable_files
+            ),
+            (0, 0, 0),
+            "nothing is proven private: {off:?}"
+        );
+        assert_eq!(
+            off.reclaimable_upper_bound_bytes(),
+            off.uncertain_bytes,
+            "{off:?}"
+        );
+        // Every byte is in exactly one field: the same tree measured with the
+        // signals on accounts for the same bytes.
+        let on = measured(&measure(&trees, &opts), "wt");
+        assert_eq!(
+            on.private_bytes + on.shared_bytes + on.uncertain_bytes,
+            off.private_bytes + off.shared_bytes + off.uncertain_bytes,
+            "on {on:?} off {off:?}"
+        );
+        assert!(
+            on.reclaimable_upper_bound_bytes() >= on.reclaimable_bytes,
+            "{on:?}"
         );
     }
 

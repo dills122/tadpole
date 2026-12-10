@@ -509,6 +509,8 @@ mod tests {
             shared_bytes: 5,
             private_bytes: 7,
             reclaimable_bytes: 9,
+            // Not on the wire: the frozen schema has no field for it yet (#508).
+            uncertain_bytes: 0,
             unmeasurable_files: 2,
             unmeasurable_upper_bound_bytes: 4096,
         }));

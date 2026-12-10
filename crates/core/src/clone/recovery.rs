@@ -31,8 +31,8 @@
 //! | what the disk shows | action |
 //! |---|---|
 //! | nothing registered, nothing on disk, `register` never `Done` | **rolled back**: our scaffolding and the record go; `register` is `Undone` |
-//! | registered or `register Done`, but the tree is gone and its parent exists | **rolled back**: someone removed it outside the service; Git's registration is left for Git (never pruned here) |
-//! | the same, but the parent is gone too | **left pending**: an offline volume is never a deletion cue |
+//! | registered or `register Done`, but the tree is gone and its parent exists on the volume the record names | **rolled back**: someone removed it outside the service; Git's registration is left for Git (never pruned here) |
+//! | the same, but the parent is gone, is on another volume (a mount point left by an unmounted volume), or the record names no volume | **left pending**: an offline volume is never a deletion cue |
 //! | a directory at our name or hidden path that Git does not list | **reported** (`Unregistered`); nothing touched |
 //! | a hidden build moved but its links not yet repaired (`git worktree move` cut in half) | `git worktree repair`, then as below |
 //! | registered, tree present | **resume**, below |
@@ -86,12 +86,14 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use crate::backend::JournalReader;
 use crate::clone::backend::{
-    anchor_of, canon, exists, git_dir_of, is_enospc, run_git, RepoLock, RunError, RunOut, MARKER,
+    anchor_of, canon, existing_marker, exists, git_dir_of, is_enospc, run_git, RepoLock, RunError,
+    RunOut, MARKER,
 };
 use crate::clone::eligibility;
 use crate::clone::journal::{
@@ -610,9 +612,12 @@ fn create_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Acti
             return roll_back(rx, op, rec, steps, &hidden_tree);
         }
         // Registered or once registered, and the tree is gone. If the place it
-        // lived in is still there, someone removed it: nothing is left to build.
-        // If not, the volume may be offline, which is never a deletion cue.
-        return if final_path.parent().is_some_and(Path::is_dir) {
+        // lived in is still there on the volume the record names, someone
+        // removed it: nothing is left to build. If not, the volume may be
+        // offline, which is never a deletion cue. A folder at the parent's path
+        // alone proves nothing: a mount point stays behind when its volume is
+        // unmounted (#510). A record that names no volume cannot tell.
+        return if parent_on_recorded_volume(final_path, rec.volume) {
             roll_back(rx, op, rec, steps, &hidden_tree)
         } else {
             Err(Stop::Pending(Pending::VolumeOffline))
@@ -653,7 +658,7 @@ fn create_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Acti
         tree
     };
     let admin = git_dir_of(&tree).ok_or_else(|| fail("worktree .git unreadable"))?;
-    // Creation's own last step, in its own order: marker, then record.
+    // Creation's own last step, in its own order: marker, journal, then record.
     write_durable(
         &admin.join(MARKER),
         format!("backend=clone\nop={op}\n").as_bytes(),
@@ -667,6 +672,14 @@ fn create_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Acti
     remove_record(common, op)?;
     drop_scaffolding(op_dir, &hidden_tree).map_err(|e| io_fail("scaffolding", &e))?;
     Ok(Action::Finished)
+}
+
+/// The final path's parent is a directory on the device the record names.
+fn parent_on_recorded_volume(final_path: &Path, volume: Option<u64>) -> bool {
+    let (Some(parent), Some(dev)) = (final_path.parent(), volume) else {
+        return false;
+    };
+    fs::metadata(parent).is_ok_and(|m| m.is_dir() && m.dev() == dev)
 }
 
 fn remove_record(common: &Path, op: &OpId) -> Step<()> {
@@ -899,10 +912,15 @@ fn leftover_reshare_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) ->
     Err(Reason::BothCopies(named).into())
 }
 
-/// A creation whose process died after its `finish` body (marker written, record
-/// removed, both in that order) and before `finish` was journaled `Done`: the
-/// journal says `finish` `Intent`, there is no record, every other step is
-/// `Done`. The record's absence is the proof: nothing removes it earlier.
+/// A creation whose `finish` wrote the marker and removed the record but never
+/// got `finish` journaled `Done`: the journal says `finish` `Intent`, there is no
+/// record, every other step is `Done`. Today's creation leaves this when the last
+/// append fails (a full volume); an older build, which removed the record before
+/// journaling `Done`, left it when killed in between.
+///
+/// The record's absence is not proof on its own (#511): it is closed as finished
+/// only when a worktree's admin directory holds the managed marker this operation
+/// wrote. Otherwise it is reported and the journal is left as it is.
 fn finish_journal_only(
     rx: &Rx<'_>,
     logged: &[JournalEntry],
@@ -929,14 +947,37 @@ fn finish_journal_only(
             .iter()
             .all(|(s, st)| s == "finish" || *st == JournalState::Done);
         if finish_open && rest_done && steps.done("register") {
-            rx.close_completed(op, &steps, "finish")?;
+            let action = if marked_by(rx.env.common, op) {
+                rx.close_completed(op, &steps, "finish")?;
+                Action::Finished
+            } else {
+                Action::Reported(Reason::Failed(
+                    "the journal says the worktree was being finished, but no worktree \
+                     carries the mark that it was"
+                        .to_owned(),
+                ))
+            };
             handled.push(Handled {
                 op_id: op.clone(),
-                action: Action::Finished,
+                action,
             });
         }
     }
     Ok(())
+}
+
+/// Whether a worktree admin directory of the repository at `common` holds the
+/// managed marker that creation `op` wrote (`op=<op>` in it).
+fn marked_by(common: &Path, op: &OpId) -> bool {
+    let Ok(rd) = fs::read_dir(common.join("worktrees")) else {
+        return false;
+    };
+    let line = format!("op={op}");
+    rd.flatten().any(|e| {
+        existing_marker(&e.path())
+            .and_then(|m| fs::read_to_string(m).ok())
+            .is_some_and(|text| text.lines().any(|l| l == line))
+    })
 }
 
 /// A swap directory whose operation has no record: both copies are on disk and
@@ -1169,6 +1210,7 @@ mod tests {
                 };
                 match when {
                     "inside" => b.set_step_hook(Box::new(move |s| at(s))),
+                    "point" => b.set_point_hook(Box::new(move |s| at(s))),
                     _ => b.set_done_hook(Box::new(move |s| at(s))),
                 }
                 let _ = b.create(&req, &CreateOptions::default());
@@ -1812,6 +1854,75 @@ mod tests {
     }
 
     #[test]
+    fn a_parent_on_another_volume_than_the_record_names_is_never_a_deletion_cue() {
+        // #510: a mount point survives an unmount, so the parent folder existing
+        // does not prove the volume is online. Simulated: the tree is away (its
+        // volume unmounted) and the record names another device than the one the
+        // parent's path now sits on.
+        let fx = Fx::new("s8-mountpoint");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "stage", "between", Publication::InPlace);
+        let b = ctx.backend(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let common = ctx.common();
+        let RecordState::Known(rec) =
+            read_op_record(&state_dir(&common).join("ops").join(op.as_str()))
+        else {
+            panic!("record unreadable");
+        };
+        let here = fs::metadata(ctx.root.join("wts")).unwrap().dev();
+        assert_eq!(rec.volume, Some(here), "creation notes the parent's volume");
+        let rewrite = |volume: Option<u64>| {
+            let files: Vec<&Path> = rec.files.iter().map(PathBuf::as_path).collect();
+            write_op_record(
+                &common,
+                &op,
+                &rec.worktree,
+                &rec.staging,
+                &rec.kind,
+                &files,
+                volume,
+            )
+            .unwrap();
+        };
+        let path = ctx.wt("killed");
+        let away = ctx.root.join("killed-away");
+        fs::rename(&path, &away).unwrap();
+        // Another device, and a record that never noted one (an older build):
+        // neither can tell the volume is online.
+        for volume in [Some(here.wrapping_add(1)), None] {
+            rewrite(volume);
+            for _ in 0..2 {
+                let r = b.recover_repo(&ctx.repo()).unwrap();
+                assert_eq!(
+                    r.handled,
+                    vec![Handled {
+                        op_id: op.clone(),
+                        action: Action::LeftPending(Pending::VolumeOffline)
+                    }],
+                    "{volume:?}"
+                );
+                assert_eq!(
+                    ctx.records(),
+                    vec![op.to_string()],
+                    "{volume:?}: record kept"
+                );
+                assert!(rec.staging.exists(), "{volume:?}: scaffolding kept");
+            }
+        }
+        // The volume is back: the creation is finished from the disk.
+        rewrite(Some(here));
+        fs::rename(&away, &path).unwrap();
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        assert_eq!(r.report.completed, vec![op.clone()], "{r:?}");
+        assert_eq!(
+            b.inspect(&ctx.view("killed")).unwrap().coverage,
+            Coverage::Managed
+        );
+        no_scaffolding(&ctx);
+    }
+
+    #[test]
     fn a_hidden_tree_whose_move_was_cut_in_half_is_repaired_and_finished() {
         let fx = Fx::new("s8-halfmove");
         let ctx = Ctx::of(&fx);
@@ -1954,6 +2065,92 @@ mod tests {
         assert!(b.recover_repo(&ctx.repo()).unwrap().handled.is_empty());
     }
 
+    #[test]
+    fn a_creation_with_no_record_and_no_marker_is_never_closed_as_finished() {
+        // #511: the same journal as above, but nothing on disk proves the tree was
+        // finished: the managed marker is missing. That is reported, not completed.
+        let fx = Fx::new("s8-finish-nomarker");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "finish", "between", Publication::InPlace);
+        let b = ctx.backend(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let journal = ctx.common().join("tadpole/journal.log");
+        let text = fs::read_to_string(&journal).unwrap();
+        let cut = text.trim_end_matches('\n').rfind('\n').unwrap() + 1;
+        fs::write(&journal, &text[..cut]).unwrap();
+        let admin = git_dir_of(&ctx.wt("killed")).unwrap();
+        fs::remove_file(admin.join(MARKER)).unwrap();
+        let before = ctx.journal_lines();
+
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        assert!(
+            matches!(
+                r.handled.as_slice(),
+                [Handled { op_id, action: Action::Reported(Reason::Failed(_)) }] if *op_id == op
+            ),
+            "{r:?}"
+        );
+        assert!(r.report.completed.is_empty(), "{r:?}");
+        assert_eq!(r.report.needs_attention, vec![op.clone()], "{r:?}");
+        assert_eq!(ctx.journal_lines(), before, "the journal is not closed");
+        assert_eq!(
+            last_entry(&ctx, &op),
+            ("finish".to_owned(), JournalState::Intent)
+        );
+        assert!(
+            existing_marker(&admin).is_none(),
+            "nothing claims the tree is managed"
+        );
+    }
+
+    #[test]
+    fn a_creation_killed_inside_its_finish_body_is_finished_from_the_disk() {
+        // #511: kill after the marker is written (`marked`) and after the journal
+        // says `finish Done` (`closed`), both before the record goes. The record
+        // is still there, so recovery proves the tree from the disk.
+        for mode in [Publication::InPlace, Publication::Hidden] {
+            for point in ["marked", "closed"] {
+                let tag = format!("{} {point}", mode_word(mode));
+                let fx = Fx::new("s8-finish-body");
+                let ctx = Ctx::of(&fx);
+                kill_create(&ctx, "killed", point, "point", mode);
+                let b = ctx.backend(mode);
+                let op = last_op(&ctx, &b);
+                assert_eq!(ctx.records(), vec![op.to_string()], "{tag}: record kept");
+                let admin = git_dir_of(&ctx.wt("killed")).unwrap();
+                assert!(existing_marker(&admin).is_some(), "{tag}: marker written");
+                let want = if point == "marked" {
+                    JournalState::Intent
+                } else {
+                    JournalState::Done
+                };
+                assert_eq!(last_entry(&ctx, &op), ("finish".to_owned(), want), "{tag}");
+
+                let r = b.recover_repo(&ctx.repo()).unwrap();
+                assert_eq!(
+                    r.handled,
+                    vec![Handled {
+                        op_id: op.clone(),
+                        action: Action::Finished
+                    }],
+                    "{tag}"
+                );
+                assert_eq!(r.report.completed, vec![op.clone()], "{tag}");
+                assert!(
+                    b.recover_repo(&ctx.repo()).unwrap().handled.is_empty(),
+                    "{tag}"
+                );
+                assert_eq!(
+                    b.inspect(&ctx.view("killed")).unwrap().coverage,
+                    Coverage::Managed,
+                    "{tag}"
+                );
+                assert_plain_git(&ctx, &ctx.wt("killed"));
+                no_scaffolding(&ctx);
+            }
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Who owns an operation
     // -----------------------------------------------------------------------
@@ -1971,7 +2168,16 @@ mod tests {
         crate::clone::journal::ensure_state_dirs(&common).unwrap();
         let wt = ctx.wt("never");
         let stage = ctx.root.join("wts").join(format!(".tadpole-stage-{id}"));
-        write_op_record(&common, &op, &wt, &stage, "create", &[Path::new("README")]).unwrap();
+        write_op_record(
+            &common,
+            &op,
+            &wt,
+            &stage,
+            "create",
+            &[Path::new("README")],
+            None,
+        )
+        .unwrap();
         FileJournal::at(state_dir(&common).join("journal.log"))
             .append(&op, "register", JournalState::Intent)
             .unwrap();
@@ -2180,7 +2386,7 @@ mod tests {
             let op = OpId::new(format!("{:x}-{serial}-1", std::process::id()));
             let wt = self.ctx.wt("v");
             let rels: Vec<&Path> = files.iter().map(Path::new).collect();
-            write_op_record(&self.ctx.common(), &op, &wt, &wt, "reshare", &rels).unwrap();
+            write_op_record(&self.ctx.common(), &op, &wt, &wt, "reshare", &rels, None).unwrap();
             op
         }
     }
@@ -2240,6 +2446,7 @@ mod tests {
             &wt,
             "reshare",
             &[Path::new("../../victim.txt")],
+            None,
         )
         .unwrap();
         let swap = s.swap_dir(&op);

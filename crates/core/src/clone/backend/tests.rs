@@ -2287,6 +2287,66 @@ fn a_journal_failure_after_registration_keeps_a_pending_worktree_that_recover_fl
 }
 
 #[test]
+fn a_full_volume_on_the_last_journal_append_still_reports_the_complete_worktree() {
+    // #509: the tree is complete and marked managed before `finish` is journaled
+    // `Done`. A full volume on that last append must not turn it into a failure
+    // that calls the tree "unfinished".
+    let fx = Fx::new("jfail-finish");
+    let b = fx.backend();
+    let req = fx.detached("z");
+    b.set_step_hook(Box::new(|s| {
+        if s == "finish" {
+            // The next append is `finish Done`: a few bytes, then ENOSPC.
+            journal::seam::fail_append(0, 3);
+        }
+    }));
+    let v = created(b.create(&req, &CreateOptions::default()).unwrap());
+    assert_eq!(b.inspect(&v).unwrap().coverage, Coverage::Managed);
+    assert_same_as_plain_git(&fx, &v.path);
+    assert_eq!(
+        fs::read_dir(fx.ops_dir()).map_or(0, Iterator::count),
+        0,
+        "the record goes with the marker in place"
+    );
+    // The journal line stays open until recovery closes it from the marker.
+    let j = b.journal(&fx.repo_id()).unwrap();
+    let op = j.entries().unwrap().last().unwrap().op_id.clone();
+    assert_eq!(b.recover(&j).unwrap().needs_attention, vec![op.clone()]);
+    let r = b.recover_repo(&fx.repo_id()).unwrap();
+    assert_eq!(
+        r.handled,
+        vec![recovery::Handled {
+            op_id: op.clone(),
+            action: recovery::Action::Finished
+        }]
+    );
+    assert_eq!(r.report.completed, vec![op]);
+    assert!(b.recover_repo(&fx.repo_id()).unwrap().handled.is_empty());
+    assert_eq!(b.inspect(&v).unwrap().coverage, Coverage::Managed);
+}
+
+#[test]
+fn finish_writes_the_marker_then_closes_the_journal_then_removes_the_record() {
+    // #511: recovery closes a creation whose record is gone only when the marker
+    // proves it. That holds only if `finish` never removes the record before the
+    // marker is durable and the journal says `Done`.
+    let fx = Fx::new("finish-order");
+    let b = fx.backend();
+    journal::seam::take_syncs();
+    created(
+        b.create(&fx.detached("a"), &CreateOptions::default())
+            .unwrap(),
+    );
+    let syncs = journal::seam::take_syncs();
+    let marker = syncs.iter().position(|s| *s == "marker").unwrap();
+    assert_eq!(
+        syncs[marker..],
+        ["marker", "marker-dir", "journal", "ops-dir"],
+        "{syncs:?}"
+    );
+}
+
+#[test]
 fn a_full_volume_on_the_creation_record_creates_nothing() {
     let fx = Fx::new("create-record-enospc");
     let b = fx.backend();

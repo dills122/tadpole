@@ -39,8 +39,11 @@
 //!    writes every path we did not publish (`checkout-index -f`), and refreshes
 //!    the index (`update-index --refresh`). We never write the index ourselves.
 //! 6. **Finish.** A marker in the worktree's Git admin directory says the view
-//!    is managed. Staging and the operation record are removed. Success is
-//!    returned only now.
+//!    is managed. Then the journal says `finish` is `Done`, and only then is the
+//!    operation record removed (staging went after publishing). Success is
+//!    returned only now; once the marker is durable, a failure of the last two
+//!    acts no longer makes the creation fail, because the tree is complete and
+//!    recovery closes what is left from the marker (#509, #511).
 //!
 //! Case-only and Unicode-normalization collisions inside the tree are found by
 //! the volume itself (two spellings that resolve to one inode in staging).
@@ -213,10 +216,15 @@ pub struct CloneBackend {
     step_hook: std::sync::Mutex<Option<StepHook>>,
     #[cfg(test)]
     done_hook: std::sync::Mutex<Option<StepHook>>,
+    #[cfg(test)]
+    point_hook: std::sync::Mutex<Option<StepHook>>,
 }
 
 /// Test seams: `step_hook` is called with each step name right after its
-/// `Intent` is journaled, `done_hook` right after its `Done`.
+/// `Intent` is journaled (and with `registered` inside `register`), `done_hook`
+/// right after its `Done` (for `finish`, once the whole step is over and the
+/// record is removed). `point_hook` is called at points inside `finish`:
+/// `marked` once the marker is durable, `closed` once `finish` is `Done`.
 #[cfg(test)]
 type StepHook = Box<dyn Fn(&str) + Send + Sync>;
 
@@ -231,6 +239,8 @@ impl CloneBackend {
             step_hook: std::sync::Mutex::new(None),
             #[cfg(test)]
             done_hook: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            point_hook: std::sync::Mutex::new(None),
         }
     }
 
@@ -299,6 +309,11 @@ impl CloneBackend {
     #[cfg(test)]
     pub(crate) fn set_done_hook(&self, hook: StepHook) {
         *self.done_hook.lock().unwrap() = Some(hook);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_point_hook(&self, hook: StepHook) {
+        *self.point_hook.lock().unwrap() = Some(hook);
     }
 
     /// Creates one worktree, or says plain Git must. See the module docs.
@@ -401,6 +416,16 @@ impl CloneBackend {
         let parent = req.worktree_path.parent().unwrap_or(&dst_anchor);
         let layout = Layout::new(self.publication, &req.worktree_path, parent, op.as_str());
         let files: Vec<&Path> = clone_set.iter().map(|c| c.path.as_path()).collect();
+        // The volume the final path's parent is on, so recovery can tell an
+        // unmounted volume (whose mount point may stay behind) from a worktree
+        // someone removed (#510). Git creates missing parents, which then sit on
+        // the nearest existing ancestor's volume.
+        let volume = req
+            .worktree_path
+            .ancestors()
+            .skip(1)
+            .find_map(|a| fs::metadata(a).ok())
+            .map(|m| m.dev());
         // The record names the caller's final path and the operation's own
         // directory, which holds the staging area and, when hidden, the tree.
         write_op_record(
@@ -410,6 +435,7 @@ impl CloneBackend {
             &layout.op_dir,
             "create",
             &files,
+            volume,
         )?;
         let cx = Cx {
             backend: self,
@@ -903,6 +929,15 @@ impl Cx<'_> {
         Ok(())
     }
 
+    /// Test seam: a point inside a step's body (see `point_hook`).
+    #[cfg_attr(not(test), allow(unused_variables))]
+    fn hook(&self, point: &str) {
+        #[cfg(test)]
+        if let Some(h) = self.backend.point_hook.lock().unwrap().as_ref() {
+            h(point);
+        }
+    }
+
     fn cancelled(&self) -> bool {
         self.cancel
             .as_ref()
@@ -1256,7 +1291,7 @@ impl Cx<'_> {
         if self.layout.holder.is_some() {
             self.step("move", || self.relocate(anchor, final_path))?;
         }
-        self.step("finish", || self.finish(final_path))
+        self.finish(final_path)
     }
 
     /// Hidden publication, last step: take the caller's name with
@@ -1626,7 +1661,20 @@ impl Cx<'_> {
         Ok(())
     }
 
+    /// The last step, in this order: the managed marker, then `finish Done` in the
+    /// journal while the record still exists, then the record goes (recovery's own
+    /// order). Recovery closes a creation whose record is gone only when its marker
+    /// proves the tree finished (#511).
+    ///
+    /// Once the marker is durable the worktree is complete and managed. A failure
+    /// after that point (a full volume on the last journal append, a record that
+    /// cannot be removed) does not make it unfinished, so it is not reported as a
+    /// failure (#509): an open `finish` line with no record is closed by recovery
+    /// from the marker, and a record left behind is finished by recovery from the
+    /// disk.
     fn finish(&self, wt: &Path) -> Result<(), Fail> {
+        self.intent("finish")?;
+        self.check()?;
         let admin = git_dir_of(wt).ok_or_else(|| Fail::Other("worktree .git unreadable".into()))?;
         write_durable(
             &admin.join(MARKER),
@@ -1640,9 +1688,23 @@ impl Cx<'_> {
                 Fail::Other(format!("marker: {}", e.kind()))
             }
         })?;
+        self.hook("marked");
+        // From here on, nothing returns an error: the worktree is complete.
+        let closed = self
+            .journal
+            .append(&self.op, "finish", JournalState::Done)
+            .is_ok();
+        if closed {
+            self.hook("closed");
+        }
         // Staging was removed after publish (see `publish`).
-        remove_op_record(&self.common, &self.op)
-            .map_err(|e| Fail::Other(format!("operation record: {}", e.kind())))?;
+        let _ = remove_op_record(&self.common, &self.op);
+        #[cfg(test)]
+        if closed {
+            if let Some(h) = self.backend.done_hook.lock().unwrap().as_ref() {
+                h("finish");
+            }
+        }
         Ok(())
     }
 }

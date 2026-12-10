@@ -246,7 +246,9 @@ pub(crate) fn op_record(common: &Path, op: &OpId) -> PathBuf {
 }
 
 /// `worktree NUL <path> NUL staging NUL <path> NUL kind NUL create|reshare NUL`,
-/// then any `file NUL <relative path> NUL` pairs a re-share batch adds. Written
+/// then `volume NUL <decimal device number> NUL` when the caller knows the volume
+/// of the worktree's parent (#510), then any `file NUL <relative path> NUL` pairs
+/// a re-share batch adds. Written
 /// to a temporary name, synced and renamed into place, so a reader sees the old
 /// record or the new one and never half of one.
 pub(crate) fn write_op_record(
@@ -256,6 +258,7 @@ pub(crate) fn write_op_record(
     staging: &Path,
     kind: &str,
     files: &[&Path],
+    volume: Option<u64>,
 ) -> Result<(), BackendError> {
     let mut bytes = Vec::new();
     let mut put = |k: &str, v: &[u8]| {
@@ -267,6 +270,9 @@ pub(crate) fn write_op_record(
     put("worktree", wt.as_os_str().as_bytes());
     put("staging", staging.as_os_str().as_bytes());
     put("kind", kind.as_bytes());
+    if let Some(dev) = volume {
+        put("volume", dev.to_string().as_bytes());
+    }
     for f in files {
         put("file", f.as_os_str().as_bytes());
     }
@@ -378,6 +384,10 @@ pub(crate) struct OpRecord {
     pub kind: String,
     /// Relative paths of the files the operation works on.
     pub files: Vec<PathBuf>,
+    /// Device number of the volume the worktree's parent was on when the
+    /// operation started (its nearest existing ancestor's, when the parent did
+    /// not exist yet). `None` in a record an older build wrote.
+    pub volume: Option<u64>,
 }
 
 /// A record found on disk. `Unknown` is a record that is unreadable or does not
@@ -418,7 +428,7 @@ pub(crate) fn parse_op_record(bytes: &[u8]) -> Option<OpRecord> {
     // `key NUL value NUL` pairs, nothing after the last NUL.
     let body = bytes.strip_suffix(&[0])?;
     let mut fields = body.split(|b| *b == 0);
-    let (mut wt, mut staging, mut kind) = (None, None, None);
+    let (mut wt, mut staging, mut kind, mut volume) = (None, None, None, None);
     let mut files = Vec::new();
     while let Some(k) = fields.next() {
         let v = fields.next()?;
@@ -427,6 +437,9 @@ pub(crate) fn parse_op_record(bytes: &[u8]) -> Option<OpRecord> {
             b"worktree" if wt.is_none() => wt = Some(p()),
             b"staging" if staging.is_none() => staging = Some(p()),
             b"kind" if kind.is_none() => kind = Some(String::from_utf8(v.to_vec()).ok()?),
+            b"volume" if volume.is_none() => {
+                volume = Some(std::str::from_utf8(v).ok()?.parse::<u64>().ok()?);
+            }
             b"file" if !v.is_empty() => files.push(p()),
             _ => return None,
         }
@@ -440,6 +453,7 @@ pub(crate) fn parse_op_record(bytes: &[u8]) -> Option<OpRecord> {
         staging,
         kind,
         files,
+        volume,
     })
 }
 
