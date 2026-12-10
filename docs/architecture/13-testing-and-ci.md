@@ -35,7 +35,7 @@ State how correctness is established (the oracle method), what kinds of tests ex
 |---|---|---|
 | `fast` | CLI, daemon, shim unit tests, core unit tests (Git wrappers, classification, idle, eligibility, primitive, probe, space), fixtures and oracle helpers | every pull request that changes code, when macOS jobs run |
 | `clone` | clone-path correctness: `parity`, `hooks_path`, `alpha_e2e`, shim suites (`clone_create`, `shim`, `signals`, `conformance`), slow kill-at-every-step and disk-image tests in `clone::backend` and `clone::reshare` | a pull request that touches `crates/core/src/clone/`, `crates/core/src/git/`, `crates/git-shim/` or `crates/conformance/` (and the frozen `backend.rs`, `types.rs`), and every push to `main` and nightly |
-| `extended` | measurement harnesses and evidence-only suites (`g1_space`, `g1b_space`, `latency`, `metadata_scale`, `s2_idle_disk`, `indexer`, `build`, `prune`, `corpus_census`, `swarm`, the demo's end-to-end tests) | pushes to `main` and nightly only, never on a PR |
+| `extended` | measurement harnesses and evidence-only suites (`metadata_scale`, `s2_idle_disk`, `indexer`, `build`, `prune`, `corpus_census`, `swarm`, the demo's end-to-end tests) | pushes to `main` and nightly only, never on a PR |
 
 `#[ignore]`d hand-run measurements stay ignored in every tier. Plain `cargo test --workspace` runs everything.
 

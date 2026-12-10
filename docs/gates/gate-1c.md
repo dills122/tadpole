@@ -1,6 +1,6 @@
 # Gate 1c: Tier B, part 1 (T0): same-volume store and seed-clone measurement
 
-2026-12-07 · worker for Tier B item T0 · plan: [tier-b-dependency-sharing.md](../design/tier-b-dependency-sharing.md), section 7 (item T0 and its pre-registered rule) · authority: the owner's approval O5 = option (i) of 2026-12-07 (the package-manager store lives inside the disposable image, filled by one network fetch of lockfile-pinned packages per repository per image; extends the G1b / [S93](../sources.md) allowance) · parent: [gate-1b.md](gate-1b.md) · harness: [`g1c_space.rs`](../../crates/conformance/tests/g1c_space.rs) · raw data and summarizer: [`data/g1c/t0/`](data/g1c/t0/).
+2026-12-07 · worker for Tier B item T0 · plan: [tier-b-dependency-sharing.md](../design/tier-b-dependency-sharing.md), section 7 (item T0 and its pre-registered rule) · authority: the owner's approval O5 = option (i) of 2026-12-07 (the package-manager store lives inside the disposable image, filled by one network fetch of lockfile-pinned packages per repository per image; extends the G1b / [S93](../sources.md) allowance) · parent: [gate-1b.md](gate-1b.md) · harness: `g1c_space.rs` (archived in tag `archive/conformance-g1e-g1c-harnesses-2026-12-09`) · raw data and summarizer: [`data/g1c/t0/`](data/g1c/t0/).
 
 **Update 2026-12-08:** the owner re-registered the rule and this measurement was re-run once. The result is in the [dated section at the end of this document](#2026-12-08-re-run-nc-g1-and-nc-g2-o2-answered). **The verdict below is kept as written and is not edited.**
 
@@ -135,7 +135,7 @@ The rule (design 4.5): refuse if any installed package declares `install`, `prei
 
 So **13 of the 18 are refused**. [measured counts; the share is a property of my selection and not of the population.] **Almost all of it is one optional macOS dependency**, `fsevents` (a native module that npm installs on macOS and flags through `binding.gyp`), and `esbuild`. A policy that allowed those two, or that recognised `fsevents` as a prebuilt binary, would change the eligible share a great deal; that is the owner's O2 question and **nothing was run with scripts on**.
 
-**Corpus manifest (CORPUS-1, 43 selected repositories) [measured, lockfile level only].** The manifest records the lockfile kind of each repository: 11 pnpm, 9 none, 6 npm v1, 5 yarn classic, 3 yarn berry, 1 bun, 7 npm v2 or v3 and 1 npm shrinkwrap. Only the **8 npm v2, v3 and shrinkwrap** lockfiles carry `hasInstallScript`, so those were read at their pinned commits (a read-only fetch of one commit without file contents; [`corpus-lockfiles.json`](data/g1c/t0/corpus-lockfiles.json)): **6 of the 8 are refused** (`fsevents`, `core-js`, `esbuild`, `puppeteer`, `tree-sitter-*` and `aws-sdk` among the packages that declare scripts), **2 pass**, and one of the two is a shrinkwrap with no packages at all (a trivial pass). The 6 npm v1 lockfiles carry no such marker and the 5 yarn classic ones need an install to be read; **neither group was evaluated**. jquery is in both this list and my probe above and is counted in each.
+**Corpus manifest (CORPUS-1, 43 selected repositories) [measured, lockfile level only].** The manifest records the lockfile kind of each repository: 11 pnpm, 9 none, 6 npm v1, 5 yarn classic, 3 yarn berry, 1 bun, 7 npm v2 or v3 and 1 npm shrinkwrap. Only the **8 npm v2, v3 and shrinkwrap** lockfiles carry `hasInstallScript`, so those were read at their pinned commits (a read-only fetch of one commit without file contents; [`corpus-lockfiles.json`](data/README.md)): **6 of the 8 are refused** (`fsevents`, `core-js`, `esbuild`, `puppeteer`, `tree-sitter-*` and `aws-sdk` among the packages that declare scripts), **2 pass**, and one of the two is a shrinkwrap with no packages at all (a trivial pass). The 6 npm v1 lockfiles carry no such marker and the 5 yarn classic ones need an install to be read; **neither group was evaluated**. jquery is in both this list and my probe above and is counted in each.
 
 The public repositories used and their pinned commits (a read-only clone, depth 1, at the SHA recorded at probe time): koa `d18008690898d60b11ee23951bb0cac219d61d08`, commander.js `a5a7dc084d4d2b7932e85ca049c5204e50a2c721`, yargs `3b865131b31e4bb9959c5bd34dc0a0a0dcf51630`, jsdom `a9029cfca4672f5d8e910b5b33938839a4b326ed` (its submodule is not checked out), pug `c323ed3e630b931bc04790efb509d34ac5927040`, node-postgres `2a5850fb0db18f5e40a642bbb4a4743de412ab54`.
 
@@ -182,6 +182,8 @@ This is a recommendation, not a change to the rule; the rule stays as registered
 
 ## Reproduce
 
+> **Archived harness (2026-12-09, owner decision, refactor tracker #454).** `g1c_space.rs` was removed from the working tree. To reproduce, restore it from tag `archive/conformance-g1e-g1c-harnesses-2026-12-09`: `git checkout archive/conformance-g1e-g1c-harnesses-2026-12-09 -- crates/conformance/tests/g1c_space.rs`. The raw data files are in tag `archive/docs-run-data-2026-12-09` (restore: see [data/README.md](data/README.md)).
+
 ```sh
 # map: tab separated, kept outside Git (see the harness header for the columns)
 TREEPOOL_G1C_REPOS=<map> TREEPOOL_G1C_PRIVATE=<dir outside Git> TREEPOOL_G1C_OUT=<dir> \
@@ -190,11 +192,11 @@ TREEPOOL_G1C_REPOS=<map> TREEPOOL_G1C_PRIVATE=<dir outside Git> TREEPOOL_G1C_OUT
 python3 -I docs/gates/data/g1c/t0/summarize_g1c.py docs/gates/data/g1c/t0 > docs/gates/data/g1c/t0/summary.md
 ```
 
-Raw data: [`seed-run1.jsonl`](data/g1c/t0/seed-run1.jsonl), [`seed-rerun.jsonl`](data/g1c/t0/seed-rerun.jsonl), [`p4-ls-only.jsonl`](data/g1c/t0/p4-ls-only.jsonl), [`pnpm.jsonl`](data/g1c/t0/pnpm.jsonl), [`scan.jsonl`](data/g1c/t0/scan.jsonl), [`host.jsonl`](data/g1c/t0/host.jsonl); generated tables: [`summary.md`](data/g1c/t0/summary.md).
+Raw data: [`seed-run1.jsonl`](data/README.md), [`seed-rerun.jsonl`](data/README.md), [`p4-ls-only.jsonl`](data/README.md), [`pnpm.jsonl`](data/README.md), [`scan.jsonl`](data/README.md), [`host.jsonl`](data/README.md); generated tables: [`summary.md`](data/g1c/t0/summary.md).
 
 ## 2026-12-08 re-run: NC-G1 and NC-G2, O2 answered
 
-2026-12-08 · worker for NC0/NC1 (measurement only) · authority: the owner's decision of 2026-12-08 recorded in [brief.md](../brief.md#2026-12-08-gate-1c-re-registered-o2-answered-allow-fsevents-and-esbuild-scripts-npm-check-made-read-only-t0-re-run-once): "allow fsevents and esbuild scripts for the seed-clone re-run" · corrected rule: [node-pnpm-engine.md, section 5.2](../design/node-pnpm-engine.md) (NC-G1, NC-G2) · harness: [`g1c_space.rs`](../../crates/conformance/tests/g1c_space.rs), extended, no T0 test weakened (one assertion that required the removed dry-run was replaced by its opposite, see below) · raw data and summarizer: [`data/g1c/nc/`](data/g1c/nc/) ([`summary.md`](data/g1c/nc/summary.md) is the generated output).
+2026-12-08 · worker for NC0/NC1 (measurement only) · authority: the owner's decision of 2026-12-08 recorded in [brief.md](../brief.md#2026-12-08-gate-1c-re-registered-o2-answered-allow-fsevents-and-esbuild-scripts-npm-check-made-read-only-t0-re-run-once): "allow fsevents and esbuild scripts for the seed-clone re-run" · corrected rule: [node-pnpm-engine.md, section 5.2](../design/node-pnpm-engine.md) (NC-G1, NC-G2) · harness: `g1c_space.rs` (archived in tag `archive/conformance-g1e-g1c-harnesses-2026-12-09`), extended, no T0 test weakened (one assertion that required the removed dry-run was replaced by its opposite, see below) · raw data and summarizer: [`data/g1c/nc/`](data/g1c/nc/) ([`summary.md`](data/g1c/nc/summary.md) is the generated output).
 
 Labels as above: **[measured]**, **[modeled]**, **[inferred]**, **[unverified]**. `C2`, `C5`, `C7`, `C10`, `C12` are census candidates (never named); `P1` to `P6` and the lockfile-only repositories are public.
 
@@ -307,6 +309,8 @@ As in T0: no build behaved differently on a clone; P4's 4 differing files are th
 
 ### Reproduce
 
+> **Archived harness (2026-12-09, owner decision, refactor tracker #454).** `g1c_space.rs` was removed from the working tree. To reproduce, restore it from tag `archive/conformance-g1e-g1c-harnesses-2026-12-09`: `git checkout archive/conformance-g1e-g1c-harnesses-2026-12-09 -- crates/conformance/tests/g1c_space.rs`. The raw data files are in tag `archive/docs-run-data-2026-12-09` (restore: see [data/README.md](data/README.md)).
+
 ```sh
 # a map (tab separated, outside Git; columns in the harness header) with `seed` and `scan` rows,
 # and a directory of npm lockfiles named <label>.json for the lockfile-level policy
@@ -318,4 +322,4 @@ TREEPOOL_G1C_LOCKS=<dir> TREEPOOL_G1C_OUT=<dir> ... record_g1c_lockfile_policy -
 python3 -I docs/gates/data/g1c/nc/summarize_nc.py docs/gates/data/g1c/nc > docs/gates/data/g1c/nc/summary.md
 ```
 
-Raw data: [`seed.jsonl`](data/g1c/nc/seed.jsonl), [`scan.jsonl`](data/g1c/nc/scan.jsonl), [`lockfiles.jsonl`](data/g1c/nc/lockfiles.jsonl), [`host.jsonl`](data/g1c/nc/host.jsonl); generated tables: [`summary.md`](data/g1c/nc/summary.md).
+Raw data: [`seed.jsonl`](data/README.md), [`scan.jsonl`](data/README.md), [`lockfiles.jsonl`](data/README.md), [`host.jsonl`](data/README.md); generated tables: [`summary.md`](data/g1c/nc/summary.md).

@@ -1,5 +1,0 @@
-F HEAD :: 'ref: refs/heads/c4\n'
-F ORIG_HEAD :: '4eb1eb7f435e0b81281cc8dc51e5894d463d90ef\n'
-F commondir :: '../..\n'
-F gitdir :: '<AR>/tp-up/nh-4/.git\n'
-F logs/HEAD :: '0000000000000000000000000000000000000000 4eb1eb7f435e0b81281cc8dc51e5894d463d90ef Pt Tester <pt@example.invalid> 1767225600 +0000\n4eb1eb7f435e0b81281cc8dc51e5894d463d90ef 4eb1eb7f435e0b81281cc8dc51e5894d463d90ef Pt Tester <pt@example.invalid> 1767225600 +0000\treset: moving to HEAD\n'

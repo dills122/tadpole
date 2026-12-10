@@ -19,7 +19,7 @@ cargo build --release -p treepool-cli -p treepool-daemon -p treepool-git-shim
     Finished `release` profile [optimized] target(s) in 23.45s
 ```
 
-Source: `origin/main` at `83306ac` (the worktree was clean and equal to it). Full log: [`step1-build.log`](data/dogfood-prep/step1-build.log). sha256: `treepool` `f01e5629…e2af`, `treepoold` `5dd3dad9…bc85`, shim `3add34c9…56c7` ([`step2-pins.txt`](data/dogfood-prep/step2-pins.txt)).
+Source: `origin/main` at `83306ac` (the worktree was clean and equal to it). Full log: [`step1-build.log`](data/README.md). sha256: `treepool` `f01e5629…e2af`, `treepoold` `5dd3dad9…bc85`, shim `3add34c9…56c7` ([`step2-pins.txt`](data/README.md)).
 
 ## Step 2: install [measured]
 
@@ -41,7 +41,7 @@ Tadpole changed nothing else: not your PATH, your shell profile or your Git conf
 
 ## Step 3: shim against a plain-Git twin, on a disposable copy of the live repository
 
-**Result: of the 8 form steps, 1 is fully identical (f9, handed to plain Git) and 7 differ only in the items below; the no-explain run is byte-identical in output. FAIL under the order's rule.** [measured] Harness: [`data/dogfood-prep/harness.sh`](data/dogfood-prep/harness.sh) (run log [`step3-run.log`](data/dogfood-prep/step3-run.log), per-step data in [`data/dogfood-prep/step3/`](data/dogfood-prep/step3/)).
+**Result: of the 8 form steps, 1 is fully identical (f9, handed to plain Git) and 7 differ only in the items below; the no-explain run is byte-identical in output. FAIL under the order's rule.** [measured] Harness: [`data/dogfood-prep/harness.sh`](data/dogfood-prep/harness.sh) (run log [`step3-run.log`](data/README.md), per-step data in [`data/dogfood-prep/step3/`](data/README.md)).
 
 ### Setup
 
@@ -68,7 +68,7 @@ stdout, stderr and exit status; in the new worktree `status --porcelain=v2 -b`, 
 | f9 | `git worktree add <abs> <existing-branch>` | passed through to git (unsupported_form) | yes | **identical** |
 | no-explain | `git worktree add -b noexp <abs> refs/remotes/origin/main`, no `EXPLAIN` | (silent) | **stdout, stderr and exit status byte-identical** | not compared |
 
-(Step ids follow the data files; there is no f8.) The spool in the enrolled twin has one `created` event per clone-path create (8: f1 to f7 and the no-explain one), none for f9 ([`spool.B.jsonl`](data/dogfood-prep/step3/spool.B.jsonl)). The inventory after the run lists the 8 shim-made worktrees as `managed` and the 3 plain-Git ones plus f9 as `missed`, the main checkout as `unmanaged` ([`inventory.B.txt`](data/dogfood-prep/step3/inventory.B.txt)). Final state of the main repository in both twins: **identical** (`final.state.diff` is empty): status, worktree list, branch config, ref hash, `fsck --full`, admin directory (apart from `treepool/`, which was excluded from that listing).
+(Step ids follow the data files; there is no f8.) The spool in the enrolled twin has one `created` event per clone-path create (8: f1 to f7 and the no-explain one), none for f9 ([`spool.B.jsonl`](data/README.md)). The inventory after the run lists the 8 shim-made worktrees as `managed` and the 3 plain-Git ones plus f9 as `missed`, the main checkout as `unmanaged` ([`inventory.B.txt`](data/README.md)). Final state of the main repository in both twins: **identical** (`final.state.diff` is empty): status, worktree list, branch config, ref hash, `fsck --full`, admin directory (apart from `treepool/`, which was excluded from that listing).
 
 ### The differences
 
@@ -89,9 +89,9 @@ Same list as [passthrough check 1](passthrough-1.md#not-covered), plus: the twin
 
 ## Step 4: service and enrollment on the real repository [measured]
 
-Data: [`data/dogfood-prep/step4/`](data/dogfood-prep/step4/). All commands ran as `/Users/dsteele/.tadpole/bin/treepool …` (absolute path; no `PATH` change), with no shim on any `PATH`.
+Data: [`data/dogfood-prep/step4/`](data/README.md). All commands ran as `/Users/dsteele/.tadpole/bin/treepool …` (absolute path; no `PATH` change), with no shim on any `PATH`.
 
-**BEFORE** (taken at 10:12, before the service was started): `git worktree list --porcelain` has 10 entries (the 9 counted earlier plus `treepool-134`, which Orchestrator added meanwhile); `git status`: on `main`, behind `origin/main`, one untracked file `tadpole-brand-assets.zip` ([`status.before`](data/dogfood-prep/step4/status.before)); `.git/treepool/` and `~/Library/Application Support/Treepool/` absent.
+**BEFORE** (taken at 10:12, before the service was started): `git worktree list --porcelain` has 10 entries (the 9 counted earlier plus `treepool-134`, which Orchestrator added meanwhile); `git status`: on `main`, behind `origin/main`, one untracked file `tadpole-brand-assets.zip` ([`status.before`](data/README.md)); `.git/treepool/` and `~/Library/Application Support/Treepool/` absent.
 
 ```
 $ treepool service start
@@ -102,9 +102,9 @@ Enrolled treepool. Worktrees created from now on use Tadpole.
 treepool (repo_c9b8…): enabled, available, 10 worktrees (0 managed, 0 pending, 0 missed, 0 unmanaged, 10 unknown)
 ```
 
-- `treepool doctor` ([`doctor.txt`](data/dogfood-prep/step4/doctor.txt)): service, protocol, registry, volumes, repositories, markers all `[ok]`. Two `[look]` lines, both expected: 9 `missed coverage` worktrees (the linked ones), and `shim installed: no Tadpole shim is on this terminal's PATH` (by design here).
-- `treepool status` ([`status-cmd.txt`](data/dogfood-prep/step4/status-cmd.txt)), a few seconds later: `Worktrees: 10 (managed 0, pending 0, missed 9, unmanaged 1, unknown 0)`. `inventory`: `main` is `unmanaged`, the 9 linked ones `missed`, none `managed` ([`inventory.txt`](data/dogfood-prep/step4/inventory.txt)). This matches the twin (main `unmanaged`, plain-Git linked worktrees `unknown` at enroll then `missed`). The earlier expectation of 8 linked is now 9: Orchestrator added one (`treepool-134`) after my first count.
-- The only thing written in the repository: `.git/treepool/enabled` (7 bytes, `enabled`) and, after `pause`, `paused` (historical), then `enabled` again after `resume` (current). The `.git` directory listing gained only `treepool/` ([`gitdir.before`](data/dogfood-prep/step4/gitdir.before), [`gitdir.after`](data/dogfood-prep/step4/gitdir.after)).
+- `treepool doctor` ([`doctor.txt`](data/README.md)): service, protocol, registry, volumes, repositories, markers all `[ok]`. Two `[look]` lines, both expected: 9 `missed coverage` worktrees (the linked ones), and `shim installed: no Tadpole shim is on this terminal's PATH` (by design here).
+- `treepool status` ([`status-cmd.txt`](data/README.md)), a few seconds later: `Worktrees: 10 (managed 0, pending 0, missed 9, unmanaged 1, unknown 0)`. `inventory`: `main` is `unmanaged`, the 9 linked ones `missed`, none `managed` ([`inventory.txt`](data/README.md)). This matches the twin (main `unmanaged`, plain-Git linked worktrees `unknown` at enroll then `missed`). The earlier expectation of 8 linked is now 9: Orchestrator added one (`treepool-134`) after my first count.
+- The only thing written in the repository: `.git/treepool/enabled` (7 bytes, `enabled`) and, after `pause`, `paused` (historical), then `enabled` again after `resume` (current). The `.git` directory listing gained only `treepool/` ([`gitdir.before`](data/README.md), [`gitdir.after`](data/README.md)).
 
 **AFTER, compared byte for byte with BEFORE:**
 
@@ -116,9 +116,9 @@ treepool (repo_c9b8…): enabled, available, 10 worktrees (0 managed, 0 pending,
 | `.git` listing | gains `treepool/` only |
 | any `PATH`, `~/.config/fish`, `~/.zshrc`, `~/.zprofile`, `~/.bashrc`, `~/.bash_profile`, `~/.profile`, `~/.gitconfig` | no `tadpole` anywhere (`PATH` of the worker shell and of a fresh `fish -c`) |
 
-**The one difference was not caused by Tadpole** [measured, from the branch's reflog and file times]: the branch `ao/treepool-issues/root` was created at 10:12:25 (`branch: Created from refs/remotes/origin/main`, the Orchestrator form), **renamed from `ao/treepool-134/root` at 10:12:32** (`Branch: renamed …`), the service started at 10:12:31, and the enrollment marker was written at 10:12:35. Enrollment came after the rename, and the shim is on no `PATH`, so Tadpole did not act on that worktree before it changed. Still, the order says "if anything differs, stop, run `treepool pause` and report", so I did: `treepool pause` → `Paused treepool. New worktrees there use plain Git until you run `treepool resume treepool`. Existing worktrees are untouched.` ([`pause.txt`](data/dogfood-prep/step4/pause.txt)). After the pause, `git status` is still byte-equal.
+**The one difference was not caused by Tadpole** [measured, from the branch's reflog and file times]: the branch `ao/treepool-issues/root` was created at 10:12:25 (`branch: Created from refs/remotes/origin/main`, the Orchestrator form), **renamed from `ao/treepool-134/root` at 10:12:32** (`Branch: renamed …`), the service started at 10:12:31, and the enrollment marker was written at 10:12:35. Enrollment came after the rename, and the shim is on no `PATH`, so Tadpole did not act on that worktree before it changed. Still, the order says "if anything differs, stop, run `treepool pause` and report", so I did: `treepool pause` → `Paused treepool. New worktrees there use plain Git until you run `treepool resume treepool`. Existing worktrees are untouched.` ([`pause.txt`](data/README.md)). After the pause, `git status` is still byte-equal.
 
-**Resumed (orchestrator, 2026-12-08):** the owner side agreed the branch rename is noise, so `treepool resume` was run in the repository (`Resumed treepool. New worktrees there use Tadpole again.`, [`resume.txt`](data/dogfood-prep/step4/resume.txt)); marker `enabled`, `treepool status` shows 10 worktrees (9 missed, 1 unmanaged, 0 managed); `git status` byte-equal to BEFORE, `worktree list --porcelain` and `config --local -l` equal modulo the same rename (and this worktree's own `HEAD` after my commits). The shim is on no `PATH`, so resuming changes nothing for any process yet.
+**Resumed (orchestrator, 2026-12-08):** the owner side agreed the branch rename is noise, so `treepool resume` was run in the repository (`Resumed treepool. New worktrees there use Tadpole again.`, [`resume.txt`](data/README.md)); marker `enabled`, `treepool status` shows 10 worktrees (9 missed, 1 unmanaged, 0 managed); `git status` byte-equal to BEFORE, `worktree list --porcelain` and `config --local -l` equal modulo the same rename (and this worktree's own `HEAD` after my commits). The shim is on no `PATH`, so resuming changes nothing for any process yet.
 
 **State now:** service running (process 77036), repository enrolled and **enabled**. To go back: the undo section below.
 

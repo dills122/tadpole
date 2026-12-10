@@ -45,7 +45,7 @@ If generated data alone exceeds tracked data, checkout optimization cannot halve
 
 ## What broke
 
-Compare [raw cases](spikes/results/parity.jsonl) and [mechanisms](spikes/results/mechanisms.jsonl). Findings are specific to the pinned builds and fixtures.
+Compare [raw cases](spikes/results/README.md) and [mechanisms](spikes/results/README.md). Findings are specific to the pinned builds and fixtures.
 
 | Case | Ordinary Git | Direct | Seed |
 |---|---|---|---|

@@ -183,7 +183,7 @@ The `rust` job uses `shared-key: check` for `Swatinem/rust-cache`, the key the o
 | --- | --- | --- |
 | `fast` | Every test that needs no disk image and runs in seconds (the CLI, the daemon, the shim's own unit tests, the core unit tests of Git, classification, idle, eligibility, primitive, probe and space, the fixture and oracle helpers), plus the cheap tests of the clone-path suites (a clone-path test that ran under 1 s alone stays here: that is the image-based smoke of each correctness area, 825 tests in all). | every pull request, push to `main`, nightly |
 | `clone` | The clone-path correctness suites: `parity`, `hooks_path`, `alpha_e2e`, the git-shim suites (`clone_create`, `shim`, `signals`, `conformance`), and in the library tests the slow image and kill-at-every-step tests of `clone::backend`, `clone::reshare` and `clone::recovery` and the runner and swarm self-tests of the conformance crate (157 tests). | a pull request that touches the clone path (next section), every push to `main`, nightly |
-| `extended` | Measurement harnesses and evidence-only suites: `g1_space`, `g1b_space`, `metadata_scale`, `latency`, `latency_cold`, `s2_idle_disk`, `indexer`, `build`, `prune`, `corpus_census`, the `swarm` suite and the demo's end-to-end tests (126 tests). | push to `main` and nightly only, **never on a pull request** |
+| `extended` | Measurement harnesses and evidence-only suites: `metadata_scale`, `s2_idle_disk`, `indexer`, `build`, `prune`, `corpus_census`, the `swarm` suite and the demo's end-to-end tests (126 tests when measured; 48 fewer since 2026-12-09, when the Gate 1 evidence harnesses `g1_space`, `g1b_space`, `latency` and `latency_cold` were archived, see [test-prune.md](test-prune.md) section 8). | push to `main` and nightly only, **never on a pull request** |
 | `measure` | (2026-12-09, #459; widened the same day, see "The real-volume rule") Every test that needs a real mounted volume or another host disk service (`hdiutil`, `diskutil`, `mount`, `launchctl`), plus the tests whose result depends on what the runner's disk does. 66 tests, listed by name in [test-prune.md](test-prune.md#7-tests-that-need-a-real-volume-2026-12-09), section 7. | nightly and manual runs only: **never a pull request, never a push to `main`** |
 
 ### The measure lane (2026-12-09, #459)
@@ -238,12 +238,8 @@ Measured on 2026-12-07, one test per process, one at a time, `nice -n 10`, `TREE
 | `conformance lib:tadpole_conformance` | 82 (+1 ignored) | 172 | 63 | fast 67 / 54, clone 15 / 119 |
 | `conformance test:alpha_e2e` | 4 | 14 | 10 | fast 1 / 1, clone 3 / 13 |
 | `conformance test:build` | 9 (+2 ignored) | 70 |  | extended 9 / 70 |
-| `conformance test:g1_space` | 9 (+2 ignored) | 0 | 32 | extended 9 / 0 |
-| `conformance test:g1b_space` | 9 (+2 ignored) | 0 |  | extended 9 / 0 |
 | `conformance test:hooks_path` | 3 | 9 |  | fast 1 / 0, clone 2 / 9 |
 | `conformance test:indexer` | 11 (+3 ignored) | 15 |  | extended 11 / 15 |
-| `conformance test:latency` | 17 (+5 ignored) | 17 |  | extended 17 / 17 |
-| `conformance test:latency_cold` | 13 (+3 ignored) | 2 |  | extended 13 / 2 |
 | `conformance test:metadata_scale` | 9 (+2 ignored) | 48 | 26 | extended 9 / 48 |
 | `conformance test:parity` | 32 (+1 ignored) | 186 | 65 | fast 3 / 1, clone 29 / 185 |
 | `conformance test:prune` | 17 | 8 |  | extended 17 / 8 |
@@ -260,7 +256,7 @@ Measured on 2026-12-07, one test per process, one at a time, `nice -n 10`, `TREE
 | `git-shim test:shim` | 25 | 17 | 25 | fast 21 / 11, clone 4 / 5 |
 | `git-shim test:signals` | 6 | 22 |  | fast 3 / 2, clone 3 / 20 |
 
-The per-binary seconds of the brief (CI log, parallel) and the local serial seconds differ by the parallelism of `cargo test`, as expected, with one exception that did not reproduce: the brief lists `g1_space.rs` at 32 s, but its 9 non-ignored tests are pure arithmetic and take 0.00 s here (the two `record_g1_line*` tests that do real work are `#[ignore]`d and not run by CI). Treat that line as a mislabelled row of the CI log.
+The per-binary seconds of the brief (CI log, parallel) and the local serial seconds differ by the parallelism of `cargo test`, as expected, with one exception that did not reproduce: the brief lists `g1_space.rs` at 32 s, but its 9 non-ignored tests are pure arithmetic and take 0.00 s here (the two `record_g1_line*` tests that do real work are `#[ignore]`d and not run by CI). Treat that line as a mislabelled row of the CI log. (`g1_space.rs` and its rows were removed from the table on 2026-12-09; the file is archived, see [test-prune.md](test-prune.md) section 8.)
 
 The 47 tests that take 8 s or more alone:
 

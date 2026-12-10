@@ -257,7 +257,7 @@ check "$R" "real tree: CONTRIBUTING.md and SECURITY.md" none 'echo x >>CONTRIBUT
 check "$R" "real tree: docs/brand png" none 'echo x >docs/brand/new-card.png'
 check "$R" "real tree: several Markdown files" none 'echo x >>docs/ci.md; echo x >>docs/brief.md; echo x >>AGENTS.md'
 check "$R" "real tree: parity.py (no test reads it any more; an unread docs file fails closed)" both 'echo x >>docs/spikes/parity.py'
-check "$R" "real tree: a docs data file" both 'echo x >>docs/gates/data/e0/dup.jsonl'
+check "$R" "real tree: a docs data file" both 'echo x >>docs/gates/data/g1e/summarize_g1e.py'
 check "$R" "real tree: workflow file" both 'echo x >>.github/workflows/ci.yml'
 check "$R" "real tree: scripts/check.sh" both 'echo x >>scripts/check.sh'
 check "$R" "real tree: Cargo.lock" both 'echo x >>Cargo.lock'

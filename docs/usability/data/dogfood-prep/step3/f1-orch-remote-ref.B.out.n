@@ -1,2 +1,0 @@
-branch 'ao/s1/root' set up to track 'origin/main'.
-HEAD is now at abaab30 docs(gates): V.1 targets and run protocol (fixed before the run) (#22)

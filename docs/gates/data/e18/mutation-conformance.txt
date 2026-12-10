@@ -1,6 +1,0 @@
-test a_mapping_made_after_a_completed_operation_writes_to_the_path_without_msync ... ok
-test a_mapping_made_after_a_completed_operation_writes_to_the_path_with_msync ... ok
-test a_store_through_a_mapping_held_across_the_operation_matches_plain_git_without_msync ... FAILED
-test mmap_child ... ignored, child process of the E18 mapping tests
-test a_store_through_a_mapping_held_across_the_operation_matches_plain_git_with_msync ... FAILED
-test result: FAILED. 2 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in 6.96s

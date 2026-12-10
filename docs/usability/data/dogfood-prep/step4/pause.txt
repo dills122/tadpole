@@ -1,2 +1,0 @@
-Paused treepool. New worktrees there use plain Git until you run `treepool resume treepool`.
-Existing worktrees are untouched.

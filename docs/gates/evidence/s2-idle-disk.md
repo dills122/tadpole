@@ -8,7 +8,7 @@
 
 With re-share **off** (the product as shipped), 10 clone worktrees each rewrote and restored four 8 MiB files (S2). The work added 320 MiB (335,544,320 B) of physical disk. After the idle period **none of it came back**: 0% returned, in all 3 runs, by both the free space of the image and the 0.8 physical measure [measured]. That is the expected result. Two clearly labelled **experiments** then turned re-share on. With the lenient test policy, and with the strict default policy, re-share also returned **0%**: it skipped all 40 rewritten files as `IdleUnknown`, in all 3 runs each [measured], because the idle detector answered `Unknown(Permission)` for every worktree. On this host the two processes that libproc refuses to describe share the user's real uid, which the lenient policy does not ignore [measured, see below]. A third experiment, an upper bound that **overrides the idle gate to "always idle"** on disposable data, re-shared all 40 files and returned **100%** (the disk ended 0 to 4,096 B from baseline) in 3 of 3 runs, with every file byte-equal to plain Git's and every Git status clean [measured]. So the engine can return the disk when the gate says yes; on this host the gate does not say yes. None of the experiments is a product claim: re-share stays off until E4 and E5 resolve.
 
-## Setup [measured, [`host.json`](../data/s2-idle-disk/host.json)]
+## Setup [measured, [`host.json`](../data/README.md)]
 
 | | |
 |---|---|
@@ -29,7 +29,7 @@ With re-share **off** (the product as shipped), 10 clone worktrees each rewrote 
 
 ## Results [measured]
 
-All values are bytes the disk stays above the baseline after the last step; "returned" is the share of the 320 MiB of work given back. Free space and the physical measure agree to the block in every run, except the 4,096 B jitter noted below. Full per-step records (baseline, after work, after idle, after re-share) are in [`runs.jsonl`](../data/s2-idle-disk/runs.jsonl); [`summary.md`](../data/s2-idle-disk/summary.md) is generated from it by [`summarize.py`](../data/s2-idle-disk/summarize.py).
+All values are bytes the disk stays above the baseline after the last step; "returned" is the share of the 320 MiB of work given back. Free space and the physical measure agree to the block in every run, except the 4,096 B jitter noted below. Full per-step records (baseline, after work, after idle, after re-share) are in [`runs.jsonl`](../data/README.md); [`summary.md`](../data/s2-idle-disk/summary.md) is generated from it by [`summarize.py`](../data/s2-idle-disk/summarize.py).
 
 | Arm | Runs | Work grew the disk | Above baseline after the last step | Returned | Files re-shared / offered | Skips | Reference line (20 MiB) |
 |---|---|---|---|---|---|---|---|
@@ -46,9 +46,9 @@ All values are bytes the disk stays above the baseline after the last step; "ret
 
 ### Why the lenient and strict experiments returned nothing [measured, one cause inferred]
 
-Before each re-share the recorder asks the idle detector about every worktree under the arm's policy ([`idle_probe_before_reshare`](../data/s2-idle-disk/runs.jsonl)). It answered `Unknown(Permission)` for **all 10 worktrees in all 6 runs**, strict and lenient alike, so the engine skipped every candidate that needed the gate as `IdleUnknown`: "Unknown is never read as Yes", as designed.
+Before each re-share the recorder asks the idle detector about every worktree under the arm's policy ([`idle_probe_before_reshare`](../data/README.md)). It answered `Unknown(Permission)` for **all 10 worktrees in all 6 runs**, strict and lenient alike, so the engine skipped every candidate that needed the gate as `IdleUnknown`: "Unknown is never read as Yes", as designed.
 
-Why the lenient policy did not help here: [`libproc-refusals.py`](../data/s2-idle-disk/libproc-refusals.py) makes the same libproc query as the idle detector for every process, run once at 19:36 (America/Toronto) on the recording host. Of 964 processes, 723 were readable, 240 were refused (EPERM/EACCES) and 1 had exited. 238 of the refused ones share no uid with this user (other users and root; the lenient policy ignores those). **Two refused processes have a real uid equal to this user's** ([raw](../data/s2-idle-disk/libproc-refusals-raw.txt)). The lenient policy ignores a refusal only when owner, real and saved uids all differ from the caller's, so these two still give `Unknown`. That matches the detector's answer, but the recorder does not log which process causes it, so the match is [inferred]; the host's process table also changes from minute to minute, so another host or another hour may differ. This is a property of the host, not of the engine: the override arm below shows the engine itself works.
+Why the lenient policy did not help here: [`libproc-refusals.py`](../data/s2-idle-disk/libproc-refusals.py) makes the same libproc query as the idle detector for every process, run once at 19:36 (America/Toronto) on the recording host. Of 964 processes, 723 were readable, 240 were refused (EPERM/EACCES) and 1 had exited. 238 of the refused ones share no uid with this user (other users and root; the lenient policy ignores those). **Two refused processes have a real uid equal to this user's** ([raw](../data/README.md)). The lenient policy ignores a refusal only when owner, real and saved uids all differ from the caller's, so these two still give `Unknown`. That matches the detector's answer, but the recorder does not log which process causes it, so the match is [inferred]; the host's process table also changes from minute to minute, so another host or another hour may differ. This is a property of the host, not of the engine: the override arm below shows the engine itself works.
 
 ### Upper bound: the idle gate overridden [measured]
 
@@ -79,10 +79,10 @@ All in [`s2_idle_disk.rs`](../../../crates/conformance/tests/s2_idle_disk.rs), w
 | `lenient_experiment_reports_its_outcomes_and_keeps_every_file_intact` | every candidate is accounted for (shared + skipped + failed), no file damaged. The number shared is the result, never asserted |
 | `idle_gate_override_is_labelled_and_keeps_every_file_intact` | same accounting and safety for the upper-bound arm, and the record carries its label |
 | `the_recorded_json_labels_the_arm_and_never_claims_a_pass` | the record names the arm, carries the 20 MiB line as a number, and has no `pass` field |
-| `record_s2_idle_disk` (`#[ignore]`, slow, needs `hdiutil`) | the recorder: writes [`runs.jsonl`](../data/s2-idle-disk/runs.jsonl) and `host.json` into `TREEPOOL_S2_OUT`; `TREEPOOL_S2_REPS` (default 3) and `TREEPOOL_S2_ARMS` (comma list of arm labels) select the runs |
+| `record_s2_idle_disk` (`#[ignore]`, slow, needs `hdiutil`) | the recorder: writes [`runs.jsonl`](../data/README.md) and `host.json` into `TREEPOOL_S2_OUT`; `TREEPOOL_S2_REPS` (default 3) and `TREEPOOL_S2_ARMS` (comma list of arm labels) select the runs |
 
 Reproduce: `TREEPOOL_S2_OUT=$PWD/docs/gates/data/s2-idle-disk cargo test -p treepool-conformance --test s2_idle_disk record_s2_idle_disk -- --ignored --nocapture` (appends to `runs.jsonl`; start from an empty directory). `python3 -I docs/gates/data/s2-idle-disk/summarize.py docs/gates/data/s2-idle-disk/runs.jsonl` regenerates the table. The always-on tests skip loudly when `hdiutil` cannot make an image (and fail with `TREEPOOL_REQUIRE_ISOLATED_VOLUME=1`).
 
 ## Done check
 
-Both results with raw data: re-share off (0% returned, 3 runs) and the labelled experiments (lenient and strict 0%; idle-gate-overridden 100%), all in [`runs.jsonl`](../data/s2-idle-disk/runs.jsonl). No pass line is implied. The `parity.rs` assertion stays ignored.
+Both results with raw data: re-share off (0% returned, 3 runs) and the labelled experiments (lenient and strict 0%; idle-gate-overridden 100%), all in [`runs.jsonl`](../data/README.md). No pass line is implied. The `parity.rs` assertion stays ignored.

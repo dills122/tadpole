@@ -1,5 +1,0 @@
-F HEAD :: 'ref: refs/heads/c11\n'
-F commondir :: '../..\n'
-F gitdir :: '<AR>/tp-up/nh-11/.git\n'
-F logs/HEAD :: '0000000000000000000000000000000000000000 eeb3795a3e04338cebc5606fb32c8d17dc6e54bc Pt Tester <pt@example.invalid> 1767225600 +0000\n'
-F treepool-managed :: 'backend=clone\nop=6351-18ef2c0c96f2af90-0\n'

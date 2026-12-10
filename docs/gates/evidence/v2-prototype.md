@@ -1,12 +1,12 @@
 # V.2 durability prototype · restart-stable handles and an in-process kill and restart test
 
-2026-12-06 · Track V, bounded prototype approved by the owner's decision rule of 2026-12-06 (all three V.1 targets met in both modes, zero correctness failures, complete telemetry) · code [`vfs/src/identity.rs`](../../../vfs/src/identity.rs), [`vfs/src/lib.rs`](../../../vfs/src/lib.rs), [`vfs/src/bin/tpvfs.rs`](../../../vfs/src/bin/tpvfs.rs) · tests [`vfs/tests/restart.rs`](../../../vfs/tests/restart.rs), [`sigkill.rs`](../../../vfs/tests/sigkill.rs), [`scale.rs`](../../../vfs/tests/scale.rs) · raw data [`docs/gates/data/v2-prototype/`](../data/v2-prototype/)
+2026-12-06 · Track V, bounded prototype approved by the owner's decision rule of 2026-12-06 (all three V.1 targets met in both modes, zero correctness failures, complete telemetry) · code [`vfs/src/identity.rs`](../../../vfs/src/identity.rs), [`vfs/src/lib.rs`](../../../vfs/src/lib.rs), [`vfs/src/bin/tpvfs.rs`](../../../vfs/src/bin/tpvfs.rs) · tests [`vfs/tests/restart.rs`](../../../vfs/tests/restart.rs), [`sigkill.rs`](../../../vfs/tests/sigkill.rs), [`scale.rs`](../../../vfs/tests/scale.rs) · raw data [`docs/gates/data/v2-prototype/` (archived in tag `archive/docs-run-data-2026-12-09`)](../data/README.md)
 
 Labels follow the [charter](../../swarm-charter.md) section 7: [measured] is a committed run, [modeled] is arithmetic on stated inputs, [inferred] is reading code or reasoning, [unverified] was not run. **This is not a promotion, not a write path and not a Gate 2 input.** The V.1 targets result quoted in the brief (status 1.02× S and 1.18× C, scan 1.09× and 1.13×, build 1.08× and 1.01×, zero failures, server peak RSS about 21 MB, revision 15f13ad) is [worker-reported] from the brief; its raw data is in a different worktree and is not re-run here.
 
 ## What this says
 
-1. **A restart-stable handle scheme is small and cheap on the server side.** About 680 lines in `identity.rs` (including its unit tests) plus a rewrite of the node table in `lib.rs`. Handles and logical file ids survive an abrupt kill and a restart on the same state directory, resolve cold with no warm state, and never returned another file's bytes in any test (6 restart tests, 1 `SIGKILL` test of the real `tpvfs` binary, 2 unit tests, all pass; 5 repeated runs, 0 failures; [raw logs](../data/v2-prototype/)).
+1. **A restart-stable handle scheme is small and cheap on the server side.** About 680 lines in `identity.rs` (including its unit tests) plus a rewrite of the node table in `lib.rs`. Handles and logical file ids survive an abrupt kill and a restart on the same state directory, resolve cold with no warm state, and never returned another file's bytes in any test (6 restart tests, 1 `SIGKILL` test of the real `tpvfs` binary, 2 unit tests, all pass; 5 repeated runs, 0 failures; [raw logs](../data/README.md)).
 2. **Recovery is bounded and short at the sizes tried.** Restart to first successful read with an old handle, in process: 0.9 to 6.1 ms over 5 runs (25 handles). Spawn of the real server after `SIGKILL` to first read: 7.0 to 22.6 ms over 5 runs. Journal replay of 43,674 ids: 20 to 36 ms; cold resolution 2.4 to 3.3 µs per handle (3 runs each) ([measured], host load average 23 to 31 throughout, so these are upper-noise figures). A first scale run that was not saved showed 26 µs per handle at 4,324 files (a cold page cache); that figure is [worker-reported] and is not in the data directory.
 3. **No visible hot-path cost.** The HMAC check on every handle is 262 to 336 ns per issue plus verify [measured]. The V.1 in-process bench, base against this branch, 3 alternating runs each, is within run-to-run noise on all four networked workloads (table below). The one measured cost is the first walk of a new export: the journal write per new id makes a 43,240-file first walk 0.54 to 0.63 s against 0.13 to 0.17 s with ids in memory only (about 10 µs per new id); at 4,324 files it is 0.029 to 0.033 s against 0.018 to 0.022 s [measured].
 4. **This covers the easy half of gate test 3.** It proves the server can come back with the same identities. It does not show what the macOS NFS client does when the server dies and returns under a **hard mount**, it has no writes to lose, and it does not test power loss. Those are the first two items in the blocker list. The owner's decision about the write path should wait for the first one (section "Is the V.2 write path worth starting?").
@@ -71,19 +71,19 @@ All in `vfs/`, no mount, no sudo, no installs, temp directories only, no process
 
 ### Numbers
 
-Host: Apple M1 Max, macOS 26.6.2 (25G83), rustc 1.97.1, APFS temp directories, **load average 23 to 31 during every run** (other workers' builds) [measured], [`host.txt`](../data/v2-prototype/host.txt).
+Host: Apple M1 Max, macOS 26.6.2 (25G83), rustc 1.97.1, APFS temp directories, **load average 23 to 31 during every run** (other workers' builds) [measured], [`host.txt`](../data/README.md).
 
 | Measure | Result | Data |
 |---|---|---|
-| Restart to first old-handle read, in process, 25 handles | 1.6, 3.0, 0.9, 6.1, 2.0 ms (5 runs; includes opening state and binding the same port, 0 bind retries) | [`restart-results.jsonl`](../data/v2-prototype/restart-results.jsonl) |
+| Restart to first old-handle read, in process, 25 handles | 1.6, 3.0, 0.9, 6.1, 2.0 ms (5 runs; includes opening state and binding the same port, 0 bind retries) | [`restart-results.jsonl`](../data/README.md) |
 | Spawn of `tpvfs` after `SIGKILL` to first read | 22.6, 8.3, 7.2, 7.4, 7.0 ms | same |
-| Journal replay | 4,369 ids: 1.3 to 9.8 ms; 43,674 ids: 19.7 to 35.6 ms (3 runs each) | [`scale.jsonl`](../data/v2-prototype/scale.jsonl) |
+| Journal replay | 4,369 ids: 1.3 to 9.8 ms; 43,674 ids: 19.7 to 35.6 ms (3 runs each) | [`scale.jsonl`](../data/README.md) |
 | Cold resolution per handle (one `lstat`) / warm | 2.4 to 3.3 µs / 0.22 to 0.53 µs | same |
 | HMAC issue plus verify | 262 to 336 ns | same |
 | First walk, ids in memory / with journal | 4,324 files: 0.018 to 0.022 s / 0.029 to 0.033 s; 43,240 files: 0.130 to 0.170 s / 0.54 to 0.63 s | same |
 | Journal size | 419,067 B for 4,369 ids; 4,188,068 B for 43,674 ids | same |
 
-V.1 in-process bench (`tpv1-bench`, layer 2, NFS over loopback without a mount), base `f00b735` against this branch, three alternating runs each, µs per op wall; the base column is the build of `f00b735` ([`hotpath-bench.txt`](../data/v2-prototype/hotpath-bench.txt)):
+V.1 in-process bench (`tpv1-bench`, layer 2, NFS over loopback without a mount), base `f00b735` against this branch, three alternating runs each, µs per op wall; the base column is the build of `f00b735` ([`hotpath-bench.txt`](../data/README.md)):
 
 | Workload | base | this branch |
 |---|---|---|

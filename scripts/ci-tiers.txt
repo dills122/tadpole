@@ -100,19 +100,10 @@ override measure c5_a_target_git_does_not_ignore_is_never_seeded
 override measure c5_a_worktree_on_another_volume_is_never_seeded
 override measure c5_a_writer_that_got_there_first_is_never_replaced
 
-target tadpole-conformance test:g1_space extended
-
-target tadpole-conformance test:g1b_space extended
-
 target tadpole-conformance test:hooks_path clone
 override fast the_trace_expects_the_clone_path_and_reads_the_hook_log
 
 target tadpole-conformance test:indexer extended
-
-target tadpole-conformance test:latency extended
-
-target tadpole-conformance test:latency_cold extended
-override measure remount_keeps_the_data_and_the_mount_point_and_drop_detaches
 
 target tadpole-conformance test:metadata_scale extended
 override measure arm_records_state_the_setup_and_the_load

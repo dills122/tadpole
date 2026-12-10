@@ -4,13 +4,13 @@ Read the [decision brief](../study.md), [protocol](protocol.md), [source registe
 
 | Script | Records | Question |
 |---|---|---|
-| [bench](bench.py) | [Detached](results/bench.jsonl), [new branch](results/branch.jsonl) | Physical growth, status latency, seed retention |
-| [parity](parity.py) | [15 cases × 3 tools](results/parity.jsonl) | Bytes, modes, links, hooks, ignored files, builds, concurrency, collisions |
-| [mechanisms](mechanisms.py) | [12 observations](results/mechanisms.jsonl) | Index refresh, restore, hard links, changed attributes |
-| [selective](selective.py) | [Strict](results/selective-strict.jsonl), [adjusted](results/selective.jsonl) | Can Git fill only the uncertain paths? |
-| [divergence](divergence.py) | [4 strategies](results/divergence.jsonl) | Five new branches differ from main by one large file |
-| [real](real.py) | [3 cohorts](results/real.jsonl) | Actual Go build with shared compiler cache |
-| [cache](cache.py) | [5 requests](results/cache.jsonl) | Can an explicit artifact and input key avoid a stale binary? |
+| [bench](bench.py) | [Detached](results/README.md), [new branch](results/README.md) | Physical growth, status latency, seed retention |
+| [parity](parity.py) | [15 cases × 3 tools](results/README.md) | Bytes, modes, links, hooks, ignored files, builds, concurrency, collisions |
+| [mechanisms](mechanisms.py) | [12 observations](results/README.md) | Index refresh, restore, hard links, changed attributes |
+| [selective](selective.py) | [Strict](results/README.md), [adjusted](results/README.md) | Can Git fill only the uncertain paths? |
+| [divergence](divergence.py) | [4 strategies](results/README.md) | Five new branches differ from main by one large file |
+| [real](real.py) | [3 cohorts](results/README.md) | Actual Go build with shared compiler cache |
+| [cache](cache.py) | [5 requests](results/README.md) | Can an explicit artifact and input key avoid a stale binary? |
 
 ## Reproduction
 

@@ -1,5 +1,0 @@
-# E7 probes, one run, 2026-12-07T17:52:11Z, macOS 26.6.2 (25G83), uid 501
-## snapprobe (fs_snapshot_create on a user-mounted APFS image)
-fs_snapshot_create uid=501 r=-1 errno=1 (Operation not permitted)
-## diskutil apfs listSnapshots on the image
-No snapshots for disk5s1

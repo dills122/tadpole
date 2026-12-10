@@ -1,7 +1,0 @@
-# `ps -axo pid=,time=,ucomm=` (the sampler's snapshot, tests/indexer.rs), 60 runs under nice 15, 935 processes, host load1 3.0, no burners. [measured]
-ps snapshot ms n=60 median=24 p90=26 max=27
-# Where the 400 ms baseline of a_small_run_finds_both_burst_windows runs out of samples, [modeled] from the sampler loop (snapshot, then sleep 100 ms):
-# the first snapshot only sets the reference; sample k lands at about ps + k*(100 + ps) ms; the window keeps samples with t <= 400 ms.
-#   ps= 25 ms: samples at 150, 275, 400   -> 2 to 3 (one sample of slack)
-#   ps= 60 ms: samples at 220, 380        -> 2 (none to spare)
-#   ps= 80 ms: samples at 260, 440        -> 1  => the assertion `samples >= 2` fails

@@ -1,4 +1,0 @@
-# Temporary test (removed), create + immediately drop a 64 MiB isolated APFS volume from N threads at once, no burners of mine.
-# [measured] drop = hdiutil detach (plus removing the directory). Host load1 as shown (others).
-threads=6  x 12  load1=11.9: n=72   create_failed=0 detach_failed=0 drop_ms median=548  p90=980  max=1386
-threads=16 x 8   load1=15.1: n=128  create_failed=0 detach_failed=0 drop_ms median=1579 p90=2571 max=2689

@@ -1,6 +1,6 @@
 # Dogfood trial 1: the first Orchestrator worktree created through the Tadpole shim
 
-2026-12-08, 12:18 to 12:20 EST · worker `treepool-137` · raw data: [`data/dogfood-trial-1/`](data/dogfood-trial-1/) · what to expect: [dogfood prep 1](dogfood-prep-1.md) (F3, F4, F5 and D1 accepted by the owner, 2026-12-08) · earlier checks: [passthrough check 1](passthrough-1.md)
+2026-12-08, 12:18 to 12:20 EST · worker `treepool-137` · raw data: [`data/dogfood-trial-1/`](data/README.md) · what to expect: [dogfood prep 1](dogfood-prep-1.md) (F3, F4, F5 and D1 accepted by the owner, 2026-12-08) · earlier checks: [passthrough check 1](passthrough-1.md)
 
 Labels follow the [swarm charter](../swarm-charter.md): **[measured]** run on this host in this worktree; **[inferred]** reasoned, not run; **[unverified]** not checked. No product code was changed. Nothing was done to `treepool pause`, `release`, `service stop`, any shell config, any `PATH` or `~/.tadpole`; only read-only Tadpole commands were run.
 
@@ -33,7 +33,7 @@ Orchestrator then renamed the branch itself, `ao/treepool-137/root` to `ao/shim-
 
 ## Coverage result [measured]
 
-`treepool coverage` at 12:18 EST (step 1) and again after the commit and push ([`coverage.txt`](data/dogfood-trial-1/coverage.txt)):
+`treepool coverage` at 12:18 EST (step 1) and again after the commit and push ([`coverage.txt`](data/README.md)):
 
 ```
 managed 1   pending 0   missed 7   unmanaged 1   unknown 0
@@ -45,7 +45,7 @@ The one `managed` worktree is this one. The 7 `missed` are the older plain-Git w
 
 ## Behavior against plain Git [measured]
 
-All commands: [`commands.txt`](data/dogfood-trial-1/commands.txt). Compared with a plain-Git worktree of the same repository (`treepool-136`, made before the shim was on `PATH`) where noted.
+All commands: [`commands.txt`](data/README.md). Compared with a plain-Git worktree of the same repository (`treepool-136`, made before the shim was on `PATH`) where noted.
 
 | Command | Result here | Same as plain Git? |
 |---|---|---|
@@ -80,7 +80,7 @@ No other difference was found. **New findings: none.**
 
 ## Tadpole's own view (read-only) [measured]
 
-Raw: [`tadpole-checks.txt`](data/dogfood-trial-1/tadpole-checks.txt).
+Raw: [`tadpole-checks.txt`](data/README.md).
 
 - `treepool status`: service running; `Repositories: 1. Worktrees: 9 (managed 1, pending 0, missed 7, unmanaged 1, unknown 0)`; launcher `orchestrator  managed`.
 - `treepool doctor` (exit 5, because it has `[look]` lines): `service`, `protocol`, `registry`, `volumes`, `repositories`, `markers` all `[ok]`; `shim installed: /Users/dsteele/.tadpole/shimbin/git (found on PATH)` `[ok]`; `shim first on PATH: this terminal runs the shim for git` `[ok]`; `real git: /usr/bin/git, not the shim` `[ok]`. The one `[look]` is `attention`: 7 `missed coverage` lines for the older plain-Git worktrees, as expected.

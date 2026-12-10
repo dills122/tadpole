@@ -1,8 +1,0 @@
-Started the Tadpole service (process 77036) as a background process.
-  directory: /Users/dsteele/Library/Application Support/Treepool
-  socket:    /Users/dsteele/Library/Application Support/Treepool/treepool.sock
-  registry:  /Users/dsteele/Library/Application Support/Treepool/registry.db
-  log:       /Users/dsteele/Library/Application Support/Treepool/treepoold.log
-  pid file:  /Users/dsteele/Library/Application Support/Treepool/treepoold.pid
-It is not a login item and not a launchd job: it ends when you stop it or restart the Mac.
-`treepool status` and the Tadpole app find it without any setting. Stop it with `treepool service stop`.

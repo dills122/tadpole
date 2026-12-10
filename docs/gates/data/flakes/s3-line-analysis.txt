@@ -1,6 +1,0 @@
-# Which swarm.rs did CI run 47759496401 build? The failing assertion is swarm.rs:3337.
-# Line of 'assert!(report.passed())' in a_flagged_half_built_worktree_is_pending_until_complete_not_a_failure, by main commit [measured: awk over git show]:
-21457c1  00:35 feat(app): 3.4 enroll, coverage, pause, resume and remov  assert_line=3337  has_OneGitAtATime=0
-06fcec2  00:53 test: FLAKES follow-up (S3 SlowFill Git race, Swift hand  assert_line=3375  has_OneGitAtATime=1
-8d6b508  01:06 test(conformance): E15 indexer load during a 10-wide bur  assert_line=3375  has_OneGitAtATime=1
-# PR #77 head d2690ec committed 00:52:21 -0500, it had merged main at 21457c1 (00:35); #86 merged at 00:53:02 -0500, after that. The failing job log is attempt 2 (06:07 UTC = 01:07 -0500); a rerun reuses the same merge commit, so it built the pre-#86 file.

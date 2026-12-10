@@ -1,4 +1,0 @@
-processes 964, readable 723
-refused (EPERM/EACCES) shares:none: 238
-refused (EPERM/EACCES) shares:real: 2
-other failure ESRCH: 1
