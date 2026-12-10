@@ -25,6 +25,56 @@ public final class NoUpdateChecker: UpdateChecking {
     public func checkNow() {}
 }
 
+/// The few calls the update client makes on Sparkle's updater (`SPUUpdater` conforms as it is). Kept here, without Sparkle,
+/// so the opt-in rule in `UpdateClient` is tested with a fake (#549 F6).
+@MainActor
+public protocol UpdaterEngine: AnyObject {
+    var automaticallyChecksForUpdates: Bool { get set }
+    func start() throws
+    func checkForUpdates()
+}
+
+/// The update client's opt-in rule (tenet 10, owner decision 2026-12-09): building it asks nothing and turns nothing on. It
+/// starts the engine only when the person presses Check now, turns the daily check on, or had turned it on in an earlier
+/// run (the schedule needs a running client). It checks only on Check now. `UpdateClientTests` fails on any change to that.
+@MainActor
+public final class UpdateClient: UpdateChecking {
+    private let engine: UpdaterEngine
+    /// Objects the engine needs alive (Sparkle keeps its delegate and user driver weakly).
+    private let keepAlive: [AnyObject]
+    private var started = false
+
+    public init(engine: UpdaterEngine, keepAlive: [AnyObject] = []) {
+        self.engine = engine
+        self.keepAlive = keepAlive
+        if engine.automaticallyChecksForUpdates { _ = start() }
+    }
+
+    public var isAvailable: Bool { true }
+    public var dailyCheckEnabled: Bool { engine.automaticallyChecksForUpdates }
+
+    public func setDailyCheck(_ on: Bool) {
+        engine.automaticallyChecksForUpdates = on
+        if on { _ = start() }
+    }
+
+    public func checkNow() {
+        guard start() else { return }
+        engine.checkForUpdates()
+    }
+
+    private func start() -> Bool {
+        guard !started else { return true }
+        do {
+            try engine.start()
+            started = true
+        } catch {
+            started = false
+        }
+        return started
+    }
+}
+
 /// What About shows of the update client.
 public struct UpdateState: Equatable, Sendable {
     public let isAvailable: Bool

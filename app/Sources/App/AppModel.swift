@@ -74,13 +74,15 @@ public final class AppModel {
             aboutSource: aboutSource)
     }
 
-    /// `repos` and `cleanupPerformer` replace the daemon-backed ones in tests.
+    /// `repos`, `cleanupPerformer` and `removeFlow` replace the daemon-backed ones in tests.
     init(
         client: DaemonClient, registrar: LaunchAgentRegistrar, firstLaunch: FirstLaunchStore,
         repos: ReposModel? = nil, cleanupPerformer: CleanupPerformer? = nil,
         loginItem: LoginItemControl = UnavailableLoginItem(), spaceSource: WorktreesSource? = nil,
-        setup: SetupModel = .unavailable, aboutSource: AboutSource = .none, workGuard: WorkGuard = .shared
+        setup: SetupModel = .unavailable, aboutSource: AboutSource = .none, removeFlow: RemoveFlowModel? = nil,
+        workGuard: WorkGuard = .shared
     ) {
+        self.workGuard = workGuard
         self.setup = setup
         self.about = AboutModel(
             info: { AboutInfo(appVersion: aboutSource.appVersion, installedVersion: aboutSource.installedVersion(), updatePending: setup.updatePending) },
@@ -95,7 +97,7 @@ public final class AppModel {
             source: DaemonReposSource(client: client), actions: DaemonRepoActions(client: client))
         self.repoDialog = RepoDialogModel(
             actions: DaemonRepoActions(client: client), coverage: DaemonCoverageSource(client: client))
-        self.removeFlow = RemoveFlowModel(
+        self.removeFlow = removeFlow ?? RemoveFlowModel(
             normal: RemoveWorktreeModel(performer: DaemonWorktreeRemoval(client: client)),
             force: ForceRemoveModel(performer: DaemonForceRemoval(client: client)))
         self.connection = client.state
@@ -104,7 +106,18 @@ public final class AppModel {
         about.onFinishUpdating = { [weak self] in self?.openFinishGuide() }
         // Quit and an update's relaunch ask this (audit F4); nothing else reads it.
         workGuard.isBusy = { [weak self] in self?.isBusyWithWork ?? false }
+        // Only an update's relaunch asks this (#547): it also waits until the work's outcome sheet is closed.
+        workGuard.outcomeOnScreen = { [weak self] in self?.workSheetOpen ?? false }
     }
+
+    /// The quit guard and the update client's shared state (audit F4, #546, #547).
+    @ObservationIgnored private let workGuard: WorkGuard
+
+    /// A setup, removal or cleanup sheet is open: work may be running, or its outcome is on screen and not closed yet.
+    var workSheetOpen: Bool { setup.isOpen || removeFlow.isOpen || cleanupSheetOpen }
+
+    /// One plain line while an update the person chose waits for the work and its outcome (#547). Nil otherwise.
+    public var updateHeldNotice: String? { workGuard.update == .heldForWork ? WorkGuard.updateHeldNotice : nil }
 
     /// A real setup is changing this Mac, or a removal (normal, force or cleanup) is deleting folders. Reading the lists,
     /// previews and the setup's read-only looks do not count: only work that must not be cut off.

@@ -71,6 +71,9 @@ public struct MenuBarContentView: View {
             if let error = model.actionError {
                 InlineBanner(tone: .critical, message: error)
             }
+            if let held = model.updateHeldNotice {
+                InlineBanner(tone: .neutral, message: held)
+            }
             if let card = summary.attention {
                 AttentionCardView(card: card) { openInWindow(.attention) }
             }

@@ -61,14 +61,14 @@ public struct MainWindowView: View {
             RepoDialogView(model: model.repoDialog)
         }
         .sheet(isPresented: Binding(get: { model.windowRemoveFlowOpen }, set: { _ in })) {
-            RemoveFlowView(flow: model.removeFlow)
+            RemoveFlowView(flow: model.removeFlow).updateHeldLine(model.updateHeldNotice)
         }
         .sheet(isPresented: Binding(get: { model.cleanupSheetOpen }, set: { _ in })) {
-            if let cleanup = model.workspace.cleanup { CleanupSheetView(model: cleanup) }
+            if let cleanup = model.workspace.cleanup { CleanupSheetView(model: cleanup).updateHeldLine(model.updateHeldNotice) }
         }
         // The first-run setup (item #347): a sheet of its own screens; only its buttons close it.
         .sheet(isPresented: Binding(get: { model.windowSetupOpen && !model.anotherDialogOpen }, set: { _ in })) {
-            SetupSheetView(model: model.setup)
+            SetupSheetView(model: model.setup).updateHeldLine(model.updateHeldNotice)
         }
         // About and the update guide (item #348): small sheets of their own, only their buttons close them.
         .sheet(isPresented: Binding(get: { model.windowAboutOpen && !model.anotherDialogOpen && !model.windowSetupOpen }, set: { _ in })) {
@@ -88,5 +88,18 @@ public struct MainWindowView: View {
         guard section == .attention, model.attentionGroupCount > 0 else { return section.title }
         let n = model.attentionGroupCount
         return "\(section.title), \(n) \(n == 1 ? "group needs" : "groups need") a look"
+    }
+}
+
+/// The one line that says an update is waiting (#547), on top of the sheet whose outcome holds it: the person is looking
+/// at that sheet, not at the window behind it.
+private extension View {
+    func updateHeldLine(_ text: String?) -> some View {
+        safeAreaInset(edge: .top, spacing: 0) {
+            if let text {
+                InlineBanner(tone: .neutral, message: text)
+                    .padding([.horizontal, .top], UISpacing.windowInset)
+            }
+        }
     }
 }
