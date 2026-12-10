@@ -90,19 +90,21 @@ final class UIPolishRenderTests: XCTestCase {
             policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
         let model = AppModel(client: client, registrar: NoLaunchd())
         model.start()
-        let deadline = ContinuousClock.now + .seconds(8)
-        while !model.repos.hasLoaded || model.status == nil {
-            if ContinuousClock.now > deadline { XCTFail("never loaded"); break }
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await waitFor("the model's first load") { model.repos.hasLoaded && model.status != nil }
         return (model, daemon)
     }
 
+    /// Waits until `condition` is true, and wakes only when something it reads changes: the
+    /// models are `@Observable`, so each change they make is the signal. No clock and no polling
+    /// (checklist 3.4, #562). The test keeps every window it drew alive, so each poll step of the
+    /// old 8 s wall-clock wait redrew all of them and took seconds under load; waiting on the
+    /// change itself makes a slow machine slow, never wrong. `condition` must read only
+    /// observable state, or this would wait for a change that never comes.
     func waitFor(_ what: String, _ condition: @escaping @MainActor () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(8)
         while !condition() {
-            if ContinuousClock.now > deadline { return XCTFail("\(what) never happened") }
-            try await Task.sleep(for: .milliseconds(5))
+            await withCheckedContinuation { (changed: CheckedContinuation<Void, Never>) in
+                withObservationTracking { _ = condition() } onChange: { changed.resume() }
+            }
         }
     }
 
@@ -209,7 +211,10 @@ final class UIPolishRenderTests: XCTestCase {
                                  policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60))),
             registrar: NoLaunchd())
         dead.start()
-        try await Task.sleep(for: .milliseconds(300))
+        try await waitFor("the first connection attempt to fail") {
+            if case .daemonDown = dead.connection { return true }
+            return false
+        }
         popover(dead, "7-service-down")
         await dead.stop()
     }

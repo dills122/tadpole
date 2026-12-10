@@ -220,8 +220,10 @@ fn a_vanished_worktree_directory_is_never_pruned_by_the_live_pass() {
     let id = enroll(&server, &main);
     eventually("listed", || row_for(&server, &id, &wt));
     std::fs::remove_dir_all(&wt).unwrap();
+    // Wait for `missing` itself, not for "anything but present": while the directory is being
+    // deleted a pass sees one without `.git` and reports `unknown`, the cautious answer.
     let row = eventually("reported missing", || {
-        row_for(&server, &id, &wt).filter(|r| r["presence"] != "present")
+        row_for(&server, &id, &wt).filter(|r| r["presence"] == "missing")
     });
     assert_eq!(row["presence"], "missing");
     // Still registered after more passes.

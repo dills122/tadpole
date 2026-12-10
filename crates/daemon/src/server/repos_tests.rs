@@ -518,10 +518,52 @@ fn sync_markers_makes_the_disk_agree_with_the_registry() {
 
 // ---- worktrees ---------------------------------------------------------------
 
-/// Call `worktrees.list` until every row of the repository has space numbers (the background
-/// scan landed), for at most ten seconds.
-fn wait_for_space(server: &Server, repo_id: &str) -> Value {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+/// How long a test waits for a signal it is certain to get before it calls the run hung.
+/// It is a guard against a hang, never a deadline for the behaviour: a slow machine delays
+/// the signal, it does not change what the test proves (#557, checklist 3.4).
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// A subscriber to the `worktrees` topic. Keep the `Conn`: dropping it ends nothing here,
+/// but the receiver is only fed while the subscription is active.
+fn subscribe_worktrees(server: &Server) -> (Conn, std::sync::mpsc::Receiver<String>) {
+    let (conn, rx) = server.connect();
+    let sub = server.handle_line(
+        &conn,
+        &req(1, "events.subscribe", json!({"topics": ["worktrees"]})),
+    );
+    server.activate(&sub);
+    (conn, rx)
+}
+
+/// Block until the next `events.worktreeChanged` of any kind arrives, and return it.
+fn next_worktree_changed(rx: &std::sync::mpsc::Receiver<String>) -> Value {
+    loop {
+        let line = rx
+            .recv_timeout(HANG_GUARD)
+            .expect("an events.worktreeChanged should arrive");
+        let event: Value = serde_json::from_str(&line).unwrap();
+        if event["method"] == "events.worktreeChanged" {
+            return event;
+        }
+    }
+}
+
+/// Block until the next `events.worktreeChanged` that reports new space numbers. The scan
+/// publishes it when it is done, so this waits on the scan itself.
+fn next_space_event(rx: &std::sync::mpsc::Receiver<String>) -> Value {
+    loop {
+        let event = next_worktree_changed(rx);
+        if event["params"]["fields"] == json!(["space"]) {
+            return event;
+        }
+    }
+}
+
+/// Call `worktrees.list` until every row of the repository has space numbers. Each time a
+/// row is still unmeasured it waits for the scan's own announcement (see
+/// [`next_space_event`]); it never polls a clock. Subscribe with [`subscribe_worktrees`]
+/// before the first list, which is what starts the scan.
+fn wait_for_space(server: &Server, repo_id: &str, rx: &std::sync::mpsc::Receiver<String>) -> Value {
     loop {
         let list = ok(server, "worktrees.list", json!({"repo_id": repo_id}));
         let measured = list["worktrees"].as_array().unwrap().iter().all(|w| {
@@ -531,12 +573,22 @@ fn wait_for_space(server: &Server, repo_id: &str) -> Value {
         if measured {
             return list;
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the space scan never landed: {list}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        next_space_event(rx);
     }
+}
+
+/// A space reporter of its own with the daemon's real scanner. The tests of one process
+/// otherwise share one reporter, which runs one scan at a time for all of them, so under a
+/// parallel run a test's scan queues behind every other test's (#557).
+fn private_space_reporter() -> &'static crate::space_report::SpaceReporter {
+    use tadpole_core::space::measure::MeasureOptions;
+    Box::leak(Box::new(crate::space_report::SpaceReporter::new(
+        crate::space_report::CACHE_TTL,
+        MeasureOptions {
+            max_files: crate::space_report::MAX_FILES,
+            background_io: false,
+        },
+    )))
 }
 
 #[test]
@@ -598,14 +650,18 @@ fn worktrees_list_never_waits_for_a_space_scan() {
 
     // (1) The scan finishes: the next call has numbers, and subscribers were told.
     ctl.release();
-    let list = wait_for_space(&server, &id);
+    // The scan announces each worktree it changed once its numbers are in the cache, so
+    // wait for those announcements (one per worktree), then read the list.
+    let mut events = vec![next_worktree_changed(&rx), next_worktree_changed(&rx)];
+    let list = wait_for_space(&server, &id, &rx);
     for w in list["worktrees"].as_array().unwrap() {
         assert_eq!(w["space"]["private_bytes"], 42);
     }
-    let events: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
-        .map(|l| serde_json::from_str::<Value>(&l).unwrap())
-        .filter(|v| v["method"] == "events.worktreeChanged")
-        .collect();
+    events.extend(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|l| serde_json::from_str::<Value>(&l).unwrap())
+            .filter(|v| v["method"] == "events.worktreeChanged"),
+    );
     assert_eq!(events.len(), 2, "one per worktree: {events:?}");
     for e in &events {
         assert_eq!(e["params"]["change"], "updated");
@@ -1163,15 +1219,17 @@ fn worktrees_list_and_inspect_show_git_facts_and_never_prune_a_missing_path() {
         &main,
         &["worktree", "lock", "--reason", "on a usb stick", s(&wt)],
     );
-    let server = sb.server();
+    let server = sb.server().with_space(private_space_reporter());
     let id = ok(&server, "repos.enroll", json!({"path": s(&main)}))["repo"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
 
     // The first list never waits for the space scan: it answers "not measured yet" and the
-    // numbers arrive from the background scan (a tiny tree: milliseconds).
-    wait_for_space(&server, &id);
+    // numbers arrive from the background scan. The wait is for the scan's own
+    // announcement, not a clock (#557).
+    let (_conn, rx) = subscribe_worktrees(&server);
+    wait_for_space(&server, &id, &rx);
     let all = ok(&server, "worktrees.list", json!({}));
     let one = ok(&server, "worktrees.list", json!({"repo_id": id}));
     assert_eq!(without_check_time(all), without_check_time(one.clone()));
