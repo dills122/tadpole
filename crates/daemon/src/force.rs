@@ -274,6 +274,15 @@ impl<'a> ForceRemover<'a> {
         self
     }
 
+    /// See [`Remover::with_git_program`].
+    #[cfg(test)]
+    #[must_use]
+    fn with_git_program(mut self, program: &Path) -> Self {
+        self.remover = self.remover.with_git_program(program);
+        self.git = self.git.program(program);
+        self
+    }
+
     /// See [`Remover::with_ignored_walk_budget`].
     #[cfg(test)]
     #[must_use]
@@ -987,6 +996,211 @@ mod tests {
         let reasons = blocked(fx.remover(&clk).review(&req(&main, &gone_wt)));
         assert!(reasons.contains(&Reason::DirectoryMissing));
         assert!(registered(&fx, &main, &gone_wt));
+    }
+
+    #[test]
+    fn every_hard_block_holds_on_its_own_and_review_evidence_does_not() {
+        // Several hard blocks only ever arrive together in a real preview (no directory
+        // means no idle check, no head, no local data), so each one is checked alone here:
+        // dropping any of them from `blocks` must fail this test (#567).
+        use tadpole_core::classify::activity::UnknownCause;
+        use tadpole_core::classify::groups::{LocalItem, Protection};
+        use tadpole_core::clone::idle::UnknownReason;
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let clk = clock();
+        let base = fx
+            .remover(&clk)
+            .review(&req(&main, &wt))
+            .unwrap()
+            .preview()
+            .clone();
+        let alone = |reason: Reason| {
+            let mut p = base.clone();
+            p.classification.reasons = vec![reason];
+            p.classification.protection = None;
+            blocks(&p)
+        };
+        for hard in [
+            Reason::MainCheckout,
+            Reason::Locked,
+            Reason::ProtectionUnknown(Protection::MainCheckout),
+            Reason::ProtectionUnknown(Protection::Locked),
+            Reason::InUse(Busy::RecentChange),
+            Reason::DirectoryMissing,
+            Reason::PresenceUnknown,
+            Reason::IdleNotChecked,
+            Reason::IdleUnknown(UnknownReason::Permission),
+            Reason::ActivityUnknown(None),
+            Reason::ActivityUnknown(Some(UnknownCause::NoRecord)),
+            Reason::HeadNotObserved,
+            Reason::LocalDataUnknown(LocalItem::Untracked),
+            Reason::LocalDataUnknown(LocalItem::Conflicts),
+        ] {
+            assert_eq!(alone(hard.clone()), vec![hard.clone()], "{hard:?}");
+        }
+        for soft in [
+            Reason::IdleChecked,
+            Reason::MergeNotChecked,
+            Reason::MergeNotConfirmed,
+            Reason::IncludedInTarget,
+            Reason::BranchAdvanced,
+            Reason::NeverAdvanced,
+            Reason::HistoryUnproven,
+            Reason::LocalData(LocalItem::Untracked),
+            Reason::LocalData(LocalItem::TrackedChanges),
+        ] {
+            assert_eq!(alone(soft.clone()), Vec::<Reason>::new(), "{soft:?}");
+        }
+    }
+
+    #[test]
+    fn a_worktree_with_no_activity_record_is_never_forced() {
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let confirm = typed(&r.review(&req(&main, &wt)).unwrap());
+        // The registry has no time for it and nothing else is read: use is unknown.
+        let unknown = Request {
+            last_activity: None,
+            ..req(&main, &wt)
+        };
+        let reasons = blocked(r.review(&unknown));
+        assert!(
+            reasons
+                .iter()
+                .any(|x| matches!(x, Reason::ActivityUnknown(_))),
+            "{reasons:?}"
+        );
+        let out = r.force_remove(&unknown, &confirm);
+        assert!(
+            matches!(out, Outcome::Refused(Refused::Blocked(_))),
+            "{out:?}"
+        );
+        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+    }
+
+    /// A Git that runs `/usr/bin/git`, except for the `sh` `case` `arms` matched against
+    /// ` <args> ` first.
+    fn git_wrapper(fx: &Fx, arms: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = fx.root.join("git-wrapper");
+        fs::write(
+            &p,
+            format!("#!/bin/sh\ncase \" $* \" in\n{arms}\nesac\nexec /usr/bin/git \"$@\"\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[test]
+    fn local_data_that_cannot_be_checked_is_never_forced() {
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let clk = clock();
+        let confirm = typed(&fx.remover(&clk).review(&req(&main, &wt)).unwrap());
+        // The unfinished-operation probe fails: conflicts are unknown.
+        let git = git_wrapper(&fx, "*\" --git-path \"*) exit 128;;");
+        let r = fx.remover(&clk).with_git_program(&git);
+        let reasons = blocked(r.review(&req(&main, &wt)));
+        assert!(
+            reasons.contains(&Reason::LocalDataUnknown(
+                tadpole_core::classify::groups::LocalItem::Conflicts
+            )),
+            "{reasons:?}"
+        );
+        let out = r.force_remove(&req(&main, &wt), &confirm);
+        assert!(
+            matches!(out, Outcome::Refused(Refused::Blocked(_))),
+            "{out:?}"
+        );
+        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+    }
+
+    #[test]
+    fn a_worktree_whose_git_link_is_gone_is_never_forced() {
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        // The folder is there but its `.git` file is not: it may not be the worktree Git
+        // lists any more.
+        fs::remove_file(wt.join(".git")).unwrap();
+        let clk = clock();
+        let reasons = blocked(fx.remover(&clk).review(&req(&main, &wt)));
+        assert!(reasons.contains(&Reason::PresenceUnknown), "{reasons:?}");
+        assert!(reasons.contains(&Reason::IdleNotChecked), "{reasons:?}");
+        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+    }
+
+    #[test]
+    fn a_path_inside_untracked_data_that_cannot_be_read_is_not_forced_through() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        // Readable names, but the entries below cannot be looked at (no search permission).
+        let sub = wt.join("notes/private");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("draft.txt"), "unsaved\n").unwrap();
+        struct Restore(PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        let _restore = Restore(sub.clone());
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o600)).unwrap();
+        let clk = clock();
+        let out = fx.remover(&clk).review(&req(&main, &wt));
+        assert!(
+            matches!(out, Err(Refused::StateUnreadable(_))),
+            "an unreadable path is not hashed as absent: {out:?}"
+        );
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(sub.join("draft.txt").exists() && registered(&fx, &main, &wt));
+    }
+
+    #[test]
+    fn a_last_read_that_fails_refuses_the_force() {
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let clk = clock();
+        let flag = fx.root.join("fail-diff");
+        // Fails only the content read force makes, and only once the flag exists.
+        let git = git_wrapper(
+            &fx,
+            &format!(
+                "*\" diff HEAD --binary \"*) [ -e '{}' ] && exit 128;;",
+                flag.display()
+            ),
+        );
+        let r = fx.remover(&clk).with_git_program(&git);
+        let rq = req(&main, &wt);
+        let confirm = typed(&r.review(&rq).unwrap());
+        fs::write(&flag, "").unwrap();
+        let out = r.force_remove(&rq, &confirm);
+        assert!(
+            matches!(out, Outcome::Refused(Refused::StateUnreadable(_))),
+            "{out:?}"
+        );
+        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
+    }
+
+    #[test]
+    fn a_classification_that_moved_withdraws_the_removal() {
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let rq = req(&main, &wt);
+        let confirm = typed(&r.review(&rq).unwrap());
+        // Same path, head, branch, files and lists; only the evidence's day count moved.
+        clk.advance_days(1);
+        assert_eq!(
+            r.force_remove(&rq, &confirm),
+            Outcome::Withdrawn(vec![Changed::Assessment])
+        );
+        assert!(wt.join("scratch.txt").exists() && registered(&fx, &main, &wt));
     }
 
     #[test]
