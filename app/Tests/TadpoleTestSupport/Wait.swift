@@ -36,18 +36,42 @@ public enum Wait {
 
     /// Runs `body` and waits for it to return. If it has not returned after the hang guard the
     /// test fails, so a call that blocks forever is reported instead of hanging the run.
+    ///
+    /// `body` may be suspended on something that cannot be cancelled (a checked continuation), so
+    /// the answer is taken from whichever of the two ends first and the other is not joined: a
+    /// task group would wait for `body` even after the guard fired and report nothing.
     public static func finishes(
         _ what: String, file: StaticString = #filePath, line: UInt = #line,
         _ body: @escaping @Sendable () async -> Void
     ) async {
-        let finished = await withTaskGroup(of: Bool.self) { group -> Bool in
-            group.addTask { await body(); return true }
-            group.addTask { try? await Task.sleep(for: hangGuard); return false }
-            let first = await group.next() ?? false
-            group.cancelAll()
-            return first
+        let finished = await withCheckedContinuation { (answer: CheckedContinuation<Bool, Never>) in
+            let once = Once(answer)
+            let guardTask = Task {
+                try? await Task.sleep(for: hangGuard)
+                once.resume(false)
+            }
+            Task {
+                await body()
+                guardTask.cancel()
+                once.resume(true)
+            }
         }
         if !finished { XCTFail("never returned: \(what)", file: file, line: line) }
+    }
+
+    /// Resumes a continuation at most once, whoever asks first.
+    private final class Once: @unchecked Sendable {
+        // Protected by `lock`.
+        private let lock = NSLock()
+        private var answer: CheckedContinuation<Bool, Never>?
+        init(_ answer: CheckedContinuation<Bool, Never>) { self.answer = answer }
+        func resume(_ value: Bool) {
+            let c = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+                defer { answer = nil }
+                return answer
+            }
+            c?.resume(returning: value)
+        }
     }
 }
 

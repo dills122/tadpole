@@ -839,6 +839,9 @@ fn worktrees_list_and_repos_list_never_wait_for_a_slow_look() {
     // Let the looks through (one per worktree that needs the probe); the rows fill in. Each
     // round lets one look end and waits for the worker to say it did, not for a clock.
     let linked = loop {
+        // The count is read before the list, so a look that ends while the list is read still
+        // counts as the one waited for (it cannot be missed and waited for forever).
+        let finished = server.looks_finished();
         let list = ok(&server, "worktrees.list", json!({"repo_id": id}));
         let rows = list["worktrees"].as_array().unwrap();
         let linked = rows.iter().find(|w| w["path"] == s(&wt)).unwrap().clone();
@@ -846,7 +849,6 @@ fn worktrees_list_and_repos_list_never_wait_for_a_slow_look() {
         if rows.iter().all(|w| w["local_changes"]["state"] == "clean") {
             break linked;
         }
-        let finished = server.looks_finished();
         let _ = slow.release.send(());
         server.wait_for_looks_finished(finished + 1);
     };
@@ -928,11 +930,11 @@ fn cleanup_candidates_never_waits_for_a_slow_look() {
 
     // Let the look through: the same call then shows what it found.
     loop {
+        let finished = server.looks_finished(); // before the call: see the first test
         let c = ok(&server, "cleanup.candidates", json!({"repo_id": id}));
         if c["candidates"][0]["worktree"]["cleanup"]["reasons"] != json!(["unavailable"]) {
             break;
         }
-        let finished = server.looks_finished();
         let _ = slow.release.send(());
         server.wait_for_looks_finished(finished + 1);
     }
@@ -969,6 +971,7 @@ fn a_look_that_fails_drops_the_old_look_and_says_so() {
     // Let the first looks through, and settle: every worktree looked at means no worker look
     // is still to come, so the next one is the failure's.
     let before = loop {
+        let finished = server.looks_finished(); // before the calls: see the first test
         let r = row(&server);
         let all = ok(&server, "worktrees.list", json!({"repo_id": id}));
         if all["worktrees"]
@@ -979,7 +982,6 @@ fn a_look_that_fails_drops_the_old_look_and_says_so() {
         {
             break r;
         }
-        let finished = server.looks_finished();
         let _ = slow.release.send(());
         server.wait_for_looks_finished(finished + 1);
     };
@@ -1028,11 +1030,11 @@ fn a_look_that_fails_drops_the_old_look_and_says_so() {
     assert!(events.iter().any(|e| e["method"] == "events.repoChanged"));
     // Recovery: the look queued by that list now succeeds, and the row is back.
     loop {
+        let finished = server.looks_finished(); // before the call: see the first test
         let r = row(&server);
         if r["local_changes"]["state"] == "clean" {
             break;
         }
-        let finished = server.looks_finished();
         let _ = slow.release.send(());
         server.wait_for_looks_finished(finished + 1);
     }
@@ -1185,6 +1187,9 @@ fn a_blocked_look_in_one_repository_does_not_hold_up_another() {
     // blocked: no queueing behind an unrelated job. Each round waits for one more look to
     // finish; the blocked one cannot, so the ones that do are the quick repository's.
     let row = loop {
+        // Read before the list: the quick repository's last look can end while the list is
+        // read, and then no look is left to end (the blocked one never does).
+        let finished = server.looks_finished();
         let list = ok(&server, "worktrees.list", json!({"repo_id": quick_id}));
         let row = list["worktrees"]
             .as_array()
@@ -1196,7 +1201,7 @@ fn a_blocked_look_in_one_repository_does_not_hold_up_another() {
         if row["local_changes"]["state"] == "clean" {
             break row;
         }
-        server.wait_for_looks_finished(server.looks_finished() + 1);
+        server.wait_for_looks_finished(finished + 1);
     };
     assert_eq!(row["local_changes"]["state"], "clean", "{row}");
     for _ in 0..10 {
