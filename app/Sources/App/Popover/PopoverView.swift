@@ -117,7 +117,7 @@ public struct MenuBarContentView: View {
     @ViewBuilder private func repositories(_ summary: PopoverSummary) -> some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
             Text("Repositories")
-                .font(UIType.font(.subheadline)).foregroundStyle(.secondary)
+                .font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint)
                 .textCase(.uppercase)
                 .accessibilityAddTraits(.isHeader)
             if let refreshError = summary.refreshError {
@@ -129,7 +129,7 @@ public struct MenuBarContentView: View {
             case .loading:
                 HStack(spacing: UISpacing.betweenRows) {
                     ProgressView().controlSize(.small)
-                    Text("Reading repositories…").font(UIType.font(.body)).foregroundStyle(.secondary)
+                    Text("Reading repositories…").font(UIType.font(.body)).foregroundStyle(UITextColor.content)
                 }
             case .failed(let error):
                 RefreshFailedBanner(error)

@@ -103,7 +103,9 @@ public struct UISheet<Content: View>: View {
                 }
                 Text(spec.title)
                     .font(UIType.font(.headline))
-                    .foregroundStyle(spec.isWarning ? Color.red : Color.primary)
+                    // Primary even for a warning: red text measured 3.57:1 in light (UI pass 2); the red symbol beside it
+                    // carries the warning.
+                    .foregroundStyle(Color.primary)
                     .uiWrapping()
                     .accessibilityAddTraits(.isHeader)
             }

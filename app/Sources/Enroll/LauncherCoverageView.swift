@@ -21,8 +21,14 @@ public struct LauncherCoverageView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
-            if showsHeading { UISectionHeading(CoverageExplanation.screenTitle) }
-            Text(CoverageExplanation.screenQuestion).uiExplanation()
+            if showsHeading {
+                UISectionHeading(CoverageExplanation.screenTitle)
+                Text(CoverageExplanation.screenQuestion).uiExplanation()
+            } else {
+                // In the window the screen's title is above the Set up section, so the question heads this part of the
+                // screen; as a grey line under Set up it read as a stray note (UI pass 2).
+                UISectionHeading(CoverageExplanation.screenQuestion)
+            }
             if let explanation {
                 Text(explanation.purpose).font(UIType.font(.body)).uiWrapping()
                 UISection("Your worktrees") {
@@ -42,7 +48,7 @@ public struct LauncherCoverageView: View {
                 Label {
                     Text(explanation.footnote).uiExplanation()
                 } icon: {
-                    Image(systemName: "info.circle").foregroundStyle(.secondary)
+                    Image(systemName: "info.circle").foregroundStyle(UITextColor.hint)
                 }
             } else {
                 Text("Coverage is not available while the Tadpole service is not answering.").uiExplanation()
@@ -63,7 +69,7 @@ struct LauncherRow: View {
                     .foregroundStyle(line.isCovered ? .green : .orange)
                     .frame(width: UIShape.iconColumn).accessibilityHidden(true)
                 Text(line.launcher).font(UIType.font(.body).weight(.medium))
-                Text(line.label).font(UIType.font(.body)).foregroundStyle(.secondary)
+                Text(line.label).font(UIType.font(.body)).foregroundStyle(UITextColor.content)
             }
             Text(line.detail).uiExplanation().padding(.leading, UIShape.iconColumn + UISpacing.betweenRows)
         }

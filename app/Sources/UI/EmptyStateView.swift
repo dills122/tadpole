@@ -79,13 +79,13 @@ public struct EmptyStateView: View {
                 .resizable()
                 .scaledToFit()
                 .frame(width: 48, height: 48)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(UITextColor.hint)
                 .accessibilityHidden(true)
             Text(title).font(UIType.font(.title)).multilineTextAlignment(.center)
             if let message {
                 Text(message)
                     .font(UIType.font(.callout))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(UITextColor.content)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }

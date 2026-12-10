@@ -65,7 +65,7 @@ public struct CleanupView: View {
     private func progress(_ words: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
             ProgressView().controlSize(.small)
-            Text(words).font(UIType.font(.body)).foregroundStyle(.secondary).uiWrapping()
+            Text(words).font(UIType.font(.body)).foregroundStyle(UITextColor.content).uiWrapping()
         }
     }
 }
@@ -90,7 +90,7 @@ public struct CleanupToolbarItems: View {
         // One toolbar item with its own spacing: the count, then the two buttons, a standard gap apart,
         // and room before the window's own buttons (issue #478).
         HStack(spacing: CleanupToolbarMetrics.gap) {
-            Text(p.toolbarSummary).font(UIType.font(.callout)).foregroundStyle(.secondary)
+            Text(p.toolbarSummary).font(UIType.font(.callout)).foregroundStyle(UITextColor.content)
                 .fixedSize()
             Button("Clear") { model.clearSelection() }
                 .disabled(!p.canReview || model.phase != .list)
@@ -182,7 +182,7 @@ public struct CleanupListView: View {
                         .accessibilityValue("\(days) days")
                 }
             }
-            if let e = idleError { Text(e).font(UIType.font(.callout)).foregroundStyle(.orange).uiWrapping() }
+            if let e = idleError { UIToneLabel(e, symbol: "exclamationmark.triangle", tone: .caution).uiWrapping() }
         }
     }
 }
@@ -218,7 +218,7 @@ struct CleanupHeaderRow: View {
             header("State", .state).frame(width: CleanupColumns.state, alignment: .leading)
         }
         .font(UIType.font(.subheadline).weight(.medium))
-        .foregroundStyle(.secondary)
+        .foregroundStyle(UITextColor.hint)
         .padding(.vertical, UISpacing.scale[0])
         .overlay(alignment: .bottom) { Divider() }
     }
@@ -247,12 +247,12 @@ struct CleanupRowView: View {
     let onToggle: (String) -> Void
     @State private var showsDetails = false
 
-    /// One line. A worktree that cannot be selected shows its reason in orange (the facts are under Details);
+    /// One line. A worktree that cannot be selected shows its reason beside an orange hand (the facts are under Details);
     /// every other row shows why it is a candidate.
     private var whyLine: some View {
         Group {
             if let n = row.selectionNote {
-                Label(n, systemImage: "hand.raised").font(UIType.font(.callout)).foregroundStyle(.orange)
+                UIToneLabel(n, symbol: "hand.raised", tone: .caution)
             } else {
                 Text(row.why).font(UIType.font(.callout))
             }
@@ -271,7 +271,7 @@ struct CleanupRowView: View {
                     // At least a gap between the sentence and its button, so Details never touches the text.
                     Spacer(minLength: CleanupColumns.gap)
                     Button(showsDetails ? "Hide details" : "Details") { showsDetails.toggle() }
-                        .buttonStyle(.plain).font(UIType.font(.subheadline)).foregroundStyle(.secondary).uiPointer()
+                        .buttonStyle(.plain).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.hint).uiPointer()
                         .fixedSize()
                         .accessibilityLabel("Details for \(row.folder)")
                 }
@@ -291,21 +291,24 @@ struct CleanupRowView: View {
             Toggle("", isOn: Binding(get: { row.isSelected }, set: { _ in onToggle(row.id) }))
                 .labelsHidden().disabled(!row.selectable)
                 .accessibilityLabel("Select \(row.folder)")
+                .accessibilityHint(row.checkboxHint ?? "")
                 .frame(width: CleanupColumns.check, alignment: .center)
             VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
                 Text(row.folder).font(UIType.font(.body).weight(.medium)).uiPathLine().help(row.path)
-                Text(row.path).font(UIType.font(.path)).foregroundStyle(.secondary).uiPathLine().help(row.path)
+                // Cut at the front: in the narrow column a middle cut left "/User…le-115", which tells rows apart by
+                // nothing (UI pass 2). The end of the path is what differs between worktrees.
+                Text(row.path).font(UIType.font(.path)).foregroundStyle(UITextColor.content).uiPathTail().help(row.path)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Text(row.branchText).font(UIType.font(.body)).uiPathTail()
                 .frame(width: CleanupColumns.branch, alignment: .leading).help(row.branchText)
             Text(row.sizeText).font(UIType.font(.body)).uiNumeric()
-                .foregroundStyle(row.sizeBytes == nil ? .secondary : .primary)
+                .foregroundStyle(row.sizeBytes == nil ? UITextColor.content : HierarchicalShapeStyle.primary)
                 .frame(width: CleanupColumns.size, alignment: .trailing).help(row.sizeHelp)
             // Worded at the model's minute clock, so "Just now" does not stay on screen for hours (issue #526 F7).
             let last = row.lastActive(now: now)
             Text(last.text).font(UIType.font(.body)).uiWrapping()
-                .foregroundStyle(last.text == "Unknown" ? .secondary : .primary)
+                .foregroundStyle(last.text == "Unknown" ? UITextColor.content : HierarchicalShapeStyle.primary)
                 .frame(width: CleanupColumns.lastActive, alignment: .leading).help(last.help)
             StatusView(row.state).help(row.state.help ?? "").frame(width: CleanupColumns.state, alignment: .leading)
         }
@@ -331,7 +334,7 @@ public struct CleanupReviewView: View {
             if let e = review.estimateText { Text(e).font(UIType.font(.callout)).uiWrapping() }
             if !review.wontRemove.isEmpty {
                 Text("Would not be removed:").font(UIType.font(.callout).weight(.medium))
-                ForEach(review.wontRemove) { Text($0.text).font(UIType.font(.callout)).foregroundStyle(.orange).uiWrapping() }
+                ForEach(review.wontRemove) { UIToneLabel($0.text, symbol: "hand.raised", tone: .caution).uiWrapping() }
             }
             Text("Branches are kept. Removing a worktree deletes its folder and the files in it.").uiExplanation()
             HStack(spacing: UISpacing.betweenRows) {
@@ -359,7 +362,7 @@ struct CleanupReviewBody: View {
             if let e = review.estimateText { Text(e).font(UIType.font(.callout)).uiWrapping() }
             if !review.wontRemove.isEmpty {
                 Text("Would not be removed:").font(UIType.font(.callout).weight(.medium))
-                ForEach(review.wontRemove) { Text($0.text).font(UIType.font(.callout)).foregroundStyle(.orange).uiWrapping() }
+                ForEach(review.wontRemove) { UIToneLabel($0.text, symbol: "hand.raised", tone: .caution).uiWrapping() }
             }
             Text("Branches are kept. Removing a worktree deletes its folder and the files in it.").uiExplanation()
         }
@@ -428,14 +431,14 @@ public struct CleanupSheetView: View {
             HStack(spacing: UISpacing.betweenRows) {
                 ProgressView().controlSize(.small)
                 Text("Checking what would be removed. Nothing is deleted.").font(UIType.font(.body))
-                    .foregroundStyle(.secondary).uiWrapping()
+                    .foregroundStyle(UITextColor.content).uiWrapping()
             }
         case .reviewing(let review):
             CleanupReviewBody(review: review)
         case .removing:
             HStack(spacing: UISpacing.betweenRows) {
                 ProgressView().controlSize(.small)
-                Text("Removing").font(UIType.font(.body)).foregroundStyle(.secondary)
+                Text("Removing").font(UIType.font(.body)).foregroundStyle(UITextColor.content)
             }
         case .finished(let outcome):
             if let lists = model.resultLists {
@@ -454,18 +457,27 @@ struct CleanupResultView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             Text(lists.summary).font(UIType.font(.body)).uiWrapping().textSelection(.enabled)
-            section("Removed", lists.removed, tint: .primary, path: true)
-            section("Skipped", lists.skipped, tint: .orange, path: false)
-            section("Failed", lists.failed, tint: .red, path: false)
+            section("Removed", lists.removed, mark: nil, path: true)
+            section("Skipped", lists.skipped, mark: ("hand.raised", .caution), path: false)
+            section("Failed", lists.failed, mark: ("xmark.octagon", .critical), path: false)
         }
     }
 
-    @ViewBuilder private func section(_ title: String, _ lines: [CleanupResultLists.Line], tint: Color, path: Bool) -> some View {
+    /// The words are primary; a skipped or failed list has its tone on a symbol in its heading (UI pass 2: orange and
+    /// red text measured under 4.5:1 in light).
+    @ViewBuilder private func section(
+        _ title: String, _ lines: [CleanupResultLists.Line], mark: (symbol: String, tone: StatusTone)?, path: Bool
+    ) -> some View {
         if !lines.isEmpty {
             VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
-                UISectionHeading("\(title) (\(lines.count))")
+                if let mark {
+                    UIToneLabel("\(title) (\(lines.count))", symbol: mark.symbol, tone: mark.tone, font: UIType.font(.headline))
+                        .accessibilityAddTraits(.isHeader)
+                } else {
+                    UISectionHeading("\(title) (\(lines.count))")
+                }
                 ForEach(lines) { line in
-                    Text(line.text).font(path ? UIType.font(.path) : UIType.font(.callout)).foregroundStyle(tint)
+                    Text(line.text).font(path ? UIType.font(.path) : UIType.font(.callout))
                         .uiWrapping().textSelection(.enabled)
                 }
             }

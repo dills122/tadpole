@@ -55,7 +55,7 @@ public struct StatusLabel: View {
             if let symbol = descriptor.symbol {
                 Image(systemName: symbol).foregroundStyle(descriptor.tone.color).accessibilityHidden(true)
             }
-            Text(descriptor.words).foregroundStyle(.secondary)
+            Text(descriptor.words).foregroundStyle(UITextColor.content)
         }
         .font(UIType.font(.subheadline))
         .lineLimit(1)

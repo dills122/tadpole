@@ -191,6 +191,15 @@ final class CleanupTableWordsTests: XCTestCase {
         XCTAssertNotNil(r.state.symbol, "colour is never the only cue")
     }
 
+    /// UI pass 2: VoiceOver reads why a checkbox is dimmed, not only "Select fix-login, dimmed".
+    func testACheckboxThatCannotBeSelectedSaysWhyAndASelectableOneSaysNothing() throws {
+        let all = try rows()
+        let blocked = try XCTUnwrap(all.first { !$0.selectable })
+        XCTAssertEqual(blocked.checkboxHint, "Cannot be selected: \(try XCTUnwrap(blocked.selectionNote))")
+        let free = try XCTUnwrap(all.first { $0.selectable })
+        XCTAssertNil(free.checkboxHint)
+    }
+
     func testWhyIsOnePlainLine() throws {
         XCTAssertEqual(try rows()[0].why, "Merged into main, clean, idle 46 days")
     }

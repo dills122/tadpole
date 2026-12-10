@@ -121,7 +121,7 @@ public struct SpaceContentView: View {
             Color.clear.frame(width: SpaceColumns.scan, height: 1)
         }
         .font(UIType.font(.subheadline).weight(.medium))
-        .foregroundStyle(.secondary)
+        .foregroundStyle(UITextColor.hint)
         .padding(.vertical, UISpacing.scale[0])
     }
 }
@@ -154,12 +154,12 @@ struct SpaceRowView: View {
                         .accessibilityHidden(true)
                     Text(section.privateText).font(UIType.font(.body)).monospacedDigit()
                         .frame(width: SpaceColumns.number, alignment: .trailing)
-                    Text(section.sharedText).font(UIType.font(.body)).monospacedDigit().foregroundStyle(.secondary)
+                    Text(section.sharedText).font(UIType.font(.body)).monospacedDigit().foregroundStyle(UITextColor.content)
                         .frame(width: SpaceColumns.number, alignment: .trailing)
                     Text(section.reclaimableText).font(UIType.font(.body)).monospacedDigit()
                         .frame(width: SpaceColumns.reclaimable, alignment: .trailing)
                 } else {
-                    Text(section.privateText).font(UIType.font(.body)).foregroundStyle(.secondary)
+                    Text(section.privateText).font(UIType.font(.body)).foregroundStyle(UITextColor.content)
                         .frame(width: SpaceColumns.bar + SpaceColumns.number * 2 + SpaceColumns.reclaimable
                             + UISpacing.betweenRows * 3, alignment: .trailing)
                 }
@@ -169,7 +169,7 @@ struct SpaceRowView: View {
                     .frame(width: SpaceColumns.scan, alignment: .trailing)
                     .accessibilityLabel("Scan ignored folders of \(section.title)")
             }
-            Text(section.foldersText).font(UIType.font(.callout)).foregroundStyle(.secondary).uiWrapping()
+            Text(section.foldersText).font(UIType.font(.callout)).foregroundStyle(UITextColor.content).uiWrapping()
                 .padding(.leading, UIShape.iconColumn + UISpacing.betweenRows)
             if isExpanded {
                 SpaceSectionView(section: section, showsHeader: false)
@@ -203,7 +203,7 @@ struct SpaceSectionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
             if showsHeader { Text(section.title).font(UIType.font(.body).weight(.medium)).uiPathLine() }
-            Text(section.path).font(UIType.font(.path)).foregroundStyle(.secondary).uiPathLine()
+            Text(section.path).font(UIType.font(.path)).foregroundStyle(UITextColor.content).uiPathLine()
             Text(section.physicalText).font(UIType.font(.callout)).uiWrapping()
             Text(section.scanText).uiExplanation()
             if let total = section.logicalTotalText { Text(total).font(UIType.font(.callout)).uiWrapping() }
@@ -211,8 +211,8 @@ struct SpaceSectionView: View {
                 VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
                     Text(d.name).font(UIType.font(.callout).weight(.medium)).uiWrapping()
                     Text(d.logicalText).font(UIType.font(.subheadline)).uiWrapping()
-                    if !d.allocatedText.isEmpty { Text(d.allocatedText).font(UIType.font(.subheadline)).foregroundStyle(.secondary).uiWrapping() }
-                    if !d.linksText.isEmpty { Text(d.linksText).font(UIType.font(.subheadline)).foregroundStyle(.secondary).uiWrapping() }
+                    if !d.allocatedText.isEmpty { Text(d.allocatedText).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.content).uiWrapping() }
+                    if !d.linksText.isEmpty { Text(d.linksText).font(UIType.font(.subheadline)).foregroundStyle(UITextColor.content).uiWrapping() }
                 }
                 .padding(.leading, UISpacing.scale[2])
             }
@@ -220,14 +220,17 @@ struct SpaceSectionView: View {
                 Text(loose).font(UIType.font(.subheadline)).uiWrapping().padding(.leading, UISpacing.scale[2])
             }
             ForEach(section.advice, id: \.self) {
-                Label($0, systemImage: "lightbulb").font(UIType.font(.subheadline)).foregroundStyle(.secondary).uiWrapping()
+                Label($0, systemImage: "lightbulb").font(UIType.font(.subheadline)).foregroundStyle(UITextColor.content).uiWrapping()
             }
             ForEach(section.buildAdvice) { item in
                 VStack(alignment: .leading, spacing: UISpacing.scale[0]) {
-                    Label(item.text, systemImage: item.kind == .warning ? "exclamationmark.triangle" : "lightbulb")
-                        .font(UIType.font(.subheadline))
-                        .foregroundStyle(item.kind == .warning ? Color.orange : Color.secondary)
-                        .uiWrapping()
+                    if item.kind == .warning {
+                        UIToneLabel(item.text, symbol: "exclamationmark.triangle", tone: .caution, font: UIType.font(.subheadline))
+                            .uiWrapping()
+                    } else {
+                        Label(item.text, systemImage: "lightbulb").font(UIType.font(.subheadline)).foregroundStyle(UITextColor.content)
+                            .uiWrapping()
+                    }
                     Link("Read the evidence", destination: item.docURL).font(UIType.font(.subheadline))
                         .padding(.leading, UISpacing.scale[3] + UISpacing.scale[0])
                         .uiPointer()
