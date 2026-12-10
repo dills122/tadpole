@@ -28,7 +28,9 @@ The short version for release day. Everything needed is in your own keychain; no
 
 **Before (once):** Part 1 is done (`security find-identity -v -p codesigning` shows one `Developer ID Application` line) and Part 3 gave you the `.p8` file, the Key ID and the Issuer ID.
 
-**The three commands**
+**Also once (Part 11):** make the update key and commit its public half, or the script refuses to build a release: `cd app && swift package resolve && cd .. && bash scripts/sparkle-keygen.sh --write`, then commit `scripts/sparkle-public-key.txt`. The full ordered list for the second alpha, with checks and rollback, is the [alpha.2 release-day checklist](alpha2-checklist.md).
+
+**The commands**
 
 ```sh
 # 1. Once: store the notary credential in your keychain (your key file path, Key ID and Issuer ID)
@@ -39,15 +41,20 @@ xcrun notarytool store-credentials "tadpole-notary" --key /path/to/AuthKey_KEYID
 #    and build from a clean checkout of that tag
 git checkout main && git pull && git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1
 git checkout v0.1.0-alpha.1
+(cd app && swift package resolve)           # Sparkle's signing tools; the script refuses without them
 scripts/release-local.sh --dry-run          # optional: checks everything, changes nothing
 scripts/release-local.sh --publish-draft
 
 # 3. Check the draft (it is only a draft; nothing is public)
 gh release list --limit 3
 (cd dist && shasum -a 256 -c SHA256SUMS && xcrun stapler validate Tadpole-*.dmg)
+
+# 4. After you have clicked Publish release: put the signed update feed on the update site
+scripts/release-local.sh --publish-appcast --dry-run
+scripts/release-local.sh --publish-appcast
 ```
 
-Pushing the tag also starts the GitHub Release run; only its `sign` job failing with "These secrets are missing" is expected on this route. If its `verify` job fails, stop and do not publish. Then open the Releases page, read the draft and click **Publish release** yourself. If the script stops, it says what is missing and how to fix it; if Apple rejects a file, Part 8 below lists the usual causes. [Not yet run on a real Mac: unverified.]
+Pushing the tag also starts the GitHub Release run; only its `sign` job failing with "These secrets are missing" is expected on this route. If its `verify` job fails, stop and do not publish. Then open the Releases page, read the draft and click **Publish release** yourself, and only then run command 4 (it refuses while the release is a draft). If the script stops, it says what is missing and how to fix it; if Apple rejects a file, Part 8 below lists the usual causes. [Not yet run on a real Mac: unverified.]
 
 ## What you end up with
 
@@ -55,6 +62,7 @@ Pushing the tag also starts the GitHub Release run; only its `sign` job failing 
 |---|---|---|
 | A **Developer ID Application** certificate and its private key | Signing `Tadpole.app` and its programs so macOS trusts the developer | Your login keychain, and (as a password-protected `.p12`) one GitHub secret |
 | An **App Store Connect API key**: a `.p8` file, a **Key ID**, an **Issuer ID** | Letting the build upload the app to Apple's notary service without your Apple ID password | Three GitHub secrets (and your keychain, for local tests) |
+| An **update key** (Sparkle EdDSA): private half in your login keychain, public half committed in `scripts/sparkle-public-key.txt` | Signing the disk image and the update feed so the app can verify an update | Your login keychain (never GitHub); the public file in this repository |
 | A GitHub **environment** named `release` with you as the required reviewer | Holding the secrets so the signing job cannot read them until you click Approve | GitHub repository settings |
 
 ## 0. Before you start
