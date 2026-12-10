@@ -216,7 +216,7 @@ extension ReposPresentation.RepoRow {
 
 /// What a repository row's coverage and cleanup counts look like, in the 4.4 vocabulary: a
 /// "missed" count and a "needs review" count are worth a look (orange chips), "ready to remove"
-/// is the accent chip, and everything else is plain secondary text. Red is for real errors, so
+/// is the accent chip, and everything else is a plain label (primary words). Red is for real errors, so
 /// none of these is red. The words are the presentation's own.
 enum RepoCountStyle {
     static func descriptor(_ text: String) -> StatusDescriptor {

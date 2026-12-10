@@ -5,7 +5,7 @@ import TadpoleRepos
 import TadpoleUI
 
 /// Title and buttons of the force sheet for each state (docs/design/app-ui.md 4.6.6). Pure. Force Remove
-/// is red, never answers Return, and stays disabled until the exact path is typed (`canConfirm` is
+/// has a red trash symbol (its words are primary, issue #600), never answers Return, and stays disabled until the exact path is typed (`canConfirm` is
 /// `ForceRemoveModel.canConfirm`). There is no keyboard shortcut for it anywhere.
 public enum ForceRemoveSheet {
     /// 560 pt wide: the path is shown in full above the field.

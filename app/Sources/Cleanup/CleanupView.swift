@@ -371,7 +371,7 @@ struct CleanupReviewBody: View {
 }
 
 /// Title and buttons of the cleanup sheet for each state (docs/design/app-ui.md 4.6.5, 4.6.6). Pure.
-/// Remove N Worktrees is red and never answers Return; Cancel answers Escape; once the request is sent
+/// Remove N Worktrees is a destructive button (red trash symbol, primary words) and never answers Return; Cancel answers Escape; once the request is sent
 /// there is no way to cancel it, and the button says so.
 public enum CleanupSheet {
     public static let title = "Remove the selected worktrees?"

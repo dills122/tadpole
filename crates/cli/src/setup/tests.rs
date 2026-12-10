@@ -140,6 +140,8 @@ struct Fake {
     doctor_failing: RefCell<Vec<String>>,
     /// Make the next `start_plain` fail, with `start_error` as the reason.
     fail_next_start: Cell<bool>,
+    /// The real Git will not say its version.
+    no_git_version: Cell<bool>,
     /// What a failed start says. By default what the real old service prints when the registry
     /// was migrated by a newer build (the daemon's `RegistryError::SchemaTooNew`).
     start_error: RefCell<String>,
@@ -184,6 +186,7 @@ impl Fake {
             snapshot_after_stop: RefCell::new(None),
             doctor_failing: RefCell::new(Vec::new()),
             fail_next_start: Cell::new(false),
+            no_git_version: Cell::new(false),
             start_error: RefCell::new(
                 "The service exited right away (exit status: 1). The end of its log:\n  tadpoled: registry /x/registry.db: registry schema 3 is newer than this build supports (2)".into(),
             ),
@@ -232,7 +235,7 @@ impl SetupHost for Fake {
     }
     fn git_version(&self, git: &Path) -> Option<String> {
         self.ran.borrow_mut().push(git.display().to_string());
-        Some("git version 2.50.1".into())
+        (!self.no_git_version.get()).then(|| "git version 2.50.1".into())
     }
 }
 
@@ -756,6 +759,38 @@ fn with_places(fail_second: bool) -> Vec<Box<dyn Step>> {
             fail: false,
         }),
     ]
+}
+
+#[test]
+fn a_failed_step_in_only_mode_names_the_only_command_to_run_again_h8_h9() {
+    let s = scratch();
+    let host = Fake::good();
+    let mut c = ctx(&s, &host);
+    c.flags.only = only(&["two", "one", "manifest"]);
+    let steps = with_places(true);
+    let out = run_steps(&steps, &mut c, yes(), false, &mut no_questions()).unwrap();
+    assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+    assert!(
+        out.text
+            .contains("run `tadpole setup --only manifest --only one --only two` again"),
+        "{}",
+        out.text
+    );
+    assert!(!out.text.contains("`tadpole setup` again"), "{}", out.text);
+    // The whole run still says the whole command.
+    let host2 = Fake::good();
+    let s2 = scratch();
+    let mut c = ctx(&s2, &host2);
+    let out = run_steps(
+        &with_places(true),
+        &mut c,
+        yes(),
+        false,
+        &mut no_questions(),
+    )
+    .unwrap();
+    assert!(out.text.contains("`tadpole setup` again"), "{}", out.text);
+    assert!(!out.text.contains("--only"), "{}", out.text);
 }
 
 #[test]
@@ -3887,7 +3922,11 @@ fn only_a_skipped_step_is_said_to_be_skipped_never_nothing_to_do_g609() {
         let out = setup_run(&mut c, Options { dry_run, yes: true });
         assert_eq!(out.code, exit::OK, "{}", out.text);
         assert_eq!(status_of(&out, "path-line"), "skipped", "{}", out.text);
-        assert_eq!(out.json["outcome"], "skipped", "dry_run={dry_run}: {}", out.text);
+        assert_eq!(
+            out.json["outcome"], "skipped",
+            "dry_run={dry_run}: {}",
+            out.text
+        );
         assert_eq!(out.json["changed"], false);
         assert!(!out.text.contains("Nothing to do"), "{}", out.text);
         assert!(!out.text.contains("already set up"), "{}", out.text);
@@ -3896,7 +3935,10 @@ fn only_a_skipped_step_is_said_to_be_skipped_never_nothing_to_do_g609() {
         assert!(out.text.contains("--add-path-line"), "{}", out.text);
         assert_eq!(data_of(&out, "path-line")["present"], false);
     }
-    assert!(!s.home.path().join(".zprofile").exists(), "nothing was written");
+    assert!(
+        !s.home.path().join(".zprofile").exists(),
+        "nothing was written"
+    );
     // Chosen together with a step that is done: still skipped, the done one is not the story.
     let mut c = with_shell(&s, &host, "zsh");
     c.flags.only = only(&["shim", "path-line"]);
@@ -3906,7 +3948,8 @@ fn only_a_skipped_step_is_said_to_be_skipped_never_nothing_to_do_g609() {
 }
 
 #[test]
-fn only_a_step_that_is_done_is_still_nothing_to_do_and_a_skip_outside_the_choice_is_not_named_g609() {
+fn only_a_step_that_is_done_is_still_nothing_to_do_and_a_skip_outside_the_choice_is_not_named_g609()
+{
     let s = scratch();
     let host = Fake::good();
     installed_without_the_path_line(&s, &host);
@@ -4137,6 +4180,18 @@ fn a_shell_setup_does_not_edit_has_no_path_line_data() {
         .unwrap()
         .get("data")
         .is_none());
+}
+
+#[test]
+fn an_unreadable_git_version_is_null_in_the_shim_data_like_every_other_unknown_h10() {
+    let s = scratch();
+    let host = Fake::good();
+    host.no_git_version.set(true);
+    let mut c = ctx(&s, &host);
+    let out = setup_run(&mut c, yes());
+    let d = data_of(&out, "shim");
+    assert_eq!(d["version"], Value::Null, "{d}");
+    assert!(d["real_git"].is_string());
 }
 
 #[test]
@@ -4412,6 +4467,12 @@ fn a_freeze_after_the_preparation_still_stops_the_programs_being_replaced() {
     let out = run_as(&s, &host, "1.3.0", only_flags(&["binaries"]), yes());
     assert_eq!(out.code, exit::REFUSED, "{}", out.text);
     assert!(detail_of(&out, "binaries").contains("upgrade-prep"));
+    // H9: one full stop at the end, not two (the refusal's own sentence ends in one).
+    assert!(
+        detail_of(&out, "binaries").ends_with('.') && !detail_of(&out, "binaries").contains(".."),
+        "{}",
+        detail_of(&out, "binaries")
+    );
     assert_eq!(
         bytes(&tad.join("bin/tadpole")),
         before,
@@ -4468,6 +4529,90 @@ fn a_failed_check_with_the_service_clears_the_mark_of_a_split_no_service_prepara
     assert_eq!(before_record(&s, "1.2.3")["verified"], false);
     let m = Manifest::load(&tad.join("install.json")).unwrap().unwrap();
     assert_eq!(m.version, "1.2.3", "install.json did not move forward");
+}
+
+#[test]
+fn a_no_service_verify_for_another_version_does_not_settle_the_split_h11() {
+    // The kept copy was prepared without the service for 1.3.0. A call for 1.4.0 is not that
+    // upgrade: it must not record 1.4.0 as installed, nor settle the record of 1.3.0.
+    let s = scratch();
+    let host = Fake::good();
+    let tad = s.home.path().join(".tadpole");
+    let no_service = Flags {
+        no_service: true,
+        ..Flags::default()
+    };
+    run_as(&s, &host, "1.2.3", no_service.clone(), yes());
+    new_build(&s, "v2");
+    for id in ["upgrade-prep", "binaries", "shim"] {
+        let flags = Flags {
+            only: only(&[id]),
+            ..no_service.clone()
+        };
+        let out = run_as(&s, &host, "1.3.0", flags, yes());
+        assert_eq!(out.code, exit::OK, "{id}: {}", out.text);
+    }
+    assert_eq!(before_record(&s, "1.2.3")["prepared_without_service"], true);
+    let flags = Flags {
+        only: only(&["upgrade-verify"]),
+        ..no_service
+    };
+    let out = run_as(&s, &host, "1.4.0", flags, yes());
+    assert_eq!(status_of(&out, "upgrade-verify"), "skipped", "{}", out.text);
+    assert_eq!(before_record(&s, "1.2.3")["verified"], false);
+    let m = Manifest::load(&tad.join("install.json")).unwrap().unwrap();
+    assert_ne!(
+        m.version, "1.4.0",
+        "the record did not move to a version nobody prepared"
+    );
+}
+
+#[test]
+fn a_second_try_without_the_service_after_a_first_with_it_is_still_a_split_no_service_upgrade_h11()
+{
+    // First try with the service: the preparation is made and the call stops there. The second
+    // try runs without it and finds the kept copy of the interrupted upgrade: the record must
+    // now say the split belongs to a run without the service, or the new version is never
+    // recorded as installed.
+    let s = scratch();
+    let host = Fake::good();
+    let tad = s.home.path().join(".tadpole");
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    let prep = |no_service: bool| Flags {
+        only: only(&["upgrade-prep"]),
+        no_service,
+        ..Flags::default()
+    };
+    assert_eq!(
+        run_as(&s, &host, "1.3.0", prep(false), yes()).code,
+        exit::OK
+    );
+    assert_eq!(
+        before_record(&s, "1.2.3")["prepared_without_service"],
+        false
+    );
+    let out = run_as(&s, &host, "1.3.0", prep(true), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert!(
+        detail_of(&out, "upgrade-prep").contains("interrupted upgrade"),
+        "{}",
+        out.text
+    );
+    assert_eq!(before_record(&s, "1.2.3")["prepared_without_service"], true);
+    for id in ["binaries", "shim", "upgrade-verify"] {
+        let flags = Flags {
+            only: only(&[id]),
+            no_service: true,
+            ..Flags::default()
+        };
+        let out = run_as(&s, &host, "1.3.0", flags, yes());
+        assert_eq!(out.code, exit::OK, "{id}: {}", out.text);
+        assert_eq!(status_of(&out, id), "done", "{id}: {}", out.text);
+    }
+    assert_eq!(before_record(&s, "1.2.3")["verified"], "skipped");
+    let m = Manifest::load(&tad.join("install.json")).unwrap().unwrap();
+    assert_eq!(m.version, "1.3.0");
 }
 
 // ---- the record lock (#581 item 1, #605, audit G2) ---------------------------------------------

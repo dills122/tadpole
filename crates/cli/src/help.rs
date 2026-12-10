@@ -62,7 +62,8 @@ Remove one worktree's folder. It shows a dry run first, then asks you to type th
 The branch stays.
 Writes: the worktree's folder is deleted, and nothing else. --yes answers the question for a script.
 Refuses: the main checkout; a worktree with changes, a commit at risk, a nested repository, or one
-that is in use. Nothing is forced and nothing is removed when it refuses (exit code 4).
+that is in use; or when Tadpole cannot tell whether there are changes or commits at risk (an unknown is
+never taken as none). Nothing is forced and nothing is removed when it refuses (exit code 4).
   <path|id>          The worktree's folder or its id (`tadpole inventory` lists both).
   --yes              Answer the question with yes (needed when there is no terminal).
 Examples:
@@ -167,3 +168,20 @@ Writes: nothing. Tadpole opens no network connection; macOS's own `spctl` check,
 may ask Apple about the app.
 Refuses: nothing.
   --paths            Also show repository paths (left out by default).";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remove_help_says_it_also_refuses_when_it_cannot_tell_h14() {
+        let help = command_help(&["remove"]).unwrap();
+        let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains(
+                "or when Tadpole cannot tell whether there are changes or commits at risk"
+            ),
+            "{help}"
+        );
+    }
+}

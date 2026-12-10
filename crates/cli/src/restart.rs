@@ -472,10 +472,26 @@ mod tests {
         // (files already there, the file bash advice must name, files it must not name)
         let cases: [(&[&str], &str, &[&str]); 5] = [
             (&[], "~/.bash_profile", &[".bash_login", "~/.profile"]),
-            (&[".profile"], "~/.profile", &["~/.bash_profile", ".bash_login"]),
-            (&[".bash_login"], "~/.bash_login", &["~/.bash_profile", "~/.profile"]),
-            (&[".bash_profile", ".profile"], "~/.bash_profile", &[".bash_login", "~/.profile"]),
-            (&[".bash_login", ".profile"], "~/.bash_login", &["~/.bash_profile", "~/.profile"]),
+            (
+                &[".profile"],
+                "~/.profile",
+                &["~/.bash_profile", ".bash_login"],
+            ),
+            (
+                &[".bash_login"],
+                "~/.bash_login",
+                &["~/.bash_profile", "~/.profile"],
+            ),
+            (
+                &[".bash_profile", ".profile"],
+                "~/.bash_profile",
+                &[".bash_login", "~/.profile"],
+            ),
+            (
+                &[".bash_login", ".profile"],
+                "~/.bash_login",
+                &["~/.bash_profile", "~/.profile"],
+            ),
         ];
         for (present, named, not_named) in cases {
             let home = tempfile::tempdir().unwrap();
@@ -483,9 +499,15 @@ mod tests {
                 touch(&home.path().join(f));
             }
             let advice = shim_advice_for(home.path());
-            assert!(advice.contains(&format!("or {named} (bash)")), "{present:?}: {advice}");
+            assert!(
+                advice.contains(&format!("or {named} (bash)")),
+                "{present:?}: {advice}"
+            );
             for other in not_named {
-                assert!(!advice.contains(other), "{present:?} names {other}: {advice}");
+                assert!(
+                    !advice.contains(other),
+                    "{present:?} names {other}: {advice}"
+                );
             }
             // The file named is the file setup writes.
             let file = crate::setup::path_line::Shell::Bash.file(home.path());

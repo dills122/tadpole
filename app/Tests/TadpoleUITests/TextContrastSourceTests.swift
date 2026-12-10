@@ -15,7 +15,7 @@ final class TextContrastSourceTests: XCTestCase {
     ]
 
     /// Lines allowed to name a failing colour as text. None: the destructive button's red label was the last one (issue #600);
-    /// its red is now the button's tint and its words are primary.
+    /// its red is now a symbol (`Image`) beside primary words.
     static let allowed: Set<String> = []
 
     private func swiftSources() throws -> [(name: String, lines: [String])] {

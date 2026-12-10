@@ -112,7 +112,7 @@ public struct RepoDialogView: View {
 }
 
 /// Title and buttons of the one-worktree removal sheet for each state (docs/design/app-ui.md 4.6.6).
-/// Pure. Remove Worktree is red and never answers Return, whatever is at risk; Cancel answers Escape; a
+/// Pure. Remove Worktree is a destructive button (red trash symbol, primary words) and never answers Return, whatever is at risk; Cancel answers Escape; a
 /// failed removal offers Force Remove… as its own, separate button (`canEscalate`).
 public enum RemoveWorktreeSheet {
     public static let title = "Remove this worktree?"

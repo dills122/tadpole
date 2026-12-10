@@ -993,13 +993,14 @@ fn did_you_mean(typed: &str) -> String {
 fn edit_distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
-    let mut grid = vec![vec![0usize; b.len() + 1]; a.len() + 1];
-    for (i, row) in grid.iter_mut().enumerate() {
-        row[0] = i;
-    }
-    for j in 0..=b.len() {
-        grid[0][j] = j;
-    }
+    let mut grid: Vec<Vec<usize>> = (0..=a.len())
+        .map(|i| {
+            let mut row = vec![0usize; b.len() + 1];
+            row[0] = i;
+            row
+        })
+        .collect();
+    grid[0] = (0..=b.len()).collect();
     for i in 1..=a.len() {
         for j in 1..=b.len() {
             let same = usize::from(a[i - 1] != b[j - 1]);
@@ -1185,7 +1186,10 @@ mod tests {
             };
             assert!(!m.contains("uninstall"), "{typed}: {m}");
             assert!(m.contains("Did you mean `setup`?"), "{typed}: {m}");
-            assert!(m.contains("`tadpole setup` installs Tadpole"), "{typed}: {m}");
+            assert!(
+                m.contains("`tadpole setup` installs Tadpole"),
+                "{typed}: {m}"
+            );
         }
     }
 
@@ -1193,8 +1197,20 @@ mod tests {
     fn a_destructive_command_is_only_guessed_for_a_single_slip() {
         // Two edits from a command that removes things is a different word, not a typo of it.
         for typed in [
-            "install", "uninst", "unins", "uninstal-all", "reinstall", "clean", "clea", "remotes",
-            "removal", "relay", "reload", "unmount", "uni", "stall",
+            "install",
+            "uninst",
+            "unins",
+            "uninstal-all",
+            "reinstall",
+            "clean",
+            "clea",
+            "remotes",
+            "removal",
+            "relay",
+            "reload",
+            "unmount",
+            "uni",
+            "stall",
         ] {
             let Err(CliError::Usage(m)) = p(&[typed]) else {
                 panic!("{typed}: not a usage error");
@@ -1219,7 +1235,10 @@ mod tests {
             let Err(CliError::Usage(m)) = p(&[typed]) else {
                 panic!("{typed}: not a usage error");
             };
-            assert!(m.contains(&format!("Did you mean `{wanted}`?")), "{typed}: {m}");
+            assert!(
+                m.contains(&format!("Did you mean `{wanted}`?")),
+                "{typed}: {m}"
+            );
         }
     }
 
