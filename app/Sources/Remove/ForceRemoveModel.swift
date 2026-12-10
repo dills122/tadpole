@@ -167,9 +167,13 @@ public final class RemoveFlowModel {
 
     public var isOpen: Bool { normal.isOpen || force.isOpen }
 
-    /// Force is offered only once a normal removal has finished and failed.
+    /// Force is offered only once the service answered a normal removal and said it did not remove
+    /// the worktree. Never after a timeout, a lost connection, an unreadable reply or a failed preview:
+    /// the first removal may still be running (issue #525).
     public var canEscalate: Bool {
-        if case .finished(.failed) = normal.phase, normal.worktreeId != nil, !force.isOpen { return true }
+        if case .finished(.failed) = normal.phase, normal.serviceRefused, normal.worktreeId != nil, !force.isOpen {
+            return true
+        }
         return false
     }
 

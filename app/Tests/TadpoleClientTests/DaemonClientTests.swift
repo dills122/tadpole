@@ -261,6 +261,51 @@ final class DaemonClientTests: XCTestCase {
         daemon.stop()
     }
 
+    // Issue #525: a removal is not cut off at the 10 s read timeout. Time is injected: the
+    // timer records each armed timeout and the test fires them by hand (checklist 3.4).
+    func testRemovalCallsGetTheLongerRemovalTimeoutAndOtherCallsKeepTheReadTimeout() async throws {
+        let removals: Set<String> = ["worktrees.remove", "worktrees.forceRemove", "cleanup.remove"]
+        let daemon = try TestDaemon { method in
+            removals.contains(method) ? .silence : TestDaemon.defaultHandler(method)
+        }
+        try daemon.start()
+        let timer = ManualTimer()
+        let client = DaemonClient(
+            socketPath: daemon.path, policy: Self.fast, requestTimeout: .seconds(10), timer: timer.arm)
+        XCTAssertGreaterThan(client.removalTimeout, .seconds(10))
+        await client.start()
+        _ = try await connected(client)
+
+        let beforeList = timer.count
+        _ = try await client.reposList()
+        XCTAssertEqual(timer.duration(at: beforeList), .seconds(10), "an ordinary call keeps the read timeout")
+
+        let calls: [(String, @Sendable () async throws -> Void)] = [
+            ("worktrees.remove", { _ = try await client.worktreesRemove(worktreeId: "wt_feat01", dryRun: false) }),
+            ("worktrees.forceRemove", { _ = try await client.worktreesForceRemove(worktreeId: "wt_feat01", confirmPath: "/x") }),
+            ("cleanup.remove", { _ = try await client.cleanupRemove(worktreeIds: ["wt_feat01"], dryRun: false) }),
+        ]
+        for (method, body) in calls {
+            let armedBefore = timer.count
+            let call = Task { try await body() }
+            try await timer.waitForCount(armedBefore + 1)
+            XCTAssertEqual(timer.duration(at: armedBefore), client.removalTimeout, method)
+            // Ten seconds pass: every read timeout armed so far fires. The removal is still waiting.
+            await timer.fireAll(upTo: .seconds(10))
+            XCTAssertTrue(daemon.receivedMethods.contains(method))
+            // Only the removal's own timeout ends it.
+            await timer.fire(at: armedBefore)
+            do {
+                try await call.value
+                XCTFail("expected timeout for \(method)")
+            } catch {
+                XCTAssertEqual(error as? ClientError, .timeout, method)
+            }
+        }
+        await client.stop()
+        daemon.stop()
+    }
+
     func testStopEndsInIdleAndStopsReconnecting() async throws {
         let daemon = try TestDaemon()
         try daemon.start()
@@ -474,4 +519,39 @@ final class Counter: @unchecked Sendable {
     private let lock = NSLock()
     private var n = 0
     func increment() -> Int { lock.lock(); defer { lock.unlock() }; n += 1; return n }
+}
+
+/// A request timer the test fires by hand. Records each armed duration in order; nothing waits on
+/// the clock except `waitForCount`, which only waits for the client to arm a timer.
+final class ManualTimer: @unchecked Sendable {
+    // Protected by `lock`.
+    private let lock = NSLock()
+    private var armed: [(duration: Duration, fire: @Sendable () async -> Void, fired: Bool)] = []
+
+    var arm: DaemonClient.RequestTimer {
+        { [self] duration, fire in lock.withLock { armed.append((duration, fire, false)) } }
+    }
+
+    var count: Int { lock.withLock { armed.count } }
+    func duration(at i: Int) -> Duration? { lock.withLock { i < armed.count ? armed[i].duration : nil } }
+
+    /// Fires one timer, once.
+    func fire(at i: Int) async {
+        let fire: (@Sendable () async -> Void)? = lock.withLock {
+            guard i < armed.count, !armed[i].fired else { return nil }
+            armed[i].fired = true
+            return armed[i].fire
+        }
+        await fire?()
+    }
+
+    /// Fires every timer armed with at most `limit`: that much time has passed.
+    func fireAll(upTo limit: Duration) async {
+        for i in 0..<count where (duration(at: i) ?? .zero) <= limit { await fire(at: i) }
+    }
+
+    func waitForCount(_ n: Int, file: StaticString = #filePath, line: UInt = #line) async throws {
+        for _ in 0..<1000 where count < n { try await Task.sleep(for: .milliseconds(5)) }
+        if count < n { XCTFail("the client armed no timeout", file: file, line: line) }
+    }
 }

@@ -122,6 +122,11 @@ public final class RemoveWorktreeModel {
 
     public private(set) var phase: Phase = .closed
     public private(set) var worktreeId: String?
+    /// True only when the service answered the real removal with a result that says it did not remove
+    /// the worktree (`skipped` or `failed`). False after a timeout, a lost connection, an unreadable
+    /// reply, a reply with no result, or a failed preview: then the first removal may still be running,
+    /// so force must not be offered (issue #525).
+    public private(set) var serviceRefused = false
     /// The three-way explanation, with this one marked as the one being asked for.
     public let choice = RemovalGuide.choice(.removeWorktree)
     public var otherChoices: [RemovalChoice] { RemovalGuide.alternatives(to: .removeWorktree) }
@@ -144,6 +149,7 @@ public final class RemoveWorktreeModel {
         session += 1
         let mine = session
         self.worktreeId = worktreeId
+        serviceRefused = false
         phase = .previewing
         do {
             let r = try await performer.remove(worktreeId: worktreeId, dryRun: true)
@@ -193,6 +199,7 @@ public final class RemoveWorktreeModel {
             // The id that was reviewed, so what is removed is what was shown.
             let r = try await performer.remove(worktreeId: review.worktreeId, dryRun: false)
             guard mine == session else { return }
+            serviceRefused = r.result.map { $0.status == .skipped || $0.status == .failed } ?? false
             phase = .finished(Self.outcome(r, path: review.path))
         } catch {
             guard mine == session else { return }
@@ -218,5 +225,6 @@ public final class RemoveWorktreeModel {
         session += 1
         phase = .closed
         worktreeId = nil
+        serviceRefused = false
     }
 }
