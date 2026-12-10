@@ -91,7 +91,8 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::backend::JournalReader;
 use crate::clone::backend::{
-    anchor_of, canon, exists, git_dir_of, is_enospc, run_git, RepoLock, RunError, RunOut, MARKER,
+    anchor_of, canon, existing_marker, exists, git_dir_of, is_enospc, run_git, RepoLock, RunError,
+    RunOut, MARKER,
 };
 use crate::clone::eligibility;
 use crate::clone::journal::{
@@ -653,7 +654,7 @@ fn create_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Acti
         tree
     };
     let admin = git_dir_of(&tree).ok_or_else(|| fail("worktree .git unreadable"))?;
-    // Creation's own last step, in its own order: marker, then record.
+    // Creation's own last step, in its own order: marker, journal, then record.
     write_durable(
         &admin.join(MARKER),
         format!("backend=clone\nop={op}\n").as_bytes(),
@@ -899,10 +900,15 @@ fn leftover_reshare_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) ->
     Err(Reason::BothCopies(named).into())
 }
 
-/// A creation whose process died after its `finish` body (marker written, record
-/// removed, both in that order) and before `finish` was journaled `Done`: the
-/// journal says `finish` `Intent`, there is no record, every other step is
-/// `Done`. The record's absence is the proof: nothing removes it earlier.
+/// A creation whose `finish` wrote the marker and removed the record but never
+/// got `finish` journaled `Done`: the journal says `finish` `Intent`, there is no
+/// record, every other step is `Done`. Today's creation leaves this when the last
+/// append fails (a full volume); an older build, which removed the record before
+/// journaling `Done`, left it when killed in between.
+///
+/// The record's absence is not proof on its own (#511): it is closed as finished
+/// only when a worktree's admin directory holds the managed marker this operation
+/// wrote. Otherwise it is reported and the journal is left as it is.
 fn finish_journal_only(
     rx: &Rx<'_>,
     logged: &[JournalEntry],
@@ -929,14 +935,37 @@ fn finish_journal_only(
             .iter()
             .all(|(s, st)| s == "finish" || *st == JournalState::Done);
         if finish_open && rest_done && steps.done("register") {
-            rx.close_completed(op, &steps, "finish")?;
+            let action = if marked_by(rx.env.common, op) {
+                rx.close_completed(op, &steps, "finish")?;
+                Action::Finished
+            } else {
+                Action::Reported(Reason::Failed(
+                    "the journal says the worktree was being finished, but no worktree \
+                     carries the mark that it was"
+                        .to_owned(),
+                ))
+            };
             handled.push(Handled {
                 op_id: op.clone(),
-                action: Action::Finished,
+                action,
             });
         }
     }
     Ok(())
+}
+
+/// Whether a worktree admin directory of the repository at `common` holds the
+/// managed marker that creation `op` wrote (`op=<op>` in it).
+fn marked_by(common: &Path, op: &OpId) -> bool {
+    let Ok(rd) = fs::read_dir(common.join("worktrees")) else {
+        return false;
+    };
+    let line = format!("op={op}");
+    rd.flatten().any(|e| {
+        existing_marker(&e.path())
+            .and_then(|m| fs::read_to_string(m).ok())
+            .is_some_and(|text| text.lines().any(|l| l == line))
+    })
 }
 
 /// A swap directory whose operation has no record: both copies are on disk and
@@ -1952,6 +1981,92 @@ mod tests {
             ("finish".to_owned(), JournalState::Done)
         );
         assert!(b.recover_repo(&ctx.repo()).unwrap().handled.is_empty());
+    }
+
+    #[test]
+    fn a_creation_with_no_record_and_no_marker_is_never_closed_as_finished() {
+        // #511: the same journal as above, but nothing on disk proves the tree was
+        // finished: the managed marker is missing. That is reported, not completed.
+        let fx = Fx::new("s8-finish-nomarker");
+        let ctx = Ctx::of(&fx);
+        kill_create(&ctx, "killed", "finish", "between", Publication::InPlace);
+        let b = ctx.backend(Publication::InPlace);
+        let op = last_op(&ctx, &b);
+        let journal = ctx.common().join("tadpole/journal.log");
+        let text = fs::read_to_string(&journal).unwrap();
+        let cut = text.trim_end_matches('\n').rfind('\n').unwrap() + 1;
+        fs::write(&journal, &text[..cut]).unwrap();
+        let admin = git_dir_of(&ctx.wt("killed")).unwrap();
+        fs::remove_file(admin.join(MARKER)).unwrap();
+        let before = ctx.journal_lines();
+
+        let r = b.recover_repo(&ctx.repo()).unwrap();
+        assert!(
+            matches!(
+                r.handled.as_slice(),
+                [Handled { op_id, action: Action::Reported(Reason::Failed(_)) }] if *op_id == op
+            ),
+            "{r:?}"
+        );
+        assert!(r.report.completed.is_empty(), "{r:?}");
+        assert_eq!(r.report.needs_attention, vec![op.clone()], "{r:?}");
+        assert_eq!(ctx.journal_lines(), before, "the journal is not closed");
+        assert_eq!(
+            last_entry(&ctx, &op),
+            ("finish".to_owned(), JournalState::Intent)
+        );
+        assert!(
+            existing_marker(&admin).is_none(),
+            "nothing claims the tree is managed"
+        );
+    }
+
+    #[test]
+    fn a_creation_killed_inside_its_finish_body_is_finished_from_the_disk() {
+        // #511: kill after the marker is written (`marked`) and after the journal
+        // says `finish Done` (`closed`), both before the record goes. The record
+        // is still there, so recovery proves the tree from the disk.
+        for mode in [Publication::InPlace, Publication::Hidden] {
+            for point in ["marked", "closed"] {
+                let tag = format!("{} {point}", mode_word(mode));
+                let fx = Fx::new("s8-finish-body");
+                let ctx = Ctx::of(&fx);
+                kill_create(&ctx, "killed", point, "inside", mode);
+                let b = ctx.backend(mode);
+                let op = last_op(&ctx, &b);
+                assert_eq!(ctx.records(), vec![op.to_string()], "{tag}: record kept");
+                let admin = git_dir_of(&ctx.wt("killed")).unwrap();
+                assert!(existing_marker(&admin).is_some(), "{tag}: marker written");
+                let want = if point == "marked" {
+                    JournalState::Intent
+                } else {
+                    JournalState::Done
+                };
+                assert_eq!(last_entry(&ctx, &op), ("finish".to_owned(), want), "{tag}");
+
+                let r = b.recover_repo(&ctx.repo()).unwrap();
+                assert_eq!(
+                    r.handled,
+                    vec![Handled {
+                        op_id: op.clone(),
+                        action: Action::Finished
+                    }],
+                    "{tag}"
+                );
+                assert_eq!(r.report.completed, vec![op.clone()], "{tag}");
+                assert!(
+                    b.recover_repo(&ctx.repo()).unwrap().handled.is_empty(),
+                    "{tag}"
+                );
+                assert_eq!(
+                    b.inspect(&ctx.view("killed")).unwrap().coverage,
+                    Coverage::Managed,
+                    "{tag}"
+                );
+                assert_plain_git(&ctx, &ctx.wt("killed"));
+                no_scaffolding(&ctx);
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
