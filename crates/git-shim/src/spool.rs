@@ -37,6 +37,9 @@ pub struct Launcher {
     pub shim_dir: Option<String>,
     pub parent_pid: u32,
     pub parent_exe: Option<String>,
+    /// The name (never the path) of the first `<Name>.app` folder in the parent's resolved
+    /// executable path, for example `Claude.app`. `None` when the parent is not inside an app.
+    pub app: Option<String>,
 }
 
 impl Launcher {
@@ -44,13 +47,15 @@ impl Launcher {
     /// walked: the parent's executable name only.
     pub fn current() -> Launcher {
         let parent_pid = unsafe { libc::getppid() }.max(0) as u32;
+        let path = parent_path(parent_pid);
         Launcher {
             label: std::env::var(LAUNCHER_ENV).ok().filter(|v| valid_label(v)),
             shim_dir: std::env::current_exe()
                 .ok()
                 .and_then(|exe| exe.parent().map(|d| d.to_string_lossy().into_owned())),
             parent_pid,
-            parent_exe: parent_exe_name(parent_pid),
+            parent_exe: path.as_deref().and_then(parent_exe_from_path),
+            app: path.as_deref().and_then(app_from_path),
         }
     }
 }
@@ -63,7 +68,7 @@ pub fn valid_label(v: &str) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn parent_exe_name(pid: u32) -> Option<String> {
+fn parent_path(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }
@@ -81,13 +86,28 @@ fn parent_exe_name(pid: u32) -> Option<String> {
         return None;
     }
     buf.truncate(n as usize);
-    parent_exe_from_path(&String::from_utf8_lossy(&buf))
+    Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
 #[cfg(not(target_os = "macos"))]
-fn parent_exe_name(pid: u32) -> Option<String> {
+fn parent_path(pid: u32) -> Option<String> {
     let path = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-    parent_exe_from_path(&path.to_string_lossy())
+    Some(path.to_string_lossy().into_owned())
+}
+
+/// Longest app name recorded. A longer one is left out, so the line stays well under
+/// [`MAX_LINE`].
+const MAX_APP: usize = 100;
+
+/// The first `<Name>.app` folder in a path, as the name only (`ChatGPT.app`), or `None`.
+///
+/// The daemon maps the name to a launcher; the path is never recorded. A component must have
+/// a non-empty name before `.app` (`/x/.app/y` is not a bundle).
+fn app_from_path(path: &str) -> Option<String> {
+    path.split('/')
+        .find(|c| c.len() > ".app".len() && c.ends_with(".app"))
+        .filter(|c| c.len() <= MAX_APP)
+        .map(str::to_owned)
 }
 
 /// The name the daemon sees for a parent's executable path.
@@ -158,6 +178,11 @@ pub fn build_line(
     out.push_str(&format!(",\"parent_pid\":{}", launcher.parent_pid));
     out.push_str(",\"parent_exe\":");
     opt_string(&mut out, launcher.parent_exe.as_deref());
+    // Additive (2026-12-09): present only when the parent runs inside an app bundle.
+    if let Some(app) = launcher.app.as_deref() {
+        out.push_str(",\"app\":");
+        string(&mut out, app);
+    }
     out.push('}');
     match outcome {
         Outcome::Created { path, branch, form } => {
@@ -312,6 +337,7 @@ mod tests {
             shim_dir: Some("/s/claude_cli".into()),
             parent_pid: 7,
             parent_exe: Some("claude".into()),
+            app: None,
         }
     }
 
@@ -350,6 +376,7 @@ mod tests {
             shim_dir: None,
             parent_pid: 1,
             parent_exe: None,
+            app: None,
         };
         let c = Path::new("/r/.git");
         let d = build_line(
@@ -445,6 +472,7 @@ mod tests {
             shim_dir: Some("d".repeat(MAX_STR)),
             parent_pid: u32::MAX,
             parent_exe: Some("e".repeat(MAX_STR)),
+            app: None,
         };
         let out = Outcome::Created {
             path: PathBuf::from("p".repeat(MAX_STR)),
@@ -453,6 +481,52 @@ mod tests {
         };
         // repo + shim_dir + exe + path + branch at 512 each is 2.5 KiB.
         assert!(build_line(Path::new(&"r".repeat(600)), &out, &big, 1, 1, 0).is_none());
+    }
+
+    #[test]
+    fn the_app_name_is_added_only_when_there_is_one_and_old_lines_are_unchanged() {
+        let base = build_line(Path::new("/r/.git"), &created(), &launcher(), 1, 1, 0).unwrap();
+        assert!(!base.contains("\"app\""), "no app, no field: {base}");
+        let with = Launcher {
+            app: Some("Claude.app".into()),
+            ..launcher()
+        };
+        let line = build_line(Path::new("/r/.git"), &created(), &with, 1, 1, 0).unwrap();
+        assert!(
+            line.contains("\"parent_exe\":\"claude\",\"app\":\"Claude.app\"},"),
+            "{line}"
+        );
+        // Everything but the one extra field is the line it was.
+        assert_eq!(line.replace(",\"app\":\"Claude.app\"", ""), base);
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["launcher"]["app"], "Claude.app");
+    }
+
+    #[test]
+    fn the_app_name_is_the_first_app_folder_in_the_path_and_never_a_path() {
+        for (p, want) in [
+            ("/Applications/ChatGPT.app/Contents/MacOS/ChatGPT", Some("ChatGPT.app")),
+            (
+                "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper",
+                Some("Visual Studio Code.app"),
+            ),
+            (
+                "/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao",
+                Some("Agent Orchestrator.app"),
+            ),
+            ("/Users/u/Applications/Cursor.app/Contents/MacOS/Cursor", Some("Cursor.app")),
+            ("/bin/zsh", None),
+            ("/Users/u/.local/share/claude/versions/2.1.341", None),
+            // A folder that merely ends in `app`, or a file named `.app`, is not an app bundle.
+            ("/opt/myapp/bin/tool", None),
+            ("/x/.app/y", None),
+            ("", None),
+        ] {
+            assert_eq!(app_from_path(p).as_deref(), want, "{p}");
+        }
+        // An absurdly long name is not recorded: the line stays small.
+        let long = format!("/Applications/{}.app/Contents/MacOS/x", "n".repeat(200));
+        assert_eq!(app_from_path(&long), None);
     }
 
     fn id_of(line: &str) -> String {

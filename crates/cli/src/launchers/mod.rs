@@ -563,8 +563,8 @@ pub fn process_matches(rule: &Inspect, bundle: Option<&Path>, exe: &str) -> bool
             exe.starts_with(&format!("{b}/")) && !exe.starts_with(&format!("{b}/Contents/MacOS/"))
         });
     (by_name || by_versions || by_bundle)
-        && rule.path_contains.map_or(true, |c| exe.contains(c))
-        && rule.path_excludes.map_or(true, |c| !exe.contains(c))
+        && rule.path_contains.is_none_or(|c| exe.contains(c))
+        && rule.path_excludes.is_none_or(|c| !exe.contains(c))
 }
 
 /// `path` with the home folder shown as `~`.
@@ -615,7 +615,7 @@ pub fn hide_not_installed(status: &Value, host: &dyn Host) -> Value {
                 .get("launcher")
                 .and_then(Value::as_str)
                 .and_then(catalog::find);
-            managed || known.map_or(true, |e| scan.detect(e).installed())
+            managed || known.is_none_or(|e| scan.detect(e).installed())
         })
         .cloned()
         .collect();

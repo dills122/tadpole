@@ -117,6 +117,7 @@ fn launcher_facts_are_mapped_first_match_wins() {
         label: label.map(str::to_owned),
         shim_dir: dir.map(str::to_owned),
         parent_exe: exe.map(str::to_owned),
+        app: None,
     };
     // The label beats the directory, which beats the parent process.
     assert_eq!(
@@ -322,4 +323,77 @@ fn an_over_long_line_is_skipped() {
     append(d.path(), CURRENT, &format!("{long}\n{}\n", created("a")));
     let p = SpoolReader::new().poll(d.path());
     assert_eq!((p.events.len(), p.skipped), (1, 1));
+}
+
+#[test]
+fn the_app_name_names_an_app_launcher_after_the_label_the_directory_and_a_known_program() {
+    let f = |label: Option<&str>, exe: Option<&str>, app: Option<&str>| LauncherFacts {
+        label: label.map(str::to_owned),
+        shim_dir: None,
+        parent_exe: exe.map(str::to_owned),
+        app: app.map(str::to_owned),
+    };
+    for (app, want) in [
+        ("ChatGPT.app", Launcher::CodexDesktop),
+        ("Claude.app", Launcher::ClaudeDesktop),
+        ("Agent Orchestrator.app", Launcher::Orchestrator),
+        ("Cursor.app", Launcher::Cursor),
+        ("Visual Studio Code.app", Launcher::VsCode),
+        ("OpenCode.app", Launcher::OpenCode),
+        ("IntelliJ IDEA CE.app", Launcher::Jetbrains),
+        ("WebStorm.app", Launcher::Jetbrains),
+        ("Rider.app", Launcher::Jetbrains),
+        ("PyCharm.app", Launcher::Jetbrains),
+    ] {
+        // An Electron or node parent inside the app has no name of its own worth mapping.
+        assert_eq!(
+            name_launcher(&f(None, Some("node"), Some(app))),
+            Some(want),
+            "{app}"
+        );
+        assert_eq!(
+            name_launcher(&f(None, None, Some(app))),
+            Some(want),
+            "{app}"
+        );
+    }
+    // The explicit label still wins over the app.
+    assert_eq!(
+        name_launcher(&f(Some("claude_cli"), Some("node"), Some("Cursor.app"))),
+        Some(Launcher::ClaudeCli)
+    );
+    // A command-line program the catalog knows by name is named by that, even inside an app:
+    // the Codex command-line program bundled in the ChatGPT app is `codex_cli`.
+    assert_eq!(
+        name_launcher(&f(None, Some("codex"), Some("ChatGPT.app"))),
+        Some(Launcher::CodexCli)
+    );
+    assert_eq!(
+        name_launcher(&f(None, Some("codex"), None)),
+        Some(Launcher::CodexCli)
+    );
+    // An app Tadpole does not know names nothing; so does a shell inside an app it does not know.
+    assert_eq!(
+        name_launcher(&f(None, Some("node"), Some("Mystery.app"))),
+        None
+    );
+    assert_eq!(
+        name_launcher(&f(None, Some("zsh"), Some("Mystery.app"))),
+        Some(Launcher::PlainTerminal)
+    );
+}
+
+#[test]
+fn the_app_field_is_read_when_present_and_old_lines_still_parse() {
+    let with = r#"{"v":1,"id":"a","at":5,"kind":"created","repo":"/r/.git","launcher":{"label":null,"shim_dir":null,"parent_pid":9,"parent_exe":"node","app":"Claude.app"},"path":"/w","target":"detached","form":"implicit_head"}"#;
+    let e = parse_line(with).unwrap();
+    assert_eq!(e.launcher.app.as_deref(), Some("Claude.app"));
+    assert_eq!(name_launcher(&e.launcher), Some(Launcher::ClaudeDesktop));
+    let without = r#"{"v":1,"id":"a","at":5,"kind":"created","repo":"/r/.git","launcher":{"label":null,"shim_dir":null,"parent_pid":9,"parent_exe":"node"},"path":"/w","target":"detached","form":"implicit_head"}"#;
+    let e = parse_line(without).unwrap();
+    assert_eq!(e.launcher.app, None);
+    assert_eq!(name_launcher(&e.launcher), None);
+    // A value that is not a string is no app, not a bad line.
+    let odd = with.replace("\"app\":\"Claude.app\"", "\"app\":7");
+    assert_eq!(parse_line(&odd).unwrap().launcher.app, None);
 }

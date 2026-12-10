@@ -311,7 +311,7 @@ pub fn status(r: &Value) -> String {
     }
     if let Some(launchers) = r.get("launchers").and_then(Value::as_array) {
         out.push("Launchers:".into());
-        out.extend(launchers.iter().map(|l| launcher_line(l)));
+        out.extend(launchers.iter().map(launcher_line));
     }
     match r.get("attention").and_then(Value::as_array) {
         Some(items) if !items.is_empty() => {
@@ -344,7 +344,7 @@ pub fn coverage_report(r: &Value) -> String {
     match r.get("launchers").and_then(Value::as_array) {
         Some(l) if !l.is_empty() => {
             out.push("Launchers (who ran `git worktree add`):".into());
-            out.extend(l.iter().map(|l| launcher_line(l)));
+            out.extend(l.iter().map(launcher_line));
             out.push(
                 "  A launcher reads `not seen in 7 days` until Tadpole sees it use the shim. `tadpole launchers list` says which programs are installed."
                     .into(),

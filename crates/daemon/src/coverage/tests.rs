@@ -637,7 +637,7 @@ fn every_launcher_is_missed_until_observed_and_again_when_stale() {
     let now = 5_000_000;
     let mut book = LauncherBook::new();
     let all_missed = book.report(now);
-    assert_eq!(all_missed.len(), 4);
+    assert_eq!(all_missed.len(), Launcher::ALL.len());
     assert!(all_missed.iter().all(|(_, c)| *c == Coverage::Missed));
 
     book.observe(Launcher::ClaudeCli, now - 100, now);
@@ -660,6 +660,34 @@ fn every_launcher_is_missed_until_observed_and_again_when_stale() {
         book.report(now - 100 + WINDOW_SECS)[1],
         (Launcher::ClaudeCli, Coverage::Missed)
     );
+}
+
+#[test]
+fn the_launcher_names_are_the_catalog_names_and_the_first_four_keep_their_places() {
+    // The first four are the first release's and keep their order (reports and tests index them).
+    let first: Vec<&str> = Launcher::ALL[..4].iter().map(|l| l.wire_name()).collect();
+    assert_eq!(
+        first,
+        [
+            "orchestrator",
+            "claude_cli",
+            "codex_desktop",
+            "plain_terminal"
+        ]
+    );
+    let all: Vec<&str> = Launcher::ALL.iter().map(|l| l.wire_name()).collect();
+    for want in [
+        "claude_desktop",
+        "codex_cli",
+        "opencode",
+        "cursor",
+        "vscode",
+        "jetbrains",
+    ] {
+        assert!(all.contains(&want), "{want}");
+    }
+    let unique: std::collections::HashSet<_> = all.iter().collect();
+    assert_eq!(unique.len(), all.len());
 }
 
 // ---- wire forms ------------------------------------------------------------------
@@ -739,7 +767,7 @@ fn wire_values_validate_against_the_schema() {
     let Value::Array(items) = book.to_value(now) else {
         panic!("array")
     };
-    assert_eq!(items.len(), 4);
+    assert_eq!(items.len(), Launcher::ALL.len());
     for item in &items {
         validate("LauncherCoverage", item);
     }

@@ -67,6 +67,7 @@ Common fields (every kind):
 | `shim_dir` | string | absolute directory of the shim executable that ran (its `current_exe`, the directory part), or `null` if it cannot be read |
 | `parent_pid` | integer | the shim's parent process id when it started |
 | `parent_exe` | string or `null` | the **final path component** of the parent's executable (for example `claude`, `node`, `ao`, `zsh`), or `null` if it cannot be read. Never the full path, arguments or environment |
+| `app` | string, **optional** | **Added 2026-12-09 (additive; owner answer L3, [launcher-setup](../../design/launcher-setup.md) section 8).** The name, never the path, of the first `<Name>.app` folder in the parent's resolved executable path, for example `Claude.app`, `ChatGPT.app`, `Visual Studio Code.app`. **Absent** (not `null`) when the parent is not inside an app bundle or the name is longer than 100 bytes, so a line the shim wrote before this change and a line without an app are the same bytes. A reader must accept a line with or without it |
 
 Per kind, in addition:
 
@@ -120,10 +121,12 @@ No file contents, no commit ids or messages, no file listing of the repository, 
 
 The 2.6 design left the rule open ("parent process name, an environment variable the launcher sets, or a per-launcher shim directory", [2.6](2.6.md) Open (3)). The shim records all three facts and decides nothing. Proposed mapping for the daemon, first match wins [inferred, not run against a live launcher]:
 
-1. `launcher.label` equal to a wire name of `Launcher::wire_name` (`orchestrator`, `claude_cli`, `codex_desktop`, `plain_terminal`). A launcher that can set an environment variable names itself with `TREEPOOL_LAUNCHER=<wire name>`. This is explicit and wins.
+1. `launcher.label` equal to a wire name of `Launcher::wire_name` (`orchestrator`, `claude_cli`, `codex_desktop`, `plain_terminal`, and since 2026-12-09 `claude_desktop`, `codex_cli`, `opencode`, `cursor`, `vscode`, `jetbrains`). A launcher that can set an environment variable names itself with `TREEPOOL_LAUNCHER=<wire name>`. This is explicit and wins.
 2. The **last component of `launcher.shim_dir`** equal to a wire name (one shim directory per launcher: `<root>/claude_cli/git`, `<root>/orchestrator/git`). This is the simplest and needs no process inspection, as [launcher-check](../../launcher-check.md) suggests.
-3. `launcher.parent_exe`: `claude` gives `claude_cli`; `ao` or an `ao`-prefixed name gives `orchestrator`; `node` or `Electron` with no other fact gives nothing (a Codex desktop worker cannot be told from any other node child) [unverified]; an interactive shell (`zsh`, `bash`, `fish`, `sh`, `dash`) gives `plain_terminal`.
-4. Otherwise the launcher is unnamed: the event still counts for the ledger and observes no launcher.
+3. `launcher.parent_exe`: `claude` gives `claude_cli`; `codex` gives `codex_cli` (added 2026-12-09); `ao` or an `ao`-prefixed name gives `orchestrator`. These names win even when the program sits inside an app (the Codex command-line program bundled in the ChatGPT app is `codex_cli`).
+4. **`launcher.app`** (added 2026-12-09): the daemon maps the app name with a table of its own: `ChatGPT.app` gives `codex_desktop`, `Claude.app` gives `claude_desktop`, `Agent Orchestrator.app` gives `orchestrator`, `Cursor.app` gives `cursor`, `Visual Studio Code.app` gives `vscode`, `OpenCode.app` gives `opencode`, and a JetBrains IDE's app (`IntelliJ IDEA.app`, `IntelliJ IDEA CE.app`, `WebStorm.app`, `PyCharm.app`, `GoLand.app`, `CLion.app`, `Rider.app`, `RustRover.app`, `PhpStorm.app`, `RubyMine.app`, `DataGrip.app`, `DataSpell.app` and a few more) gives `jetbrains`. This is what names a `node` or Electron parent that was unnamed before [inferred: whether the parent of a real Codex or Claude desktop `git` call runs inside the `.app` is [unverified] until the hand tests of the launcher design, section 11].
+5. An interactive shell (`zsh`, `bash`, `fish`, `sh`, `dash`) gives `plain_terminal`.
+6. Otherwise the launcher is unnamed: the event still counts for the ledger and observes no launcher. The Claude desktop app's own `claude` program (under `~/Library/Application Support/Claude/`) is named `claude_cli` by rule 3, because the shim records only the final path component.
 
 The shim never reads the process table beyond its parent's executable name, never walks to grandparents, and never runs `ps`. On macOS the name comes from `proc_pidpath`; elsewhere from `/proc/<pid>/exe` or `null`.
 
