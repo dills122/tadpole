@@ -692,7 +692,8 @@ finish() {
     fi
     # A failed cleanup or owner check fails the run even when every scenario passed.
     [ "$bad" = 1 ] && [ "$status" = 0 ] && status=1
-    return "$status"
+    # An EXIT trap's return value is ignored; only exit sets the subshell's status.
+    exit "$status"
 }
 
 redact() {

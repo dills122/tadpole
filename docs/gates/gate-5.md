@@ -62,7 +62,7 @@ Labels follow the [charter](../swarm-charter.md) section 7. Every PASS and FAIL 
 | | S9-5 | NOT RUN | Adoption is deferred while re-share is off (backlog v2, decision 1). |
 | Safety | SAFE-1, OWNER, CLEAN | PASS | Outside folder, unenrolled repository and its worktree unchanged; the owner's install and service unchanged; nothing of the run left behind. |
 
-**Totals [measured]: 35 PASS, 1 FAIL (S12-10), 3 NOT RUN**, plus CLEAN and OWNER PASS ([summary at the end of the raw file](data/g5/run-5-record.txt)). A failed CLEAN or OWNER check now fails the whole run (exit 1).
+**Totals [measured]: 35 PASS, 1 FAIL (S12-10), 3 NOT RUN**, plus CLEAN and OWNER PASS ([summary at the end of the raw file](data/g5/run-5-record.txt)). A failed CLEAN or OWNER check now fails the whole run (exit 1; fixed after run 5, which printed no such failure, so its results are unchanged; the three exit paths were checked by running `finish` on its own).
 
 In runs 2 to 5, in every kill point Git, the disk and the journal agreed, no file outside the worktree under removal changed, and no worktree with local changes, a commit at risk, a nested repository, a lock or a process inside was deleted [measured]. Every failure is a refusal (fails closed). Which rule refused each of them is a separate question (the note under S12-4).
 
