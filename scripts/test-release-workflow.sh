@@ -94,6 +94,10 @@ rules() {
     fi
     job_block "$r" publish | grep -q -E '^    needs:.*attest' || fail "publish must wait for attest"
     job_block "$r" publish | grep -q 'appcast-ci.sh check' || fail "publish must check the update signature against the committed public key before the draft exists"
+    # actions/checkout empties the workspace: in any job that checks out AND downloads, the checkout comes first.
+    for j in $(job_names "$r"); do
+        job_block "$r" "$j" | awk '/uses: actions\/checkout@/ {c = NR} /uses: actions\/download-artifact@/ {if (!d) d = NR} END {exit (c && d && c > d) ? 1 : 0}' || fail "job $j downloads an artifact before it checks out (checkout would delete the download)"
+    done
     job_block "$r" sign | grep -q 'plutil -extract SUPublicEDKey' || fail "sign must check the app's public key is the committed one before it signs for updates"
     job_block "$r" publish | awk '/appcast-ci.sh check/{c=NR} /gh release create/{g=NR} END{exit !(c && g && c<g)}' || fail "the update-signature check must come before gh release create"
     grep -q 'gh attestation verify' "$r" || fail "the release notes must say how to check the attestation (gh attestation verify)"
@@ -136,6 +140,7 @@ mutate "build job loses Sparkle.framework" release.yml 's/Sparkle\.framework/Spa
 mutate "publish stops waiting for attest" release.yml '/^  publish:/,$ s/needs: \[verify, sign, attest\]/needs: [verify, sign]/' "publish must wait for attest"
 mutate "publish skips the update-signature check" release.yml 's/appcast-ci\.sh check/true #/' "check the update signature against the committed public key"
 mutate "sign skips the app public key check" release.yml 's/plutil -extract SUPublicEDKey/plutil -extract CFBundleName/' "sign must check the app's public key"
+mutate "publish checks out again after the download" release.yml '/^  publish:/,$ s#^          path: release-files$#          path: release-files\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 \# v7.0.1#' "downloads an artifact before it checks out"
 mutate "attest pinned by a tag" release.yml 's#actions/attest@[0-9a-f]{40} \# v#actions/attest@v4 \# v#' "pinned by commit SHA"
 mutate "attest loses id-token" release.yml 's/id-token: write/id-token: read/' "attest needs id-token: write"
 mutate "build job reads the update key" release.yml '/^  build:/,/^  sign:/ s/(    permissions:)/    env:\n      K: ${{ secrets.SPARKLE_ED25519_PRIVATE_KEY }}\n\1/' "job build reads a signing secret"

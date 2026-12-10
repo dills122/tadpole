@@ -564,6 +564,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      # First, and only to read the scripts and the committed public key: checkout empties the workspace, so it must
+      # come before any download (a download made first would be deleted).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ needs.sign.outputs.sparkle == 'true' }}
+        with:
+          persist-credentials: false
+
       - name: Fetch the signed release files
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -573,11 +580,6 @@ jobs:
       # Before the draft exists: the update signature must verify against the PUBLIC key committed at this tag
       # (OpenSSL 3, Ed25519), the image must be the signed one and the appcast must name it. A wrong update key
       # means no in-app update for ever, so this stops the run here and no draft is made.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ needs.sign.outputs.sparkle == 'true' }}
-        with:
-          persist-credentials: false
-
       - name: Fetch the signed appcast the sign job kept
         if: ${{ needs.sign.outputs.sparkle == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
