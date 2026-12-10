@@ -188,6 +188,19 @@ pub fn coverage(c: &Value) -> String {
     }
 }
 
+/// One launcher row. The wire says `missed`; the person is told what that means: Tadpole has
+/// not seen this program make a worktree through the shim in the last 7 days (owner answer
+/// L5, 2026-12-09). It does not say the program bypasses Tadpole.
+fn launcher_line(l: &Value) -> String {
+    let c = l.get("coverage").unwrap_or(&Value::Null);
+    let state = if s(c, "state") == "missed" {
+        "not seen in 7 days".to_string()
+    } else {
+        coverage(c)
+    };
+    format!("  {}  {state}", s(l, "launcher"))
+}
+
 pub fn volume_line(v: &Value) -> String {
     let apfs = match v.get("apfs").and_then(Value::as_bool) {
         Some(true) => "APFS",
@@ -298,13 +311,7 @@ pub fn status(r: &Value) -> String {
     }
     if let Some(launchers) = r.get("launchers").and_then(Value::as_array) {
         out.push("Launchers:".into());
-        out.extend(launchers.iter().map(|l| {
-            format!(
-                "  {}  {}",
-                s(l, "launcher"),
-                coverage(l.get("coverage").unwrap_or(&Value::Null))
-            )
-        }));
+        out.extend(launchers.iter().map(launcher_line));
     }
     match r.get("attention").and_then(Value::as_array) {
         Some(items) if !items.is_empty() => {
@@ -337,14 +344,11 @@ pub fn coverage_report(r: &Value) -> String {
     match r.get("launchers").and_then(Value::as_array) {
         Some(l) if !l.is_empty() => {
             out.push("Launchers (who ran `git worktree add`):".into());
-            out.extend(l.iter().map(|l| {
-                format!(
-                    "  {}  {}",
-                    s(l, "launcher"),
-                    coverage(l.get("coverage").unwrap_or(&Value::Null))
-                )
-            }));
-            out.push("  A launcher stays `missed` until Tadpole sees it use the shim.".into());
+            out.extend(l.iter().map(launcher_line));
+            out.push(
+                "  A launcher reads `not seen in 7 days` until Tadpole sees it use the shim. `tadpole launchers list` says which programs are installed."
+                    .into(),
+            );
         }
         _ => out.push(
             "Launchers: none reported. This service has not seen which program ran a create yet."

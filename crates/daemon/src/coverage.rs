@@ -6,7 +6,7 @@
 //!    per-worktree [`Origin`] into the registry's [`Coverage`]. Reconcile never claims
 //!    `Managed`; this module does, and only on evidence (the `tadpole-managed` marker the
 //!    clone backend writes when a creation finished).
-//! 2. **Which launchers reach the shim?** [`LauncherBook`]: four known launchers, each
+//! 2. **Which launchers reach the shim?** [`LauncherBook`]: the known launchers, each
 //!    [`Coverage::Missed`] until a shim hit from it is observed.
 //! 3. **How often was a request handed to plain Git, and why?** [`Ledger`]: counts of the
 //!    typed [`DelegateReason`] (D3c) over one fixed counting window ([`WINDOW_SECS`]).
@@ -243,22 +243,35 @@ pub fn apply_pass(reg: &mut Registry, report: &PassReport) -> Result<Vec<Change>
 // Launchers
 // ---------------------------------------------------------------------------
 
-/// The launchers the first release reports on (`docs/launcher-check.md`).
+/// The launchers Tadpole reports on (`docs/launcher-check.md`; the six after the first four were
+/// added 2026-12-09 on the owner's answers L3 and L8, `docs/design/launcher-setup.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Launcher {
     Orchestrator,
     ClaudeCli,
     CodexDesktop,
     PlainTerminal,
+    ClaudeDesktop,
+    CodexCli,
+    OpenCode,
+    Cursor,
+    VsCode,
+    Jetbrains,
 }
 
 impl Launcher {
-    /// Every launcher, in the order a report lists them.
-    pub const ALL: [Launcher; 4] = [
+    /// Every launcher, in the order a report lists them. The first four keep their places.
+    pub const ALL: [Launcher; 10] = [
         Launcher::Orchestrator,
         Launcher::ClaudeCli,
         Launcher::CodexDesktop,
         Launcher::PlainTerminal,
+        Launcher::ClaudeDesktop,
+        Launcher::CodexCli,
+        Launcher::OpenCode,
+        Launcher::Cursor,
+        Launcher::VsCode,
+        Launcher::Jetbrains,
     ];
 
     /// The `launcher` string on the wire.
@@ -268,6 +281,12 @@ impl Launcher {
             Self::ClaudeCli => "claude_cli",
             Self::CodexDesktop => "codex_desktop",
             Self::PlainTerminal => "plain_terminal",
+            Self::ClaudeDesktop => "claude_desktop",
+            Self::CodexCli => "codex_cli",
+            Self::OpenCode => "opencode",
+            Self::Cursor => "cursor",
+            Self::VsCode => "vscode",
+            Self::Jetbrains => "jetbrains",
         }
     }
 }

@@ -465,7 +465,10 @@ fn service_epochs(client: &Client) -> Option<crate::install_epoch::Epochs> {
 
 pub fn status(client: &Client) -> Result<Output, CliError> {
     let result = client.call("diagnostics.status", json!({}))?;
-    let mut text = render::status(&result);
+    let mut text = render::status(&crate::launchers::hide_not_installed(
+        &result,
+        &crate::launchers::RealHost,
+    ));
     if let Some(e) = service_epochs(client) {
         text.push('\n');
         text.push_str(&crate::install_epoch::summary(&e).join("\n"));
@@ -1324,7 +1327,11 @@ fn removals_check(repos: &[Value]) -> Check {
 
 pub fn coverage(client: &Client) -> Result<Output, CliError> {
     let result = client.call("diagnostics.status", json!({}))?;
-    let text = render::coverage_report(&result);
+    // The text leaves out programs that are not installed; `--json` is the service's answer as it is.
+    let text = render::coverage_report(&crate::launchers::hide_not_installed(
+        &result,
+        &crate::launchers::RealHost,
+    ));
     Ok(Output::ok(result, text))
 }
 

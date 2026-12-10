@@ -76,6 +76,9 @@ pub struct LauncherFacts {
     pub label: Option<String>,
     pub shim_dir: Option<String>,
     pub parent_exe: Option<String>,
+    /// The app bundle's folder name (`Claude.app`), when the parent ran inside one. Added
+    /// 2026-12-09; an older line has none.
+    pub app: Option<String>,
 }
 
 /// One event read from the spool.
@@ -142,13 +145,53 @@ pub fn name_launcher(f: &LauncherFacts) -> Option<Launcher> {
     {
         return Some(l);
     }
-    match f.parent_exe.as_deref()? {
-        "claude" => Some(Launcher::ClaudeCli),
-        n if n == "ao" || n.starts_with("ao-") => Some(Launcher::Orchestrator),
-        // A node or Electron parent could be anything, Codex desktop included [unverified].
+    // A command-line program the catalog knows by name is named by that, even when it sits inside
+    // an app (the Codex command-line program bundled in the ChatGPT app is `codex_cli`).
+    let exe = f.parent_exe.as_deref();
+    match exe {
+        Some("claude") => return Some(Launcher::ClaudeCli),
+        Some("codex") => return Some(Launcher::CodexCli),
+        Some(n) if n == "ao" || n.starts_with("ao-") => return Some(Launcher::Orchestrator),
+        _ => {}
+    }
+    // Then the app the parent ran inside. A node or Electron parent could be anything, so the app
+    // name is what names it [unverified: whether the parent of a Codex or Claude desktop `git`
+    // call is a process inside the `.app`].
+    if let Some(l) = f.app.as_deref().and_then(launcher_from_app) {
+        return Some(l);
+    }
+    match exe? {
         "zsh" | "bash" | "fish" | "sh" | "dash" => Some(Launcher::PlainTerminal),
         _ => None,
     }
+}
+
+/// The launcher an app bundle name belongs to. The shim records the name only; this table is the
+/// daemon's policy (docs/design/launcher-setup.md section 8). JetBrains has one app per IDE.
+fn launcher_from_app(app: &str) -> Option<Launcher> {
+    Some(match app {
+        "ChatGPT.app" => Launcher::CodexDesktop,
+        "Claude.app" => Launcher::ClaudeDesktop,
+        "Agent Orchestrator.app" => Launcher::Orchestrator,
+        "Cursor.app" => Launcher::Cursor,
+        "Visual Studio Code.app" => Launcher::VsCode,
+        "OpenCode.app" => Launcher::OpenCode,
+        "IntelliJ IDEA.app"
+        | "IntelliJ IDEA CE.app"
+        | "IntelliJ IDEA Ultimate.app"
+        | "WebStorm.app"
+        | "PyCharm.app"
+        | "PyCharm CE.app"
+        | "GoLand.app"
+        | "CLion.app"
+        | "Rider.app"
+        | "RustRover.app"
+        | "PhpStorm.app"
+        | "RubyMine.app"
+        | "DataGrip.app"
+        | "DataSpell.app" => Launcher::Jetbrains,
+        _ => return None,
+    })
 }
 
 /// One line to one event, or `None` when it is not understood.
@@ -177,6 +220,7 @@ pub fn parse_line(line: &str) -> Option<Event> {
             label: text(o, "label"),
             shim_dir: text(o, "shim_dir"),
             parent_exe: text(o, "parent_exe"),
+            app: text(o, "app"),
         })
         .unwrap_or_default();
     Some(Event {

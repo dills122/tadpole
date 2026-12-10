@@ -194,7 +194,7 @@ fn the_spool_feeds_delegations_and_launchers_in_diagnostics_status() {
         json!([{"repo_id": id, "reason": "force_flag", "count": 2}])
     );
     let launchers = status["launchers"].as_array().unwrap();
-    assert_eq!(launchers.len(), 4);
+    assert_eq!(launchers.len(), crate::coverage::Launcher::ALL.len());
     let state = |name: &str| {
         launchers.iter().find(|l| l["launcher"] == name).unwrap()["coverage"]["state"].clone()
     };

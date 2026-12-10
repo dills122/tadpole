@@ -431,8 +431,9 @@ Today the screen opens with "N of M worktrees are covered. The rest are not, or 
 | PROGRAMS                                                                        |
 |   Claude Code      Seen using Tadpole       Worktrees it makes go through       |
 |                                             Tadpole.                            |
-|   Orchestrator     Not seen yet             Until Tadpole sees it make a        |
-|                                             worktree, assume it bypasses it.    |
+|   Orchestrator     Not seen in 7 days       Not seen making a worktree in the   |
+|                                             last 7 days. Until it does,         |
+|                                             assume it bypasses it.              |
 |   Terminal git     Being checked            Waiting for a program that is still |
 |                                             using it. Not covered yet.          |
 |                                                                                 |
@@ -446,7 +447,7 @@ Today the screen opens with "N of M worktrees are covered. The rest are not, or 
 +---------------------------------------------------------------------------------+
 ```
 
-Changes from today, each deliberate: a one-sentence purpose first; "your worktrees" before "programs"; the counts as two plain sentences; the reason a request went to plain Git is joined to its count; the footnote kept verbatim ([`footnoteText`](../../app/Sources/Enroll/CoverageExplanation.swift)). Launcher names, states and delegation reasons come from the daemon and are not renamed here. The line "assume it bypasses it" is the existing `missed` sentence and is not softened.
+Changes from today, each deliberate: a one-sentence purpose first; "your worktrees" before "programs"; the counts as two plain sentences; the reason a request went to plain Git is joined to its count; the footnote kept verbatim ([`footnoteText`](../../app/Sources/Enroll/CoverageExplanation.swift)). Launcher names, states and delegation reasons come from the daemon and are not renamed here. The line "assume it bypasses it" is the existing `missed` sentence and is not softened. **Reworded 2026-12-09 (owner answer L5, [launcher-setup](launcher-setup.md) question 5):** the label "Not seen yet" is now "Not seen in 7 days" and the detail starts "Tadpole has not seen it create a worktree through the Git shim in the last 7 days."; programs that are not installed are to be hidden, which needs the launcher detection of `tadpole launchers list --json` and is built with the app's Launchers section (the CLI text already hides them).
 
 #### 4.6.9 Settings
 

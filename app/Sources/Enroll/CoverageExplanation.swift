@@ -13,7 +13,7 @@ public struct CoverageExplanation: Equatable, Sendable {
         public var id: String { launcher }
         public let launcher: String
         public let state: CoverageState
-        /// One short label: "Seen using Tadpole", "Not seen yet", ...
+        /// One short label: "Seen using Tadpole", "Not seen in 7 days", ...
         public let label: String
         public let detail: String
         public var isCovered: Bool { state == .managed }
@@ -124,8 +124,10 @@ public struct CoverageExplanation: Equatable, Sendable {
         case .managed:
             (label, detail) = ("Seen using Tadpole", "Worktrees it creates go through Tadpole.")
         case .missed:
-            (label, detail) = ("Not seen yet",
-                "Until Tadpole sees it create a worktree through the Git shim, assume it bypasses Tadpole.")
+            // Owner answer L5, 2026-12-09: say what was observed (nothing in 7 days), not "yet".
+            (label, detail) = ("Not seen in 7 days",
+                "Tadpole has not seen it create a worktree through the Git shim in the last 7 days. "
+                + "Until it does, assume it bypasses Tadpole.")
         case .pending:
             (label, detail) = ("Being checked", pendingText(l.coverage.reason))
         case .unmanaged:

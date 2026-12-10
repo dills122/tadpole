@@ -70,7 +70,7 @@ fn status_text_and_json() {
         "Repositories: 2. Worktrees: 5 (managed 2, pending 1, missed 1, unmanaged 1, unknown 0)",
         "/  online, APFS, 182.4 GB free",
         "/Volumes/Work  offline",
-        "codex-desktop  missed",
+        "codex-desktop  not seen in 7 days",
         "Needs attention:",
         "missed coverage, repository repo_a1b2c3, worktree wt_feat04",
     ] {
