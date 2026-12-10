@@ -61,6 +61,51 @@ final class AboutTests: XCTestCase {
         XCTAssertTrue(AboutStrings.updateNote.text.contains("never checks"))
     }
 
+    /// #526 F12: the privacy sentence claims only what was read from Sparkle's source: its own name and version header
+    /// plus the ordinary headers any web request carries ([unverified] on a real Mac: no request was captured). It must not
+    /// slide back to a broader claim such as "nothing about your Mac".
+    func testTheUpdateNoteClaimsOnlyWhatWasCheckedAboutTheRequest() {
+        let note = AboutStrings.updateNote.text
+        XCTAssertTrue(note.contains("the ordinary headers any web request carries"), note)
+        XCTAssertTrue(note.contains("no system profile"), note)
+        XCTAssertFalse(note.contains("nothing about your Mac"), note)
+    }
+
+    // MARK: the installed version is read when About opens (#526 F11), never while it draws
+
+    func testTheInstalledVersionIsReadWhenAboutOpensAndNotWhileItDraws() {
+        var reads = 0
+        var installed: String? = "1.0.0"
+        let model = AboutModel(
+            info: { AboutInfo(appVersion: "1.1.0", installedVersion: "never used", updatePending: false) },
+            installedVersion: { reads += 1; return installed })
+        XCTAssertEqual(reads, 0, "building the model reads no file")
+        model.open()
+        XCTAssertEqual(reads, 1)
+        _ = model.presentation
+        _ = model.presentation
+        _ = model.presentation
+        XCTAssertEqual(reads, 1, "drawing reads nothing")
+        XCTAssertEqual(model.presentation.installedLine, AboutStrings.installedLine.filled(["version": "1.0.0"]))
+        // A setup finished while About was closed: the next open sees it.
+        model.close()
+        installed = "1.1.0"
+        model.open()
+        XCTAssertEqual(reads, 2)
+        XCTAssertNil(model.presentation.installedLine, "same version as the app: nothing to say")
+    }
+
+    func testTheOtherFactsAreStillReadWhenDrawnSoAPendingUpdateShowsAtOnce() {
+        var pending = false
+        let model = AboutModel(
+            info: { AboutInfo(appVersion: "1.1.0", installedVersion: nil, updatePending: pending) },
+            installedVersion: { "1.0.0" })
+        model.open()
+        XCTAssertFalse(model.presentation.offersFinishUpdating)
+        pending = true
+        XCTAssertTrue(model.presentation.offersFinishUpdating, "known while About is open")
+    }
+
     // MARK: the credit and its placeholders
 
     func testWithNothingSuppliedTheCreditNamesTheOrganisationAndShowsNoLinks() {

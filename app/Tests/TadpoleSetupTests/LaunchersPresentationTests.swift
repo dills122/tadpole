@@ -144,6 +144,30 @@ final class LaunchersPresentationTests: XCTestCase {
         XCTAssertNil(text.line, "a line that was not added is not shown as the change")
     }
 
+    /// #581: only the skipped line that names a terminal command is swapped for the sheet's words. A skipped line with
+    /// its own reason (the record could not be saved, the plan changed while asked) shows that reason.
+    func testASkippedLineWithItsOwnReasonShowsThatReasonNotTheCommandSentence() throws {
+        func stopped(_ detail: String) throws -> LauncherChange {
+            let json = """
+            {"dry_run": false, "outcome": "stopped", "changed": false, "names": ["Terminal"],
+             "steps": [{"n": 1, "id": "path-line", "status": "skipped", "detail": "\(detail)"},
+                       {"n": 2, "id": "record", "status": "failed", "detail": "cannot write ~/.tadpole/install.json: permission denied"}],
+             "notes": [], "tail": "Stopped. Check that your home folder has room, then try again."}
+            """
+            guard case .value(let change) = LauncherReply<LauncherChange>.parse(stdout: json) else {
+                return try XCTUnwrap(nil as LauncherChange?, "did not parse")
+            }
+            return change
+        }
+        let saveFailed = LauncherChangeText.make(try stopped("not added: the record of it could not be saved first"), name: "Terminal")
+        XCTAssertEqual(saveFailed.steps.first?.text, "Not added: the record of it could not be saved first.")
+        let changed = LauncherChangeText.make(try stopped("not changed: the plan changed while you were asked"), name: "Terminal")
+        XCTAssertEqual(changed.steps.first?.text, "Not changed: the plan changed while you were asked.")
+        for text in [saveFailed, changed] {
+            XCTAssertNotEqual(text.steps.first?.text, LauncherStrings.stepLineNotAdded.text)
+        }
+    }
+
     // MARK: Sheet buttons
 
     func testSetUpIsConfirmedByAButtonThatNamesTheProgramAndNeverByReturn() throws {

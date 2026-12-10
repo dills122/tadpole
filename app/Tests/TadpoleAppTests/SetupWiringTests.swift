@@ -69,6 +69,8 @@ final class SetupWiringTests: XCTestCase {
 
     func testAboutReadsTheVersionsItWasGivenAndTheUpdateState() {
         let model = aboutModel(need: .finishUpdating, source: AboutSource(appVersion: "0.2.0", installedVersion: { "0.1.0" }, opener: NoLinkOpener()))
+        // Changed on purpose (#526 F11): the recorded version is read when About opens, not while it draws.
+        model.about.open()
         let p = model.about.presentation
         XCTAssertEqual(p.versionLine, "Version 0.2.0")
         XCTAssertEqual(p.installedLine, AboutStrings.installedLine.filled(["version": "0.1.0"]))

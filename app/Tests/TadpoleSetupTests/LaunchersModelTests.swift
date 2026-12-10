@@ -78,7 +78,7 @@ final class LaunchersModelTests: XCTestCase {
         XCTAssertEqual(shown.calls[1], ["launchers", "setup", "plain_terminal", "--yes", "--add-path-line", "--json"])
     }
 
-    func testUndoPreviewsThenRunsUndoWithoutTheLineFlag() async {
+    func testUndoPreviewsThenRunsUndoExpectingTheLineThePreviewShowed() async {
         let runner = FakeRunner([output("launchers-undo-dryrun"), output("launchers-undo-done"), output("launchers-list")])
         let model = LaunchersModel(runner: runner)
         await model.begin(.undo, id: "plain_terminal")

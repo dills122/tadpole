@@ -21,6 +21,10 @@ public final class AboutModel {
     public private(set) var isOpen = false
 
     @ObservationIgnored private let readInfo: @MainActor () -> AboutInfo
+    /// Reads the version a setup recorded (a file). Called when About opens, never while it draws (checklist 6.1).
+    @ObservationIgnored private let readInstalled: (@MainActor () -> String?)?
+    /// What `readInstalled` said when About last opened.
+    private var installedAtOpen: String?
     @ObservationIgnored private let links: AboutLinkSet
     @ObservationIgnored private let opener: LinkOpening
     @ObservationIgnored private let updater: UpdateChecking
@@ -30,9 +34,11 @@ public final class AboutModel {
     @ObservationIgnored public var onFinishUpdating: @MainActor () -> Void
 
     public init(
-        info: @escaping @MainActor () -> AboutInfo, links: AboutLinkSet = .current, opener: LinkOpening = NoLinkOpener(),
+        info: @escaping @MainActor () -> AboutInfo, installedVersion: (@MainActor () -> String?)? = nil,
+        links: AboutLinkSet = .current, opener: LinkOpening = NoLinkOpener(),
         updater: UpdateChecking = NoUpdateChecker(), onFinishUpdating: @escaping @MainActor () -> Void = {}
     ) {
+        self.readInstalled = installedVersion
         self.updater = updater
         self.dailyCheckOn = updater.isAvailable && updater.dailyCheckEnabled
         self.readInfo = info
@@ -41,13 +47,22 @@ public final class AboutModel {
         self.onFinishUpdating = onFinishUpdating
     }
 
-    /// Read again each time, so a pending update shows as soon as it is known.
+    /// The cheap facts are read again each time, so a pending update shows as soon as it is known. The installed version
+    /// comes from a file, so when `installedVersion` was given it is the one read when About opened; without it the
+    /// `info` closure supplies it as before.
     public var presentation: AboutPresentation {
-        AboutPresentation.make(
-            info: readInfo(), links: links, updates: UpdateState(isAvailable: updater.isAvailable, dailyCheckOn: dailyCheckOn))
+        var info = readInfo()
+        if readInstalled != nil {
+            info = AboutInfo(appVersion: info.appVersion, installedVersion: installedAtOpen, updatePending: info.updatePending)
+        }
+        return AboutPresentation.make(
+            info: info, links: links, updates: UpdateState(isAvailable: updater.isAvailable, dailyCheckOn: dailyCheckOn))
     }
 
-    public func open() { isOpen = true }
+    public func open() {
+        installedAtOpen = readInstalled?()
+        isOpen = true
+    }
     public func close() { isOpen = false }
 
     /// "Check now": the update client asks the update address once. A copy that cannot update itself (not packaged, no update
