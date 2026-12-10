@@ -55,7 +55,7 @@ variable "github_owner" {
 variable "github_repo" {
   description = "GitHub repository connected to the Pages project."
   type        = string
-  default     = "treepool"
+  default     = "tadpole"
 }
 
 variable "github_owner_id" {

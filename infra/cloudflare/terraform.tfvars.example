@@ -10,4 +10,4 @@ cloudflare_zone_id    = "00000000000000000000000000000000" # shrimpworks.dev ove
 # domain            = "tadpole.shrimpworks.dev"
 # production_branch = "site"
 # github_owner      = "dills122"
-# github_repo       = "treepool"
+# github_repo       = "tadpole"

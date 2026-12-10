@@ -8,7 +8,7 @@ This directory only describes the setup. **Nothing here has been applied.** No w
 
 | # | Resource | What it does |
 |---|----------|--------------|
-| 1 | `cloudflare_pages_project.tadpole` | A Pages project named `tadpole`, connected to the GitHub repository `dills122/treepool`. **Production branch `site`** (never `main`). No build command, output directory `/`, root directory `/`. Only the production branch builds; previews are off. |
+| 1 | `cloudflare_pages_project.tadpole` | A Pages project named `tadpole`, connected to the GitHub repository `dills122/tadpole`. **Production branch `site`** (never `main`). No build command, output directory `/`, root directory `/`. Only the production branch builds; previews are off. |
 | 2 | `cloudflare_pages_domain.tadpole` | Attaches `tadpole.shrimpworks.dev` to that project. This is what makes Pages accept the hostname. |
 | 3 | `cloudflare_dns_record.tadpole` | A **proxied CNAME** `tadpole.shrimpworks.dev` → `<project>.pages.dev` in the `shrimpworks.dev` zone. |
 
@@ -57,9 +57,9 @@ Run everything in your own terminal, from this directory. OpenTofu is `/opt/home
 **2. Connect GitHub once (the one dashboard step).**
 
 1. Dashboard → **Workers & Pages** → **Create application** → at the bottom, the link **Get started** / **Continue to Pages** → **Import an existing Git repository** → **GitHub**.
-2. GitHub opens. **Authorize** the "Cloudflare Workers and Pages" app, then **install** it on your `dills122` account. Choose **Only select repositories → treepool** (Cloudflare recommends limiting it to the repositories you build).
+2. GitHub opens. **Authorize** the "Cloudflare Workers and Pages" app, then **install** it on your `dills122` account. Choose **Only select repositories → tadpole** (Cloudflare recommends limiting it to the repositories you build).
 3. Back in Cloudflare you can stop at the repository list. **Do not click Begin setup**; OpenTofu creates the project.
-4. Check on GitHub: https://github.com/settings/apps/authorizations (authorized) and https://github.com/settings/installations (installed, with `treepool`).
+4. Check on GitHub: https://github.com/settings/apps/authorizations (authorized) and https://github.com/settings/installations (installed, with `tadpole`).
 
 **3. Make the token.** Dashboard → profile → **API Tokens** → **Create Token** → **Create Custom Token**. Add the two permissions in the table above, set the two resource scopes, set an expiry, create it, copy it once.
 
@@ -81,7 +81,7 @@ tofu init
 tofu plan -out=tfplan
 ```
 
-Read the plan. It must show exactly **3 resources to add, 0 to change, 0 to destroy**: the project (production branch `site`, source `dills122/treepool`), the domain `tadpole.shrimpworks.dev`, and the CNAME. The CNAME target shows "known after apply" because it comes from the project. Anything else, stop and do not apply. Then:
+Read the plan. It must show exactly **3 resources to add, 0 to change, 0 to destroy**: the project (production branch `site`, source `dills122/tadpole`), the domain `tadpole.shrimpworks.dev`, and the CNAME. The CNAME target shows "known after apply" because it comes from the project. Anything else, stop and do not apply. Then:
 
 ```sh
 tofu apply tfplan
@@ -120,7 +120,7 @@ tofu import cloudflare_dns_record.tadpole    '<zone_id>/<dns_record_id>'
 
 ## Troubleshooting (all [unverified] until a first real run)
 
-- **The API refuses the project with a message about the repository or its id.** Look up the numeric ids with `gh api repos/dills122/treepool --jq '.id, .owner.id'` and set `github_repo_id` and `github_owner_id` in `terraform.tfvars` as strings.
+- **The API refuses the project with a message about the repository or its id.** Look up the numeric ids with `gh api repos/dills122/tadpole --jq '.id, .owner.id'` and set `github_repo_id` and `github_owner_id` in `terraform.tfvars` as strings.
 - **The API says the GitHub account is not connected.** Step 2 did not finish. Redo it and check both GitHub pages listed there.
 - **A DNS record named `tadpole` already exists.** The apply fails on the CNAME. Delete the old record in the dashboard (or import it) and apply again.
 - **`domain_status` stays `pending`.** Wait a few minutes first. Then check for CAA records on `shrimpworks.dev` that do not allow Cloudflare's certificate authorities (list in the custom-domains page above).
