@@ -49,6 +49,14 @@
 //! uses it, whatever its outcome, so a withdrawn request cannot be retried on the old
 //! review. Only a wrong typed path leaves a force review in place.
 //!
+//! A dry run of `worktrees.remove` that normal removal cannot confirm also asks force's own
+//! review (owner decision Q35, 2026-12-10, issue #540), whatever the plain preview's
+//! blockers say: the strict idle check the plain engine uses is unknown for most worktrees
+//! on a stock Mac, and force does not use it. When that review finds no hard block, the
+//! preview's `blockers` is `[]` and the risks are shown; the plain call is still refused by
+//! the plain engine, and force is the way on. When it finds one (main checkout, locked, a
+//! process using the worktree, an unreadable state), the plain preview's blockers stay.
+//!
 //! # Not covered here
 //!
 //! `measured_reclaimed_bytes` is the rise in the volume's free bytes across the removal: a
@@ -60,7 +68,10 @@
 //! `pending_free_bytes` is `0`. The idle detector runs with the engine's default (strict)
 //! policy, which on a stock Mac answers unknown, and unknown is never ready, except for a
 //! worktree that passes every other gate: owner decision 2026-12-08, see
-//! `Settings::lenient_idle_when_ready` in [`crate::remove`].
+//! `Settings::lenient_idle_when_ready` in [`crate::remove`]. Force removal is the exception
+//! to that: its engine asks the relaxed policy itself (owner decision Q35, 2026-12-10, issue
+//! #540; see [`crate::force`]). The plain engine, the one `worktrees.remove` and
+//! `cleanup.*` act with, never does.
 //!
 //! # Clean, settled worktrees (owner decision 2026-12-08, usability blocker B1)
 //!
@@ -69,7 +80,7 @@
 //! that nothing has changed for the settle period and that no describable process uses, is
 //! removable after a dry run and a confirmation even if libproc could not describe other
 //! users' processes, and without the 30-day and merge rules. `cleanup.*` and
-//! `worktrees.forceRemove` are unchanged. The schema has no text field, so the preview says
+//! `worktrees.forceRemove` are unchanged by it. The schema has no text field, so the preview says
 //! it only through its existing fields: `blockers` is `[]`, `local_data` is all zero and
 //! `commits_at_risk` is `0`. The app writes the sentence from those (follow-up for the app).
 
@@ -1489,8 +1500,10 @@ impl Server {
             Value::Null
         };
         // A clean, settled worktree is offered although the classification says otherwise
-        // (an unreadable process, recent activity): nothing blocks it.
-        let blockers = if p.clean_settled {
+        // (an unreadable process, recent activity): nothing blocks it. The same when force's
+        // own review found no hard block: the risks are shown and only force can act (the
+        // plain call is still refused by the plain engine).
+        let blockers = if p.clean_settled || review.is_some() {
             Vec::new()
         } else {
             blockers_of(c)
@@ -1591,7 +1604,11 @@ impl Server {
             kept.forget(id.as_str());
             if let Some(confirm) = Confirmation::from_preview(&preview) {
                 kept.normal.insert(id.as_str().to_owned(), confirm);
-            } else if blockers_of(&preview.classification).is_empty() {
+            } else {
+                // Force is offered whenever its own review finds no hard block. Its idle
+                // check is the relaxed one (Q35, #540), so the plain preview's blockers
+                // (the strict check is unknown for most worktrees on a stock Mac) do not
+                // decide it. The review applies every hard block itself.
                 let forcer = self.force_remover(&clock, s.settings.clone());
                 if let Ok(r) = forcer.review(&req) {
                     kept.force.insert(id.as_str().to_owned(), r.clone());

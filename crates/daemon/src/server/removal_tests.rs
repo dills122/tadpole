@@ -1487,12 +1487,110 @@ fn dirty_or_at_risk_worktrees_with_unreadable_processes_are_still_refused() {
             "worktrees.remove",
             json!({"worktree_id": id, "dry_run": true}),
         );
-        assert_eq!(p["preview"]["blockers"], json!(["unavailable"]), "{p}");
+        // Since 2026-12-10 (Q35, #540) the dry run offers force's review for these, so
+        // nothing blocks that force could not override: the risks are shown instead. The
+        // plain removal below is refused all the same.
+        assert_eq!(p["preview"]["blockers"], json!([]), "{p}");
         let r = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
         assert_eq!(r["result"]["status"], "skipped", "{r}");
     }
     assert!(dirty.join("notes.txt").is_file() && detached.is_dir());
     assert_eq!(sb.git_state(&main), before);
+}
+
+/// Owner decision Q35 (2026-12-10, issue #540): force removal uses the relaxed idle policy,
+/// so on a stock Mac (strict check unknown, relaxed check clear) it works after a dry run
+/// and the exact typed path, and plain removal of the same worktree stays refused.
+#[test]
+fn force_works_on_a_stock_mac_and_plain_removal_of_the_same_worktree_stays_refused() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let dirty = sb.root.join("wts/dirty");
+    sb.dirty(&main, &dirty, "dirty");
+    let det = Detector::new();
+    det.pass_the_settle();
+    let server = sb.server_with_idle(det.idle_fn());
+    let (_repo, ids) = enroll(&server, &main);
+    active_just_now(&server, &ids);
+    let id = &ids[&dirty];
+    let typed = dirty.to_str().unwrap();
+
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    assert_eq!(p["preview"]["blockers"], json!([]), "{p}");
+    assert_eq!(p["preview"]["local_data"]["untracked_files"], 1, "{p}");
+    // The plain call uses the plain engine: nothing is removed.
+    let plain = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
+    assert_eq!(plain["result"]["status"], "skipped", "{plain}");
+    assert_eq!(plain["result"]["reason"], "unavailable", "{plain}");
+    assert!(dirty.join("notes.txt").is_file(), "plain removal refused");
+
+    // Review again (the plain call used the kept one up), then force with the exact path.
+    ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    let r = ok(
+        &server,
+        "worktrees.forceRemove",
+        json!({"worktree_id": id, "confirm_path": typed}),
+    );
+    assert_eq!(r["result"]["status"], "removed", "{r}");
+    assert!(!dirty.exists());
+    let (_, branches) = sb.git_state(&main);
+    assert!(branches.contains(&"dirty".to_owned()), "branch kept");
+}
+
+#[test]
+fn a_process_that_can_be_described_still_blocks_force_on_a_stock_mac() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let dirty = sb.root.join("wts/dirty");
+    sb.dirty(&main, &dirty, "dirty");
+    let det = Detector::new();
+    det.pass_the_settle();
+    let server = sb.server_with_idle(det.idle_fn());
+    let (_repo, ids) = enroll(&server, &main);
+    active_just_now(&server, &ids);
+    let id = &ids[&dirty];
+    let typed = dirty.to_str().unwrap();
+
+    // Reviewed while nothing uses it; a program then starts using it: nothing is deleted.
+    ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    det.holder.store(true, std::sync::atomic::Ordering::SeqCst);
+    let r = ok(
+        &server,
+        "worktrees.forceRemove",
+        json!({"worktree_id": id, "confirm_path": typed}),
+    );
+    assert_eq!(r["result"]["status"], "skipped", "{r}");
+    assert_eq!(r["result"]["reason"], "busy", "{r}");
+    assert!(dirty.join("notes.txt").is_file());
+
+    // With the holder there from the start, the dry run offers nothing to confirm.
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    assert_ne!(p["preview"]["blockers"], json!([]), "{p}");
+    let r = ok(
+        &server,
+        "worktrees.forceRemove",
+        json!({"worktree_id": id, "confirm_path": typed}),
+    );
+    assert_eq!(r["result"]["status"], "skipped", "{r}");
+    assert!(
+        dirty.join("notes.txt").is_file() && sb.git(&main, &["worktree", "list"]).contains("dirty")
+    );
 }
 
 // ---- the list agrees with cleanup (usability pass 1, M4) ----------------------

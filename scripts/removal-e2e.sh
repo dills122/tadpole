@@ -357,6 +357,16 @@ OLD_TOUCH=$(date -r "$OLD_EPOCH" +%Y%m%d%H%M)
     for w in old1 old2 old3; do
         (cd "../$w" && g ls-files -z | xargs -0 touch -t "$OLD_TOUCH") && touch -t "$OLD_TOUCH" "$(g -C "../$w" rev-parse --path-format=absolute --git-path index)"
     done
+    # Force (S12-10b, issue #540): a dirty worktree whose every date is 30 days old: a
+    # commit, a change to a tracked file and an untracked file, all aged. S12-10 uses a
+    # worktree edited just now; see the note under S12-10.
+    GIT_COMMITTER_DATE="$OLD" GIT_AUTHOR_DATE="$OLD" shimgit worktree add -q -b force2 ../force2 || exit 1
+    (
+        cd ../force2 || exit 1
+        printf 'force2\n' >force2.txt && g add force2.txt && GIT_COMMITTER_DATE="$OLD" GIT_AUTHOR_DATE="$OLD" g commit -q -m "force2 work" || exit 1
+        printf 'edit\n' >>a.txt && printf 'scratch\n' >scratch.txt
+        g ls-files -z | xargs -0 touch -t "$OLD_TOUCH" && touch -t "$OLD_TOUCH" scratch.txt "$(g rev-parse --path-format=absolute --git-path index)"
+    ) || exit 1
     # S10: one worktree made by plain Git (not through the shim), one folder deleted by hand.
     g worktree add -q -b plain1 ../plain1
     shimgit worktree add -q -b gone1 ../gone1 && rm -rf ../gone1
@@ -485,6 +495,14 @@ J_FORCE=$(count_lines "force-remove intent")
 shown rpc call worktrees.forceRemove "{\"worktree_id\": \"$FID\", \"confirm_path\": \"$ROOT/force1\"}"
 verdict S12-10 "the exact typed path force-removes the dirty worktree; the branch stays; journaled" \
     '[ ! -e "$ROOT/force1" ] && has "$OUT" "\"status\": \"removed\"" && g -C "$REPO" rev-parse -q --verify refs/heads/force1 >/dev/null && [ "$(count_lines "force-remove intent")" -eq $((J_FORCE + 1)) ]'
+
+note "S12-10 uses force1, edited minutes ago, and the service has no recorded activity time for it (#370): the file times it reads are recent, so the activity check answers unknown, which force does not override (recorded on #540)."
+FID="$(rpc id "$ROOT/force2")"
+shown rpc call worktrees.remove "{\"worktree_id\": \"$FID\", \"dry_run\": true}"
+J_FORCE=$(count_lines "force-remove intent")
+shown rpc call worktrees.forceRemove "{\"worktree_id\": \"$FID\", \"confirm_path\": \"$ROOT/force2\"}"
+verdict S12-10b "the exact typed path force-removes a dirty worktree that has been quiet for 30 days; the branch stays; journaled (the relaxed idle policy, Q35)" \
+    '[ ! -e "$ROOT/force2" ] && has "$OUT" "\"status\": \"removed\"" && g -C "$REPO" rev-parse -q --verify refs/heads/force2 >/dev/null && [ "$(count_lines "force-remove intent")" -eq $((J_FORCE + 1)) ]'
 
 # ======================================================================================
 step "S12. Cleanup: dry run, then --apply with the typed phrase; a change after the dry run withdraws"
