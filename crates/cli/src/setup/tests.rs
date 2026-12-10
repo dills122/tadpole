@@ -156,6 +156,8 @@ struct Fake {
     service_up: Cell<bool>,
     selftest: RefCell<Result<String, String>>,
     doctor: RefCell<(String, u8)>,
+    /// A folder made read-only when the upgrade check asks doctor (inside `upgrade-verify`).
+    lock_at_doctor: RefCell<Option<PathBuf>>,
 }
 
 impl Fake {
@@ -190,6 +192,7 @@ impl Fake {
             service_up: Cell::new(true),
             selftest: RefCell::new(Ok("made a worktree by cloning".into())),
             doctor: RefCell::new(("  all checks pass".into(), 0)),
+            lock_at_doctor: RefCell::new(None),
         }
     }
 }
@@ -227,6 +230,9 @@ impl Upgrader for Fake {
         self.snapshot.borrow().clone()
     }
     fn doctor_failures(&self) -> Vec<String> {
+        if let Some(dir) = self.lock_at_doctor.borrow().as_ref() {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
         self.doctor_failing.borrow().clone()
     }
 }
@@ -2211,6 +2217,155 @@ fn a_later_upgrade_keeps_only_one_previous_version() {
     assert_eq!(out.code, exit::OK, "{}", out.text);
     let kept = names_in(&s.home.path().join(".tadpole/previous"));
     assert_eq!(kept, ["1.3.0"], "only the version just replaced is kept");
+}
+
+fn before_record(s: &Scratch, version: &str) -> serde_json::Value {
+    let text = std::fs::read_to_string(
+        s.home
+            .path()
+            .join(".tadpole/previous")
+            .join(version)
+            .join("before.json"),
+    )
+    .unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn upgrades_without_the_service_keep_the_version_just_replaced() {
+    // Audit C F8: an upgrade run with --no-service left the record unverified and
+    // install.json at the old version, so the next upgrade kept the version before
+    // that and `--rollback` went two versions back.
+    let s = scratch();
+    let host = Fake::good();
+    let no_service = Flags {
+        no_service: true,
+        ..Flags::default()
+    };
+    let tad = s.home.path().join(".tadpole");
+    run_as(&s, &host, "1.2.3", no_service.clone(), yes());
+    new_build(&s, "v2");
+    let out = run_as(&s, &host, "1.3.0", no_service.clone(), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(status_of(&out, "upgrade-verify"), "done", "{}", out.text);
+    assert!(
+        detail_of(&out, "upgrade-verify").contains("not checked"),
+        "{}",
+        out.text
+    );
+    assert_eq!(before_record(&s, "1.2.3")["verified"], "skipped");
+    let m = Manifest::load(&tad.join("install.json")).unwrap().unwrap();
+    assert_eq!(m.version, "1.3.0");
+    let v2 = bytes(&tad.join("bin/tadpole"));
+
+    new_build(&s, "v3");
+    let out = run_as(&s, &host, "1.4.0", no_service.clone(), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert!(
+        !detail_of(&out, "upgrade-prep").contains("interrupted"),
+        "{}",
+        out.text
+    );
+    assert_eq!(names_in(&tad.join("previous")), ["1.3.0"]);
+    assert_eq!(bytes(&tad.join("previous/1.3.0/bin/tadpole")), v2);
+
+    // A run that upgrades nothing leaves a skipped record as it is.
+    let out = run_as(&s, &host, "1.4.0", no_service, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(before_record(&s, "1.3.0")["verified"], "skipped");
+}
+
+#[test]
+fn no_service_never_turns_a_failed_check_into_a_skipped_one() {
+    let s = scratch();
+    let host = Fake::good();
+    *host.snapshot.borrow_mut() = Some(snap(2, 7));
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    *host.snapshot_after_stop.borrow_mut() = Some(snap(2, 6));
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(status_of(&out, "upgrade-verify"), "failed", "{}", out.text);
+    // The same build again, without the service: nothing to check, nothing recorded.
+    let flags = Flags {
+        no_service: true,
+        ..Flags::default()
+    };
+    let out = run_as(&s, &host, "1.3.0", flags, yes());
+    assert_eq!(status_of(&out, "upgrade-verify"), "skipped", "{}", out.text);
+    assert_eq!(before_record(&s, "1.2.3")["verified"], false);
+    let tad = s.home.path().join(".tadpole");
+    let m = Manifest::load(&tad.join("install.json")).unwrap().unwrap();
+    assert_eq!(m.version, "1.2.3");
+}
+
+#[test]
+fn the_record_moves_forward_before_the_upgrade_is_marked_checked() {
+    // Audit C F13: `verified=true` was written before install.json moved to the new
+    // version; a stop between the two left the old version in install.json for good, and
+    // the next upgrade kept the new programs under the old version's name.
+    let s = scratch();
+    let host = Fake::good();
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let tad = s.home.path().join(".tadpole");
+    new_build(&s, "v2");
+    // install.json cannot be written once the check has started.
+    *host.lock_at_doctor.borrow_mut() = Some(tad.clone());
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    std::fs::set_permissions(&tad, std::fs::Permissions::from_mode(0o755)).unwrap();
+    *host.lock_at_doctor.borrow_mut() = None;
+    if out.code == exit::OK {
+        return; // running as a user who ignores modes (root): nothing to prove
+    }
+    assert_eq!(status_of(&out, "upgrade-verify"), "failed", "{}", out.text);
+    assert_eq!(
+        before_record(&s, "1.2.3")["verified"],
+        false,
+        "not marked checked while install.json still names 1.2.3"
+    );
+    let m = Manifest::load(&tad.join("install.json")).unwrap().unwrap();
+    assert_eq!(m.version, "1.2.3");
+    // The rerun finishes the check, and the next upgrade keeps 1.3.0 under its own name.
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(status_of(&out, "upgrade-verify"), "done", "{}", out.text);
+    assert_eq!(before_record(&s, "1.2.3")["verified"], true);
+    let v2 = bytes(&tad.join("bin/tadpole"));
+    new_build(&s, "v3");
+    let out = run_as(&s, &host, "1.4.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(names_in(&tad.join("previous")), ["1.3.0"]);
+    assert_eq!(bytes(&tad.join("previous/1.3.0/bin/tadpole")), v2);
+}
+
+#[test]
+fn two_kept_versions_make_rollback_and_the_next_upgrade_refuse_rather_than_guess() {
+    // Audit C F13: `find_previous` took whichever folder `read_dir` gave first.
+    let s = scratch();
+    let host = Fake::good();
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    let prev = s.home.path().join(".tadpole/previous");
+    // A copy the person made by hand, record and all.
+    let copy = prev.join("1.2.3 copy");
+    std::fs::create_dir_all(copy.join("bin")).unwrap();
+    std::fs::copy(prev.join("1.2.3/before.json"), copy.join("before.json")).unwrap();
+    std::fs::copy(prev.join("1.2.3/bin/tadpole"), copy.join("bin/tadpole")).unwrap();
+
+    let mut c = ctx(&s, &host);
+    c.version = "1.3.0";
+    c.flags.rollback = true;
+    let back = setup_run(&mut c, yes());
+    assert_eq!(back.code, exit::REFUSED, "{}", back.text);
+    assert!(
+        back.text.contains("1.2.3 copy") && back.text.contains("Nothing was changed"),
+        "{}",
+        back.text
+    );
+
+    new_build(&s, "v3");
+    let out = run_as(&s, &host, "1.4.0", Flags::default(), yes());
+    assert_eq!(status_of(&out, "upgrade-prep"), "refused", "{}", out.text);
+    assert!(copy.join("before.json").exists() && prev.join("1.2.3/before.json").exists());
 }
 
 #[test]

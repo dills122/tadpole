@@ -1262,7 +1262,7 @@ Measured 2026-12-07 on the worker machine (Apple Silicon, macOS, `nice -n 10`), 
 | `dash_lowercase_c_matches_and_is_repeatable` | 0.8 | real Git | shim passthrough and argument shapes equal plain Git | fast |
 | `failing_commands_keep_their_exit_status` | 0.8 | real Git | shim passthrough and argument shapes equal plain Git | fast |
 | `new_branch_at_an_explicit_commit_matches` | 0.7 | real Git | shim passthrough and argument shapes equal plain Git | fast |
-| `a_chain_of_distinct_shims_ends_at_the_depth_limit` | 0.6 | real Git | shim passthrough and argument shapes equal plain Git | fast |
+| `a_chain_of_distinct_shims_ends_in_real_git_at_the_depth_limit` | 0.6 | real Git | shim passthrough and argument shapes equal plain Git | fast |
 | `claude_shape_matches` | 0.6 | real Git | shim passthrough and argument shapes equal plain Git | fast |
 | `codex_creation_shape_with_overrides_matches` | 0.6 | real Git | shim passthrough and argument shapes equal plain Git | fast |
 | `detached_at_an_explicit_commit_matches` | 0.6 | real Git | shim passthrough and argument shapes equal plain Git | fast |

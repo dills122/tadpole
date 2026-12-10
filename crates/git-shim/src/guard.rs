@@ -4,7 +4,9 @@
 //! shim that finds the marker is nested (a hook, an alias or a child process
 //! of Git calling `git` through `PATH`): it parses nothing, dispatches nothing
 //! and executes the pinned Git directly. The value is a depth counter so a
-//! misconfigured chain of shims ends in an error instead of a loop.
+//! misconfigured chain of shims ends instead of looping: from [`MAX_DEPTH`] on
+//! the shim runs only a Git that is not a shim (fail open, audit C F10), and at
+//! [`HARD_LIMIT`] it refuses outright.
 
 use std::ffi::{OsStr, OsString};
 
@@ -15,8 +17,13 @@ pub const MARKER_ENV: &str = "TADPOLE_GIT_SHIM_ACTIVE";
 /// so an old shim and a new shim on the same `PATH` cannot recurse (R1, change request 1.6).
 pub const LEGACY_MARKER_ENV: &str = "TREEPOOL_GIT_SHIM_ACTIVE"; // legacy-name: one-release guard compatibility
 
-/// Nesting depth at which the shim refuses to continue.
+/// Nesting depth from which the shim no longer runs its pin as it is: it runs the
+/// first Git that is not a shim, or refuses when there is none.
 pub const MAX_DEPTH: u32 = 16;
+
+/// Nesting depth at which the shim refuses to run anything. Two different shim
+/// builds that each take the other for "not a shim" still end here.
+pub const HARD_LIMIT: u32 = 2 * MAX_DEPTH;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Guard {
@@ -58,6 +65,11 @@ impl Guard {
         self.depth >= MAX_DEPTH
     }
 
+    /// True at [`HARD_LIMIT`]: nothing runs.
+    pub fn at_hard_limit(&self) -> bool {
+        self.depth >= HARD_LIMIT
+    }
+
     /// Value to set for the Git this process executes.
     pub fn child_marker(&self) -> OsString {
         OsString::from((self.depth + 1).to_string())
@@ -97,5 +109,13 @@ mod tests {
         assert!(!ok.too_deep());
         let deep = Guard::from_marker(Some(OsStr::new("16")));
         assert!(deep.too_deep());
+        assert!(!deep.at_hard_limit());
+    }
+
+    #[test]
+    fn the_hard_limit_is_twice_the_depth_limit() {
+        assert!(!Guard::from_marker(Some(OsStr::new("31"))).at_hard_limit());
+        assert!(Guard::from_marker(Some(OsStr::new("32"))).at_hard_limit());
+        assert!(Guard::from_marker(Some(OsStr::new("4000000000"))).at_hard_limit());
     }
 }

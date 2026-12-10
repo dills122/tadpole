@@ -138,9 +138,7 @@ impl Services for RealServices<'_> {
         if !crate::restart::app_running(home, app) {
             return Ok(());
         }
-        let script = format!("tell application \"{}\" to quit", app.display());
-        let out = std::process::Command::new("/usr/bin/osascript")
-            .args(["-e", &script])
+        let out = quit_app_command(app)
             .output()
             .map_err(|e| format!("cannot ask the app to quit: {e}"))?;
         if out.status.success() {
@@ -149,6 +147,23 @@ impl Services for RealServices<'_> {
             Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
         }
     }
+}
+
+/// `osascript` asking the app at `app` to quit. The path goes in as an argument
+/// (`on run argv`), never into the script text, so a `"` or `\` in it cannot
+/// break the script or add AppleScript of its own (audit C F14).
+fn quit_app_command(app: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new("/usr/bin/osascript");
+    cmd.args([
+        "-e",
+        "on run argv",
+        "-e",
+        "tell application (item 1 of argv) to quit",
+        "-e",
+        "end run",
+    ])
+    .arg(app);
+    cmd
 }
 
 // ---- service-login --------------------------------------------------------------------------
@@ -444,5 +459,35 @@ impl Step for AppLogin {
             .map_err(|e| problem(e, "Run `tadpole app uninstall-login`."))?;
         forget_agent(ctx, APP_LABEL);
         Ok("removed the app login agent".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_app_path_reaches_osascript_as_an_argument_never_as_script_text() {
+        let app = Path::new("/Apps/My \"Odd\" \\ App.app\" to quit\ndo shell script \"x");
+        let cmd = quit_app_command(app);
+        assert_eq!(cmd.get_program(), "/usr/bin/osascript");
+        let args: Vec<&std::ffi::OsStr> = cmd.get_args().collect();
+        let script = [
+            "-e",
+            "on run argv",
+            "-e",
+            "tell application (item 1 of argv) to quit",
+            "-e",
+            "end run",
+        ];
+        assert_eq!(args.len(), script.len() + 1);
+        for (got, want) in args.iter().zip(script) {
+            assert_eq!(*got, want);
+        }
+        assert_eq!(
+            args[script.len()],
+            app.as_os_str(),
+            "the path, verbatim, last"
+        );
     }
 }

@@ -7,7 +7,8 @@
 //! The search never picks the shim: it skips any `PATH` entry whose `git` is
 //! the same file (device and inode) as the running executable, and any entry
 //! that is the executable's own directory. A copy of the shim with its own
-//! inode is not recognised; the recursion guard ends that chain.
+//! inode is not recognised there; the recursion guard ends that chain, and past
+//! its depth limit [`not_shims`] drops copies by content.
 
 use std::ffi::OsStr;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -81,6 +82,36 @@ pub fn candidates(exe: Option<&Path>, exclude: &[PathBuf]) -> Vec<PathBuf> {
         FIXED_FALLBACKS,
         exclude,
     )
+}
+
+/// True when both files hold the same bytes: a copy of the shim under another
+/// inode. Any read error counts as "not the same".
+pub fn same_contents(a: &Path, b: &Path) -> bool {
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(ma), Ok(mb)) if ma.len() == mb.len() => {
+            matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y)
+        }
+        _ => false,
+    }
+}
+
+/// True when a shim config (`git-shim.conf`) sits next to `candidate`: an
+/// installed shim, whatever its build.
+fn beside_a_shim_config(candidate: &Path) -> bool {
+    std::fs::symlink_metadata(candidate.with_file_name(crate::config::CONFIG_FILE)).is_ok()
+}
+
+/// `candidates` without any that is a shim: the same file or the same bytes as
+/// `exe`, or a `git` with a shim config next to it. Used only past the recursion
+/// guard's depth limit (audit C F10), where reading whole files is affordable.
+pub fn not_shims(candidates: Vec<PathBuf>, exe: Option<&Path>) -> Vec<PathBuf> {
+    candidates
+        .into_iter()
+        .filter(|c| {
+            !beside_a_shim_config(c)
+                && !exe.is_some_and(|exe| is_same_file(c, exe) || same_contents(c, exe))
+        })
+        .collect()
 }
 
 /// Calls `run` on each candidate until it succeeds. `run` is an `exec`, so it
@@ -256,6 +287,54 @@ mod tests {
             candidates_with(Some(&path), Some(&shim), &[], &[alias]),
             vec![b, c]
         );
+    }
+
+    #[test]
+    fn not_shims_drops_copies_of_the_shim_and_gits_next_to_a_shim_config() {
+        let t = tempfile::tempdir().unwrap();
+        let dirs: Vec<PathBuf> = ["own", "copy", "installed", "real"]
+            .iter()
+            .map(|n| {
+                let d = t.path().join(n);
+                fs::create_dir_all(&d).unwrap();
+                d
+            })
+            .collect();
+        let shim = dirs[0].join("git");
+        fs::write(&shim, "#!/bin/sh\n# the shim\n").unwrap();
+        let copy = dirs[1].join("git");
+        fs::copy(&shim, &copy).unwrap();
+        let installed = exe_file(&dirs[2], "git"); // other bytes, but a config beside it
+        fs::write(dirs[2].join("git-shim.conf"), "real_git = /usr/bin/git\n").unwrap();
+        let real = exe_file(&dirs[3], "git");
+        // Same length as the shim, other bytes: kept.
+        let same_len = t.path().join("same-len-git");
+        fs::write(&same_len, "#!/bin/sh\n# not shim\n").unwrap();
+        let all = vec![
+            shim.clone(),
+            copy,
+            installed,
+            real.clone(),
+            same_len.clone(),
+        ];
+        assert_eq!(
+            not_shims(all.clone(), Some(&shim)),
+            vec![real.clone(), same_len.clone()]
+        );
+        // Without knowing the shim, only the config rule applies.
+        assert_eq!(not_shims(all, None).len(), 4);
+    }
+
+    #[test]
+    fn same_contents_compares_bytes_and_a_missing_file_is_never_the_same() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b, c) = (t.path().join("a"), t.path().join("b"), t.path().join("c"));
+        fs::write(&a, "abc").unwrap();
+        fs::write(&b, "abc").unwrap();
+        fs::write(&c, "abd").unwrap();
+        assert!(same_contents(&a, &b));
+        assert!(!same_contents(&a, &c));
+        assert!(!same_contents(&a, &t.path().join("missing")));
     }
 
     #[test]

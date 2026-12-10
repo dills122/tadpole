@@ -102,7 +102,19 @@ fn a_newer_build_replaces_the_programs_keeps_one_previous_version_and_rollback_r
     };
     assert_eq!(status("upgrade-prep"), "done");
     assert_eq!(status("binaries"), "done");
-    assert_eq!(status("upgrade-verify"), "skipped", "it needs the service");
+    // The check needs the service; the upgrade is recorded as installed but not checked
+    // (audit C F8), so a later upgrade keeps this version.
+    assert_eq!(status("upgrade-verify"), "done");
+    let verify_detail = steps
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "upgrade-verify")
+        .unwrap()["detail"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(verify_detail.contains("not checked"), "{verify_detail}");
     assert_ne!(read(&tad.join("bin/tadpole")), old_cli);
     // One previous version, whole.
     let kept: Vec<String> = std::fs::read_dir(tad.join("previous"))

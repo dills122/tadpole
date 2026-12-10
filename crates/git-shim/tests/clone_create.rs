@@ -791,6 +791,56 @@ fn redirecting_environment_passes_through_even_when_enabled() {
     assert_not_ours(&twin.shim, "wt", "GIT_DIR set");
 }
 
+#[test]
+fn a_message_locale_that_may_not_be_english_passes_through_even_when_enabled() {
+    // The shim words Git's lines in English only; a translated Git words them
+    // itself (audit C F12, tenet 1).
+    for (var, value) in [
+        ("LC_ALL", "de_DE.UTF-8"),
+        ("LANG", "fr_FR.UTF-8"),
+        ("LANGUAGE", "de"),
+    ] {
+        let twin = Twin::new();
+        twin.enable();
+        let v = OsString::from(value);
+        let mut env = vec![(var, &v)];
+        // LANG and LANGUAGE only count once the C locale the harness sets is gone.
+        let empty = OsString::new();
+        let en = OsString::from("en_US.UTF-8");
+        if var != "LC_ALL" {
+            env.push(("LC_ALL", &empty));
+        }
+        if var == "LANGUAGE" {
+            env.push(("LANG", &en));
+        }
+        let explain = OsString::from("1");
+        let args = ["worktree", "add", "--detach", "{root}/wt", "{head}"];
+        let (shim, plain) = twin.run_both("repo", &args, &env);
+        assert_eq!(shim, plain, "{var}={value}");
+        assert_not_ours(&twin.shim, "wt", &format!("{var}={value}"));
+        let mut with_explain = env.clone();
+        with_explain.push(("TADPOLE_GIT_SHIM_EXPLAIN", &explain));
+        let again = twin.shim.run(
+            SHIM,
+            &twin.shim.repo(),
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                twin.shim.root.join("wt2").to_str().unwrap(),
+                &twin.shim.head,
+            ],
+            &with_explain,
+        );
+        assert!(
+            again.stderr.contains("message locale"),
+            "{var}={value}: {}",
+            again.stderr
+        );
+        assert_not_ours(&twin.shim, "wt2", &format!("{var}={value}"));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Recursion guard
 // ---------------------------------------------------------------------------

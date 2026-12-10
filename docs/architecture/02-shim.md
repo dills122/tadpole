@@ -13,7 +13,7 @@ All in `crates/git-shim/src/` (package `tadpole-git-shim`, binary `git`, `src/ma
 | File | Role |
 |---|---|
 | `entry.rs` | `run`, `run_args`: guard, pinned Git, signals, decision, `exec`, fail-open |
-| `guard.rs` | recursion guard: env `TADPOLE_GIT_SHIM_ACTIVE` as a depth counter, `MAX_DEPTH = 16`; also honours the pre-rename variable (`LEGACY_MARKER_ENV`) for one release |
+| `guard.rs` | recursion guard: env `TADPOLE_GIT_SHIM_ACTIVE` as a depth counter, `MAX_DEPTH = 16` (from there only a Git that is not a shim runs), `HARD_LIMIT = 32` (refuse); also honours the pre-rename variable (`LEGACY_MARKER_ENV`) for one release |
 | `config.rs` | `git-shim.conf` beside the binary (or `TADPOLE_GIT_SHIM_CONFIG`): `real_git = <absolute path>` |
 | `fallback.rs` | fail-open search for "the next `git`" when there is no usable pin |
 | `parse.rs` | argument parser: `Parsed::{WorktreeAdd, Passthrough(Reason)}` |
@@ -78,7 +78,7 @@ Inside the handler (`handler.rs::attempt`) the next gates are, in order: absolut
 ```mermaid
 flowchart TD
   start(["git called"]) --> guard{"Guard depth<br/>over 15?"}
-  guard -- "yes" --> deep["exit 126<br/>nested too deeply"]
+  guard -- "yes" --> deep["exec first git that is not a shim<br/>(pin, PATH, /usr/bin/git);<br/>exit 126 only if none, or depth 32"]
   guard -- "no" --> pin{"Valid pin in<br/>git-shim.conf?"}
   pin -- "no" --> open["fail open:<br/>exec next git on PATH<br/>then /usr/bin/git"]
   pin -- "yes" --> nested{"Nested call?<br/>marker set"}
