@@ -4306,3 +4306,84 @@ fn an_upgrade_prepared_with_the_service_is_not_settled_by_a_no_service_verify() 
     let m = Manifest::load(&tad.join("install.json")).unwrap().unwrap();
     assert_ne!(m.version, "1.3.0", "the record did not move forward");
 }
+
+#[test]
+fn a_freeze_after_the_preparation_still_stops_the_programs_being_replaced() {
+    // A whole run refuses at `upgrade-prep` while something is unfinished; asking for the
+    // programs alone must not get past that just because the preparation was done earlier.
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    let only_flags = |ids: &[&str]| Flags {
+        only: only(ids),
+        ..Flags::default()
+    };
+    let out = run_as(&s, &host, "1.3.0", only_flags(&["upgrade-prep"]), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    host.freeze
+        .borrow_mut()
+        .push("a creation is unfinished".into());
+    let tad = s.home.path().join(".tadpole");
+    let before = bytes(&tad.join("bin/tadpole"));
+    let out = run_as(&s, &host, "1.3.0", only_flags(&["binaries"]), yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert!(detail_of(&out, "binaries").contains("upgrade-prep"));
+    assert_eq!(
+        bytes(&tad.join("bin/tadpole")),
+        before,
+        "nothing was replaced"
+    );
+}
+
+#[test]
+fn a_failed_check_with_the_service_clears_the_mark_of_a_split_no_service_preparation() {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    let tad = s.home.path().join(".tadpole");
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    // The preparation is made without the service; the rest is done with it.
+    let prep = Flags {
+        only: only(&["upgrade-prep"]),
+        no_service: true,
+        ..Flags::default()
+    };
+    assert_eq!(run_as(&s, &host, "1.3.0", prep, yes()).code, exit::OK);
+    assert_eq!(before_record(&s, "1.2.3")["prepared_without_service"], true);
+    for id in ["binaries", "shim", "service"] {
+        let flags = Flags {
+            only: only(&[id]),
+            ..Flags::default()
+        };
+        let out = run_as(&s, &host, "1.3.0", flags, yes());
+        assert_eq!(out.code, exit::OK, "{id}: {}", out.text);
+    }
+    // The real check runs and fails.
+    host.doctor_failing
+        .borrow_mut()
+        .push("service: broken".into());
+    let verify = Flags {
+        only: only(&["upgrade-verify"]),
+        ..Flags::default()
+    };
+    let out = run_as(&s, &host, "1.3.0", verify, yes());
+    assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+    assert_eq!(
+        before_record(&s, "1.2.3")["prepared_without_service"],
+        false
+    );
+    assert_eq!(before_record(&s, "1.2.3")["verified"], false);
+    // A later run without the service must not turn that failure into "installed but not checked".
+    let no_service = Flags {
+        no_service: true,
+        ..Flags::default()
+    };
+    let out = run_as(&s, &host, "1.3.0", no_service, yes());
+    assert_eq!(status_of(&out, "upgrade-verify"), "skipped", "{}", out.text);
+    assert_eq!(before_record(&s, "1.2.3")["verified"], false);
+    let m = Manifest::load(&tad.join("install.json")).unwrap().unwrap();
+    assert_eq!(m.version, "1.2.3", "install.json did not move forward");
+}

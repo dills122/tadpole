@@ -578,6 +578,13 @@ impl Step for UpgradeVerify {
                 ctx.version, prev.version
             ));
         }
+        // A check with the service is being tried: whatever comes of it, the record no longer
+        // belongs to a run without the service, so a later `--no-service` run cannot settle it.
+        let mut prev = prev;
+        if prev.record["prepared_without_service"] == json!(true) {
+            prev.record["prepared_without_service"] = json!(false);
+            write_record(&prev, &prev.record)?;
+        }
         if !ctx.services.answers() {
             return Err(problem("The new service does not answer.", back));
         }
