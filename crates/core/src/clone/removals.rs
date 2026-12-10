@@ -18,10 +18,11 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
+use crate::clone::journal::append_line;
 use crate::types::OpId;
 
 /// The removal journal, inside `<common>/tadpole/`.
@@ -31,19 +32,23 @@ pub const FILE: &str = "removals.log";
 pub const PATHS_FILE: &str = "removals.paths";
 
 /// Appends `op_id TAB escaped path` to the side record in `state_dir` (`<common>/tadpole`).
-/// One write call, so a line is whole or absent; a torn tail is ignored by the reader.
+/// It appends the way the journal does (#512 F6): under a lock, after cutting off a torn
+/// tail a crash or a full disk left (so the new line never glues onto it and names a path
+/// that never existed), in one write call, flushed with `F_FULLFSYNC`, and the directory too
+/// when the file is new. The reader ignores a torn tail the next append has not cut yet.
 pub fn record_path(state_dir: &Path, op: &OpId, path: &Path) -> io::Result<()> {
     let mut line = Vec::new();
     line.extend_from_slice(op.as_str().as_bytes());
     line.push(b'\t');
     line.extend_from_slice(&escape(path.as_os_str().as_bytes()));
     line.push(b'\n');
-    let mut f = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(state_dir.join(PATHS_FILE))?;
-    f.write_all(&line)?;
-    f.sync_all()
+    append_line(
+        &state_dir.join(PATHS_FILE),
+        &line,
+        "removal-paths",
+        "removal-paths-dir",
+    )
+    .map_err(|(_, e)| e)
 }
 
 /// A removal that was begun and never closed.
@@ -350,6 +355,61 @@ mod tests {
         write(dir.path(), FILE, b"a\tremove\tintent\n");
         write(dir.path(), PATHS_FILE, b"a\t/w/cut");
         assert_eq!(open_removals(dir.path()).open[0].path, None);
+    }
+
+    /// #512 F6: a line a full disk cut short is cut off before the next record, so the next
+    /// record never glues onto it (`a\t/w/cu` + `b\t/w/x` must not read as op `a` at
+    /// `/w/cub\t/w/x`, with op `b` losing its path).
+    #[test]
+    fn a_torn_path_line_is_cut_off_before_the_next_record_so_nothing_glues_onto_it() {
+        use crate::clone::journal::seam;
+        let dir = common();
+        let state = dir.path().join("tadpole");
+        write(dir.path(), FILE, b"a\tremove\tintent\nb\tremove\tintent\n");
+        write(dir.path(), PATHS_FILE, b"a\t/w/cu");
+        record_path(&state, &OpId::new("b"), Path::new("/w/x")).unwrap();
+        assert_eq!(fs::read(state.join(PATHS_FILE)).unwrap(), b"b\t/w/x\n");
+        let paths = |r: Removals| -> Vec<(String, Option<PathBuf>)> {
+            r.open
+                .into_iter()
+                .map(|o| (o.op_id.as_str().to_owned(), o.path))
+                .collect()
+        };
+        assert_eq!(
+            paths(open_removals(dir.path())),
+            [
+                ("a".to_owned(), None),
+                ("b".to_owned(), Some("/w/x".into()))
+            ]
+        );
+
+        // The same through a real short write: the volume fills partway through `c`'s line.
+        write(dir.path(), FILE, b"c\tremove\tintent\nd\tremove\tintent\n");
+        fs::remove_file(state.join(PATHS_FILE)).unwrap();
+        seam::fail_append(0, 4);
+        assert!(record_path(&state, &OpId::new("c"), Path::new("/w/long")).is_err());
+        record_path(&state, &OpId::new("d"), Path::new("/w/d")).unwrap();
+        assert_eq!(
+            paths(open_removals(dir.path())),
+            [
+                ("c".to_owned(), None),
+                ("d".to_owned(), Some("/w/d".into()))
+            ]
+        );
+    }
+
+    /// #512 F6: the record is flushed like the journal (`F_FULLFSYNC`), and so is its
+    /// directory when the file is first created.
+    #[test]
+    fn a_path_record_and_a_new_record_files_name_are_flushed() {
+        use crate::clone::journal::seam;
+        let dir = common();
+        let state = dir.path().join("tadpole");
+        seam::take_syncs();
+        record_path(&state, &OpId::new("a"), Path::new("/w/a")).unwrap();
+        assert_eq!(seam::take_syncs(), ["removal-paths", "removal-paths-dir"]);
+        record_path(&state, &OpId::new("b"), Path::new("/w/b")).unwrap();
+        assert_eq!(seam::take_syncs(), ["removal-paths"]);
     }
 
     #[test]

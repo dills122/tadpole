@@ -103,59 +103,76 @@ impl FileJournal {
                 }
             }
         };
-        let mut f = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(&self.path)
-            .map_err(io("open"))?;
-        // Appenders take turns (and so can repair a torn tail without cutting
-        // off each other's entries).
-        loop {
-            // SAFETY: valid descriptor owned by `f`.
-            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0 {
-                break;
-            }
-            let e = io::Error::last_os_error();
-            if e.kind() != io::ErrorKind::Interrupted {
-                return Err(io("lock")(e));
-            }
-        }
-        let mut len = f.metadata().map_err(io("stat"))?.len();
-        if len > 0 {
-            let mut last = [0u8; 1];
-            // `read_at` leaves the append offset alone.
-            let got = std::os::unix::fs::FileExt::read_at(&f, &mut last, len - 1)
-                .map_err(io("read tail"))?;
-            if got == 1 && last[0] != b'\n' {
-                // A crash or a full disk cut the last line. It was never
-                // acknowledged: drop it so the new entry starts a clean line.
-                let mut all = Vec::new();
-                f.read_to_end(&mut all).map_err(io("read"))?;
-                len = all.iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1) as u64;
-                f.set_len(len).map_err(io("repair tail"))?;
-            }
-        }
-        // Seen under the lock, after any repair: a file with no acknowledged
-        // entry may have been created by this very call, by an earlier call that
-        // failed, or by a racing first appender. Whichever, nobody has flushed
-        // its name yet.
-        let was_empty = len == 0;
         let line = format!("{op}\t{step}\t{word}\n");
-        // One write call: an entry is whole or absent.
-        if let Err(e) = write_line(&mut f, line.as_bytes()) {
-            // Take the partial line back out if the volume lets us; if not, the
-            // next append repairs it.
-            let _ = f.set_len(len);
-            return Err(io("append")(e));
-        }
-        full_sync(&f, "journal").map_err(io("sync"))?;
-        if was_empty {
-            // The file's own name must survive power loss too.
-            sync_parent(&self.path, "journal-dir").map_err(io("sync directory"))?;
-        }
-        Ok(())
+        append_line(&self.path, line.as_bytes(), "journal", "journal-dir")
+            .map_err(|(what, e)| io(what)(e))
     }
+}
+
+/// Appends one whole `line` to the file at `path` and makes it durable before returning:
+/// under an exclusive `flock`, after cutting off a torn tail (an unterminated last line a
+/// crash or a full disk left), in one write call, then `F_FULLFSYNC`, and the directory too
+/// while the file holds no acknowledged line, so a new file's name survives power loss.
+/// `kind` and `dir_kind` label the two flushes for tests. The error names the stage that
+/// failed. The journal and the removal path record (`removals.paths`, #512 F6) both append
+/// through here.
+pub(crate) fn append_line(
+    path: &Path,
+    line: &[u8],
+    kind: &'static str,
+    dir_kind: &'static str,
+) -> Result<(), (&'static str, io::Error)> {
+    let mut f = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| ("open", e))?;
+    // Appenders take turns (and so can repair a torn tail without cutting
+    // off each other's entries).
+    loop {
+        // SAFETY: valid descriptor owned by `f`.
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            break;
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(("lock", e));
+        }
+    }
+    let mut len = f.metadata().map_err(|e| ("stat", e))?.len();
+    if len > 0 {
+        let mut last = [0u8; 1];
+        // `read_at` leaves the append offset alone.
+        let got = std::os::unix::fs::FileExt::read_at(&f, &mut last, len - 1)
+            .map_err(|e| ("read tail", e))?;
+        if got == 1 && last[0] != b'\n' {
+            // A crash or a full disk cut the last line. It was never
+            // acknowledged: drop it so the new entry starts a clean line.
+            let mut all = Vec::new();
+            f.read_to_end(&mut all).map_err(|e| ("read", e))?;
+            len = all.iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1) as u64;
+            f.set_len(len).map_err(|e| ("repair tail", e))?;
+        }
+    }
+    // Seen under the lock, after any repair: a file with no acknowledged
+    // entry may have been created by this very call, by an earlier call that
+    // failed, or by a racing first appender. Whichever, nobody has flushed
+    // its name yet.
+    let was_empty = len == 0;
+    // One write call: an entry is whole or absent.
+    if let Err(e) = write_line(&mut f, line) {
+        // Take the partial line back out if the volume lets us; if not, the
+        // next append repairs it.
+        let _ = f.set_len(len);
+        return Err(("append", e));
+    }
+    full_sync(&f, kind).map_err(|e| ("sync", e))?;
+    if was_empty {
+        // The file's own name must survive power loss too.
+        sync_parent(path, dir_kind).map_err(|e| ("sync directory", e))?;
+    }
+    Ok(())
 }
 
 impl JournalReader for FileJournal {
@@ -241,6 +258,11 @@ pub fn new_op_id() -> OpId {
     ))
 }
 
+/// The name prefix of a record being written (`ops/.tmp-<op id>`). Until it is renamed into
+/// place it is not a record: nothing reads it, and recovery removes a dead writer's.
+const TMP_PREFIX: &str = ".tmp-";
+pub(crate) const TMP_RECORD_PREFIX: &[u8] = TMP_PREFIX.as_bytes();
+
 pub(crate) fn op_record(common: &Path, op: &OpId) -> PathBuf {
     state_dir(common).join("ops").join(op.as_str())
 }
@@ -291,7 +313,7 @@ pub(crate) fn write_op_record(
         return Err(io(io::Error::from_raw_os_error(libc::ENOSPC)));
     }
     let dir = state_dir(common).join("ops");
-    let tmp = dir.join(format!(".tmp-{op}"));
+    let tmp = dir.join(format!("{}{op}", TMP_PREFIX));
     let target = op_record(common, op);
     let result = File::create(&tmp)
         .and_then(|mut f| {
@@ -494,7 +516,7 @@ fn scan_ops_dir(dir: &Path) -> OpScan {
                 .push((OpId::new(name.to_string_lossy()), RecordState::Unknown));
             continue;
         };
-        if name.starts_with(".tmp-") {
+        if name.as_bytes().starts_with(TMP_RECORD_PREFIX) {
             continue;
         }
         scan.records
@@ -663,5 +685,116 @@ pub(crate) mod seam {
             }
             None => None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn journal_with(text: &[u8]) -> (tempfile::TempDir, FileJournal) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.log");
+        fs::write(&path, text).unwrap();
+        (dir, FileJournal::at(path))
+    }
+
+    /// Audit E J03, J04 (#573): `run()` says a damaged journal is an error and nothing is
+    /// guessed from it. Every malformed line, between two good ones, fails the read; none is
+    /// skipped and none is read as something else.
+    #[test]
+    fn every_malformed_journal_line_is_an_error_never_skipped() {
+        let good = b"a\tregister\tintent\n".as_slice();
+        let (_d, j) = journal_with(&[good, b"b\tregister\tdone\n"].concat());
+        assert_eq!(j.logged().unwrap().len(), 2, "the control reads");
+        let bad: &[(&str, &[u8])] = &[
+            ("unknown state word", b"op\tregister\tpending\n"),
+            ("state in capitals", b"op\tregister\tINTENT\n"),
+            ("empty state", b"op\tregister\t\n"),
+            ("empty operation id", b"\tregister\tintent\n"),
+            ("empty step", b"op\t\tintent\n"),
+            ("two fields", b"op\tregister\n"),
+            ("four fields", b"op\tregister\tintent\tmore\n"),
+            ("empty line", b"\n"),
+            ("not UTF-8", b"op\tregi\xffster\tintent\n"),
+        ];
+        for (label, line) in bad {
+            let (_d, j) = journal_with(&[good, line, good].concat());
+            assert!(
+                matches!(j.logged(), Err(BackendError::Journal(_))),
+                "{label}: {:?}",
+                j.logged()
+            );
+            assert!(j.entries().is_err(), "{label}: entries() too");
+        }
+    }
+
+    fn record(pairs: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (k, v) in pairs {
+            out.extend_from_slice(k.as_bytes());
+            out.push(0);
+            out.extend_from_slice(v);
+            out.push(0);
+        }
+        out
+    }
+
+    const WT: (&str, &[u8]) = ("worktree", b"/w/a");
+    const STAGE: (&str, &[u8]) = ("staging", b"/w/.tadpole-stage-x");
+    const KIND: (&str, &[u8]) = ("kind", b"create");
+
+    /// Audit E J07, J08 (#573): an op record is read strictly. Anything but exactly one
+    /// absolute worktree, one staging path, one known kind and at most one numeric volume is
+    /// `None` (then `RecordState::Unknown`, which is kept and reported, never dropped).
+    #[test]
+    fn every_malformed_operation_record_is_unknown() {
+        let ok = record(&[WT, STAGE, KIND, ("volume", b"7"), ("file", b"src/a")]);
+        let r = parse_op_record(&ok).expect("the control parses");
+        assert_eq!(r.worktree, PathBuf::from("/w/a"));
+        assert_eq!(r.volume, Some(7));
+        assert_eq!(r.files, vec![PathBuf::from("src/a")]);
+        assert!(parse_op_record(&record(&[WT, STAGE, ("kind", b"reshare")])).is_some());
+
+        let mut no_final_nul = record(&[WT, STAGE, KIND]);
+        no_final_nul.pop();
+        let mut odd_fields = record(&[WT, STAGE, KIND]);
+        odd_fields.extend_from_slice(b"file\0");
+        let bad: &[(&str, Vec<u8>)] = &[
+            (
+                "duplicate worktree",
+                record(&[WT, ("worktree", b"/w/b"), STAGE, KIND]),
+            ),
+            ("duplicate staging", record(&[WT, STAGE, STAGE, KIND])),
+            ("duplicate kind", record(&[WT, STAGE, KIND, KIND])),
+            (
+                "duplicate volume",
+                record(&[WT, STAGE, KIND, ("volume", b"1"), ("volume", b"2")]),
+            ),
+            (
+                "relative worktree",
+                record(&[("worktree", b"w/a"), STAGE, KIND]),
+            ),
+            ("empty worktree", record(&[("worktree", b""), STAGE, KIND])),
+            ("unknown kind", record(&[WT, STAGE, ("kind", b"move")])),
+            (
+                "unknown key",
+                record(&[WT, STAGE, KIND, ("colour", b"red")]),
+            ),
+            ("no worktree", record(&[STAGE, KIND])),
+            ("no staging", record(&[WT, KIND])),
+            ("no kind", record(&[WT, STAGE])),
+            (
+                "volume not a number",
+                record(&[WT, STAGE, KIND, ("volume", b"sda")]),
+            ),
+            ("empty file", record(&[WT, STAGE, KIND, ("file", b"")])),
+            ("no final NUL", no_final_nul),
+            ("a key without a value", odd_fields),
+            ("empty", Vec::new()),
+        ];
+        for (label, bytes) in bad {
+            assert_eq!(parse_op_record(bytes), None, "{label}");
+        }
     }
 }
