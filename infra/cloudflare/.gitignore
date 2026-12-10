@@ -1,0 +1,20 @@
+# OpenTofu plugin cache, plans and variable files stay out of Git.
+# Variable files hold the account id and zone id.
+# The lock file .terraform.lock.hcl is NOT ignored: it pins the provider checksums.
+.terraform/
+*.tfplan
+tfplan
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+
+# State is remote (R2, backend.tf). These lines are only a safety net: a local state file written
+# by mistake (for example a run without the backend) must never be committed. It can hold the account id.
+*.tfstate
+*.tfstate.*
