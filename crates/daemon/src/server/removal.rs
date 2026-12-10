@@ -135,6 +135,8 @@ pub(super) struct RemovalState {
     served: Arc<Mutex<HashMap<PathBuf, Value>>>,
     /// Looks waiting for, or being made by, the background workers.
     looks: Arc<Mutex<Looks>>,
+    /// The looks running inside each worktree now, and the removals holding them off.
+    own: Arc<OwnLooks>,
     /// Counts finished background looks; waiters sleep on it.
     settled: Arc<(Mutex<u64>, Condvar)>,
     /// How long one `worktrees.list` or `repos.list` call waits, in all, for looks that
@@ -154,6 +156,7 @@ impl Default for RemovalState {
             failed: Arc::default(),
             served: Arc::default(),
             looks: Arc::default(),
+            own: Arc::default(),
             settled: Arc::default(),
             retry_failed: FAILED_LOOK_RETRY,
             // Tests drive small repositories and want each first call to be complete, so
@@ -188,6 +191,142 @@ pub(super) struct LookJob {
     pub(super) repo: RepoRecord,
     pub(super) w: WorktreeRecord,
     pub(super) settings: Settings,
+}
+
+/// The service's own looks running inside each worktree now, and the removals that hold
+/// them off (issue #541).
+///
+/// A look runs `git status` and walks the worktree, so while it runs the service itself has
+/// a process (and open directories) inside. A removal's idle check made at that moment saw
+/// them and answered `busy`. So a removal first stops new looks of its worktrees from
+/// starting, then waits for the running ones to end, and only then reads Git and checks the
+/// worktree; the looks start again when it is done. The idle check itself is unchanged:
+/// every other process is judged exactly as before. Waiting is bounded
+/// ([`OWN_LOOK_WAIT`]); past it the removal goes ahead and its check may answer `busy`,
+/// which deletes nothing. It also keeps the service's own Git from running inside a
+/// worktree while `git worktree remove` deletes it.
+#[derive(Default)]
+pub(super) struct OwnLooks {
+    state: Mutex<OwnUse>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct OwnUse {
+    /// Looks running now, by worktree path.
+    looks: HashMap<PathBuf, usize>,
+    /// Removals under way, by worktree path.
+    removals: HashMap<PathBuf, usize>,
+    /// Removals waiting for a look to end (tests).
+    waiting: usize,
+    /// Looks waiting for a removal to end (tests).
+    looks_waiting: usize,
+}
+
+/// How long a removal waits for the service's own looks of its worktrees to end.
+const OWN_LOOK_WAIT: Duration = Duration::from_secs(30);
+
+impl OwnLooks {
+    /// A look at `path` starts. Waits while a removal of `path` is under way.
+    fn look(self: &Arc<Self>, path: &Path) -> OwnLook {
+        let mut st = lock(&self.state);
+        if st.removals.get(path).is_some_and(|n| *n > 0) {
+            st.looks_waiting += 1;
+            while st.removals.get(path).is_some_and(|n| *n > 0) {
+                st = self
+                    .changed
+                    .wait(st)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            st.looks_waiting -= 1;
+        }
+        *st.looks.entry(path.to_path_buf()).or_default() += 1;
+        OwnLook {
+            own: Arc::clone(self),
+            path: path.to_path_buf(),
+        }
+    }
+
+    /// A removal of `paths` starts: no new look of them starts until the guard is dropped,
+    /// and this waits up to `limit` for the running ones to end.
+    fn hold(self: &Arc<Self>, paths: &[PathBuf], limit: Duration) -> OwnHold {
+        let deadline = Instant::now() + limit;
+        let mut st = lock(&self.state);
+        for p in paths {
+            *st.removals.entry(p.clone()).or_default() += 1;
+        }
+        let running = |st: &OwnUse| {
+            paths
+                .iter()
+                .any(|p| st.looks.get(p).is_some_and(|n| *n > 0))
+        };
+        if running(&st) {
+            st.waiting += 1;
+            while running(&st) {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                st = self
+                    .changed
+                    .wait_timeout(st, left)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0;
+            }
+            st.waiting -= 1;
+        }
+        OwnHold {
+            own: Arc::clone(self),
+            paths: paths.to_vec(),
+        }
+    }
+
+    #[cfg(test)]
+    fn waiting(&self) -> usize {
+        lock(&self.state).waiting
+    }
+}
+
+/// A running look; ends when dropped.
+struct OwnLook {
+    own: Arc<OwnLooks>,
+    path: PathBuf,
+}
+
+impl Drop for OwnLook {
+    fn drop(&mut self) {
+        let mut st = lock(&self.own.state);
+        if let Some(n) = st.looks.get_mut(&self.path) {
+            *n -= 1;
+            if *n == 0 {
+                st.looks.remove(&self.path);
+            }
+        }
+        drop(st);
+        self.own.changed.notify_all();
+    }
+}
+
+/// A removal under way; lets looks of its worktrees start again when dropped.
+pub(super) struct OwnHold {
+    own: Arc<OwnLooks>,
+    paths: Vec<PathBuf>,
+}
+
+impl Drop for OwnHold {
+    fn drop(&mut self) {
+        let mut st = lock(&self.own.state);
+        for p in &self.paths {
+            if let Some(n) = st.removals.get_mut(p) {
+                *n -= 1;
+                if *n == 0 {
+                    st.removals.remove(p);
+                }
+            }
+        }
+        drop(st);
+        self.own.changed.notify_all();
+    }
 }
 
 /// How long a call with nothing looked at yet waits for the first looks, in all.
@@ -623,11 +762,14 @@ fn store_glance(glances: &Mutex<HashMap<PathBuf, Glance>>, path: &Path, glance: 
 /// One look at a worktree through the removal engine. Runs Git and the idle check.
 fn take_look(
     env: &RemovalEnv,
+    own: &Arc<OwnLooks>,
     repo: &RepoRecord,
     w: &WorktreeRecord,
     settings: &Settings,
     now: i64,
 ) -> Option<Glance> {
+    // Counted as running inside the worktree for as long as it reads it (issue #541).
+    let _look = own.look(&w.path);
     let clock = SystemClock;
     let remover = remover_with(env, &clock, settings.clone());
     let request = Request {
@@ -679,6 +821,7 @@ pub(super) struct LookWorker {
     failed: Arc<Mutex<HashMap<PathBuf, Instant>>>,
     served: Arc<Mutex<HashMap<PathBuf, Value>>>,
     looks: Arc<Mutex<Looks>>,
+    own: Arc<OwnLooks>,
     settled: Arc<(Mutex<u64>, Condvar)>,
     hub: Arc<Mutex<Hub>>,
 }
@@ -703,7 +846,14 @@ impl LookWorker {
     }
 
     fn one(&self, job: &LookJob) {
-        let after = take_look(&self.env, &job.repo, &job.w, &job.settings, now_secs());
+        let after = take_look(
+            &self.env,
+            &self.own,
+            &job.repo,
+            &job.w,
+            &job.settings,
+            now_secs(),
+        );
         self.finish(job, after);
     }
 
@@ -986,7 +1136,7 @@ impl Server {
             return None;
         }
         let Look::Cached { wait_until } = how else {
-            let glance = take_look(&self.removal.env, repo, w, settings, now)?;
+            let glance = take_look(&self.removal.env, &self.removal.own, repo, w, settings, now)?;
             lock(&self.removal.failed).remove(&w.path);
             store_glance(&self.removal.glances, &w.path, glance.clone());
             return Some(glance);
@@ -1055,6 +1205,19 @@ impl Server {
         }
     }
 
+    /// Stops the service's own looks of `paths` and waits for the running ones to end, so
+    /// a removal's idle check never sees the service's own Git (issue #541). Hold the guard
+    /// until the removal is done.
+    fn hold_looks(&self, paths: &[PathBuf]) -> OwnHold {
+        self.removal.own.hold(paths, OWN_LOOK_WAIT)
+    }
+
+    /// How many removals are waiting for the service's own looks to end. For tests.
+    #[cfg(test)]
+    pub(super) fn removals_waiting(&self) -> usize {
+        self.removal.own.waiting()
+    }
+
     /// How many background looks have finished, whatever their outcome. For tests.
     #[cfg(test)]
     pub(super) fn looks_finished(&self) -> u64 {
@@ -1069,6 +1232,7 @@ impl Server {
             failed: Arc::clone(&self.removal.failed),
             served: Arc::clone(&self.removal.served),
             looks: Arc::clone(&self.removal.looks),
+            own: Arc::clone(&self.removal.own),
             settled: Arc::clone(&self.removal.settled),
             hub: Arc::clone(&self.hub),
         }
@@ -1317,6 +1481,9 @@ impl Server {
             }
             None => {}
         }
+        // Nothing of the service's own is inside the worktree while it is checked and
+        // removed (issue #541).
+        let _own = self.hold_looks(std::slice::from_ref(&s.wt.path));
         let clock = SystemClock;
         let remover = self
             .remover(&clock, s.settings.clone())
@@ -1430,6 +1597,8 @@ impl Server {
         if let Some(why) = Self::untouchable(&s.repo) {
             return Ok(skipped("skipped", why.reason()));
         }
+        // See `worktrees_remove` (issue #541).
+        let _own = self.hold_looks(std::slice::from_ref(&s.wt.path));
         // Only the review the user was shown can be confirmed. None kept (never
         // previewed, a restart, already used): nothing is reviewed or deleted now.
         let mismatch = || {
@@ -1671,6 +1840,9 @@ impl Server {
         }
         for group in by_repo.values() {
             let repo = &group[0].repo;
+            // See `worktrees_remove` (issue #541).
+            let paths: Vec<PathBuf> = group.iter().map(|s| s.wt.path.clone()).collect();
+            let _own = self.hold_looks(&paths);
             let cleaner = Cleaner::new(self.remover(&clock, group[0].settings.clone()));
             let subject_of = |path: &Path| group.iter().find(|s| s.wt.path == path).copied();
             let skip = |s: &Subject, reason: &str| {
@@ -1806,5 +1978,70 @@ impl Server {
             "combined_estimate_bytes": combined,
             "measured_reclaimed_bytes": measured,
         })))
+    }
+}
+
+#[cfg(test)]
+mod own_looks_tests {
+    //! The hold between the service's own looks and a removal (issue #541). Threads are
+    //! ordered by the waiting counters, never by the clock.
+    use super::*;
+
+    fn spin_until(f: impl Fn() -> bool) {
+        while !f() {
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_removal_waits_for_a_running_look_of_its_worktree_and_not_of_another() {
+        let own = Arc::new(OwnLooks::default());
+        let (p, other) = (PathBuf::from("/w/a"), PathBuf::from("/w/b"));
+        // A look of another worktree does not hold the removal up.
+        let elsewhere = own.look(&other);
+        drop(own.hold(std::slice::from_ref(&p), Duration::from_secs(3600)));
+        assert_eq!(own.waiting(), 0);
+        drop(elsewhere);
+
+        let look = own.look(&p);
+        let removal = {
+            let (own, p) = (Arc::clone(&own), p.clone());
+            std::thread::spawn(move || drop(own.hold(&[p], Duration::from_secs(3600))))
+        };
+        spin_until(|| own.waiting() == 1);
+        assert!(!removal.is_finished());
+        drop(look);
+        removal.join().unwrap();
+        assert_eq!(own.waiting(), 0);
+    }
+
+    #[test]
+    fn no_look_of_a_worktree_starts_while_it_is_being_removed() {
+        let own = Arc::new(OwnLooks::default());
+        let p = PathBuf::from("/w/a");
+        let hold = own.hold(std::slice::from_ref(&p), Duration::from_secs(3600));
+        let look = {
+            let (own, p) = (Arc::clone(&own), p.clone());
+            std::thread::spawn(move || drop(own.look(&p)))
+        };
+        spin_until(|| lock(&own.state).looks_waiting == 1);
+        assert!(
+            lock(&own.state).looks.is_empty(),
+            "the look has not started"
+        );
+        drop(hold);
+        look.join().unwrap();
+        let st = lock(&own.state);
+        assert!(st.looks.is_empty() && st.removals.is_empty());
+    }
+
+    #[test]
+    fn a_removal_goes_ahead_after_its_limit_and_its_own_check_decides() {
+        let own = Arc::new(OwnLooks::default());
+        let p = PathBuf::from("/w/a");
+        let _look = own.look(&p);
+        // A zero limit: the removal does not wait at all, as before #541.
+        drop(own.hold(std::slice::from_ref(&p), Duration::ZERO));
+        assert_eq!(own.waiting(), 0);
     }
 }

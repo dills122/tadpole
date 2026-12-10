@@ -1694,3 +1694,80 @@ fn a_worktree_with_no_recorded_activity_shows_what_its_own_history_says_but_is_n
             .contains(&json!("activity_unknown")));
     }
 }
+
+/// Issue #541: the service's own background look runs `git status` inside the worktree. A
+/// removal that ran its idle check while that look was under way saw the look's own Git
+/// and answered `busy`. The removal now waits for the service's looks of that worktree to
+/// end (and starts no new one) before it checks; the idle check itself is unchanged.
+#[test]
+fn a_removal_waits_for_the_services_own_look_of_that_worktree() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::mpsc;
+    use tadpole_core::clone::idle::Busy;
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let done = sb.root.join("wts/done");
+    sb.merged(&main, &done, "done");
+
+    // The probe stands in for the real scan: while the look of `done` is "inside" (its Git
+    // is running there), any other check of `done` sees a process in it.
+    let armed = Arc::new(AtomicBool::new(false));
+    let inside = Arc::new(AtomicBool::new(false));
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let idle: IdleFn = {
+        let (armed, inside, target) = (Arc::clone(&armed), Arc::clone(&inside), done.clone());
+        let started_tx = Mutex::new(started_tx);
+        let release_rx = Mutex::new(release_rx);
+        Arc::new(move |p: &Path, _, _| {
+            if p != target {
+                return Idle::Yes;
+            }
+            let look = std::thread::current().name() == Some("tadpole-look");
+            if look && armed.swap(false, SeqCst) {
+                inside.store(true, SeqCst);
+                started_tx.lock().unwrap().send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+                inside.store(false, SeqCst);
+                return Idle::Yes;
+            }
+            if inside.load(SeqCst) {
+                Idle::No(Busy::Cwd { pid: 4242 })
+            } else {
+                Idle::Yes
+            }
+        })
+    };
+    let server = Arc::new(sb.server_with_idle(idle));
+    let (_repo, ids) = enroll(&server, &main);
+
+    armed.store(true, SeqCst);
+    server.prewarm_looks();
+    started_rx.recv().unwrap(); // the look of `done` is under way
+    let id = ids[&done].clone();
+    let removal = {
+        let server = Arc::clone(&server);
+        std::thread::spawn(move || {
+            ok(
+                &server,
+                "worktrees.remove",
+                json!({"worktree_id": id, "dry_run": true}),
+            )
+        })
+    };
+    // Either the removal answered at once (it did not wait), or it is waiting for the look.
+    while !removal.is_finished() && server.removals_waiting() == 0 {
+        std::thread::yield_now();
+    }
+    release_tx.send(()).unwrap();
+    let p = removal.join().unwrap();
+    assert_eq!(p["preview"]["blockers"], json!([]), "{p}");
+
+    let r = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&done]}),
+    );
+    assert_eq!(r["result"]["status"], "removed", "{r}");
+    assert!(!done.exists());
+}
