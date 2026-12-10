@@ -45,6 +45,24 @@ final class RemoveFlowTests: XCTestCase {
         XCTAssertTrue(f.canEscalate)
     }
 
+    // Audit G6 (#584 F8 x #563): `skipped` with reason `error` is the service saying it could not write the removal
+    // down first (not journaled), so Git never ran. Force cannot write it down either: it is not offered, and the words
+    // say what happened instead of "Something went wrong".
+    func testForceIsNotOfferedWhenTheRemovalCouldNotBeWrittenDownFirst() async throws {
+        let normal = try FakeNormal(real: removeReply(dryRun: false, result: removalResult(status: "skipped", reason: "error")))
+        let force = try FakeForce()
+        let f = make(normal: normal, force: force)
+        await f.openNormal(worktreeId: "wt_feat01")
+        await f.normal.confirm()
+        guard case .finished(.failed(let words)) = f.normal.phase else { return XCTFail("expected a failure") }
+        XCTAssertTrue(words.contains("could not write down"), words)
+        XCTAssertTrue(words.contains("Nothing was deleted"), words)
+        XCTAssertFalse(words.contains("Something went wrong"), words)
+        XCTAssertFalse(f.canEscalate)
+        await f.escalateToForce()
+        XCTAssertTrue(force.calls.isEmpty)
+    }
+
     func testForceIsNeverOfferedAfterAnUncertainRemovalOutcome() async throws {
         let uncertain: [(String, Error)] = [
             ("timeout", ClientError.timeout),

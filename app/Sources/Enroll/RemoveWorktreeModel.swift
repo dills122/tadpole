@@ -212,7 +212,11 @@ public final class RemoveWorktreeModel {
             // The id that was reviewed, so what is removed is what was shown.
             let r = try await performer.remove(worktreeId: review.worktreeId, dryRun: false)
             guard mine == session else { return }
-            serviceRefused = r.result.map { $0.status == .skipped || $0.status == .failed } ?? false
+            // `skipped` with `error` is "could not be written down first" (#584 F8): Force cannot write it down either,
+            // so it is not offered then (audit G6).
+            serviceRefused = r.result.map {
+                $0.status == .failed || ($0.status == .skipped && $0.reason != .error)
+            } ?? false
             phase = .finished(Self.outcome(r, path: review.path))
         } catch {
             guard mine == session else { return }
@@ -227,6 +231,10 @@ public final class RemoveWorktreeModel {
         switch result.status {
         case .removed:
             return .done("\(path) was removed.")
+        case .skipped where result.reason == .error:
+            // The only `skipped` with `error`: the service could not write the removal down before it started, so Git
+            // never ran (#584 F8, audit G6).
+            return .failed("\(path) was not removed: Tadpole could not write down the removal before starting it, so it did not start. Nothing was deleted. Check that the disk has room, then try again.")
         case .skipped:
             return .failed("\(path) was not removed. \(RepoActionWording.removalReason(result.reason)) Nothing was deleted.")
         case .failed:

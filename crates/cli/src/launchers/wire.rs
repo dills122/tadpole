@@ -32,7 +32,7 @@ use super::catalog::{self, Entry, Wiring, CATALOG};
 use super::{home_short, Host, Install, Scan};
 use crate::commands::Output;
 use crate::error::{exit, CliError};
-use crate::setup::manifest::{rfc3339_utc, LauncherRecord, Manifest, PathLine};
+use crate::setup::manifest::{plain, rfc3339_utc, LauncherRecord, Manifest, PathLine};
 use crate::setup::path_line::{self, Removal, Shell};
 
 /// What `setup` and `undo` look at. The writes go to the files under `host.home()`.
@@ -84,7 +84,7 @@ pub struct WireOptions {
 pub type Ask<'a> = &'a mut dyn FnMut(&str) -> Result<bool, CliError>;
 
 /// The mechanism recorded for every program wired here (L1).
-const MECHANISM: &str = "path_line";
+const MECHANISM: &str = crate::setup::manifest::PATH_LINE_MECHANISM;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {
@@ -230,6 +230,21 @@ fn load(home: &Path) -> Result<Option<Manifest>, String> {
     Manifest::load(&manifest_path(home))
 }
 
+/// Launcher entries a newer Tadpole wrote with a mechanism this build does not know (#581 item
+/// 3): the refusal and its fix, in plain words. This build never writes over or undoes them.
+fn newer_entries(m: &Manifest) -> Option<(String, String)> {
+    let ids: Vec<&str> = m.foreign_launchers().map(display).collect();
+    (!ids.is_empty()).then(|| {
+        (
+            format!(
+                "~/.tadpole/install.json lists programs that a newer Tadpole set up in a way this version does not know: {}.",
+                ids.join(", ")
+            ),
+            "Use that newer Tadpole for `tadpole launchers` (it is the one that can undo them). Nothing is guessed.".to_string(),
+        )
+    })
+}
+
 /// Which file and which line this program would rely on, and whether the line is there.
 struct Target {
     file: PathBuf,
@@ -291,27 +306,10 @@ fn shell_of(file: &Path) -> &'static str {
     }
 }
 
-/// Only one `launchers setup` or `undo` changes the shell file and the record at a time: an
-/// exclusive lock on the `~/.tadpole` folder itself (no lock file is left behind), held from the
-/// moment the record is read again after the question until the last write, and released when
-/// the returned handle is dropped. Another holder is waited for a short, bounded time (a change
-/// takes milliseconds), then this one stops without writing.
+/// Only one Tadpole command changes the record at a time: the shared `~/.tadpole` lock, taken
+/// once the record is read again after the question and held until the last write.
 fn lock(home: &Path) -> Result<std::fs::File, String> {
-    let dir = std::fs::File::open(home.join(".tadpole"))
-        .map_err(|e| format!("Tadpole could not open ~/.tadpole ({}).", plain(&e)))?;
-    for _ in 0..LOCK_TRIES {
-        match dir.try_lock() {
-            Ok(()) => return Ok(dir),
-            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(LOCK_PAUSE),
-            Err(std::fs::TryLockError::Error(e)) => {
-                return Err(format!(
-                    "Tadpole could not take its lock on ~/.tadpole ({}).",
-                    plain(&e)
-                ))
-            }
-        }
-    }
-    Err("another Tadpole change is running on this account.".into())
+    crate::setup::manifest::lock(home)
 }
 
 #[cfg(test)]
@@ -327,26 +325,8 @@ thread_local! {
 fn probe_lock(_home: &Path) {
     #[cfg(test)]
     {
-        let held = std::fs::File::open(_home.join(".tadpole"))
-            .map(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
-            .unwrap_or(false);
+        let held = crate::setup::manifest::is_locked(_home);
         LOCK_HELD_AT_WRITE.with(|c| c.set(Some(held)));
-    }
-}
-
-const LOCK_TRIES: u32 = 40;
-const LOCK_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
-
-/// An I/O failure in plain words, never the system's own text (review checklist 5.1).
-fn plain(e: &std::io::Error) -> &'static str {
-    use std::io::ErrorKind as K;
-    match e.kind() {
-        K::PermissionDenied => "permission denied",
-        K::NotFound => "it is not there",
-        K::IsADirectory => "it is a folder, not a file",
-        K::StorageFull => "the disk is full",
-        K::ReadOnlyFilesystem => "the disk is read-only",
-        _ => "it could not be read or written",
     }
 }
 
@@ -460,6 +440,9 @@ pub fn setup(
                 ))
             }
         };
+    if let Some((what, fix)) = newer_entries(&m) {
+        return Ok(r.refuse(&what, &fix));
+    }
     let t = match target(w, &home, &m) {
         Ok(t) => t,
         Err(NoTarget::UnknownShell(seen_name)) => {
@@ -643,6 +626,12 @@ pub fn setup(
             ))
         }
     };
+    if newer_entries(&m).is_some() {
+        return Ok(changed_meanwhile(
+            r,
+            "~/.tadpole/install.json changed while you were asked.",
+        ));
+    }
     let now = match target(w, &home, &m) {
         Ok(now) if now.file == t.file && now.line == t.line => now,
         _ => {
@@ -957,6 +946,9 @@ pub fn undo(
             ))
         }
     };
+    if let Some((what, fix)) = newer_entries(&m) {
+        return Ok(r.refuse(&what, &fix));
+    }
     let Some(plan) = undo_plan(&m, entry) else {
         return Ok(nothing(r, ""));
     };
@@ -1043,6 +1035,9 @@ pub fn undo(
     };
     // The real run does what was shown, or nothing.
     let plan = match undo_plan(&m, entry) {
+        Some(_) if newer_entries(&m).is_some() => {
+            return Ok(stop(r, "the record changed while you were asked."))
+        }
         Some(now) if now == shown_plan => now,
         _ => return Ok(stop(r, "the record changed while you were asked.")),
     };
@@ -1143,6 +1138,13 @@ pub fn undo(
 /// The display name of a launcher id, or the id itself for one this build does not know.
 pub fn display(id: &str) -> &str {
     catalog::find(id).map(|e| e.display).unwrap_or(id)
+}
+
+/// Whether the program is an app that reads the login shell's PATH when it opens (not a program
+/// started from a terminal window). Such an app may keep the path to Git it found then (VS Code
+/// does: `which git` once, then that path, #596).
+pub fn is_app(id: &str) -> bool {
+    catalog::find(id).is_some_and(|e| e.wiring == Wiring::App)
 }
 
 /// The catalog row for `name`. `all` is not a program here.

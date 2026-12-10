@@ -183,9 +183,24 @@ final class WorkGuardTests: XCTestCase {
     }
 
     func testQuitGoesAheadWhenNothingRunsAndNoUpdateWaitsForAnAnswer() {
-        for u in [PendingUpdate.none, .installing, .heldForWork] {
+        for u in [PendingUpdate.none, .installing] {
             XCTAssertNil(QuitDecision.refusal(busy: false, update: u), "\(u)")
         }
+    }
+
+    /// Audit G7: while a chosen update's relaunch is held for an open result, a quit would install it at once. A
+    /// Terminal `tadpole setup` or `--rollback` sends exactly such a quit before it copies programs out of the bundle the
+    /// update replaces, so the quit is refused, with a sentence that says how to let the update go.
+    func testQuitIsRefusedWhileAnUpdateIsHeldForAnOpenResult() {
+        let s = QuitDecision.refusal(busy: false, update: .heldForWork)
+        XCTAssertEqual(s, WorkGuard.updateHeldQuitSentence)
+        let g = WorkGuard()
+        g.update = .heldForWork
+        XCTAssertEqual(g.answerQuit(), WorkGuard.updateHeldQuitSentence)
+        XCTAssertEqual(g.update, .heldForWork, "the held update is left as it is")
+        let words = WorkGuard.updateHeldQuitSentence
+        XCTAssertTrue(words.contains("Close"), words)
+        for word in ["error", "nil", "Sparkle", "relaunch", "postpone", "terminate"] { XCTAssertFalse(words.contains(word), words) }
     }
 
     func testQuitIsRefusedWhileWorkRunsWithTheStillWorkingSentence() {

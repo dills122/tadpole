@@ -136,6 +136,26 @@ fn save(env: &Env<'_>, m: &Manifest) -> Result<(), String> {
         .map_err(|e| format!("cannot update ~/.tadpole/install.json: {e}"))
 }
 
+/// Said when the line came out of a `~/.bash_profile` that is now empty while a `~/.profile` or
+/// `~/.bash_login` is next to it (audit G9): bash reads only the first of those three, so the
+/// empty file hides the others. Tadpole 0.1.0-alpha.1 always made that file (#516) and did not
+/// record so, so it is kept, never guessed away, and the words say what it does.
+fn hiding_bash_profile(home: &Path, file: &Path) -> String {
+    let is_bash_profile = file == home.join(".bash_profile");
+    let empty = fs::read(file).is_ok_and(|b| b.iter().all(u8::is_ascii_whitespace));
+    let hidden: Vec<&str> = [".bash_login", ".profile"]
+        .into_iter()
+        .filter(|n| home.join(n).exists())
+        .collect();
+    if !is_bash_profile || !empty || hidden.is_empty() {
+        return String::new();
+    }
+    format!(
+        ". ~/.bash_profile is empty now and was kept (Tadpole cannot tell whether it made it; version 0.1.0-alpha.1 always did). While it is there, bash login shells do not read ~/{}. If you do not use it, remove it: rm ~/.bash_profile",
+        hidden.join(" or ~/")
+    )
+}
+
 /// What one step does: read the machine, change the manifest, say what happened.
 type Action = Box<dyn Fn(&Env<'_>, &mut Manifest) -> Result<Done, String>>;
 
@@ -147,7 +167,9 @@ struct Planned {
 }
 
 /// The programs `tadpole launchers setup` wired to the PATH line, named before the line goes
-/// (`docs/design/launcher-setup.md` 4.1: uninstall lists every dependant first).
+/// (`docs/design/launcher-setup.md` 4.1: uninstall lists every dependant first). An app among
+/// them is not "fine until restarted" (#596): an open one may keep the path to the shim, which
+/// this uninstall removes, so it is told to quit and reopen it.
 fn dependants(m: &Manifest) -> String {
     if m.launchers.is_empty() {
         return String::new();
@@ -157,10 +179,39 @@ fn dependants(m: &Manifest) -> String {
         .keys()
         .map(|id| crate::launchers::display_name(id))
         .collect();
-    format!(
-        ". These programs rely on it and stop using Tadpole once they are restarted: {}",
-        names.join(", ")
-    )
+    let mut text = format!(". These programs rely on it: {}.", names.join(", "));
+    let apps = apps_wired(m);
+    if !apps.is_empty() {
+        let (verb, them) = if apps.len() == 1 {
+            ("is", "it")
+        } else {
+            ("are", "them")
+        };
+        text.push_str(&format!(
+            " If {} {verb} open, quit and reopen {them} after this: an open app may keep using the path to Tadpole's Git, which this removes, and Git in it then fails until it is reopened",
+            and_list(&apps)
+        ));
+    }
+    text
+}
+
+/// The recorded programs that are apps (they read the login shell's PATH when they open), by
+/// name, in the record's order.
+fn apps_wired(m: &Manifest) -> Vec<String> {
+    m.launchers
+        .keys()
+        .filter(|id| crate::launchers::is_app(id))
+        .map(|id| crate::launchers::display_name(id).to_string())
+        .collect()
+}
+
+/// `A`, `A and B`, `A, B and C`.
+fn and_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
@@ -202,6 +253,16 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
     }
     if let Some(pl) = &m.path_line {
         let (file, line, created) = (PathBuf::from(&pl.file), pl.line.clone(), pl.created);
+        // The line and every launcher record that relies on it go together (audit G11): a stop
+        // later in the run must not leave `launchers list` saying "wired" to a line that is gone.
+        let drop_line = {
+            let (file, line) = (pl.file.clone(), pl.line.clone());
+            move |m: &mut Manifest| {
+                m.path_line = None;
+                m.launchers
+                    .retain(|_, r| !(r.file == file && r.line == line));
+            }
+        };
         out.push(Planned {
             id: "path-line",
             plan: format!(
@@ -212,18 +273,22 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
             ),
             run: Box::new(move |env, m| match path_line::remove_line(&file, &line, created)? {
                 Removal::Removed => {
-                    m.path_line = None;
-                    Ok(Done::Removed(format!("removed the line from {}", tilde(&env.home, &file))))
+                    drop_line(m);
+                    Ok(Done::Removed(format!(
+                        "removed the line from {}{}",
+                        tilde(&env.home, &file),
+                        hiding_bash_profile(&env.home, &file)
+                    )))
                 }
                 Removal::RemovedFile => {
-                    m.path_line = None;
+                    drop_line(m);
                     Ok(Done::Removed(format!(
                         "removed the line and {}, which setup had created for it and which held nothing else",
                         tilde(&env.home, &file)
                     )))
                 }
                 Removal::NotFound => {
-                    m.path_line = None;
+                    drop_line(m);
                     Ok(Done::Left(format!(
                         "left {} alone: the line is no longer in it exactly as setup wrote it. If you want it gone, look for `# added by Tadpole` there",
                         tilde(&env.home, &file)
@@ -442,6 +507,25 @@ pub fn run(
             })
         }
     };
+    // #581 item 3: a program a newer Tadpole wired in a way this version does not know cannot be
+    // undone here, and removing the record that lists it would leave it wired with no record.
+    let newer: Vec<&str> = manifest
+        .foreign_launchers()
+        .map(crate::launchers::display_name)
+        .collect();
+    if !newer.is_empty() {
+        let why = format!(
+            "it lists programs that a newer Tadpole set up in a way this version does not know: {}",
+            newer.join(", ")
+        );
+        return Ok(Output {
+            json: json!({"dry_run": opts.dry_run, "outcome": "refused", "steps": [], "reason": why}),
+            text: format!(
+                "Cannot uninstall: ~/.tadpole/install.json {why}.\nHow to fix: run `tadpole uninstall` with that newer Tadpole, or undo those programs with its `tadpole launchers undo` first. Nothing was changed."
+            ),
+            code: exit::REFUSED,
+        });
+    }
     let planned = plan(env, &manifest, opts.purge);
     let dirs = purge_dirs(&env.home);
     let heading = if opts.dry_run {
@@ -515,6 +599,37 @@ pub fn run(
         }
     }
 
+    // Apply under the record lock, from the record as it is now (#581 item 1, audit G2): a
+    // `tadpole launchers setup` or `undo` (or another setup) may have written it while the
+    // question was open. The plan shown is carried out only when the record is still the one it
+    // was made from; otherwise nothing is changed. The lock is held until the record is gone.
+    let stop_unchanged = |why: &str| {
+        let mut json = doc(&lines, "stopped", false);
+        json["reason"] = json!(why);
+        Output {
+            json,
+            text: render(
+                &lines,
+                &format!("Stopped: {why} Nothing was changed. Run `tadpole uninstall` again to see the new plan."),
+            ),
+            code: exit::FAILURE,
+        }
+    };
+    let _held = match crate::setup::manifest::lock(&env.home) {
+        Ok(held) => held,
+        Err(why) => return Ok(stop_unchanged(&why)),
+    };
+    match Manifest::load(&record) {
+        Ok(Some(now)) if now == manifest => {}
+        _ => {
+            return Ok(stop_unchanged(
+                "~/.tadpole/install.json changed after this plan was made (another Tadpole command, such as `tadpole launchers setup`, wrote it).",
+            ))
+        }
+    }
+
+    // Named before the run changes the record (the path-line step clears the launchers).
+    let apps = apps_wired(&manifest);
     let mut changed = false;
     let mut shim_step_ran = false;
     for (n, p) in planned.iter().enumerate() {
@@ -535,7 +650,9 @@ pub fn run(
                         lines[n].status = "FAILED";
                         lines[n].detail = e;
                         let note = shim_gone_note(&env.home, shim_step_ran);
-                        return Ok(stopped(&lines, n, &render, &doc, note));
+                        let mut out = stopped(&lines, n, &render, &doc, note);
+                        add_reopen(&mut out.json, &mut out.text, note.is_some(), &apps);
+                        return Ok(out);
                     }
                 }
             }
@@ -543,17 +660,17 @@ pub fn run(
                 lines[n].status = "FAILED";
                 lines[n].detail = e;
                 let note = shim_gone_note(&env.home, shim_step_ran);
-                return Ok(stopped(&lines, n, &render, &doc, note));
+                let mut out = stopped(&lines, n, &render, &doc, note);
+                add_reopen(&mut out.json, &mut out.text, note.is_some(), &apps);
+                return Ok(out);
             }
         }
     }
     let mut json = doc(&lines, "done", changed);
     let mut text = render(&lines, "Tadpole is uninstalled.");
-    add_note(
-        &mut json,
-        &mut text,
-        shim_gone_note(&env.home, shim_step_ran),
-    );
+    let note = shim_gone_note(&env.home, shim_step_ran);
+    add_note(&mut json, &mut text, note);
+    add_reopen(&mut json, &mut text, note.is_some(), &apps);
     Ok(Output::ok(json, text))
 }
 
@@ -588,6 +705,26 @@ fn shim_gone_note(home: &Path, shim_step_ran: bool) -> Option<&'static str> {
     (shim_step_ran && gone).then_some(SHIM_GONE_NOTE)
 }
 
+/// Said once the shim is gone and apps were wired through the line (#596). VS Code finds Git
+/// once when it opens (`which git`) and runs that path from then on [measured: VS Code 1.150.0's
+/// Git extension]; once the shim is deleted that path fails (ENOENT) [measured], while a new
+/// PATH lookup falls through to the next Git. Other apps may do the same [inferred], so all are
+/// named, with "may".
+fn add_reopen(json: &mut Value, text: &mut String, shim_gone: bool, apps: &[String]) {
+    if !shim_gone || apps.is_empty() {
+        return;
+    }
+    let they = if apps.len() == 1 { "it is" } else { "they are" };
+    let note = format!(
+        "Quit and reopen {} if {they} open: an app that was already open may still run Tadpole's Git from the path it found when it opened (VS Code does), and that Git is gone now, so Git in it fails until it is reopened.",
+        and_list(apps)
+    );
+    json["reopen"] = json!(apps);
+    json["reopen_note"] = json!(note);
+    text.push('\n');
+    text.push_str(&note);
+}
+
 fn add_note(json: &mut Value, text: &mut String, note: Option<&str>) {
     if let Some(note) = note {
         json["note"] = json!(note);
@@ -610,6 +747,19 @@ mod tests {
         answering: Cell<bool>,
         refuse: RefCell<Vec<String>>,
         fail_agent: Cell<bool>,
+        /// A home whose `~/.tadpole` lock is looked at each time a step changes something.
+        lock_probe: RefCell<Option<PathBuf>>,
+        locked_at: RefCell<Vec<bool>>,
+    }
+
+    impl Fake {
+        fn probe(&self) {
+            if let Some(home) = self.lock_probe.borrow().as_ref() {
+                self.locked_at
+                    .borrow_mut()
+                    .push(crate::setup::manifest::is_locked(home));
+            }
+        }
     }
 
     impl Services for Fake {
@@ -638,6 +788,7 @@ mod tests {
             Ok(())
         }
         fn uninstall_agent(&self) -> Result<(), String> {
+            self.probe();
             self.calls.borrow_mut().push("uninstall_agent".into());
             if self.fail_agent.get() {
                 return Err("launchd said no".into());
@@ -645,6 +796,7 @@ mod tests {
             Ok(())
         }
         fn stop_service(&self) -> Result<(), String> {
+            self.probe();
             self.calls.borrow_mut().push("stop_service".into());
             self.answering.set(false);
             Ok(())
@@ -654,6 +806,7 @@ mod tests {
             Ok(())
         }
         fn quit_app(&self, app: &Path) -> Result<(), String> {
+            self.probe();
             self.calls
                 .borrow_mut()
                 .push(format!("quit_app {}", app.display()));
@@ -948,7 +1101,20 @@ mod tests {
             panic!("asked: {q}")
         });
         assert!(
-            out.text.contains("These programs rely on it and stop using Tadpole once they are restarted: Claude (desktop)"),
+            out.text
+                .contains("These programs rely on it: Claude (desktop)."),
+            "{}",
+            out.text
+        );
+        // #596: never "keeps working until restarted": an open app may hold the shim's path.
+        assert!(
+            !out.text.contains("once they are restarted"),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text
+                .contains("If Claude (desktop) is open, quit and reopen it after this"),
             "{}",
             out.text
         );
@@ -1168,5 +1334,363 @@ mod tests {
             &mut |q| panic!("asked: {q}"),
         );
         assert!(!dry.text.contains("hash -r"), "{}", dry.text);
+    }
+
+    // ---- the record lock (#581 item 1, audit G2) ---------------------------------------------
+
+    const ZLINE: &str =
+        "export PATH=\"$HOME/.tadpole/shimbin:$HOME/.tadpole/bin:$PATH\" # added by Tadpole";
+
+    /// What `tadpole launchers setup claude_desktop --add-path-line` writes, record first, then
+    /// the line (`launchers/wire.rs`), done here by hand so the test controls the moment.
+    fn launchers_setup_by_hand(home: &Path) {
+        let path = home.join(".tadpole/install.json");
+        let rc = home.join(".zprofile");
+        let mut m = Manifest::load(&path).unwrap().unwrap();
+        m.path_line = Some(PathLine {
+            file: rc.display().to_string(),
+            line: ZLINE.into(),
+            created: true,
+            by_launchers: true,
+        });
+        m.launchers.insert(
+            "claude_desktop".into(),
+            crate::setup::manifest::LauncherRecord {
+                mechanism: "path_line".into(),
+                file: rc.display().to_string(),
+                line: ZLINE.into(),
+                set_up_at: "2027-01-15T08:00:00Z".into(),
+                relaunch_required: false,
+            },
+        );
+        m.save(&path).unwrap();
+        fs::write(&rc, format!("{ZLINE}\n")).unwrap();
+    }
+
+    fn assert_untouched_with_the_new_record(home: &Path, out: &Output) {
+        assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+        assert_eq!(out.json["outcome"], "stopped", "{}", out.json);
+        assert_eq!(out.json["changed"], false, "{}", out.json);
+        assert!(out.text.contains("Nothing was changed"), "{}", out.text);
+        // Nothing of setup's went, and the launchers record and its line are both still there:
+        // never a line that no record owns.
+        assert!(home.join(".tadpole/shimbin/git").exists());
+        assert!(home.join(".tadpole/bin/tadpole").exists());
+        let m = Manifest::load(&home.join(".tadpole/install.json"))
+            .unwrap()
+            .expect("the record is kept");
+        assert!(m.launchers.contains_key("claude_desktop"), "{m:?}");
+        assert!(m.path_line.is_some(), "{m:?}");
+        assert_eq!(
+            fs::read_to_string(home.join(".zprofile")).unwrap(),
+            format!("{ZLINE}\n")
+        );
+    }
+
+    #[test]
+    fn a_launchers_setup_while_uninstall_asks_stops_the_uninstall_and_loses_no_record() {
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        let h = home.path().to_path_buf();
+        let out = go(
+            home.path(),
+            &Fake::default(),
+            Options::default(),
+            true,
+            &mut |_| {
+                launchers_setup_by_hand(&h);
+                Ok(true)
+            },
+        );
+        assert!(out.text.contains("changed after"), "{}", out.text);
+        assert_untouched_with_the_new_record(home.path(), &out);
+    }
+
+    #[test]
+    fn uninstall_waits_for_a_launchers_change_under_way_and_then_stops_on_its_record() {
+        // Two threads: one holds the record lock the way `launchers setup` does while it
+        // writes; uninstall is answered during that, so it has to wait for the lock, then see
+        // the new record and stop. If the other change took longer than the bounded wait,
+        // uninstall stops without the lock instead; either way it changes nothing.
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        let h = home.path().to_path_buf();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let other = std::thread::spawn(move || {
+            let held = crate::setup::manifest::lock(&h).unwrap();
+            locked_tx.send(()).unwrap();
+            go_rx.recv().unwrap();
+            // Uninstall has its answer now; it either waits for this lock or has not reached it
+            // yet. Both orders end the same: it reads the new record under the lock and stops.
+            launchers_setup_by_hand(&h);
+            drop(held);
+        });
+        locked_rx.recv().unwrap();
+        let out = go(
+            home.path(),
+            &Fake::default(),
+            Options::default(),
+            true,
+            &mut |_| {
+                go_tx.send(()).unwrap();
+                Ok(true)
+            },
+        );
+        other.join().unwrap();
+        assert_untouched_with_the_new_record(home.path(), &out);
+    }
+
+    #[test]
+    fn uninstall_holds_the_record_lock_while_it_changes_things() {
+        let home = tempfile::tempdir().unwrap();
+        let mut m = placed(home.path());
+        m.agents.push(AgentEntry {
+            label: SERVICE_LABEL.into(),
+            plist: "/x".into(),
+        });
+        m.app_path = Some("/Applications/Tadpole.app".into());
+        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        let fake = Fake::default();
+        fake.answering.set(true);
+        *fake.lock_probe.borrow_mut() = Some(home.path().to_path_buf());
+        let out = go(home.path(), &fake, yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        let seen = fake.locked_at.borrow().clone();
+        assert_eq!(
+            seen,
+            vec![true, true, true],
+            "quit_app, uninstall_agent, stop_service"
+        );
+    }
+
+    #[test]
+    fn a_launcher_a_newer_tadpole_wired_another_way_is_refused_in_plain_words_not_dropped() {
+        // #581 item 3: a later build may add a mechanism without `file`/`line` under layout 1.
+        // This build cannot undo it, so it does not remove the record that lists it.
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        let path = home.path().join(".tadpole/install.json");
+        let mut doc: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        doc["launchers"] = json!({"vscode": {"mechanism": "launchctl_setenv", "set_up_at": "x"}});
+        fs::write(&path, doc.to_string()).unwrap();
+        let before = fs::read(&path).unwrap();
+        for opts in [
+            yes(),
+            Options {
+                dry_run: true,
+                ..Options::default()
+            },
+        ] {
+            let out = go(home.path(), &Fake::default(), opts, false, &mut |q| {
+                panic!("asked: {q}")
+            });
+            assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+            assert_eq!(out.json["outcome"], "refused");
+            assert!(
+                out.text.contains("VS Code") && out.text.contains("newer Tadpole"),
+                "{}",
+                out.text
+            );
+            assert!(out.text.contains("Nothing was changed"), "{}", out.text);
+            assert!(!out.text.contains("os error"), "{}", out.text);
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(home.path().join(".tadpole/shimbin/git").exists());
+    }
+
+    /// A record with these launchers wired through the PATH line.
+    fn wired(home: &Path, ids: &[&str]) {
+        let mut m = Manifest::load(&home.join(".tadpole/install.json"))
+            .unwrap()
+            .unwrap();
+        let rc = home.join(".zprofile");
+        fs::write(&rc, format!("{ZLINE}\n")).unwrap();
+        m.path_line = Some(PathLine {
+            file: rc.display().to_string(),
+            line: ZLINE.into(),
+            created: true,
+            by_launchers: true,
+        });
+        for id in ids {
+            m.launchers.insert(
+                (*id).into(),
+                crate::setup::manifest::LauncherRecord {
+                    mechanism: "path_line".into(),
+                    file: rc.display().to_string(),
+                    line: ZLINE.into(),
+                    set_up_at: "2027-01-15T08:00:00Z".into(),
+                    relaunch_required: false,
+                },
+            );
+        }
+        m.save(&home.join(".tadpole/install.json")).unwrap();
+    }
+
+    #[test]
+    fn removing_the_shim_names_the_open_apps_that_may_still_use_it_596() {
+        // #596 [measured, see the PR]: VS Code finds Git once (`which git`) and then runs that
+        // path; once the shim is deleted, that path fails (ENOENT) until VS Code is reopened,
+        // while a fresh PATH lookup falls through to the next Git. So the words name the
+        // apps wired through the line (not the terminal programs, which look Git up again and
+        // are told about `hash -r`), after the shim goes.
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        wired(home.path(), &["claude_cli", "cursor", "vscode"]);
+        let preview = go(
+            home.path(),
+            &Fake::default(),
+            Options {
+                dry_run: true,
+                ..Options::default()
+            },
+            false,
+            &mut |q| panic!("asked: {q}"),
+        );
+        assert!(
+            preview
+                .text
+                .contains("These programs rely on it: Claude Code (terminal), Cursor, VS Code.")
+                && preview
+                    .text
+                    .contains("If Cursor and VS Code are open, quit and reopen them after this"),
+            "{}",
+            preview.text
+        );
+        assert!(preview.json.get("reopen").is_none(), "nothing removed yet");
+
+        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert_eq!(out.json["reopen"], json!(["Cursor", "VS Code"]));
+        let note = out.json["reopen_note"].as_str().unwrap();
+        assert!(
+            note.starts_with("Quit and reopen Cursor and VS Code"),
+            "{note}"
+        );
+        assert!(note.contains("until"), "{note}");
+        let shim_at = out.text.find("shimbin").unwrap();
+        assert!(
+            out.text.rfind(note).unwrap() > shim_at,
+            "said after the shim step: {}",
+            out.text
+        );
+        // The terminal note still comes too.
+        assert_eq!(out.json["note"], json!(SHIM_GONE_NOTE));
+
+        // Only terminal programs wired: no app to reopen.
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        wired(home.path(), &["claude_cli"]);
+        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert!(out.json.get("reopen").is_none(), "{}", out.json);
+
+        // The shim was not removed (it changed since setup placed it): no such note either.
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        wired(home.path(), &["vscode"]);
+        fs::write(home.path().join(".tadpole/shimbin/git"), "changed").unwrap();
+        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        assert!(home.path().join(".tadpole/shimbin/git").exists());
+        assert!(out.json.get("reopen").is_none(), "{}", out.json);
+    }
+
+    #[test]
+    fn a_run_that_stops_after_the_line_went_keeps_no_launcher_record_of_it_g11() {
+        // Audit G11: the launchers that relied on the line go with it, so a stop later in the
+        // run never leaves `launchers list` saying "wired" for a line that is gone.
+        for line_there in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let mut m = placed(home.path());
+            m.agents.push(AgentEntry {
+                label: SERVICE_LABEL.into(),
+                plist: "/x".into(),
+            });
+            m.save(&home.path().join(".tadpole/install.json")).unwrap();
+            wired(home.path(), &["vscode", "claude_cli"]);
+            if !line_there {
+                fs::write(home.path().join(".zprofile"), "# mine\n").unwrap();
+            }
+            let fake = Fake::default();
+            fake.fail_agent.set(true);
+            let out = go(home.path(), &fake, yes(), false, &mut |q| {
+                panic!("asked: {q}")
+            });
+            assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+            let m = Manifest::load(&home.path().join(".tadpole/install.json"))
+                .unwrap()
+                .unwrap();
+            assert!(m.path_line.is_none(), "{m:?}");
+            assert!(m.launchers.is_empty(), "line there: {line_there}: {m:?}");
+        }
+    }
+
+    #[test]
+    fn an_emptied_bash_profile_that_hides_profile_is_said_and_kept_g9() {
+        // Audit G9: alpha.1 always made ~/.bash_profile (#516) and recorded no `created`, so
+        // uninstall cannot tell it made the file. It keeps it, and says what it does to bash.
+        for (other, expect) in [
+            (Some(".profile"), true),
+            (Some(".bash_login"), true),
+            (None, false),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let mut m = placed(home.path());
+            let rc = home.path().join(".bash_profile");
+            fs::write(&rc, format!("{ZLINE}\n")).unwrap();
+            if let Some(o) = other {
+                fs::write(home.path().join(o), "export A=1\n").unwrap();
+            }
+            m.path_line = Some(PathLine {
+                file: rc.display().to_string(),
+                line: ZLINE.into(),
+                created: false,
+                by_launchers: false,
+            });
+            m.save(&home.path().join(".tadpole/install.json")).unwrap();
+            let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+                panic!("asked: {q}")
+            });
+            assert_eq!(out.code, exit::OK, "{}", out.text);
+            assert_eq!(fs::read(&rc).unwrap(), b"", "kept, never deleted");
+            let said = out.text.contains("~/.bash_profile is empty now")
+                && out.text.contains(&format!(
+                    "bash login shells do not read ~/{}",
+                    other.unwrap_or(".profile")
+                ));
+            assert_eq!(said, expect, "{other:?}: {}", out.text);
+        }
+    }
+
+    #[test]
+    fn a_line_still_there_after_the_rewrite_is_a_failure_and_its_record_is_kept_g3() {
+        // Audit G3: the read-back after the rewrite (#582) is what stops uninstall from saying
+        // "removed" and dropping the record of a line that is still in the file. The fault seam
+        // writes the file back unchanged, as a rewrite that did not take would leave it.
+        let home = tempfile::tempdir().unwrap();
+        placed(home.path());
+        wired(home.path(), &["vscode"]);
+        let rc = home.path().join(".zprofile");
+        fs::write(&rc, format!("# mine\n{ZLINE}\n")).unwrap();
+        path_line::REWRITE_KEEPS_LINE.with(|c| c.set(true));
+        let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+            panic!("asked: {q}")
+        });
+        path_line::REWRITE_KEEPS_LINE.with(|c| c.set(false));
+        assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+        assert!(out.text.contains("still in"), "{}", out.text);
+        let m = Manifest::load(&home.path().join(".tadpole/install.json"))
+            .unwrap()
+            .unwrap();
+        assert!(m.path_line.is_some(), "{m:?}");
+        assert!(m.launchers.contains_key("vscode"), "{m:?}");
+        assert!(fs::read_to_string(&rc).unwrap().contains(ZLINE));
     }
 }

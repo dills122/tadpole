@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 pub use host::{Host, RealHost};
-pub use wire::{display as display_name, setup, undo, Wire, WireOptions};
+pub use wire::{display as display_name, is_app, setup, undo, Wire, WireOptions};
 
 use catalog::{Entry, Inspect, Wiring, CATALOG};
 use host::{PathRead, Proc};

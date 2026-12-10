@@ -166,7 +166,7 @@ pub fn remove_line(file: &Path, line: &str, created: bool) -> Result<Removal, St
         .map(|m| m.permissions().mode())
         .unwrap_or(0o644);
     let tmp = real.with_extension(format!("tadpole-tmp-{}", std::process::id()));
-    let result = crate::durable::write_synced(&tmp, &kept, mode & 0o7777)
+    let result = crate::durable::write_synced(&tmp, rewritten(&kept, &bytes), mode & 0o7777)
         .and_then(|()| crate::durable::rename_synced(&tmp, &real));
     if let Err(e) = result {
         let _ = fs::remove_file(&tmp);
@@ -181,6 +181,24 @@ pub fn remove_line(file: &Path, line: &str, created: bool) -> Result<Removal, St
         ));
     }
     Ok(Removal::Removed)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test builds only: the rewrite in [`remove_line`] writes the file back unchanged, as a
+    /// rewrite that did not take would leave it, so its read-back is tested (audit G3).
+    pub(crate) static REWRITE_KEEPS_LINE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// The bytes [`remove_line`] writes: the file without the line, or, under the test seam, the
+/// file as it was. A real build always writes `kept`.
+fn rewritten<'a>(kept: &'a [u8], _original: &'a [u8]) -> &'a [u8] {
+    #[cfg(test)]
+    if REWRITE_KEEPS_LINE.with(std::cell::Cell::get) {
+        return _original;
+    }
+    kept
 }
 
 /// The line puts `~/.tadpole/shimbin` first on PATH, so it goes in only over a shim that reads
@@ -267,6 +285,14 @@ impl Step for PathLine {
         if has_line(&file, line)
             && recorded.is_some_and(|r| r.line == line && Path::new(&r.file) == file)
         {
+            // `tadpole launchers setup` added it, and the person now asks setup for it too
+            // (audit G8): setup takes it as its own, so `tadpole launchers undo` leaves it.
+            if ctx.flags.add_path_line && recorded.is_some_and(|r| r.by_launchers) {
+                return Check::Todo(format!(
+                    "keep the line in {} as setup's own: `tadpole launchers setup` added it, and `tadpole launchers undo` would take it out (nothing is written to the file)",
+                    ctx.tilde(&file)
+                ));
+            }
             return Check::Done(format!("the line is in {}", ctx.tilde(&file)));
         }
         if has_line(&file, line) {
@@ -329,17 +355,23 @@ impl Step for PathLine {
         let line = shell.line();
         // Did setup create the file for the line (#516)? A file that was already there, or a
         // line only noted, is never "created", so uninstall never removes such a file.
-        let mut created = false;
-        let wrote = if has_line(&file, line) {
-            false
+        let (wrote, created) = if has_line(&file, line) {
+            // The same line already recorded (one `tadpole launchers setup` added): it stays the
+            // file it was, so whether Tadpole created that file is kept.
+            let kept = ctx
+                .manifest
+                .path_line
+                .as_ref()
+                .is_some_and(|r| r.created && r.line == line && Path::new(&r.file) == file);
+            (false, kept)
         } else {
             shim_in_place(ctx)?;
-            created = fs::symlink_metadata(&file).is_err();
+            let created = fs::symlink_metadata(&file).is_err();
             append_line(&file, line).map_err(|e| Problem {
                 what: format!("Cannot write {}: {e}.", ctx.tilde(&file)),
                 fix: "Check the file's permissions, or add the line yourself.".into(),
             })?;
-            true
+            (true, created)
         };
         ctx.manifest.path_line = Some(Recorded {
             file: file.display().to_string(),
@@ -349,6 +381,11 @@ impl Step for PathLine {
         });
         Ok(if wrote {
             format!("added the line to {}", ctx.tilde(&file))
+        } else if created {
+            format!(
+                "the line is in {}; setup keeps it as its own now",
+                ctx.tilde(&file)
+            )
         } else {
             format!("the line was already in {}; noted it", ctx.tilde(&file))
         })
