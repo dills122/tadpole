@@ -207,7 +207,8 @@ pub(super) struct LookJob {
 /// every other process is judged exactly as before. It also keeps the service's own Git
 /// from running inside a worktree while `git worktree remove` deletes it.
 ///
-/// Waiting is bounded by [`OWN_LOOK_WAIT`], well inside the app's 10 s request timeout
+/// Waiting is bounded by [`OWN_LOOK_WAIT`] per call (a cleanup over several repositories
+/// shares one deadline), well inside the app's 10 s request timeout
 /// (`DaemonClient`) and the CLI's 30 s, so a removal never starts after its caller has
 /// given up. If the looks have not ended by then, a destructive call does not go ahead: it
 /// answers `skipped`/`busy` (the service itself is still reading the worktree), deletes
@@ -294,6 +295,12 @@ impl OwnLooks {
     #[cfg(test)]
     fn waiting(&self) -> usize {
         lock(&self.state).waiting
+    }
+
+    /// Looks running now, over every worktree (tests).
+    #[cfg(test)]
+    fn running(&self) -> usize {
+        lock(&self.state).looks.values().sum()
     }
 }
 
@@ -1228,8 +1235,23 @@ impl Server {
     /// Stops the service's own looks of `paths` and waits for the running ones to end, so
     /// a removal's idle check never sees the service's own Git (issue #541). Hold the guard
     /// until the removal is done.
-    fn hold_looks(&self, paths: &[PathBuf]) -> OwnHold {
-        self.removal.own.hold(paths, self.removal.own_wait)
+    fn hold_looks(&self, paths: &[PathBuf], deadline: Instant) -> OwnHold {
+        self.removal
+            .own
+            .hold(paths, deadline.saturating_duration_since(Instant::now()))
+    }
+
+    /// When a removal call must stop waiting for the service's own looks: one deadline for
+    /// the whole call, however many repositories it covers, so the call as a whole waits at
+    /// most [`OWN_LOOK_WAIT`].
+    fn own_look_deadline(&self) -> Instant {
+        Instant::now() + self.removal.own_wait
+    }
+
+    /// How many of the service's own looks are running now. For tests.
+    #[cfg(test)]
+    pub(super) fn own_looks_running(&self) -> usize {
+        self.removal.own.running()
     }
 
     /// How many removals are waiting for the service's own looks to end. For tests.
@@ -1503,7 +1525,7 @@ impl Server {
         }
         // Nothing of the service's own is inside the worktree while it is checked and
         // removed (issue #541).
-        let own = self.hold_looks(std::slice::from_ref(&s.wt.path));
+        let own = self.hold_looks(std::slice::from_ref(&s.wt.path), self.own_look_deadline());
         if !dry_run && !own.drained {
             // The service's own look did not end in time: delete nothing, keep the review.
             return Ok(Reply::ok(json!({
@@ -1635,7 +1657,7 @@ impl Server {
             return Ok(skipped("skipped", why.reason()));
         }
         // See `worktrees_remove` (issue #541).
-        let own = self.hold_looks(std::slice::from_ref(&s.wt.path));
+        let own = self.hold_looks(std::slice::from_ref(&s.wt.path), self.own_look_deadline());
         // Only the review the user was shown can be confirmed. None kept (never
         // previewed, a restart, already used): nothing is reviewed or deleted now.
         let mismatch = || {
@@ -1879,11 +1901,13 @@ impl Server {
                 .or_default()
                 .push(s);
         }
+        // One wait budget for the whole call, shared by every repository (issue #541).
+        let own_deadline = self.own_look_deadline();
         for group in by_repo.values() {
             let repo = &group[0].repo;
-            // See `worktrees_remove` (issue #541).
+            // See `worktrees_remove` (issue #541). Only what is left of the call's budget.
             let paths: Vec<PathBuf> = group.iter().map(|s| s.wt.path.clone()).collect();
-            let own = self.hold_looks(&paths);
+            let own = self.hold_looks(&paths, own_deadline);
             if !dry_run && !own.drained {
                 // The service's own look did not end in time: delete nothing in this
                 // repository, and keep what its dry run offered for another try.

@@ -1830,3 +1830,73 @@ fn a_removal_whose_own_look_does_not_end_in_time_deletes_nothing_and_keeps_the_r
     assert_eq!(r["result"]["status"], "removed", "{r}");
     assert!(!done.exists());
 }
+
+/// Review of #541, cleanup over several repositories: every repository's hold shares one
+/// budget for the call. With the budget spent and a look still running in each repository,
+/// `cleanup.remove` deletes nothing, answers `busy` for each, and keeps what the dry run
+/// offered, so trying again removes them. (That the budget is shared, not restarted per
+/// repository, is read from the code: a test cannot show it without timing the call.)
+#[test]
+fn cleanup_over_several_repositories_deletes_nothing_while_its_own_looks_run_and_keeps_the_offer() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::mpsc;
+    let sb = Sandbox::new();
+    let (a, b) = (sb.repo("proj-a"), sb.repo("proj-b"));
+    let (wa, wb) = (sb.root.join("wts/a-done"), sb.root.join("wts/b-done"));
+    sb.merged(&a, &wa, "adone");
+    sb.merged(&b, &wb, "bdone");
+
+    let armed = Arc::new(AtomicBool::new(false));
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let idle: IdleFn = {
+        let (armed, targets) = (Arc::clone(&armed), [wa.clone(), wb.clone()]);
+        let started_tx = Mutex::new(started_tx);
+        let release_rx = Mutex::new(release_rx);
+        Arc::new(move |p: &Path, _, _| {
+            let look = std::thread::current().name() == Some("tadpole-look");
+            if look && armed.load(SeqCst) && targets.iter().any(|t| t == p) {
+                started_tx.lock().unwrap().send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+            }
+            Idle::Yes
+        })
+    };
+    let server = sb.server_with_idle(idle).with_own_look_wait(Duration::ZERO);
+    let (_ra, ia) = enroll(&server, &a);
+    let (_rb, ib) = enroll(&server, &b);
+    let ids = json!([ia[&wa], ib[&wb]]);
+    let dry = ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": ids, "dry_run": true}),
+    );
+    assert_eq!(dry["removed"].as_array().unwrap().len(), 2, "{dry}");
+
+    armed.store(true, SeqCst);
+    server.prewarm_looks();
+    // One look of each repository is under way (one worker per repository).
+    started_rx.recv().unwrap();
+    started_rx.recv().unwrap();
+    armed.store(false, SeqCst);
+    let r = ok(&server, "cleanup.remove", json!({"worktree_ids": ids}));
+    assert_eq!(r["removed"], json!([]), "{r}");
+    let reasons: Vec<&Value> = r["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| &v["reason"])
+        .collect();
+    assert_eq!(reasons, [&json!("busy"), &json!("busy")], "{r}");
+    assert!(wa.join("adone.txt").is_file() && wb.join("bdone.txt").is_file());
+
+    // Let both looks end, then wait until none of the service's looks is running.
+    release_tx.send(()).unwrap();
+    release_tx.send(()).unwrap();
+    while server.own_looks_running() > 0 {
+        std::thread::yield_now();
+    }
+    let r = ok(&server, "cleanup.remove", json!({"worktree_ids": ids}));
+    assert_eq!(r["removed"].as_array().unwrap().len(), 2, "{r}");
+    assert!(!wa.exists() && !wb.exists());
+}
