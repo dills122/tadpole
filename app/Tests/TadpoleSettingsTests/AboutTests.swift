@@ -29,8 +29,10 @@ final class AboutTests: XCTestCase {
         XCTAssertEqual(p.versionLine, "Version 0.1.0-alpha.1+4d179e4")
         XCTAssertEqual(p.licenseLine, AboutStrings.licenseLine.text)
         XCTAssertTrue(p.licenseLine.contains("Apache License 2.0"))
-        XCTAssertEqual(p.links.map(\.id), ["repository", "license"])
+        XCTAssertEqual(p.links.map(\.id), ["repository", "issues", "license", "makerSite", "makerOrganisation"])
         XCTAssertEqual(p.links.first { $0.id == "repository" }?.url, AboutLinks.repositoryURL)
+        XCTAssertEqual(p.links.first { $0.id == "issues" }?.url, AboutLinks.issuesURL)
+        XCTAssertEqual(AboutLinks.issuesURL.absoluteString, "https://github.com/dills122/tadpole/issues")
     }
 
     func testAnAppThatIsNotPackagedSaysSoInsteadOfInventingAVersion() {
@@ -108,24 +110,76 @@ final class AboutTests: XCTestCase {
 
     // MARK: the credit and its placeholders
 
-    func testWithNothingSuppliedTheCreditNamesTheOrganisationAndShowsNoLinks() {
+    /// Owner answer 2026-12-10: the maker is Dylan Steele, credited under Shrimpworks. The owner confirmed the form
+    /// (`AboutLinks.creditForm`, 2026-12-10); it puts both names in the line.
+    func testTheShippedCreditNamesTheMakerAndShrimpworks() {
         let p = AboutPresentation.make(info: AboutInfo(appVersion: "1", installedVersion: nil, updatePending: false), links: .current)
-        XCTAssertEqual(p.creditLine, "Made by Shrimpworks")
-        XCTAssertEqual(p.links.map(\.id), ["repository", "license"], "a link shows only when its address is set")
+        XCTAssertEqual(AboutLinkSet.current.makerName, "Dylan Steele")
+        XCTAssertEqual(AboutLinks.organisationName, "Shrimpworks")
+        XCTAssertEqual(p.creditLine, "Made by Dylan Steele at Shrimpworks")
     }
 
-    func testEveryPlaceholderIsListedAndTheShippedSetHasNoneFilledIn() {
-        XCTAssertEqual(AboutLinks.placeholders, ["makerName", "makerSite", "makerOrganisation"])
-        XCTAssertEqual(AboutLinkSet.current.unset, ["makerName", "makerSite", "makerOrganisation"])
+    /// The form is ONE constant: each choice changes only the line, and the owner changes only that constant.
+    func testTheCreditFormIsOneChoiceAndEachFormReadsAsTheOwnerAsked() {
+        XCTAssertEqual(AboutLinks.creditForm, .personAtOrganisation, "the form the owner confirmed, 2026-12-10")
+        XCTAssertEqual(AboutCreditForm.personAtOrganisation.line(name: "Dylan Steele", organisation: "Shrimpworks"),
+                       "Made by Dylan Steele at Shrimpworks")
+        XCTAssertEqual(AboutCreditForm.organisationOnly.line(name: "Dylan Steele", organisation: "Shrimpworks"), "Made by Shrimpworks")
+        XCTAssertEqual(AboutCreditForm.personAtOrganisation.line(name: nil, organisation: "Shrimpworks"), "Made by Shrimpworks")
+        XCTAssertEqual(AboutCreditForm.personAtOrganisation.line(name: "", organisation: "Shrimpworks"), "Made by Shrimpworks")
+    }
+
+    /// The owner's final answer (2026-12-10, Q20): the maker's site is https://dsteele.dev and the Shrimpworks page is
+    /// https://shwimp.studio. Nothing else is guessed.
+    func testTheShippedMakerAddressesAreExactlyWhatTheOwnerGave() {
+        XCTAssertEqual(AboutLinkSet.current.makerSite?.absoluteString, "https://dsteele.dev")
+        XCTAssertEqual(AboutLinkSet.current.makerOrganisation?.absoluteString, "https://shwimp.studio")
+        XCTAssertEqual(AboutLinkSet.current.unset, [])
+        XCTAssertEqual(AboutLinks.placeholders, [])
+    }
+
+    /// No dead or placeholder link: every link About ships is https, on a host the owner or the repository named, with no
+    /// placeholder text; the model opens exactly those addresses and nothing else.
+    func testNoDeadOrPlaceholderLinkShowsInTheShippedSet() {
+        let p = AboutPresentation.make(info: AboutInfo(appVersion: "1", installedVersion: nil, updatePending: false), links: .current)
+        XCTAssertEqual(p.links.map(\.id), ["repository", "issues", "license", "makerSite", "makerOrganisation"])
+        let hosts = ["repository": "github.com", "issues": "github.com", "license": "github.com",
+                     "makerSite": "dsteele.dev", "makerOrganisation": "shwimp.studio"]
+        for l in p.links {
+            XCTAssertEqual(l.url.scheme, "https", l.id)
+            XCTAssertEqual(l.url.host, hosts[l.id], l.id)
+            XCTAssertNil(l.url.user, l.id)
+            XCTAssertNil(l.url.query, l.id)
+            XCTAssertNil(l.url.fragment, l.id)
+            let text = l.url.absoluteString.lowercased()
+            for word in ["example", "placeholder", "todo", "tbd", "localhost", "<", "{", " "] { XCTAssertFalse(text.contains(word), "\(l.id): \(text)") }
+        }
+        let (m, opener) = make()
+        for l in p.links { m.openLink(id: l.id) }
+        XCTAssertEqual(opener.opened, p.links.map(\.url))
+        XCTAssertEqual(opener.opened.count, 5)
+    }
+
+    /// A link shows only when its address is set: with the addresses removed, nothing is drawn for them.
+    func testALinkIsDrawnOnlyWhenItsAddressIsSet() {
+        let none = AboutLinkSet(makerName: "Dylan Steele", makerSite: nil, makerOrganisation: nil)
+        let p = AboutPresentation.make(info: AboutInfo(appVersion: "1", installedVersion: nil, updatePending: false), links: none)
+        XCTAssertEqual(p.links.map(\.id), ["repository", "issues", "license"])
+        XCTAssertEqual(none.unset, ["makerSite", "makerOrganisation"])
+        let (m, opener) = make(links: none)
+        m.openLink(id: "makerSite")
+        m.openLink(id: "makerOrganisation")
+        XCTAssertEqual(opener.opened, [])
+        XCTAssertEqual(AboutLinkSet(makerName: nil, makerSite: nil, makerOrganisation: nil).unset, ["makerName", "makerSite", "makerOrganisation"])
     }
 
     func testSuppliedValuesAppearAndOnlyThose() {
         let p = AboutPresentation.make(info: AboutInfo(appVersion: "1", installedVersion: nil, updatePending: false), links: everyLinkSet)
         XCTAssertEqual(p.creditLine, "Made by Alex Example at Shrimpworks")
-        XCTAssertEqual(p.links.map(\.id), ["repository", "license", "makerSite", "makerOrganisation"])
+        XCTAssertEqual(p.links.map(\.id), ["repository", "issues", "license", "makerSite", "makerOrganisation"])
         let onlySite = AboutLinkSet(makerName: nil, makerSite: URL(string: "https://shrimpworks.example/site"), makerOrganisation: nil)
         let q = AboutPresentation.make(info: AboutInfo(appVersion: "1", installedVersion: nil, updatePending: false), links: onlySite)
-        XCTAssertEqual(q.links.map(\.id), ["repository", "license", "makerSite"])
+        XCTAssertEqual(q.links.map(\.id), ["repository", "issues", "license", "makerSite"])
         XCTAssertEqual(q.creditLine, "Made by Shrimpworks")
     }
 
@@ -135,6 +189,18 @@ final class AboutTests: XCTestCase {
             XCTAssertFalse(l.title.isEmpty, l.id)
             XCTAssertTrue(l.accessibilityLabel.contains("browser"), "\(l.id) says it opens the browser")
         }
+    }
+
+    /// The sheet is capped at 500 pt and scrolls (UI pass 3); the long Updates text would push the links below the fold.
+    /// An offscreen view has no accessibility tree, so VoiceOver reading order is [unverified] and is read from the source.
+    func testTheLinksAreDrawnBeforeTheUpdatesText() throws {
+        var dir = URL(fileURLWithPath: #filePath)
+        for _ in 0..<3 { dir.deleteLastPathComponent() }
+        let text = try String(contentsOf: dir.appendingPathComponent("Sources/Settings/AboutViews.swift"), encoding: .utf8)
+        let links = try XCTUnwrap(text.range(of: "AboutStrings.linksTitle.text"))
+        let updates = try XCTUnwrap(text.range(of: "AboutStrings.updateTitle.text"))
+        XCTAssertLessThan(links.lowerBound, updates.lowerBound)
+        XCTAssertTrue(text.contains(".accessibilityLabel(link.accessibilityLabel)"), "each link is read with where it goes")
     }
 
     // MARK: no network, nothing before a click

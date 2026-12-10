@@ -42,6 +42,7 @@ public struct AboutPresentation: Equatable, Sendable {
     public static func make(info: AboutInfo, links set: AboutLinkSet, updates: UpdateState = .unavailable) -> AboutPresentation {
         var links = [
             AboutLink(id: "repository", title: AboutStrings.linkRepository.text, url: AboutLinks.repositoryURL),
+            AboutLink(id: "issues", title: AboutStrings.linkIssues.text, url: AboutLinks.issuesURL),
             AboutLink(id: "license", title: AboutStrings.linkLicense.text, url: AboutLinks.licenseURL),
         ]
         if let url = set.makerSite { links.append(AboutLink(id: "makerSite", title: AboutStrings.linkMakerSite.text, url: url)) }

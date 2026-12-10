@@ -23,6 +23,7 @@ public enum AboutStrings: String, CaseIterable, Sendable {
     case finishUpdating = "Finish Updating…"
     case linksTitle = "Links"
     case linkRepository = "Project page on GitHub"
+    case linkIssues = "Report a problem on GitHub"
     case linkLicense = "Read the license"
     case linkMakerSite = "Maker's site"
     case linkOrganisation = "Shrimpworks"

@@ -3,7 +3,7 @@ import SwiftUI
 import XCTest
 @testable import TadpoleSettings
 
-/// Draws the About sheet offscreen, light and dark, with and without the owner's placeholders filled in. Set
+/// Draws the About sheet offscreen, light and dark, with the shipped credit and links, and with example addresses. Set
 /// `TADPOLE_ABOUT_RENDER_DIR` to write the pictures out. Looked at by the author; not seen on a real Mac. [unverified]
 @MainActor
 final class AboutRenderTests: XCTestCase {
@@ -43,7 +43,7 @@ final class AboutRenderTests: XCTestCase {
             makerName: "Alex Example", makerSite: URL(string: "https://shrimpworks.example/site"),
             makerOrganisation: URL(string: "https://shrimpworks.example/org"))
         shoot(AboutModel(info: { AboutInfo(appVersion: "0.1.0-alpha.1+4d179e4", installedVersion: "0.1.0-alpha.1+4d179e4", updatePending: false) }),
-              "about-placeholders-unset")
+              "about-shipped")
         shoot(AboutModel(info: { AboutInfo(appVersion: "0.1.0-alpha.2", installedVersion: "0.1.0-alpha.1", updatePending: true) }, links: supplied),
               "about-update-pending-credit-set")
         shoot(AboutModel(info: { AboutInfo(appVersion: nil, installedVersion: nil, updatePending: false) }), "about-unpackaged")
