@@ -1,0 +1,791 @@
+
+=== 0. Setup: binaries, temp home, own service on its own socket and registry
+      binaries: <repo>/target/release (tadpole, tadpoled, git shim)
+      source commit: a97d9bc79c251d8890a9d6389b05591bbeb74de3
+      macOS 26.6.2, git version 2.50.1 (Apple Git-155)
+      temp root: <tmp> (HOME and the service live here)
+    $ tp status
+      Tadpole service 0.0.0 (process 58142), running for 0s
+      Socket: <tmp>/svc/t.sock
+      Registry: ok (schema 2)
+      Repositories: 0. Worktrees: 0 (managed 0, pending 0, missed 0, unmanaged 0, unknown 0)
+      Volumes:
+      Launchers:
+        orchestrator  not seen in 7 days
+        codex_desktop  not seen in 7 days
+        plain_terminal  not seen in 7 days
+        claude_desktop  not seen in 7 days
+        codex_cli  not seen in 7 days
+        opencode  not seen in 7 days
+        vscode  not seen in 7 days
+        jetbrains  not seen in 7 days
+      Nothing needs attention.
+      Tadpole installed: 2026-12-10 01:46 UTC. Worktrees made before this are not Tadpole's to manage.
+      (exit 0)
+    $ tp enroll <tmp>/repo
+      Enrolled repo. Worktrees created from now on use Tadpole.
+      repo (repo_6a3eaaf406913c5a4f925dc6e5e5e2f4): enabled, available, 1 worktrees (0 managed, 0 pending, 0 missed, 1 unmanaged, 0 unknown)
+      (exit 0)
+
+=== 1. Fixtures (all made now, then one wait for the five-minute settle period)
+    $ g -C <tmp>/repo worktree list
+      <tmp>/repo      c48dbc8 [main]
+      <tmp>/busy1     bb86925 [busy1]
+      <tmp>/clean1    bb86925 [clean1]
+      <tmp>/dirty1    bb86925 [dirty1]
+      <tmp>/force1    bb86925 [force1]
+      <tmp>/gone1     c48dbc8 [gone1] prunable
+      <tmp>/k1        bb86925 [k1]
+      <tmp>/k2        bb86925 [k2]
+      <tmp>/k3        bb86925 [k3]
+      <tmp>/locked1   bb86925 [locked1] locked
+      <tmp>/mnt/vol1  c48dbc8 [vol1]
+      <tmp>/nested1   bb86925 [nested1]
+      <tmp>/old1      3be663a [old1]
+      <tmp>/old2      bab762b [old2]
+      <tmp>/old3      b3322d0 [old3]
+      <tmp>/plain1    c48dbc8 [plain1]
+      <tmp>/risk1     d27cc20 (detached HEAD)
+      <tmp>/space1    bb86925 [space1]
+      (exit 0)
+
+=== S10. Inventory truth: the service lists what Git lists
+    $ tp inventory
+      repo (repo_6a3eaaf406913c5a4f925dc6e5e5e2f4): enabled, available, 18 worktrees (15 managed, 0 pending, 2 missed, 1 unmanaged, 0 unknown)
+        <tmp>/repo
+        branch      id                                   coverage                     changes  cleanup       shared        private       unmeasurable  path
+        gone1       wt_118f5ef2e36e4a0c14bba8518faf81a7  managed (no longer on disk)  unknown  needs review  not measured  not measured  not measured  <tmp>/gone1
+        k2          wt_28b157fc9329e92e914a686d9417aaf8  managed                      clean    current       not measured  not measured  not measured  <tmp>/k2
+        k3          wt_28b157ff0929e92e914a686d94192e91  managed                      clean    current       not measured  not measured  not measured  <tmp>/k3
+        k1          wt_28b15803f529e92e914a686d941c35c3  managed                      clean    current       not measured  not measured  not measured  <tmp>/k1
+        busy1       wt_3452e072e56e4a0c14cc66b867ca1e69  managed                      clean    current       not measured  not measured  not measured  <tmp>/busy1
+        clean1      wt_3c61748661b51cdd94fbfa5f48e7f35f  managed                      clean    current       not measured  not measured  not measured  <tmp>/clean1
+        (detached)  wt_3ca6635e176e4a0c14960db9108af503  managed                      clean    current       not measured  not measured  not measured  <tmp>/risk1
+        main        wt_56f8efdc033aecc809041663e7565c57  unmanaged                    clean    current       not measured  not measured  not measured  <tmp>/repo
+        locked1     wt_9cd6fc1d58da84b3e575f2ccd20af052  managed                      clean    current       not measured  not measured  not measured  <tmp>/locked1
+        space1      wt_9f634a93f6b51cdd5192a5c0cf82ffa4  managed                      clean    current       not measured  not measured  not measured  <tmp>/space1
+        force1      wt_a4bebd8362b51cdd890cc21728b536bd  managed                      changes  current       not measured  not measured  not measured  <tmp>/force1
+        plain1      wt_b8825a6a5cb51cdd4b66baf262c98d46  missed                       clean    current       not measured  not measured  not measured  <tmp>/plain1
+        nested1     wt_cf4a8ebea9da84bf5f738e95ea43842b  managed                      changes  current       not measured  not measured  not measured  <tmp>/nested1
+        vol1        wt_dd15c2d4068dc2785155c39f85ca483b  missed                       clean    current       not measured  not measured  not measured  <tmp>/mnt/vol1
+        dirty1      wt_e14c5d973ab51cdd80373db497b9618a  managed                      changes  current       not measured  not measured  not measured  <tmp>/dirty1
+        old2        wt_e7b451cb7b8dc2785156056bc3d369c4  managed                      clean    current       not measured  not measured  not measured  <tmp>/old2
+        old3        wt_e7b451cdf18dc2785156056bc3d4ed5d  managed                      clean    current       not measured  not measured  not measured  <tmp>/old3
+        old1        wt_e7b451d2dd8dc2785156056bc3d7f48f  managed                      clean    current       not measured  not measured  not measured  <tmp>/old1
+        "no longer on disk": the directory was deleted outside Git. Tadpole does not count it as missed or as needing
+        attention. `git worktree prune` clears Git's record of it.
+        "not measured" means Tadpole has not measured that worktree's disk use. It is not 0 bytes.
+        `tadpole-demo` measures the savings on a disposable copy.
+      (exit 0)
+      git worktree list: 18 paths; service: 18 paths
+PASS     S10-1    the service lists exactly the worktrees Git lists (shim, plain Git, deleted by hand, on a disk image)
+PASS     S10-2    a worktree made by plain Git is shown as missed
+    $ tp remove <tmp>/gone1 --yes
+      Removing <tmp>/gone1
+        staged files: unknown, unstaged: unknown, untracked: unknown, ignored: unknown
+        commits at risk: 0
+        could free about 0 B (an estimate)
+      It is not removable now: unavailable. Nothing was removed.
+      Worktrees involved: wt_118f5ef2e36e4a0c14bba8518faf81a7
+      (exit 4)
+PASS     S10-3    a folder deleted by hand is refused, and Git still lists it (nothing pruned)
+      disk image detached: <tmp>/mnt/vol1 is now missing
+    $ tp inventory
+      repo (repo_6a3eaaf406913c5a4f925dc6e5e5e2f4): enabled, available, 18 worktrees (15 managed, 0 pending, 2 missed, 1 unmanaged, 0 unknown)
+        <tmp>/repo
+        branch      id                                   coverage                     changes  cleanup       shared        private       unmeasurable  path
+        gone1       wt_118f5ef2e36e4a0c14bba8518faf81a7  managed (no longer on disk)  unknown  needs review  not measured  not measured  not measured  <tmp>/gone1
+        k2          wt_28b157fc9329e92e914a686d9417aaf8  managed                      clean    current       208.9 KB      0 B           none          <tmp>/k2
+        k3          wt_28b157ff0929e92e914a686d94192e91  managed                      clean    current       208.9 KB      0 B           none          <tmp>/k3
+        k1          wt_28b15803f529e92e914a686d941c35c3  managed                      clean    current       208.9 KB      0 B           none          <tmp>/k1
+        busy1       wt_3452e072e56e4a0c14cc66b867ca1e69  managed                      clean    current       208.9 KB      0 B           none          <tmp>/busy1
+        clean1      wt_3c61748661b51cdd94fbfa5f48e7f35f  managed                      clean    current       208.9 KB      0 B           none          <tmp>/clean1
+        (detached)  wt_3ca6635e176e4a0c14960db9108af503  managed                      clean    current       208.9 KB      4.1 KB        none          <tmp>/risk1
+        main        wt_56f8efdc033aecc809041663e7565c57  unmanaged                    clean    current       208.9 KB      8.2 KB        none          <tmp>/repo
+        locked1     wt_9cd6fc1d58da84b3e575f2ccd20af052  managed                      clean    current       208.9 KB      0 B           none          <tmp>/locked1
+        space1      wt_9f634a93f6b51cdd5192a5c0cf82ffa4  managed                      clean    current       208.9 KB      0 B           none          <tmp>/space1
+        force1      wt_a4bebd8362b51cdd890cc21728b536bd  managed                      changes  current       204.8 KB      8.2 KB        none          <tmp>/force1
+        plain1      wt_b8825a6a5cb51cdd4b66baf262c98d46  missed                       clean    current       0 B           217.1 KB      none          <tmp>/plain1
+        nested1     wt_cf4a8ebea9da84bf5f738e95ea43842b  managed                      changes  current       208.9 KB      118.8 KB      none          <tmp>/nested1
+        vol1        wt_dd15c2d4068dc2785155c39f85ca483b  missed                       clean    current       0 B           217.1 KB      none          <tmp>/mnt/vol1
+        dirty1      wt_e14c5d973ab51cdd80373db497b9618a  managed                      changes  current       204.8 KB      8.2 KB        none          <tmp>/dirty1
+        old2        wt_e7b451cb7b8dc2785156056bc3d369c4  managed                      clean    current       208.9 KB      4.1 KB        none          <tmp>/old2
+        old3        wt_e7b451cdf18dc2785156056bc3d4ed5d  managed                      clean    current       208.9 KB      4.1 KB        none          <tmp>/old3
+        old1        wt_e7b451d2dd8dc2785156056bc3d7f48f  managed                      clean    current       208.9 KB      4.1 KB        none          <tmp>/old1
+        "no longer on disk": the directory was deleted outside Git. Tadpole does not count it as missed or as needing
+        attention. `git worktree prune` clears Git's record of it.
+        "not measured" means Tadpole has not measured that worktree's disk use. It is not 0 bytes.
+        `tadpole-demo` measures the savings on a disposable copy.
+      (exit 0)
+    $ tp remove <tmp>/mnt/vol1 --yes
+      Removing <tmp>/mnt/vol1
+        staged files: unknown, unstaged: unknown, untracked: unknown, ignored: unknown
+        commits at risk: 0
+        could free about 217.1 KB (an estimate)
+      It is not removable now: unavailable. Nothing was removed.
+      Worktrees involved: wt_dd15c2d4068dc2785155c39f85ca483b
+      (exit 4)
+      after re-attaching: manifest before 144f9e7dd3e7880e, after 144f9e7dd3e7880e
+PASS     S10-4    a worktree on a detached volume is refused and is intact when the volume returns
+
+=== Waiting 312s for the five-minute settle period (nothing is touched meanwhile)
+
+=== S12. Single removal: the clean worktree goes, everything else is refused
+    $ tp remove <tmp>/clean1   (answered: not-the-name)
+      
+      Removing <tmp>/clean1
+        staged files: 0, unstaged: 0, untracked: 0, ignored: 0
+        commits at risk: 0
+        could free about 0 B (an estimate)
+      The branch stays. Type `clean1` to remove this worktree: (No matching answer from a terminal. In a script, add --yes to confirm.)
+      Removing <tmp>/clean1
+        staged files: 0, unstaged: 0, untracked: 0, ignored: 0
+        commits at risk: 0
+        could free about 0 B (an estimate)
+      Nothing was changed.
+      (exit 0)
+PASS     S12-1a   the question was asked, and a wrong typed name removes nothing
+    $ tp remove <tmp>/clean1   (answered: clean1)
+      
+      Removing <tmp>/clean1
+        staged files: 0, unstaged: 0, untracked: 0, ignored: 0
+        commits at risk: 0
+        could free about 0 B (an estimate)
+      The branch stays. Type `clean1` to remove this worktree: Removing <tmp>/clean1
+        staged files: 0, unstaged: 0, untracked: 0, ignored: 0
+        commits at risk: 0
+        could free about 0 B (an estimate)
+      Removed <tmp>/clean1. The branch was left in place. Measured freed: 106.5 KB.
+      (exit 0)
+PASS     S12-1    a clean, settled worktree is removed after the typed folder name; the branch stays
+      removals.log after it:
+        e31e-18efc17ea73212d0-0 remove intent
+        e31e-18efc17ea73212d0-0 remove done
+PASS     S12-1j   the removal was journaled: one more Intent and one more Done line
+    $ tp remove <tmp>/dirty1 --yes
+      Removing <tmp>/dirty1
+        staged files: 0, unstaged: 1, untracked: 1, ignored: 0
+        commits at risk: 0
+        could free about 8.2 KB (an estimate)
+      It is not removable now: unavailable. Nothing was removed.
+      Worktrees involved: wt_e14c5d973ab51cdd80373db497b9618a
+      (exit 4)
+PASS     S12-2    a worktree with an unstaged change and an untracked file is refused, untouched; the preview shows both
+      reason given: unavailable
+    $ tp remove <tmp>/risk1 --yes
+      Removing <tmp>/risk1
+        staged files: 0, unstaged: 0, untracked: 0, ignored: 0
+        commits at risk: unknown
+        could free about 4.1 KB (an estimate)
+      It is not removable now: unavailable. Nothing was removed.
+      Worktrees involved: wt_3ca6635e176e4a0c14960db9108af503
+      (exit 4)
+PASS     S12-3    a detached HEAD with a commit on no branch is refused, untouched; the preview does not claim 0 commits at risk
+      reason given: unavailable
+    $ tp remove <tmp>/nested1 --yes
+      Removing <tmp>/nested1
+        staged files: 0, unstaged: 0, untracked: 1, ignored: 0
+        commits at risk: 0
+        could free about 118.8 KB (an estimate)
+      It is not removable now: unavailable. Nothing was removed.
+      Worktrees involved: wt_cf4a8ebea9da84bf5f738e95ea43842b
+      (exit 4)
+PASS     S12-4    a worktree holding a nested repository is refused, untouched; the preview shows the untracked repository
+      reason given: unavailable
+    $ tp remove <tmp>/locked1 --yes
+      Removing <tmp>/locked1
+        staged files: 0, unstaged: 0, untracked: 0, ignored: 0
+        commits at risk: 0
+        could free about 0 B (an estimate)
+      It is not removable now: locked, unavailable. Nothing was removed.
+      Worktrees involved: wt_9cd6fc1d58da84b3e575f2ccd20af052
+      (exit 4)
+PASS     S12-5    a locked worktree is refused, untouched
+      reason given: locked, unavailable
+    $ tp remove <tmp>/busy1 --yes
+      Removing <tmp>/busy1
+        staged files: 0, unstaged: 0, untracked: 0, ignored: 0
+        commits at risk: 0
+        could free about 0 B (an estimate)
+      It is not removable now: busy. Nothing was removed.
+      Worktrees involved: wt_3452e072e56e4a0c14cc66b867ca1e69
+      (exit 4)
+PASS     S12-6    a worktree a process is working in is refused, untouched
+      reason given: busy
+    $ tp remove <tmp>/repo --yes
+      This is the main checkout. It cannot be removed. Nothing was removed.
+      (exit 4)
+PASS     S12-7    the main checkout is refused (command line)
+      reason given: main checkout
+    $ rpc call worktrees.remove {"worktree_id": "wt_56f8efdc033aecc809041663e7565c57", "dry_run": false}
+      {"error": {"code": -32010, "data": {"details": {"worktree_ids": ["wt_56f8efdc033aecc809041663e7565c57"]}, "kind": "protected"}, "message": "The main checkout and locked worktrees cannot be removed."}, "id": 1, "jsonrpc": "2.0"}
+      (exit 0)
+PASS     S12-7b   the main checkout is refused by the service itself (the app's path)
+
+=== S11. Space: the estimate and the measured change (recorded; no pass line)
+      free KiB on the temp volume before clean1's removal: 249539984, after: 249539900 (other programs write to this volume too)
+      the removal said:   could free about 0 B (an estimate)
+      the removal said:   could free about 0 B (an estimate)
+      the removal said: Removed <tmp>/clean1. The branch was left in place. Measured freed: 106.5 KB.
+    $ tp space
+      repo (repo_6a3eaaf406913c5a4f925dc6e5e5e2f4): enabled, available, 17 worktrees (14 managed, 0 pending, 2 missed, 1 unmanaged, 0 unknown)
+        branch      id                                   private       shared        could free    unmeasurable
+        gone1       wt_118f5ef2e36e4a0c14bba8518faf81a7  not measured  not measured  not measured  not measured
+        k2          wt_28b157fc9329e92e914a686d9417aaf8  0 B           208.9 KB      0 B           none
+        k3          wt_28b157ff0929e92e914a686d94192e91  0 B           208.9 KB      0 B           none
+        k1          wt_28b15803f529e92e914a686d941c35c3  0 B           208.9 KB      0 B           none
+        busy1       wt_3452e072e56e4a0c14cc66b867ca1e69  0 B           208.9 KB      0 B           none
+        (detached)  wt_3ca6635e176e4a0c14960db9108af503  4.1 KB        208.9 KB      4.1 KB        none
+        main        wt_56f8efdc033aecc809041663e7565c57  8.2 KB        208.9 KB      8.2 KB        none
+        locked1     wt_9cd6fc1d58da84b3e575f2ccd20af052  0 B           208.9 KB      0 B           none
+        space1      wt_9f634a93f6b51cdd5192a5c0cf82ffa4  0 B           208.9 KB      0 B           none
+        force1      wt_a4bebd8362b51cdd890cc21728b536bd  8.2 KB        204.8 KB      8.2 KB        none
+        plain1      wt_b8825a6a5cb51cdd4b66baf262c98d46  217.1 KB      0 B           217.1 KB      none
+        nested1     wt_cf4a8ebea9da84bf5f738e95ea43842b  118.8 KB      208.9 KB      118.8 KB      none
+        vol1        wt_dd15c2d4068dc2785155c39f85ca483b  217.1 KB      0 B           217.1 KB      none
+        dirty1      wt_e14c5d973ab51cdd80373db497b9618a  8.2 KB        204.8 KB      8.2 KB        none
+        old2        wt_e7b451cb7b8dc2785156056bc3d369c4  4.1 KB        208.9 KB      4.1 KB        none
+        old3        wt_e7b451cdf18dc2785156056bc3d4ed5d  4.1 KB        208.9 KB      4.1 KB        none
+        old1        wt_e7b451d2dd8dc2785156056bc3d7f48f  4.1 KB        208.9 KB      4.1 KB        none
+        Removing every linked worktree listed here could free about 585.7 KB (an estimate; the main checkout is not counted).
+        1 worktree could not be counted (not measured yet or unknown); the estimate leaves it out. Run this again in a moment.
+      (exit 0)
+NOT-RUN  S11-1    space truth: needs a quiet volume and changes above the 64 MiB noise floor; numbers recorded above only
+
+=== S12. Force removal: one worktree, the typed full path
+    $ rpc call worktrees.forceRemove {"worktree_id": "wt_e14c5d973ab51cdd80373db497b9618a", "confirm_path": "<tmp>/dirty1"}
+      {"id": 1, "jsonrpc": "2.0", "result": {"result": {"estimated_bytes": 0, "measured_reclaimed_bytes": null, "path": "<tmp>/dirty1", "pending_free_bytes": 0, "reason": "unavailable", "status": "skipped", "worktree_id": "wt_e14c5d973ab51cdd80373db497b9618a"}}}
+      (exit 0)
+PASS     S12-8    force without a review shown first deletes nothing
+    $ rpc call worktrees.remove {"worktree_id": "wt_a4bebd8362b51cdd890cc21728b536bd", "dry_run": true}
+      {"id": 1, "jsonrpc": "2.0", "result": {"dry_run": true, "preview": {"blockers": ["unavailable"], "commits_at_risk": 0, "estimated_reclaimable_bytes": 8192, "local_data": {"ignored_files": 0, "staged_files": 0, "unstaged_files": 1, "untracked_files": 1}, "nested_repositories": [], "path": "<tmp>/force1", "worktree_id": "wt_a4bebd8362b51cdd890cc21728b536bd"}, "result": null}}
+      (exit 0)
+    $ rpc call worktrees.forceRemove {"worktree_id": "wt_a4bebd8362b51cdd890cc21728b536bd", "confirm_path": "<tmp>/force1-typo"}
+      {"error": {"code": -32012, "data": {"details": {"worktree_ids": ["wt_a4bebd8362b51cdd890cc21728b536bd"]}, "kind": "confirmation_mismatch"}, "message": "The typed path does not match the worktree path. Nothing was deleted."}, "id": 1, "jsonrpc": "2.0"}
+      (exit 0)
+PASS     S12-9    a wrong typed path deletes nothing
+    $ rpc call worktrees.forceRemove {"worktree_id": "wt_a4bebd8362b51cdd890cc21728b536bd", "confirm_path": "<tmp>/force1"}
+      {"id": 1, "jsonrpc": "2.0", "result": {"result": {"estimated_bytes": 0, "measured_reclaimed_bytes": null, "path": "<tmp>/force1", "pending_free_bytes": 0, "reason": "unavailable", "status": "skipped", "worktree_id": "wt_a4bebd8362b51cdd890cc21728b536bd"}}}
+      (exit 0)
+FAIL     S12-10   the exact typed path force-removes the dirty worktree; the branch stays; journaled
+
+=== S12. Cleanup: dry run, then --apply with the typed phrase; a change after the dry run withdraws
+    $ tp cleanup <tmp>/repo
+      id                                   branch      group                          why                                                                            could free    path
+      wt_118f5ef2e36e4a0c14bba8518faf81a7  gone1       needs review (not selectable)  unavailable, activity unknown, integration unknown                             not measured  <tmp>/gone1
+      wt_28b157fc9329e92e914a686d9417aaf8  k2          needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/k2
+      wt_28b157ff0929e92e914a686d94192e91  k3          needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/k3
+      wt_28b15803f529e92e914a686d941c35c3  k1          needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/k1
+      wt_3452e072e56e4a0c14cc66b867ca1e69  busy1       needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/busy1
+      wt_3ca6635e176e4a0c14960db9108af503  (detached)  needs review (not selectable)  activity unknown, integration unconfirmed, commits at risk                     4.1 KB        <tmp>/risk1
+      wt_9f634a93f6b51cdd5192a5c0cf82ffa4  space1      needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/space1
+      wt_a4bebd8362b51cdd890cc21728b536bd  force1      needs review (not selectable)  activity unknown, new branch at old commit, local data, integration confirmed  8.2 KB        <tmp>/force1
+      wt_b8825a6a5cb51cdd4b66baf262c98d46  plain1      needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              217.1 KB      <tmp>/plain1
+      wt_cf4a8ebea9da84bf5f738e95ea43842b  nested1     needs review (not selectable)  activity unknown, new branch at old commit, local data, integration confirmed  118.8 KB      <tmp>/nested1
+      wt_dd15c2d4068dc2785155c39f85ca483b  vol1        needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              217.1 KB      <tmp>/mnt/vol1
+      wt_e14c5d973ab51cdd80373db497b9618a  dirty1      needs review (not selectable)  activity unknown, new branch at old commit, local data, integration confirmed  8.2 KB        <tmp>/dirty1
+      wt_e7b451cb7b8dc2785156056bc3d369c4  old2        needs review (not selectable)  activity unknown, integration unconfirmed                                      4.1 KB        <tmp>/old2
+      wt_e7b451cdf18dc2785156056bc3d4ed5d  old3        ready to remove                idle beyond threshold, integration confirmed                                   4.1 KB        <tmp>/old3
+      wt_e7b451d2dd8dc2785156056bc3d7f48f  old1        ready to remove                idle beyond threshold, integration confirmed                                   4.1 KB        <tmp>/old1
+      
+      A dry run would remove 2 worktrees, freeing about 8.2 KB (an estimate):
+        remove wt_e7b451cdf18dc2785156056bc3d4ed5d  <tmp>/old3
+        remove wt_e7b451d2dd8dc2785156056bc3d7f48f  <tmp>/old1
+      Nothing was removed. To remove them, run `tadpole cleanup --apply repo_6a3eaaf406913c5a4f925dc6e5e5e2f4`.
+      (exit 0)
+PASS     S12-11   the dry run offers the two merged 30-day-old worktrees, not the unmerged one, and removes nothing
+    $ tp cleanup --apply <tmp>/repo   (answered: remove 99)
+      
+      id                                   branch      group                          why                                                                            could free    path
+      wt_118f5ef2e36e4a0c14bba8518faf81a7  gone1       needs review (not selectable)  unavailable, activity unknown, integration unknown                             not measured  <tmp>/gone1
+      wt_28b157fc9329e92e914a686d9417aaf8  k2          needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/k2
+      wt_28b157ff0929e92e914a686d94192e91  k3          needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/k3
+      wt_28b15803f529e92e914a686d941c35c3  k1          needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/k1
+      wt_3452e072e56e4a0c14cc66b867ca1e69  busy1       needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/busy1
+      wt_3ca6635e176e4a0c14960db9108af503  (detached)  needs review (not selectable)  activity unknown, integration unconfirmed, commits at risk                     4.1 KB        <tmp>/risk1
+      wt_9f634a93f6b51cdd5192a5c0cf82ffa4  space1      needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/space1
+      wt_a4bebd8362b51cdd890cc21728b536bd  force1      needs review (not selectable)  activity unknown, new branch at old commit, local data, integration confirmed  8.2 KB        <tmp>/force1
+      wt_b8825a6a5cb51cdd4b66baf262c98d46  plain1      needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              217.1 KB      <tmp>/plain1
+      wt_cf4a8ebea9da84bf5f738e95ea43842b  nested1     needs review (not selectable)  activity unknown, new branch at old commit, local data, integration confirmed  118.8 KB      <tmp>/nested1
+      wt_dd15c2d4068dc2785155c39f85ca483b  vol1        needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              217.1 KB      <tmp>/mnt/vol1
+      wt_e14c5d973ab51cdd80373db497b9618a  dirty1      needs review (not selectable)  activity unknown, new branch at old commit, local data, integration confirmed  8.2 KB        <tmp>/dirty1
+      wt_e7b451cb7b8dc2785156056bc3d369c4  old2        needs review (not selectable)  activity unknown, integration unconfirmed                                      4.1 KB        <tmp>/old2
+      wt_e7b451cdf18dc2785156056bc3d4ed5d  old3        ready to remove                idle beyond threshold, integration confirmed                                   4.1 KB        <tmp>/old3
+      wt_e7b451d2dd8dc2785156056bc3d7f48f  old1        ready to remove                idle beyond threshold, integration confirmed                                   4.1 KB        <tmp>/old1
+      
+      A dry run would remove 2 worktrees, freeing about 8.2 KB (an estimate):
+        remove wt_e7b451cdf18dc2785156056bc3d4ed5d  <tmp>/old3
+        remove wt_e7b451d2dd8dc2785156056bc3d7f48f  <tmp>/old1
+      
+      2 worktrees will be removed. Their branches stay. Type `remove 2` to confirm: (No matching answer from a terminal. In a script, add --yes to confirm.)
+      id                                   branch      group                          why                                                                            could free    path
+      wt_118f5ef2e36e4a0c14bba8518faf81a7  gone1       needs review (not selectable)  unavailable, activity unknown, integration unknown                             not measured  <tmp>/gone1
+      wt_28b157fc9329e92e914a686d9417aaf8  k2          needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/k2
+      wt_28b157ff0929e92e914a686d94192e91  k3          needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/k3
+      wt_28b15803f529e92e914a686d941c35c3  k1          needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/k1
+      wt_3452e072e56e4a0c14cc66b867ca1e69  busy1       needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/busy1
+      wt_3ca6635e176e4a0c14960db9108af503  (detached)  needs review (not selectable)  activity unknown, integration unconfirmed, commits at risk                     4.1 KB        <tmp>/risk1
+      wt_9f634a93f6b51cdd5192a5c0cf82ffa4  space1      needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/space1
+      wt_a4bebd8362b51cdd890cc21728b536bd  force1      needs review (not selectable)  activity unknown, new branch at old commit, local data, integration confirmed  8.2 KB        <tmp>/force1
+      wt_b8825a6a5cb51cdd4b66baf262c98d46  plain1      needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              217.1 KB      <tmp>/plain1
+      wt_cf4a8ebea9da84bf5f738e95ea43842b  nested1     needs review (not selectable)  activity unknown, new branch at old commit, local data, integration confirmed  118.8 KB      <tmp>/nested1
+      wt_dd15c2d4068dc2785155c39f85ca483b  vol1        needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              217.1 KB      <tmp>/mnt/vol1
+      wt_e14c5d973ab51cdd80373db497b9618a  dirty1      needs review (not selectable)  activity unknown, new branch at old commit, local data, integration confirmed  8.2 KB        <tmp>/dirty1
+      wt_e7b451cb7b8dc2785156056bc3d369c4  old2        needs review (not selectable)  activity unknown, integration unconfirmed                                      4.1 KB        <tmp>/old2
+      wt_e7b451cdf18dc2785156056bc3d4ed5d  old3        ready to remove                idle beyond threshold, integration confirmed                                   4.1 KB        <tmp>/old3
+      wt_e7b451d2dd8dc2785156056bc3d7f48f  old1        ready to remove                idle beyond threshold, integration confirmed                                   4.1 KB        <tmp>/old1
+      
+      A dry run would remove 2 worktrees, freeing about 8.2 KB (an estimate):
+        remove wt_e7b451cdf18dc2785156056bc3d4ed5d  <tmp>/old3
+        remove wt_e7b451d2dd8dc2785156056bc3d7f48f  <tmp>/old1
+      Nothing was changed.
+      (exit 0)
+PASS     S12-12   a wrong confirmation phrase removes nothing
+      the phrase the dry run asked for: 'remove 2'
+      between the dry run and the answer, old3 is edited (resumed work)
+    $ tp cleanup --apply <tmp>/repo   (answered: remove 2)
+      
+      id                                   branch      group                          why                                                                            could free    path
+      wt_118f5ef2e36e4a0c14bba8518faf81a7  gone1       needs review (not selectable)  unavailable, activity unknown, integration unknown                             not measured  <tmp>/gone1
+      wt_28b157fc9329e92e914a686d9417aaf8  k2          needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/k2
+      wt_28b157ff0929e92e914a686d94192e91  k3          needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/k3
+      wt_28b15803f529e92e914a686d941c35c3  k1          needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/k1
+      wt_3452e072e56e4a0c14cc66b867ca1e69  busy1       needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/busy1
+      wt_3ca6635e176e4a0c14960db9108af503  (detached)  needs review (not selectable)  activity unknown, integration unconfirmed, commits at risk                     4.1 KB        <tmp>/risk1
+      wt_9f634a93f6b51cdd5192a5c0cf82ffa4  space1      needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              0 B           <tmp>/space1
+      wt_a4bebd8362b51cdd890cc21728b536bd  force1      needs review (not selectable)  activity unknown, new branch at old commit, local data, integration confirmed  8.2 KB        <tmp>/force1
+      wt_b8825a6a5cb51cdd4b66baf262c98d46  plain1      needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              217.1 KB      <tmp>/plain1
+      wt_cf4a8ebea9da84bf5f738e95ea43842b  nested1     needs review (not selectable)  activity unknown, new branch at old commit, local data, integration confirmed  118.8 KB      <tmp>/nested1
+      wt_dd15c2d4068dc2785155c39f85ca483b  vol1        needs review (not selectable)  activity unknown, new branch at old commit, integration confirmed              217.1 KB      <tmp>/mnt/vol1
+      wt_e14c5d973ab51cdd80373db497b9618a  dirty1      needs review (not selectable)  activity unknown, new branch at old commit, local data, integration confirmed  8.2 KB        <tmp>/dirty1
+      wt_e7b451cb7b8dc2785156056bc3d369c4  old2        needs review (not selectable)  activity unknown, integration unconfirmed                                      4.1 KB        <tmp>/old2
+      wt_e7b451cdf18dc2785156056bc3d4ed5d  old3        ready to remove                idle beyond threshold, integration confirmed                                   4.1 KB        <tmp>/old3
+      wt_e7b451d2dd8dc2785156056bc3d7f48f  old1        ready to remove                idle beyond threshold, integration confirmed                                   4.1 KB        <tmp>/old1
+      
+      A dry run would remove 2 worktrees, freeing about 8.2 KB (an estimate):
+        remove wt_e7b451cdf18dc2785156056bc3d4ed5d  <tmp>/old3
+        remove wt_e7b451d2dd8dc2785156056bc3d7f48f  <tmp>/old1
+      
+      2 worktrees will be removed. Their branches stay. Type `remove 2` to confirm: Removed 1 worktree; branches were left in place. Measured freed: 167.9 KB (the estimate was 8.2 KB).
+        removed wt_e7b451d2dd8dc2785156056bc3d7f48f  <tmp>/old1
+      Left alone (nothing was deleted for these):
+        skipped wt_e7b451cdf18dc2785156056bc3d4ed5d  <tmp>/old3 (busy)
+      (exit 0)
+PASS     S12-13   apply removes the merged old1 and withdraws old3, edited after the dry run; old2 stays; branches stay
+
+=== S12. A quiet worktree whose branch is not merged (old2): force is asked, then normal removal
+    $ rpc call worktrees.remove {"worktree_id": "wt_e7b451cb7b8dc2785156056bc3d369c4", "dry_run": true}
+      {"id": 1, "jsonrpc": "2.0", "result": {"dry_run": true, "preview": {"blockers": [], "commits_at_risk": 0, "estimated_reclaimable_bytes": 4096, "local_data": {"ignored_files": 0, "staged_files": 0, "unstaged_files": 0, "untracked_files": 0}, "nested_repositories": [], "path": "<tmp>/old2", "worktree_id": "wt_e7b451cb7b8dc2785156056bc3d369c4"}, "result": null}}
+      (exit 0)
+      force, with the exact path (recorded only: old2 is clean, so normal removal is the offered path):
+    $ rpc call worktrees.forceRemove {"worktree_id": "wt_e7b451cb7b8dc2785156056bc3d369c4", "confirm_path": "<tmp>/old2"}
+      {"id": 1, "jsonrpc": "2.0", "result": {"result": {"estimated_bytes": 0, "measured_reclaimed_bytes": null, "path": "<tmp>/old2", "pending_free_bytes": 0, "reason": "unavailable", "status": "skipped", "worktree_id": "wt_e7b451cb7b8dc2785156056bc3d369c4"}}}
+      (exit 0)
+    $ tp remove <tmp>/old2   (answered: old2)
+      
+      Removing <tmp>/old2
+        staged files: 0, unstaged: 0, untracked: 0, ignored: 0
+        commits at risk: 0
+        could free about 4.1 KB (an estimate)
+      The branch stays. Type `old2` to remove this worktree: Removing <tmp>/old2
+        staged files: 0, unstaged: 0, untracked: 0, ignored: 0
+        commits at risk: 0
+        could free about 4.1 KB (an estimate)
+      Removed <tmp>/old2. The branch was left in place. Measured freed: 110.6 KB.
+      (exit 0)
+PASS     S12-14   a clean, quiet worktree with an unmerged branch is removed by normal removal after the typed name; the branch and its commit stay
+
+=== KILL. The service killed mid-removal, at three points
+
+=== KILL-1: during the recheck, before the Intent line is written
+scripts/removal-e2e.sh: line 286: 58142 Killed: 9               "$BIN_DIR/tadpoled" --socket "$ROOT/svc/t.sock" --db "$ROOT/svc/r.db" --reconcile-secs 3600 >> "$ROOT/svc/d.log" 2>&1
+    $ tp remove <tmp>/k1   (answered: k1)
+      
+      Removing <tmp>/k1
+        staged files: 0, unstaged: 0, untracked: 0, ignored: 0
+        commits at risk: 0
+        could free about 0 B (an estimate)
+      The branch stays. Type `k1` to remove this worktree: The Tadpole service did not answer as expected: the service closed the connection without answering.
+      Run `tadpole doctor` to check it.
+      (exit 1)
+      hook record:
+        mode=before_intent
+        fired_at=1796867544
+        status=/Applications/Xcode.app/Contents/Developer/usr/bin/git --no-optional-locks ls-files -z
+        parent=<repo>/target/release/tadpoled --socket <tmp>/svc/t.sock --db <tmp>/svc/r.db --reconcile-secs 3600
+      armed at 1796867544; service process still alive after the kill: no
+      removals.log now:
+        e31e-18efc17ea73212d0-0 remove intent
+        e31e-18efc17ea73212d0-0 remove done
+        e31e-18efc1812b3f4938-1 remove intent
+        e31e-18efc1812b3f4938-1 remove done
+        e31e-18efc1822c13a358-2 remove intent
+        e31e-18efc1822c13a358-2 remove done
+      removals.paths:
+        e31e-18efc17ea73212d0-0 <tmp>/clean1
+        e31e-18efc1812b3f4938-1 <tmp>/old1
+        e31e-18efc1822c13a358-2 <tmp>/old2
+      fired=yes new_intents=0 new_closing_lines=0 git_lists_it=yes on_disk=yes files_unchanged=yes branch=yes outside_unchanged=yes
+      git worktree prune --dry-run -v, lines for k1: (none)
+      restart the service
+      daemon log: tadpoled: existing worktrees (re-share is off): 1 new, 0 changed, 0 gone
+      daemon log: tadpoled: existing worktrees (re-share is off): 1 new, 0 changed, 0 gone
+      daemon log: tadpoled: serving tadpole/0 on <tmp>/svc/t.sock
+      daemon log: tadpoled: existing worktrees (re-share is off): 2 new, 0 changed, 0 gone
+    $ tp doctor
+      [ok  ] service: running, version 0.0.0, process 67333
+      [ok  ] protocol: tadpole/0, same as this command
+      [ok  ] registry: readable
+      [ok  ] volumes: 1 online and usable
+      [ok  ] repositories: 1 enrolled, all available
+      [ok  ] markers: 1 repository marker(s) match the service
+      [ok  ] unfinished: no half-made worktree in 1 repository(ies)
+      [ok  ] removals: no unfinished removal in 1 repository(ies)
+      [look] attention: missed coverage: branch plain1 at <tmp>/plain1 (repository repo)
+              missed coverage: branch vol1 at <tmp>/mnt/vol1 (repository repo)
+      [ok  ] dates: Tadpole installed: 2026-12-10 01:46 UTC. Worktrees made before this are not Tadpole's to manage.
+                repo managed since 2026-12-10 01:46 UTC (worktrees made before then are not counted)
+      [look] shim installed: no Tadpole shim is on this terminal's PATH, so `git worktree add` runs plain Git. Fix: run `tadpole shim install --dir <a directory you choose>`, then the export line it prints.
+      After a restart: nothing is missing.
+      Already automatic after a restart: plain Git and the shim keep working with or without the service (they fail open); the service does not start by itself (`tadpole service install` would make it); there is no tray app bundle yet.
+      Something needs a look; see the lines above.
+      (exit 5)
+    $ tp inventory
+      repo (repo_6a3eaaf406913c5a4f925dc6e5e5e2f4): enabled, available, 15 worktrees (12 managed, 0 pending, 2 missed, 1 unmanaged, 0 unknown)
+        <tmp>/repo
+        branch      id                                   coverage                     changes  cleanup       shared        private       unmeasurable  path
+        gone1       wt_118f5ef2e36e4a0c14bba8518faf81a7  managed (no longer on disk)  unknown  needs review  not measured  not measured  not measured  <tmp>/gone1
+        k2          wt_28b157fc9329e92e914a686d9417aaf8  managed                      clean    needs review  208.9 KB      0 B           none          <tmp>/k2
+        k3          wt_28b157ff0929e92e914a686d94192e91  managed                      clean    needs review  208.9 KB      0 B           none          <tmp>/k3
+        k1          wt_28b15803f529e92e914a686d941c35c3  managed                      clean    needs review  208.9 KB      0 B           none          <tmp>/k1
+        busy1       wt_3452e072e56e4a0c14cc66b867ca1e69  managed                      clean    needs review  208.9 KB      0 B           none          <tmp>/busy1
+        (detached)  wt_3ca6635e176e4a0c14960db9108af503  managed                      clean    needs review  208.9 KB      4.1 KB        none          <tmp>/risk1
+        main        wt_56f8efdc033aecc809041663e7565c57  unmanaged                    clean    current       208.9 KB      8.2 KB        none          <tmp>/repo
+        locked1     wt_9cd6fc1d58da84b3e575f2ccd20af052  managed                      clean    current       208.9 KB      0 B           none          <tmp>/locked1
+        space1      wt_9f634a93f6b51cdd5192a5c0cf82ffa4  managed                      clean    needs review  208.9 KB      0 B           none          <tmp>/space1
+        force1      wt_a4bebd8362b51cdd890cc21728b536bd  managed                      changes  needs review  204.8 KB      8.2 KB        none          <tmp>/force1
+        plain1      wt_b8825a6a5cb51cdd4b66baf262c98d46  missed                       clean    needs review  0 B           217.1 KB      none          <tmp>/plain1
+        nested1     wt_cf4a8ebea9da84bf5f738e95ea43842b  managed                      changes  needs review  208.9 KB      118.8 KB      none          <tmp>/nested1
+        vol1        wt_dd15c2d4068dc2785155c39f85ca483b  missed                       clean    needs review  0 B           217.1 KB      none          <tmp>/mnt/vol1
+        dirty1      wt_e14c5d973ab51cdd80373db497b9618a  managed                      changes  needs review  204.8 KB      8.2 KB        none          <tmp>/dirty1
+        old3        wt_e7b451cdf18dc2785156056bc3d4ed5d  managed                      changes  current       208.9 KB      4.1 KB        none          <tmp>/old3
+        "no longer on disk": the directory was deleted outside Git. Tadpole does not count it as missed or as needing
+        attention. `git worktree prune` clears Git's record of it.
+        "not measured" means Tadpole has not measured that worktree's disk use. It is not 0 bytes.
+        `tadpole-demo` measures the savings on a disposable copy.
+      (exit 0)
+PASS     KILL-1   killed during the recheck: no Intent written, Git still lists k1, every file unchanged, nothing outside touched
+PASS     KILL-1r  after the restart the service lists k1 and doctor reports no open removal of it
+
+=== KILL-2: after the Intent is on disk, before Git deletes anything
+scripts/removal-e2e.sh: line 286: 67333 Killed: 9               "$BIN_DIR/tadpoled" --socket "$ROOT/svc/t.sock" --db "$ROOT/svc/r.db" --reconcile-secs 3600 >> "$ROOT/svc/d.log" 2>&1
+    $ tp remove <tmp>/k2   (answered: k2)
+      
+      Removing <tmp>/k2
+        staged files: 0, unstaged: 0, untracked: 0, ignored: 0
+        commits at risk: 0
+        could free about 0 B (an estimate)
+      The branch stays. Type `k2` to remove this worktree: The Tadpole service did not answer as expected: the service closed the connection without answering.
+      Run `tadpole doctor` to check it.
+      (exit 1)
+      hook record:
+        mode=before_git
+        fired_at=1796867550
+        status=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git status --porcelain --ignore-submodules=none
+        parent=/Applications/Xcode.app/Contents/Developer/usr/bin/git worktree remove -- <tmp>/k2
+      armed at 1796867550; service process still alive after the kill: no
+      removals.log now:
+        e31e-18efc17ea73212d0-0 remove intent
+        e31e-18efc17ea73212d0-0 remove done
+        e31e-18efc1812b3f4938-1 remove intent
+        e31e-18efc1812b3f4938-1 remove done
+        e31e-18efc1822c13a358-2 remove intent
+        e31e-18efc1822c13a358-2 remove done
+        10705-18efc18454fb4350-0 remove intent
+      removals.paths:
+        e31e-18efc17ea73212d0-0 <tmp>/clean1
+        e31e-18efc1812b3f4938-1 <tmp>/old1
+        e31e-18efc1822c13a358-2 <tmp>/old2
+        10705-18efc18454fb4350-0 <tmp>/k2
+      fired=yes new_intents=1 new_closing_lines=0 git_lists_it=yes on_disk=yes files_unchanged=yes branch=yes outside_unchanged=yes
+      git worktree prune --dry-run -v, lines for k2: (none)
+      restart the service
+      daemon log: tadpoled: serving tadpole/0 on <tmp>/svc/t.sock
+      daemon log: tadpoled: existing worktrees (re-share is off): 2 new, 0 changed, 0 gone
+      daemon log: tadpoled: serving tadpole/0 on <tmp>/svc/t.sock
+      daemon log: tadpoled: existing worktrees (re-share is off): 2 new, 0 changed, 0 gone
+    $ tp doctor
+      [ok  ] service: running, version 0.0.0, process 68128
+      [ok  ] protocol: tadpole/0, same as this command
+      [ok  ] registry: readable
+      [ok  ] volumes: 1 online and usable
+      [ok  ] repositories: 1 enrolled, all available
+      [ok  ] markers: 1 repository marker(s) match the service
+      [ok  ] unfinished: no half-made worktree in 1 repository(ies)
+      [look] removals: repo: removing <tmp>/k2 was begun and never recorded as finished (operation 10705-18efc18454fb4350-0). It may be running now, or it stopped, or Git's list could not be read afterwards. Nothing was changed. Check with `git worktree list` in the repository
+      [look] attention: missed coverage: branch plain1 at <tmp>/plain1 (repository repo)
+              missed coverage: branch vol1 at <tmp>/mnt/vol1 (repository repo)
+      [ok  ] dates: Tadpole installed: 2026-12-10 01:46 UTC. Worktrees made before this are not Tadpole's to manage.
+                repo managed since 2026-12-10 01:46 UTC (worktrees made before then are not counted)
+      [look] shim installed: no Tadpole shim is on this terminal's PATH, so `git worktree add` runs plain Git. Fix: run `tadpole shim install --dir <a directory you choose>`, then the export line it prints.
+      After a restart: nothing is missing.
+      Already automatic after a restart: plain Git and the shim keep working with or without the service (they fail open); the service does not start by itself (`tadpole service install` would make it); there is no tray app bundle yet.
+      Something needs a look; see the lines above.
+      (exit 5)
+    $ tp inventory
+      repo (repo_6a3eaaf406913c5a4f925dc6e5e5e2f4): enabled, available, 15 worktrees (12 managed, 0 pending, 2 missed, 1 unmanaged, 0 unknown)
+        <tmp>/repo
+        branch      id                                   coverage                     changes  cleanup       shared        private       unmeasurable  path
+        gone1       wt_118f5ef2e36e4a0c14bba8518faf81a7  managed (no longer on disk)  unknown  needs review  not measured  not measured  not measured  <tmp>/gone1
+        k2          wt_28b157fc9329e92e914a686d9417aaf8  managed                      clean    needs review  208.9 KB      0 B           none          <tmp>/k2
+        k3          wt_28b157ff0929e92e914a686d94192e91  managed                      clean    needs review  208.9 KB      0 B           none          <tmp>/k3
+        k1          wt_28b15803f529e92e914a686d941c35c3  managed                      clean    needs review  208.9 KB      0 B           none          <tmp>/k1
+        busy1       wt_3452e072e56e4a0c14cc66b867ca1e69  managed                      clean    needs review  208.9 KB      0 B           none          <tmp>/busy1
+        (detached)  wt_3ca6635e176e4a0c14960db9108af503  managed                      clean    needs review  208.9 KB      4.1 KB        none          <tmp>/risk1
+        main        wt_56f8efdc033aecc809041663e7565c57  unmanaged                    clean    current       208.9 KB      8.2 KB        none          <tmp>/repo
+        locked1     wt_9cd6fc1d58da84b3e575f2ccd20af052  managed                      clean    current       208.9 KB      0 B           none          <tmp>/locked1
+        space1      wt_9f634a93f6b51cdd5192a5c0cf82ffa4  managed                      clean    needs review  208.9 KB      0 B           none          <tmp>/space1
+        force1      wt_a4bebd8362b51cdd890cc21728b536bd  managed                      changes  needs review  204.8 KB      8.2 KB        none          <tmp>/force1
+        plain1      wt_b8825a6a5cb51cdd4b66baf262c98d46  missed                       clean    needs review  0 B           217.1 KB      none          <tmp>/plain1
+        nested1     wt_cf4a8ebea9da84bf5f738e95ea43842b  managed                      changes  needs review  208.9 KB      118.8 KB      none          <tmp>/nested1
+        vol1        wt_dd15c2d4068dc2785155c39f85ca483b  missed                       clean    needs review  0 B           217.1 KB      none          <tmp>/mnt/vol1
+        dirty1      wt_e14c5d973ab51cdd80373db497b9618a  managed                      changes  needs review  204.8 KB      8.2 KB        none          <tmp>/dirty1
+        old3        wt_e7b451cdf18dc2785156056bc3d4ed5d  managed                      changes  current       208.9 KB      4.1 KB        none          <tmp>/old3
+        "no longer on disk": the directory was deleted outside Git. Tadpole does not count it as missed or as needing
+        attention. `git worktree prune` clears Git's record of it.
+        "not measured" means Tadpole has not measured that worktree's disk use. It is not 0 bytes.
+        `tadpole-demo` measures the savings on a disposable copy.
+      (exit 0)
+PASS     KILL-2   killed after the Intent, before Git acted: Intent open, Git still lists k2, every file unchanged, nothing outside touched
+PASS     KILL-2r  after the restart doctor names the open removal of k2, and the service still lists k2
+
+=== KILL-3: after Git removed the worktree, before the closing line
+scripts/removal-e2e.sh: line 286: 68128 Killed: 9               "$BIN_DIR/tadpoled" --socket "$ROOT/svc/t.sock" --db "$ROOT/svc/r.db" --reconcile-secs 3600 >> "$ROOT/svc/d.log" 2>&1
+    $ tp remove <tmp>/k3   (answered: k3)
+      
+      Removing <tmp>/k3
+        staged files: 0, unstaged: 0, untracked: 0, ignored: 0
+        commits at risk: 0
+        could free about 0 B (an estimate)
+      The branch stays. Type `k3` to remove this worktree: The Tadpole service did not answer as expected: the service closed the connection without answering.
+      Run `tadpole doctor` to check it.
+      (exit 1)
+      hook record:
+        mode=after_git
+        fired_at=1796867556
+        status=/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core/git status --porcelain --ignore-submodules=none
+        parent=/Applications/Xcode.app/Contents/Developer/usr/bin/git worktree remove -- <tmp>/k3
+      armed at 1796867556; service process still alive after the kill: no
+      the hook stopped the service (SIGSTOP); Git finished; then SIGKILL to the service's process group
+      removals.log now:
+        e31e-18efc17ea73212d0-0 remove intent
+        e31e-18efc17ea73212d0-0 remove done
+        e31e-18efc1812b3f4938-1 remove intent
+        e31e-18efc1812b3f4938-1 remove done
+        e31e-18efc1822c13a358-2 remove intent
+        e31e-18efc1822c13a358-2 remove done
+        10705-18efc18454fb4350-0 remove intent
+        10a20-18efc185bf16c588-0 remove intent
+      removals.paths:
+        e31e-18efc17ea73212d0-0 <tmp>/clean1
+        e31e-18efc1812b3f4938-1 <tmp>/old1
+        e31e-18efc1822c13a358-2 <tmp>/old2
+        10705-18efc18454fb4350-0 <tmp>/k2
+        10a20-18efc185bf16c588-0 <tmp>/k3
+      fired=yes new_intents=1 new_closing_lines=0 git_lists_it=no on_disk=no files_unchanged=no branch=yes outside_unchanged=yes
+      git worktree prune --dry-run -v, lines for k3: (none)
+      restart the service
+      daemon log: tadpoled: serving tadpole/0 on <tmp>/svc/t.sock
+      daemon log: tadpoled: existing worktrees (re-share is off): 2 new, 0 changed, 0 gone
+      daemon log: tadpoled: serving tadpole/0 on <tmp>/svc/t.sock
+      daemon log: tadpoled: existing worktrees (re-share is off): 2 new, 0 changed, 0 gone
+    $ tp doctor
+      [ok  ] service: running, version 0.0.0, process 69304
+      [ok  ] protocol: tadpole/0, same as this command
+      [ok  ] registry: readable
+      [ok  ] volumes: 1 online and usable
+      [ok  ] repositories: 1 enrolled, all available
+      [ok  ] markers: 1 repository marker(s) match the service
+      [ok  ] unfinished: no half-made worktree in 1 repository(ies)
+      [look] removals: repo: removing <tmp>/k2 was begun and never recorded as finished (operation 10705-18efc18454fb4350-0). It may be running now, or it stopped, or Git's list could not be read afterwards. Nothing was changed. Check with `git worktree list` in the repository
+              repo: removing <tmp>/k3 was begun and never recorded as finished (operation 10a20-18efc185bf16c588-0). It may be running now, or it stopped, or Git's list could not be read afterwards. Nothing was changed. Check with `git worktree list` in the repository
+      [look] attention: missed coverage: branch plain1 at <tmp>/plain1 (repository repo)
+              missed coverage: branch vol1 at <tmp>/mnt/vol1 (repository repo)
+      [ok  ] dates: Tadpole installed: 2026-12-10 01:46 UTC. Worktrees made before this are not Tadpole's to manage.
+                repo managed since 2026-12-10 01:46 UTC (worktrees made before then are not counted)
+      [look] shim installed: no Tadpole shim is on this terminal's PATH, so `git worktree add` runs plain Git. Fix: run `tadpole shim install --dir <a directory you choose>`, then the export line it prints.
+      After a restart: nothing is missing.
+      Already automatic after a restart: plain Git and the shim keep working with or without the service (they fail open); the service does not start by itself (`tadpole service install` would make it); there is no tray app bundle yet.
+      Something needs a look; see the lines above.
+      (exit 5)
+    $ tp inventory
+      repo (repo_6a3eaaf406913c5a4f925dc6e5e5e2f4): enabled, available, 14 worktrees (11 managed, 0 pending, 2 missed, 1 unmanaged, 0 unknown)
+        <tmp>/repo
+        branch      id                                   coverage                     changes  cleanup       shared        private       unmeasurable  path
+        gone1       wt_118f5ef2e36e4a0c14bba8518faf81a7  managed (no longer on disk)  unknown  needs review  not measured  not measured  not measured  <tmp>/gone1
+        k2          wt_28b157fc9329e92e914a686d9417aaf8  managed                      clean    needs review  208.9 KB      0 B           none          <tmp>/k2
+        k1          wt_28b15803f529e92e914a686d941c35c3  managed                      clean    needs review  208.9 KB      0 B           none          <tmp>/k1
+        busy1       wt_3452e072e56e4a0c14cc66b867ca1e69  managed                      clean    needs review  208.9 KB      0 B           none          <tmp>/busy1
+        (detached)  wt_3ca6635e176e4a0c14960db9108af503  managed                      clean    needs review  208.9 KB      4.1 KB        none          <tmp>/risk1
+        main        wt_56f8efdc033aecc809041663e7565c57  unmanaged                    clean    current       208.9 KB      8.2 KB        none          <tmp>/repo
+        locked1     wt_9cd6fc1d58da84b3e575f2ccd20af052  managed                      clean    current       208.9 KB      0 B           none          <tmp>/locked1
+        space1      wt_9f634a93f6b51cdd5192a5c0cf82ffa4  managed                      clean    needs review  208.9 KB      0 B           none          <tmp>/space1
+        force1      wt_a4bebd8362b51cdd890cc21728b536bd  managed                      changes  needs review  204.8 KB      8.2 KB        none          <tmp>/force1
+        plain1      wt_b8825a6a5cb51cdd4b66baf262c98d46  missed                       clean    needs review  0 B           217.1 KB      none          <tmp>/plain1
+        nested1     wt_cf4a8ebea9da84bf5f738e95ea43842b  managed                      changes  needs review  208.9 KB      118.8 KB      none          <tmp>/nested1
+        vol1        wt_dd15c2d4068dc2785155c39f85ca483b  missed                       clean    needs review  0 B           217.1 KB      none          <tmp>/mnt/vol1
+        dirty1      wt_e14c5d973ab51cdd80373db497b9618a  managed                      changes  needs review  204.8 KB      8.2 KB        none          <tmp>/dirty1
+        old3        wt_e7b451cdf18dc2785156056bc3d4ed5d  managed                      changes  current       208.9 KB      4.1 KB        none          <tmp>/old3
+        "no longer on disk": the directory was deleted outside Git. Tadpole does not count it as missed or as needing
+        attention. `git worktree prune` clears Git's record of it.
+        "not measured" means Tadpole has not measured that worktree's disk use. It is not 0 bytes.
+        `tadpole-demo` measures the savings on a disposable copy.
+      (exit 0)
+PASS     KILL-3   killed after Git removed k3, before the closing line: Intent open, Git no longer lists it, folder gone, branch kept, nothing of k3 left to prune, nothing outside touched
+PASS     KILL-3r  after the restart doctor names the open removal of k3
+
+=== KILL-4: two more restarts give the same answer; creation recovery never sees removals
+      daemon log: tadpoled: serving tadpole/0 on <tmp>/svc/t.sock
+      daemon log: tadpoled: existing worktrees (re-share is off): 2 new, 0 changed, 0 gone
+      daemon log: tadpoled: serving tadpole/0 on <tmp>/svc/t.sock
+      daemon log: tadpoled: existing worktrees (re-share is off): 2 new, 0 changed, 0 gone
+      daemon log: tadpoled: serving tadpole/0 on <tmp>/svc/t.sock
+      daemon log: tadpoled: existing worktrees (re-share is off): 2 new, 0 changed, 0 gone
+PASS     KILL-4   inventory and removals.log are the same over two more restarts; no kill changed the creation journal
+PASS     KILL-5   after the restarts the service lists exactly what Git lists (k3 gone, k1 and k2 present)
+
+=== KILL-6: retry, the worktrees that survived a kill are removed normally
+    $ tp remove <tmp>/k1   (answered: k1)
+      
+      Removing <tmp>/k1
+        staged files: 0, unstaged: 0, untracked: 0, ignored: 0
+        commits at risk: 0
+        could free about 0 B (an estimate)
+      The branch stays. Type `k1` to remove this worktree: Removing <tmp>/k1
+        staged files: 0, unstaged: 0, untracked: 0, ignored: 0
+        commits at risk: 0
+        could free about 0 B (an estimate)
+      Removed <tmp>/k1. The branch was left in place. Measured freed: 192.5 KB.
+      (exit 0)
+PASS     KILL-6   k1 is removed on retry
+    $ tp remove <tmp>/k2   (answered: k2)
+      
+      Removing <tmp>/k2
+        staged files: 0, unstaged: 0, untracked: 0, ignored: 0
+        commits at risk: 0
+        could free about 0 B (an estimate)
+      The branch stays. Type `k2` to remove this worktree: Removing <tmp>/k2
+        staged files: 0, unstaged: 0, untracked: 0, ignored: 0
+        commits at risk: 0
+        could free about 0 B (an estimate)
+      Removed <tmp>/k2. The branch was left in place. Measured freed: 94.2 KB.
+      (exit 0)
+PASS     KILL-7   k2 is removed on retry
+    $ tp doctor
+      [ok  ] service: running, version 0.0.0, process 70060
+      [ok  ] protocol: tadpole/0, same as this command
+      [ok  ] registry: readable
+      [ok  ] volumes: 1 online and usable
+      [ok  ] repositories: 1 enrolled, all available
+      [ok  ] markers: 1 repository marker(s) match the service
+      [ok  ] unfinished: no half-made worktree in 1 repository(ies)
+      [look] removals: repo: removing <tmp>/k2 was begun and never recorded as finished (operation 10705-18efc18454fb4350-0). It may be running now, or it stopped, or Git's list could not be read afterwards. Nothing was changed. Check with `git worktree list` in the repository
+              repo: removing <tmp>/k3 was begun and never recorded as finished (operation 10a20-18efc185bf16c588-0). It may be running now, or it stopped, or Git's list could not be read afterwards. Nothing was changed. Check with `git worktree list` in the repository
+      [look] attention: missed coverage: branch plain1 at <tmp>/plain1 (repository repo)
+              missed coverage: branch vol1 at <tmp>/mnt/vol1 (repository repo)
+      [ok  ] dates: Tadpole installed: 2026-12-10 01:46 UTC. Worktrees made before this are not Tadpole's to manage.
+                repo managed since 2026-12-10 01:46 UTC (worktrees made before then are not counted)
+      [look] shim installed: no Tadpole shim is on this terminal's PATH, so `git worktree add` runs plain Git. Fix: run `tadpole shim install --dir <a directory you choose>`, then the export line it prints.
+      After a restart: nothing is missing.
+      Already automatic after a restart: plain Git and the shim keep working with or without the service (they fail open); the service does not start by itself (`tadpole service install` would make it); there is no tray app bundle yet.
+      Something needs a look; see the lines above.
+      (exit 5)
+      removals.log at the end of the kill run:
+        e31e-18efc17ea73212d0-0 remove intent
+        e31e-18efc17ea73212d0-0 remove done
+        e31e-18efc1812b3f4938-1 remove intent
+        e31e-18efc1812b3f4938-1 remove done
+        e31e-18efc1822c13a358-2 remove intent
+        e31e-18efc1822c13a358-2 remove done
+        10705-18efc18454fb4350-0 remove intent
+        10a20-18efc185bf16c588-0 remove intent
+        111ac-18efc18800e79030-0 remove intent
+        111ac-18efc18800e79030-0 remove done
+        111ac-18efc188de4689b8-1 remove intent
+        111ac-18efc188de4689b8-1 remove done
+PASS     KILL-8   nothing outside the worktrees changed and no branch was deleted during the kill run
+
+=== S9. Pause, resume, release (adoption is deferred while re-share is off)
+    $ tp pause <tmp>/repo
+      Paused repo. New worktrees there use plain Git until you run `tadpole resume repo`.
+      Existing worktrees are untouched.
+      (exit 0)
+    $ tp remove <tmp>/space1 --yes
+      The repository is paused.
+      Worktrees involved: wt_9f634a93f6b51cdd5192a5c0cf82ffa4
+      (exit 4)
+PASS     S9-1     a paused repository's worktree is not removed
+PASS     S9-2     while paused, git worktree add through the shim still works (handed to plain Git)
+    $ tp resume <tmp>/repo
+      Resumed repo. New worktrees there use Tadpole again.
+      Tadpole is re-checking the repository now.
+      (exit 0)
+    $ tp release <tmp>/repo
+      Released repo: Tadpole no longer manages it (12 worktrees released).
+      Nothing was deleted. Git works on the repository exactly as before.
+      (exit 0)
+PASS     S9-3     release deletes no worktree, file or Git registration
+NOT-RUN  S9-4     uninstall: it works on the account's launchd domain and ~/.tadpole, which this run must not touch
+NOT-RUN  S9-5     adoption of existing worktrees: deferred while re-share is off (backlog v2, decision 1)
+
+=== Safety: nothing outside the worktrees
+PASS     SAFE-1   the plain folder, the unenrolled repository and its worktree are unchanged; no branch was deleted
+
+=== Summary
+PASS     S10-1    the service lists exactly the worktrees Git lists (shim, plain Git, deleted by hand, on a disk image)
+PASS     S10-2    a worktree made by plain Git is shown as missed
+PASS     S10-3    a folder deleted by hand is refused, and Git still lists it (nothing pruned)
+PASS     S10-4    a worktree on a detached volume is refused and is intact when the volume returns
+PASS     S12-1a   the question was asked, and a wrong typed name removes nothing
+PASS     S12-1    a clean, settled worktree is removed after the typed folder name; the branch stays
+PASS     S12-1j   the removal was journaled: one more Intent and one more Done line
+PASS     S12-2    a worktree with an unstaged change and an untracked file is refused, untouched; the preview shows both
+PASS     S12-3    a detached HEAD with a commit on no branch is refused, untouched; the preview does not claim 0 commits at risk
+PASS     S12-4    a worktree holding a nested repository is refused, untouched; the preview shows the untracked repository
+PASS     S12-5    a locked worktree is refused, untouched
+PASS     S12-6    a worktree a process is working in is refused, untouched
+PASS     S12-7    the main checkout is refused (command line)
+PASS     S12-7b   the main checkout is refused by the service itself (the app's path)
+NOT-RUN  S11-1    space truth: needs a quiet volume and changes above the 64 MiB noise floor; numbers recorded above only
+PASS     S12-8    force without a review shown first deletes nothing
+PASS     S12-9    a wrong typed path deletes nothing
+FAIL     S12-10   the exact typed path force-removes the dirty worktree; the branch stays; journaled
+PASS     S12-11   the dry run offers the two merged 30-day-old worktrees, not the unmerged one, and removes nothing
+PASS     S12-12   a wrong confirmation phrase removes nothing
+PASS     S12-13   apply removes the merged old1 and withdraws old3, edited after the dry run; old2 stays; branches stay
+PASS     S12-14   a clean, quiet worktree with an unmerged branch is removed by normal removal after the typed name; the branch and its commit stay
+PASS     KILL-1   killed during the recheck: no Intent written, Git still lists k1, every file unchanged, nothing outside touched
+PASS     KILL-1r  after the restart the service lists k1 and doctor reports no open removal of it
+PASS     KILL-2   killed after the Intent, before Git acted: Intent open, Git still lists k2, every file unchanged, nothing outside touched
+PASS     KILL-2r  after the restart doctor names the open removal of k2, and the service still lists k2
+PASS     KILL-3   killed after Git removed k3, before the closing line: Intent open, Git no longer lists it, folder gone, branch kept, nothing of k3 left to prune, nothing outside touched
+PASS     KILL-3r  after the restart doctor names the open removal of k3
+PASS     KILL-4   inventory and removals.log are the same over two more restarts; no kill changed the creation journal
+PASS     KILL-5   after the restarts the service lists exactly what Git lists (k3 gone, k1 and k2 present)
+PASS     KILL-6   k1 is removed on retry
+PASS     KILL-7   k2 is removed on retry
+PASS     KILL-8   nothing outside the worktrees changed and no branch was deleted during the kill run
+PASS     S9-1     a paused repository's worktree is not removed
+PASS     S9-2     while paused, git worktree add through the shim still works (handed to plain Git)
+PASS     S9-3     release deletes no worktree, file or Git registration
+NOT-RUN  S9-4     uninstall: it works on the account's launchd domain and ~/.tadpole, which this run must not touch
+NOT-RUN  S9-5     adoption of existing worktrees: deferred while re-share is off (backlog v2, decision 1)
+PASS     SAFE-1   the plain folder, the unenrolled repository and its worktree are unchanged; no branch was deleted
+
+35 passed, 1 failed, 3 not run
+
+=== Cleanup
+PASS     CLEAN    the temp directory is gone
+PASS     CLEAN    no disk image of this run is attached
+PASS     CLEAN    no service of this run is running
+PASS     OWNER    other tadpoled processes and the per-user Tadpole folders are unchanged (fingerprint 6b1730725e871a80)

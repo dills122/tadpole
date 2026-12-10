@@ -182,6 +182,7 @@ stop_daemon() {
     for _ in $(seq 1 50); do kill -0 "$DPID" 2>/dev/null || break; sleep 0.1; done
     kill -KILL -- "-$DPID" 2>/dev/null
     wait "$DPID" 2>/dev/null
+    rm -f "$ROOT/ctl/daemon_pid"
     DPID=""
 }
 
@@ -423,7 +424,8 @@ step "S12. Single removal: the clean worktree goes, everything else is refused"
 J0_INTENT=$(count_lines " intent")
 J0_DONE=$(count_lines " done")
 ask_and_answer "not-the-name" nothing tp remove "$ROOT/clean1"
-verdict S12-1a "a wrong typed name removes nothing" '[ -d "$ROOT/clean1" ] && listed "$ROOT/clean1"'
+verdict S12-1a "the question was asked, and a wrong typed name removes nothing" \
+    'has "$ASK_OUT" "Type \`clean1\`" && [ -d "$ROOT/clean1" ] && listed "$ROOT/clean1"'
 SPACE_BEFORE="$(df -k "$ROOT" | awk 'NR==2 {print $4}')"
 ask_and_answer "clean1" person tp remove "$ROOT/clean1"
 REMOVE_OUT="$ASK_OUT"
@@ -434,15 +436,17 @@ removals_log | sed 's/^/        /'
 verdict S12-1j "the removal was journaled: one more Intent and one more Done line" \
     '[ "$(count_lines " intent")" -eq $((J0_INTENT + 1)) ] && [ "$(count_lines " done")" -eq $((J0_DONE + 1)) ]'
 
-refused() { # refused <id> <worktree> <text>
-    local id="$1" wt="$2" text="$3" before
+refused() { # refused <id> <worktree> <text> [<line the preview must show>]
+    local id="$1" wt="$2" text="$3" must="${4:-}" before
     before="$(manifest "$wt")"
     shown tp remove "$wt" --yes
-    verdict "$id" "$text" '[ "$CODE" -ne 0 ] && [ "$before" = "$(manifest "$wt")" ] && listed "$wt"'
+    verdict "$id" "$text" '[ "$CODE" -ne 0 ] && [ "$before" = "$(manifest "$wt")" ] && listed "$wt" && { [ -z "$must" ] || has "$OUT" "$must"; }'
+    # Which reason the refusal names, word for word (see the Gate 5 record, finding 4).
+    note "reason given: $(printf '%s\n' "$OUT" | sed -n 's/^It is not removable now: \(.*\)\. Nothing was removed\./\1/p; s/^It has .*/&/p; s/^This is the main checkout.*/main checkout/p' | head -n 1)"
 }
-refused S12-2 "$ROOT/dirty1" "a worktree with an unstaged change and an untracked file is refused, untouched"
-refused S12-3 "$ROOT/risk1" "a detached HEAD with a commit on no branch is refused, untouched"
-refused S12-4 "$ROOT/nested1" "a worktree holding a nested repository is refused, untouched"
+refused S12-2 "$ROOT/dirty1" "a worktree with an unstaged change and an untracked file is refused, untouched; the preview shows both" "unstaged: 1, untracked: 1"
+refused S12-3 "$ROOT/risk1" "a detached HEAD with a commit on no branch is refused, untouched; the preview does not claim 0 commits at risk" "commits at risk: unknown"
+refused S12-4 "$ROOT/nested1" "a worktree holding a nested repository is refused, untouched; the preview shows the untracked repository" "untracked: 1"
 refused S12-5 "$ROOT/locked1" "a locked worktree is refused, untouched"
 (cd "$ROOT/busy1" && exec sleep 600) &
 BUSY_PID=$!
@@ -451,6 +455,7 @@ sleep 0.5
 refused S12-6 "$ROOT/busy1" "a worktree a process is working in is refused, untouched"
 kill "$BUSY_PID" 2>/dev/null
 wait "$BUSY_PID" 2>/dev/null
+rm -f "$ROOT/ctl/busy_pid"
 refused S12-7 "$REPO" "the main checkout is refused (command line)"
 shown rpc call worktrees.remove "{\"worktree_id\": \"$(rpc id "$REPO")\", \"dry_run\": false}"
 verdict S12-7b "the main checkout is refused by the service itself (the app's path)" \
@@ -654,15 +659,20 @@ printf '\n%s passed, %s failed, %s not run\n' "$PASS" "$FAIL" "$NOTRUN"
 
 
 finish() {
-    local status=$?
-    # Our own service only, by its pid and process group.
+    local status=$? bad=0 p
+    # Only our own processes: a pid from a file is signalled only if its command line is still
+    # ours (a pid can be reused once its process has gone).
     if [ -f "$ROOT/ctl/daemon_pid" ]; then
-        local p
         p="$(cat "$ROOT/ctl/daemon_pid")"
-        kill -CONT "$p" 2>/dev/null
-        kill -KILL -- "-$p" 2>/dev/null
+        if ps -o command= -p "$p" 2>/dev/null | grep -qF "$ROOT/svc/t.sock"; then
+            kill -CONT "$p" 2>/dev/null
+            kill -KILL -- "-$p" 2>/dev/null
+        fi
     fi
-    [ -f "$ROOT/ctl/busy_pid" ] && kill "$(cat "$ROOT/ctl/busy_pid")" 2>/dev/null
+    if [ -f "$ROOT/ctl/busy_pid" ]; then
+        p="$(cat "$ROOT/ctl/busy_pid")"
+        ps -o command= -p "$p" 2>/dev/null | grep -qx "sleep 600" && kill "$p" 2>/dev/null
+    fi
     hdiutil info 2>/dev/null | grep -qF "$ROOT/mnt" && hdiutil detach -quiet -force "$ROOT/mnt"
     echo
     echo "=== Cleanup"
@@ -670,13 +680,18 @@ finish() {
         echo "kept $ROOT"
     else
         safe_rm_rf "$ROOT"
-        [ -e "$ROOT" ] && echo "FAIL     CLEAN    the temp directory is still there" || echo "PASS     CLEAN    the temp directory is gone"
+        if [ -e "$ROOT" ]; then echo "FAIL     CLEAN    the temp directory is still there"; bad=1; else echo "PASS     CLEAN    the temp directory is gone"; fi
     fi
-    hdiutil info 2>/dev/null | grep -qF "$ROOT" && echo "FAIL     CLEAN    a disk image under the temp directory is still attached" || echo "PASS     CLEAN    no disk image of this run is attached"
-    pgrep -f "$ROOT/svc/t.sock" >/dev/null && echo "FAIL     CLEAN    a service of this run is still running" || echo "PASS     CLEAN    no service of this run is running"
-    [ "$OWNER_BEFORE" = "$(DPID=none owner_fingerprint)" ] &&
-        echo "PASS     OWNER    other tadpoled processes and the per-user Tadpole folders are unchanged (fingerprint $OWNER_BEFORE)" ||
+    if hdiutil info 2>/dev/null | grep -qF "$ROOT"; then echo "FAIL     CLEAN    a disk image under the temp directory is still attached"; bad=1; else echo "PASS     CLEAN    no disk image of this run is attached"; fi
+    if pgrep -f "$ROOT/svc/t.sock" >/dev/null; then echo "FAIL     CLEAN    a service of this run is still running"; bad=1; else echo "PASS     CLEAN    no service of this run is running"; fi
+    if [ "$OWNER_BEFORE" = "$(DPID=none owner_fingerprint)" ]; then
+        echo "PASS     OWNER    other tadpoled processes and the per-user Tadpole folders are unchanged (fingerprint $OWNER_BEFORE)"
+    else
         echo "FAIL     OWNER    other tadpoled processes or the per-user Tadpole folders changed"
+        bad=1
+    fi
+    # A failed cleanup or owner check fails the run even when every scenario passed.
+    [ "$bad" = 1 ] && [ "$status" = 0 ] && status=1
     return "$status"
 }
 

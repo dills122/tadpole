@@ -1,10 +1,10 @@
 # Gate 5: removal rehearsal, run and record
 
-2026-12-09 · item REMOVAL-E2E ([#193](https://github.com/dills122/tadpole/issues/193), part a) · backlog v2 [Gate 5](../superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#gate-5-retained) · code under test: `main` at **`5d78cd8c8a7bad408109685a2db03a8a950b0197`** (includes #537) · script [`scripts/removal-e2e.sh`](../../scripts/removal-e2e.sh) · raw data [`docs/gates/data/g5/`](data/g5/)
+2026-12-09 · item REMOVAL-E2E ([#193](https://github.com/dills122/tadpole/issues/193), part a) · backlog v2 [Gate 5](../superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md#gate-5-retained) · code under test: `main` at **`5d78cd8c8a7bad408109685a2db03a8a950b0197`** (includes #537; `main` at `e7e23a65` has the same `crates/` [verified: `git diff --quiet`]) · script [`scripts/removal-e2e.sh`](../../scripts/removal-e2e.sh) · raw data [`docs/gates/data/g5/`](data/g5/)
 
 **This file records a run; it does not pass the gate.** Gate 5 is the owner's ([#193](https://github.com/dills122/tadpole/issues/193): "the worker does not pass the gate"). The swarm charter pauses here for the owner's reply.
 
-Labels follow the [charter](../swarm-charter.md) section 7. Every PASS and FAIL below is **[measured]**: it is a check the script made on a real Mac against the real built binaries, and its exact output is in [`run-4-record.txt`](data/g5/run-4-record.txt). Causes are **[inferred]** from the code unless marked otherwise.
+Labels follow the [charter](../swarm-charter.md) section 7. Every PASS and FAIL below is **[measured]**: it is a check the script made on a real Mac against the real built binaries, and its exact output is in [`run-5-record.txt`](data/g5/run-5-record.txt). Causes are **[inferred]** from the code unless marked otherwise.
 
 ## Setup
 
@@ -23,12 +23,13 @@ Labels follow the [charter](../swarm-charter.md) section 7. Every PASS and FAIL 
 
 | Scenario | Check | Result | What happened (exact output in the raw file) |
 |---|---|---|---|
-| S12 single removal | S12-1a | PASS | A wrong typed name: "Nothing was changed." The worktree stays. |
-| | S12-1 | PASS | `tadpole remove <tmp>/clean1`, typed `clean1`: "Removed <tmp>/clean1. The branch was left in place. Measured freed: 53.2 KB." Branch kept. |
+| S12 single removal | S12-1a | PASS | The question "Type `clean1` to remove this worktree" was asked (checked, so a refusal cannot pass this vacuously); a wrong typed name: "Nothing was changed." The worktree stays. |
+| | S12-1 | PASS | `tadpole remove <tmp>/clean1`, typed `clean1`: "Removed <tmp>/clean1. The branch was left in place. Measured freed: 106.5 KB." Branch kept. |
 | | S12-1j | PASS | `removals.log` gained one `remove intent` and one `remove done`. |
-| | S12-2 | PASS | Dirty (one unstaged change, one untracked file): refused, every file unchanged. Reason shown: **"unavailable"**, not the changes (finding 4). |
-| | S12-3 | PASS | Detached HEAD with a commit on no branch: refused, unchanged ("commits at risk: unknown"; reason "unavailable"). |
-| | S12-4 | PASS | Nested repository with its own commit: refused, unchanged (reason "unavailable"). |
+| | S12-2 | PASS | Dirty (one unstaged change, one untracked file): refused, every file unchanged, the preview shows "unstaged: 1, untracked: 1". Reason shown: **"unavailable"**, not the changes (finding 4). |
+| | S12-3 | PASS | Detached HEAD with a commit on no branch: refused, unchanged, the preview says "commits at risk: unknown" (not 0). Reason shown: "unavailable". |
+| | S12-4 | PASS | Nested repository with its own commit: refused, unchanged, the preview shows "untracked: 1". Reason shown: "unavailable". |
+| | *note* | | **What S12-2 to S12-4 prove, and what not.** They prove that these worktrees are refused, left byte for byte unchanged, and that the preview shows what is at risk. They do **not** prove that the dirty, commit-at-risk or nested-repository rule decided the refusal: on this Mac the strict idle check answers "unknown" first, and that alone refuses (reason "unavailable"). The rule-specific checks are covered by unit tests only [inferred: `remove.rs` and `cleanup.rs` tests read, not re-run here]. |
 | | S12-5 | PASS | Locked: "It is not removable now: locked, unavailable." Unchanged. |
 | | S12-6 | PASS | A `sleep` with its working directory inside: "busy". Unchanged. |
 | | S12-7, S12-7b | PASS | Main checkout refused by the CLI ("This is the main checkout. It cannot be removed.") and by the service when asked directly (`protected`). |
@@ -37,7 +38,7 @@ Labels follow the [charter](../swarm-charter.md) section 7. Every PASS and FAIL 
 | | **S12-10** | **FAIL** | The exact typed path after a dry run: `{"reason": "unavailable", "status": "skipped"}`. The dry run already showed `"blockers": ["unavailable"]`. **Force removal removed nothing on this Mac** (finding 1). Nothing was deleted. |
 | S12 cleanup | S12-11 | PASS | Dry run: old1 and old3 (merged, 30 days quiet) "ready to remove", old2 (not merged) "needs review (not selectable)"; "Nothing was removed." |
 | | S12-12 | PASS | `--apply` answered `remove 99`: nothing removed. |
-| | S12-13 | PASS | `--apply`, old3 edited between the dry run and the typed `remove 2`: "Removed 1 worktree", old1 removed, "skipped … old3 (busy)", nothing deleted for it. Withdrawn correctly; the reason word is "busy" (its fresh edit), not "changed". Branches kept. |
+| | S12-13 | PASS | `--apply`, old3 edited between the dry run and the typed `remove 2`: "Removed 1 worktree; … Measured freed: 167.9 KB (the estimate was 8.2 KB)", old1 removed, "skipped … old3 (busy)", nothing deleted for it. Withdrawn correctly; the reason word is "busy" (its fresh edit), not "changed". Branches kept. |
 | | S12-14 | PASS | old2 (clean, quiet, branch not merged) is removed by normal single removal after its typed name (the B1 clean-and-settled rule); its branch and commit stay. Asked first, force answered `unavailable` for it as well. |
 | Service kill | KILL-1 | PASS | Killed during the recheck (hook fired in the service's own `git ls-files`): CLI "the service closed the connection without answering"; no new Intent; Git still lists k1; every file unchanged; nothing outside touched. |
 | | KILL-1r | PASS | After the restart the service lists k1; doctor reports no open removal of it. |
@@ -53,7 +54,7 @@ Labels follow the [charter](../swarm-charter.md) section 7. Every PASS and FAIL 
 | | S10-2 | PASS | The plain-Git worktree is `missed`. |
 | | S10-3 | PASS | The folder deleted by hand ("managed (no longer on disk)") is refused as "unavailable"; Git still lists it; nothing pruned. |
 | | S10-4 | PASS | Disk image detached: the worktree on it is refused; re-attached: same content hash, still listed. |
-| S11 space truth | S11-1 | NOT RUN | Numbers recorded only: clean1's estimate "0 B", measured "53.2 KB"; cleanup estimate "8.2 KB", measured "102.4 KB"; volume free space moved by +152 KiB on a shared volume. All far below the 64 MiB noise floor, on a busy shared volume, so no claim is made. |
+| S11 space truth | S11-1 | NOT RUN | Numbers recorded only: clean1's estimate "0 B", measured "106.5 KB"; cleanup estimate "8.2 KB", measured "167.9 KB"; volume free space moved by −84 KiB on a shared volume (other programs wrote meanwhile). All far below the 64 MiB noise floor, on a busy shared volume, so no claim is made. |
 | S9 adopt and leave | S9-1 | PASS | Paused repository: removal refused, worktree unchanged. |
 | | S9-2 | PASS | While paused, `git worktree add` through the shim still works (plain Git). |
 | | S9-3 | PASS | `tadpole release` deletes no worktree, file or Git registration. |
@@ -61,9 +62,9 @@ Labels follow the [charter](../swarm-charter.md) section 7. Every PASS and FAIL 
 | | S9-5 | NOT RUN | Adoption is deferred while re-share is off (backlog v2, decision 1). |
 | Safety | SAFE-1, OWNER, CLEAN | PASS | Outside folder, unenrolled repository and its worktree unchanged; the owner's install and service unchanged; nothing of the run left behind. |
 
-**Totals [measured]: 35 PASS, 1 FAIL (S12-10), 3 NOT RUN** ([summary at the end of the raw file](data/g5/run-4-record.txt)).
+**Totals [measured]: 35 PASS, 1 FAIL (S12-10), 3 NOT RUN**, plus CLEAN and OWNER PASS ([summary at the end of the raw file](data/g5/run-5-record.txt)). A failed CLEAN or OWNER check now fails the whole run (exit 1).
 
-Across the four runs, in every kill point Git, the disk and the journal agreed, no file outside the worktree under removal changed, and nothing was deleted that the rules say to keep [measured, runs 2 to 4]. Every failure is a refusal (fails closed).
+In runs 2 to 5, in every kill point Git, the disk and the journal agreed, no file outside the worktree under removal changed, and no worktree with local changes, a commit at risk, a nested repository, a lock or a process inside was deleted [measured]. Every failure is a refusal (fails closed). Which rule refused each of them is a separate question (the note under S12-4).
 
 ## Findings
 
@@ -76,6 +77,7 @@ None could delete the wrong thing or lose data, so none is labelled P1. Each is 
 
 ## What this record does not cover
 
+- **The rule-specific refusals in isolation** (dirty, commit at risk, nested repository): on a real Mac the strict idle answer refuses first, so the record shows the refusal and the preview, not the rule (note under S12-4, #543).
 - **Uninstall (S9) and adoption (S9)**: not run, see the table.
 - **Space truth (S11)**: numbers only, no claim.
 - **The app's Remove, Force Remove and Cleanup screens**: the CLI and the service's JSON-RPC (the calls the app makes) were driven; the app itself was not clicked ([#175](https://github.com/dills122/tadpole/issues/175)).
@@ -90,13 +92,14 @@ None could delete the wrong thing or lose data, so none is labelled P1. Each is 
 | [`run-1-aborted.txt`](data/g5/run-1-aborted.txt) | `7a0bf173` | first version | Stopped after S12-1a: the "busy" refusal (finding 2) ended the command before its question, and the script's own answer to it killed the run. The script's cleanup did not run; the worker removed the run's service, image and directory by hand, by pid and path. |
 | [`run-2.txt`](data/g5/run-2.txt) | `7a0bf173` | waits before answering; cleanup on every exit | 33 PASS, 2 FAIL: S12-10 (finding 1) and KILL-3, a script error (its "nothing to prune" check also counted the gone1 fixture, which is prunable on purpose). |
 | [`run-3.txt`](data/g5/run-3.txt) | `7a0bf173` | KILL-3 check scoped to k3; force tried on old2 | 34 PASS, 2 FAIL: S12-10, and S12-14 as first written (force on a clean worktree, for which normal removal is the offered path; the test was wrong, not the product). |
-| [`run-4-record.txt`](data/g5/run-4-record.txt) | **`5d78cd8c`** | as committed | **35 PASS, 1 FAIL (S12-10), 3 NOT RUN.** This is the record. |
+| [`run-4-record.txt`](data/g5/run-4-record.txt) | `5d78cd8c` | first PR version | 35 PASS, 1 FAIL (S12-10), 3 NOT RUN. Superseded by run 5 after review. |
+| [`run-5-record.txt`](data/g5/run-5-record.txt) | **`5d78cd8c`** | as committed (review fixes: S12-1a checks the question was asked; S12-2 to S12-4 check the preview; the reason word is printed; CLEAN and OWNER failures fail the run; pids from files are signalled only if still ours) | **35 PASS, 1 FAIL (S12-10), 3 NOT RUN.** This is the record. |
 
-The removal code (`remove.rs`, `force.rs`, `server/removal.rs`, `removal_journal.rs`, `idle.rs`, the CLI) did not change between `7a0bf173` and `5d78cd8c` except through #537 (ignored directories), and runs 2 to 4 agree on every product check [measured: `git diff --stat` and the three raw files].
+The removal code (`remove.rs`, `force.rs`, `server/removal.rs`, `removal_journal.rs`, `idle.rs`, the CLI) did not change between `7a0bf173` and `5d78cd8c` except through #537 (ignored directories), and runs 2 to 5 agree on every product check [measured: `git diff --stat` and the four raw files].
 
 ## Owner decisions needed
 
-1. **Is Gate 5 passed?** The worker does not pass it. S9 (leave half), S10 and S12 (normal removal, cleanup, every refusal, every kill point) pass on a real Mac; force removal (S12-10) fails closed; S11 and uninstall are not run.
+1. **Is Gate 5 passed?** The worker does not pass it. S9 (leave half), S10 and S12 (normal removal, cleanup, every kill point; every unsafe worktree refused and untouched) pass on a real Mac, with the caveat that the rule-specific refusals were decided by the idle check (note under S12-4); force removal (S12-10) fails closed; S11 and uninstall are not run.
 2. **Force removal (#540):** may the force review use the relaxed idle policy already approved for single removal and cleanup on 2026-12-08? Until then force removal cannot remove anything on a stock Mac.
 3. **Uninstall and the clean-account QA ([#351](https://github.com/dills122/tadpole/issues/351)):** S9's uninstall half needs a disposable macOS account; this run could not do it safely.
 
