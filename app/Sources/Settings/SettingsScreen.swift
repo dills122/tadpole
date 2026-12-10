@@ -18,7 +18,7 @@ public struct SettingsScreen: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             if let e = model.loadError {
-                InlineBanner(tone: .caution, message: e)
+                InlineBanner(tone: .caution, message: e, details: model.loadErrorDetails)
             }
             if let e = model.changeError {
                 InlineBanner(tone: .caution, message: e)

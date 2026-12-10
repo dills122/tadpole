@@ -57,6 +57,10 @@ public enum PlainWords {
         public let bytes: Int?
     }
 
+    /// The one word for space the service has not measured yet (issue #260): the Worktrees table, the inspector,
+    /// the Space screen and Cleanup all say exactly this, never `0 B` and never a blank.
+    public static let measuringWords = "Measuring…"
+
     /// All three numbers zero: the service has not measured this worktree (it is not "0 B").
     public static func isUnmeasured(_ s: WorktreeSpace) -> Bool {
         s.sharedBytes == 0 && s.privateBytes == 0 && s.estimatedReclaimableBytes == 0
@@ -77,7 +81,7 @@ public enum PlainWords {
             return Size(text: "Unknown", help: "\(n) file\(n == 1 ? "" : "s") could not be measured.", bytes: nil)
         }
         return measuring
-            ? Size(text: "Measuring…", help: "The Tadpole service is measuring this worktree.", bytes: nil)
+            ? Size(text: measuringWords, help: "The Tadpole service is measuring this worktree.", bytes: nil)
             : Size(text: "Unknown", help: "The Tadpole service has not measured this worktree's size.", bytes: nil)
     }
 

@@ -179,10 +179,12 @@ public enum RepoActionWording {
         return "\(name) was removed from Tadpole.\(tracked) No file was deleted."
     }
 
-    /// A failed call, in words a person can act on. The daemon's message is used as is
-    /// because the daemon owns what it did and did not change.
+    /// A failed call, in words a person can act on. The daemon's own message is used as is for a
+    /// refusal, because the daemon owns what it did and did not change. Developer text (a coding
+    /// path, a byte count, an error's own description) never appears here; it is `developerDetails`,
+    /// shown only behind a Details control.
     public static func failure(_ error: Error) -> String {
-        guard let error = error as? ClientError else { return "Something went wrong: \(error.localizedDescription)" }
+        guard let error = error as? ClientError else { return "Something went wrong. Try again." }
         switch error {
         case .rpc(let e):
             if e.data.kind == "not_implemented" {
@@ -193,8 +195,24 @@ public enum RepoActionWording {
             return "The Tadpole service is not running, so nothing was changed. Start it and try again."
         case .timeout:
             return "The Tadpole service did not answer in time. Check the list before trying again."
-        case .decoding, .socketPathTooLong:
-            return "The Tadpole service sent an answer this app does not understand. \(error.description)"
+        case .decoding:
+            // The answer arrived, so the request was sent and may have been carried out: do not promise
+            // that nothing changed (checklist 4.3). Same stance as a timeout.
+            return "The Tadpole service sent an answer this app does not understand. "
+                + "It may be a different version. Check the list before trying again."
+        case .socketPathTooLong:
+            // Fails before anything is sent, so nothing can have changed.
+            return "This app could not reach the Tadpole service. Nothing was changed."
+        }
+    }
+
+    /// The technical text behind `failure(_:)`, for a Details disclosure. Nil when the plain words
+    /// already say everything there is to say (a refusal from the daemon, a stopped service).
+    public static func developerDetails(_ error: Error) -> String? {
+        guard let error = error as? ClientError else { return String(describing: error) }
+        switch error {
+        case .decoding, .socketPathTooLong: return error.description
+        case .rpc, .notConnected, .connectionLost, .timeout: return nil
         }
     }
 }

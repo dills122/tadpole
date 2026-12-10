@@ -301,7 +301,7 @@ impl<'a> ForceRemover<'a> {
 
         let detached_commit = now.at_risk.detached_head.clone();
         // Journal before acting (tenet 3): no line on disk, no removal.
-        let entry = match Entry::begin(&self.git, req.repo_dir, "force-remove") {
+        let entry = match Entry::begin(&self.git, req.repo_dir, "force-remove", &now.path) {
             Ok(entry) => entry,
             Err(detail) => {
                 return Outcome::Failed {

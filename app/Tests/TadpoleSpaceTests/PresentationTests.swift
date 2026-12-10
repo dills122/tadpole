@@ -1,5 +1,6 @@
 import XCTest
 import TadpoleClient
+import TadpoleRepos
 @testable import TadpoleSpace
 
 final class PresentationTests: XCTestCase {
@@ -31,6 +32,42 @@ final class PresentationTests: XCTestCase {
         let s = try section(space: ["shared_bytes": 0, "private_bytes": 0, "estimated_reclaimable_bytes": 0])
         XCTAssertEqual(s.physicalText, "Incremental physical: not measured")
         XCTAssertFalse(s.physicalText.contains("0 B"))
+    }
+
+    // MARK: "Measuring…" until the numbers arrive (#260)
+
+    private func unmeasuredSection(measuring: Bool, files: Int = 0) throws -> SpacePresentation.Section {
+        let ws = try worktrees(
+            space: ["shared_bytes": 0, "private_bytes": 0, "estimated_reclaimable_bytes": 0], unmeasurable: (files, 0))
+        return try XCTUnwrap(SpacePresentation.make(worktrees: [ws[0]], scans: [:], measuring: measuring).sections.first)
+    }
+
+    func testSpaceTheServiceHasNotMeasuredYetSaysMeasuringNeverZeroOrBlank() throws {
+        let s = try unmeasuredSection(measuring: true)
+        XCTAssertEqual(s.privateText, "Measuring…")
+        XCTAssertEqual(s.privateText, PlainWords.measuringWords, "the same word as the table and Cleanup")
+        XCTAssertEqual(s.physicalText, "Incremental physical: measuring…")
+        XCTAssertFalse(s.isMeasured)
+        XCTAssertEqual(s.privateBytes, 0)
+        XCTAssertFalse(s.privateText.contains("0 B"))
+    }
+
+    func testOnceTheAppHasStoppedAskingSpaceSaysNotMeasured() throws {
+        let s = try unmeasuredSection(measuring: false)
+        XCTAssertEqual(s.privateText, "Space not measured")
+        XCTAssertEqual(s.physicalText, "Incremental physical: not measured")
+    }
+
+    func testFilesThatCannotBeMeasuredAreNeverCalledMeasuring() throws {
+        let s = try unmeasuredSection(measuring: true, files: 2)
+        XCTAssertEqual(s.privateText, "Space not measured")
+        XCTAssertEqual(s.physicalText, "Incremental physical: not measured (2 files could not be measured)")
+    }
+
+    func testMeasuredSpaceIgnoresTheMeasuringFlag() throws {
+        let ws = try worktrees(space: measured)
+        let s = try XCTUnwrap(SpacePresentation.make(worktrees: [ws[0]], scans: [:], measuring: true).sections.first)
+        XCTAssertEqual(s.privateText, "48.0 MB")
     }
 
     func testUnmeasurableFilesAreCountedAndNotAddedToTheNumbers() throws {

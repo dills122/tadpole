@@ -1262,6 +1262,96 @@ fn the_list_and_cleanup_reuse_a_recent_look_but_inspect_looks_again() {
     assert_eq!(row["activity"]["state"], "active");
 }
 
+/// #326 was reverted (inspect always looks fresh); this keeps the guarantee that mattered:
+/// a stored look (the list and the cleanup screen show one for up to its cache time, however
+/// the disk has changed) is display only. Every removal call reads Git and the disk itself.
+/// A removal that skips its own fresh read would delete here, so this test must fail then.
+#[test]
+fn a_stale_stored_look_never_feeds_a_removal_decision() {
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let done = sb.root.join("wts/done");
+    sb.merged(&main, &done, "done");
+    let server = sb.server();
+    let (repo, ids) = enroll(&server, &main);
+    let group_of = |v: &Value| v["worktree"]["cleanup"]["group"].clone();
+    let inspect = || {
+        ok(
+            &server,
+            "worktrees.inspect",
+            json!({"worktree_id": ids[&done]}),
+        )
+    };
+    let removed = |v: &Value| v["removed"].as_array().unwrap().len();
+    let precious = done.join("precious.txt");
+
+    // The stored look says "ready to remove" (the cleanup screen's view).
+    let c = ok(&server, "cleanup.candidates", json!({"repo_id": repo}));
+    assert_eq!(c["candidates"][0]["selectable"], true);
+
+    // The worktree gains work the stored look knows nothing about.
+    std::fs::write(&precious, "not saved anywhere else\n").unwrap();
+    let c = ok(&server, "cleanup.candidates", json!({"repo_id": repo}));
+    assert_eq!(
+        c["candidates"][0]["selectable"], true,
+        "the screen still shows the stored look (display only)"
+    );
+    // Inspect does not: it looks again, at once.
+    assert_ne!(group_of(&inspect()), "ready_to_remove");
+
+    // Cleanup decides from its own read: skipped in a dry run and for real.
+    let p = ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": [ids[&done]], "dry_run": true}),
+    );
+    assert_eq!(
+        (removed(&p), p["skipped"].as_array().unwrap().len()),
+        (0, 1),
+        "{p}"
+    );
+    let r = ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": [ids[&done]]}),
+    );
+    assert_eq!(removed(&r), 0, "{r}");
+    assert!(precious.is_file());
+
+    // So does single removal: the preview names the file, and the real call refuses.
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&done], "dry_run": true}),
+    );
+    assert_eq!(p["preview"]["local_data"]["untracked_files"], 1, "{p}");
+    let r = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&done]}),
+    );
+    assert_eq!(r["result"]["status"], "skipped", "{r}");
+    assert!(precious.is_file());
+
+    // A review taken while the worktree was clean is not a licence either: the file appears
+    // after the dry run (and after the stored look), and the real calls still read the disk.
+    std::fs::remove_file(&precious).unwrap();
+    let p = ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": [ids[&done]], "dry_run": true}),
+    );
+    assert_eq!(removed(&p), 1, "clean again: offered: {p}");
+    std::fs::write(&precious, "late\n").unwrap();
+    let r = ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": [ids[&done]]}),
+    );
+    assert_eq!(removed(&r), 0, "{r}");
+    assert!(precious.is_file() && done.is_dir());
+}
+
 /// A worktree nobody can look at (Git does not list it, as for a path on an offline volume)
 /// must not make every list call wait for a new failing look: the failure is remembered as
 /// long as a good look is, and the row is shown as not looked at, at once.

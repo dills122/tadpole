@@ -202,6 +202,12 @@ Launchers (who ran `git worktree add`):
   A launcher stays `missed` until Tadpole sees it use the shim.
 ```
 
+`missed` here means "not seen in the last 7 days", not "bypassed": a launcher that has not run `git worktree add` since the shim was installed also reads `missed`.
+
+**Codex desktop and other apps started from the Dock** [measured on 2026-12-09: a Dock-started app showed `PATH=/usr/bin:/bin:/usr/sbin:/sbin`; a Codex relaunch has not been run, [unverified] on a real Mac]. They do not see `~/.tadpole/shimbin`, so their Git is the real one and the launcher stays `missed`. To bring one in, quit it and start it again with the shim first on its `PATH` and its name set, for example `open --env PATH="$HOME/.tadpole/shimbin:/usr/bin:/bin:/usr/sbin:/sbin" --env TADPOLE_LAUNCHER=codex_desktop -a <app>`. The name matters: Tadpole cannot tell a Codex desktop process from any other node or Electron program by its parent process alone. Tadpole changes neither the app nor your login settings; the relaunch is yours to do.
+
+**Claude Code** is named by its program name. Claude Code installs as `~/.local/share/claude/versions/<version>` behind a `claude` link, and the shim reads that resolved name [measured: live process paths on 2026-12-09]. Shims built before this change record the version number instead, so `claude_cli` stays `missed`; reinstall the shim (`tadpole shim install`) to pick up the fix. Git calls that Claude Code makes through its shell are named `plain_terminal`; `claude_cli` turns `managed` when Claude Code itself runs `git worktree add`, for example `claude --worktree <name>`.
+
 `missed` means plain Git made the worktree in an enrolled repository, because the shim was not in the way or the request used a form Tadpole leaves to Git (for example `-q`). `tadpole pause` is the off switch for new worktrees: they use plain Git until `tadpole resume` [measured]:
 
 ```
@@ -222,7 +228,9 @@ Existing worktrees are untouched.
   9 upgrade-verify done          version 0.0.0 runs, and what was there before is still there
 ```
 
-**Updating from inside the app** is a design proposal, not built: [design/updates.md](design/updates.md) (check, verify, guided install, automatic rollback). Until the owner decides, the steps here are the way.
+**If Tadpole is open when you update**, add `--keep-app` (`tadpole setup --keep-app`): the update is the same, but setup does not ask the open app to quit, and its plan ends with `The app stays open (--keep-app); restart it when this is done.` [measured: that plan line, on a throwaway home with no app open; an open app staying open is unverified on a real Mac].
+
+**Updating from inside the app** is decided and not built ([brief, 2026-12-09](brief.md#2026-12-09-design-decisions)): Sparkle replaces the app, off until you press **Check now**, and never installs by itself; **Finish updating** (this section) then switches the programs, as it does today. Plan: [design/updates.md](design/updates.md); the earlier own-updater plan is superseded ([design/updates-own-updater.md](design/updates-own-updater.md)). Until it is built, the steps here are the way.
 
 **Roll back** [measured]:
 
@@ -233,6 +241,8 @@ tadpole setup --rollback
 Rolled back to version 0.0.0.
 The service is running again.
 ```
+
+**If an update is interrupted** (the Mac loses power, or setup is killed, half way through copying the programs): run `tadpole setup` again. Setup keeps the copy of the old version it made at the start in `~/.tadpole/previous`, and a second run does **not** copy over it, even though the programs in `~/.tadpole/bin` may now be part old and part new. The plan says `finish an interrupted upgrade`, the run finishes the update, and `tadpole setup --rollback` still goes back to the complete old version. If you would rather not finish it, run `tadpole setup --rollback` first; it also works straight after the interruption. [measured: tests that stop between replacing `tadpole` and `tadpoled`, on a throwaway home with a fake service; [unverified] on a real Mac, where no real crash was caused.] Not touched by an interruption: the app (setup never copies it, it only records where it is) and the login agents (their files name the same program paths in every version, so setup writes them the same way each time) [inferred from the code].
 
 ## 9. Pause, and uninstall
 

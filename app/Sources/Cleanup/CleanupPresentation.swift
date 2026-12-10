@@ -181,7 +181,7 @@ public struct CleanupPresentation: Equatable, Sendable {
             state: StatusMapping.localChanges(w.localChanges.state),
             why: why(w),
             reasonsText: w.cleanup.reasons.map { reasonLabel($0, mergeTarget: w.merge.target) }.joined(separator: ", "),
-            reclaimText: PlainWords.isUnmeasured(s) ? "unknown" : "about \(ByteFormat.string(s.estimatedReclaimableBytes)) (estimate)",
+            reclaimText: PlainWords.isUnmeasured(s) ? (measuring && s.unmeasurable.files == 0 ? PlainWords.measuringWords : "unknown") : "about \(ByteFormat.string(s.estimatedReclaimableBytes)) (estimate)",
             selectable: c.selectable && !selectionOff,
             isSelected: c.selectable && !selectionOff && selection.contains(w.id),
             selectionNote: c.selectable ? nil : blockedReason(w))

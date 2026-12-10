@@ -62,6 +62,8 @@ pub struct Flags {
     pub self_test: bool,
     /// Put the previous version back (`--rollback`).
     pub rollback: bool,
+    /// During an upgrade, do not ask the running app to quit (`--keep-app`).
+    pub keep_app: bool,
 }
 
 /// What is wrong, and what to do about it, in plain words.

@@ -23,7 +23,7 @@ public enum SpaceDisplay: Equatable, Sendable {
             unmeasurableFiles: s.unmeasurable.files)
     }
 
-    public static let measuringWords = "Measuring…"
+    public static let measuringWords = PlainWords.measuringWords
 
     /// The private size for the space column. Never blank, never "0 B" for a worktree not measured.
     public var cellText: String {

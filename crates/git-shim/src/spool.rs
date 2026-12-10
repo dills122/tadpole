@@ -81,13 +81,30 @@ fn parent_exe_name(pid: u32) -> Option<String> {
         return None;
     }
     buf.truncate(n as usize);
-    last_component(&String::from_utf8_lossy(&buf))
+    parent_exe_from_path(&String::from_utf8_lossy(&buf))
 }
 
 #[cfg(not(target_os = "macos"))]
 fn parent_exe_name(pid: u32) -> Option<String> {
     let path = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-    last_component(&path.to_string_lossy())
+    parent_exe_from_path(&path.to_string_lossy())
+}
+
+/// The name the daemon sees for a parent's executable path.
+///
+/// Normally the last path component. One exception: Claude Code installs itself as
+/// `<dir>/claude/versions/<version>` and `~/.local/bin/claude` is a symlink to it, so the
+/// resolved path (what the process table reports) ends in a version number, never in
+/// `claude`. A path whose last two directories are exactly `claude/versions` is named
+/// `claude`. Anything else is unchanged, and nothing here can fail a request: no match
+/// means the old answer.
+fn parent_exe_from_path(path: &str) -> Option<String> {
+    let name = last_component(path)?;
+    let mut dirs = path.rsplit('/').skip(1);
+    if dirs.next() == Some("versions") && dirs.next() == Some("claude") {
+        return Some("claude".to_owned());
+    }
+    Some(name)
 }
 
 fn last_component(path: &str) -> Option<String> {
@@ -495,6 +512,43 @@ mod tests {
         }
         assert_eq!(last_component("/a/b/claude").as_deref(), Some("claude"));
         assert_eq!(last_component("/a/b/"), None);
+    }
+
+    #[test]
+    fn a_versioned_claude_binary_is_named_claude() {
+        // `proc_pidpath` gives the resolved path: `~/.local/bin/claude` is a symlink to
+        // `~/.local/share/claude/versions/<version>`, so the last component is a version.
+        for p in [
+            "/Users/u/.local/share/claude/versions/2.1.341",
+            "/Users/u/.local/share/claude/versions/2.1.337",
+            "/opt/claude/versions/9.9.9",
+        ] {
+            assert_eq!(parent_exe_from_path(p).as_deref(), Some("claude"), "{p}");
+        }
+    }
+
+    #[test]
+    fn other_parents_keep_their_last_component() {
+        for (p, want) in [
+            ("/Users/u/.local/bin/claude", "claude"),
+            ("/bin/zsh", "zsh"),
+            (
+                "/Applications/Agent Orchestrator.app/Contents/Resources/daemon/ao",
+                "ao",
+            ),
+            // `versions` under some other program is not Claude.
+            ("/usr/local/share/node/versions/20.1.0", "20.1.0"),
+            // Only the exact two directories count, not a deeper path.
+            ("/x/claude/versions/2.1.341/bin/tool", "tool"),
+            ("/claude-extras/versions/1.0.0", "1.0.0"),
+        ] {
+            assert_eq!(parent_exe_from_path(p).as_deref(), Some(want), "{p}");
+        }
+        // Fails open: nothing to name stays nothing.
+        assert_eq!(parent_exe_from_path("/a/b/"), None);
+        assert_eq!(parent_exe_from_path(""), None);
+        assert_eq!(parent_exe_from_path("claude"), Some("claude".into()));
+        assert_eq!(parent_exe_from_path("versions/1.0"), Some("1.0".into()));
     }
 
     #[test]

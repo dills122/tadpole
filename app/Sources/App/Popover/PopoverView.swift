@@ -121,11 +121,15 @@ public struct MenuBarContentView: View {
             case .failed(let error):
                 RefreshFailedBanner(error)
             case .empty:
-                VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                    Text("No repositories yet").font(UIType.font(.headline))
-                    Text("Enroll a repository to start managing its worktrees.").uiExplanation()
-                    Button("Enroll Repository…") { model.startEnroll(); openInWindow(.overview) }
-                        .padding(.top, UISpacing.scale[0])
+                // Centred in the popover's width; the popover is as tall as its content, so no vertical centring.
+                CenteredState(fillsHeight: false) {
+                    VStack(spacing: UISpacing.betweenRows) {
+                        Text("No repositories yet").font(UIType.font(.headline))
+                        Text("Enroll a repository to start managing its worktrees.").uiExplanation()
+                            .multilineTextAlignment(.center)
+                        Button("Enroll Repository…") { model.startEnroll(); openInWindow(.overview) }
+                            .padding(.top, UISpacing.scale[0])
+                    }
                 }
             case .rows(let shown, let more):
                 VStack(alignment: .leading, spacing: 0) {

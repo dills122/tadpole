@@ -10,7 +10,7 @@ public struct SpaceView: View {
 
     public var body: some View {
         SpaceContentView(
-            presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError,
+            presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError, loadErrorDetails: model.loadErrorDetails,
             isFromLastTime: model.isFromLastTime,
             onScan: { id in Task { await model.scan(worktreeId: id) } },
             onScanAll: { Task { await model.scanAll() } },
@@ -31,6 +31,7 @@ public struct SpaceContentView: View {
     let presentation: SpacePresentation
     let hasLoaded: Bool
     let loadError: String?
+    let loadErrorDetails: String?
     let isFromLastTime: Bool
     let onScan: (String) -> Void
     let onScanAll: () -> Void
@@ -39,13 +40,14 @@ public struct SpaceContentView: View {
     @State private var expanded: Set<String> = []
 
     public init(
-        presentation: SpacePresentation, hasLoaded: Bool = true, loadError: String? = nil, isFromLastTime: Bool = false,
+        presentation: SpacePresentation, hasLoaded: Bool = true, loadError: String? = nil, loadErrorDetails: String? = nil, isFromLastTime: Bool = false,
         onScan: @escaping (String) -> Void = { _ in }, onScanAll: @escaping () -> Void = {},
         onStop: @escaping () -> Void = {}
     ) {
         self.presentation = presentation
         self.hasLoaded = hasLoaded
         self.loadError = loadError
+        self.loadErrorDetails = loadErrorDetails
         self.isFromLastTime = isFromLastTime
         self.onScan = onScan
         self.onScanAll = onScanAll
@@ -55,16 +57,16 @@ public struct SpaceContentView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             if let loadError {
-                RefreshFailedBanner(loadError)
+                RefreshFailedBanner(loadError, details: loadErrorDetails)
             }
             if isFromLastTime, loadError == nil {
                 InlineBanner(tone: .neutral, message: "This is the list from the last time you looked. Refreshing…")
             }
             toolbarRow
             if !hasLoaded {
-                LoadingRow("Loading worktrees")
+                CenteredLoading("Loading worktrees")
             } else if presentation.sections.isEmpty {
-                Text("No worktrees").font(UIType.font(.body)).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "tray", title: "No worktrees", message: "This repository has no worktrees yet.")
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     header

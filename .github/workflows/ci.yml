@@ -494,3 +494,40 @@ jobs:
             exit 1
           fi
           echo "mac OK (rust=$RUST_FLAG swift=$SWIFT_FLAG mac=$MAC)"
+
+  # The macOS report (owner decision 2026-12-09, option B; docs/ci.md, "The macOS report"). The
+  # verdict on a commit is `check`, the ubuntu job; this job blocks nothing and is skipped on a
+  # pull request. On a real macOS failure (`rust` or `swift` ended `failure`: it got a runner,
+  # started and failed; a starved, cancelled or skipped job is INFRA and stays silent) on a push
+  # to main, the nightly or a manual run, it opens the issue "macOS tier failing on main", or
+  # adds one comment to the open one. A human closes it. A rare duplicate issue is acceptable.
+  # It changes no check run, so the release gate (scripts/ci-mac-gate.sh) still reads the real
+  # `rust`, `swift` and `mac` results.
+  mac-report:
+    name: mac-report
+    needs: [changes, rust, swift, mac]
+    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && (needs.rust.result == 'failure' || needs.swift.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Open or update the issue "macOS tier failing on main"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          RUST: ${{ needs.rust.result }}
+          SWIFT: ${{ needs.swift.result }}
+        run: |
+          title="macOS tier failing on main"
+          note="Commit \`${SHA:0:12}\`, [run]($RUN_URL): rust=$RUST swift=$SWIFT. The failing test names are in the failed job's log."
+          issue="$(gh issue list --repo "$REPO" --state open --label macos-tier-failing --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")" || issue=""
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --repo "$REPO" --body "$note" || echo "::warning::could not comment on issue #$issue"
+          else
+            gh label create macos-tier-failing --repo "$REPO" --color b60205 --description "a real failure of the macOS test tier on main" 2>/dev/null || true
+            gh issue create --repo "$REPO" --title "$title" --label macos-tier-failing --body "$note A human closes this issue once the macOS tier is green again." || echo "::warning::could not open the issue"
+          fi

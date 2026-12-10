@@ -2397,6 +2397,264 @@ fn rollback_without_a_previous_version_or_without_consent_changes_nothing() {
     assert!(host.calls.borrow().is_empty());
 }
 
+// ---- an upgrade interrupted between the two programs (#494) -----------------------------------
+
+/// What a crash between the two replacements leaves behind: the first upgrade steps are done
+/// (the previous version is kept), `bin/tadpole` is already the new program, and `bin/tadpoled`
+/// is still the old one. The record on disk says nothing happened after `upgrade-prep`.
+fn crash_between_the_two_programs(s: &Scratch, host: &Fake, v: &'static str) {
+    let mut c = ctx(s, host);
+    c.version = v;
+    let prep: Vec<Box<dyn Step>> = vec![Box::new(upgrade::UpgradePrep)];
+    let out = run_steps(&prep, &mut c, yes(), false, &mut no_questions()).unwrap();
+    assert_eq!(status_of(&out, "upgrade-prep"), "done", "{}", out.text);
+    let new_tadpole = s.src.path().join("tadpole");
+    let installed = s.home.path().join(".tadpole/bin/tadpole");
+    steps_files::copy_checked(&new_tadpole, &installed, 0o755).unwrap();
+    // The crash: the service is down, bin/tadpoled was never replaced.
+    host.answers.set(false);
+}
+
+struct OldInstall {
+    tadpole: Vec<u8>,
+    tadpoled: Vec<u8>,
+    shim: Vec<u8>,
+    conf: Vec<u8>,
+}
+
+fn old_install(s: &Scratch) -> OldInstall {
+    let tad = s.home.path().join(".tadpole");
+    OldInstall {
+        tadpole: bytes(&tad.join("bin/tadpole")),
+        tadpoled: bytes(&tad.join("bin/tadpoled")),
+        shim: bytes(&tad.join("shimbin/git")),
+        conf: bytes(&tad.join("shimbin/git-shim.conf")),
+    }
+}
+
+fn assert_previous_holds(s: &Scratch, old: &OldInstall) {
+    let prev = s.home.path().join(".tadpole/previous/1.2.3");
+    assert_eq!(
+        bytes(&prev.join("bin/tadpole")),
+        old.tadpole,
+        "previous/ lost the old tadpole"
+    );
+    assert_eq!(
+        bytes(&prev.join("bin/tadpoled")),
+        old.tadpoled,
+        "previous/ lost the old tadpoled"
+    );
+    assert_eq!(bytes(&prev.join("shimbin/git")), old.shim);
+    assert_eq!(bytes(&prev.join("shimbin/git-shim.conf")), old.conf);
+}
+
+#[test]
+fn a_rerun_after_a_crash_between_the_two_programs_keeps_the_complete_old_pair_and_rollback_restores_it(
+) {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let old = old_install(&s);
+    new_build(&s, "v2");
+    crash_between_the_two_programs(&s, &host, "1.3.0");
+    let tad = s.home.path().join(".tadpole");
+    assert_ne!(
+        bytes(&tad.join("bin/tadpole")),
+        old.tadpole,
+        "tadpole is new"
+    );
+    assert_eq!(
+        bytes(&tad.join("bin/tadpoled")),
+        old.tadpoled,
+        "tadpoled is old"
+    );
+
+    // Run setup again: it still counts as an upgrade, and must finish it.
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(status_of(&out, "upgrade-verify"), "done", "{}", out.text);
+    assert_ne!(
+        bytes(&tad.join("bin/tadpoled")),
+        old.tadpoled,
+        "the upgrade finished"
+    );
+    // previous/ still holds the complete OLD pair, not the mixed one found on the rerun.
+    assert_previous_holds(&s, &old);
+    assert_eq!(
+        bytes(&tad.join("previous/1.2.3/state/registry.db")),
+        b"registry v1"
+    );
+    assert_eq!(names_in(&tad.join("previous")), ["1.2.3"]);
+
+    // And the way back works.
+    let mut c = ctx(&s, &host);
+    c.version = "1.3.0";
+    c.flags.rollback = true;
+    let back = setup_run(&mut c, yes());
+    assert_eq!(back.code, exit::OK, "{}", back.text);
+    assert_eq!(bytes(&tad.join("bin/tadpole")), old.tadpole);
+    assert_eq!(bytes(&tad.join("bin/tadpoled")), old.tadpoled);
+    assert_eq!(bytes(&tad.join("shimbin/git")), old.shim);
+}
+
+#[test]
+fn rollback_after_a_crash_and_a_rerun_that_failed_its_check_restores_the_old_pair() {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    *host.snapshot.borrow_mut() = Some(snap(2, 7));
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let old = old_install(&s);
+    new_build(&s, "v2");
+    crash_between_the_two_programs(&s, &host, "1.3.0");
+    // The rerun's own check fails (doctor), so the user is told to roll back.
+    *host.doctor_failing.borrow_mut() = vec!["registry: cannot be read".into()];
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+    assert!(
+        out.text.contains("tadpole setup --rollback"),
+        "{}",
+        out.text
+    );
+    assert_previous_holds(&s, &old);
+
+    // A second rerun does not lose it either (the check keeps failing).
+    let again = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(again.code, exit::FAILURE, "{}", again.text);
+    assert_previous_holds(&s, &old);
+
+    let mut c = ctx(&s, &host);
+    c.version = "1.3.0";
+    c.flags.rollback = true;
+    let back = setup_run(&mut c, yes());
+    assert_eq!(back.code, exit::OK, "{}", back.text);
+    let tad = s.home.path().join(".tadpole");
+    assert_eq!(bytes(&tad.join("bin/tadpole")), old.tadpole);
+    assert_eq!(bytes(&tad.join("bin/tadpoled")), old.tadpoled);
+    let m = Manifest::load(&tad.join("install.json")).unwrap().unwrap();
+    assert_eq!(m.version, "1.2.3");
+}
+
+#[test]
+fn the_plan_for_a_rerun_after_a_crash_says_the_kept_copy_is_left_alone_and_changes_nothing() {
+    let s = scratch();
+    let host = Fake::good();
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let old = old_install(&s);
+    new_build(&s, "v2");
+    crash_between_the_two_programs(&s, &host, "1.3.0");
+    let dry = run_as(
+        &s,
+        &host,
+        "1.3.0",
+        Flags::default(),
+        Options {
+            dry_run: true,
+            yes: false,
+        },
+    );
+    assert_eq!(status_of(&dry, "upgrade-prep"), "would_do", "{}", dry.text);
+    let plan = detail_of(&dry, "upgrade-prep");
+    assert!(
+        plan.starts_with("finish an interrupted upgrade from 1.2.3 to 1.3.0")
+            && plan.contains("as it is"),
+        "{plan}"
+    );
+    assert_previous_holds(&s, &old);
+}
+
+#[test]
+fn work_done_between_the_crash_and_the_rerun_does_not_fail_the_rerun_check() {
+    // After the crash the old service can run again and the user adds a worktree. The rerun
+    // compares against what is there NOW, not against what was there at the first try.
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    *host.snapshot.borrow_mut() = Some(snap(2, 7));
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let old = old_install(&s);
+    new_build(&s, "v2");
+    crash_between_the_two_programs(&s, &host, "1.3.0");
+    *host.snapshot.borrow_mut() = Some(snap(2, 8));
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(status_of(&out, "upgrade-verify"), "done", "{}", out.text);
+    assert_previous_holds(&s, &old);
+}
+
+#[test]
+fn rollback_straight_after_the_crash_restores_the_old_pair() {
+    let s = scratch();
+    let host = Fake::good();
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let old = old_install(&s);
+    new_build(&s, "v2");
+    crash_between_the_two_programs(&s, &host, "1.3.0");
+    let mut c = ctx(&s, &host);
+    c.version = "1.3.0";
+    c.flags.rollback = true;
+    let back = setup_run(&mut c, yes());
+    assert_eq!(back.code, exit::OK, "{}", back.text);
+    let tad = s.home.path().join(".tadpole");
+    assert_eq!(bytes(&tad.join("bin/tadpole")), old.tadpole);
+    assert_eq!(bytes(&tad.join("bin/tadpoled")), old.tadpoled);
+}
+
+#[test]
+fn an_upgrade_after_a_rollback_takes_a_fresh_copy_of_the_state() {
+    // The normal path, unchanged: a kept copy that was rolled back to is not "an interrupted
+    // upgrade", so the next upgrade makes a new one (state included).
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    *host.snapshot.borrow_mut() = Some(snap(2, 7));
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    *host.snapshot_after_stop.borrow_mut() = Some(snap(2, 6));
+    let failed = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(failed.code, exit::FAILURE, "{}", failed.text);
+    let mut c = ctx(&s, &host);
+    c.version = "1.3.0";
+    c.flags.rollback = true;
+    assert_eq!(setup_run(&mut c, yes()).code, exit::OK);
+    // Work done on the old version after the rollback.
+    std::fs::write(
+        state_dir_of(&s).join("registry.db"),
+        "registry v1 plus new work",
+    )
+    .unwrap();
+    *host.snapshot.borrow_mut() = Some(snap(2, 7));
+    let again = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(again.code, exit::OK, "{}", again.text);
+    let kept = s
+        .home
+        .path()
+        .join(".tadpole/previous/1.2.3/state/registry.db");
+    assert_eq!(bytes(&kept), b"registry v1 plus new work");
+}
+
+#[test]
+fn a_verified_upgrade_is_followed_by_a_normal_new_copy() {
+    // The normal path, unchanged: after a verified upgrade the kept copy is replaced.
+    let s = scratch();
+    let host = Fake::good();
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    let second_old = old_install(&s);
+    new_build(&s, "v3");
+    let out = run_as(&s, &host, "1.4.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    let prev = s.home.path().join(".tadpole/previous/1.3.0");
+    assert_eq!(bytes(&prev.join("bin/tadpole")), second_old.tadpole);
+    assert_eq!(bytes(&prev.join("bin/tadpoled")), second_old.tadpoled);
+    assert_eq!(
+        names_in(&s.home.path().join(".tadpole/previous")),
+        ["1.3.0"]
+    );
+}
+
 #[test]
 fn the_login_agent_chosen_earlier_is_reloaded_after_an_upgrade_without_asking_again() {
     let s = scratch();
@@ -2442,4 +2700,155 @@ fn doctor_says_when_the_installed_programs_differ_from_the_ones_in_the_app() {
         std::fs::write(home.path().join(".tadpole/bin").join(name), "new").unwrap();
     }
     assert_eq!(upgrade::programs_differ(home.path()), None);
+}
+
+// ---- --keep-app (#435) ---------------------------------------------------------------------------
+
+/// A scratch HOME with Tadpole installed and a recorded app, ready for an upgrade. The
+/// flags it returns name that app, as the app does when it starts setup itself. What the
+/// install itself did to the service is forgotten, so a test sees only the next run's calls.
+fn installed_with_app(s: &Scratch, host: &Fake) -> Flags {
+    let app = s.home.path().join("Applications/Tadpole.app");
+    std::fs::create_dir_all(&app).unwrap();
+    let flags = Flags {
+        app: Some(app.display().to_string()),
+        ..Flags::default()
+    };
+    assert_eq!(
+        run_as(s, host, "1.2.3", flags.clone(), yes()).code,
+        exit::OK
+    );
+    host.calls.borrow_mut().clear();
+    flags
+}
+
+#[test]
+fn an_upgrade_asks_the_recorded_app_to_quit_before_the_service_is_stopped() {
+    let s = scratch();
+    let host = Fake::good();
+    let flags = installed_with_app(&s, &host);
+    new_build(&s, "v2");
+    // The plan says so, and a dry run does nothing.
+    let dry = run_as(
+        &s,
+        &host,
+        "1.3.0",
+        flags.clone(),
+        Options {
+            dry_run: true,
+            yes: false,
+        },
+    );
+    assert_eq!(status_of(&dry, "upgrade-prep"), "would_do", "{}", dry.text);
+    assert!(
+        detail_of(&dry, "upgrade-prep")
+            .starts_with("upgrade from 1.2.3 to 1.3.0: stop the app and the service"),
+        "{}",
+        dry.text
+    );
+    assert!(host.calls.borrow().is_empty(), "{:?}", host.calls.borrow());
+    // The run itself: the app is asked to quit first, before the service is stopped.
+    let out = run_as(&s, &host, "1.3.0", flags, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    let calls = host.calls.borrow().clone();
+    let quit = calls
+        .iter()
+        .position(|c| c.starts_with("quit_app "))
+        .expect("the app is asked to quit");
+    let stop = calls
+        .iter()
+        .position(|c| c == "stop_service")
+        .expect("the service is stopped");
+    assert!(quit < stop, "{calls:?}");
+    assert_eq!(status_of(&out, "upgrade-prep"), "done", "{}", out.text);
+}
+
+#[test]
+fn keep_app_leaves_the_app_open_through_an_upgrade_and_changes_nothing_else() {
+    let s = scratch();
+    let host = Fake::good();
+    let flags = installed_with_app(&s, &host);
+    let tad = s.home.path().join(".tadpole");
+    let old = bytes(&tad.join("bin/tadpole"));
+    new_build(&s, "v2");
+    let keep = Flags {
+        keep_app: true,
+        ..flags
+    };
+    // The plan says the app stays open.
+    let dry = run_as(
+        &s,
+        &host,
+        "1.3.0",
+        keep.clone(),
+        Options {
+            dry_run: true,
+            yes: false,
+        },
+    );
+    assert_eq!(status_of(&dry, "upgrade-prep"), "would_do", "{}", dry.text);
+    let plan = detail_of(&dry, "upgrade-prep");
+    assert!(
+        plan.contains("The app stays open (--keep-app); restart it when this is done"),
+        "{plan}"
+    );
+    assert!(!plan.contains("stop the app"), "{plan}");
+
+    let out = run_as(&s, &host, "1.3.0", keep, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    let calls = host.calls.borrow().clone();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("quit_app")),
+        "the app is not asked to quit: {calls:?}"
+    );
+    let stop = calls
+        .iter()
+        .position(|c| c == "stop_service")
+        .expect("stopped");
+    let start = calls
+        .iter()
+        .position(|c| c.starts_with("start_plain"))
+        .expect("started");
+    assert!(
+        stop < start,
+        "the service is still stopped first: {calls:?}"
+    );
+    assert_eq!(status_of(&out, "upgrade-prep"), "done", "{}", out.text);
+    assert_eq!(status_of(&out, "upgrade-verify"), "done", "{}", out.text);
+    assert!(
+        detail_of(&out, "upgrade-prep").contains("The app stays open (--keep-app)"),
+        "{}",
+        out.text
+    );
+    assert_ne!(
+        bytes(&tad.join("bin/tadpole")),
+        old,
+        "the programs are replaced"
+    );
+    assert_eq!(
+        bytes(&tad.join("previous/1.2.3/bin/tadpole")),
+        old,
+        "the old version is kept"
+    );
+}
+
+#[test]
+fn keep_app_changes_nothing_when_there_is_no_upgrade() {
+    let s = scratch();
+    let host = Fake::good();
+    let flags = installed_with_app(&s, &host);
+    let keep = Flags {
+        keep_app: true,
+        ..flags
+    };
+    let out = run_as(&s, &host, "1.2.3", keep, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(status_of(&out, "upgrade-prep"), "ok", "{}", out.text);
+    assert_eq!(
+        detail_of(&out, "upgrade-prep"),
+        "not an upgrade: nothing to keep"
+    );
+    assert!(out.text.contains("Nothing to do"), "{}", out.text);
+    assert!(!s.home.path().join(".tadpole/previous").exists());
+    assert!(host.calls.borrow().is_empty(), "{:?}", host.calls.borrow());
 }

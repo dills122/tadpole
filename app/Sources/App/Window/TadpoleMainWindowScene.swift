@@ -74,7 +74,7 @@ struct TadpoleCommands: Commands {
                 .disabled(table == nil)
             Button(AppShortcuts.inspector.title) { table?.toggleInspector() }
                 .keyboardShortcut(AppShortcuts.inspector.key, modifiers: AppShortcuts.inspector.modifiers)
-                .disabled(table == nil)
+                .disabled(table?.canToggleInspector != true)
             // No key equivalent: removal is never one stray keypress away.
             Button(AppShortcuts.removeWorktreeTitle) {
                 if let id = table?.selection { Task { await model.requestRemoveWorktree(worktreeId: id) } }

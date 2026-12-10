@@ -1916,7 +1916,11 @@ mod tests {
             "op-1\tremove\tintent\nop-1\tremove\tdone\nop-2\tforce-remove\tintent\n",
         )
         .unwrap();
+        // The path side record sits in the same directory (issue #423).
+        let paths = dir.join("removals.paths");
+        std::fs::write(&paths, "op-2\t/w/x\n").unwrap();
         let before = std::fs::read(&log).unwrap();
+        let paths_before = std::fs::read(&paths).unwrap();
         for _ in 0..2 {
             let r = b.recover_repo(&ctx.repo()).unwrap();
             assert!(r.handled.is_empty(), "{r:?}");
@@ -1928,6 +1932,7 @@ mod tests {
             before,
             "the removal journal is untouched"
         );
+        assert_eq!(std::fs::read(&paths).unwrap(), paths_before);
         assert!(
             !dir.join("journal.log").exists(),
             "no creation journal appears"

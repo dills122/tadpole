@@ -2157,8 +2157,21 @@ if [ \"$1\" = create ]; then\n  for last; do :; done\n  if [ -e \"$last\" ]; the
             "the directory was deleted under an attached device"
         );
         assert_eq!(fs::read(&image).unwrap(), b"backing image");
-        // The device is "gone" now, so the real Drop at the end of the test finishes it.
+        // The device is "gone" now: finish the release through the fake tool, so the real
+        // `Drop` at the end of the test has nothing left to do and never runs the real `hdiutil`.
         fs::remove_file(&info).unwrap();
+        v.release(
+            tool.to_str().unwrap(),
+            Duration::from_millis(200),
+            TEST_PAUSE,
+            &|_| false,
+            &VirtualClock::new(),
+        )
+        .expect("the device is gone, so the release finishes");
+        assert!(
+            !dir.exists(),
+            "the directory is deleted once the device is gone"
+        );
     }
 
     /// `remove_dir_if_unmounted`-style callers ask this before deleting anything.

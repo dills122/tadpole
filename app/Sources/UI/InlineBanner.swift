@@ -6,12 +6,19 @@ import SwiftUI
 public struct InlineBanner: View {
     private let tone: StatusTone
     private let message: String
+    private let details: String?
     private let actionTitle: String?
     private let action: (() -> Void)?
+    @State private var showsDetails = false
 
-    public init(tone: StatusTone, message: String, actionTitle: String? = nil, action: (() -> Void)? = nil) {
+    /// `details` is technical text a person does not need to read: it stays behind a Details button
+    /// and is never part of `message`.
+    public init(
+        tone: StatusTone, message: String, details: String? = nil, actionTitle: String? = nil, action: (() -> Void)? = nil
+    ) {
         self.tone = tone
         self.message = message
+        self.details = details
         self.actionTitle = actionTitle
         self.action = action
     }
@@ -26,15 +33,27 @@ public struct InlineBanner: View {
     }
 
     public var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: UISpacing.scale[1]) {
-            Image(systemName: Self.symbol(for: tone)).foregroundStyle(tone.color).accessibilityHidden(true)
-            Text(message)
-                .font(UIType.font(.callout))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: UISpacing.scale[1])
-            if let actionTitle, let action {
-                Button(actionTitle, action: action)
+        VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+            HStack(alignment: .firstTextBaseline, spacing: UISpacing.scale[1]) {
+                Image(systemName: Self.symbol(for: tone)).foregroundStyle(tone.color).accessibilityHidden(true)
+                Text(message)
+                    .font(UIType.font(.callout))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: UISpacing.scale[1])
+                if details != nil {
+                    Button(showsDetails ? "Hide details" : "Details") { showsDetails.toggle() }
+                        .buttonStyle(.plain).font(UIType.font(.subheadline)).foregroundStyle(.secondary).uiPointer()
+                        .accessibilityLabel(showsDetails ? "Hide technical details" : "Show technical details")
+                }
+                if let actionTitle, let action {
+                    Button(actionTitle, action: action)
+                }
+            }
+            if showsDetails, let details {
+                Text(details).font(UIType.font(.path)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(UISpacing.scale[2])
@@ -57,10 +76,32 @@ public struct LoadingRow: View {
     }
 }
 
+/// A loading state that fills its screen: the spinner and words centred in the space the screen has
+/// left (issue #479). `LoadingRow` stays for a spinner inside a list or a sheet.
+public struct CenteredLoading: View {
+    private let text: String
+    private let fillsHeight: Bool
+    public init(_ text: String, fillsHeight: Bool = true) {
+        self.text = text
+        self.fillsHeight = fillsHeight
+    }
+
+    public var body: some View { CenteredState(fillsHeight: fillsHeight) { LoadingRow(text) } }
+}
+
 /// The notice above content that is still shown from the last good read: "Could not refresh: ...".
 public struct RefreshFailedBanner: View {
     private let reason: String
-    public init(_ reason: String) { self.reason = reason }
+    private let details: String?
+    public init(_ reason: String, details: String? = nil) {
+        self.reason = reason
+        self.details = details
+    }
 
-    public var body: some View { InlineBanner(tone: .caution, message: "Could not refresh: \(reason)") }
+    public var body: some View {
+        InlineBanner(tone: .caution, message: Self.message(reason), details: details)
+    }
+
+    /// The banner's sentence, one copy for the view and for tests.
+    public static func message(_ reason: String) -> String { "Could not refresh: \(reason)" }
 }

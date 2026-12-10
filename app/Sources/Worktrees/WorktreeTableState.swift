@@ -48,6 +48,8 @@ public final class WorktreeTableState {
     public var search = ""
     public var chips: Set<WorktreeTableQuery.Chip> = []
     public var selection: String?
+    /// The person wants the inspector open (the toggle, Command-Option-I). Whether the panel is
+    /// drawn also depends on a selected row: see `inspectorVisible`.
     public var showsInspector = false
     /// Bumped by the Find command; the search field takes focus whenever it changes.
     public private(set) var searchFocusRequest = 0
@@ -86,6 +88,28 @@ public final class WorktreeTableState {
     public func requestSearchFocus() { searchFocusRequest += 1 }
 
     public func toggleInspector() { showsInspector.toggle() }
+
+    /// The panel is drawn only when it is wanted and there is a row to show; with nothing selected
+    /// there is no empty panel (issue #480).
+    public var inspectorVisible: Bool { showsInspector && selectedRow != nil }
+
+    /// The toggle can act only with a row selected.
+    public var canToggleInspector: Bool { selectedRow != nil }
+
+    /// The toggle's tooltip: what it does now, or why it is off.
+    public var inspectorToggleHelp: String {
+        if selectedRow == nil { return "Select a worktree to see its details." }
+        return inspectorVisible ? "Hide the inspector" : "Show the inspector"
+    }
+
+    /// A row was picked (or the pick was cleared). Picking a row when none was selected opens the
+    /// inspector on it; moving between rows keeps whatever the person chose, so a closed inspector
+    /// stays closed. The selection survives closing and reopening the panel.
+    public func select(_ id: String?) {
+        let hadRow = selectedRow != nil
+        selection = id
+        if selectedRow != nil, !hadRow { showsInspector = true }
+    }
 
     public func clearFilters() {
         search = ""

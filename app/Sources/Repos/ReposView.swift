@@ -55,7 +55,7 @@ public struct ReposView: View {
             }
             ReposListView(
                 presentation: model.presentation, hasLoaded: model.hasLoaded, loadError: model.loadError,
-                onSelect: onSelect, onEnroll: model.canAct ? onEnroll : nil,
+                loadErrorDetails: model.loadErrorDetails, onSelect: onSelect, onEnroll: model.canAct ? onEnroll : nil,
                 onRowAction: model.canAct
                     ? (onRowRequest ?? { kind, id in model.request(kind, repoId: id) }) : nil)
         }
@@ -124,18 +124,20 @@ public struct ReposListView: View {
     let presentation: ReposPresentation
     let hasLoaded: Bool
     let loadError: String?
+    let loadErrorDetails: String?
     let onSelect: ((String) -> Void)?
     let onEnroll: (() -> Void)?
     let onRowAction: ((RepoActionKind, String) -> Void)?
 
     public init(
-        presentation: ReposPresentation, hasLoaded: Bool = true, loadError: String? = nil,
+        presentation: ReposPresentation, hasLoaded: Bool = true, loadError: String? = nil, loadErrorDetails: String? = nil,
         onSelect: ((String) -> Void)? = nil, onEnroll: (() -> Void)? = nil,
         onRowAction: ((RepoActionKind, String) -> Void)? = nil
     ) {
         self.presentation = presentation
         self.hasLoaded = hasLoaded
         self.loadError = loadError
+        self.loadErrorDetails = loadErrorDetails
         self.onSelect = onSelect
         self.onEnroll = onEnroll
         self.onRowAction = onRowAction
@@ -144,10 +146,10 @@ public struct ReposListView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
             if let loadError {
-                RefreshFailedBanner(loadError)
+                RefreshFailedBanner(loadError, details: loadErrorDetails)
             }
             if !hasLoaded {
-                LoadingRow("Loading repositories")
+                CenteredLoading("Loading repositories")
             } else if presentation.isEmpty {
                 // docs/design/app-ui.md 4.7: the empty state, with the one button that fixes it.
                 EmptyStateView(
