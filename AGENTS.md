@@ -9,3 +9,24 @@ Standing authorization (owner, 2026-12-05 [S58]): workers commit only on their o
 Swarm authorization (owner, 2026-12-06 [S87]): an autonomous implementation swarm may build the remaining phases. It follows the [swarm charter](docs/swarm-charter.md) and [backlog v2](docs/superpowers/plans/2026-12-06-treepool-mvp-backlog-v2.md), which supersedes v1. Workers still commit only on their own `ao/` branch and open one PR to main. The orchestrator, not the owner, merges, and only under the charter's merge rule. The swarm pauses and reports at Gate 1, Gate 2 and Gate 5, runs at most 6 workers at once, and treats anything outside the repo, installs, signing, publishing, system settings and global Git config as a hard stop. This adds to, and does not remove, the rules above; it supersedes only "The owner merges" in the 2026-12-05 line. Keep the owner's census candidate list outside Git: never put repository names, paths or contents from it in a commit, PR or log.
 
 Standards (approved by the owner 2026-12-09): see [docs/standards/README.md](docs/standards/README.md) for the core tenets, the Swift and macOS guide and the PR review checklist. The [review checklist](docs/standards/review-checklist.md) is required reading for every worker and is checked on every PR.
+
+## AI Central guidance (imported 2026-12-10)
+
+The existing project rules above, dated owner decisions in [the brief](docs/brief.md),
+[the charter](docs/swarm-charter.md) and the approved standards take precedence over imported
+steering and skills. Skills grant no additional authority to install, publish, use credentials,
+change frozen contracts, dispatch workers or add PR CI jobs. One task stays one PR; workers never merge.
+
+Read [repository steering](.codex/steering/repository-steering.md) for path/language routing and
+[testing gates](.codex/steering/testing-quality-gates-steering.md) before applying shared guidance.
+Use [Rust](.codex/steering/rust-steering.md), [shell](.codex/steering/shell-scripting-steering.md)
+and [OpenTofu](.codex/steering/infrastructure-opentofu-steering.md) guidance for their owned paths.
+For Swift/SwiftUI, keep using the [approved macOS guide](docs/standards/swift-macos-guide.md).
+For an authorized site task on the `site` branch, use [frontend design](.codex/steering/frontend-design-steering.md)
+and [browser JavaScript](.codex/steering/javascript-typescript-steering.md) guidance as applicable.
+
+Reusable skills are real files in `.agents/skills/`, with portable relative aliases in
+`.codex/skills/`: `independent-review`, `claude-ui-design-system`, `frontend-design-review`,
+`hallmark-design` and `web-accessibility`. The [import record](.codex/AI-CENTRAL.md) lists every
+source/version, adaptation, conflict and omission. Keep changes localized, prefer existing
+helpers and formatting, test behavior changes, and report branch, PR summary and exact check results.
