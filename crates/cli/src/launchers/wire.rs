@@ -228,27 +228,77 @@ struct Target {
     present: bool,
 }
 
-/// The line already recorded (when it is still in its file), else the one for the login shell.
-fn target(w: &Wire<'_>, home: &Path, m: &Manifest) -> Result<Target, String> {
-    if let Some(pl) = &m.path_line {
-        if path_line::has_line(Path::new(&pl.file), &pl.line) {
-            return Ok(Target {
+/// Why no target could be chosen.
+enum NoTarget {
+    /// The shell is not one Tadpole edits (its name, maybe empty), and no recorded line is there.
+    UnknownShell(String),
+    /// The recorded line is in another shell's file. Tadpole keeps one PATH line, and `--shell`
+    /// (or `$SHELL`) is never silently ignored.
+    Conflict { recorded: PathBuf },
+}
+
+/// The shell decides the file and the line. A line already recorded is reused only when it is in
+/// that same file; one recorded in another file is a refusal. Only when the shell cannot be told
+/// is a recorded line that is still in its file reused.
+fn target(w: &Wire<'_>, home: &Path, m: &Manifest) -> Result<Target, NoTarget> {
+    let recorded = m
+        .path_line
+        .as_ref()
+        .filter(|pl| path_line::has_line(Path::new(&pl.file), &pl.line));
+    let name = w.shell.clone().unwrap_or_default();
+    let Some(shell) = Shell::from_name(&name) else {
+        return match recorded {
+            Some(pl) => Ok(Target {
                 file: PathBuf::from(&pl.file),
                 line: pl.line.clone(),
                 present: true,
+            }),
+            None => Err(NoTarget::UnknownShell(name)),
+        };
+    };
+    let file = shell.file(home);
+    let line = shell.line().to_string();
+    if let Some(pl) = recorded {
+        if Path::new(&pl.file) != file {
+            return Err(NoTarget::Conflict {
+                recorded: PathBuf::from(&pl.file),
             });
         }
     }
-    let name = w.shell.clone().unwrap_or_default();
-    let shell = Shell::from_name(&name).ok_or(name)?;
-    let file = shell.file(home);
-    let line = shell.line().to_string();
     let present = path_line::has_line(&file, &line);
     Ok(Target {
         file,
         line,
         present,
     })
+}
+
+/// The shell whose startup file this is, for a "use `--shell …`" hint.
+fn shell_of(file: &Path) -> &'static str {
+    match file.file_name().and_then(|n| n.to_str()) {
+        Some(".zprofile") => "zsh",
+        Some("config.fish") => "fish",
+        _ => "bash",
+    }
+}
+
+/// Only one `launchers setup` or `undo` changes the shell file and the record at a time: an
+/// exclusive lock on the `~/.tadpole` folder itself (no lock file is left behind), held from the
+/// moment the record is read again after the question until the last write. Released when the
+/// returned handle is dropped.
+fn lock(home: &Path) -> std::io::Result<std::fs::File> {
+    let dir = std::fs::File::open(home.join(".tadpole"))?;
+    dir.lock()?;
+    Ok(dir)
+}
+
+/// Save the record and read it back; `Err` when either fails.
+fn save_checked(home: &Path, m: &Manifest) -> std::io::Result<()> {
+    m.save(&manifest_path(home))?;
+    match load(home) {
+        Ok(Some(back)) if &back == m => Ok(()),
+        _ => Err(std::io::Error::other("it does not read back as written")),
+    }
 }
 
 /// What the program needs, in one sentence.
@@ -338,7 +388,7 @@ pub fn setup(
         ));
     }
 
-    let mut m =
+    let m =
         match load(&home) {
             Ok(Some(m)) => m,
             Ok(None) => return Ok(r.refuse(
@@ -354,7 +404,7 @@ pub fn setup(
         };
     let t = match target(w, &home, &m) {
         Ok(t) => t,
-        Err(seen_name) => {
+        Err(NoTarget::UnknownShell(seen_name)) => {
             let seen_text = if seen_name.is_empty() {
                 "Tadpole cannot tell which shell you use".to_string()
             } else {
@@ -363,6 +413,19 @@ pub fn setup(
             return Ok(r.refuse(
                 &format!("{seen_text}, so it does not know which startup file to change."),
                 "Pass `--shell zsh`, `--shell bash` or `--shell fish`.",
+            ));
+        }
+        Err(NoTarget::Conflict { recorded }) => {
+            let shown = home_short(&recorded, &home);
+            return Ok(r.refuse(
+                &format!(
+                    "the PATH line Tadpole recorded is in {shown}, which is not the startup file of the shell asked for ({}). Tadpole keeps one PATH line.",
+                    w.shell.as_deref().unwrap_or("unknown")
+                ),
+                &format!(
+                    "Run it with `--shell {}` to rely on the line in {shown}, or take that line out first (`tadpole launchers undo all`, or `tadpole uninstall` if Tadpole's own setup added it) and set up again.",
+                    shell_of(&recorded)
+                ),
             ));
         }
     };
@@ -492,90 +555,149 @@ pub fn setup(
         }
     }
 
-    // Apply: the line, read back, then the record. A record that cannot be written takes the
-    // line it added back out, so no change is left that is not recorded.
-    let mut added: Option<bool> = None; // Some(created) once this run appended the line
-    if !t.present {
+    // Apply, under the lock, from the record as it is now: another `launchers setup` or `undo`
+    // may have run while the question was open.
+    let changed_meanwhile = |mut r: Report, what: &str| {
+        r.set("path-line", Status::Skipped, Some("not changed".into()));
+        r.set("record", Status::Skipped, Some("not recorded".into()));
+        r.finish(
+            "stopped",
+            false,
+            &format!("Stopped: {what} Nothing was changed. Run it again to see the new plan."),
+            exit::FAILURE,
+        )
+    };
+    let _held = match lock(&home) {
+        Ok(h) => h,
+        Err(e) => {
+            return Ok(changed_meanwhile(
+                r,
+                &format!("Tadpole could not take its lock on ~/.tadpole ({e})."),
+            ))
+        }
+    };
+    let mut m = match load(&home) {
+        Ok(Some(m)) => m,
+        _ => {
+            return Ok(changed_meanwhile(
+                r,
+                "~/.tadpole/install.json changed while you were asked.",
+            ))
+        }
+    };
+    let now = match target(w, &home, &m) {
+        Ok(now) if now.file == t.file && now.line == t.line => now,
+        _ => {
+            return Ok(changed_meanwhile(
+                r,
+                "the PATH line Tadpole would use changed while you were asked.",
+            ))
+        }
+    };
+    // The line is added only when it was missing in the plan the person agreed to.
+    if !now.present && t.present {
+        return Ok(changed_meanwhile(
+            r,
+            &format!("the PATH line was taken out of {shown} while you were asked."),
+        ));
+    }
+    let before_apply = m.clone();
+    let record = LauncherRecord {
+        mechanism: MECHANISM.into(),
+        file: t.file.display().to_string(),
+        line: t.line.clone(),
+        set_up_at: rfc3339_utc(w.now),
+        relaunch_required: before.running && entry.wiring == Wiring::App,
+    };
+    if now.present {
+        m.launchers.insert(id.clone(), record);
+        if let Err(e) = save_checked(&home, &m) {
+            let _ = before_apply.save(&manifest_path(&home));
+            r.set(
+                "record",
+                Status::Failed,
+                Some(format!("cannot write ~/.tadpole/install.json: {e}")),
+            );
+            return Ok(r.finish(
+                "stopped",
+                false,
+                "Stopped. Check that your home folder has room, then try again.",
+                exit::FAILURE,
+            ));
+        }
+    } else {
+        if !path_line::shim_placed(&home.join(".tadpole"), &m) {
+            return Ok(changed_meanwhile(
+                r,
+                "the Git shim is no longer the one setup placed.",
+            ));
+        }
+        // The record first: that the line is Tadpole's and that this program relies on it, then
+        // the line. An interruption between the two leaves a record without its line, which a
+        // retry completes and an undo settles (the line is then simply not found); never a line
+        // that no record owns.
         let created = std::fs::symlink_metadata(&t.file).is_err();
-        if let Err(e) = path_line::append_line(&t.file, &t.line) {
-            r.set(
-                "path-line",
-                Status::Failed,
-                Some(format!("cannot write {shown}: {e}")),
-            );
-            r.set("record", Status::Skipped, Some("not recorded".into()));
-            return Ok(r.finish(
-                "stopped",
-                false,
-                "Stopped. Check the file's permissions and try again. Nothing was recorded.",
-                exit::FAILURE,
-            ));
-        }
-        if !path_line::has_line(&t.file, &t.line) {
-            let _ = path_line::remove_line(&t.file, &t.line, created);
-            r.set(
-                "path-line",
-                Status::Failed,
-                Some(format!("the line does not read back from {shown}")),
-            );
-            r.set("record", Status::Skipped, Some("not recorded".into()));
-            return Ok(r.finish(
-                "stopped",
-                false,
-                "Stopped. Nothing was recorded.",
-                exit::FAILURE,
-            ));
-        }
-        added = Some(created);
         m.path_line = Some(PathLine {
             file: t.file.display().to_string(),
             line: t.line.clone(),
             created,
             by_launchers: true,
         });
+        m.launchers.insert(id.clone(), record);
+        if let Err(e) = save_checked(&home, &m) {
+            let _ = before_apply.save(&manifest_path(&home));
+            r.set("path-line", Status::Skipped, Some("not added".into()));
+            r.set(
+                "record",
+                Status::Failed,
+                Some(format!("cannot write ~/.tadpole/install.json: {e}")),
+            );
+            return Ok(r.finish(
+                "stopped",
+                false,
+                "Stopped. Check that your home folder has room, then try again. Nothing was changed.",
+                exit::FAILURE,
+            ));
+        }
+        let appended = path_line::append_line(&t.file, &t.line)
+            .map_err(|e| format!("cannot write {shown}: {e}"))
+            .and_then(|()| {
+                if path_line::has_line(&t.file, &t.line) {
+                    Ok(())
+                } else {
+                    let _ = path_line::remove_line(&t.file, &t.line, created);
+                    Err(format!("the line does not read back from {shown}"))
+                }
+            });
+        if let Err(why) = appended {
+            // The line is not there: put the record back as it was.
+            let restored = before_apply.save(&manifest_path(&home)).is_ok();
+            r.set("path-line", Status::Failed, Some(why));
+            r.set(
+                "record",
+                if restored {
+                    Status::Skipped
+                } else {
+                    Status::Failed
+                },
+                Some(if restored {
+                    "not recorded".into()
+                } else {
+                    "the record could not be put back; `tadpole launchers undo` settles it".into()
+                }),
+            );
+            return Ok(r.finish(
+                "stopped",
+                false,
+                "Stopped. Check the file's permissions and try again.",
+                exit::FAILURE,
+            ));
+        }
         r.set(
             "path-line",
             Status::Done,
             Some(format!("added the line to {shown}")),
         );
-    }
-    m.launchers.insert(
-        id.clone(),
-        LauncherRecord {
-            mechanism: MECHANISM.into(),
-            file: t.file.display().to_string(),
-            line: t.line.clone(),
-            set_up_at: rfc3339_utc(w.now),
-            relaunch_required: before.running && entry.wiring == Wiring::App,
-        },
-    );
-    let saved = m
-        .save(&manifest_path(&home))
-        .and_then(|()| match load(&home) {
-            Ok(Some(back)) if back == m => Ok(()),
-            _ => Err(std::io::Error::other("it does not read back as written")),
-        });
-    if let Err(e) = saved {
-        let undone = match added {
-            Some(created) => match path_line::remove_line(&t.file, &t.line, created) {
-                Ok(_) => format!(" The line was taken out of {shown} again."),
-                Err(why) => format!(" The line could not be taken out again ({why}); remove the line ending `# added by Tadpole` from {shown} yourself."),
-            },
-            None => String::new(),
-        };
-        r.set(
-            "record",
-            Status::Failed,
-            Some(format!(
-                "cannot write ~/.tadpole/install.json: {e}.{undone}"
-            )),
-        );
-        return Ok(r.finish(
-            "stopped",
-            false,
-            "Stopped. Check that your home folder has room, then try again.",
-            exit::FAILURE,
-        ));
     }
     r.set(
         "record",
@@ -603,6 +725,92 @@ pub fn setup(
     Ok(out)
 }
 
+/// What an undo would do, worked out from one reading of the record.
+struct UndoPlan {
+    ids: Vec<String>,
+    /// The other recorded programs that rely on the same line.
+    remaining: Vec<String>,
+    /// The recorded line, when `launchers setup` added it and it is the one being undone.
+    ours: Option<PathLine>,
+    remove_line: bool,
+    /// The file and the line the undone programs relied on.
+    file: PathBuf,
+    line: String,
+    /// `tadpole setup` recorded this very line (it stays for `tadpole uninstall`).
+    setup_owns: bool,
+}
+
+fn undo_plan(m: &Manifest, entry: Option<&Entry>) -> Option<UndoPlan> {
+    let ids: Vec<String> = match entry {
+        Some(e) => m
+            .launchers
+            .contains_key(e.id)
+            .then(|| e.id.to_string())
+            .into_iter()
+            .collect(),
+        None => m.launchers.keys().cloned().collect(),
+    };
+    let first = m.launchers.get(ids.first()?)?;
+    let same = |rec: &LauncherRecord| {
+        m.path_line
+            .as_ref()
+            .is_some_and(|pl| pl.file == rec.file && pl.line == rec.line)
+    };
+    let remaining: Vec<String> = m
+        .launchers
+        .iter()
+        .filter(|(id, rec)| !ids.contains(id) && same(rec))
+        .map(|(id, _)| display(id).to_string())
+        .collect();
+    let ours = m
+        .path_line
+        .as_ref()
+        .filter(|pl| pl.by_launchers && ids.iter().any(|id| same(&m.launchers[id])))
+        .cloned();
+    Some(UndoPlan {
+        remove_line: ours.is_some() && remaining.is_empty(),
+        setup_owns: m
+            .path_line
+            .as_ref()
+            .is_some_and(|pl| !pl.by_launchers && pl.file == first.file && pl.line == first.line),
+        ids,
+        remaining,
+        ours,
+        file: PathBuf::from(&first.file),
+        line: first.line.clone(),
+    })
+}
+
+/// The path-line step of a plan, in words.
+fn undo_line_step(plan: &UndoPlan, line_shown: &str) -> (Status, String) {
+    if let (true, Some(pl)) = (plan.remove_line, &plan.ours) {
+        return (
+            Status::WouldDo,
+            format!(
+                "remove the one line Tadpole added to {line_shown} when it set up a program (only if it is still exactly that line){}",
+                if pl.created { ", and the file itself if it was created for the line and holds nothing else" } else { "" }
+            ),
+        );
+    }
+    let n = plan.remaining.len();
+    let why = if n > 0 {
+        format!(
+            "it stays because {n} other program{} still use{} it: {}",
+            if n == 1 { "" } else { "s" },
+            if n == 1 { "s" } else { "" },
+            plan.remaining.join(", ")
+        )
+    } else if plan.setup_owns {
+        "it stays because Tadpole's own setup added it; uninstalling Tadpole removes it".into()
+    } else {
+        "it stays because it was there before Tadpole set this program up".into()
+    };
+    (
+        Status::Stays,
+        format!("the PATH line in {line_shown}: {why}"),
+    )
+}
+
 /// `tadpole launchers undo <name|all>`.
 pub fn undo(
     w: &Wire<'_>,
@@ -625,7 +833,17 @@ pub fn undo(
             "Run this from a normal terminal window.",
         ));
     }
-    let mut m = match load(&home) {
+    let nothing = |r: Report, now: &str| {
+        let tail = match entry {
+            Some(e) => format!(
+                "{} was not set up with `tadpole launchers setup`{now}, so there is nothing to undo. Nothing was changed.",
+                e.display
+            ),
+            None => format!("No program was set up with `tadpole launchers setup`{now}, so there is nothing to undo. Nothing was changed."),
+        };
+        r.finish("nothing_to_do", false, &tail, exit::OK)
+    };
+    let m = match load(&home) {
         Ok(Some(m)) => m,
         Ok(None) => {
             return Ok(r.finish(
@@ -642,99 +860,36 @@ pub fn undo(
             ))
         }
     };
-    let ids: Vec<String> = match entry {
-        Some(e) => m
-            .launchers
-            .contains_key(e.id)
-            .then(|| e.id.to_string())
-            .into_iter()
-            .collect(),
-        None => m.launchers.keys().cloned().collect(),
+    let Some(plan) = undo_plan(&m, entry) else {
+        return Ok(nothing(r, ""));
     };
-    r.ids = ids.clone();
-    if ids.is_empty() {
-        let tail = match entry {
-            Some(e) => format!(
-                "{} was not set up with `tadpole launchers setup`, so there is nothing to undo. Nothing was changed.",
-                e.display
-            ),
-            None => "No program was set up with `tadpole launchers setup`, so there is nothing to undo. Nothing was changed.".into(),
-        };
-        return Ok(r.finish("nothing_to_do", false, &tail, exit::OK));
-    }
-    let shown_names: Vec<&str> = ids.iter().map(|id| display(id)).collect();
-
-    // The line: taken out only when `launchers setup` added it and nobody left relies on it.
-    let remaining: Vec<&str> = m
-        .launchers
-        .iter()
-        .filter(|(id, _)| !ids.contains(id))
-        .filter(|(_, rec)| {
-            m.path_line
-                .as_ref()
-                .is_some_and(|pl| pl.file == rec.file && pl.line == rec.line)
-        })
-        .map(|(id, _)| display(id))
-        .collect();
-    let removed_rec = &m.launchers[&ids[0]];
-    let line_file = PathBuf::from(&removed_rec.file);
-    let line_shown = home_short(&line_file, &home);
-    r.line = Some((line_shown.clone(), removed_rec.line.clone()));
-    let ours = m.path_line.as_ref().filter(|pl| {
-        pl.by_launchers
-            && ids
-                .iter()
-                .any(|id| m.launchers[id].file == pl.file && m.launchers[id].line == pl.line)
-    });
-    let remove_line = ours.is_some() && remaining.is_empty();
-
+    r.ids = plan.ids.clone();
+    let names = |ids: &[String]| {
+        ids.iter()
+            .map(|id| display(id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let line_shown = home_short(&plan.file, &home);
+    r.line = Some((line_shown.clone(), plan.line.clone()));
     r.step(
         "record",
         Status::WouldDo,
         format!(
             "remove from ~/.tadpole/install.json the record that {} relies on the PATH line",
-            shown_names.join(", ")
+            names(&plan.ids)
         ),
     );
-    if remove_line {
-        let pl = ours.expect("checked");
-        r.step(
-            "path-line",
-            Status::WouldDo,
-            format!(
-                "remove the one line Tadpole added to {line_shown} when it set up a program (only if it is still exactly that line){}",
-                if pl.created { ", and the file itself if it was created for the line and holds nothing else" } else { "" }
-            ),
-        );
-    } else {
-        let why = if !remaining.is_empty() {
-            format!(
-                "it stays because {} other program{} still use{} it: {}",
-                remaining.len(),
-                if remaining.len() == 1 { "" } else { "s" },
-                if remaining.len() == 1 { "s" } else { "" },
-                remaining.join(", ")
-            )
-        } else if m.path_line.as_ref().is_some_and(|pl| {
-            !pl.by_launchers && pl.file == removed_rec.file && pl.line == removed_rec.line
-        }) {
-            "it stays because Tadpole's own setup added it; uninstalling Tadpole removes it".into()
-        } else {
-            "it stays because it was there before Tadpole set this program up".into()
-        };
-        r.step(
-            "path-line",
-            Status::Stays,
-            format!("the PATH line in {line_shown}: {why}"),
-        );
-    }
+    let (status, detail) = undo_line_step(&plan, &line_shown);
+    r.step("path-line", status, detail);
     r.notes.push(
         "What does not change: the programs themselves, their settings, your repositories and your other apps.".into(),
     );
-    if remove_line {
+    if plan.remove_line {
         r.notes.push(
             "After this: a program that is already running keeps the shim on its PATH until it is quit and opened again. That is harmless: Git still works. Set it up again any time with `tadpole launchers setup <name>`."
-        .to_string());
+                .to_string(),
+        );
     }
     if opts.dry_run {
         return Ok(r.finish("would_change", false, "Nothing was changed.", exit::OK));
@@ -747,18 +902,47 @@ pub fn undo(
             )));
         }
         eprintln!("{}", r.text("").trim_end());
-        if !ask(&format!(
-            "Undo the set up of {}? [y/N] ",
-            shown_names.join(", ")
-        ))? {
+        if !ask(&format!("Undo the set up of {}? [y/N] ", names(&plan.ids)))? {
             return Ok(r.finish("declined", false, "Nothing was changed.", exit::OK));
         }
     }
 
+    // Apply, under the lock, from the record as it is now: a `launchers setup` that ran while the
+    // question was open may rely on the line, and its record must not be written over.
+    let _held = match lock(&home) {
+        Ok(h) => h,
+        Err(e) => {
+            return Ok(r.finish(
+                "stopped",
+                false,
+                &format!("Stopped: Tadpole could not take its lock on ~/.tadpole ({e}). Nothing was changed."),
+                exit::FAILURE,
+            ))
+        }
+    };
+    let mut m = match load(&home) {
+        Ok(Some(m)) => m,
+        _ => {
+            return Ok(r.finish(
+                "stopped",
+                false,
+                "Stopped: ~/.tadpole/install.json changed while you were asked. Nothing was changed. Run it again to see the new plan.",
+                exit::FAILURE,
+            ))
+        }
+    };
+    let Some(plan) = undo_plan(&m, entry) else {
+        return Ok(nothing(r, " (any more)"));
+    };
+    r.ids = plan.ids.clone();
+    // The words follow what is done now, which may differ from what was shown.
+    let line_shown = home_short(&plan.file, &home);
+    let (status, detail) = undo_line_step(&plan, &line_shown);
+    r.set("path-line", status, Some(detail));
+
     // The line first: if it cannot be taken out, the record still lists it, so a retry (or
     // `tadpole uninstall`) can.
-    if remove_line {
-        let pl = ours.expect("checked").clone();
+    if let (true, Some(pl)) = (plan.remove_line, plan.ours.clone()) {
         match path_line::remove_line(Path::new(&pl.file), &pl.line, pl.created) {
             Ok(Removal::Removed) => {
                 r.set(
@@ -802,7 +986,7 @@ pub fn undo(
         }
         m.path_line = None;
     }
-    for id in &ids {
+    for id in &plan.ids {
         m.launchers.remove(id);
     }
     if let Err(e) = m.save(&manifest_path(&home)) {
@@ -814,7 +998,7 @@ pub fn undo(
         );
         return Ok(r.finish(
             "stopped",
-            remove_line,
+            plan.remove_line,
             "Stopped. Run the same undo again to finish.",
             exit::FAILURE,
         ));
@@ -822,7 +1006,7 @@ pub fn undo(
     r.set(
         "record",
         Status::Done,
-        Some(format!("removed the record for {}", shown_names.join(", "))),
+        Some(format!("removed the record for {}", names(&plan.ids))),
     );
     Ok(r.finish("done", true, "Undone.", exit::OK))
 }

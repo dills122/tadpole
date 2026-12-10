@@ -792,3 +792,197 @@ fn list_and_verify_show_what_setup_recorded_and_lose_it_after_undo() {
     let out = super::list_with(&fake, None, false).unwrap();
     assert!(row(&out)["wired"].is_null());
 }
+
+// ---- review findings (PR #577): shell choice, interrupted setup, concurrent change ----------
+
+#[test]
+fn a_line_recorded_for_another_shell_is_refused_not_silently_reused() {
+    let home = set_up_home();
+    let fake = orchestrator(claude_desktop(home.path()));
+    setup(&fake, "orchestrator", app_yes()); // zsh: ~/.zprofile
+    let before = install_bytes(home.path());
+    let mut w = wire(&fake);
+    w.shell = Some("fish".into());
+    let out = wire::setup(&w, "claude_desktop", app_yes(), false, &mut no_question).unwrap();
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert!(
+        out.json["reason"].as_str().unwrap().contains("~/.zprofile"),
+        "{}",
+        out.json["reason"]
+    );
+    assert!(out.json["fix"].as_str().unwrap().contains("--shell zsh"));
+    assert!(!home.path().join(".config/fish/config.fish").exists());
+    assert_eq!(install_bytes(home.path()), before);
+}
+
+#[test]
+fn without_a_known_shell_the_recorded_line_is_reused() {
+    let home = set_up_home();
+    let fake = orchestrator(claude_desktop(home.path()));
+    setup(&fake, "orchestrator", app_yes());
+    let mut w = wire(&fake);
+    w.shell = None;
+    let out = wire::setup(&w, "claude_desktop", app_yes(), false, &mut no_question).unwrap();
+    assert_eq!(out.json["outcome"], "done", "{}", out.text);
+    assert_eq!(
+        statuses(&out),
+        pairs(&[("path-line", "already_done"), ("record", "done")])
+    );
+}
+
+#[test]
+fn the_record_is_written_before_the_line_and_put_back_when_the_line_fails() {
+    let home = set_up_home();
+    // A folder where the shell file should be: appending to it fails after the record is saved.
+    fs::create_dir(home.path().join(".zprofile")).unwrap();
+    let fake = claude_desktop(home.path());
+    let before = install_bytes(home.path());
+    crate::durable::take_events();
+    let out = setup(&fake, "claude_desktop", app_yes());
+    let renames: Vec<String> = crate::durable::take_events()
+        .into_iter()
+        .filter(|e| e.starts_with("rename ") && e.ends_with("install.json"))
+        .collect();
+    assert_eq!(out.json["outcome"], "stopped", "{}", out.text);
+    assert_eq!(out.code, exit::FAILURE);
+    assert_eq!(
+        renames.len(),
+        2,
+        "the record first, then the record put back: {renames:?}"
+    );
+    assert_eq!(install_bytes(home.path()), before);
+}
+
+#[test]
+fn a_setup_cut_off_after_its_record_is_settled_by_undo_or_finished_by_a_retry() {
+    // What an interruption between the record and the line leaves behind.
+    let interrupted = || {
+        let home = set_up_home();
+        let zprofile = home.path().join(".zprofile");
+        let mut m = record(home.path());
+        m.path_line = Some(PathLine {
+            file: zprofile.display().to_string(),
+            line: ZSH_LINE.into(),
+            created: true,
+            by_launchers: true,
+        });
+        m.launchers.insert(
+            "claude_desktop".into(),
+            crate::setup::manifest::LauncherRecord {
+                mechanism: "path_line".into(),
+                file: zprofile.display().to_string(),
+                line: ZSH_LINE.into(),
+                set_up_at: "2027-01-15T08:00:00Z".into(),
+                relaunch_required: false,
+            },
+        );
+        m.save(&home.path().join(".tadpole/install.json")).unwrap();
+        home
+    };
+    let home = interrupted();
+    let fake = claude_desktop(home.path());
+    let out = undo(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.json["outcome"], "done", "{}", out.text);
+    let m = record(home.path());
+    assert!(m.launchers.is_empty() && m.path_line.is_none());
+    assert!(!home.path().join(".zprofile").exists());
+
+    let home = interrupted();
+    let fake = claude_desktop(home.path());
+    let out = setup(&fake, "claude_desktop", app_yes());
+    assert_eq!(out.json["outcome"], "done", "{}", out.text);
+    assert_eq!(
+        fs::read_to_string(home.path().join(".zprofile")).unwrap(),
+        format!("{ZSH_LINE}\n")
+    );
+    assert!(record(home.path()).path_line.unwrap().by_launchers);
+}
+
+#[test]
+fn an_undo_confirmed_after_another_program_was_set_up_keeps_the_line_and_its_record() {
+    let home = set_up_home();
+    let fake = orchestrator(claude_desktop(home.path()));
+    setup(&fake, "claude_desktop", app_yes());
+    // The terminal shows "the line goes" and asks; meanwhile Orchestrator is set up elsewhere.
+    let out = wire::undo(
+        &wire(&fake),
+        "claude_desktop",
+        WireOptions::default(),
+        true,
+        &mut |_| {
+            let other = setup(&fake, "orchestrator", app_yes());
+            assert_eq!(other.json["outcome"], "done");
+            Ok(true)
+        },
+    )
+    .unwrap();
+    assert_eq!(out.json["outcome"], "done", "{}", out.text);
+    assert_eq!(
+        statuses(&out),
+        pairs(&[("record", "done"), ("path-line", "stays")])
+    );
+    assert!(
+        out.text
+            .contains("1 other program still uses it: Orchestrator"),
+        "{}",
+        out.text
+    );
+    assert_eq!(
+        fs::read_to_string(home.path().join(".zprofile")).unwrap(),
+        format!("{ZSH_LINE}\n")
+    );
+    let m = record(home.path());
+    assert!(m.launchers.contains_key("orchestrator"), "not written over");
+    assert!(!m.launchers.contains_key("claude_desktop"));
+    assert!(m.path_line.is_some());
+}
+
+#[test]
+fn a_setup_confirmed_after_another_added_the_line_records_without_a_second_line() {
+    let home = set_up_home();
+    let fake = orchestrator(claude_desktop(home.path()));
+    let out = wire::setup(
+        &wire(&fake),
+        "claude_desktop",
+        WireOptions::default(),
+        true,
+        &mut |_| {
+            assert_eq!(
+                setup(&fake, "orchestrator", app_yes()).json["outcome"],
+                "done"
+            );
+            Ok(true)
+        },
+    )
+    .unwrap();
+    assert_eq!(out.json["outcome"], "done", "{}", out.text);
+    assert_eq!(
+        fs::read_to_string(home.path().join(".zprofile")).unwrap(),
+        format!("{ZSH_LINE}\n"),
+        "one line"
+    );
+    let m = record(home.path());
+    assert!(m.launchers.contains_key("orchestrator") && m.launchers.contains_key("claude_desktop"));
+}
+
+#[test]
+fn a_setup_whose_existing_line_vanished_while_asking_adds_nothing() {
+    let home = set_up_home();
+    let zprofile = home.path().join(".zprofile");
+    fs::write(&zprofile, format!("{ZSH_LINE}\n")).unwrap();
+    let fake = claude_desktop(home.path());
+    let out = wire::setup(
+        &wire(&fake),
+        "claude_desktop",
+        WireOptions::default(),
+        true,
+        &mut |_| {
+            fs::write(&zprofile, "# mine\n").unwrap();
+            Ok(true)
+        },
+    )
+    .unwrap();
+    assert_eq!(out.json["outcome"], "stopped", "{}", out.text);
+    assert_eq!(fs::read_to_string(&zprofile).unwrap(), "# mine\n");
+    assert!(record(home.path()).launchers.is_empty());
+}
