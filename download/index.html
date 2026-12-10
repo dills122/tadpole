@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download Tadpole</title>
+<meta name="description" content="Download the Tadpole alpha from GitHub Releases and check it before you open it.">
+<link rel="icon" href="/assets/logo-light.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site">
+<div class="wrap">
+<a class="brand" href="/"><picture><source media="(prefers-color-scheme: dark)" srcset="/assets/logo-dark.svg"><img src="/assets/logo-light.svg" alt="" width="32" height="32"></picture> Tadpole</a>
+<nav aria-label="Main"><ul>
+<li><a href="/">About</a></li>
+<li><a href="/download/" aria-current="page">Download</a></li>
+<li><a href="/trust/">Trust and privacy</a></li>
+<li><a href="https://github.com/dills122/tadpole">GitHub</a></li>
+</ul></nav>
+</div>
+</header>
+<main id="main" class="wrap">
+
+<h1>Download Tadpole</h1>
+<p class="note"><strong>Early alpha.</strong> macOS 14 or later, Apple silicon (M1 or newer), home folder on APFS. Releases are marked <em>Pre-release</em> on GitHub because every release is an alpha for now.</p>
+<p><a class="button" href="https://github.com/dills122/tadpole/releases">Open the releases on GitHub</a></p>
+<p>The newest release is at the top. Download <code>Tadpole-&lt;version&gt;.dmg</code> and <code>SHA256SUMS</code> from its <em>Assets</em> list. The files are hosted by GitHub, not by this site.</p>
+
+<h2>Check the download before you open it</h2>
+<p>Put both files in one folder and run these in Terminal:</p>
+<pre><code>shasum -a 256 -c SHA256SUMS
+xcrun stapler validate Tadpole-&lt;version&gt;.dmg</code></pre>
+<ol>
+<li>The first line should print <code>Tadpole-&lt;version&gt;.dmg: OK</code>. That says the file you have is the file that was published.</li>
+<li>The second checks Apple's notarization ticket attached to the image.</li>
+<li>Open the image and drag Tadpole to <code>Applications</code>. Then check the app: <code>spctl --assess --type execute --verbose=4 /Applications/Tadpole.app</code> should say <code>accepted</code>.</li>
+</ol>
+<p>These commands are the ones in the project's <a href="https://github.com/dills122/tadpole/blob/main/docs/trust.md">trust page</a>; the project says they will be re-run on the first public alpha. These checks tell you the file is intact and that Apple's automated scan found no known malicious content. They do not say a person reviewed the code. <a href="/trust/">More on what each check means and what is not proven.</a></p>
+
+<h2>Then set it up</h2>
+<p>Run <code>/Applications/Tadpole.app/Contents/Helpers/tadpole setup</code> in a terminal. It asks before it changes anything and never uses <code>sudo</code>. The <a href="https://github.com/dills122/tadpole/blob/main/docs/install.md">install guide</a> has every question, how to check it works, how to update and how to remove it.</p>
+
+<h2>Other ways</h2>
+<ul>
+<li><strong>Build from source:</strong> see the <a href="https://github.com/dills122/tadpole#quick-start">quick start</a>. If you would rather not trust a download, this is the way.</li>
+<li><strong>Updates:</strong> for now, download the new release the same way. An optional in-app update check is planned and will be off until you turn it on (see <a href="/trust/">trust and privacy</a>).</li>
+</ul>
+
+</main>
+<footer class="site">
+<div class="wrap">
+<p>Made by <strong>Shrimpworks</strong>. Maker: <span class="placeholder">[PLACEHOLDER: maker name, the owner supplies it later]</span></p>
+<p>Open source under the <a href="https://github.com/dills122/tadpole/blob/main/LICENSE">Apache License 2.0</a>. The Tadpole name and logo are not under that license. This site uses no cookies, no scripts and no analytics.</p>
+</div>
+</footer>
+</body>
+</html>
