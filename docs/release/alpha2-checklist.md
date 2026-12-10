@@ -10,7 +10,7 @@ Labels as in the [swarm charter](../swarm-charter.md): [measured] was run on 202
 
 | Fact | State | How it was seen |
 |---|---|---|
-| The update public key, `scripts/sparkle-public-key.txt` | **still the placeholder.** A release is refused until a real key is committed | [measured] `release-local.sh --dry-run` printed "There is no update key yet" |
+| The update public key, `scripts/sparkle-public-key.txt` | **the real key, committed by this change** (it was the placeholder until then; a release is refused while it is the placeholder) | [measured 2026-12-10] the 44-character line matches the copy `scripts/sparkle-keygen.sh --write` wrote in the owner's release folder; `sparkle_key_is_real` accepts it. [unverified] against the keychain: the owner read the key off their own keychain |
 | The update site `https://tadpole.shrimpworks.dev/` | **does not answer yet** (no DNS record, so no Cloudflare Pages custom domain) | [measured] `dig +short tadpole.shrimpworks.dev` printed nothing and `curl` exit code 6 |
 | The `site` branch on GitHub | exists, holds the static pages and an **empty placeholder** `appcast.xml` | [measured] `git ls-tree origin/site` |
 | The version in the repository | `0.0.0` on purpose: the tag is the version, set at build time and put back | [measured] `scripts/set-version.sh --print` and `--check` |
@@ -36,14 +36,19 @@ That is 4 files and 9 places; it printed `set version 0.1.0-alpha.2 in 9 places`
 
 These need your Mac and your keychain once. Estimated time for all of section 2: about 45 to 90 minutes the first time, mostly waiting for Cloudflare and finding Apple values [unverified: never timed].
 
-- [ ] **2.1 Make the update key** (Part 11, steps 1 to 3 of the [signing checklist](owner-signing-checklist.md#11-updates-the-update-key-and-the-cloudflare-site)):
+- [x] **2.1 Make the update key** (Part 11, steps 1 to 3 of the [signing checklist](owner-signing-checklist.md#11-updates-the-update-key-and-the-cloudflare-site)). **Done by the owner on 2026-12-10**: the key is in your login keychain and its public half (44 characters, ending in `=`, starting `m9CIT9J4`) is committed in `scripts/sparkle-public-key.txt` by this change (2.2). Nothing to run again. If you ever need to see the public key again, it is safe to repeat the command: it finds the key already in your keychain, makes no new one and prints only the public half. In the terminal, first go to the folder you release from:
 
   ```sh
-  cd app && swift package resolve && cd ..
-  bash scripts/sparkle-keygen.sh --write
+  cd /Users/dsteele/tadpole-release
   ```
 
-  macOS asks whether `generate_keys` may use your keychain: click **Allow**. It prints only the public key and writes it to `scripts/sparkle-public-key.txt`. **Back up the private key offline now**, the way the script's last lines say, and delete the backup file from the Desktop. If it is ever lost, every installed alpha.2 needs a manual download for the next version.
+  then:
+
+  ```sh
+  bash scripts/sparkle-keygen.sh
+  ```
+
+  **The backup is not step 2.1 and is not done by hand.** Do not export the private key to the Desktop, and do not copy it anywhere yourself. The backup to your two disks is done by one script, in step 2.6 below, which exports the key to a private temporary folder, copies it to each disk, and deletes its temporary copy. If the key is ever lost, every installed alpha.2 needs a manual download for the next version.
 - [ ] **2.2 Commit that one file to `main`** through a pull request (the file holds the public key and nothing secret). Check it is real: `bash -c '. scripts/lib-sparkle.sh && sparkle_key_is_real "$(sparkle_public_key .)" && echo real'` prints `real`. CI on `main` must stay green. The Release workflow refuses a tag while the file holds the placeholder.
 - [ ] **2.3 Put the update site online** (Part 11, step 4; the click-by-click list is in the README of the `site` branch). In short: Cloudflare, Workers & Pages, create a Pages project from `dills122/tadpole`, production branch `site`, empty build command, output directory `/`, **preview branches: None**, custom domain `tadpole.shrimpworks.dev`. Then check, from any shell:
 
@@ -62,14 +67,28 @@ These need your Mac and your keychain once. Estimated time for all of section 2:
   ```
 
   It asks for the Key ID, the Issuer ID, the `.p8` path, the `.p12` path and the `.p12` password (hidden). Then delete the `.p8` and `.p12` from the Desktop. (`scripts/set-p8.sh` and `scripts/set-p12.sh` do two secrets each.) Check: `gh api repos/dills122/tadpole/environments/release/secrets --jq '.secrets[].name'` lists six names. About 10 to 20 minutes.
-- [ ] **2.6 Back up the update key offline and load it as the secret** (owner decision: the key may be a GitHub secret; you keep the backup). **Do this before you tag**: without the secret alpha.2 is signed and notarized but gets no update feed entry, and a re-run would make a different image. Plug in two separate backup disks, then (the check first):
+- [ ] **2.6 Back up the update key offline and load it as the secret** (owner decision: the key may be a GitHub secret; you keep the backup). **Do this before you tag**: without the secret alpha.2 is signed and notarized but gets no update feed entry, and a re-run would make a different image. You need two separate backup disks, kept in two different places. Do it in this order:
 
-  ```sh
-  bash scripts/set-sparkle-key.sh --dry-run --backup-to /Volumes/<disk 1> --backup-to /Volumes/<disk 2>
-  bash scripts/set-sparkle-key.sh --backup-to /Volumes/<disk 1> --backup-to /Volumes/<disk 2>
-  ```
+  1. Plug in the first disk. Its name is the one Finder shows in the sidebar (it appears under `/Volumes`). In the commands below the example name is `TadpoleBackup1`: replace it with your disk's name.
+  2. In the terminal, go to the folder you release from:
 
-  It exports the key into a private temporary folder, copies it to both disks (and compares the copies), refuses a key that is not the one committed in 2.2, sets `SPARKLE_ED25519_PRIVATE_KEY` and deletes its temporary file. Then, by hand: unplug both disks and put them in two different places; write down (not on the disks) the file name, where each disk is and the first eight characters of the public key. Nothing in iCloud, Dropbox or Git. About 5 minutes. Details: [release guide, The update key](../release.md#the-update-key-made-once-kept-offline-loaded-once). (Step 2.1 above already makes the key in your keychain; you need not run Sparkle's export by hand, and the old advice to export to the Desktop is superseded.)
+     ```sh
+     cd /Users/dsteele/tadpole-release
+     ```
+
+  3. The check first (it changes nothing). One `--backup-to` per disk. With one disk plugged in:
+
+     ```sh
+     bash scripts/set-sparkle-key.sh --dry-run --backup-to /Volumes/TadpoleBackup1
+     ```
+
+  4. The real run, with both disks plugged in (the second example name is `TadpoleBackup2`: replace it with your second disk's name):
+
+     ```sh
+     bash scripts/set-sparkle-key.sh --backup-to /Volumes/TadpoleBackup1 --backup-to /Volumes/TadpoleBackup2
+     ```
+
+  It exports the key into a private temporary folder, copies it to both disks (and compares the copies), refuses a key that is not the one committed in 2.2, sets `SPARKLE_ED25519_PRIVATE_KEY` and deletes its temporary file. Then, by hand: unplug both disks and put them in two different places; write down (not on the disks) the file name, where each disk is and the first eight characters of the public key (`m9CIT9J4`). Nothing in iCloud, Dropbox or Git. About 5 minutes. Details: [release guide, The update key](../release.md#the-update-key-made-once-kept-offline-loaded-once). The old advice to export the key by hand to the Desktop is gone: use only this script.
 - [ ] **2.7 Read the notes once more** and re-check the known-issue list against the tracker (`gh issue list --label safety --state open`): [release notes](../release-notes/0.1.0-alpha.2.md). **This file is what the workflow puts on the draft**, as it is, so fix the text in a pull request now, before you tag.
 
 ## 3. Release day: tag and approve (two clicks and a tag name)

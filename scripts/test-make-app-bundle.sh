@@ -50,6 +50,10 @@ fake_framework "$D/bin" "$STUB"
 # A made-up PUBLIC key (32 bytes in base64), supplied through a file, so the release path can be tested without the owner's key.
 GOODKEY="$(fake_public_key)"
 KEYFILE="$D/sparkle-public-key.txt"; printf '# test key\n%s\n' "$GOODKEY" > "$KEYFILE"
+# A key file with comments only, as the repository's file was before the owner made the key: the "no key yet" cases read this,
+# never the committed file, so they keep working now that scripts/sparkle-public-key.txt holds the real key.
+NOKEYFILE="$D/sparkle-no-key.txt"; printf '# no key line yet\n' > "$NOKEYFILE"
+export TADPOLE_SPARKLE_KEY_FILE="$NOKEYFILE"   # the default for every build below; the release cases name $KEYFILE
 
 OUT="$D/out"
 LOG="$D/make.log"

@@ -76,7 +76,8 @@ fi
 echo
 echo "NEXT, ONCE (this script did not touch the private key):"
 echo "  1. Commit scripts/sparkle-public-key.txt (a normal pull request; it holds only the public line above)."
-echo "  2. Plug in your backup disk(s), then:  bash scripts/set-sparkle-key.sh --backup-to /Volumes/<disk 1> --backup-to /Volumes/<disk 2>"
+echo "  2. Plug in your backup disk(s) and use each name Finder shows. Example (replace TadpoleBackup1 and TadpoleBackup2 with your disks), one --backup-to per disk:"
+echo "     bash scripts/set-sparkle-key.sh --backup-to /Volumes/TadpoleBackup1 --backup-to /Volumes/TadpoleBackup2"
 echo "     It backs the key up to those disks, loads it into the GitHub secret, and deletes its temporary copy."
 echo "     Two separate disks, kept in two places, nothing in iCloud, Dropbox or Git: docs/release.md, 'The update key'."
 echo
