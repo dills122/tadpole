@@ -61,6 +61,29 @@ final class SpaceTableTests: XCTestCase {
         for t in [none.privateText, none.sharedText, none.reclaimableText] { XCTAssertFalse(t.contains("0 B"), t) }
     }
 
+    /// #604: Tadpole never removes the main checkout, so "about 0 B" reclaimable read as a measured estimate when
+    /// it is really "not removable".
+    func testTheMainCheckoutSaysNotRemovableInsteadOfAboutZeroBytes() throws {
+        let ws = try worktrees(space: space(310_000_000, reclaim: 0))
+        let main = try XCTUnwrap(ws.first { $0.kind == .main })
+        let linked = try XCTUnwrap(ws.first { $0.kind == .linked })
+        let p = SpacePresentation.make(worktrees: [main, linked], scans: [:])
+        let mainRow = try XCTUnwrap(p.sections.first { $0.id == main.id })
+        XCTAssertEqual(mainRow.reclaimableText, "Not removable")
+        XCTAssertFalse(mainRow.reclaimableText.contains("0 B"))
+        XCTAssertEqual(mainRow.privateText, "310.0 MB", "the main checkout's own size is still a measured number")
+        XCTAssertEqual(try XCTUnwrap(p.sections.first { $0.id == linked.id }).reclaimableText, "about 0 B",
+                       "a linked worktree keeps the service's estimate, even when it is zero")
+        XCTAssertEqual(SpacePresentation.notRemovableWords, "Not removable")
+    }
+
+    func testAnUnmeasuredMainCheckoutStillSaysNothingInTheReclaimableColumn() throws {
+        let ws = try worktrees(space: unmeasured)
+        let main = try XCTUnwrap(ws.first { $0.kind == .main })
+        let row = try XCTUnwrap(SpacePresentation.make(worktrees: [main], scans: [:]).sections.first)
+        XCTAssertEqual(row.reclaimableText, "", "not measured stays in words in the private column")
+    }
+
     // MARK: Scan
 
     func testIgnoredFoldersColumnSaysNotScannedThenNamesTheLargestFolder() throws {

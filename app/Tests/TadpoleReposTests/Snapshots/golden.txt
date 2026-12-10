@@ -2,8 +2,8 @@ attention items: 2
 VOLUME / | 182.4 GB free
   REPO acme-web | enabled | attention
     path /Users/dev/code/acme-web
-    5 worktrees, 2 managed
-    coverage: 1 pending, 1 missed, 1 unmanaged
+    5 worktrees, 2 covered
+    coverage: 1 checking, 1 not covered, 1 outside Tadpole
     cleanup: 1 ready to remove, 1 needs review
 VOLUME /Volumes/Work | offline | attention
   REPO renderer | paused | volume offline | attention

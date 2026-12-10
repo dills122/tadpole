@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import XCTest
 import TadpoleClient
+import TadpoleUI
 @testable import TadpoleApp
 @testable import TadpoleRepos
 @testable import TadpoleEnroll
@@ -115,7 +116,7 @@ final class MenuBarDialogsWiringTests: XCTestCase {
     }
 
     /// A long review (golden coverage: three launchers, delegations, missed text, two
-    /// alternatives) must scroll inside the sheet's bounded area, not grow the sheet past 600 pt.
+    /// alternatives) must scroll inside the sheet's bounded area, not grow the sheet past the cap (500 pt, issue #603).
     func testALongReviewIsHeightBoundedAndScrollsInTheSheet() async throws {
         let daemon = try TestDaemon()
         let model = try await started(daemon)
@@ -128,8 +129,9 @@ final class MenuBarDialogsWiringTests: XCTestCase {
         let sheet = ImageRenderer(content: RepoDialogView(model: model.repoDialog))
         sheet.scale = 1
         let sheetHeight = try XCTUnwrap(sheet.cgImage).height
-        XCTAssertLessThanOrEqual(sheetHeight, 600 + 2)
-        XCTAssertGreaterThan(sheetHeight, 560, "a long review fills the sheet to its bound, then scrolls")
+        let cap = Int(UISheet<EmptyView>.maxHeight)
+        XCTAssertLessThanOrEqual(sheetHeight, cap + 2)
+        XCTAssertGreaterThan(sheetHeight, cap - 40, "a long review fills the sheet to its bound, then scrolls")
         model.repoDialog.cancel()
         await model.stop()
         daemon.stop()

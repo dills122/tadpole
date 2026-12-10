@@ -68,7 +68,7 @@ struct LauncherRow: View {
                 Image(systemName: line.isCovered ? "checkmark.circle" : "questionmark.circle")
                     .foregroundStyle(line.isCovered ? .green : .orange)
                     .frame(width: UIShape.iconColumn).accessibilityHidden(true)
-                Text(line.launcher).font(UIType.font(.body).weight(.medium))
+                Text(line.name).font(UIType.font(.body).weight(.medium))
                 Text(line.label).font(UIType.font(.body)).foregroundStyle(UITextColor.content)
             }
             Text(line.detail).uiExplanation().padding(.leading, UIShape.iconColumn + UISpacing.betweenRows)

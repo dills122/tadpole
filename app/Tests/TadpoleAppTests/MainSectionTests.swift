@@ -1,5 +1,7 @@
 import XCTest
 import TadpoleClient
+import SwiftUI
+import TadpoleUI
 @testable import TadpoleApp
 
 /// The sidebar's contents and the shortcuts of docs/design/app-ui.md 4.5 and 4.8.
@@ -10,6 +12,12 @@ final class MainSectionTests: XCTestCase {
             ["Overview", "Worktrees", "Space", "Cleanup", "Attention", "Launchers", "Settings"])
         XCTAssertEqual(MainSection.sidebar, MainSection.allCases)
         XCTAssertEqual(Set(MainSection.sidebar.map(\.rawValue)).count, 7, "no duplicates")
+    }
+
+    /// Issue #603: the Pause and Remove from Tadpole sheets laid out 592 pt tall, taller than the 540 pt smallest window, so
+    /// their buttons could hang below it. A sheet is now capped at the smallest window's height less a 40 pt margin.
+    func testNoSheetIsTallerThanTheSmallestWindowLeavesRoomFor() {
+        XCTAssertLessThanOrEqual(UISheet<EmptyView>.maxHeight + 40, MainWindowMetrics.minHeight)
     }
 
     func testEverySectionHasASymbolAndAnAccessibilityLabel() {

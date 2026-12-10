@@ -185,8 +185,9 @@ public struct WorktreesTable: View {
                     ) { table.toggle(chip) }
                 }
                 if table.isFiltering {
+                    // A bordered button with primary words: accent-coloured link text measured 4.02:1 in light (issue #600).
                     Button("Clear filters") { table.clearFilters() }
-                        .buttonStyle(.link).font(UIType.font(.callout)).uiPointer()
+                        .buttonStyle(.bordered).controlSize(.small).uiPointer()
                 }
                 Spacer(minLength: 0)
             }
@@ -195,7 +196,21 @@ public struct WorktreesTable: View {
 
     // MARK: The table
 
+    /// Below this width the Branch column is left out (issue #602): the columns' ideal widths and the 17 pt the system keeps
+    /// between columns add up to about 740 pt, and at the smallest window (860 pt) the pane is 600, so State and Coverage
+    /// were past the right edge. The branch is still in the inspector and the Worktree cell's hover text.
+    static let fullColumnsMinWidth: CGFloat = 720
+
+    static func showsBranchColumn(paneWidth: CGFloat) -> Bool { paneWidth >= fullColumnsMinWidth }
+
     private var tableView: some View {
+        GeometryReader { proxy in
+            tableContent(showsBranch: Self.showsBranchColumn(paneWidth: proxy.size.width))
+                .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+    }
+
+    private func tableContent(showsBranch: Bool) -> some View {
         let rows = table.visible
         return Group {
             if rows.isEmpty {
@@ -206,28 +221,27 @@ public struct WorktreesTable: View {
                     }
                 }
             } else {
-                Table(rows, selection: selection, sortOrder: sortOrder) {
-                    TableColumn("Worktree", sortUsing: WorktreeComparator(column: .path)) { WorktreeCell(row: $0) }
-                        .width(min: 130, ideal: 140)
-                    TableColumn("Branch", sortUsing: WorktreeComparator(column: .branch)) { BranchCell(row: $0) }
-                        .width(min: 110, ideal: 130)
-                    TableColumn("Size", sortUsing: WorktreeComparator(column: .space)) { row in
-                        SpaceCell(space: row.space).dimmed(row)
+                // Two tables, not one with a conditional column: `if` in a column builder needs macOS 14.4 and the app
+                // supports 14.0.
+                Group {
+                    if showsBranch {
+                        Table(rows, selection: selection, sortOrder: sortOrder) {
+                            worktreeColumn(compact: false)
+                            branchColumn
+                            sizeColumn(compact: false)
+                            lastActiveColumn(compact: false)
+                            stateColumn(compact: false)
+                            coverageColumn(compact: false)
+                        }
+                    } else {
+                        Table(rows, selection: selection, sortOrder: sortOrder) {
+                            worktreeColumn(compact: true)
+                            sizeColumn(compact: true)
+                            lastActiveColumn(compact: true)
+                            stateColumn(compact: true)
+                            coverageColumn(compact: true)
+                        }
                     }
-                    .width(min: 72, ideal: 76)
-                    TableColumn("Last active", sortUsing: WorktreeComparator(column: .lastActive)) { row in
-                        LastActiveCell(activity: row.activity, now: now, current: loadError == nil).dimmed(row)
-                    }
-                    .width(min: 100, ideal: 104)
-                    TableColumn("State", sortUsing: WorktreeComparator(column: .changes)) { row in
-                        StatusView(StatusMapping.localChanges(row.changes)).dimmed(row)
-                    }
-                    .width(min: 120, ideal: 126)
-                    TableColumn("Coverage", sortUsing: WorktreeComparator(column: .coverage)) { row in
-                        StatusView(StatusMapping.coverage(row.coverage.state, kind: row.kind, pendingReason: row.coverage.reason))
-                            .dimmed(row)
-                    }
-                    .width(min: 116, ideal: 122)
                 }
                 .contextMenu(forSelectionType: String.self) { ids in
                     if let id = ids.first, let row = table.rows.first(where: { $0.id == id }) {
@@ -238,6 +252,47 @@ public struct WorktreesTable: View {
                 .accessibilityLabel("Worktrees")
             }
         }
+    }
+
+    // MARK: Columns
+
+    private func worktreeColumn(compact: Bool) -> some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
+        TableColumn("Worktree", sortUsing: WorktreeComparator(column: .path)) { WorktreeCell(row: $0) }
+            .width(min: 108, ideal: compact ? 108 : 130)
+    }
+
+    private var branchColumn: some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
+        TableColumn("Branch", sortUsing: WorktreeComparator(column: .branch)) { BranchCell(row: $0) }
+            .width(min: 100, ideal: 120)
+    }
+
+    private func sizeColumn(compact: Bool) -> some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
+        TableColumn("Size", sortUsing: WorktreeComparator(column: .space)) { row in
+            SpaceCell(space: row.space).dimmed(row)
+        }
+        .width(min: 84, ideal: 84)
+    }
+
+    private func lastActiveColumn(compact: Bool) -> some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
+        TableColumn("Last active", sortUsing: WorktreeComparator(column: .lastActive)) { row in
+            LastActiveCell(activity: row.activity, now: now, current: loadError == nil).dimmed(row)
+        }
+        .width(min: 90, ideal: compact ? 90 : 96)
+    }
+
+    private func stateColumn(compact: Bool) -> some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
+        TableColumn("State", sortUsing: WorktreeComparator(column: .changes)) { row in
+            StatusView(StatusMapping.localChanges(row.changes)).dimmed(row)
+        }
+        .width(min: 104, ideal: compact ? 104 : 108)
+    }
+
+    private func coverageColumn(compact: Bool) -> some TableColumnContent<WorktreeTableRow, WorktreeComparator> {
+        TableColumn("Coverage", sortUsing: WorktreeComparator(column: .coverage)) { row in
+            StatusView(StatusMapping.coverage(row.coverage.state, kind: row.kind, pendingReason: row.coverage.reason))
+                .dimmed(row)
+        }
+        .width(min: 108, ideal: compact ? 108 : 112)
     }
 
     private var footer: some View {
@@ -277,7 +332,8 @@ struct WorktreeCell: View {
         }
         .padding(.vertical, UISpacing.scale[0] / 2)
         .dimmed(row)
-        .help(row.path)
+        // The branch too: the Branch column gives way in a narrow window (issue #602).
+        .help(row.branchText.map { "\(row.path)\nBranch: \($0)" } ?? row.path)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(row.spokenName)
         .accessibilityValue(row.shortPath)

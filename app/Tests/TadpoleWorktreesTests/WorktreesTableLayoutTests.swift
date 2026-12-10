@@ -59,6 +59,30 @@ final class WorktreesTableLayoutTests: XCTestCase {
                                  "columns \(tableView.frame.width) pt wider than the pane \(scroll.contentView.bounds.width)")
     }
 
+    /// Issue #602: at the smallest window (860 pt) the State and Coverage columns were past the right edge. 860 pt,
+    /// less the sidebar's 210, the 20 pt insets either side and the divider, leaves 600 pt for the table.
+    func testTheDefaultColumnsFitTheSmallestWindowsContentWithoutAScrollSideways() throws {
+        let h = host(state(try golden().map { WorktreeTableRow.make($0) }), width: 600 + 40)
+        let tableView = try XCTUnwrap(all(NSTableView.self, in: h).first)
+        let scroll = try XCTUnwrap(tableView.enclosingScrollView)
+        XCTAssertEqual(tableView.tableColumns.map(\.title), ["Worktree", "Size", "Last active", "State", "Coverage"],
+                       "the Branch column gives way, State and Coverage stay (issue #602)")
+        XCTAssertLessThanOrEqual(tableView.frame.width, scroll.contentView.bounds.width + 1,
+                                 "columns \(tableView.frame.width) pt wider than the pane \(scroll.contentView.bounds.width): "
+                                 + tableView.tableColumns.map { "\($0.title) \($0.width) (min \($0.minWidth))" }.joined(separator: ", ")
+                                 + ", spacing \(tableView.intercellSpacing.width)")
+        for column in tableView.tableColumns {
+            XCTAssertGreaterThanOrEqual(column.width, column.minWidth, column.title)
+        }
+    }
+
+    func testTheBranchColumnIsKeptFromTheDefaultWindowDownToTheWidthItsColumnsNeed() {
+        XCTAssertTrue(WorktreesTable.showsBranchColumn(paneWidth: 840), "default window")
+        XCTAssertTrue(WorktreesTable.showsBranchColumn(paneWidth: WorktreesTable.fullColumnsMinWidth))
+        XCTAssertFalse(WorktreesTable.showsBranchColumn(paneWidth: WorktreesTable.fullColumnsMinWidth - 1))
+        XCTAssertFalse(WorktreesTable.showsBranchColumn(paneWidth: 600), "smallest window")
+    }
+
     func testTheTableIsOneScrollAreaOfItsOwnAndItsHeaderNamesEveryColumn() throws {
         let h = host(state(try golden().map { WorktreeTableRow.make($0) }), width: 880)
         let tableView = try XCTUnwrap(all(NSTableView.self, in: h).first)

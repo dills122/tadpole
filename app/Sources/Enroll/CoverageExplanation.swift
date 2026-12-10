@@ -11,7 +11,11 @@ import TadpoleClient
 public struct CoverageExplanation: Equatable, Sendable {
     public struct LauncherLine: Equatable, Sendable, Identifiable {
         public var id: String { launcher }
+        /// The service's id ("claude_cli"): the identity of the row.
         public let launcher: String
+        /// What the screen says: the name the Set up rows use ("Claude Code (terminal)"), or the id for a program this
+        /// app has no name for (`LauncherNames`).
+        public var name: String { LauncherNames.name(for: launcher) }
         public let state: CoverageState
         /// One short label: "Seen using Tadpole", "Not seen in 7 days", ...
         public let label: String

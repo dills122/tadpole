@@ -30,10 +30,11 @@ public struct ReposPresentation: Equatable, Sendable {
         public let availability: Availability
         /// Set when the repo is not plainly available: "moved", "volume offline".
         public let availabilityNote: String?
-        /// "5 worktrees, 2 managed".
+        /// "5 worktrees, 2 covered".
         public let worktreesText: String
         public let worktreeCount: Int
-        /// Non-zero pending, missed, unmanaged and unknown counts, for example "1 missed".
+        /// Non-zero pending, missed, unmanaged and unknown counts in the words of the table and its filter chips
+        /// (design 4.4, issue #601): "1 checking", "1 not covered", "1 outside Tadpole", "1 unknown".
         public let coverageChips: [String]
         /// Non-zero cleanup counts, for example "1 ready to remove".
         public let cleanupChips: [String]
@@ -90,8 +91,8 @@ public struct ReposPresentation: Equatable, Sendable {
     private static func row(_ r: Repo, hasAttention: Bool) -> RepoRow {
         let c = r.counts
         var worktrees = plural(c.worktrees, "worktree")
-        if c.worktrees > 0 { worktrees += ", \(c.managed) managed" }
-        let coverage = [("pending", c.pending), ("missed", c.missed), ("unmanaged", c.unmanaged), ("unknown", c.unknown)]
+        if c.worktrees > 0 { worktrees += ", \(c.managed) covered" }
+        let coverage = [("checking", c.pending), ("not covered", c.missed), ("outside Tadpole", c.unmanaged), ("unknown", c.unknown)]
             .filter { $0.1 > 0 }.map { "\($0.1) \($0.0)" }
         let cleanup = [("ready to remove", c.readyToRemove), ("needs review", c.needsReview)]
             .filter { $0.1 > 0 }.map { "\($0.1) \($0.0)" }

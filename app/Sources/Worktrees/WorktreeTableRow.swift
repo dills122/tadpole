@@ -94,8 +94,10 @@ public struct WorktreeTableRow: Equatable, Identifiable, Sendable {
     public let activity: Activity
     public let lastActive: Date?
     public let space: SpaceDisplay
-    /// The words and details the inspector shows (`WorktreesPresentation.Detail`, unchanged).
+    /// The service's own words (`WorktreesPresentation.Detail`, unchanged): the inspector keeps them behind its Details line.
     public let details: [WorktreesPresentation.Detail]
+    /// What the inspector shows first: the same facts in the words of the table and its chips (issue #598).
+    public let inspectorLines: [WorktreesPresentation.Detail]
 
     /// The Branch column: the branch, or "detached 4f2a91c".
     public var branchText: String? { branch ?? detachedNote }
@@ -146,7 +148,8 @@ public struct WorktreeTableRow: Equatable, Identifiable, Sendable {
             head: w.head, shortHead: short, kind: w.kind, protections: w.protections, presence: w.presence,
             coverage: w.coverage, changes: w.localChanges.state, cleanup: w.cleanup.group, merge: w.merge,
             activity: w.activity, lastActive: Self.date(w.activity.lastObserved), space: .make(w.space, gaveUp: measuringGivenUp),
-            details: presentation.details)
+            details: presentation.details,
+            inspectorLines: InspectorWords.lines(w, raw: presentation.details))
     }
 
     /// `/Users/me/repos/x` as `~/repos/x`.

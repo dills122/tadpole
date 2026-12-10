@@ -80,8 +80,10 @@ public struct UISheet<Content: View>: View {
     private let perform: (String) -> Void
     private let content: Content
 
-    /// The most a sheet is tall (4.2). The content gets what is left under the title and the buttons.
-    public static var maxHeight: CGFloat { 600 }
+    /// The most a sheet is tall (4.2). The content gets what is left under the title and the buttons. 500 is the
+    /// main window's smallest height (540) less a 40 pt margin, so the buttons are never below the window's edge
+    /// (issue #603); it was 600.
+    public static var maxHeight: CGFloat { 500 }
     /// Title row and footer row with their padding, measured by `UISheetLayoutTests`.
     public static var chromeHeight: CGFloat { 117 }
 
@@ -143,10 +145,21 @@ struct SheetFooter: View {
     }
 
     @ViewBuilder private func button(_ spec: SheetButtonSpec) -> some View {
-        let base = Button(spec.title) { perform(spec.id) }
-            .disabled(!spec.isEnabled)
-            .help(spec.help ?? "")
-            .accessibilityLabel(spec.accessibilityLabel ?? spec.title)
+        let base = Button { perform(spec.id) } label: {
+            if spec.kind == .destructive {
+                // The red is a symbol, the words are primary: red words measured 3.57:1 on white in light, under the 4.5:1
+                // floor (design 4.9, issue #600). The words still say what it deletes; colour is not the only cue.
+                HStack(spacing: UISpacing.scale[0]) {
+                    Image(systemName: "trash").foregroundStyle(spec.isEnabled ? Color.red : Color.gray).accessibilityHidden(true)
+                    Text(spec.title)
+                }
+            } else {
+                Text(spec.title)
+            }
+        }
+        .disabled(!spec.isEnabled)
+        .help(spec.help ?? "")
+        .accessibilityLabel(spec.accessibilityLabel ?? spec.title)
         switch spec.kind {
         case .cancel:
             base.keyboardShortcut(.cancelAction)
@@ -159,8 +172,8 @@ struct SheetFooter: View {
         case .secondary:
             base.buttonStyle(.bordered)
         case .destructive:
-            // Red, and never the Return key: a deleting button is pressed on purpose.
-            base.buttonStyle(.bordered).tint(.red).foregroundStyle(spec.isEnabled ? Color.red : Color.secondary)
+            // Never the Return key: a deleting button is pressed on purpose.
+            base.buttonStyle(.bordered)
         }
     }
 }

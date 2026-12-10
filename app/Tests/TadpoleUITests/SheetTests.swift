@@ -66,7 +66,7 @@ final class SheetTests: XCTestCase {
         XCTAssertGreaterThan(size.height, UISheet<Text>.chromeHeight - 40)
     }
 
-    func testALongSheetIsNeverTallerThanSixHundredAndKeepsItsButtons() {
+    func testALongSheetIsNeverTallerThanTheCapAndKeepsItsButtons() {
         let long = UISheet(spec, perform: { _ in }) {
             VStack(alignment: .leading) { ForEach(0..<80, id: \.self) { Text("A line of a long review \($0)") } }
         }
