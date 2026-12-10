@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import XCTest
+import TadpoleTestSupport
 import TadpoleClient
 import TadpoleApp
 @testable import TadpoleEnroll
@@ -17,11 +18,7 @@ final class LauncherCoverageViewTests: XCTestCase {
         let model = AppModel(client: client, registrar: NoLaunchd())
         XCTAssertNil(model.coverage, "nothing is claimed before the daemon has answered")
         model.start()
-        let deadline = ContinuousClock.now + .seconds(5)
-        while model.status == nil {
-            if ContinuousClock.now > deadline { return XCTFail("no status") }
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await Wait.until("the daemon's status") { model.status != nil }
         let c = try XCTUnwrap(model.coverage)
         XCTAssertEqual(c.launchers.map(\.isCovered), [true, true, false])
         let renderer = ImageRenderer(content: LauncherCoverageView(explanation: c).frame(width: 600))

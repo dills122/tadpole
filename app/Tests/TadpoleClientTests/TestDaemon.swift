@@ -31,6 +31,7 @@ final class TestDaemon: @unchecked Sendable {
     private var listenFd: Int32 = -1
     private var conns: [Int32] = []
     private var methods: [String] = []
+    private var requestWaiters: [(method: String, wake: CheckedContinuation<Void, Never>)] = []
     private var rawRequests: [Data] = []
 
     init(handler: @escaping Handler = TestDaemon.defaultHandler) throws {
@@ -44,6 +45,21 @@ final class TestDaemon: @unchecked Sendable {
     deinit { try? FileManager.default.removeItem(atPath: dir) }
 
     var receivedMethods: [String] { lock.lock(); defer { lock.unlock() }; return methods }
+    /// Returns once the daemon has received a request for `method` (at once if it already has).
+    /// Waits on the request itself, not on a clock; wrap it in `Wait.finishes` for a hang guard.
+    func waitForRequest(_ method: String) async {
+        await withCheckedContinuation { (wake: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if methods.contains(method) {
+                lock.unlock()
+                wake.resume()
+            } else {
+                requestWaiters.append((method, wake))
+                lock.unlock()
+            }
+        }
+    }
+
     var receivedRequests: [Data] { lock.lock(); defer { lock.unlock() }; return rawRequests }
 
     func start() throws {
@@ -132,7 +148,13 @@ final class TestDaemon: @unchecked Sendable {
     private func handle(_ line: Data, on fd: Int32) {
         guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
               let method = obj["method"] as? String else { return }
-        lock.lock(); methods.append(method); rawRequests.append(line); lock.unlock()
+        lock.lock()
+        methods.append(method)
+        rawRequests.append(line)
+        let ready = requestWaiters.filter { $0.method == method }
+        requestWaiters.removeAll { $0.method == method }
+        lock.unlock()
+        for waiter in ready { waiter.wake.resume() }
         let reply = handler(method)
         if case .drop = reply { shutdown(fd, SHUT_RDWR); return }
         let name: String

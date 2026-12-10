@@ -102,7 +102,7 @@ final class GatedCoverage: CoverageSource, @unchecked Sendable {
     func release(_ n: Int = 0) { take(n).resume() }
 }
 
-@MainActor func waitUntil(_ cond: () -> Bool) async {
-    let deadline = ContinuousClock.now + .seconds(5)
-    while !cond(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(2)) }
+/// Waits for the state itself, with no deadline (see `Wait`).
+@MainActor func waitUntil(file: StaticString = #filePath, line: UInt = #line, _ cond: () -> Bool) async {
+    await Wait.until("the state the test needs", file: file, line: line, cond)
 }

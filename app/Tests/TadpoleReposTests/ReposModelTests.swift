@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import XCTest
+import TadpoleTestSupport
 import TadpoleClient
 @testable import TadpoleRepos
 
@@ -65,12 +66,9 @@ final class ReposModelTests: XCTestCase {
             RPCNotification<P>.self, from: Data(contentsOf: root.appendingPathComponent("api/golden/\(name)"))).params
     }
 
-    func waitUntil(_ what: String, _ condition: @escaping () -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !condition() {
-            if ContinuousClock.now > deadline { return XCTFail("timed out: \(what)") }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+    /// Waits for the state itself, with no deadline (see `Wait`).
+    func waitUntil(_ what: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async {
+        await Wait.until(what, file: file, line: line, condition)
     }
 
     func testRefreshFillsThePresentation() async throws {

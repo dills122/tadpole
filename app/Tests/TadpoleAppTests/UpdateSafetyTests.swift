@@ -7,6 +7,7 @@ import TadpoleRepos
 import TadpoleSettings
 import TadpoleSetup
 import XCTest
+import TadpoleTestSupport
 @testable import TadpoleApp
 @testable import TadpoleRemove
 
@@ -110,8 +111,7 @@ private final class GatedForceRemoval: ForceRemovalPerformer, @unchecked Sendabl
 
 @MainActor
 private func waitFor(_ what: String, _ condition: @MainActor () -> Bool) async throws {
-    for _ in 0..<2000 where !condition() { try await Task.sleep(for: .milliseconds(2)) }
-    XCTAssertTrue(condition(), "timed out waiting for: \(what)")
+    await Wait.until(what, condition)
 }
 
 // MARK: tests

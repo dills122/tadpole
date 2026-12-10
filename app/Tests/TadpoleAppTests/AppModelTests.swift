@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import TadpoleTestSupport
 import TadpoleClient
 @testable import TadpoleApp
 
@@ -50,12 +51,9 @@ final class AppModelTests: XCTestCase {
             registrar: registrar)
     }
 
-    func waitUntil(_ what: String, timeout: Duration = .seconds(5), _ condition: () -> Bool) async {
-        let deadline = ContinuousClock.now + timeout
-        while !condition() {
-            if ContinuousClock.now > deadline { return XCTFail("timed out: \(what)") }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+    /// Waits for the state itself, with no deadline (see `Wait`).
+    func waitUntil(_ what: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async {
+        await Wait.until(what, file: file, line: line, condition)
     }
 
     func testAbsentSocketShowsTheDaemonDownBanner() async {

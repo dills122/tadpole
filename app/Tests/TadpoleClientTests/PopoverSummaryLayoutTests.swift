@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import XCTest
+import TadpoleTestSupport
 import TadpoleClient
 import TadpoleUI
 @testable import TadpoleApp
@@ -27,11 +28,7 @@ final class PopoverSummaryLayoutTests: XCTestCase {
             policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60)))
         let model = AppModel(client: client, registrar: UIPolishRenderTests.NoLaunchd())
         model.start()
-        let deadline = ContinuousClock.now + .seconds(8)
-        while !model.repos.hasLoaded || model.status == nil {
-            if ContinuousClock.now > deadline { XCTFail("never loaded"); break }
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await Wait.until("the popover's data loads") { model.repos.hasLoaded && model.status != nil }
         return (model, daemon)
     }
 
@@ -164,7 +161,8 @@ final class PopoverSummaryLayoutTests: XCTestCase {
                 policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(60))),
             registrar: UIPolishRenderTests.NoLaunchd())
         model.start()
-        try await Task.sleep(for: .milliseconds(300))
+        // The socket is not there: the screen is the service-down one once the model says so.
+        await Wait.until("the service is down") { if case .daemonDown = model.connection { return true } else { return false } }
         let laid = lay(model)
         XCTAssertNotNil(laid.frames["Quit Tadpole"])
         XCTAssertLessThanOrEqual(try XCTUnwrap(laid.frames["Quit Tadpole"]).maxY + UISpacing.popoverInset, laid.height + 0.5)

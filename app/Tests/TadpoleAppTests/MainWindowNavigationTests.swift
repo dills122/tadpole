@@ -1,4 +1,5 @@
 import XCTest
+import TadpoleTestSupport
 import TadpoleCleanup
 import TadpoleClient
 import TadpoleRepos
@@ -131,7 +132,7 @@ final class MainWindowNavigationTests: XCTestCase {
         let cleanup = try await reviewed(model)
         XCTAssertFalse(model.workspace.navigationLocked)
         let removal = Task { await cleanup.confirm() }
-        while cleanup.phase != .removing { try await Task.sleep(for: .milliseconds(2)) }
+        await Wait.until("the removal is running") { cleanup.phase == .removing }
         XCTAssertTrue(model.workspace.navigationLocked)
 
         for s in MainSection.sidebar where s != .cleanup {
@@ -164,7 +165,7 @@ final class MainWindowNavigationTests: XCTestCase {
             await cleanup.refresh()
             cleanup.toggle("wt_feat01")
             let preview = Task { await cleanup.review() }
-            while cleanup.phase != .previewing { try await Task.sleep(for: .milliseconds(2)) }
+            await Wait.until("the preview is showing") { cleanup.phase == .previewing }
             XCTAssertFalse(model.workspace.navigationLocked)
 
             let left = await model.open(section: target)
@@ -219,7 +220,7 @@ final class MainWindowNavigationTests: XCTestCase {
         let model = makeModel(cleanup: gate)
         let cleanup = try await reviewed(model)
         let removal = Task { await cleanup.confirm() }
-        while cleanup.phase != .removing { try await Task.sleep(for: .milliseconds(2)) }
+        await Wait.until("the removal is running") { cleanup.phase == .removing }
         XCTAssertTrue(model.workspace.navigationLocked)
         XCTAssertFalse(model.navigateToRepository("repo_p"), "a repository deep link is refused while a removal runs")
         gate.release()
@@ -328,8 +329,7 @@ final class CachedFirstPaintTests: XCTestCase {
         XCTAssertTrue(model.navigate(to: .cleanup))
         let again = try XCTUnwrap(model.workspace.cleanup)
         XCTAssertTrue(again.isFromLastTime, "marked until the service answers")
-        let deadline = ContinuousClock.now + .seconds(5)
-        while again.isFromLastTime, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        await Wait.until("the service answers") { !again.isFromLastTime }
         XCTAssertFalse(again.isFromLastTime)
         XCTAssertTrue(again.presentation.groups.isEmpty, "the rows were replaced by the service's answer")
         await model.stop()

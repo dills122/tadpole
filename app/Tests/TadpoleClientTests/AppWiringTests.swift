@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import XCTest
+import TadpoleTestSupport
 import TadpoleClient
 import TadpoleApp
 @testable import TadpoleRepos
@@ -28,11 +29,7 @@ final class AppWiringTests: XCTestCase {
         XCTAssertFalse(model.repos.hasLoaded)
 
         model.start()
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !model.repos.hasLoaded {
-            if ContinuousClock.now > deadline { return XCTFail("repos never loaded from the daemon") }
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await Wait.until("repos load from the daemon") { model.repos.hasLoaded }
 
         // Golden repos.list: acme-web on "/" and renderer on "/Volumes/Work"; golden status: 2 attention items.
         let groups = model.repos.presentation.groups
@@ -54,19 +51,12 @@ final class AppWiringTests: XCTestCase {
         let model = AppModel(client: client, registrar: NoLaunchd())
         XCTAssertNil(model.workspace.worktrees)
         model.start()
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !model.repos.hasLoaded {
-            if ContinuousClock.now > deadline { return XCTFail("repos never loaded") }
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await Wait.until("repos load") { model.repos.hasLoaded }
 
         XCTAssertTrue(model.navigateToRepository("repo_a1b2c3"))
         let detail = try XCTUnwrap(model.workspace.worktrees)
         XCTAssertEqual(detail.repoId, "repo_a1b2c3")
-        while !detail.hasLoaded {
-            if ContinuousClock.now > deadline { return XCTFail("worktrees never loaded") }
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        await Wait.until("worktrees load") { detail.hasLoaded }
         // Golden worktrees.list: primary, linked, pending, locked and detached entries.
         XCTAssertEqual(
             detail.presentation.rows.map(\.title),

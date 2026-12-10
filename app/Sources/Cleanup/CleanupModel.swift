@@ -179,6 +179,9 @@ public final class CleanupModel {
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private let pollInterval: Duration
     @ObservationIgnored private let maxPolls: Int
+    /// How the poll waits between two asks. Tests replace it, so that no clock is involved.
+    typealias PollSleeper = @MainActor (Duration) async -> Void
+    @ObservationIgnored var pollSleeper: PollSleeper = { try? await Task.sleep(for: $0) }
     @ObservationIgnored private var polls = 0
 
     /// `pollInterval` and `maxPolls` bound how long the model keeps asking for sizes the service has not
@@ -251,8 +254,9 @@ public final class CleanupModel {
         guard polls < maxPolls else { return }
         polls += 1
         let wait = pollInterval
+        let sleeper = pollSleeper
         pollTask = Task { [weak self] in
-            try? await Task.sleep(for: wait)
+            await sleeper(wait)
             guard !Task.isCancelled else { return }
             await self?.refresh()
         }
