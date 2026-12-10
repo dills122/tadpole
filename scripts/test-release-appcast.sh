@@ -85,6 +85,12 @@ if run_step "$SB/other.key" "$R3"; then bad "a key that is not the app's was acc
     if grep -q 'not the one committed' "$R3/step.log" && [ ! -e "$R3/sparkle/appcast.xml" ]; then ok "a key that is not the app's is refused and nothing is written"; else bad "wrong-key message"; sed 's/^/     /' "$R3/step.log" >&2; fi
 fi
 
+R4="$SB/r4"; printf '%s\n' "$(tr -d '\n' <"$SB/other.pub")" >"$T/scripts/sparkle-public-key.txt"
+if run_step "$SB/good.key" "$R4"; then bad "an app whose public key is not the committed one was accepted"; else
+    if grep -q 'not the public key committed' "$R4/step.log" && [ ! -e "$R4/sparkle/appcast.xml" ]; then ok "an app built with another public key than the committed one is refused before anything is signed"; else bad "app public key message"; sed 's/^/     /' "$R4/step.log" >&2; fi
+fi
+printf '%s\n' "$GOODPUB" >"$T/scripts/sparkle-public-key.txt"
+
 # --- appcast-ci.sh check ----------------------------------------------------------------------------------
 mkdir -p "$SB/pub"; cp "$R1/sparkle/"* "$SB/pub/"; cp "$SIGNED/$DMG" "$SIGNED/SHA256SUMS" "$SB/pub/"
 check() { "$T/scripts/appcast-ci.sh" check --dir "$1" --tag "${2:-$TAG}"; }

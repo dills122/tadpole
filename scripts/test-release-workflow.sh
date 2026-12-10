@@ -93,6 +93,9 @@ rules() {
         printf '%s\n' "$at" | grep -q -E 'github\.event\.repository\.fork|fork' || fail "attest must not run on a fork"
     fi
     job_block "$r" publish | grep -q -E '^    needs:.*attest' || fail "publish must wait for attest"
+    job_block "$r" publish | grep -q 'appcast-ci.sh check' || fail "publish must check the update signature against the committed public key before the draft exists"
+    job_block "$r" sign | grep -q 'plutil -extract SUPublicEDKey' || fail "sign must check the app's public key is the committed one before it signs for updates"
+    job_block "$r" publish | awk '/appcast-ci.sh check/{c=NR} /gh release create/{g=NR} END{exit !(c && g && c<g)}' || fail "the update-signature check must come before gh release create"
     grep -q 'gh attestation verify' "$r" || fail "the release notes must say how to check the attestation (gh attestation verify)"
 
     # --- appcast.yml (after the owner publishes) ---------------------------------------------------------
@@ -131,6 +134,8 @@ mutate() { # mutate <name> <file> <sed expression> <expected text in the output>
 mutate "attest gains contents: write" release.yml '/^  attest:/,/^  publish:/ s/(      contents: )read/\1write/' "job attest has contents: write"
 mutate "build job loses Sparkle.framework" release.yml 's/Sparkle\.framework/Spark.framework/g' "build must hand Sparkle.framework"
 mutate "publish stops waiting for attest" release.yml '/^  publish:/,$ s/needs: \[verify, sign, attest\]/needs: [verify, sign]/' "publish must wait for attest"
+mutate "publish skips the update-signature check" release.yml 's/appcast-ci\.sh check/true #/' "check the update signature against the committed public key"
+mutate "sign skips the app public key check" release.yml 's/plutil -extract SUPublicEDKey/plutil -extract CFBundleName/' "sign must check the app's public key"
 mutate "attest pinned by a tag" release.yml 's#actions/attest@[0-9a-f]{40} \# v#actions/attest@v4 \# v#' "pinned by commit SHA"
 mutate "attest loses id-token" release.yml 's/id-token: write/id-token: read/' "attest needs id-token: write"
 mutate "build job reads the update key" release.yml '/^  build:/,/^  sign:/ s/(    permissions:)/    env:\n      K: ${{ secrets.SPARKLE_ED25519_PRIVATE_KEY }}\n\1/' "job build reads a signing secret"
