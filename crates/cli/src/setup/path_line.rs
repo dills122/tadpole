@@ -29,6 +29,14 @@ impl Shell {
         }
     }
 
+    pub fn name(self) -> &'static str {
+        match self {
+            Shell::Zsh => "zsh",
+            Shell::Bash => "bash",
+            Shell::Fish => "fish",
+        }
+    }
+
     /// The startup file for login shells (decision 2 of the install design: zsh `.zprofile`).
     /// For bash, the one bash already reads: a bash login shell reads only the first of
     /// `.bash_profile`, `.bash_login` and `.profile` that exists, so creating `.bash_profile`
@@ -268,6 +276,18 @@ impl Step for PathLine {
             ));
         }
         Check::Todo(format!("add one line to {}: {line}", ctx.tilde(&file)))
+    }
+    fn data(&self, ctx: &Ctx<'_>) -> Option<serde_json::Value> {
+        let (shell, file) = PathLine::target(ctx).ok()?;
+        let link = link_target(&file);
+        Some(serde_json::json!({
+            "file": file.display().to_string(),
+            "line": shell.line(),
+            "shell": shell.name(),
+            "is_symlink": link.is_some(),
+            "link_target": link.map(|t| t.display().to_string()),
+            "present": has_line(&file, shell.line()),
+        }))
     }
     fn consent(&self, ctx: &Ctx<'_>) -> Consent {
         let Ok((shell, file)) = PathLine::target(ctx) else {

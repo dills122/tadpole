@@ -94,6 +94,22 @@ pub fn preview(f: &RepoFacts) -> String {
     )
 }
 
+/// What the look at one repository found, as fields (`steps[].data.repos[]` in `--json`), so
+/// a program need not read them out of [`preview`]. `apfs` and `free_bytes` are `null` when
+/// they could not be told; `enrolled` is `null` when the service could not be asked.
+pub(super) fn facts_json(f: &RepoFacts, enrolled: Option<bool>) -> serde_json::Value {
+    serde_json::json!({
+        "root": f.root.display().to_string(),
+        "apfs": f.apfs.as_ref().ok(),
+        "free_bytes": f.free_bytes,
+        "worktrees": f.worktrees,
+        "submodules": f.submodules,
+        "filters": f.filters,
+        "hooks": f.hooks,
+        "enrolled": enrolled,
+    })
+}
+
 // ---- step: enrol ------------------------------------------------------------------------------
 
 pub struct Enrol;
@@ -203,6 +219,14 @@ impl Step for Enrol {
             "enrol, after this look (nothing was changed to make it):\n  {}",
             text.join("\n  ")
         ))
+    }
+    fn data(&self, ctx: &Ctx<'_>) -> Option<serde_json::Value> {
+        let cands = Enrol::candidates(ctx).ok().filter(|c| !c.is_empty())?;
+        let repos: Vec<_> = cands
+            .iter()
+            .map(|c| facts_json(&c.facts, c.enrolled))
+            .collect();
+        Some(serde_json::json!({ "repos": repos }))
     }
     fn consent(&self, ctx: &Ctx<'_>) -> Consent {
         let named = !ctx.flags.repos.is_empty();

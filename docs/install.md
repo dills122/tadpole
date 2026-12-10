@@ -135,6 +135,16 @@ Doctor:
 
 **[Screenshot S7: the finished screen with the doctor result]**
 
+**For programs that read the result (`--json`, and `--only`).** `tadpole --json setup` prints one document: `steps[]` with `n`, `id`, `status`, `detail` (and `fix` when there is one), as before. Three steps now also carry a `data` object, so a program need not read facts out of the sentence in `detail` (the sentence is unchanged) [measured: unit tests on a fake machine, 2026-12-10]:
+
+| Step | `data` |
+|---|---|
+| `path-line` | `file` (the shell file, as a full path), `line` (the exact line), `shell` (`zsh`, `bash` or `fish`), `is_symlink`, `link_target` (`null` unless the file is a link), `present` (the line is already in the file). Absent when setup does not edit the user's shell |
+| `shim` | `real_git` (the Git the shim pins) and `version` (for example `2.50.1`) |
+| `enrol` | `repos[]`, one per repository looked at: `root`, `apfs` (`null` when it could not be told), `free_bytes` (`null` when unknown), `worktrees`, `submodules`, `filters`, `hooks[]` (names), `enrolled` (`null` when the service could not be asked). Absent when no repository was chosen |
+
+`tadpole setup --only <step>` (repeat it for more) runs and reports only the named steps, so a window can run one step at a time and draw each result as it arrives. The step names are `preflight`, `manifest`, `upgrade-prep`, `binaries`, `shim`, `path-line`, `service-login`, `service`, `upgrade-verify`, `enrol`, `selftest`, `app` and `app-login`. It works with `--dry-run` and `--yes` like the whole run. Every step is still *looked at* (reading only), so a chosen step that needs an earlier one which is not done yet, and was not chosen, stops with nothing changed and says which: `this step needs the step `manifest` first, and it is not done yet`, with the command to run first. The steps run in their usual order whatever order `--only` is given in; each keeps its own number in `n`; the document gains `only` (the chosen ids) and has no `doctor` or `what_now` (run `tadpole doctor` for that). An unknown name is a usage error that lists the steps; `--only` does not go with `--rollback`. Without `--only` nothing changes. [measured: unit tests; a streaming form (`--json-lines`) and plain-words `skipped` notes without command-line flags, also wished for in [#430](https://github.com/dills122/tadpole/issues/430) and [#431](https://github.com/dills122/tadpole/issues/431), are not built.]
+
 Safe to repeat: a step that is already done says `already done`, and a run that stopped half way is finished by the next one. Without a terminal and without `--yes`, nothing runs. `--yes` answers the main question only; the PATH line and the login agents each need their own flag (`--add-path-line`, `--login-service`, `--login-app`).
 
 ## 6. Check that it works
