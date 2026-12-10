@@ -7,3 +7,4 @@
 # --identity, scripts/release-local.sh) and a development build carries a marked placeholder, so its updater stays off.
 #
 # Only the first line that is not blank and not a comment is used. Never put the PRIVATE key here or anywhere in Git.
+m9CIT9J4Ha+ivrKQxo1B7Vt+/Byw9RPX3XXWIRh3Q4c=
