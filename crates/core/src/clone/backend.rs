@@ -406,6 +406,16 @@ impl CloneBackend {
         let parent = req.worktree_path.parent().unwrap_or(&dst_anchor);
         let layout = Layout::new(self.publication, &req.worktree_path, parent, op.as_str());
         let files: Vec<&Path> = clone_set.iter().map(|c| c.path.as_path()).collect();
+        // The volume the final path's parent is on, so recovery can tell an
+        // unmounted volume (whose mount point may stay behind) from a worktree
+        // someone removed (#510). Git creates missing parents, which then sit on
+        // the nearest existing ancestor's volume.
+        let volume = req
+            .worktree_path
+            .ancestors()
+            .skip(1)
+            .find_map(|a| fs::metadata(a).ok())
+            .map(|m| m.dev());
         // The record names the caller's final path and the operation's own
         // directory, which holds the staging area and, when hidden, the tree.
         write_op_record(
@@ -415,6 +425,7 @@ impl CloneBackend {
             &layout.op_dir,
             "create",
             &files,
+            volume,
         )?;
         let cx = Cx {
             backend: self,
