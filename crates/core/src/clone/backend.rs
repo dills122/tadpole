@@ -1244,8 +1244,13 @@ impl Cx<'_> {
         branch: Option<&str>,
         fail: Fail,
     ) -> BackendError {
+        // The creation's own handle carries the cancel token, which a cancel has
+        // already set: it would start nothing, and a failed look must not read
+        // as "registered" (#565). One short read-only call with a handle that
+        // is not cancelled; if even that fails, stay visible (the safe side).
         let registered = self
             .git
+            .without_cancel()
             .worktree_list(anchor)
             .map(|l| l.iter().any(|w| canon(&w.path) == canon(wt)))
             .unwrap_or(true);

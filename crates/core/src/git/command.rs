@@ -205,6 +205,17 @@ impl Git {
         self
     }
 
+    /// This handle without its cancel token, for a short read-only look made
+    /// while cleaning up after a cancel (a cancelled handle starts nothing).
+    /// Everything else (binary, environment) is unchanged.
+    #[must_use]
+    pub fn without_cancel(&self) -> Self {
+        Self {
+            cancel: None,
+            ..self.clone()
+        }
+    }
+
     /// The pinned binary.
     pub fn program_path(&self) -> &Path {
         &self.program
