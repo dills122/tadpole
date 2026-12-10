@@ -51,6 +51,11 @@
 //!
 //! # Known limits
 //!
+//! - "Activity unknown" is a hard block ([`blocks`]). The service records no activity time
+//!   (#370), so for a worktree edited within the inactivity period the engine reads the
+//!   worktree's own file times and, when they are recent, answers unknown on purpose. Force
+//!   therefore does not remove a recently edited worktree. Whether it should is an open
+//!   owner decision (Gate 5 record, run 7).
 //! - Confirmation is bound to file content (`LocalState`), not just names: an edit to a reviewed
 //!   file withdraws the removal. Inside untracked or ignored directories, size and modification
 //!   time stand in for content.
