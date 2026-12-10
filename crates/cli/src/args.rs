@@ -9,6 +9,12 @@ Tadpole command line (binary: tadpole)
 
 usage: tadpole [--json] [--socket <path>] <command> [args]
 
+Start with:
+  tadpole status                Is it running, and what needs your attention?
+  tadpole cleanup               See which finished worktrees could go. Removes nothing.
+  tadpole remove <path>         Remove one worktree's folder, after you confirm.
+`tadpole <command> --help` says what one command writes, what it refuses, and shows examples.
+
 commands:
   enroll [<path>]      Put the repository containing <path> (default: here) under Tadpole.
   pause [<repo>]       Stop Tadpole creating worktrees in that repository. Git is unchanged.
@@ -146,7 +152,7 @@ pub fn topic_help(words: &[String]) -> Option<&'static str> {
         ["service", "uninstall"] => SERVICE_UNINSTALL_HELP,
         ["app", "install-login"] => APP_INSTALL_LOGIN_HELP,
         ["app", "uninstall-login"] => APP_UNINSTALL_LOGIN_HELP,
-        _ => return None,
+        other => return crate::help::command_help(other),
     })
 }
 
@@ -894,8 +900,68 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 )),
             }
         }
-        other => Err(CliError::Usage(format!("Unknown command `{other}`."))),
+        other => Err(CliError::Usage(format!(
+            "Unknown command `{other}`.{}",
+            did_you_mean(other)
+        ))),
     }
+}
+
+/// Every first word `parse` accepts, for the "did you mean" hint.
+const COMMAND_NAMES: [&str; 21] = [
+    "enroll",
+    "pause",
+    "resume",
+    "release",
+    "status",
+    "inventory",
+    "cleanup",
+    "settings",
+    "space",
+    "remove",
+    "coverage",
+    "deps",
+    "launchers",
+    "doctor",
+    "trust",
+    "shim",
+    "setup",
+    "uninstall",
+    "service",
+    "app",
+    "help",
+];
+
+/// ` Did you mean `status`?` when `typed` is a close miss of one command, else nothing. Close
+/// means one edit away, or two for a word of four letters or more (a swap counts as two).
+fn did_you_mean(typed: &str) -> String {
+    let typed = typed.to_lowercase();
+    let allowed = if typed.chars().count() >= 4 { 2 } else { 1 };
+    COMMAND_NAMES
+        .iter()
+        .map(|name| (edit_distance(&typed, name), name))
+        .filter(|(d, _)| *d <= allowed)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, name)| format!(" Did you mean `{name}`?"))
+        .unwrap_or_default()
+}
+
+/// Levenshtein distance: insertions, deletions and replacements, one each.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (diagonal + usize::from(ca != *cb))
+                .min(row[j] + 1)
+                .min(above + 1);
+            diagonal = above;
+        }
+    }
+    row[b.len()]
 }
 
 #[cfg(test)]
@@ -972,8 +1038,112 @@ mod tests {
         }
         // Anything else keeps the general text.
         assert_eq!(p(&["--help"]).unwrap().command, Command::Help);
-        assert_eq!(p(&["status", "--help"]).unwrap().command, Command::Help);
         assert_eq!(p(&["service", "--help"]).unwrap().command, Command::Help);
+        assert_eq!(
+            p(&["launchers", "list", "--help"]).unwrap().command,
+            Command::Help
+        );
+    }
+
+    #[test]
+    fn everyday_commands_have_their_own_help_in_the_same_shape() {
+        for command in [
+            "status",
+            "cleanup",
+            "remove",
+            "enroll",
+            "pause",
+            "resume",
+            "release",
+            "inventory",
+            "space",
+            "settings",
+            "coverage",
+            "doctor",
+            "trust",
+        ] {
+            // Before and after the command word, and with an argument in between.
+            for line in [
+                vec![command, "--help"],
+                vec!["--help", command],
+                vec![command, "some-arg", "-h"],
+            ] {
+                let Command::HelpTopic(text) = p(&line).unwrap().command else {
+                    panic!("{line:?} did not give a topic help");
+                };
+                assert!(
+                    text.starts_with(&format!("tadpole {command}")),
+                    "{line:?}: {text}"
+                );
+                for part in ["Writes: ", "Refuses: "] {
+                    assert!(text.contains(part), "{line:?} lacks {part:?}: {text}");
+                }
+                assert!(!text.contains("exit codes:"), "not the general usage");
+            }
+        }
+    }
+
+    #[test]
+    fn the_three_most_used_commands_show_examples() {
+        for command in ["status", "cleanup", "remove"] {
+            let Command::HelpTopic(text) = p(&[command, "--help"]).unwrap().command else {
+                panic!("{command}: no topic help");
+            };
+            assert!(text.contains("Examples:\n  tadpole "), "{command}: {text}");
+        }
+    }
+
+    #[test]
+    fn the_general_help_points_at_the_command_help() {
+        assert!(USAGE.contains("`tadpole <command> --help`"));
+        for first in ["tadpole status", "tadpole cleanup", "tadpole remove <path>"] {
+            assert!(USAGE.contains(&format!("  {first} ")), "{first}");
+        }
+    }
+
+    #[test]
+    fn a_mistyped_command_names_the_close_one() {
+        for (typed, wanted) in [
+            ("statu", "status"),
+            ("stauts", "status"),
+            ("cleaup", "cleanup"),
+            ("remov", "remove"),
+            ("Status", "status"),
+            ("enrol", "enroll"),
+            ("pasue", "pause"),
+            ("serivce", "service"),
+            ("unistall", "uninstall"),
+        ] {
+            let Err(CliError::Usage(m)) = p(&[typed]) else {
+                panic!("{typed}: not a usage error");
+            };
+            assert!(
+                m.starts_with(&format!(
+                    "Unknown command `{typed}`. Did you mean `{wanted}`?"
+                )),
+                "{typed}: {m}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_that_is_nothing_like_one_gets_no_guess() {
+        for typed in ["frobnicate", "x", "ab", "nope", "statusquo-ante"] {
+            let Err(CliError::Usage(m)) = p(&[typed]) else {
+                panic!("{typed}: not a usage error");
+            };
+            assert_eq!(m, format!("Unknown command `{typed}`."), "{typed}");
+        }
+    }
+
+    #[test]
+    fn every_name_in_the_hint_list_is_a_real_command() {
+        // Guards the list against drifting from `parse`: a real command never reads "Unknown".
+        for name in COMMAND_NAMES {
+            if let Err(CliError::Usage(m)) = p(&[name]) {
+                assert!(!m.starts_with("Unknown command"), "{name}: {m}");
+            }
+        }
     }
 
     #[test]
