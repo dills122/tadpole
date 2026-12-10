@@ -10,7 +10,11 @@
 # appcast points at the disk image there, so a feed that goes live first sends every tester to a missing file.
 #
 # What it checks first, in plain words, and refuses (exit 2, nothing pushed) when any is wrong:
-#   - the appcast has one signed entry whose download address is a GitHub release file of this project
+#   - the appcast has one signed entry whose download address is a GitHub release file of this project, that entry's
+#     signature verifies against the disk image given, and the feed's own signature verifies (Sparkle's sign_update
+#     --verify, both; the app accepts only a signed feed, #548). So this script is as safe run on its own as through
+#     release-local.sh --publish-appcast.
+#   - the feed on the site is not newer than this one (publishing an old dist/ would take every copy back a release)
 #   - that release exists and is published (not a draft), and the disk image on GitHub is byte for byte the one that was
 #     signed (a different image would fail every update's signature check)
 #   - the branch is `site`: this script never pushes anything else, and refuses main or master
@@ -56,6 +60,8 @@ case "$SPARKLE_SITE_BRANCH" in main | master | "") refuse "the site branch is se
 [ -n "$APPCAST" ] && [ -f "$APPCAST" ] || refuse "give the signed appcast: --appcast FILE (release-local.sh writes it as appcast.xml in dist/)."
 [ -n "$DMG" ] && [ -f "$DMG" ] || refuse "give the disk image that was signed: --dmg FILE (it is checked against the one on GitHub)."
 for t in git gh shasum; do command -v "$t" >/dev/null 2>&1 || refuse "$t is not installed."; done
+SP_BIN="$(sparkle_bin_dir "$HERE")"
+[ -x "$SP_BIN/sign_update" ] || refuse "Sparkle's sign_update is not in $SP_BIN, so the signatures cannot be checked. SwiftPM fetches it with the pinned package: cd app && swift package resolve"
 
 # 1. The appcast: one signed entry that points at a file of this project's releases.
 grep -q 'sparkle:edSignature=' "$APPCAST" || refuse "$APPCAST has no signed entry (no sparkle:edSignature). Run scripts/release-local.sh on the release tag to make one."
@@ -65,6 +71,11 @@ REST="${URL#"$SPARKLE_DOWNLOAD_BASE"/}"
 TAG="${REST%%/*}"
 ASSET="${REST#*/}"
 [ "$ASSET" = "$(basename "$DMG")" ] || refuse "the appcast names the file $ASSET, but the disk image given is $(basename "$DMG")."
+SIG="$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' "$APPCAST" | head -n 1)"
+"$SP_BIN/sign_update" --verify "$DMG" "$SIG" >/dev/null 2>&1 || refuse "the update signature in the appcast does not verify against $(basename "$DMG"). Every update would be refused. Run scripts/release-local.sh on the release tag again."
+"$SP_BIN/sign_update" --verify "$APPCAST" >/dev/null 2>&1 || refuse "the appcast's feed signature does not verify (it is missing, or the file was edited after it was signed). The app refuses such a feed. Run scripts/release-local.sh on the release tag again."
+NEW_BUILD="$(sed -n 's/.*<sparkle:version>\([0-9][0-9]*\)<\/sparkle:version>.*/\1/p' "$APPCAST" | head -n 1)"
+[ -n "$NEW_BUILD" ] || refuse "the appcast has no build number (sparkle:version)."
 
 # 2. The release is published and its image is the one that was signed.
 REPO_SLUG="${SPARKLE_DOWNLOAD_BASE#https://github.com/}"; REPO_SLUG="${REPO_SLUG%/releases/download}"
@@ -94,6 +105,12 @@ if gitq ls-remote --exit-code --heads "$ORIGIN" "$SPARKLE_SITE_BRANCH" >/dev/nul
     gitq clone --quiet --depth 1 --branch "$SPARKLE_SITE_BRANCH" --single-branch "$ORIGIN" "$W" || refuse "I could not clone the $SPARKLE_SITE_BRANCH branch."
 else
     mkdir -p "$W" && gitq -C "$W" init --quiet -b "$SPARKLE_SITE_BRANCH" && gitq -C "$W" remote add origin "$ORIGIN" || refuse "I could not start the $SPARKLE_SITE_BRANCH branch."
+fi
+if [ -f "$W/appcast.xml" ]; then
+    LIVE_BUILD="$(sed -n 's/.*<sparkle:version>\([0-9][0-9]*\)<\/sparkle:version>.*/\1/p' "$W/appcast.xml" | head -n 1)"
+    if [ -n "$LIVE_BUILD" ] && [ "$LIVE_BUILD" -gt "$NEW_BUILD" ]; then
+        refuse "the site already offers build $LIVE_BUILD, and this appcast is for the older build $NEW_BUILD. Publishing it would take every copy back a release. Publish the newest release's appcast instead."
+    fi
 fi
 cp "$APPCAST" "$W/appcast.xml"
 gitq -C "$W" add appcast.xml

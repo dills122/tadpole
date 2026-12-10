@@ -87,6 +87,10 @@ struct MainSectionContent: View {
         if let error = model.actionError {
             InlineBanner(tone: .critical, message: error)
         }
+        // An update the person chose waits for a setup or a removal and its outcome (#547).
+        if let held = model.updateHeldNotice {
+            InlineBanner(tone: .neutral, message: held)
+        }
         // The app is newer than the programs it set up (item #348): the banner shows until the update is finished.
         if model.setup.updatePending {
             FinishUpdatingBanner(model: model.setup)

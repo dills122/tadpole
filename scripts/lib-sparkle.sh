@@ -19,6 +19,14 @@ SPARKLE_PINNED_VERSION="2.10.1"
 SPARKLE_SITE_BRANCH="site"
 # Where the signed disk images stay: GitHub release files. The appcast points at them.
 SPARKLE_DOWNLOAD_BASE="https://github.com/dills122/tadpole/releases/download"
+# Info.plist keys that must be false in every built app (audit rules 6 and 8, verify-release.sh 4b). SUSendProfileInfo is
+# the key Sparkle reads to decide whether a system profile goes with the check (Sparkle 2.10.1 SPUUpdaterSettings.m);
+# SUEnableSystemProfiling only drives its permission prompt, which this app never shows. Both are written, both checked.
+SPARKLE_OFF_KEYS="SUEnableAutomaticChecks SUAutomaticallyUpdate SUAllowsAutomaticUpdates SUEnableSystemProfiling SUSendProfileInfo"
+# Keys that must be true: check an update's signature before unpacking it, and accept only a feed (appcast) signed with
+# the same key (SURequireSignedFeed, Sparkle 2.9 and later, needs SUVerifyUpdateBeforeExtraction), so an edited site
+# cannot show a made-up update link or release notes (#548).
+SPARKLE_ON_KEYS="SUVerifyUpdateBeforeExtraction SURequireSignedFeed"
 # What SUPublicEDKey holds until the owner has run scripts/sparkle-keygen.sh. It is not a key, on purpose.
 SPARKLE_PLACEHOLDER_KEY="PLACEHOLDER-run-scripts-sparkle-keygen.sh-then-put-the-public-key-in-scripts-sparkle-public-key.txt"
 

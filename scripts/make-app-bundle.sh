@@ -189,7 +189,9 @@ cat > "$S/Contents/Info.plist" <<PLIST
     <key>SUAutomaticallyUpdate</key><false/>
     <key>SUAllowsAutomaticUpdates</key><false/>
     <key>SUEnableSystemProfiling</key><false/>
+    <key>SUSendProfileInfo</key><false/>
     <key>SUVerifyUpdateBeforeExtraction</key><true/>
+    <key>SURequireSignedFeed</key><true/>
     <key>SUScheduledCheckInterval</key><integer>86400</integer>
 </dict>
 </plist>

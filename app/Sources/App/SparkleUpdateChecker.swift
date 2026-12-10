@@ -5,55 +5,130 @@ import TadpoleSettings
 /// The real update client: Sparkle 2, for the app bundle only (docs/design/updates.md). The helper programs in
 /// `~/.tadpole/bin` are NOT in its path; after an update the app shows "Finish Updating…" as it does today.
 ///
-/// Built in ONE place (`AboutSource.live`). NO TEST may construct this: it would talk to the real update address.
-/// Tests use a fake `UpdateChecking`.
+/// Built in ONE place (`AboutSource.live`). NO TEST may call `make` or import Sparkle: it would talk to the real update
+/// address. Tests use a fake `UpdateChecking`, a fake `UpdaterEngine` for the opt-in rule (`UpdateClient`), and
+/// `WaitingUpdate` for the answers `GuardedUserDriver` passes on.
 ///
 /// Network rule (tenet 10, owner decision 2026-12-09 for this one opt-in client): the client is created but NOT started
-/// until the person presses "Check now", turns the daily check on, or had already turned it on in an earlier run. The
-/// `Info.plist` holds `SUEnableAutomaticChecks` = NO, `SUAutomaticallyUpdate` = NO and `SUAllowsAutomaticUpdates` = NO, which
-/// `scripts/audit-no-network.sh` and `scripts/verify-release.sh` check in the built app, so nothing is asked or installed on
-/// its own.
+/// until the person presses "Check now", turns the daily check on, or had already turned it on in an earlier run. That
+/// rule lives in `UpdateClient` and is tested there; this file only builds Sparkle's parts (scripts/audit-no-network.sh
+/// rule 9 keeps it from starting or checking by itself). The `Info.plist` holds `SUEnableAutomaticChecks`,
+/// `SUAutomaticallyUpdate`, `SUAllowsAutomaticUpdates` and `SUSendProfileInfo` = NO and `SURequireSignedFeed` = YES, which
+/// the audit and `scripts/verify-release.sh` check in the built app.
 @MainActor
-final class SparkleUpdateChecker: UpdateChecking {
-    private let controller: SPUStandardUpdaterController
-    private let delegate: RelaunchPostponer
-    private var started = false
-
+enum SparkleUpdateChecker {
     /// Nil unless the bundle is a packaged app with an https update address and a real update key
     /// (`UpdateConfiguration.isUsable`): an unpackaged or placeholder-key build must not start the client.
-    init?(bundle: Bundle = .main, workGuard: WorkGuard = .shared) {
+    static func make(bundle: Bundle = .main, workGuard: WorkGuard = .shared) -> UpdateChecking? {
         guard UpdateConfiguration.isUsable(info: bundle.infoDictionary, isPackagedApp: bundle.bundleURL.pathExtension == "app") else { return nil }
-        // The delegate holds an update's relaunch back while a setup or a removal runs (audit F4). Sparkle keeps only a weak
-        // reference to it, so this object owns it.
-        delegate = RelaunchPostponer(gate: RelaunchGate(workGuard: workGuard))
-        controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: delegate, userDriverDelegate: nil)
-        // A person who turned the daily check on earlier keeps it: the client must run for its schedule to fire.
-        if controller.updater.automaticallyChecksForUpdates { start() }
-    }
-
-    var isAvailable: Bool { true }
-    var dailyCheckEnabled: Bool { controller.updater.automaticallyChecksForUpdates }
-
-    func setDailyCheck(_ on: Bool) {
-        controller.updater.automaticallyChecksForUpdates = on
-        if on { start() }
-    }
-
-    func checkNow() {
-        start()
-        controller.checkForUpdates(nil)
-    }
-
-    private func start() {
-        guard !started else { return }
-        started = true
-        controller.startUpdater()
+        // Sparkle's own windows, wrapped so a dismissed, downloaded update is cancelled and a quit is refused while one
+        // waits for an answer (#546).
+        let driver = GuardedUserDriver(inner: SPUStandardUserDriver(hostBundle: bundle, delegate: nil), workGuard: workGuard)
+        // Holds an update's relaunch back while a setup or a removal runs, or its outcome is on screen (audit F4, #547).
+        let delegate = RelaunchPostponer(gate: RelaunchGate(workGuard: workGuard))
+        let updater = SPUUpdater(hostBundle: bundle, applicationBundle: bundle, userDriver: driver, delegate: delegate)
+        // Sparkle keeps the driver and the delegate weakly, so the client owns them.
+        return UpdateClient(engine: updater, keepAlive: [driver, delegate])
     }
 }
 
-/// Sparkle's "may I relaunch now?" question, answered by the `RelaunchGate`: not while a setup or a removal is running. The
-/// relaunch would replace the app bundle that the running setup program is copied from, and end the app before the person
-/// sees how a removal ended. [unverified on a real Mac: that Sparkle waits for the block and then relaunches normally]
+/// Sparkle's updater as the client's engine. Each call is the person's own action, made from `UpdateClient`.
+extension SPUUpdater: UpdaterEngine {}
+
+/// Sparkle's standard windows, with the person's answers passed through `WaitingUpdate` (#546).
+///
+/// A downloaded update that has started installing is installed by Sparkle on ANY end of the app (Sparkle 2.10.1
+/// `SPUUserDriver.h`: "If the application terminates on its own, Sparkle will attempt to automatically install the update"),
+/// including the quit a Terminal `tadpole setup` or `--rollback` sends before it copies programs out of this very bundle.
+/// Sparkle's "Ready to Install" window cannot be closed (`SPUStandardUserDriver.m`, `closable:NO`). So while it waits, a
+/// quit answers it with Skip, which for an installing update cancels it and does NOT skip the version (same header), and
+/// "Remind Me Later" on such an update is passed on as Skip too. The logic is `WaitingUpdate` (tested); this type only
+/// converts Sparkle's types. Everything else is passed on unchanged.
+@MainActor
+final class GuardedUserDriver: NSObject, SPUUserDriver {
+    private let inner: SPUUserDriver
+    private let waiting: WaitingUpdate
+
+    init(inner: SPUUserDriver, workGuard: WorkGuard) {
+        self.inner = inner
+        self.waiting = WaitingUpdate(workGuard: workGuard)
+        super.init()
+    }
+
+    private static func answer(_ c: SPUUserUpdateChoice) -> UpdateAnswer {
+        switch c {
+        case .install: return .install
+        case .skip: return .skip
+        default: return .dismiss
+        }
+    }
+
+    private static func choice(_ a: UpdateAnswer) -> SPUUserUpdateChoice {
+        switch a {
+        case .install: return .install
+        case .skip: return .skip
+        case .dismiss: return .dismiss
+        }
+    }
+
+    private static func stage(_ s: SPUUserUpdateStage) -> UpdateStage {
+        switch s {
+        case .installing: return .installing
+        case .downloaded: return .downloaded
+        default: return .notDownloaded
+        }
+    }
+
+    /// The closure Sparkle's window answers with: through `WaitingUpdate`, then back in Sparkle's type.
+    private func answered(stage: UpdateStage, reply: @escaping (SPUUserUpdateChoice) -> Void) -> (SPUUserUpdateChoice) -> Void {
+        let answer = waiting.ask(stage: stage) { reply(Self.choice($0)) }
+        return { answer(Self.answer($0)) }
+    }
+
+    func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        inner.showReady(toInstallAndRelaunch: answered(stage: .installing, reply: reply))
+    }
+
+    func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        inner.showUpdateFound(with: appcastItem, state: state, reply: answered(stage: Self.stage(state.stage), reply: reply))
+    }
+
+    func dismissUpdateInstallation() {
+        waiting.cycleEnded()
+        inner.dismissUpdateInstallation()
+    }
+
+    // Passed on unchanged.
+    func show(_ request: SPUUpdatePermissionRequest, reply: @escaping (SUUpdatePermissionResponse) -> Void) {
+        inner.show(request, reply: reply)
+    }
+    func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) { inner.showUserInitiatedUpdateCheck(cancellation: cancellation) }
+    func showUpdateReleaseNotes(with downloadData: SPUDownloadData) { inner.showUpdateReleaseNotes(with: downloadData) }
+    func showUpdateReleaseNotesFailedToDownloadWithError(_ error: any Error) { inner.showUpdateReleaseNotesFailedToDownloadWithError(error) }
+    func showUpdateNotFoundWithError(_ error: any Error, acknowledgement: @escaping () -> Void) {
+        inner.showUpdateNotFoundWithError(error, acknowledgement: acknowledgement)
+    }
+    func showUpdaterError(_ error: any Error, acknowledgement: @escaping () -> Void) { inner.showUpdaterError(error, acknowledgement: acknowledgement) }
+    func showDownloadInitiated(cancellation: @escaping () -> Void) { inner.showDownloadInitiated(cancellation: cancellation) }
+    func showDownloadDidReceiveExpectedContentLength(_ expectedContentLength: UInt64) {
+        inner.showDownloadDidReceiveExpectedContentLength(expectedContentLength)
+    }
+    func showDownloadDidReceiveData(ofLength length: UInt64) { inner.showDownloadDidReceiveData(ofLength: length) }
+    func showDownloadDidStartExtractingUpdate() { inner.showDownloadDidStartExtractingUpdate() }
+    func showExtractionReceivedProgress(_ progress: Double) { inner.showExtractionReceivedProgress(progress) }
+    func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool, retryTerminatingApplication: @escaping () -> Void) {
+        inner.showInstallingUpdate(withApplicationTerminated: applicationTerminated, retryTerminatingApplication: retryTerminatingApplication)
+    }
+    func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) {
+        inner.showUpdateInstalledAndRelaunched(relaunched, acknowledgement: acknowledgement)
+    }
+    func showUpdateInFocus() { inner.showUpdateInFocus?() }
+}
+
+/// Sparkle's "may I relaunch now?" question, answered by the `RelaunchGate`: not while a setup or a removal is running, and
+/// not while its outcome sheet is open. The relaunch would replace the app bundle that the running setup program is copied
+/// from, and end the app before the person sees how the work ended. [unverified on a real Mac: that Sparkle waits for the
+/// block and then relaunches normally]
 @MainActor
 private final class RelaunchPostponer: NSObject, SPUUpdaterDelegate {
     private let gate: RelaunchGate

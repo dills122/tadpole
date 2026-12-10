@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// The work that must not be cut off, one flag per kind. Reading lists, previews and setup's read-only looks are not on it.
 public struct WorkInFlight: Equatable, Sendable {
@@ -17,27 +18,140 @@ public struct WorkInFlight: Equatable, Sendable {
     public var isBusy: Bool { setupRunning || normalRemoval || forceRemoval || cleanupRemoval }
 }
 
+/// Where an update that the person started stands, as far as quitting is concerned (#546, #547). Sparkle installs a
+/// downloaded update that has started installing on ANY end of the app, so the quit guard must know about it.
+public enum PendingUpdate: Equatable, Sendable {
+    /// No update is downloaded and waiting.
+    case none
+    /// Downloaded, unpacked and waiting for the person's answer in the update window ("Install and Relaunch"). Any quit now
+    /// would install it, also the quit a Terminal `tadpole setup` or `--rollback` sends before it copies programs, so a
+    /// quit in this state cancels the update first (`WorkGuard.answerQuit`).
+    case awaitingAnswer
+    /// The person chose Install and Relaunch, and the relaunch is held back until the work and its outcome are done.
+    case heldForWork
+    /// The person chose Install and Relaunch and nothing holds it any more: the next quit is the update's own.
+    case installing
+}
+
 /// "Is Tadpole in the middle of something that must not be cut off?" A setup that is changing this Mac, or a removal
 /// (normal, force or cleanup) that is deleting folders. Quitting, or an update that relaunches the app, would end the
 /// person's view of the outcome, and a relaunch replaces the very bundle the setup program runs from (docs/design/updates.md,
-/// audit finding F4). The app model sets `isBusy`; the quit guard and the update client only read it.
+/// audit finding F4). The app model sets `isBusy` and `outcomeOnScreen`; the quit guard and the update client read them.
+/// The update client writes `update`; the app shows a line while it is `heldForWork`.
 @MainActor
+@Observable
 public final class WorkGuard {
     /// One for the app. Tests build their own.
     public static let shared = WorkGuard()
 
     /// True while such work runs. Nothing is busy until a model says so.
-    public var isBusy: @MainActor () -> Bool = { false }
+    @ObservationIgnored public var isBusy: @MainActor () -> Bool = { false }
+    /// True while a setup, removal or cleanup sheet is open: the work may be over, but its outcome is on screen and the
+    /// person has not closed it yet (#547). It holds an update's relaunch back; it does not stop the person's own Quit.
+    @ObservationIgnored public var outcomeOnScreen: @MainActor () -> Bool = { false }
+    /// Where an update the person started stands.
+    public var update: PendingUpdate = .none
+    /// Set while `update` is `.awaitingAnswer`: answers the update window with "cancel this update" (`WaitingUpdate`).
+    @ObservationIgnored public var cancelWaitingUpdate: (@MainActor () -> Void)?
 
     public init() {}
 
+    /// Whether an update's relaunch must wait: work runs, or its outcome is still on screen.
+    public var holdsRelaunch: Bool { isBusy() || outcomeOnScreen() }
+
+    /// The answer to a quit (`QuitDecision`): nil means quit now, a sentence means refused. When a downloaded update waits
+    /// for an answer and nothing runs, the update is cancelled first (#546): Sparkle would install it on this quit, and its
+    /// "Ready to Install" window cannot be closed, so quitting is the person's only other way out. The next quit goes ahead.
+    public func answerQuit() -> String? {
+        let busy = isBusy()
+        guard let sentence = QuitDecision.refusal(busy: busy, update: update) else { return nil }
+        if !busy, update == .awaitingAnswer { cancelWaitingUpdate?() }
+        return sentence
+    }
+
     /// The sentence shown when a quit is refused. Plain words: what is happening, what to do.
-    public static let stillWorkingSentence =
+    nonisolated public static let stillWorkingSentence =
         "Tadpole is still setting up or removing something. Quitting now would leave it unfinished and you would not see how it ended. Wait for it to finish, then quit."
+    /// The quit the update itself sends found new work running (Sparkle asks to hold its relaunch only once).
+    nonisolated public static let updateWaitsForWorkSentence =
+        "The update is ready, but Tadpole is still setting up or removing something. The update will wait. When that has finished, quit Tadpole and the update installs."
+    /// A quit while a downloaded update waited for the person's answer (#546): the update was cancelled, the quit refused.
+    nonisolated public static let updateCancelledForQuitSentence =
+        "An update had downloaded and was waiting for your answer, and quitting would have installed it. Tadpole cancelled that update, so nothing was installed. Quit again to quit Tadpole. Check now offers the update again."
+    /// The one line shown while an update waits for the work and its outcome (#547).
+    nonisolated public static let updateHeldNotice =
+        "An update is waiting. It installs when Tadpole has finished and you have closed this result."
 }
 
-/// Holds an update's relaunch back while work is running, then lets it go (Sparkle's "postpone relaunch" hook, with Sparkle
-/// itself kept out of this type so a fake can drive it). It polls with an injected sleeper, so a test needs no clock.
+/// Whether a quit may go ahead, from what runs and where an update stands. Pure. Nil means quit now; a sentence means the
+/// quit is refused, and the sentence says why in plain words.
+public enum QuitDecision {
+    public static func refusal(busy: Bool, update: PendingUpdate) -> String? {
+        if busy {
+            return update == .installing ? WorkGuard.updateWaitsForWorkSentence : WorkGuard.stillWorkingSentence
+        }
+        if update == .awaitingAnswer { return WorkGuard.updateCancelledForQuitSentence }
+        return nil
+    }
+}
+
+/// The person's answer to an update, kept apart from Sparkle's own type so it can be tested.
+public enum UpdateAnswer: Equatable, Sendable { case install, dismiss, skip }
+/// How far an update has got when the person is asked.
+public enum UpdateStage: Equatable, Sendable { case notDownloaded, downloaded, installing }
+
+/// What Tadpole tells Sparkle when the person answers (#546). Sparkle keeps a dismissed update that has started installing
+/// and installs it on the next quit, whoever sends it. Skip on such an update cancels it instead, and does NOT mark the
+/// version as skipped (Sparkle 2.10.1 `SPUUserDriver.h`, `showReadyToInstallAndRelaunch:`; also `showUpdateFound...` for
+/// the installing stage). So a dismissed, prepared update is cancelled; the next Check now offers it again.
+public enum PreparedUpdatePolicy {
+    public static func answer(_ answer: UpdateAnswer, stage: UpdateStage) -> UpdateAnswer {
+        stage == .installing && answer == .dismiss ? .skip : answer
+    }
+}
+
+/// The person's answer to Sparkle's update window, with Sparkle kept out so it is tested (#546). The Sparkle file hands
+/// each question here and passes the closure this returns to Sparkle's own window.
+///
+/// For an update that has begun installing: `workGuard.update` is `.awaitingAnswer` until the answer, and a quit may
+/// answer "cancel" (`workGuard.cancelWaitingUpdate`) in the person's place. The answer goes through `PreparedUpdatePolicy`
+/// and is given once; a late second answer (a click after a quit cancelled the update) is dropped.
+@MainActor
+public final class WaitingUpdate {
+    private let workGuard: WorkGuard
+
+    public init(workGuard: WorkGuard) { self.workGuard = workGuard }
+
+    public func ask(stage: UpdateStage, reply: @escaping (UpdateAnswer) -> Void) -> (UpdateAnswer) -> Void {
+        var answered = false
+        let workGuard = self.workGuard
+        let answer: (UpdateAnswer) -> Void = { given in
+            guard !answered else { return }
+            answered = true
+            let told = PreparedUpdatePolicy.answer(given, stage: stage)
+            if stage == .installing {
+                workGuard.cancelWaitingUpdate = nil
+                workGuard.update = told == .install ? .installing : .none
+            }
+            reply(told)
+        }
+        if stage == .installing {
+            workGuard.update = .awaitingAnswer
+            workGuard.cancelWaitingUpdate = { answer(.skip) }
+        }
+        return answer
+    }
+
+    /// The update cycle is over (Sparkle closed its windows). A held relaunch is the gate's to clear.
+    public func cycleEnded() {
+        workGuard.cancelWaitingUpdate = nil
+        if workGuard.update != .heldForWork { workGuard.update = .none }
+    }
+}
+
+/// Holds an update's relaunch back while work is running or its outcome is on screen, then lets it go (Sparkle's
+/// "postpone relaunch" hook, with Sparkle itself kept out of this type so a fake can drive it). It polls with an injected
+/// sleeper, so a test needs no clock.
 @MainActor
 public final class RelaunchGate {
     private let workGuard: WorkGuard
@@ -56,21 +170,27 @@ public final class RelaunchGate {
         self.sleeper = sleeper
     }
 
-    /// False: nothing is running, relaunch now. True: work is running, `proceed` is called once, later, when it has finished
-    /// (never while work is running). A second call while one is waiting replaces the first.
+    /// False: nothing is running and no outcome is on screen, relaunch now. True: `proceed` is called once, later, when the
+    /// work has finished AND its outcome sheet is closed (never before). A second call while one is waiting replaces the
+    /// first. While it holds, `workGuard.update` is `.heldForWork`, so the app can say an update is waiting.
     public func postpone(until proceed: @escaping () -> Void) -> Bool {
-        guard workGuard.isBusy() else { return false }
+        guard workGuard.holdsRelaunch else {
+            workGuard.update = .installing
+            return false
+        }
         waiting?.cancel()
         held = proceed
+        workGuard.update = .heldForWork
         let interval = self.interval, sleeper = self.sleeper
         waiting = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 await sleeper(interval)
                 guard !Task.isCancelled, let self else { return }
-                if !self.workGuard.isBusy() {
+                if !self.workGuard.holdsRelaunch {
                     let go = self.held
                     self.held = nil
                     self.waiting = nil
+                    self.workGuard.update = .installing
                     go?()
                     return
                 }
@@ -86,5 +206,6 @@ public final class RelaunchGate {
         waiting?.cancel()
         waiting = nil
         held = nil
+        workGuard.update = .none
     }
 }

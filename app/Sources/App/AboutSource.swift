@@ -36,7 +36,7 @@ public struct AboutSource {
             appVersion: version,
             installedVersion: { if case .version(let v) = InstallRecord.read(home: home) { return v } else { return nil } },
             opener: WorkspaceLinkOpener(),
-            updater: SparkleUpdateChecker(bundle: bundle) ?? NoUpdateChecker())
+            updater: SparkleUpdateChecker.make(bundle: bundle) ?? NoUpdateChecker())
     }
 }
 
