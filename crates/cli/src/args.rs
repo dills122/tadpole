@@ -86,6 +86,7 @@ commands:
     --no-service       Do not start the service.
     --repo <path>      Enrol this repository (repeat for more), after showing what it holds. --self-test
                        tries the whole path on a throwaway repository.
+    --only <step>      Run only this step (repeat for more) and report only it. `tadpole setup --help` lists them.
     --from <dir>, --app <path>, --git <path>, --shell zsh|bash|fish
                        Where the programs are, where Tadpole.app is, which real Git to pin, which
                        shell file gets the line. `tadpole setup --help` has the details.
@@ -184,6 +185,12 @@ or is a link (it is never overwritten).
                      did not start for another reason). A copy of the current state is kept first.
   --keep-app         When setup upgrades the programs, leave the Tadpole app that is running open instead of
                      asking it to quit. Restart the app yourself afterwards. (--rollback still asks it to quit.)
+  --only <step>      Run, and report, only this step; repeat for more. The steps, in order: preflight, manifest,
+                     upgrade-prep, binaries, shim, path-line, service-login, service, upgrade-verify, enrol,
+                     selftest, app, app-login. Every step is still looked at (nothing is written for the ones left
+                     out), and a step that needs an earlier one which is not done yet stops with nothing changed
+                     and names it. Output gains `only`; each step keeps its own number. No doctor report or what-now list at
+                     the end. Does not go with --rollback.
   --from <dir>       The folder holding tadpole, tadpoled and the shim (default: where this program is).
   --app <path>       Where Tadpole.app is (default: the app this program is inside, else ~/.tadpole/Tadpole.app).
   --git <path>       The real Git for the shim to pin (default: the first real Git on PATH; kept once chosen).
@@ -488,6 +495,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
                 *slot = true;
                 setup_given.get_or_insert(name);
             }
+            "--only" => {
+                let v = args
+                    .next()
+                    .ok_or_else(|| CliError::Usage("--only needs a step name.".into()))?;
+                setup.only.push(v);
+                setup_given.get_or_insert("--only");
+            }
             "--from" | "--app" | "--git" | "--shell" => {
                 let v = args
                     .next()
@@ -566,7 +580,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
         let launchers_setup = name == "launchers"
             && rest.first().is_some_and(|s| s == "setup")
             && setup_given.is_some_and(|f| f == "--add-path-line" || f == "--shell")
-            && !(setup.login_service
+            && !(!setup.only.is_empty()
+                || setup.login_service
                 || setup.login_app
                 || setup.no_service
                 || setup.self_test
@@ -683,6 +698,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             only(&["--yes", "--dry-run", "--repo"])?;
             if !rest.is_empty() {
                 return Err(CliError::Usage("`setup` takes no arguments.".into()));
+            }
+            if !setup.only.is_empty() && setup.rollback {
+                return Err(CliError::Usage(
+                    "`--only` chooses steps of a setup run; it does not go with `--rollback`."
+                        .into(),
+                ));
             }
             if setup.restore_state && !setup.rollback {
                 return Err(CliError::Usage(
@@ -1210,6 +1231,30 @@ mod tests {
             err.contains("`--keep-app` does not apply to `status`"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn only_names_setup_steps_and_is_refused_where_it_does_not_apply() {
+        // #430: the app runs one step at a time.
+        let Command::Setup { flags, .. } =
+            p(&["setup", "--only", "manifest", "--only", "shim", "--json"])
+                .unwrap()
+                .command
+        else {
+            panic!("not `setup`");
+        };
+        assert_eq!(flags.only, ["manifest", "shim"]);
+        let Command::Setup { flags, .. } = p(&["setup"]).unwrap().command else {
+            panic!("not `setup`");
+        };
+        assert!(flags.only.is_empty(), "every step unless it is given");
+        assert!(p(&["setup", "--only"]).is_err(), "needs a name");
+        assert!(p(&["setup", "--only", "shim", "--rollback"]).is_err());
+        assert!(p(&["status", "--only", "shim"])
+            .unwrap_err()
+            .human()
+            .contains("`--only` does not apply to `status`"));
+        assert!(p(&["launchers", "setup", "x", "--only", "shim"]).is_err());
     }
 
     #[test]

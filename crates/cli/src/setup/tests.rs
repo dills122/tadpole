@@ -3786,3 +3786,356 @@ fn a_manifest_written_before_the_created_flag_reads_as_not_created() {
     let m = Manifest::load(&path).unwrap().unwrap();
     assert!(!m.path_line.unwrap().created);
 }
+
+// ---- `--only <step>` and the structured `data` of a step (#430, #431) ---------------------
+
+fn only(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|s| s.to_string()).collect()
+}
+
+fn ids_of(out: &Output) -> Vec<String> {
+    out.json["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn data_of<'a>(out: &'a Output, id: &str) -> &'a Value {
+    &out.json["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == id)
+        .unwrap_or_else(|| panic!("no step {id}"))["data"]
+}
+
+#[test]
+fn only_runs_and_reports_just_the_named_step_and_keeps_its_number() {
+    let s = scratch();
+    let host = Fake::good();
+    let mut c = ctx(&s, &host);
+    c.flags.only = only(&["manifest"]);
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(ids_of(&out), ["manifest"]);
+    assert_eq!(out.json["steps"][0]["n"], 2, "the number is the step's own");
+    assert_eq!(out.json["steps"][0]["status"], "done");
+    assert_eq!(out.json["only"], json!(["manifest"]));
+    assert_eq!(out.json["outcome"], "done");
+    assert!(s.home.path().join(".tadpole/install.json").is_file());
+    assert!(
+        !s.home.path().join(".tadpole/bin").exists(),
+        "no other step ran"
+    );
+    assert!(out.text.contains("manifest"), "{}", out.text);
+    assert!(!out.text.contains("binaries"), "{}", out.text);
+    // One step at a time reads like the whole run: the next call picks up from the record.
+    for id in ["binaries", "shim"] {
+        let mut c = ctx(&s, &host);
+        c.flags.only = only(&[id]);
+        let out = setup_run(&mut c, yes());
+        assert_eq!(out.code, exit::OK, "{id}: {}", out.text);
+        assert_eq!(ids_of(&out), [id]);
+        assert_eq!(out.json["steps"][0]["status"], "done", "{id}");
+    }
+    assert!(s.home.path().join(".tadpole/bin/tadpoled").is_file());
+    assert!(s.home.path().join(".tadpole/shimbin/git").is_file());
+    // Asking again for a step that is done says so and changes nothing.
+    let mut c = ctx(&s, &host);
+    c.flags.only = only(&["shim"]);
+    let again = setup_run(&mut c, yes());
+    assert_eq!(again.json["outcome"], "nothing_to_do");
+    assert_eq!(again.json["steps"][0]["status"], "already_done");
+}
+
+#[test]
+fn only_is_repeatable_and_applies_in_step_order_whatever_the_order_given() {
+    let s = scratch();
+    let host = Fake::good();
+    let mut c = ctx(&s, &host);
+    c.flags.only = only(&["shim", "binaries", "manifest"]);
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(ids_of(&out), ["manifest", "binaries", "shim"]);
+    assert!(out.json["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|v| v["status"] == "done"));
+    // The record lists the programs, so the later steps found it on disk.
+    let m = Manifest::load(&s.home.path().join(".tadpole/install.json"))
+        .unwrap()
+        .unwrap();
+    assert!(m.files.iter().any(|f| f.path.ends_with("bin/tadpoled")));
+}
+
+#[test]
+fn only_says_plainly_which_earlier_step_it_needs_and_changes_nothing() {
+    let s = scratch();
+    let host = Fake::good();
+    let mut c = ctx(&s, &host);
+    c.flags.only = only(&["binaries"]);
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert_eq!(out.json["outcome"], "refused");
+    assert_eq!(ids_of(&out), ["binaries"]);
+    assert_eq!(out.json["steps"][0]["status"], "refused");
+    let why = detail_of(&out, "binaries");
+    assert!(why.contains("manifest"), "names the step it needs: {why}");
+    let fix = out.json["steps"][0]["fix"].as_str().unwrap();
+    assert!(fix.contains("--only manifest"), "{fix}");
+    assert!(
+        !s.home.path().join(".tadpole").exists(),
+        "refused before the first write"
+    );
+    // The same later on: `path-line` needs the shim in place first.
+    let mut c = ctx(&s, &host);
+    c.flags.only = only(&["manifest", "binaries"]);
+    setup_run(&mut c, yes());
+    let mut c = with_shell(&s, &host, "zsh");
+    c.flags.only = only(&["path-line"]);
+    c.flags.add_path_line = true;
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert!(
+        detail_of(&out, "path-line").contains("shim"),
+        "{}",
+        out.text
+    );
+    assert!(!s.home.path().join(".zprofile").exists());
+}
+
+#[test]
+fn only_ignores_a_refusal_in_a_step_it_was_not_asked_for() {
+    let s = scratch();
+    let host = Fake::good();
+    // The programs are not where setup looks, so `binaries` would refuse; `manifest` does not care.
+    std::fs::remove_file(s.src.path().join("tadpoled")).unwrap();
+    let mut c = ctx(&s, &host);
+    c.flags.only = only(&["manifest"]);
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(ids_of(&out), ["manifest"]);
+    // A refusal in the step that was asked for still refuses.
+    let mut c = ctx(&s, &host);
+    c.flags.only = only(&["binaries"]);
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+}
+
+#[test]
+fn a_refused_preflight_stops_an_only_run_too() {
+    let s = scratch();
+    let mut host = Fake::good();
+    host.uid = Some(0);
+    let mut c = ctx(&s, &host);
+    c.flags.only = only(&["manifest"]);
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert!(!s.home.path().join(".tadpole").exists());
+}
+
+#[test]
+fn only_with_a_dry_run_changes_nothing_and_an_unknown_step_is_a_usage_error() {
+    let s = scratch();
+    let host = Fake::good();
+    let mut c = ctx(&s, &host);
+    c.flags.only = only(&["manifest"]);
+    let out = run(
+        &mut c,
+        Options {
+            dry_run: true,
+            yes: true,
+        },
+        false,
+        &mut no_questions(),
+    )
+    .unwrap();
+    assert_eq!(ids_of(&out), ["manifest"]);
+    assert_eq!(out.json["steps"][0]["status"], "would_do");
+    assert_eq!(out.json["outcome"], "would_change");
+    assert!(!s.home.path().join(".tadpole").exists());
+
+    let mut c = ctx(&s, &host);
+    c.flags.only = only(&["manifest", "nonsense"]);
+    let err = run(&mut c, yes(), false, &mut no_questions())
+        .unwrap_err()
+        .human();
+    assert!(err.contains("`nonsense`"), "{err}");
+    for id in ["preflight", "path-line", "enrol", "app-login"] {
+        assert!(err.contains(id), "lists {id}: {err}");
+    }
+    assert!(!s.home.path().join(".tadpole").exists());
+}
+
+#[test]
+fn an_only_run_skips_the_doctor_and_what_now_but_a_plain_run_keeps_them() {
+    let s = scratch();
+    let host = Fake::good();
+    let mut c = ctx(&s, &host);
+    let plain = setup_run(&mut c, yes());
+    assert!(plain.json.get("doctor").is_some() && plain.json.get("what_now").is_some());
+    assert!(
+        plain.json.get("only").is_none(),
+        "no new key without --only"
+    );
+    let mut c = ctx(&s, &host);
+    c.flags.only = only(&["manifest"]);
+    let out = setup_run(&mut c, yes());
+    assert!(out.json.get("doctor").is_none() && out.json.get("what_now").is_none());
+}
+
+#[test]
+fn the_path_line_step_reports_its_file_line_shell_and_link_as_data() {
+    let s = scratch();
+    let host = Fake::good();
+    let mut c = with_shell(&s, &host, "zsh");
+    let dry = Options {
+        dry_run: true,
+        yes: false,
+    };
+    let out = run(&mut c, dry, false, &mut no_questions()).unwrap();
+    let d = data_of(&out, "path-line");
+    assert_eq!(
+        d["file"],
+        s.home.path().join(".zprofile").display().to_string()
+    );
+    assert_eq!(d["line"], path_line::Shell::Zsh.line());
+    assert_eq!(d["shell"], "zsh");
+    assert_eq!(d["is_symlink"], false);
+    assert_eq!(d["link_target"], Value::Null);
+    assert_eq!(d["present"], false);
+    // A step that has nothing structured to say has no `data` key.
+    assert!(out.json["steps"][0].get("data").is_none());
+
+    // The file is a link: the target is named, so the app can show it.
+    let real = s.home.path().join("dotfiles/zprofile");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, "export A=1\n").unwrap();
+    std::os::unix::fs::symlink(&real, s.home.path().join(".zprofile")).unwrap();
+    let mut c = with_shell(&s, &host, "zsh");
+    let out = run(&mut c, dry, false, &mut no_questions()).unwrap();
+    let d = data_of(&out, "path-line");
+    assert_eq!(d["is_symlink"], true);
+    assert_eq!(
+        d["link_target"],
+        real.canonicalize().unwrap().display().to_string()
+    );
+
+    // Once the line is in the file it says so; the sentence in `detail` is unchanged.
+    let s = scratch();
+    let host = Fake::good();
+    let mut c = with_shell(&s, &host, "bash");
+    c.flags.add_path_line = true;
+    setup_run(&mut c, yes());
+    let mut c = with_shell(&s, &host, "bash");
+    let out = setup_run(&mut c, yes());
+    assert_eq!(status_of(&out, "path-line"), "already_done");
+    assert!(detail_of(&out, "path-line").starts_with("the line is in "));
+    let d = data_of(&out, "path-line");
+    assert_eq!(d["present"], true);
+    assert_eq!(d["shell"], "bash");
+    assert!(d["file"].as_str().unwrap().ends_with(".bash_profile"));
+}
+
+#[test]
+fn a_shell_setup_does_not_edit_has_no_path_line_data() {
+    let s = scratch();
+    let host = Fake::good();
+    let mut c = with_shell(&s, &host, "tcsh");
+    let out = setup_run(&mut c, yes());
+    assert_eq!(status_of(&out, "path-line"), "skipped");
+    assert!(out.json["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == "path-line")
+        .unwrap()
+        .get("data")
+        .is_none());
+}
+
+#[test]
+fn the_shim_step_reports_the_real_git_and_its_version_as_data() {
+    let s = scratch();
+    let host = Fake::good();
+    let mut c = ctx(&s, &host);
+    let out = setup_run(&mut c, yes());
+    let d = data_of(&out, "shim");
+    assert_eq!(
+        d["real_git"],
+        s.bin.path().join("git").display().to_string()
+    );
+    assert_eq!(d["version"], "2.50.1");
+    assert!(
+        detail_of(&out, "shim").contains("install the Git shim")
+            || status_of(&out, "shim") == "done"
+    );
+}
+
+#[test]
+fn the_enrol_step_reports_what_the_look_at_each_repository_found_as_data() {
+    let s = scratch();
+    let host = Fake::good();
+    let root = repo_dir(&s, "acme");
+    let mut f = facts(&root);
+    f.submodules = true;
+    f.hooks = vec!["post-checkout".into(), "pre-commit".into()];
+    host.repos.borrow_mut().push(f);
+    let mut c = ctx(&s, &host);
+    c.flags.repos = vec![root.display().to_string()];
+    let out = run(
+        &mut c,
+        Options {
+            dry_run: true,
+            yes: false,
+        },
+        false,
+        &mut no_questions(),
+    )
+    .unwrap();
+    let repos = data_of(&out, "enrol")["repos"].as_array().unwrap();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(
+        repos[0],
+        json!({
+            "root": root.display().to_string(),
+            "apfs": true,
+            "free_bytes": 120_000_000_000u64,
+            "worktrees": 3,
+            "submodules": true,
+            "filters": false,
+            "hooks": ["post-checkout", "pre-commit"],
+            "enrolled": false,
+        })
+    );
+    // The text block in `detail` is as it was.
+    assert!(detail_of(&out, "enrol").contains("submodules:  yes"));
+    // A disk that could not be read: `apfs` is null, never a guess.
+    host.repos.borrow_mut()[0].apfs = Err("diskutil failed".into());
+    host.repos.borrow_mut()[0].free_bytes = None;
+    // (named repositories on such a disk are refused, so look at the facts directly)
+    let v = enrol::facts_json(&host.repos.borrow()[0], None);
+    assert_eq!(v["apfs"], Value::Null);
+    assert_eq!(v["free_bytes"], Value::Null);
+    assert_eq!(v["enrolled"], Value::Null);
+}
+
+#[test]
+fn only_is_not_held_up_by_an_optional_step_that_asks_its_own_question() {
+    let s = scratch();
+    let host = Fake::good();
+    let mut c = ctx(&s, &host);
+    c.flags.only = only(&["manifest", "binaries", "shim"]);
+    setup_run(&mut c, yes());
+    // The PATH line is still to do (and wanted: its flag is given), but `service` does not need it.
+    let mut c = with_shell(&s, &host, "zsh");
+    c.flags.add_path_line = true;
+    c.flags.only = only(&["service"]);
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(ids_of(&out), ["service"]);
+    assert!(!s.home.path().join(".zprofile").exists());
+}

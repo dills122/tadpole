@@ -67,6 +67,8 @@ pub struct Flags {
     pub restore_state: bool,
     /// During an upgrade, do not ask the running app to quit (`--keep-app`).
     pub keep_app: bool,
+    /// Run only these steps, by id (`--only`, repeatable). Empty means every step.
+    pub only: Vec<String>,
 }
 
 /// What is wrong, and what to do about it, in plain words.
@@ -208,6 +210,11 @@ pub trait Step {
     /// What this step needs beyond the overall yes.
     fn consent(&self, _ctx: &Ctx<'_>) -> Consent {
         Consent::Default
+    }
+    /// Facts about this step for programs that read `--json`, so they need not read them out of
+    /// the sentence. Added to the step as `data`; most steps have none.
+    fn data(&self, _ctx: &Ctx<'_>) -> Option<Value> {
+        None
     }
     /// Do it. Returns a short sentence on what was done.
     fn apply(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem>;
@@ -359,10 +366,15 @@ impl Status {
 }
 
 struct Line {
+    /// The step's own number (1-based), kept when `--only` leaves other steps out of the report.
+    n: usize,
+    /// Whether the report shows it (all of them, except the steps `--only` left out).
+    shown: bool,
     id: &'static str,
     status: Status,
     detail: String,
     fix: Option<String>,
+    data: Option<Value>,
 }
 
 /// Run setup for the account in `ctx`. `interactive` says whether a person can answer `ask`.
@@ -385,6 +397,53 @@ fn run_steps(
     interactive: bool,
     ask: &mut dyn FnMut(&str) -> Result<bool, CliError>,
 ) -> Result<Output, CliError> {
+    // `--only` names steps; a name that is not a step is a mistake, said before anything is read.
+    if let Some(bad) = ctx
+        .flags
+        .only
+        .iter()
+        .find(|o| !steps.iter().any(|s| s.id() == o.as_str()))
+    {
+        let ids: Vec<&str> = steps.iter().map(|s| s.id()).collect();
+        return Err(CliError::Usage(format!(
+            "`{bad}` is not a setup step (for `--only`). The steps are: {}.",
+            ids.join(", ")
+        )));
+    }
+    let only_mode = !ctx.flags.only.is_empty();
+    let mut out = run_selected(steps, ctx, opts, interactive, ask, only_mode)?;
+    if only_mode {
+        let ids: Vec<&str> = steps
+            .iter()
+            .map(|s| s.id())
+            .filter(|id| ctx.flags.only.iter().any(|o| o == id))
+            .collect();
+        out.json["only"] = json!(ids);
+    }
+    Ok(out)
+}
+
+/// An earlier step that was left out by `--only` still has to be in place for a later one.
+fn blocks_later_steps(check: &Check, own_consent: bool) -> bool {
+    match check {
+        Check::Refuse(_) => true,
+        Check::Todo(_) => !own_consent,
+        _ => false,
+    }
+}
+
+fn run_selected(
+    steps: &[Box<dyn Step>],
+    ctx: &mut Ctx<'_>,
+    opts: Options,
+    interactive: bool,
+    ask: &mut dyn FnMut(&str) -> Result<bool, CliError>,
+    only_mode: bool,
+) -> Result<Output, CliError> {
+    let selected: Vec<bool> = steps
+        .iter()
+        .map(|s| !only_mode || ctx.flags.only.iter().any(|o| o == s.id()))
+        .collect();
     // 0. Start from the record already on disk, so later steps see what earlier runs did and
     //    add to it. A missing or unreadable file is left to the `manifest` step, which reports it.
     if let Some(path) = ctx.manifest_path() {
@@ -394,53 +453,80 @@ fn run_steps(
         }
     }
     // 1. Look at every step first. Nothing is written until all of them have been looked at.
+    //    With `--only` every step is still looked at (reading only), so a chosen step can say
+    //    which earlier one it needs; only the chosen steps are reported and applied.
     let mut lines: Vec<Line> = Vec::new();
     let mut checks: Vec<Check> = Vec::new();
     let mut asks: Vec<bool> = Vec::new();
+    let mut own: Vec<bool> = Vec::new();
     let mut refused = false;
-    for step in steps {
-        if refused {
+    for (index, step) in steps.iter().enumerate() {
+        let n = index + 1;
+        let shown = selected[index];
+        if refused && !only_mode {
             lines.push(Line {
+                n,
+                shown,
                 id: step.id(),
                 status: Status::NotChecked,
                 detail: "not looked at: an earlier step was refused".into(),
                 fix: None,
+                data: None,
             });
             checks.push(Check::Ok(String::new()));
             asks.push(false);
+            own.push(false);
             continue;
         }
         let mut check = step.check(ctx);
         let mut ask_first = false;
+        let mut own_consent = false;
         if matches!(check, Check::Todo(_)) {
             if let Consent::Own {
-                granted: false,
+                granted,
                 skipped_note,
                 ..
             } = step.consent(ctx)
             {
-                if opts.yes || !interactive {
-                    check = Check::Skip(skipped_note);
-                } else {
-                    ask_first = true;
+                own_consent = true;
+                if !granted {
+                    if opts.yes || !interactive {
+                        check = Check::Skip(skipped_note);
+                    } else {
+                        ask_first = true;
+                    }
                 }
             }
         }
         asks.push(ask_first);
-        lines.push(match &check {
+        own.push(own_consent);
+        let data = if matches!(check, Check::Refuse(_)) {
+            None
+        } else {
+            step.data(ctx)
+        };
+        let mut line = match &check {
             Check::Ok(d) => Line {
+                n,
+                shown,
                 id: step.id(),
                 status: Status::Ok,
                 detail: d.clone(),
                 fix: None,
+                data,
             },
             Check::Done(d) => Line {
+                n,
+                shown,
                 id: step.id(),
                 status: Status::AlreadyDone,
                 detail: d.clone(),
                 fix: None,
+                data,
             },
             Check::Todo(d) => Line {
+                n,
+                shown,
                 id: step.id(),
                 status: Status::WouldDo,
                 detail: if ask_first {
@@ -449,28 +535,71 @@ fn run_steps(
                     d.clone()
                 },
                 fix: None,
+                data,
             },
             Check::Skip(d) => Line {
+                n,
+                shown,
                 id: step.id(),
                 status: Status::Skipped,
                 detail: d.clone(),
                 fix: None,
+                data,
             },
             Check::Refuse(p) => {
                 refused = true;
                 Line {
+                    n,
+                    shown,
                     id: step.id(),
                     status: Status::Refused,
                     detail: p.what.clone(),
                     fix: Some(p.fix.clone()),
+                    data: None,
                 }
             }
-        });
+        };
+        if only_mode && line.status == Status::WouldDo && !shown {
+            // Left out by `--only`: it will not run, so it is not a plan.
+            line.status = Status::NotChecked;
+        }
+        lines.push(line);
         checks.push(check);
+    }
+    if only_mode {
+        // A chosen step that needs an earlier step which is neither chosen nor in place says so.
+        for i in 0..steps.len() {
+            if !selected[i] || lines[i].status == Status::Refused {
+                continue;
+            }
+            let needed = (0..i).find(|&j| !selected[j] && blocks_later_steps(&checks[j], own[j]));
+            if let Some(j) = needed {
+                let id = steps[j].id();
+                let why = match &checks[j] {
+                    Check::Refuse(p) => format!("it is refused: {}", p.what),
+                    _ => "it is not done yet".to_string(),
+                };
+                lines[i].status = Status::Refused;
+                lines[i].detail = format!("this step needs the step `{id}` first, and {why}.");
+                lines[i].fix = Some(format!(
+                    "Run `tadpole setup --only {id}` first, or `tadpole setup` to run every step."
+                ));
+                lines[i].data = None;
+                checks[i] = Check::Refuse(Problem {
+                    what: lines[i].detail.clone(),
+                    fix: lines[i].fix.clone().unwrap_or_default(),
+                });
+            }
+        }
+        refused = lines
+            .iter()
+            .zip(&selected)
+            .any(|(l, &sel)| sel && l.status == Status::Refused);
     }
     let todo = checks
         .iter()
-        .filter(|c| matches!(c, Check::Todo(_)))
+        .zip(&selected)
+        .filter(|(c, &sel)| sel && matches!(c, Check::Todo(_)))
         .count();
     let version = ctx.version;
     let heading = if opts.dry_run {
@@ -521,7 +650,7 @@ fn run_steps(
             "Nothing to do: everything is already set up.",
             exit::OK,
         );
-        return Ok(with_epilogue(ctx, out));
+        return Ok(finish(ctx, out, only_mode));
     }
 
     // 2. Consent. `--yes` answers the question; without a terminal and without it, nothing runs.
@@ -552,7 +681,7 @@ fn run_steps(
     // 3. Apply in order. Each applied step is read back, then recorded; a failure stops here.
     let mut changed = false;
     for (n, (step, check)) in steps.iter().zip(&checks).enumerate() {
-        if !matches!(check, Check::Todo(_)) {
+        if !selected[n] || !matches!(check, Check::Todo(_)) {
             continue;
         }
         if asks[n] {
@@ -626,7 +755,17 @@ fn run_steps(
         "Setup finished.",
         exit::OK,
     );
-    Ok(with_epilogue(ctx, out))
+    Ok(finish(ctx, out, only_mode))
+}
+
+/// A run that went through ends with the doctor and what to do now. A run of chosen steps
+/// (`--only`) is one piece of a longer job, so it does not: the caller asks for those itself.
+fn finish(ctx: &Ctx<'_>, out: Output, only_mode: bool) -> Output {
+    if only_mode {
+        out
+    } else {
+        with_epilogue(ctx, out)
+    }
 }
 
 /// After a run that went through: what `tadpole doctor` says (shown whatever it says, never
@@ -661,10 +800,10 @@ fn report(
     let mut text = String::new();
     text.push_str(heading);
     text.push('\n');
-    for (n, l) in lines.iter().enumerate() {
+    for l in lines.iter().filter(|l| l.shown) {
         text.push_str(&format!(
             "  {} {:<13} {:<13} {}\n",
-            n + 1,
+            l.n,
             l.id,
             l.status.word(),
             l.detail
@@ -678,12 +817,14 @@ fn report(
     }
     let steps: Vec<Value> = lines
         .iter()
-        .enumerate()
-        .map(|(n, l)| {
-            let mut v =
-                json!({"n": n + 1, "id": l.id, "status": l.status.key(), "detail": l.detail});
+        .filter(|l| l.shown)
+        .map(|l| {
+            let mut v = json!({"n": l.n, "id": l.id, "status": l.status.key(), "detail": l.detail});
             if let Some(fix) = &l.fix {
                 v["fix"] = json!(fix);
+            }
+            if let Some(data) = &l.data {
+                v["data"] = data.clone();
             }
             v
         })

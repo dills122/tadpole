@@ -376,6 +376,14 @@ impl Step for Shim {
             ))
         }
     }
+    fn data(&self, ctx: &Ctx<'_>) -> Option<serde_json::Value> {
+        let plan = Shim::plan(ctx).ok()?;
+        let version = ctx.host.git_version(&plan.pin).unwrap_or_default();
+        Some(serde_json::json!({
+            "real_git": plan.pin.display().to_string(),
+            "version": version.trim().trim_start_matches("git version "),
+        }))
+    }
     fn apply(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
         let plan = Shim::plan(ctx)?;
         // Look for the real Git where the pin is, and nowhere that holds a shim.
