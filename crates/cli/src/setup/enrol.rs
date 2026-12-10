@@ -149,7 +149,7 @@ impl Enrol {
                 Ok(false) => {
                     return Err(problem(
                         format!(
-                            "{} is not on an APFS disk, so Tadpole cannot make its fast copies there.",
+                            "{} is not on an APFS disk, so Tadpole cannot share disk space there.",
                             facts.root.display()
                         ),
                         "Use a repository on the Mac's own APFS disk. Nothing was enrolled.",
@@ -219,7 +219,7 @@ impl Step for Enrol {
             // `--repo` is the answer for the paths it names. The folder you stand in is asked.
             granted: named,
             question: format!(
-                "Put this repository under Tadpole? Worktrees created from now on use fast copies; existing ones are not touched, and `tadpole release` takes it out again.\n  {previews}\nEnrol it? [y/N] "
+                "Put this repository under Tadpole? Worktrees created from now on share disk space with each other (each takes a little longer to create than with plain Git); existing ones are not touched, and `tadpole release` takes it out again.\n  {previews}\nEnrol it? [y/N] "
             ),
             skipped_note: "not enrolled. Name the repository with `tadpole setup --repo <path>` (or run `tadpole enroll` inside it)".into(),
         }
@@ -283,7 +283,7 @@ impl Step for SelfTest {
             return Check::Skip("left out by --no-service (it needs the service)".into());
         }
         Check::Todo(
-            "make a throwaway repository in the temporary folder, create one worktree through the shim, check it was made the fast way, then delete everything again"
+            "make a throwaway repository in the temporary folder, create one worktree through the shim, check it was made by cloning, then delete everything again"
                 .into(),
         )
     }
@@ -409,7 +409,7 @@ pub fn selftest_with(
         }
         if !stderr.contains("created through the clone backend") {
             return Err(format!(
-                "the worktree was not made the fast way. The shim said: {}",
+                "the worktree was not made by cloning. The shim said: {}",
                 if stderr.trim().is_empty() {
                     "nothing"
                 } else {
@@ -417,7 +417,7 @@ pub fn selftest_with(
                 }
             ));
         }
-        Ok("made a worktree through the shim the fast way".to_string())
+        Ok("made a worktree through the shim by cloning".to_string())
     })();
     let released = service.release_purge(&repo);
     let left_behind = service.is_enrolled(&repo) == Some(true);
@@ -446,7 +446,7 @@ pub fn what_now(path_line_added: bool) -> Vec<String> {
         } else {
             "Put ~/.tadpole/shimbin and ~/.tadpole/bin first on your PATH (`tadpole setup --add-path-line` does it with one line).".to_string()
         },
-        "In an enrolled repository, run `git worktree add ../try`: it is made the fast way."
+        "In an enrolled repository, run `git worktree add ../try`: it is made by cloning, so it shares disk space."
             .to_string(),
         "`tadpole inventory` lists your repositories and worktrees.".to_string(),
         "`tadpole pause` is the off switch: new worktrees use plain Git until `tadpole resume`."

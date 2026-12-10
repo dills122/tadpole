@@ -175,7 +175,7 @@ or is a link (it is never overwritten).
                      submodules, LFS and filters, hooks). Repeat for more. Without it, setup asks about the
                      repository you are standing in and never searches your folders.
   --self-test        Make a throwaway repository in the temporary folder, create one worktree through the
-                     shim, check it was made the fast way, delete everything. Touches none of your repositories.
+                     shim, check it was made by cloning, delete everything. Touches none of your repositories.
   --rollback         Put the one previous version back (kept in ~/.tadpole/previous by the last upgrade) and start
                      it. The service's state is put back from the copy taken before the upgrade only when the old
                      service says the state is too new for it; a copy of the current state is kept first.

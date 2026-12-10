@@ -188,7 +188,7 @@ impl Fake {
             repos: RefCell::new(Vec::new()),
             enrolled: RefCell::new(Vec::new()),
             service_up: Cell::new(true),
-            selftest: RefCell::new(Ok("made a worktree the fast way".into())),
+            selftest: RefCell::new(Ok("made a worktree by cloning".into())),
             doctor: RefCell::new(("  all checks pass".into(), 0)),
         }
     }
@@ -1994,7 +1994,7 @@ fn the_self_test_leaves_no_repository_worktree_or_registry_entry_behind() {
     let svc = FakeService::default();
     let shim = stub_shim(shim_dir.path(), true, true);
     let done = enrol::selftest_with(tmp.path(), &real_git(), &shim, &svc).unwrap();
-    assert!(done.contains("fast way"), "{done}");
+    assert!(done.contains("by cloning"), "{done}");
     assert_eq!(*svc.calls.borrow(), ["enroll", "release_purge"]);
     assert!(svc.enrolled.borrow().is_empty(), "no registry entry left");
     assert!(
@@ -2003,11 +2003,11 @@ fn the_self_test_leaves_no_repository_worktree_or_registry_entry_behind() {
         only_entries(tmp.path())
     );
 
-    // The shim does not take the fast way: a failure, and still nothing left.
+    // The shim does not take the cloning path: a failure, and still nothing left.
     let svc = FakeService::default();
     let shim = stub_shim(shim_dir.path(), false, true);
     let err = enrol::selftest_with(tmp.path(), &real_git(), &shim, &svc).unwrap_err();
-    assert!(err.contains("not made the fast way"), "{err}");
+    assert!(err.contains("not made by cloning"), "{err}");
     assert_eq!(
         *svc.calls.borrow(),
         ["enroll", "release_purge"],

@@ -114,7 +114,7 @@ What each question means:
 | Add this one line to your shell file? | Adds exactly one line to `~/.zprofile` (zsh), `~/.bash_profile` (bash) or `~/.config/fish/config.fish` (fish), so new terminals use the shim. For other shells setup prints the line and edits nothing | No file is touched; you can add the line yourself later |
 | Start the service at every login? | Makes a launchd agent so the service starts by itself after a restart | The service runs now, as an ordinary background process, and stops when you restart the Mac |
 | Enrol this repository? | Puts the repository you are standing in under Tadpole, after showing what it holds (disk, worktrees, submodules, filters, hooks). Existing worktrees are not touched | Not enrolled; run `tadpole enroll` later |
-| Run a quick self-test? | Makes a throwaway repository in the temporary folder, creates one worktree through the shim, checks it was made by cloning (setup calls this "the fast way"; it saves disk, not time), deletes everything | Skipped |
+| Run a quick self-test? | Makes a throwaway repository in the temporary folder, creates one worktree through the shim, checks it was made by cloning (this saves disk, not time), deletes everything | Skipped |
 | Open the app at every login? | A launchd agent opens the app at login | Not set up |
 
 **[Screenshot S5: the PATH-line question in the app, with the file and the line shown]**
