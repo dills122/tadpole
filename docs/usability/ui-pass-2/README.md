@@ -35,9 +35,9 @@ The "before" pictures were drawn by the same test on `origin/main` at `3a9aa9dd`
 | secondary (`secondaryLabelColor`) | **3.95** | 5.89 | hints and labels only (`UITextColor.hint`) |
 | tertiary | **1.88** | **2.26** | chevrons only (decorative, hidden from VoiceOver) |
 | system orange | **2.31** | 7.47 | symbols and chip tints only |
-| system red | **3.57** | 4.86 | symbols, tints, and the destructive button's label (issue below) |
+| system red | **3.57** | 4.86 | symbols, tints, and the destructive button's label (#600) |
 | system green | **2.22** | 8.25 | symbols only |
-| control accent | **4.02** | **4.15** | "Clear filters", the Scan buttons' text, links in the accent colour (issue below) |
+| control accent | **4.02** | **4.15** | "Clear filters", the Scan buttons' text, links in the accent colour (#600) |
 | link colour | 5.26 | 5.89 | About's links |
 | primary on a 15% orange tint | 13.56 | 9.60 | banners and chips |
 
@@ -65,7 +65,7 @@ Asking for the Increase Contrast appearances returned the same values, so Increa
 | Setup review: "This look changed nothing." | 3.83 | **13.26** | 5.43 | 10.81 |
 | Inspector: field label "path" (a hint, kept secondary) | 3.84 | 3.84 | 6.08 | 6.08 |
 
-The floor is 4.5:1 for text up to 17 pt. After this pass every content line measured clears it in both appearances; what stays under it in light is hint text (labels that name a value beside it), decorative symbols and chevrons, and two control colours (red and accent) filed below.
+The floor is 4.5:1 for text up to 17 pt. After this pass every content line measured clears it in both appearances; what stays under it in light is hint text (labels that name a value beside it), decorative symbols and chevrons, and two control colours (red and accent, #600).
 
 ## Every screen
 
@@ -74,21 +74,21 @@ Sizes: **1100** = default window, **860** = smallest. "Fits" means nothing is cl
 | Screen | Pictures (`after-` unless noted) | Lowest content contrast, light / dark (before → after) | Truncation and clipping | Hierarchy, wording, states | Keyboard and VoiceOver (from the sources) |
 |---|---|---|---|---|---|
 | Attention | `window-attention-1100`, `-860` | 3.74 → 13.58 / 6.15 → 12.84 | fits at both sizes | title, then grouped items with their next-step buttons; "Nothing needs a look." when clear; failure keeps old items under a Retry banner | each next step is a labelled button; the warning symbols are hidden |
-| Overview (cards) | `window-overview-1100`, `-860` | 2.28 → 14.35 / 7.55 → 13.08 | fits; the attention banner breaks "/System/Volumes/Data" at a slash (acceptable) | card chips still say "missed / unmanaged / managed" while the table says "Not covered / Outside Tadpole / Covered" (issue) | row menu "Actions for <name>"; cards combine into one element |
+| Overview (cards) | `window-overview-1100`, `-860` | 2.28 → 14.35 / 7.55 → 13.08 | fits; the attention banner breaks "/System/Volumes/Data" at a slash (acceptable) | card chips still say "missed / unmanaged / managed" while the table says "Not covered / Outside Tadpole / Covered" (#601) | row menu "Actions for <name>"; cards combine into one element |
 | First run (no repository, update banner) | `window-first-run-empty-update-banner-1100`, `-860` | primary already | fits | empty state centred with **Enroll Repository…**; the update banner on top. The setup sheet itself: `sheet-setup-review` | the banner's button is labelled |
 | Service down | `window-service-down-*`, `window-service-down-attention-*` | primary on the red tint 12.75 | fits | **was** an endless "Loading repositories"; **now** "Showing nothing until the service answers." The banner flips between "Connecting" and "not running" while it retries (by design) | banner is one combined element |
-| Worktrees table | `window-worktrees-table-1100`, `-860` (and `before-`) | 3.23 → 10.53 / 5.64 → 11.70 | at 860 the State and Coverage columns are past the right edge and need the sideways scroll (known limit, click-check 5; issue) | default sort Last active; "Measuring…" never "0 B" | search field, filter chips, sort headers and the inspector toggle are labelled |
+| Worktrees table | `window-worktrees-table-1100`, `-860` (and `before-`) | 3.23 → 10.53 / 5.64 → 11.70 | at 860 the State and Coverage columns are past the right edge and need the sideways scroll (known limit, click-check 5; #602) | default sort Last active; "Measuring…" never "0 B" | search field, filter chips, sort headers and the inspector toggle are labelled |
 | Worktrees filtered and no match | `window-worktrees-filtered-*`, `window-worktrees-no-match-*` | primary | fits | "No worktree matches." with **Clear filters**, centred | "Clear search" is labelled |
-| Inspector | `inspector-branch`, `inspector-missing`, `window-worktrees-inspector-open-*` (and `before-`) | values primary; field labels are hints (3.84 light) | fits at 320 pt; long values wrap | values are the service's own words ("unmanaged", "integration not confirmed"); design 4.6.3 kept them as they are (issue) | Reveal, Copy Path, Remove… and the Advanced force step are labelled buttons |
-| Space | `window-space-1100`, `-860` | 3.79 → 14.16 / 6.15 → 12.84 | names cut in the middle at 860 ("ao/wire-app-s…ns/app-wire-2"), full on hover | the main checkout shows "about 0 B" reclaimable (issue) | "What these numbers are" and each Scan are labelled |
+| Inspector | `inspector-branch`, `inspector-missing`, `window-worktrees-inspector-open-*` (and `before-`) | values primary; field labels are hints (3.84 light) | fits at 320 pt; long values wrap | values are the service's own words ("unmanaged", "integration not confirmed"); design 4.6.3 kept them as they are (#598) | Reveal, Copy Path, Remove… and the Advanced force step are labelled buttons |
+| Space | `window-space-1100`, `-860` | 3.79 → 14.16 / 6.15 → 12.84 | names cut in the middle at 860 ("ao/wire-app-s…ns/app-wire-2"), full on hover | the main checkout shows "about 0 B" reclaimable (#604) | "What these numbers are" and each Scan are labelled |
 | Cleanup | `window-cleanup-1100`, `-860` (and `before-`) | 2.28 → 14.35 / 7.55 → 13.08 | **was** "/User…le-115" at 860; **now** "…/tadpole/tadpole-115" | groups Ready to remove, Needs review; a reason in words for every row that cannot be selected | checkboxes "Select <folder>", **now** with "Cannot be selected: <reason>"; Details "Details for <folder>"; sort headers "Sort by <column>" |
 | Cleanup review sheet | `sheet-cleanup-review` | 2.31 → 14.94 / 7.38 → 12.14 | 520 × 263 | "Nothing has been deleted yet" first; the button names the count | Return never confirms; Escape cancels (unchanged) |
 | Remove worktree sheet | `sheet-remove-worktree` | 3.57 → 14.94 / 4.80 → 12.14 | 520 × 371 | "daemon" → "service" | destructive button "Remove worktree <path>" |
 | Force remove sheet | `sheet-force-remove` | 3.57 → 14.94 / 4.80 → 12.14 | 560 × 282 | title primary beside the red triangle | Force Remove disabled until the path is typed (unchanged) |
 | Enroll (path) | `sheet-enroll-path` | primary | 520 × 196 | errors are now words plus a symbol | Choose folder… is labelled; the path field **now** reads "Path of a Git repository" (it read only its placeholder) |
-| Pause, Remove from Tadpole | `sheet-pause`, `sheet-remove-from-tadpole` | 3.95 → 14.94 / 5.86 → 12.14 | **592 pt tall: taller than the 540 pt smallest window** (under the design's 600 cap; issue) | the coverage block names programs by the service's ids, "claude_cli", "plain_terminal" (issue) | Cancel and the verb button |
+| Pause, Remove from Tadpole | `sheet-pause`, `sheet-remove-from-tadpole` | 3.95 → 14.94 / 5.86 → 12.14 | **592 pt tall: taller than the 540 pt smallest window** (under the design's 600 cap; #603) | the coverage block names programs by the service's ids, "claude_cli", "plain_terminal" (#599) | Cancel and the verb button |
 | Settings | `window-settings-1100`, `-860` (and `before-`) | 3.84 → 14.16 / 6.23 → 13.08 | fits; below the fold at 860 the page scrolls | "Saved" and below-minimum now words plus a symbol | toggles, steppers and fields are labelled |
-| Launchers | `window-launchers-1100`, `-860` | 3.36 → 11.20 / 5.64 → 11.68 | fits | the coverage part **now** has its heading; the program list in it still uses ids (issue) | Set Up…, Undo… and Check Again name their program ("Set up Terminal") |
+| Launchers | `window-launchers-1100`, `-860` | 3.36 → 11.20 / 5.64 → 11.68 | fits | the coverage part **now** has its heading; the program list in it still uses ids (#599) | Set Up…, Undo… and Check Again name their program ("Set up Terminal") |
 | Launcher set up sheet | `sheet-launcher-set-up` | primary | 520 × 462 | the change is shown before anything is done | Return never confirms |
 | About with Updates | `sheet-about-updates` | 3.83 → 13.26 / 5.43 → 10.81 | 460 wide | a long privacy paragraph, now readable | the daily-check toggle and Check now are labelled |
 | Update banner | `update-banner` | primary | fits | "Finish Updating…" | labelled |
@@ -99,13 +99,13 @@ Sizes: **1100** = default window, **860** = smallest. "Fits" means nothing is cl
 
 | Issue | What | Priority |
 |---|---|---|
-| ISSUE_INSPECTOR | Inspector values use the service's own words ("coverage unmanaged", "local changes unstaged, untracked", "cleanup needs review: idle beyond threshold, integration not confirmed, local data"). Design 4.6.3 kept the detail strings, so rewording is an owner decision. `after-inspector-branch-light.png` | P2 |
-| ISSUE_LAUNCHER_IDS | The coverage block (Launchers, Pause, Remove from Tadpole, Enroll) names programs by id ("claude_cli", "plain_terminal") while the Set up rows say "Claude Code (terminal)". Design 4.6.8 said not to rename them; the app now has display names. `after-sheet-pause-light.png`, `after-window-launchers-1100-light.png` | P2 |
-| ISSUE_CONTROL_COLOURS | Control text in red or accent is under 4.5:1 in light: the destructive button's red label (3.57 on white, less on its pink tint), "Clear filters" and other accent-coloured text (4.02). These are system control looks on the removal sheets, so changing them is for the owner. `after-sheet-remove-worktree-light.png`, `after-window-worktrees-no-match-860-light.png` | P3 |
-| ISSUE_OVERVIEW_WORDS | Overview card chips say "4 missed", "6 unmanaged", "11 managed"; the table and design 4.4 say "Not covered", "Outside Tadpole", "Covered". `after-window-overview-1100-light.png` | P3 |
-| ISSUE_TABLE_860 | At the smallest window the Worktrees table's State and Coverage columns are past the edge (sideways scroll; known limit in click-check 5 with no issue until now). `after-window-worktrees-table-860-light.png` | P3 |
-| ISSUE_SHEET_HEIGHT | Pause and Remove from Tadpole sheets are 592 pt tall, more than the 540 pt smallest window; how AppKit places such a sheet is [unverified]. `after-sheet-pause-light.png` | P3 |
-| ISSUE_ZERO_RECLAIM | Space shows "about 0 B" reclaimable for the main checkout, which can never be removed. `after-window-space-1100-light.png` | P3 |
+| [#598](https://github.com/dills122/tadpole/issues/598) | Inspector values use the service's own words ("coverage unmanaged", "local changes unstaged, untracked", "cleanup needs review: idle beyond threshold, integration not confirmed, local data"). Design 4.6.3 kept the detail strings, so rewording is an owner decision. `after-inspector-branch-light.png` | P2 |
+| [#599](https://github.com/dills122/tadpole/issues/599) | The coverage block (Launchers, Pause, Remove from Tadpole, Enroll) names programs by id ("claude_cli", "plain_terminal") while the Set up rows say "Claude Code (terminal)". Design 4.6.8 said not to rename them; the app now has display names. `after-sheet-pause-light.png`, `after-window-launchers-1100-light.png` | P2 |
+| [#600](https://github.com/dills122/tadpole/issues/600) | Control text in red or accent is under 4.5:1 in light: the destructive button's red label (3.57 on white, less on its pink tint), "Clear filters" and other accent-coloured text (4.02). These are system control looks on the removal sheets, so changing them is for the owner. `after-sheet-remove-worktree-light.png`, `after-window-worktrees-no-match-860-light.png` | P3 |
+| [#601](https://github.com/dills122/tadpole/issues/601) | Overview card chips say "4 missed", "6 unmanaged", "11 managed"; the table and design 4.4 say "Not covered", "Outside Tadpole", "Covered". `after-window-overview-1100-light.png` | P3 |
+| [#602](https://github.com/dills122/tadpole/issues/602) | At the smallest window the Worktrees table's State and Coverage columns are past the edge (sideways scroll; known limit in click-check 5 with no issue until now). `after-window-worktrees-table-860-light.png` | P3 |
+| [#603](https://github.com/dills122/tadpole/issues/603) | Pause and Remove from Tadpole sheets are 592 pt tall, more than the 540 pt smallest window; how AppKit places such a sheet is [unverified]. `after-sheet-pause-light.png` | P3 |
+| [#604](https://github.com/dills122/tadpole/issues/604) | Space shows "about 0 B" reclaimable for the main checkout, which can never be removed. `after-window-space-1100-light.png` | P3 |
 
 ## What the pictures cannot show
 
