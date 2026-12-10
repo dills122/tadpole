@@ -29,7 +29,7 @@ final class AboutTests: XCTestCase {
         XCTAssertEqual(p.versionLine, "Version 0.1.0-alpha.1+4d179e4")
         XCTAssertEqual(p.licenseLine, AboutStrings.licenseLine.text)
         XCTAssertTrue(p.licenseLine.contains("Apache License 2.0"))
-        XCTAssertEqual(p.links.map(\.id), ["repository", "issues", "license"])
+        XCTAssertEqual(p.links.map(\.id), ["repository", "issues", "license", "makerSite", "makerOrganisation"])
         XCTAssertEqual(p.links.first { $0.id == "repository" }?.url, AboutLinks.repositoryURL)
         XCTAssertEqual(p.links.first { $0.id == "issues" }?.url, AboutLinks.issuesURL)
         XCTAssertEqual(AboutLinks.issuesURL.absoluteString, "https://github.com/dills122/tadpole/issues")
@@ -129,30 +129,47 @@ final class AboutTests: XCTestCase {
         XCTAssertEqual(AboutCreditForm.personAtOrganisation.line(name: "", organisation: "Shrimpworks"), "Made by Shrimpworks")
     }
 
-    /// No dead or placeholder link: the two addresses the owner has not supplied are unset, so About lists only the
-    /// repository, issues and license links, every one of them a real https address on github.com/dills122/tadpole.
-    func testNoDeadOrPlaceholderLinkShowsWhileTheTwoAddressesAreUnset() {
-        XCTAssertNil(AboutLinkSet.current.makerSite)
-        XCTAssertNil(AboutLinkSet.current.makerOrganisation)
+    /// The owner's final answer (2026-12-10, Q20): the maker's site is https://dsteele.dev and the Shrimpworks page is
+    /// https://shwimp.studio. Nothing else is guessed.
+    func testTheShippedMakerAddressesAreExactlyWhatTheOwnerGave() {
+        XCTAssertEqual(AboutLinkSet.current.makerSite?.absoluteString, "https://dsteele.dev")
+        XCTAssertEqual(AboutLinkSet.current.makerOrganisation?.absoluteString, "https://shwimp.studio")
+        XCTAssertEqual(AboutLinkSet.current.unset, [])
+        XCTAssertEqual(AboutLinks.placeholders, [])
+    }
+
+    /// No dead or placeholder link: every link About ships is https, on a host the owner or the repository named, with no
+    /// placeholder text; the model opens exactly those addresses and nothing else.
+    func testNoDeadOrPlaceholderLinkShowsInTheShippedSet() {
         let p = AboutPresentation.make(info: AboutInfo(appVersion: "1", installedVersion: nil, updatePending: false), links: .current)
-        XCTAssertEqual(p.links.map(\.id), ["repository", "issues", "license"])
+        XCTAssertEqual(p.links.map(\.id), ["repository", "issues", "license", "makerSite", "makerOrganisation"])
+        let hosts = ["repository": "github.com", "issues": "github.com", "license": "github.com",
+                     "makerSite": "dsteele.dev", "makerOrganisation": "shwimp.studio"]
         for l in p.links {
             XCTAssertEqual(l.url.scheme, "https", l.id)
-            XCTAssertEqual(l.url.host, "github.com", l.id)
-            XCTAssertTrue(l.url.absoluteString.hasPrefix("https://github.com/dills122/tadpole"), l.id)
+            XCTAssertEqual(l.url.host, hosts[l.id], l.id)
+            XCTAssertNil(l.url.user, l.id)
+            XCTAssertNil(l.url.query, l.id)
+            XCTAssertNil(l.url.fragment, l.id)
             let text = l.url.absoluteString.lowercased()
-            for word in ["example", "placeholder", "todo", "tbd", "localhost", "<", "{"] { XCTAssertFalse(text.contains(word), "\(l.id): \(text)") }
+            for word in ["example", "placeholder", "todo", "tbd", "localhost", "<", "{", " "] { XCTAssertFalse(text.contains(word), "\(l.id): \(text)") }
         }
-        // The link set the app ships has no maker link, and the model opens nothing for the ids of those two.
         let (m, opener) = make()
+        for l in p.links { m.openLink(id: l.id) }
+        XCTAssertEqual(opener.opened, p.links.map(\.url))
+        XCTAssertEqual(opener.opened.count, 5)
+    }
+
+    /// A link shows only when its address is set: with the addresses removed, nothing is drawn for them.
+    func testALinkIsDrawnOnlyWhenItsAddressIsSet() {
+        let none = AboutLinkSet(makerName: "Dylan Steele", makerSite: nil, makerOrganisation: nil)
+        let p = AboutPresentation.make(info: AboutInfo(appVersion: "1", installedVersion: nil, updatePending: false), links: none)
+        XCTAssertEqual(p.links.map(\.id), ["repository", "issues", "license"])
+        XCTAssertEqual(none.unset, ["makerSite", "makerOrganisation"])
+        let (m, opener) = make(links: none)
         m.openLink(id: "makerSite")
         m.openLink(id: "makerOrganisation")
         XCTAssertEqual(opener.opened, [])
-    }
-
-    func testEveryPlaceholderIsListedAndOnlyTheTwoAddressesAreStillUnset() {
-        XCTAssertEqual(AboutLinks.placeholders, ["makerSite", "makerOrganisation"])
-        XCTAssertEqual(AboutLinkSet.current.unset, ["makerSite", "makerOrganisation"])
         XCTAssertEqual(AboutLinkSet(makerName: nil, makerSite: nil, makerOrganisation: nil).unset, ["makerName", "makerSite", "makerOrganisation"])
     }
 

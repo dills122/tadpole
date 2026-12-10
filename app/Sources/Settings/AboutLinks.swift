@@ -1,11 +1,9 @@
 import Foundation
 
 /// The addresses and the credit text of the About screen, in ONE place, so the owner can fill in what is missing
-/// without reading any other file (issue #348, #297). A value that is `nil` is a PLACEHOLDER: the screen shows nothing
-/// for it, and no link is drawn for an address that is not set.
-///
-/// To fill in: replace each `nil` marked "PLACEHOLDER" in `AboutLinkSet.current`. Nothing private belongs here; every
-/// value is shown to everyone who opens About.
+/// without reading any other file (issue #348, #297). A value that is `nil` is unset: the screen shows nothing for it,
+/// and no link is drawn for an address that is not set. Nothing private belongs here; every value is shown to everyone
+/// who opens About.
 public enum AboutLinks {
     /// The project's repository. From the docs (the command line's own "Guide" line uses the same address).
     public static let repositoryURL = URL(string: "https://github.com/dills122/tadpole")!
@@ -27,9 +25,9 @@ public enum AboutLinks {
     /// is reported.
     public static let issuesURL = URL(string: repositoryURL.absoluteString + "/issues")!
 
-    /// The names of the values the owner still has to supply, for the PR and for `AboutLinkSet.unset`. The maker's name is
-    /// supplied (owner, 2026-12-10); the two addresses are not, and no link is drawn until they are.
-    public static let placeholders = ["makerSite", "makerOrganisation"]
+    /// The names of the values the owner still has to supply, for `AboutLinkSet.unset`. None: the name and both addresses
+    /// were supplied (owner, 2026-12-10). A value set back to `nil` draws no link.
+    public static let placeholders: [String] = []
 }
 
 /// The forms the credit line can take. `AboutLinks.creditForm` picks one.
@@ -66,12 +64,11 @@ public struct AboutLinkSet: Equatable, Sendable {
         self.makerOrganisation = makerOrganisation
     }
 
-    /// What ships. The name is the owner's answer of 2026-12-10. The two addresses are PLACEHOLDERS (`nil`): not supplied yet,
-    /// never guessed, so About draws no link for them. To fill in: replace each `nil` with `URL(string: "https://…")`.
+    /// What ships: the owner's final answers of 2026-12-10 (Q20). An address set to `nil` draws no link.
     public static let current = AboutLinkSet(
         makerName: "Dylan Steele",
-        makerSite: nil,  // PLACEHOLDER: the maker's site address
-        makerOrganisation: nil  // PLACEHOLDER: the Shrimpworks page or profile address
+        makerSite: URL(string: "https://dsteele.dev"),
+        makerOrganisation: URL(string: "https://shwimp.studio")
     )
 
     /// The placeholders still not filled in.
