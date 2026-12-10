@@ -13,6 +13,7 @@
 //! |---|---|---|
 //! | no | gone | `Done` (removed) |
 //! | yes | there, and Git did not say it failed to delete something | `Undone` (Git refused; nothing was removed) |
+//! | Git was not called: a check after the `Intent` withdrew it ([`Entry::not_attempted`]) | | `Undone` (nothing was removed) |
 //! | no | there | none: Git stopped part-way ([`After::Partly`]) |
 //! | yes | gone | none: Git stopped part-way |
 //! | yes | there, and Git said `failed to delete` | none: Git began deleting and stopped |
@@ -102,6 +103,15 @@ impl Entry {
             .append(&op, step, JournalState::Intent)
             .map_err(|e| not_removed(e.to_string()))?;
         Ok(Self { journal, op, step })
+    }
+
+    /// Closes the line `undone` without calling Git: a check made after the `Intent` was
+    /// written withdrew the removal (issue #531 F6), so nothing was removed. Best effort,
+    /// like every closing line.
+    pub fn not_attempted(self) {
+        let _ = self
+            .journal
+            .append(&self.op, self.step, JournalState::Undone);
     }
 
     /// Closes the line from what the Git call left: Git's error text (`None` when it

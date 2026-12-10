@@ -396,8 +396,15 @@ fn purge_target(repo: &Value) -> Result<PathBuf, CliError> {
 /// Why `dir` must not be removed yet, if it must not. Unfinished operation records are how an
 /// interrupted create is recovered. `conflicts/` and `swap/` hold the other version of a file
 /// a reshare could not settle, which may be the only copy: the core calls these "reported,
-/// never touched". Anything unreadable counts as holding something.
+/// never touched". The removal journal is the only record of a removal that may have stopped
+/// part-way (issue #531 F10). Anything unreadable counts as holding something.
 fn purge_blocker(dir: &Path) -> Option<String> {
+    if let Some(why) = dir
+        .parent()
+        .and_then(tadpole_core::clone::removals::purge_blocker)
+    {
+        return Some(why);
+    }
     let has_entries = |sub: &str| {
         std::fs::read_dir(dir.join(sub))
             .map(|mut e| e.next().is_some())
@@ -745,6 +752,12 @@ fn find_worktree(client: &Client, target: &str) -> Result<Value, CliError> {
 
 /// Why a previewed worktree must not be removed from here, or `None`. This is stricter than
 /// the service on purpose: the command line only ever does the plain, unforced removal.
+///
+/// The reasons the person can act on come first (issue #543): local changes, commits at
+/// risk, a commit on no branch, another repository inside. On a real Mac the service's
+/// strict idle check is unknown for every worktree that is not clean, so its `blockers`
+/// say `unavailable` for all of them; that blocker is still named, after the real reason.
+/// It refuses in exactly the cases it did before; only the words changed.
 fn remove_blocker(w: &Value, preview: &Value) -> Option<String> {
     if str_of(w, "kind") == "main" {
         return Some("This is the main checkout. It cannot be removed.".into());
@@ -754,9 +767,9 @@ fn remove_blocker(w: &Value, preview: &Value) -> Option<String> {
         .and_then(Value::as_array)
         .map(|b| b.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    if !blockers.is_empty() {
-        return Some(format!("It is not removable now: {}.", blockers.join(", ")));
-    }
+    // What is known to be at risk, and what could not be told.
+    let mut found: Vec<String> = Vec::new();
+    let mut unknown: Vec<String> = Vec::new();
     let local = preview.get("local_data").cloned().unwrap_or(Value::Null);
     for (key, what) in [
         ("staged_files", "staged"),
@@ -765,37 +778,45 @@ fn remove_blocker(w: &Value, preview: &Value) -> Option<String> {
     ] {
         match local.get(key).and_then(Value::as_u64) {
             Some(0) => {}
-            Some(n) => {
-                return Some(format!(
-                    "It has {n} {what} file{}.",
-                    if n == 1 { "" } else { "s" }
-                ))
-            }
-            None => {
-                return Some(format!(
-                    "Tadpole could not tell whether it has {what} files."
-                ))
-            }
+            Some(n) => found.push(format!(
+                "It has {n} {what} file{}.",
+                if n == 1 { "" } else { "s" }
+            )),
+            None => unknown.push(format!(
+                "Tadpole could not tell whether it has {what} files."
+            )),
         }
     }
     match preview.get("commits_at_risk").and_then(Value::as_u64) {
         Some(0) => {}
-        Some(n) => {
-            return Some(format!(
-                "It has {n} commit{} that exist nowhere else.",
-                if n == 1 { "" } else { "s" }
-            ))
+        Some(n) => found.push(format!(
+            "It has {n} commit{} that exist nowhere else.",
+            if n == 1 { "" } else { "s" }
+        )),
+        // A detached HEAD: its commit may be on no branch, and how many is not counted.
+        None if w.get("detached") == Some(&Value::Bool(true)) => {
+            found.push("Its HEAD is not on a branch, so its commits may exist nowhere else.".into())
         }
-        None => return Some("Tadpole could not tell whether it has commits at risk.".into()),
+        None => unknown.push("Tadpole could not tell whether it has commits at risk.".into()),
     }
     if preview
         .get("nested_repositories")
         .and_then(Value::as_array)
         .is_some_and(|n| !n.is_empty())
     {
-        return Some("It contains another repository.".into());
+        found.push("It contains another repository.".into());
     }
-    None
+    let blocked = (!blockers.is_empty()).then(|| blockers.join(", "));
+    match (found.is_empty(), blocked) {
+        (false, Some(b)) => Some(format!(
+            "{} It is also not removable now: {b}.",
+            found.join(" ")
+        )),
+        (false, None) => Some(found.join(" ")),
+        (true, Some(b)) => Some(format!("It is not removable now: {b}.")),
+        (true, None) if !unknown.is_empty() => Some(unknown.join(" ")),
+        (true, None) => None,
+    }
 }
 
 /// `tadpole remove <path|id> [--yes]`: the plain removal of one worktree, after a dry run.
@@ -1308,6 +1329,15 @@ fn removals_check(repos: &[Value], list: &dyn Fn(&Path) -> Option<Vec<PathBuf>>)
                 "{name}: the removal journal could not be read ({why}); nothing was changed"
             ));
         }
+        if found.damaged_lines > 0 {
+            lines.push(format!(
+                "{name}: {} line(s) of the removal journal could not be read, so an unfinished \
+                 removal may not be listed here. Doctor did not change anything. Run `git \
+                 worktree list` in the repository; if a worktree you removed is still listed, \
+                 or its folder is still there, check its files before removing it again",
+                found.damaged_lines
+            ));
+        }
         // Git's list, read once per repository and only when something is open.
         let mut listed: Option<Option<Vec<PathBuf>>> = None;
         for r in found.open {
@@ -1565,6 +1595,35 @@ mod unfinished_tests {
         let c = removals_check(&[repo(tmp.path())], &no_list);
         assert_eq!(c.status, "warn");
         assert!(c.detail.contains("could not be read"), "{}", c.detail);
+    }
+
+    /// Issue #531 F9: a journal line that cannot be read may have been an `intent`, so it
+    /// is a warning, never "no unfinished removal".
+    #[test]
+    fn a_damaged_journal_line_is_a_warning_not_a_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("tadpole");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join("removals.log"),
+            b"a\tremove\tintent\na\tremove\tdone\n\xffb\tremove\tintent\n",
+        )
+        .unwrap();
+        let before = std::fs::read(state.join("removals.log")).unwrap();
+        let c = removals_check(&[repo(tmp.path())], &no_list);
+        assert_eq!(c.status, "warn", "{}", c.detail);
+        assert!(
+            c.detail
+                .contains("demo: 1 line(s) of the removal journal could not be read"),
+            "{}",
+            c.detail
+        );
+        assert!(
+            c.detail.contains("Doctor did not change anything"),
+            "{}",
+            c.detail
+        );
+        assert_eq!(std::fs::read(state.join("removals.log")).unwrap(), before);
     }
 
     /// Git's listing could not be read: what an open removal looked like before #542.

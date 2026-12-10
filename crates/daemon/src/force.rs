@@ -17,8 +17,10 @@
 //!    Anything else, including nothing, is [`NotConfirmed`]: cancelling is just not
 //!    confirming, and nothing is touched.
 //! 3. [`ForceRemover::force_remove`] **reads everything again**. A hard block found now
-//!    refuses; a worktree that differs from what was shown withdraws. Only then does it run
-//!    `git worktree remove --force`.
+//!    refuses; a worktree that differs from what was shown withdraws. It then journals the
+//!    removal and, after the journal's flushes, checks the file contents one last time (an
+//!    edit made while the journal was written withdraws it; issue #531 F6). Only then does
+//!    it run `git worktree remove --force`.
 //!
 //! # Hard blocks (never overridden by force)
 //!
@@ -40,8 +42,9 @@
 //! - Listings are capped by the preview ([`Listing::shown`]); totals are exact. Nested
 //!   repositories are searched for below the shown untracked entries, to a bounded depth
 //!   and size, and inside every ignored entry by `remove::review_ignored` (audit A F1).
-//! - Time of check to time of use, as in `remove.rs`: a process can start between the last
-//!   recheck and the Git call.
+//! - Time of check to time of use, as in `remove.rs`: a process can start, or an edit can
+//!   land, between the last content check and the Git call. That check runs after the
+//!   journal's flushes, so the window is only the time between it and the Git call.
 //! - The branch is never touched. A detached HEAD's commit is reported
 //!   ([`ForceRemoved::detached_commit`]) so it can be kept with `git branch`; it stays
 //!   in the object database until Git prunes it (the worktree's own reflog is deleted with it).
@@ -220,6 +223,11 @@ pub enum Outcome {
     Refused(Refused),
     /// The worktree differs from what was confirmed. Nothing was changed.
     Withdrawn(Vec<Changed>),
+    /// The removal could not be journaled first, so Git was never called and nothing was
+    /// changed (issue #531 F8); see [`remove::Outcome::NotJournaled`].
+    NotJournaled {
+        detail: String,
+    },
     /// Git did not remove it, or its answer could not be checked.
     Failed {
         detail: String,
@@ -238,7 +246,14 @@ pub enum Outcome {
 pub struct ForceRemover<'a> {
     remover: Remover<'a>,
     git: Git,
+    /// Replaces the journal's directory flush. For tests that act while it runs.
+    #[cfg(test)]
+    journal_flush: Option<Box<JournalFlush<'a>>>,
 }
+
+/// A replacement for the journal's directory flush, for tests.
+#[cfg(test)]
+type JournalFlush<'a> = dyn Fn(&Path) -> std::io::Result<()> + 'a;
 
 impl<'a> ForceRemover<'a> {
     /// Git with the caller's environment minus repository-selecting variables.
@@ -246,6 +261,8 @@ impl<'a> ForceRemover<'a> {
         Self {
             remover: Remover::inherit(clock),
             git: Git::new(),
+            #[cfg(test)]
+            journal_flush: None,
         }
     }
 
@@ -255,6 +272,8 @@ impl<'a> ForceRemover<'a> {
         Self {
             remover: Remover::scrubbed(home.clone(), clock),
             git: Git::new().scrubbed(home),
+            #[cfg(test)]
+            journal_flush: None,
         }
     }
 
@@ -281,6 +300,24 @@ impl<'a> ForceRemover<'a> {
         self.remover = self.remover.with_git_program(program);
         self.git = self.git.program(program);
         self
+    }
+
+    /// Replaces the journal's directory flush with `flush`. It runs while the journal is
+    /// written, after the recheck of the worktree and before the final content check.
+    #[cfg(test)]
+    #[must_use]
+    fn with_journal_flush(mut self, flush: impl Fn(&Path) -> std::io::Result<()> + 'a) -> Self {
+        self.journal_flush = Some(Box::new(flush));
+        self
+    }
+
+    /// Writes the journal's `Intent` for removing `wt` (see [`Entry::begin`]).
+    fn begin_journal(&self, repo_dir: &Path, wt: &Path) -> Result<Entry, String> {
+        #[cfg(test)]
+        if let Some(flush) = &self.journal_flush {
+            return Entry::begin_with(&self.git, repo_dir, "force-remove", wt, flush);
+        }
+        Entry::begin(&self.git, repo_dir, "force-remove", wt)
     }
 
     /// See [`Remover::with_ignored_walk_budget`].
@@ -320,24 +357,27 @@ impl<'a> ForceRemover<'a> {
             return Outcome::Withdrawn(changed);
         }
 
-        // Last read before the forced call: the files must still hold what was reviewed.
-        match self.local_state(&now.path) {
-            Ok(state) if state == confirm.local => {}
-            Ok(_) => return Outcome::Withdrawn(vec![Changed::LocalContent]),
-            Err(e) => return Outcome::Refused(Refused::StateUnreadable(e)),
-        }
-
         let detached_commit = now.at_risk.detached_head.clone();
         // Journal before acting (tenet 3): no line on disk, no removal.
-        let entry = match Entry::begin(&self.git, req.repo_dir, "force-remove", &now.path) {
+        let entry = match self.begin_journal(req.repo_dir, &now.path) {
             Ok(entry) => entry,
-            Err(detail) => {
-                return Outcome::Failed {
-                    detail,
-                    still_registered: None,
-                };
-            }
+            Err(detail) => return Outcome::NotJournaled { detail },
         };
+        // Last read before the forced call, after the journal's flushes (issue #531 F6):
+        // `--force` turns off Git's own dirty check, so the files must still hold what was
+        // reviewed right up to the call. An edit made while the journal was written is seen
+        // here. Git was not called: the line is closed `undone`.
+        match self.local_state(&now.path) {
+            Ok(state) if state == confirm.local => {}
+            Ok(_) => {
+                entry.not_attempted();
+                return Outcome::Withdrawn(vec![Changed::LocalContent]);
+            }
+            Err(e) => {
+                entry.not_attempted();
+                return Outcome::Refused(Refused::StateUnreadable(e));
+            }
+        }
         let git_result = self.git_force_remove(req.repo_dir, &now.path);
         // Plain Git is the oracle: believe the listing and the disk, not the exit code.
         let registered = self.remover.is_registered(req.repo_dir, &now.path);
@@ -1509,13 +1549,47 @@ mod tests {
         let rq = req(&main, &wt);
         let review = r.review(&rq).unwrap();
         fs::create_dir_all(main.join(".git/tadpole/removals.log")).unwrap();
+        // Issue #531 F8: Git never ran, so this is not a Git failure.
         match r.force_remove(&rq, &typed(&review)) {
-            Outcome::Failed { detail, .. } => {
+            Outcome::NotJournaled { detail } => {
                 assert!(detail.contains("nothing was removed"), "{detail}")
             }
-            other => panic!("expected a failure, got {other:?}"),
+            other => panic!("expected NotJournaled, got {other:?}"),
         }
         assert!(wt.exists() && registered(&fx, &main, &wt));
+    }
+
+    /// Issue #531 F6: the last content check runs after the journal is on disk, so an edit
+    /// made while the journal is being flushed is seen and the removal is withdrawn. The
+    /// journal is closed `undone`: Git never ran.
+    #[test]
+    fn an_edit_made_while_the_journal_is_flushed_withdraws_the_removal() {
+        let fx = Fx::new();
+        let (main, wt) = fx.dirty();
+        let clk = clock();
+        let rq = req(&main, &wt);
+        let review = fx.remover(&clk).review(&rq).unwrap();
+        let scratch = wt.join("scratch.txt");
+        let edit = scratch.clone();
+        let r = fx.remover(&clk).with_journal_flush(move |dir| {
+            fs::write(&edit, "saved by an editor during the flush\n")?;
+            tadpole_core::clone::journal::sync_dir(dir)
+        });
+        assert_eq!(
+            r.force_remove(&rq, &typed(&review)),
+            Outcome::Withdrawn(vec![Changed::LocalContent])
+        );
+        assert_eq!(
+            fs::read_to_string(&scratch).unwrap(),
+            "saved by an editor during the flush\n"
+        );
+        assert!(registered(&fx, &main, &wt));
+        let text = fs::read_to_string(main.join(".git/tadpole/removals.log")).unwrap();
+        let states: Vec<&str> = text
+            .lines()
+            .map(|l| l.split('\t').nth(2).unwrap())
+            .collect();
+        assert_eq!(states, ["intent", "undone"], "{text}");
     }
 
     #[test]

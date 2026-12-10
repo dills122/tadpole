@@ -10,8 +10,8 @@
 //! 2. the repository's registry rows go;
 //! 3. only when the owner asked to purge: Tadpole's own state directory
 //!    `<git common dir>/tadpole` is removed, with the same guards as `tadpole release
-//!    --purge` in the CLI (an unfinished operation, or kept copies of files in
-//!    `conflicts/` or `swap/`, block it).
+//!    --purge` in the CLI (an unfinished operation, a removal recorded as unfinished, or
+//!    kept copies of files in `conflicts/` or `swap/`, block it).
 //!
 //! The order is the safe one, the same as `repos.remove`: everything that can refuse is
 //! checked before anything changes, the marker is written before the registry changes
@@ -254,9 +254,16 @@ fn purge_target(repo: &RepoRecord) -> Result<Option<PathBuf>, LeaveError> {
 }
 
 /// Why `dir` must not be removed yet, if it must not. `conflicts/` and `swap/` hold the
-/// other version of a file a re-share could not settle, which may be the only copy.
-/// Anything unreadable counts as holding something.
+/// other version of a file a re-share could not settle, which may be the only copy. The
+/// removal journal is the only record of a removal that may have stopped part-way (issue
+/// #531 F10). Anything unreadable counts as holding something.
 fn purge_blocker(dir: &Path) -> Option<String> {
+    if let Some(why) = dir
+        .parent()
+        .and_then(tadpole_core::clone::removals::purge_blocker)
+    {
+        return Some(why);
+    }
     if has_entries(&dir.join("ops")) {
         return Some(
             "a worktree creation is recorded as unfinished (see `ops/`). Let it finish or recover first."
@@ -724,6 +731,48 @@ mod tests {
         let left = leave(&mut reg, &repo.id, false).expect("leave");
         assert_eq!(left.purged, Purged::NotAsked);
         assert!(state.join("conflicts/a.txt").is_file(), "kept copies stay");
+    }
+
+    /// Issue #531 F10: the removal journal is the only record that a removal stopped
+    /// part-way. An open `intent` (or a line that cannot be read) blocks the purge, naming
+    /// the worktree, before anything changes.
+    #[test]
+    fn purge_is_refused_while_a_removal_is_recorded_as_unfinished() {
+        let sb = Sandbox::new();
+        let (main, wt) = sb.repo_with_worktree();
+        let mut reg = sb.registry();
+        let repo = sb.enroll(&mut reg, &main);
+        let state = repo.common_dir.join("tadpole");
+        let log = state.join("removals.log");
+        fs::write(&log, "op-1\tremove\tintent\n").unwrap();
+        tadpole_core::clone::removals::record_path(
+            &state,
+            &tadpole_core::types::OpId::new("op-1"),
+            &wt,
+        )
+        .unwrap();
+
+        let err = leave(&mut reg, &repo.id, true).expect_err("blocked");
+
+        let LeaveError::PurgeBlocked(why) = &err else {
+            panic!("{err:?}")
+        };
+        assert!(why.contains(&wt.display().to_string()), "{why}");
+        assert!(err.to_string().contains("Nothing was changed"), "{err}");
+        assert!(reg.repo(&repo.id).unwrap().is_some(), "still registered");
+        assert_eq!(marker::read(&repo.common_dir), Some(Marker::Enabled));
+        assert_eq!(fs::read_to_string(&log).unwrap(), "op-1\tremove\tintent\n");
+
+        // A damaged line may be an unfinished removal: it blocks too.
+        fs::write(&log, b"op-1\tremove\tintent\nop-1\tremove\tdone\n\xff\n").unwrap();
+        assert!(matches!(
+            leave(&mut reg, &repo.id, true),
+            Err(LeaveError::PurgeBlocked(_))
+        ));
+        // Closed removals do not block.
+        fs::write(&log, "op-1\tremove\tintent\nop-1\tremove\tdone\n").unwrap();
+        let left = leave(&mut reg, &repo.id, true).expect("leave");
+        assert_eq!(left.purged, Purged::Removed(state.clone()));
     }
 
     #[test]

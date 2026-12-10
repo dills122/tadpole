@@ -13,7 +13,9 @@
 //!
 //! [`open_removals`] is the read side for `tadpole doctor`. It **only reads**: it never
 //! repairs, closes or deletes a line, and a line it cannot parse is skipped, never guessed
-//! at. An operation is *open* when its last line is an `intent`.
+//! at, but counted ([`Removals::damaged_lines`]), so a damaged `intent` is never read as
+//! "no unfinished removal" (issue #531 F9). An operation is *open* when its last line is an
+//! `intent`.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -63,6 +65,10 @@ pub struct Removals {
     pub open: Vec<OpenRemoval>,
     /// Set when the journal exists but could not be read (the reason, for the person).
     pub unreadable: Option<String>,
+    /// Whole lines that could not be parsed and were skipped. One of them may have been an
+    /// `intent`, so any count above zero means "an unfinished removal may be hidden". A torn
+    /// tail (no newline yet) was never acknowledged and is not counted.
+    pub damaged_lines: usize,
 }
 
 /// What Git's listing and the disk say, now, about a worktree a removal was begun on
@@ -140,27 +146,34 @@ pub fn open_removals(common: &Path) -> Removals {
             return Removals {
                 open: Vec::new(),
                 unreadable: Some(e.kind().to_string()),
+                damaged_lines: 0,
             }
         }
     };
     // Order of first appearance, and the last word on each operation.
     let mut order: Vec<String> = Vec::new();
     let mut last: HashMap<String, (String, bool)> = HashMap::new();
+    let mut damaged_lines = 0;
     for fields in complete_lines(&log) {
         let (Some(op), Some(step), Some(state)) = (
             fields.first().and_then(|f| text(f)),
             fields.get(1).and_then(|f| text(f)),
             fields.get(2).and_then(|f| text(f)),
         ) else {
+            damaged_lines += 1;
             continue;
         };
         if op.is_empty() || step.is_empty() {
+            damaged_lines += 1;
             continue;
         }
         let open = match state {
             "intent" => true,
             "done" | "undone" => false,
-            _ => continue,
+            _ => {
+                damaged_lines += 1;
+                continue;
+            }
         };
         if !last.contains_key(op) {
             order.push(op.to_owned());
@@ -193,7 +206,51 @@ pub fn open_removals(common: &Path) -> Removals {
     Removals {
         open,
         unreadable: None,
+        damaged_lines,
     }
+}
+
+/// Why removing the state directory `<common>/tadpole` (a purge) must wait, or `None`
+/// (issue #531 F10). The removal journal is the only record that a removal may have
+/// stopped part-way, so an open `intent`, a journal that cannot be read, or a line that
+/// cannot be read (it may be an `intent`) blocks it. Read-only. The words end with a full
+/// stop and say what to do.
+pub fn purge_blocker(common: &Path) -> Option<String> {
+    let log = common.join("tadpole").join(FILE);
+    let found = open_removals(common);
+    if let Some(why) = found.unreadable {
+        return Some(format!(
+            "the removal journal {} could not be read ({why}), so an unfinished removal may be \
+             recorded in it.",
+            log.display()
+        ));
+    }
+    if found.damaged_lines > 0 {
+        return Some(format!(
+            "{} line(s) of the removal journal {} could not be read, and one may record an \
+             unfinished removal. Run `tadpole doctor`; when you have checked, move the file out \
+             and purge again.",
+            found.damaged_lines,
+            log.display()
+        ));
+    }
+    if found.open.is_empty() {
+        return None;
+    }
+    let what: Vec<String> = found
+        .open
+        .iter()
+        .map(|o| match &o.path {
+            Some(p) => p.display().to_string(),
+            None => format!("operation {}, path not recorded", o.op_id),
+        })
+        .collect();
+    Some(format!(
+        "a worktree removal is recorded as unfinished ({}) in {}. Run `tadpole doctor` to see \
+         what it left; when you have checked its files, move the file out and purge again.",
+        what.join("; "),
+        log.display()
+    ))
 }
 
 /// The acknowledged lines (those ended by a newline; a torn tail is dropped), each split on
@@ -313,6 +370,49 @@ mod tests {
             r.open.iter().map(|o| o.op_id.as_str()).collect::<Vec<_>>(),
             ["ok"]
         );
+        // Issue #531 F9: each skipped whole line is counted, so a damaged `intent` never
+        // reads as "no unfinished removal". The torn tail was never acknowledged and is
+        // not counted.
+        assert_eq!(r.damaged_lines, 5, "{r:?}");
+    }
+
+    #[test]
+    fn an_open_removal_a_damaged_line_or_an_unreadable_journal_blocks_a_purge() {
+        let dir = common();
+        assert_eq!(purge_blocker(dir.path()), None, "no journal");
+        let state = dir.path().join("tadpole");
+        write(dir.path(), FILE, b"a\tremove\tintent\nb\tremove\tintent\n");
+        record_path(&state, &OpId::new("a"), Path::new("/w/half")).unwrap();
+        let why = purge_blocker(dir.path()).unwrap();
+        assert!(why.contains("/w/half"), "{why}");
+        assert!(why.contains("operation b, path not recorded"), "{why}");
+        assert!(why.contains(FILE) && why.ends_with('.'), "{why}");
+        write(dir.path(), FILE, b"a\tremove\tintent\na\tremove\tdone\n");
+        assert_eq!(purge_blocker(dir.path()), None, "closed");
+        write(dir.path(), FILE, b"a\tremove\tdone\n\xff\n");
+        assert!(purge_blocker(dir.path())
+            .unwrap()
+            .contains("could not be read"));
+        fs::remove_file(state.join(FILE)).unwrap();
+        fs::create_dir(state.join(FILE)).unwrap();
+        assert!(purge_blocker(dir.path())
+            .unwrap()
+            .contains("could not be read"));
+    }
+
+    #[test]
+    fn a_damaged_line_alone_is_counted_and_a_clean_journal_counts_none() {
+        let dir = common();
+        write(
+            dir.path(),
+            FILE,
+            b"a\tremove\tdone\n\xffop\tremove\tintent\n",
+        );
+        let r = open_removals(dir.path());
+        assert!(r.open.is_empty());
+        assert_eq!(r.damaged_lines, 1);
+        write(dir.path(), FILE, b"a\tremove\tintent\na\tremove\tdone\n");
+        assert_eq!(open_removals(dir.path()).damaged_lines, 0);
     }
 
     #[test]
