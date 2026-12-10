@@ -242,6 +242,8 @@ Rolled back to version 0.0.0.
 The service is running again.
 ```
 
+**If an update is interrupted** (the Mac loses power, or setup is killed, half way through copying the programs): run `tadpole setup` again. Setup keeps the copy of the old version it made at the start in `~/.tadpole/previous`, and a second run does **not** copy over it, even though the programs in `~/.tadpole/bin` may now be part old and part new. The plan says `finish an interrupted upgrade`, the run finishes the update, and `tadpole setup --rollback` still goes back to the complete old version. If you would rather not finish it, run `tadpole setup --rollback` first; it also works straight after the interruption. [measured: tests that stop between replacing `tadpole` and `tadpoled`, on a throwaway home with a fake service; [unverified] on a real Mac, where no real crash was caused.] Not touched by an interruption: the app (setup never copies it, it only records where it is) and the login agents (their files name the same program paths in every version, so setup writes them the same way each time) [inferred from the code].
+
 ## 9. Pause, and uninstall
 
 `tadpole pause` and `tadpole resume` are in [section 7](#7-using-it-with-agents). To take Tadpole out, look first [measured]:
