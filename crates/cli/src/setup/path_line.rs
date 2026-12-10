@@ -267,6 +267,14 @@ impl Step for PathLine {
         if has_line(&file, line)
             && recorded.is_some_and(|r| r.line == line && Path::new(&r.file) == file)
         {
+            // `tadpole launchers setup` added it, and the person now asks setup for it too
+            // (audit G8): setup takes it as its own, so `tadpole launchers undo` leaves it.
+            if ctx.flags.add_path_line && recorded.is_some_and(|r| r.by_launchers) {
+                return Check::Todo(format!(
+                    "keep the line in {} as setup's own: `tadpole launchers setup` added it, and `tadpole launchers undo` would take it out (nothing is written to the file)",
+                    ctx.tilde(&file)
+                ));
+            }
             return Check::Done(format!("the line is in {}", ctx.tilde(&file)));
         }
         if has_line(&file, line) {
@@ -331,6 +339,13 @@ impl Step for PathLine {
         // line only noted, is never "created", so uninstall never removes such a file.
         let mut created = false;
         let wrote = if has_line(&file, line) {
+            // The same line already recorded (one `tadpole launchers setup` added): it stays the
+            // file it was, so whether Tadpole created that file is kept.
+            created = ctx
+                .manifest
+                .path_line
+                .as_ref()
+                .is_some_and(|r| r.created && r.line == line && Path::new(&r.file) == file);
             false
         } else {
             shim_in_place(ctx)?;
@@ -349,6 +364,11 @@ impl Step for PathLine {
         });
         Ok(if wrote {
             format!("added the line to {}", ctx.tilde(&file))
+        } else if created {
+            format!(
+                "the line is in {}; setup keeps it as its own now",
+                ctx.tilde(&file)
+            )
         } else {
             format!("the line was already in {}; noted it", ctx.tilde(&file))
         })

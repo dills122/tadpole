@@ -136,6 +136,26 @@ fn save(env: &Env<'_>, m: &Manifest) -> Result<(), String> {
         .map_err(|e| format!("cannot update ~/.tadpole/install.json: {e}"))
 }
 
+/// Said when the line came out of a `~/.bash_profile` that is now empty while a `~/.profile` or
+/// `~/.bash_login` is next to it (audit G9): bash reads only the first of those three, so the
+/// empty file hides the others. Tadpole 0.1.0-alpha.1 always made that file (#516) and did not
+/// record so, so it is kept, never guessed away, and the words say what it does.
+fn hiding_bash_profile(home: &Path, file: &Path) -> String {
+    let is_bash_profile = file == home.join(".bash_profile");
+    let empty = fs::read(file).is_ok_and(|b| b.iter().all(u8::is_ascii_whitespace));
+    let hidden: Vec<&str> = [".bash_login", ".profile"]
+        .into_iter()
+        .filter(|n| home.join(n).exists())
+        .collect();
+    if !is_bash_profile || !empty || hidden.is_empty() {
+        return String::new();
+    }
+    format!(
+        ". ~/.bash_profile is empty now and was kept (Tadpole cannot tell whether it made it; version 0.1.0-alpha.1 always did). While it is there, bash login shells do not read ~/{}. If you do not use it, remove it: rm ~/.bash_profile",
+        hidden.join(" or ~/")
+    )
+}
+
 /// What one step does: read the machine, change the manifest, say what happened.
 type Action = Box<dyn Fn(&Env<'_>, &mut Manifest) -> Result<Done, String>>;
 
@@ -233,6 +253,16 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
     }
     if let Some(pl) = &m.path_line {
         let (file, line, created) = (PathBuf::from(&pl.file), pl.line.clone(), pl.created);
+        // The line and every launcher record that relies on it go together (audit G11): a stop
+        // later in the run must not leave `launchers list` saying "wired" to a line that is gone.
+        let drop_line = {
+            let (file, line) = (pl.file.clone(), pl.line.clone());
+            move |m: &mut Manifest| {
+                m.path_line = None;
+                m.launchers
+                    .retain(|_, r| !(r.file == file && r.line == line));
+            }
+        };
         out.push(Planned {
             id: "path-line",
             plan: format!(
@@ -243,18 +273,22 @@ fn plan(env: &Env<'_>, m: &Manifest, purge: bool) -> Vec<Planned> {
             ),
             run: Box::new(move |env, m| match path_line::remove_line(&file, &line, created)? {
                 Removal::Removed => {
-                    m.path_line = None;
-                    Ok(Done::Removed(format!("removed the line from {}", tilde(&env.home, &file))))
+                    drop_line(m);
+                    Ok(Done::Removed(format!(
+                        "removed the line from {}{}",
+                        tilde(&env.home, &file),
+                        hiding_bash_profile(&env.home, &file)
+                    )))
                 }
                 Removal::RemovedFile => {
-                    m.path_line = None;
+                    drop_line(m);
                     Ok(Done::Removed(format!(
                         "removed the line and {}, which setup had created for it and which held nothing else",
                         tilde(&env.home, &file)
                     )))
                 }
                 Removal::NotFound => {
-                    m.path_line = None;
+                    drop_line(m);
                     Ok(Done::Left(format!(
                         "left {} alone: the line is no longer in it exactly as setup wrote it. If you want it gone, look for `# added by Tadpole` there",
                         tilde(&env.home, &file)
@@ -1566,5 +1600,72 @@ mod tests {
         });
         assert!(home.path().join(".tadpole/shimbin/git").exists());
         assert!(out.json.get("reopen").is_none(), "{}", out.json);
+    }
+
+    #[test]
+    fn a_run_that_stops_after_the_line_went_keeps_no_launcher_record_of_it_g11() {
+        // Audit G11: the launchers that relied on the line go with it, so a stop later in the
+        // run never leaves `launchers list` saying "wired" for a line that is gone.
+        for line_there in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let mut m = placed(home.path());
+            m.agents.push(AgentEntry {
+                label: SERVICE_LABEL.into(),
+                plist: "/x".into(),
+            });
+            m.save(&home.path().join(".tadpole/install.json")).unwrap();
+            wired(home.path(), &["vscode", "claude_cli"]);
+            if !line_there {
+                fs::write(home.path().join(".zprofile"), "# mine\n").unwrap();
+            }
+            let fake = Fake::default();
+            fake.fail_agent.set(true);
+            let out = go(home.path(), &fake, yes(), false, &mut |q| {
+                panic!("asked: {q}")
+            });
+            assert_eq!(out.code, exit::FAILURE, "{}", out.text);
+            let m = Manifest::load(&home.path().join(".tadpole/install.json"))
+                .unwrap()
+                .unwrap();
+            assert!(m.path_line.is_none(), "{m:?}");
+            assert!(m.launchers.is_empty(), "line there: {line_there}: {m:?}");
+        }
+    }
+
+    #[test]
+    fn an_emptied_bash_profile_that_hides_profile_is_said_and_kept_g9() {
+        // Audit G9: alpha.1 always made ~/.bash_profile (#516) and recorded no `created`, so
+        // uninstall cannot tell it made the file. It keeps it, and says what it does to bash.
+        for (other, expect) in [
+            (Some(".profile"), true),
+            (Some(".bash_login"), true),
+            (None, false),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let mut m = placed(home.path());
+            let rc = home.path().join(".bash_profile");
+            fs::write(&rc, format!("{ZLINE}\n")).unwrap();
+            if let Some(o) = other {
+                fs::write(home.path().join(o), "export A=1\n").unwrap();
+            }
+            m.path_line = Some(PathLine {
+                file: rc.display().to_string(),
+                line: ZLINE.into(),
+                created: false,
+                by_launchers: false,
+            });
+            m.save(&home.path().join(".tadpole/install.json")).unwrap();
+            let out = go(home.path(), &Fake::default(), yes(), false, &mut |q| {
+                panic!("asked: {q}")
+            });
+            assert_eq!(out.code, exit::OK, "{}", out.text);
+            assert_eq!(fs::read(&rc).unwrap(), b"", "kept, never deleted");
+            let said = out.text.contains("~/.bash_profile is empty now")
+                && out.text.contains(&format!(
+                    "bash login shells do not read ~/{}",
+                    other.unwrap_or(".profile")
+                ));
+            assert_eq!(said, expect, "{other:?}: {}", out.text);
+        }
     }
 }

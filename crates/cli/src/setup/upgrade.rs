@@ -781,6 +781,51 @@ fn restore_state(ctx: &Ctx<'_>, prev: &Previous) -> Result<PathBuf, String> {
     Ok(keep)
 }
 
+/// What the record holds that the kept version does not know, said before the question (audit
+/// G10): an older `tadpole setup` (0.1.0-alpha.1) rewrites `install.json` without the launcher
+/// records, `by_launchers` and `created`. Whether it knows them is read from the kept `tadpole`
+/// program itself: a build that reads them carries the field name `by_launchers`. `None` when
+/// nothing would be lost, or the kept program cannot be read.
+fn forgets_records(ctx: &Ctx<'_>, prev: &Previous) -> Option<String> {
+    let m = &ctx.manifest;
+    let by_launchers = m.path_line.as_ref().is_some_and(|p| p.by_launchers);
+    let created = m.path_line.as_ref().filter(|p| p.created);
+    if m.launchers.is_empty() && !by_launchers && created.is_none() {
+        return None;
+    }
+    let program = fs::read(prev.dir.join("bin/tadpole")).ok()?;
+    if program.windows(12).any(|w| w == b"by_launchers") {
+        return None;
+    }
+    let mut lost = Vec::new();
+    if !m.launchers.is_empty() || by_launchers {
+        let names: Vec<&str> = m
+            .launchers
+            .keys()
+            .map(|id| crate::launchers::display_name(id))
+            .collect();
+        lost.push(if names.is_empty() {
+            "that `tadpole launchers setup` added the PATH line".to_string()
+        } else {
+            format!(
+                "the programs `tadpole launchers setup` wired ({})",
+                names.join(", ")
+            )
+        });
+    }
+    if let Some(p) = created {
+        lost.push(format!(
+            "that Tadpole created {} for the PATH line",
+            ctx.tilde(Path::new(&p.file))
+        ));
+    }
+    Some(format!(
+        "Version {} does not keep {} in ~/.tadpole/install.json: once its `tadpole setup` saves that file again, the record no longer says so (the PATH line itself stays, as setup's). To keep it recorded, stay on this version, or run `tadpole launchers undo all` first.",
+        prev.version,
+        lost.join(", or ")
+    ))
+}
+
 /// `tadpole setup --rollback`: put the kept version back and start it. The service's state copy
 /// is put back only when the old service says the state is too new for it, or when the person
 /// asks (`--restore-state`), and always after keeping a copy of the state as it is (#513).
@@ -825,11 +870,17 @@ pub fn rollback(
         },
         prev.version
     );
+    let warning = forgets_records(ctx, &prev);
+    let plan = match &warning {
+        Some(w) => format!("{plan}\n{w}"),
+        None => plan,
+    };
     if dry_run {
-        return Ok(Output::ok(
-            json!({"outcome": "would_change", "dry_run": true, "version": prev.version}),
-            format!("{plan}\nNothing was changed."),
-        ));
+        let mut json = json!({"outcome": "would_change", "dry_run": true, "version": prev.version});
+        if let Some(w) = &warning {
+            json["warning"] = json!(w);
+        }
+        return Ok(Output::ok(json, format!("{plan}\nNothing was changed.")));
     }
     if !yes {
         if !interactive {
@@ -1015,11 +1066,14 @@ pub fn rollback(
             failing.join("; ")
         ));
     }
-    Ok(Output::ok(
-        json!({"outcome": "rolled_back", "version": prev.version, "state_restored": restored_state,
-               "state_kept": kept_state.map(|k| k.display().to_string()), "doctor_failures": failing}),
-        text,
-    ))
+    let mut json = json!({"outcome": "rolled_back", "version": prev.version, "state_restored": restored_state,
+               "state_kept": kept_state.map(|k| k.display().to_string()), "doctor_failures": failing});
+    if let Some(w) = warning {
+        text.push('\n');
+        text.push_str(&w);
+        json["warning"] = json!(w);
+    }
+    Ok(Output::ok(json, text))
 }
 
 // ---- doctor: the installed programs against the ones in the app -------------------------------

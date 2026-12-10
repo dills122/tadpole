@@ -4637,3 +4637,127 @@ fn a_launcher_entry_of_an_unknown_mechanism_is_kept_as_it_was_not_refused() {
         assert!(why.contains("`claude_desktop` is incomplete"), "{why}");
     }
 }
+
+#[test]
+fn setup_add_path_line_takes_over_a_line_launchers_added_g8() {
+    // Audit G8: without this, setup said "done" and the line stayed `by_launchers`, so a later
+    // `tadpole launchers undo` removed a line the person had also asked `tadpole setup` for.
+    let s = scratch();
+    let host = Fake::good();
+    installed_without_the_line(&s, &host);
+    launchers_setup_by_hand(s.home.path());
+    let rc = s.home.path().join(".zprofile");
+    let before = bytes(&rc);
+    let record = || {
+        Manifest::load(&s.home.path().join(".tadpole/install.json"))
+            .unwrap()
+            .unwrap()
+            .path_line
+            .unwrap()
+    };
+
+    // Plain `tadpole setup`: the line is in place, and stays the launchers' line.
+    let out = setup_run(&mut with_shell(&s, &host, "zsh"), yes());
+    assert_eq!(status_of(&out, "path-line"), "already_done", "{}", out.text);
+    assert!(record().by_launchers);
+
+    // `--add-path-line`: setup takes the line as its own; nothing is written to the file, and
+    // `created` (the launchers made the file for it) is kept, so uninstall still tidies it.
+    let mut c = with_shell(&s, &host, "zsh");
+    c.flags.add_path_line = true;
+    let preview = run(
+        &mut c,
+        Options {
+            dry_run: true,
+            yes: false,
+        },
+        false,
+        &mut no_questions(),
+    )
+    .unwrap();
+    assert_eq!(
+        status_of(&preview, "path-line"),
+        "would_do",
+        "{}",
+        preview.text
+    );
+    assert!(
+        detail_of(&preview, "path-line").contains("tadpole launchers setup"),
+        "{}",
+        preview.text
+    );
+    let out = setup_run(&mut c, yes());
+    assert_eq!(status_of(&out, "path-line"), "done", "{}", out.text);
+    let now = record();
+    assert!(!now.by_launchers, "{now:?}");
+    assert!(now.created, "{now:?}");
+    assert_eq!(bytes(&rc), before);
+    // And a third run has nothing left to do for it.
+    let out = setup_run(&mut c, yes());
+    assert_eq!(status_of(&out, "path-line"), "already_done", "{}", out.text);
+}
+
+#[test]
+fn rollback_to_a_version_that_does_not_know_the_launcher_records_says_so_first_g10() {
+    // Audit G10: alpha.1's setup rewrites install.json without `launchers`, `by_launchers` and
+    // `created`. Whether the kept version knows them is read from its own `tadpole` program.
+    let dry = Options {
+        dry_run: true,
+        yes: false,
+    };
+    let roll = |s: &Scratch, host: &Fake| {
+        let mut c = ctx(s, host);
+        c.version = "1.3.0";
+        c.flags.rollback = true;
+        run(&mut c, dry, false, &mut no_questions()).unwrap()
+    };
+    // The kept 1.2.3 is a program without the field names: the plan warns, before any question.
+    let s = scratch();
+    let host = Fake::good();
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2 knows by_launchers");
+    run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    launchers_setup_by_hand(s.home.path());
+    let out = roll(&s, &host);
+    assert!(
+        out.text.contains("Version 1.2.3 does not keep")
+            && out.text.contains("Claude (desktop)")
+            && out.text.contains("tadpole launchers undo all"),
+        "{}",
+        out.text
+    );
+    assert!(out.json["warning"].is_string(), "{}", out.json);
+    // A `--yes` run never shows the plan: the result says it too.
+    let mut c = ctx(&s, &host);
+    c.version = "1.3.0";
+    c.flags.rollback = true;
+    let done = setup_run(&mut c, yes());
+    assert_eq!(done.json["outcome"], "rolled_back", "{}", done.text);
+    assert_eq!(done.json["warning"], out.json["warning"]);
+    assert!(
+        done.text.contains("Version 1.2.3 does not keep"),
+        "{}",
+        done.text
+    );
+
+    // No launcher record, nothing created: nothing to lose, no warning.
+    let s = scratch();
+    let host = Fake::good();
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    let out = roll(&s, &host);
+    assert!(!out.text.contains("does not keep"), "{}", out.text);
+    assert!(out.json.get("warning").is_none(), "{}", out.json);
+
+    // The kept version knows the fields: no warning either.
+    let s = scratch();
+    let host = Fake::good();
+    new_build(&s, "v1 reads by_launchers");
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2 reads by_launchers");
+    run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    launchers_setup_by_hand(s.home.path());
+    let out = roll(&s, &host);
+    assert!(!out.text.contains("does not keep"), "{}", out.text);
+}
