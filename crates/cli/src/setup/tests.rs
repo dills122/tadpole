@@ -2508,8 +2508,8 @@ fn rollback_after_a_crash_and_a_rerun_that_failed_its_check_restores_the_old_pai
     let old = old_install(&s);
     new_build(&s, "v2");
     crash_between_the_two_programs(&s, &host, "1.3.0");
-    // The rerun's own check fails, so the user is told to roll back.
-    *host.snapshot.borrow_mut() = Some(snap(2, 6));
+    // The rerun's own check fails (doctor), so the user is told to roll back.
+    *host.doctor_failing.borrow_mut() = vec!["registry: cannot be read".into()];
     let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
     assert_eq!(out.code, exit::FAILURE, "{}", out.text);
     assert!(
@@ -2520,7 +2520,6 @@ fn rollback_after_a_crash_and_a_rerun_that_failed_its_check_restores_the_old_pai
     assert_previous_holds(&s, &old);
 
     // A second rerun does not lose it either (the check keeps failing).
-    *host.snapshot.borrow_mut() = Some(snap(2, 6));
     let again = run_as(&s, &host, "1.3.0", Flags::default(), yes());
     assert_eq!(again.code, exit::FAILURE, "{}", again.text);
     assert_previous_holds(&s, &old);
@@ -2562,6 +2561,25 @@ fn the_plan_for_a_rerun_after_a_crash_says_the_kept_copy_is_left_alone_and_chang
             && plan.contains("as it is"),
         "{plan}"
     );
+    assert_previous_holds(&s, &old);
+}
+
+#[test]
+fn work_done_between_the_crash_and_the_rerun_does_not_fail_the_rerun_check() {
+    // After the crash the old service can run again and the user adds a worktree. The rerun
+    // compares against what is there NOW, not against what was there at the first try.
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    *host.snapshot.borrow_mut() = Some(snap(2, 7));
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    let old = old_install(&s);
+    new_build(&s, "v2");
+    crash_between_the_two_programs(&s, &host, "1.3.0");
+    *host.snapshot.borrow_mut() = Some(snap(2, 8));
+    let out = run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    assert_eq!(out.code, exit::OK, "{}", out.text);
+    assert_eq!(status_of(&out, "upgrade-verify"), "done", "{}", out.text);
     assert_previous_holds(&s, &old);
 }
 

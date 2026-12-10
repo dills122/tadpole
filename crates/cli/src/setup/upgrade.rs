@@ -289,6 +289,13 @@ impl Step for UpgradePrep {
         if let Some(prev) = interrupted_upgrade(ctx) {
             let mut record = prev.record.clone();
             record["to_version"] = json!(ctx.version);
+            // What is there NOW is what the check compares with: the old service may have run
+            // again since the first try (a reboot, launchd), and work done in that time is not
+            // a difference. A missing snapshot makes the check skip the comparison, as before.
+            record["before"] = before
+                .as_ref()
+                .map(Snapshot::to_json)
+                .unwrap_or(Value::Null);
             write_record(&prev, &record)?;
             return Ok(format!(
                 "stopped the service and kept the copy of version {} that the interrupted upgrade made in {}, as it was{}",
