@@ -610,6 +610,18 @@ fn run_selected(
         .zip(&selected)
         .filter(|(c, &sel)| sel && matches!(c, Check::Todo(_)))
         .count();
+    // `--only`: a chosen step that was skipped (it needs its own flag or answer, or cannot run
+    // here) is not "everything is already set up" (#609). Only chosen steps count.
+    let skipped: Vec<&str> = if only_mode {
+        lines
+            .iter()
+            .zip(&selected)
+            .filter(|(l, &sel)| sel && l.status == Status::Skipped)
+            .map(|(l, _)| l.id)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let version = ctx.version;
     let heading = if opts.dry_run {
         format!("Tadpole setup {version} (dry run: nothing will be changed)")
@@ -629,15 +641,19 @@ fn run_selected(
         ));
     }
     if opts.dry_run {
-        let outcome = if todo == 0 {
+        let outcome = if todo == 0 && !skipped.is_empty() {
+            "skipped"
+        } else if todo == 0 {
             "nothing_to_do"
         } else {
             "would_change"
         };
-        let tail = if todo == 0 {
-            "Nothing to do: everything is already set up. Nothing was changed."
+        let tail = if todo == 0 && !skipped.is_empty() {
+            format!("{} Nothing was changed.", skipped_tail(&skipped))
+        } else if todo == 0 {
+            "Nothing to do: everything is already set up. Nothing was changed.".to_string()
         } else {
-            "Nothing was changed."
+            "Nothing was changed.".to_string()
         };
         return Ok(report(
             &heading,
@@ -645,20 +661,20 @@ fn run_selected(
             outcome,
             opts,
             false,
-            tail,
+            &tail,
             exit::OK,
         ));
     }
     if todo == 0 {
-        let out = report(
-            &heading,
-            &lines,
-            "nothing_to_do",
-            opts,
-            false,
-            "Nothing to do: everything is already set up.",
-            exit::OK,
-        );
+        let (outcome, tail) = if skipped.is_empty() {
+            (
+                "nothing_to_do",
+                "Nothing to do: everything is already set up.".to_string(),
+            )
+        } else {
+            ("skipped", skipped_tail(&skipped))
+        };
+        let out = report(&heading, &lines, outcome, opts, false, &tail, exit::OK);
         return Ok(finish(ctx, out, only_mode));
     }
 
@@ -880,6 +896,20 @@ fn with_epilogue(ctx: &Ctx<'_>, mut out: Output) -> Output {
     out.json["doctor"] = json!({"exit_code": code, "text": doctor});
     out.json["what_now"] = json!(now);
     out
+}
+
+/// The closing line when every chosen step was left out and none has work to do.
+fn skipped_tail(ids: &[&str]) -> String {
+    let named: Vec<String> = ids.iter().map(|id| format!("`{id}`")).collect();
+    let (what, verb) = if ids.len() == 1 {
+        ("Step", "was")
+    } else {
+        ("Steps", "were")
+    };
+    format!(
+        "{what} {} {verb} skipped, so it is not done. The line above says what it needs.",
+        named.join(", ")
+    )
 }
 
 fn report(

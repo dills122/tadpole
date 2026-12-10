@@ -3866,6 +3866,72 @@ fn only_runs_and_reports_just_the_named_step_and_keeps_its_number() {
     assert_eq!(again.json["steps"][0]["status"], "already_done");
 }
 
+/// Installs the first steps for real on the fake machine, so only the PATH line is left.
+fn installed_without_the_path_line(s: &Scratch, host: &Fake) {
+    for id in ["manifest", "binaries", "shim"] {
+        let mut c = with_shell(s, host, "zsh");
+        c.flags.only = only(&[id]);
+        let out = setup_run(&mut c, yes());
+        assert_eq!(out.json["steps"][0]["status"], "done", "{id}: {}", out.text);
+    }
+}
+
+#[test]
+fn only_a_skipped_step_is_said_to_be_skipped_never_nothing_to_do_g609() {
+    let s = scratch();
+    let host = Fake::good();
+    installed_without_the_path_line(&s, &host);
+    for dry_run in [false, true] {
+        let mut c = with_shell(&s, &host, "zsh");
+        c.flags.only = only(&["path-line"]);
+        let out = setup_run(&mut c, Options { dry_run, yes: true });
+        assert_eq!(out.code, exit::OK, "{}", out.text);
+        assert_eq!(status_of(&out, "path-line"), "skipped", "{}", out.text);
+        assert_eq!(out.json["outcome"], "skipped", "dry_run={dry_run}: {}", out.text);
+        assert_eq!(out.json["changed"], false);
+        assert!(!out.text.contains("Nothing to do"), "{}", out.text);
+        assert!(!out.text.contains("already set up"), "{}", out.text);
+        assert!(out.text.contains("path-line"), "{}", out.text);
+        assert!(out.text.contains("was skipped"), "{}", out.text);
+        assert!(out.text.contains("--add-path-line"), "{}", out.text);
+        assert_eq!(data_of(&out, "path-line")["present"], false);
+    }
+    assert!(!s.home.path().join(".zprofile").exists(), "nothing was written");
+    // Chosen together with a step that is done: still skipped, the done one is not the story.
+    let mut c = with_shell(&s, &host, "zsh");
+    c.flags.only = only(&["shim", "path-line"]);
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.json["outcome"], "skipped", "{}", out.text);
+    assert!(!out.text.contains("Nothing to do"), "{}", out.text);
+}
+
+#[test]
+fn only_a_step_that_is_done_is_still_nothing_to_do_and_a_skip_outside_the_choice_is_not_named_g609() {
+    let s = scratch();
+    let host = Fake::good();
+    installed_without_the_path_line(&s, &host);
+    // `path-line` is skipped, but it was not chosen: the chosen step is done.
+    let mut c = with_shell(&s, &host, "zsh");
+    c.flags.only = only(&["shim"]);
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.json["outcome"], "nothing_to_do", "{}", out.text);
+    assert!(out.text.contains("Nothing to do"), "{}", out.text);
+    assert!(!out.text.contains("skipped"), "{}", out.text);
+}
+
+#[test]
+fn only_a_skipped_step_with_work_to_do_beside_it_is_a_plan_not_a_skip_g609() {
+    let s = scratch();
+    let host = Fake::good();
+    // Nothing installed: the steps before the PATH line are to do, `path-line` is skipped.
+    let mut c = with_shell(&s, &host, "zsh");
+    c.flags.only = only(&["manifest", "binaries", "shim", "path-line"]);
+    let out = setup_run(&mut c, yes());
+    assert_eq!(out.json["outcome"], "done", "{}", out.text);
+    assert_eq!(status_of(&out, "manifest"), "done");
+    assert_eq!(status_of(&out, "path-line"), "skipped");
+}
+
 #[test]
 fn only_is_repeatable_and_applies_in_step_order_whatever_the_order_given() {
     let s = scratch();
