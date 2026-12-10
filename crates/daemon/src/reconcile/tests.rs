@@ -1131,3 +1131,48 @@ fn a_row_added_while_git_was_being_read_is_not_dropped() {
     let kept = reg.worktree(&late_row.id).unwrap().expect("row kept");
     assert_eq!(kept.coverage, Coverage::Managed);
 }
+
+/// #573 RC02, RC03: the device rules of `presence` and `vouches_for_missing` that keep a
+/// worktree on an unmounted volume from being dropped (invariant 7), pinned in the fast tier
+/// with made-up device numbers. The real-volume tests above cover the same rules but run
+/// only in the nightly `measure` tier.
+#[test]
+fn the_device_rules_for_a_missing_worktree_hold_with_injected_device_numbers() {
+    let sb = Sandbox::new();
+    let here = std::fs::metadata(&sb.root).unwrap().dev();
+    let (ours, elsewhere) = (VolumeId(here), VolumeId(here.wrapping_add(1)));
+    let rc = sb.reconciler();
+
+    // An empty parent on another device than the repository's, nothing remembered: it may be
+    // the mount point an unmounted volume left. Not Missing, and nothing vouches (RC02).
+    let empty = sb.root.join("mount-point");
+    std::fs::create_dir(&empty).unwrap();
+    let gone = empty.join("wt");
+    assert_eq!(rc.presence(&gone, elsewhere), Presence::VolumeOffline);
+    assert!(!rc.vouches_for_missing(&gone, elsewhere));
+    // The same folder on the repository's own device: the worktree was deleted.
+    assert_eq!(rc.presence(&gone, ours), Presence::Missing);
+
+    // A live parent (it holds entries) on another device, nothing remembered: an online
+    // volume that is not the repository's own (#289), so Missing.
+    let live = sb.root.join("live");
+    std::fs::create_dir(&live).unwrap();
+    std::fs::write(live.join("other.txt"), "x").unwrap();
+    let gone_live = live.join("wt");
+    assert_eq!(rc.presence(&gone_live, elsewhere), Presence::Missing);
+    assert!(rc.vouches_for_missing(&gone_live, elsewhere));
+
+    // RC03: a remembered device that no longer matches stays offline, live parent or not:
+    // something else may be mounted there now.
+    rc.seen_devices
+        .lock()
+        .unwrap()
+        .insert(gone_live.clone(), here.wrapping_add(2));
+    assert_eq!(rc.presence(&gone_live, elsewhere), Presence::VolumeOffline);
+    // Remembered and still the device the path resolves to: deleted.
+    rc.seen_devices
+        .lock()
+        .unwrap()
+        .insert(gone_live.clone(), here);
+    assert_eq!(rc.presence(&gone_live, elsewhere), Presence::Missing);
+}

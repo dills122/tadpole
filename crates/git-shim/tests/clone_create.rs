@@ -626,10 +626,11 @@ fn a_marker_that_is_not_a_plain_readable_file_means_off() {
             fs::create_dir_all(s.marker()).unwrap();
         }),
         ("symlink", &|s| {
+            // A one-byte relative target (#573 H02), so the link is turned away for being
+            // a link, not for the length of a long target path.
             fs::create_dir_all(s.common().join("tadpole")).unwrap();
-            let target = s.root.join("elsewhere");
-            fs::write(&target, "enabled\n").unwrap();
-            symlink(&target, s.marker()).unwrap();
+            fs::write(s.common().join("tadpole/e"), "enabled\n").unwrap();
+            symlink("e", s.marker()).unwrap();
         }),
         ("unreadable", &|s| {
             s.write_marker(b"enabled\n");
@@ -2025,6 +2026,29 @@ fn a_refusal_or_a_decline_is_a_declined_line_and_never_a_delegation() {
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(str_of(&events[0], "kind"), "declined");
     assert_eq!(str_of(&events[0], "why"), "refused_branch_in_use");
+}
+
+/// #573 H03: an enabled marker in a bare repository is declined for being bare, and the
+/// result equals plain Git.
+#[test]
+fn a_bare_repository_with_an_enabled_marker_is_declined_as_bare() {
+    let twin = Twin::with(&|s| {
+        s.git(&["config", "core.bare", "true"]);
+    });
+    twin.enable();
+    let (shim, plain) = twin.run_both(
+        "repo",
+        &["worktree", "add", "--detach", "{root}/wt", "{head}"],
+        &[],
+    );
+    assert_eq!(plain.code, Some(0), "{plain:?}");
+    assert_eq!(shim, plain);
+    twin.assert_same_state("wt", "bare");
+    assert_not_ours(&twin.shim, "wt", "bare");
+    let events = twin.shim.spool();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(str_of(&events[0], "kind"), "declined");
+    assert_eq!(str_of(&events[0], "why"), "bare_repository");
 }
 
 #[test]
