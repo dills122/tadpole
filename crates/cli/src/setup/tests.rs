@@ -143,6 +143,8 @@ struct Fake {
     start_error: RefCell<String>,
     /// Make `stop_service` fail.
     stop_fails: Cell<bool>,
+    /// The app answers the quit request with "no" (it is busy, or a downloaded update waits for an answer, #546).
+    quit_refused: Cell<bool>,
     /// A file to read at the moment the service is stopped (proves what is still in place then).
     watch: RefCell<Option<PathBuf>>,
     seen_at_stop: RefCell<Option<Vec<u8>>>,
@@ -178,6 +180,7 @@ impl Fake {
                 "The service exited right away (exit status: 1). The end of its log:\n  tadpoled: registry /x/registry.db: registry schema 3 is newer than this build supports (2)".into(),
             ),
             stop_fails: Cell::new(false),
+            quit_refused: Cell::new(false),
             watch: RefCell::new(None),
             seen_at_stop: RefCell::new(None),
             repos: RefCell::new(Vec::new()),
@@ -298,6 +301,10 @@ impl Services for Fake {
         self.calls
             .borrow_mut()
             .push(format!("quit_app {}", app.display()));
+        if self.quit_refused.get() {
+            // What osascript prints when the app cancels the quit.
+            return Err("execution error: Tadpole got an error: User canceled. (-128)".into());
+        }
         Ok(())
     }
 }
@@ -3101,6 +3108,73 @@ fn an_upgrade_asks_the_recorded_app_to_quit_before_the_service_is_stopped() {
         .expect("the service is stopped");
     assert!(quit < stop, "{calls:?}");
     assert_eq!(status_of(&out, "upgrade-prep"), "done", "{}", out.text);
+}
+
+/// #546: the app refuses to quit while a setup or a removal runs in it, or while a downloaded update waits for an answer
+/// (any quit would make Sparkle install it, replacing the bundle this setup copies its programs from). The upgrade then
+/// stops before anything is stopped, kept or copied.
+#[test]
+fn an_app_that_refuses_to_quit_stops_an_upgrade_before_anything_changes() {
+    let s = scratch();
+    let host = Fake::good();
+    let flags = installed_with_app(&s, &host);
+    let tad = s.home.path().join(".tadpole");
+    let before = bytes(&tad.join("bin/tadpole"));
+    new_build(&s, "v2");
+    host.quit_refused.set(true);
+    let out = run_as(&s, &host, "1.3.0", flags, yes());
+    assert_ne!(out.code, exit::OK, "{}", out.text);
+    assert!(out.text.contains("Could not quit the app"), "{}", out.text);
+    assert!(out.text.contains("Quit Tadpole yourself"), "{}", out.text);
+    assert_eq!(
+        bytes(&tad.join("bin/tadpole")),
+        before,
+        "nothing was copied"
+    );
+    assert!(!tad.join("previous").exists(), "nothing was kept");
+    let calls = host.calls.borrow().clone();
+    assert!(
+        calls.iter().any(|c| c.starts_with("quit_app ")),
+        "{calls:?}"
+    );
+    assert!(!calls.iter().any(|c| c == "stop_service"), "{calls:?}");
+}
+
+/// #546: `--rollback` asked the app to quit and went on whatever it answered. Now a refused quit stops it with nothing
+/// changed: the service is not stopped, no program is put back and the kept record is not marked.
+#[test]
+fn an_app_that_refuses_to_quit_stops_a_rollback_before_anything_changes() {
+    let s = scratch();
+    let host = Fake::good();
+    let flags = installed_with_app(&s, &host);
+    new_build(&s, "v2");
+    assert_eq!(run_as(&s, &host, "1.3.0", flags, yes()).code, exit::OK);
+    let tad = s.home.path().join(".tadpole");
+    let now = bytes(&tad.join("bin/tadpole"));
+    let record = std::fs::read(tad.join("previous/1.2.3/before.json")).ok();
+    assert!(record.is_some(), "the upgrade kept a record");
+    host.calls.borrow_mut().clear();
+    host.quit_refused.set(true);
+    let out = roll_back(&s, &host, false);
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert!(out.text.contains("did not quit"), "{}", out.text);
+    assert!(out.text.contains("Nothing was changed"), "{}", out.text);
+    assert_eq!(
+        bytes(&tad.join("bin/tadpole")),
+        now,
+        "no program was put back"
+    );
+    assert_eq!(
+        std::fs::read(tad.join("previous/1.2.3/before.json")).ok(),
+        record,
+        "the kept record is untouched"
+    );
+    let calls = host.calls.borrow().clone();
+    assert!(!calls.iter().any(|c| c == "stop_service"), "{calls:?}");
+    // Once the app has quit (or is closed), the rollback runs as before.
+    host.quit_refused.set(false);
+    let out = roll_back(&s, &host, false);
+    assert_eq!(out.code, exit::OK, "{}", out.text);
 }
 
 #[test]

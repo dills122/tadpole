@@ -729,8 +729,14 @@ pub fn rollback(
         code: exit::FAILURE,
     }
     };
+    // #546: the app says no while a setup or a removal runs in it, or while a downloaded update waits for an answer (a
+    // quit then would install it). Going on anyway would stop the service under that work, so stop here, unchanged.
     if let Some(app) = ctx.manifest.app_path.clone() {
-        let _ = ctx.services.quit_app(Path::new(&app));
+        if let Err(e) = ctx.services.quit_app(Path::new(&app)) {
+            return Ok(refused(format!(
+                "The app did not quit ({e}). It may be setting up or removing something, or an update may be waiting for your answer in its window. Nothing was changed.\nFinish that in the app (or close the update window), quit Tadpole, then run `tadpole setup --rollback` again."
+            )));
+        }
     }
     if ctx.services.answers() {
         if let Err(e) = ctx.services.stop_service() {

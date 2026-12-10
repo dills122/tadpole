@@ -91,6 +91,15 @@ final class UpdateCheckingTests: XCTestCase {
         XCTAssertEqual(opener.opened, [AboutLinks.releasesURL])
     }
 
+    /// #549 F7: "cannot update itself" is true for an unpackaged build AND for a packaged Tadpole.app with no real update
+    /// key (every dev or ad hoc bundle). The note must not claim it is "not installed as the Tadpole app".
+    func testTheUnavailableNoteClaimsNoReasonThatMayBeFalse() {
+        let s = AboutStrings.updateUnavailableNote.text
+        XCTAssertTrue(s.contains("cannot update itself"), s)
+        XCTAssertFalse(s.contains("not installed"), s)
+        XCTAssertTrue(s.contains("makes no network call"), s)
+    }
+
     func testAnUnavailableClientIgnoresTheSwitchAndIsAskedNothing() {
         let fake = FakeUpdater(isAvailable: false)
         let (model, opener) = make(fake)
@@ -110,6 +119,19 @@ final class UpdateCheckingTests: XCTestCase {
         XCTAssertTrue(p.updateNote.contains("never checks"))
         XCTAssertTrue(p.updateNote.contains("tadpole.shrimpworks.dev"))
         XCTAssertTrue(p.updateNote.contains("installs nothing until you choose Install Update"))
+    }
+
+    /// #549 F8: after Install Update the image downloads from GitHub, which also sees the internet address. Say so.
+    func testTheUpdateNoteNamesTheDownloadHost() throws {
+        var dir = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { dir.deleteLastPathComponent() }
+        let text = try String(contentsOf: dir.appendingPathComponent("scripts/lib-sparkle.sh"), encoding: .utf8)
+        let line = try XCTUnwrap(text.split(separator: "\n").first { $0.hasPrefix("SPARKLE_DOWNLOAD_BASE=") })
+        let url = line.dropFirst("SPARKLE_DOWNLOAD_BASE=".count).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+        let host = try XCTUnwrap(URL(string: url)?.host)
+        XCTAssertEqual(host, "github.com")
+        XCTAssertTrue(AboutStrings.updateNote.text.contains(host), "the update note does not name \(host)")
+        XCTAssertTrue(AboutStrings.checkNowHelp.text.contains(host), "Check now's help does not name \(host)")
     }
 
     func testTheNamedAddressIsTheOneTheReleaseScriptsBake() throws {
