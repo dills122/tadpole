@@ -734,7 +734,7 @@ pub fn rollback(
     if let Some(app) = ctx.manifest.app_path.clone() {
         if let Err(e) = ctx.services.quit_app(Path::new(&app)) {
             return Ok(refused(format!(
-                "The app did not quit ({e}). It may be setting up or removing something, or an update may be waiting for your answer in its window. Nothing was changed.\nFinish that in the app (or close the update window), quit Tadpole, then run `tadpole setup --rollback` again."
+                "The app did not quit ({e}). It may be setting up or removing something, or it may have just cancelled a downloaded update so that quitting would not install it. Nothing was changed.\nLet that finish, quit Tadpole, then run `tadpole setup --rollback` again."
             )));
         }
     }

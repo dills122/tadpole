@@ -140,11 +140,10 @@ let package = Package(
         .testTarget(
             name: "TadpoleAppTests",
             // Repos and Cleanup: the window navigation tests feed AppModel fake sources.
-            // Enroll, Remove, Settings and Sparkle: UpdateSafetyTests drives the removal models and Sparkle's user-driver
-            // wrapper with fakes. No test builds the real update client (it would talk to the update address).
+            // Enroll, Remove and Settings: UpdateSafetyTests drives the removal models with fakes through AppModel.
             dependencies: [
                 "TadpoleApp", "TadpoleClient", "TadpoleRepos", "TadpoleCleanup", "TadpoleSpace", "TadpoleSetup", "TadpoleUI",
-                "TadpoleEnroll", "TadpoleRemove", "TadpoleSettings", .product(name: "Sparkle", package: "Sparkle"),
+                "TadpoleEnroll", "TadpoleRemove", "TadpoleSettings",
             ],
             path: "Tests/TadpoleAppTests"
         ),

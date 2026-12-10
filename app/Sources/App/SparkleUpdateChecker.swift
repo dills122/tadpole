@@ -5,9 +5,9 @@ import TadpoleSettings
 /// The real update client: Sparkle 2, for the app bundle only (docs/design/updates.md). The helper programs in
 /// `~/.tadpole/bin` are NOT in its path; after an update the app shows "Finish Updating…" as it does today.
 ///
-/// Built in ONE place (`AboutSource.live`). NO TEST may call `make`: it would talk to the real update address. Tests use a
-/// fake `UpdateChecking`, a fake `UpdaterEngine` for the opt-in rule (`UpdateClient`), and a fake inner driver for
-/// `GuardedUserDriver`.
+/// Built in ONE place (`AboutSource.live`). NO TEST may call `make` or import Sparkle: it would talk to the real update
+/// address. Tests use a fake `UpdateChecking`, a fake `UpdaterEngine` for the opt-in rule (`UpdateClient`), and
+/// `WaitingUpdate` for the answers `GuardedUserDriver` passes on.
 ///
 /// Network rule (tenet 10, owner decision 2026-12-09 for this one opt-in client): the client is created but NOT started
 /// until the person presses "Check now", turns the daily check on, or had already turned it on in an earlier run. That
@@ -35,24 +35,23 @@ enum SparkleUpdateChecker {
 /// Sparkle's updater as the client's engine. Each call is the person's own action, made from `UpdateClient`.
 extension SPUUpdater: UpdaterEngine {}
 
-/// Sparkle's standard windows, with two answers changed (#546).
+/// Sparkle's standard windows, with the person's answers passed through `WaitingUpdate` (#546).
 ///
-/// 1. A downloaded update that has started installing is installed by Sparkle on ANY end of the app (Sparkle 2.10.1
-///    `SPUUserDriver.h`: "If the application terminates on its own, Sparkle will attempt to automatically install the
-///    update"), including the quit a Terminal `tadpole setup` or `--rollback` sends before it copies programs out of this
-///    very bundle. So when the person closes the "Install and Relaunch" window, Sparkle is told Skip, which for an
-///    installing update cancels it and does NOT skip the version (same header). The next Check now offers it again.
-/// 2. While that window waits for an answer, `workGuard.update` is `.awaitingAnswer`, and the quit guard refuses a quit.
-///
-/// Everything else is passed on unchanged.
+/// A downloaded update that has started installing is installed by Sparkle on ANY end of the app (Sparkle 2.10.1
+/// `SPUUserDriver.h`: "If the application terminates on its own, Sparkle will attempt to automatically install the update"),
+/// including the quit a Terminal `tadpole setup` or `--rollback` sends before it copies programs out of this very bundle.
+/// Sparkle's "Ready to Install" window cannot be closed (`SPUStandardUserDriver.m`, `closable:NO`). So while it waits, a
+/// quit answers it with Skip, which for an installing update cancels it and does NOT skip the version (same header), and
+/// "Remind Me Later" on such an update is passed on as Skip too. The logic is `WaitingUpdate` (tested); this type only
+/// converts Sparkle's types. Everything else is passed on unchanged.
 @MainActor
 final class GuardedUserDriver: NSObject, SPUUserDriver {
     private let inner: SPUUserDriver
-    private let workGuard: WorkGuard
+    private let waiting: WaitingUpdate
 
     init(inner: SPUUserDriver, workGuard: WorkGuard) {
         self.inner = inner
-        self.workGuard = workGuard
+        self.waiting = WaitingUpdate(workGuard: workGuard)
         super.init()
     }
 
@@ -80,29 +79,22 @@ final class GuardedUserDriver: NSObject, SPUUserDriver {
         }
     }
 
-    /// Passes the person's answer on, after the policy, and says where the update stands.
-    private func guarded(stage: UpdateStage, reply: @escaping (SPUUserUpdateChoice) -> Void) -> (SPUUserUpdateChoice) -> Void {
-        { [workGuard] choice in
-            let told = PreparedUpdatePolicy.answer(Self.answer(choice), stage: stage)
-            if stage == .installing { workGuard.update = told == .install ? .installing : .none }
-            reply(Self.choice(told))
-        }
+    /// The closure Sparkle's window answers with: through `WaitingUpdate`, then back in Sparkle's type.
+    private func answered(stage: UpdateStage, reply: @escaping (SPUUserUpdateChoice) -> Void) -> (SPUUserUpdateChoice) -> Void {
+        let answer = waiting.ask(stage: stage) { reply(Self.choice($0)) }
+        return { answer(Self.answer($0)) }
     }
 
     func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        workGuard.update = .awaitingAnswer
-        inner.showReady(toInstallAndRelaunch: guarded(stage: .installing, reply: reply))
+        inner.showReady(toInstallAndRelaunch: answered(stage: .installing, reply: reply))
     }
 
     func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        let stage = Self.stage(state.stage)
-        if stage == .installing { workGuard.update = .awaitingAnswer }
-        inner.showUpdateFound(with: appcastItem, state: state, reply: guarded(stage: stage, reply: reply))
+        inner.showUpdateFound(with: appcastItem, state: state, reply: answered(stage: Self.stage(state.stage), reply: reply))
     }
 
     func dismissUpdateInstallation() {
-        // The cycle is over. A held relaunch is the gate's to clear (it is cancelled or released there).
-        if workGuard.update != .heldForWork { workGuard.update = .none }
+        waiting.cycleEnded()
         inner.dismissUpdateInstallation()
     }
 

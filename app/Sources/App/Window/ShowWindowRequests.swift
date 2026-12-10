@@ -95,11 +95,11 @@ public final class TadpoleAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Quit (the popover button, the app menu, Command-Q, a Terminal `tadpole setup` asking the app to quit) and an update's
-    /// relaunch all come through here. The answer is no, with one plain sentence, while a setup or a removal is running, and
-    /// while a downloaded update waits for the person's answer (Sparkle would install it on this quit, #546). Nothing is
-    /// lost and the person can quit again afterwards (`QuitDecision`).
+    /// relaunch all come through here. The answer is no, with one plain sentence, while a setup or a removal is running. A
+    /// downloaded update waiting for the person's answer is cancelled first and this one quit refused (Sparkle would install
+    /// it on this quit, #546). Nothing is lost and the person can quit again (`WorkGuard.answerQuit`).
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let sentence = QuitDecision.refusal(busy: workGuard.isBusy(), update: workGuard.update) else { return .terminateNow }
+        guard let sentence = workGuard.answerQuit() else { return .terminateNow }
         notice.tellStillWorking(sentence)
         return .terminateCancel
     }

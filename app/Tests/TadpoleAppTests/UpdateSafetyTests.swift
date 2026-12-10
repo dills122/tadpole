@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import Sparkle
 import TadpoleClient
 import TadpoleCleanup
 import TadpoleEnroll
@@ -20,17 +19,16 @@ private func setupFixture(_ name: String, file: StaticString = #filePath) -> Str
     return String(decoding: (try? Data(contentsOf: url)) ?? Data(), as: UTF8.self)
 }
 
-/// One gate a fake's real (changing) call waits at until the test lets it go.
+/// One gate a fake's real (changing) call waits at until the test lets it go. `@unchecked Sendable`: every field is read
+/// and written under `lock`.
 private final class Gate: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Never>?
     private var open = false
-    private(set) var entered = false
 
     func wait() async {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             let now = lock.withLock { () -> Bool in
-                entered = true
                 if open { return true }
                 continuation = c
                 return false
@@ -49,7 +47,8 @@ private final class Gate: @unchecked Sendable {
     }
 }
 
-/// Dry runs answer at once from the fixtures; the real run waits at the gate.
+/// Dry runs answer at once from the fixtures; the real run waits at the gate. `@unchecked Sendable`: `dryRuns` is guarded
+/// by `lock`; `gate` guards itself.
 private final class GatedSetupRunner: SetupRunner, @unchecked Sendable {
     let gate = Gate()
     private let lock = NSLock()
@@ -88,7 +87,8 @@ private func removeReply(dryRun: Bool, path: String? = nil) throws -> WorktreeRe
     }
 }
 
-/// The normal removal: the preview answers at once, the real removal waits at the gate.
+/// The normal removal: the preview answers at once, the real removal waits at the gate. `@unchecked Sendable`: its only
+/// state is `gate`, which guards itself.
 private final class GatedNormalRemoval: WorktreeRemovalPerformer, @unchecked Sendable {
     let gate = Gate()
     func remove(worktreeId: String, dryRun: Bool) async throws -> WorktreeRemoveResult {
@@ -97,7 +97,8 @@ private final class GatedNormalRemoval: WorktreeRemovalPerformer, @unchecked Sen
     }
 }
 
-/// The force removal: the preview answers at once, the real removal waits at the gate.
+/// The force removal: the preview answers at once, the real removal waits at the gate. `@unchecked Sendable`: its only
+/// state is `gate`, which guards itself.
 private final class GatedForceRemoval: ForceRemovalPerformer, @unchecked Sendable {
     let gate = Gate()
     func preview(worktreeId: String) async throws -> WorktreeRemoveResult { try removeReply(dryRun: true) }
@@ -244,70 +245,34 @@ final class UpdateSafetyTests: XCTestCase {
 
     // MARK: #546: no install on a quit nobody chose
 
-    func testQuitIsRefusedWhileADownloadedUpdateWaitsForAnAnswer() {
+    func testAQuitWhileADownloadedUpdateWaitsCancelsItAndIsRefusedOnce() {
         let g = WorkGuard()
-        g.update = .awaitingAnswer
+        let waiting = WaitingUpdate(workGuard: g)
+        var told: [UpdateAnswer] = []
+        _ = waiting.ask(stage: .installing) { told.append($0) }
         let notice = RecordingNotice()
         let d = TadpoleAppDelegate(requests: ShowWindowRequests(loadWait: .seconds(3), sleep: { _ in }), workGuard: g, notice: notice)
-        XCTAssertEqual(d.applicationShouldTerminate(NSApplication.shared), .terminateCancel, "a quit now would install it")
-        XCTAssertEqual(notice.told, [WorkGuard.updateAwaitingAnswerSentence])
+        XCTAssertEqual(d.applicationShouldTerminate(NSApplication.shared), .terminateCancel, "this quit would have installed it")
+        XCTAssertEqual(told, [.skip], "the update was cancelled first")
+        XCTAssertEqual(notice.told, [WorkGuard.updateCancelledForQuitSentence])
+        XCTAssertEqual(d.applicationShouldTerminate(NSApplication.shared), .terminateNow, "the next quit goes ahead")
+    }
+
+    func testTheUpdatesOwnQuitGoesAhead() {
+        let g = WorkGuard()
         g.update = .installing
-        XCTAssertEqual(d.applicationShouldTerminate(NSApplication.shared), .terminateNow, "the person chose Install and Relaunch")
+        let d = TadpoleAppDelegate(requests: ShowWindowRequests(loadWait: .seconds(3), sleep: { _ in }), workGuard: g, notice: RecordingNotice())
+        XCTAssertEqual(d.applicationShouldTerminate(NSApplication.shared), .terminateNow)
     }
 
-    func testClosingTheReadyToInstallWindowCancelsThePreparedUpdate() {
-        let g = WorkGuard()
-        let inner = RecordingUserDriver()
-        let driver = GuardedUserDriver(inner: inner, workGuard: g)
-        var told: [SPUUserUpdateChoice] = []
-        driver.showReady { told.append($0) }
-        XCTAssertEqual(g.update, .awaitingAnswer, "downloaded and waiting: a quit now is refused")
-        inner.readyReply?(.dismiss)
-        XCTAssertEqual(told, [.skip], "Sparkle is told Skip, which cancels the prepared install instead of keeping it for the next quit")
-        XCTAssertEqual(g.update, .none)
+    /// The one Sparkle file passes both of Sparkle's questions through `WaitingUpdate` (no test may load the Sparkle module, so
+    /// this reads the source).
+    func testTheSparkleWindowsAnswerThroughTheGuard() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/App/SparkleUpdateChecker.swift")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(text.contains("inner.showReady(toInstallAndRelaunch: answered(stage: .installing, reply: reply))"))
+        XCTAssertTrue(text.contains("inner.showUpdateFound(with: appcastItem, state: state, reply: answered(stage: Self.stage(state.stage), reply: reply))"))
+        XCTAssertTrue(text.contains("waiting.cycleEnded()"))
     }
-
-    func testInstallAndRelaunchIsPassedOnAsItIs() {
-        let g = WorkGuard()
-        let inner = RecordingUserDriver()
-        let driver = GuardedUserDriver(inner: inner, workGuard: g)
-        var told: [SPUUserUpdateChoice] = []
-        driver.showReady { told.append($0) }
-        inner.readyReply?(.install)
-        XCTAssertEqual(told, [.install])
-        XCTAssertEqual(g.update, .installing, "the quit that follows is the update's own")
-    }
-
-    func testTheEndOfAnUpdateCycleClearsAnAnswerThatWasNeverGiven() {
-        let g = WorkGuard()
-        let driver = GuardedUserDriver(inner: RecordingUserDriver(), workGuard: g)
-        driver.showReady { _ in }
-        driver.dismissUpdateInstallation()
-        XCTAssertEqual(g.update, .none)
-        g.update = .heldForWork
-        driver.dismissUpdateInstallation()
-        XCTAssertEqual(g.update, .heldForWork, "a held relaunch is the gate's to clear")
-    }
-}
-
-/// Stands in for Sparkle's standard window driver: shows nothing, remembers the ready-to-install reply.
-@MainActor
-private final class RecordingUserDriver: NSObject, SPUUserDriver {
-    var readyReply: ((SPUUserUpdateChoice) -> Void)?
-    func show(_ request: SPUUpdatePermissionRequest, reply: @escaping (SUUpdatePermissionResponse) -> Void) {}
-    func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {}
-    func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {}
-    func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {}
-    func showUpdateReleaseNotesFailedToDownloadWithError(_ error: any Error) {}
-    func showUpdateNotFoundWithError(_ error: any Error, acknowledgement: @escaping () -> Void) {}
-    func showUpdaterError(_ error: any Error, acknowledgement: @escaping () -> Void) {}
-    func showDownloadInitiated(cancellation: @escaping () -> Void) {}
-    func showDownloadDidReceiveExpectedContentLength(_ expectedContentLength: UInt64) {}
-    func showDownloadDidReceiveData(ofLength length: UInt64) {}
-    func showDownloadDidStartExtractingUpdate() {}
-    func showExtractionReceivedProgress(_ progress: Double) {}
-    func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) { readyReply = reply }
-    func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool, retryTerminatingApplication: @escaping () -> Void) {}
-    func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) {}
-    func dismissUpdateInstallation() {}
 }

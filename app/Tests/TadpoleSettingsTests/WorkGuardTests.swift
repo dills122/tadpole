@@ -203,13 +203,39 @@ final class WorkGuardTests: XCTestCase {
     }
 
     /// #546: an update that is downloaded and waiting for the person's answer installs on ANY quit, also the one a
-    /// Terminal `tadpole setup` or `--rollback` sends before it copies programs. So no quit while it waits for an answer.
-    func testQuitIsRefusedWhileADownloadedUpdateWaitsForAnAnswer() {
-        XCTAssertEqual(QuitDecision.refusal(busy: false, update: .awaitingAnswer), WorkGuard.updateAwaitingAnswerSentence)
-        let s = WorkGuard.updateAwaitingAnswerSentence
-        XCTAssertTrue(s.contains("Install and Relaunch"))
-        XCTAssertTrue(s.contains("close"))
+    /// Terminal `tadpole setup` or `--rollback` sends before it copies programs. Sparkle's "Ready to Install" window cannot
+    /// be closed, so the quit itself is the way out: it cancels the update first and is refused once.
+    func testAQuitWhileAnUpdateWaitsForAnAnswerCancelsTheUpdateAndIsRefusedOnce() {
+        XCTAssertEqual(QuitDecision.refusal(busy: false, update: .awaitingAnswer), WorkGuard.updateCancelledForQuitSentence)
+        let g = WorkGuard()
+        var cancelled = 0
+        g.update = .awaitingAnswer
+        g.cancelWaitingUpdate = { cancelled += 1; g.update = .none }
+        XCTAssertEqual(g.answerQuit(), WorkGuard.updateCancelledForQuitSentence, "this quit is refused")
+        XCTAssertEqual(cancelled, 1, "and the waiting update was cancelled first")
+        XCTAssertNil(g.answerQuit(), "the next quit goes ahead and installs nothing")
+        XCTAssertEqual(cancelled, 1)
+        let s = WorkGuard.updateCancelledForQuitSentence
+        XCTAssertTrue(s.contains("cancelled"))
+        XCTAssertTrue(s.contains("Quit again"))
         for word in ["error", "nil", "Sparkle", "terminate"] { XCTAssertFalse(s.contains(word), s) }
+    }
+
+    func testWorkRunningWinsAndLeavesAWaitingUpdateAlone() {
+        let g = WorkGuard()
+        var cancelled = 0
+        g.isBusy = { true }
+        g.update = .awaitingAnswer
+        g.cancelWaitingUpdate = { cancelled += 1 }
+        XCTAssertEqual(g.answerQuit(), WorkGuard.stillWorkingSentence)
+        XCTAssertEqual(cancelled, 0)
+    }
+
+    func testAQuitWithNothingWaitingIsAnsweredByTheDecisionAlone() {
+        let g = WorkGuard()
+        XCTAssertNil(g.answerQuit())
+        g.isBusy = { true }
+        XCTAssertEqual(g.answerQuit(), WorkGuard.stillWorkingSentence)
     }
 
     /// #546: Sparkle keeps a dismissed update that has started installing and installs it on the next quit. Tadpole cancels
@@ -226,5 +252,67 @@ final class WorkGuardTests: XCTestCase {
                 XCTAssertEqual(PreparedUpdatePolicy.answer(a, stage: stage), a, "\(a) at \(stage)")
             }
         }
+    }
+
+    // MARK: the person's answer to Sparkle's window (#546), without Sparkle
+
+    func testWhileTheReadyWindowWaitsAQuitCanCancelIt() {
+        let g = WorkGuard()
+        let w = WaitingUpdate(workGuard: g)
+        var told: [UpdateAnswer] = []
+        let answer = w.ask(stage: .installing) { told.append($0) }
+        XCTAssertEqual(g.update, .awaitingAnswer)
+        XCTAssertNotNil(g.cancelWaitingUpdate)
+        g.cancelWaitingUpdate?()
+        XCTAssertEqual(told, [.skip], "Sparkle is told Skip: the prepared install is cancelled")
+        XCTAssertEqual(g.update, .none)
+        XCTAssertNil(g.cancelWaitingUpdate)
+        answer(.install)
+        XCTAssertEqual(told, [.skip], "a late click in the window is not a second answer")
+    }
+
+    func testInstallAndRelaunchIsPassedOnAsItIs() {
+        let g = WorkGuard()
+        let w = WaitingUpdate(workGuard: g)
+        var told: [UpdateAnswer] = []
+        let answer = w.ask(stage: .installing) { told.append($0) }
+        answer(.install)
+        XCTAssertEqual(told, [.install])
+        XCTAssertEqual(g.update, .installing, "the quit that follows is the update's own")
+        XCTAssertNil(g.cancelWaitingUpdate)
+    }
+
+    func testRemindMeLaterOnAPreparedUpdateCancelsIt() {
+        let g = WorkGuard()
+        let w = WaitingUpdate(workGuard: g)
+        var told: [UpdateAnswer] = []
+        let answer = w.ask(stage: .installing) { told.append($0) }
+        answer(.dismiss)
+        XCTAssertEqual(told, [.skip])
+        XCTAssertEqual(g.update, .none)
+    }
+
+    func testAnUpdateNotYetDownloadedChangesNothingAboutQuitting() {
+        let g = WorkGuard()
+        let w = WaitingUpdate(workGuard: g)
+        var told: [UpdateAnswer] = []
+        let answer = w.ask(stage: .notDownloaded) { told.append($0) }
+        XCTAssertEqual(g.update, .none)
+        XCTAssertNil(g.cancelWaitingUpdate)
+        answer(.dismiss)
+        XCTAssertEqual(told, [.dismiss])
+        XCTAssertEqual(g.update, .none)
+    }
+
+    func testTheEndOfAnUpdateCycleClearsAnAnswerThatWasNeverGiven() {
+        let g = WorkGuard()
+        let w = WaitingUpdate(workGuard: g)
+        _ = w.ask(stage: .installing) { _ in }
+        w.cycleEnded()
+        XCTAssertEqual(g.update, .none)
+        XCTAssertNil(g.cancelWaitingUpdate)
+        g.update = .heldForWork
+        w.cycleEnded()
+        XCTAssertEqual(g.update, .heldForWork, "a held relaunch is the gate's to clear")
     }
 }
