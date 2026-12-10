@@ -70,6 +70,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -122,6 +123,11 @@ pub(super) struct RemovalState {
     /// The classifications `worktrees.list` showed lately, by worktree path. See
     /// [`Server::classify_into`].
     glances: Arc<Mutex<HashMap<PathBuf, Glance>>>,
+    /// Counts the calls that can decide a removal ([`Server::subject`]). A look records the
+    /// count from before it started ([`Glance::epoch`]); [`Look::Display`] shows only looks
+    /// of the current count, so the `worktrees.inspect` that follows a removal dry run (the
+    /// removal confirmation's own) is a fresh look, never one made before that dry run.
+    epoch: Arc<AtomicU64>,
     /// When a look at a worktree last failed (Git did not list it, say), by path. Kept as
     /// long as a good look is, so a worktree nobody can look at is not queued and waited
     /// for again on every call.
@@ -147,6 +153,7 @@ impl Default for RemovalState {
             env: RemovalEnv::default(),
             kept: Mutex::default(),
             glances: Arc::default(),
+            epoch: Arc::default(),
             failed: Arc::default(),
             served: Arc::default(),
             looks: Arc::default(),
@@ -192,8 +199,14 @@ const FIRST_LOOK_WAIT: Duration = Duration::from_secs(1);
 /// How a handler wants a worktree looked at.
 #[derive(Clone, Copy)]
 pub(super) enum Look {
-    /// A fresh look now, however long it takes (`worktrees.inspect`).
-    Fresh,
+    /// For a screen that only shows the answer (`worktrees.inspect`, the detail pane; owner
+    /// decision on issue #326): the stored look, at once, if it was made with the recorded
+    /// activity the worktree has now **and since the last removal call** (see
+    /// [`RemovalState::epoch`]). An old one is shown and refreshed on the background worker,
+    /// as for [`Look::Cached`]. No such look (never looked at, or a removal call came after
+    /// it): a fresh look, made now and stored. It never answers "not looked at yet" because
+    /// a first look is in flight.
+    Display,
     /// The last look, at once, however old; an old or missing one is refreshed in the
     /// background. Nothing looked at yet: wait for the first look until the instant given,
     /// then answer without it.
@@ -217,6 +230,12 @@ pub(super) struct Glance {
     at: Instant,
     /// Wall-clock seconds of the look, shown as `merge.checked_at`.
     taken: i64,
+    /// [`RemovalState::epoch`] when the look began.
+    epoch: u64,
+    /// The per-repository settings the look was made with (the inactivity period and the
+    /// merge target). [`Look::Display`] shows only a look made with the current ones, so a
+    /// changed setting shows at once on a screen that asks for one worktree.
+    settings: (InactivityPolicy, TargetSpec),
     /// The recorded activity the look was made with; a change makes the look stale.
     last_activity: Option<i64>,
     classification: Classification,
@@ -623,6 +642,7 @@ fn take_look(
     w: &WorktreeRecord,
     settings: &Settings,
     now: i64,
+    epoch: u64,
 ) -> Option<Glance> {
     let clock = SystemClock;
     let remover = remover_with(env, &clock, settings.clone());
@@ -635,6 +655,8 @@ fn take_look(
     Some(Glance {
         at: Instant::now(),
         taken: now,
+        epoch,
+        settings: (settings.policy, settings.target.clone()),
         last_activity: w.last_activity,
         classification: p.classification,
         merge: p.merge,
@@ -672,6 +694,7 @@ pub(super) struct LookWorker {
     repo: String,
     env: RemovalEnv,
     glances: Arc<Mutex<HashMap<PathBuf, Glance>>>,
+    epoch: Arc<AtomicU64>,
     failed: Arc<Mutex<HashMap<PathBuf, Instant>>>,
     served: Arc<Mutex<HashMap<PathBuf, Value>>>,
     looks: Arc<Mutex<Looks>>,
@@ -699,7 +722,17 @@ impl LookWorker {
     }
 
     fn one(&self, job: &LookJob) {
-        let after = take_look(&self.env, &job.repo, &job.w, &job.settings, now_secs());
+        // The count is read before the look starts, so a removal call that begins while the
+        // look runs makes this look too old for `Look::Display`.
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        let after = take_look(
+            &self.env,
+            &job.repo,
+            &job.w,
+            &job.settings,
+            now_secs(),
+            epoch,
+        );
         self.finish(job, after);
     }
 
@@ -928,7 +961,8 @@ impl Server {
     ///
     /// With [`Look::Cached`] (the list) the last look is shown at once, however old, and
     /// an old one is refreshed on the background worker; `checked_at` stays the time of
-    /// the look shown. [`Look::Fresh`] (`worktrees.inspect`) makes a new look and waits.
+    /// the look shown. [`Look::Display`] (`worktrees.inspect`) shows the stored look the same way,
+    /// but makes a fresh one if there is none or a removal call came after it.
     pub(super) fn classify_into(
         &self,
         repo: &RepoRecord,
@@ -970,11 +1004,10 @@ impl Server {
         if Self::untouchable(repo).is_some() {
             return None;
         }
-        let Look::Cached { wait_until } = how else {
-            let glance = take_look(&self.removal.env, repo, w, settings, now)?;
-            lock(&self.removal.failed).remove(&w.path);
-            store_glance(&self.removal.glances, &w.path, glance.clone());
-            return Some(glance);
+        let epoch = self.removal.epoch.load(Ordering::SeqCst);
+        let (wait_until, display) = match how {
+            Look::Display => (Instant::now(), true),
+            Look::Cached { wait_until } => (wait_until, false),
         };
         let kind = if w.admin_id.is_empty() {
             "main"
@@ -988,8 +1021,19 @@ impl Server {
             lock(&self.removal.glances)
                 .get(&w.path)
                 .filter(|g| g.last_activity == w.last_activity)
+                // For display only: a look from before the last removal call, or made with
+                // other settings, is not shown (the stored looks are not used for a removal
+                // either way, see `Look::Display`).
+                .filter(|g| {
+                    !display
+                        || (g.epoch == epoch
+                            && g.settings == (settings.policy, settings.target.clone()))
+                })
                 .cloned()
         };
+        if display && known().is_none() {
+            return self.fresh_look(repo, w, settings, now);
+        }
         // Reads the look and records what is shown as one step against the worker's
         // store-and-compare (it holds `served` for both), so a look finished just as a
         // call gives up waiting is either seen by the call or announced to it.
@@ -1040,6 +1084,22 @@ impl Server {
         }
     }
 
+    /// A look made now, on the caller's thread, and stored for [`Look::Display`] and the
+    /// lists. `None` when the engine could not look.
+    fn fresh_look(
+        &self,
+        repo: &RepoRecord,
+        w: &WorktreeRecord,
+        settings: &Settings,
+        now: i64,
+    ) -> Option<Glance> {
+        let epoch = self.removal.epoch.load(Ordering::SeqCst);
+        let glance = take_look(&self.removal.env, repo, w, settings, now, epoch)?;
+        lock(&self.removal.failed).remove(&w.path);
+        store_glance(&self.removal.glances, &w.path, glance.clone());
+        Some(glance)
+    }
+
     /// How many background looks have finished, whatever their outcome. For tests.
     #[cfg(test)]
     pub(super) fn looks_finished(&self) -> u64 {
@@ -1051,6 +1111,7 @@ impl Server {
             repo: repo.as_str().to_owned(),
             env: self.removal.env.clone(),
             glances: Arc::clone(&self.removal.glances),
+            epoch: Arc::clone(&self.removal.epoch),
             failed: Arc::clone(&self.removal.failed),
             served: Arc::clone(&self.removal.served),
             looks: Arc::clone(&self.removal.looks),
@@ -1196,7 +1257,15 @@ impl Server {
         }
     }
 
+    /// The worktree a removal call acts on, read from the registry. Every call that can
+    /// decide a removal (`worktrees.remove`, `worktrees.forceRemove`, `cleanup.remove`, dry
+    /// run or real) starts here, and the engines then read Git and the disk themselves:
+    /// **no stored look is ever an input to a removal** (the stored looks reach only
+    /// `worktrees.list`, `cleanup.candidates`, `repos.*` counts and `worktrees.inspect`).
+    /// This also bumps [`RemovalState::epoch`], so the removal flow's own
+    /// `worktrees.inspect` after its dry run is a fresh look. Issue #326.
     fn subject(&self, id: &WorktreeId) -> Result<Subject, RpcError> {
+        self.removal.epoch.fetch_add(1, Ordering::SeqCst);
         let reg = self.registry();
         let wt = reg.worktree(id)?.ok_or_else(|| not_found(&[id.as_str()]))?;
         let repo = reg
