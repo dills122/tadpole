@@ -802,6 +802,15 @@ impl Server {
         self
     }
 
+    /// How long a removal waits for the service's own looks of its worktrees to end
+    /// (default three seconds, issue #541).
+    #[must_use]
+    #[cfg(test)]
+    pub fn with_own_look_wait(mut self, wait: std::time::Duration) -> Self {
+        self.removal = std::mem::take(&mut self.removal).with_own_look_wait(wait);
+        self
+    }
+
     /// How long a failed look is left alone before the next one starts (default ten
     /// seconds). Tests that model a failure followed by a retry ask for none.
     #[must_use]

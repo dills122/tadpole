@@ -45,11 +45,11 @@ Labels follow the [charter](../swarm-charter.md) section 7. Every PASS and FAIL 
 | | KILL-2 | PASS | Killed after the Intent, inside `git worktree remove`'s pre-delete `git status`: one open `remove intent`, no closing line; Git still lists k2; every file unchanged; nothing outside touched. |
 | | KILL-2r | PASS | After the restart doctor names it: "removing <tmp>/k2 was begun and never recorded as finished". The service still lists k2. |
 | | KILL-3 | PASS | Stopped inside `git worktree remove`, Git finished, then killed: one open `remove intent`; Git no longer lists k3; folder gone; branch kept; nothing of k3 left to prune; nothing outside touched. |
-| | KILL-3r | PASS | After the restart doctor names it, with the words "Nothing was changed" although Git removed k3 (finding 3, already #529). |
+| | KILL-3r | PASS | After the restart doctor names it, with the words "Nothing was changed" although Git removed k3 (finding 3, already #529). *Superseded by run 6 (2026-12-09, PR #560): doctor now settles this Intent from Git and the disk as finished and does not name k3; the check was flipped to expect that. See [the update](#update-2026-12-09-run-6-with-pr-560).* |
 | | KILL-4 | PASS | Two more restarts: the same inventory rows and the same `removals.log`; the creation journal never changed. |
 | | KILL-5 | PASS | After the restarts the service lists exactly what Git lists (k3 gone, k1 and k2 present). |
 | | KILL-6, KILL-7 | PASS | k1 and k2 removed normally on retry. |
-| | KILL-8 | PASS | Nothing outside the worktrees changed; no branch deleted. The open Intents of k2 and k3 are still reported by doctor after k2's successful retry (finding 3). |
+| | KILL-8 | PASS | Nothing outside the worktrees changed; no branch deleted. The open Intents of k2 and k3 are still reported by doctor after k2's successful retry (finding 3). *Run 6 (PR #560): after the retry doctor reports neither: "no unfinished removal in 1 repository(ies); 2 removal(s) the journal left open are finished".* |
 | S10 inventory truth | S10-1 | PASS | 18 paths from `git worktree list`, the same 18 from the service: shim, plain Git, a folder deleted by hand, a worktree on a disk image. |
 | | S10-2 | PASS | The plain-Git worktree is `missed`. |
 | | S10-3 | PASS | The folder deleted by hand ("managed (no longer on disk)") is refused as "unavailable"; Git still lists it; nothing pruned. |
@@ -71,8 +71,8 @@ In runs 2 to 5, in every kill point Git, the disk and the journal agreed, no fil
 None could delete the wrong thing or lose data, so none is labelled P1. Each is a GitHub issue (labels `bug`, `safety`); this PR fixes none of them.
 
 1. **Force removal does not work on a real Mac** ([#540](https://github.com/dills122/tadpole/issues/540), P2). S12-10 failed in runs 2, 3 and 4. The force review uses the strict idle check, which answers "unknown" on a stock Mac (own-uid system agents refuse the libproc query), and force treats an unknown idle answer as a hard block [inferred: the same reply for a 30-day-quiet worktree with readable local data and no process inside rules out the other "unavailable" reasons]. It is the same blocker usability pass 1 found for normal removal, which B1 and FIX-3 fixed only for normal removal and cleanup. A fix loosens a deletion rule and needs the owner's decision (checklist 2.5).
-2. **Spurious "busy" from the service's own Git** ([#541](https://github.com/dills122/tadpole/issues/541), P2). Run 1 stopped here: a second `tadpole remove clean1`, seconds after the first, was refused as "busy" with no other process in the worktree ([`run-1-aborted.txt`](data/g5/run-1-aborted.txt) ends at the check before it; the refusal text is quoted in #541). The idle scan does not skip the service's own background `git status` [inferred]. The script now waits three seconds before each typed answer, as a person would.
-3. **Open removal Intents are never closed** ([#542](https://github.com/dills122/tadpole/issues/542), P3), and doctor's line says "Nothing was changed" for a worktree Git did remove (already [#529](https://github.com/dills122/tadpole/issues/529) from the audit; the measured case is added there as a comment). After KILL-2 and KILL-3, doctor reports both for ever, even after k2's successful retry.
+2. **Spurious "busy" from the service's own Git** ([#541](https://github.com/dills122/tadpole/issues/541), P2). Run 1 stopped here: a second `tadpole remove clean1`, seconds after the first, was refused as "busy" with no other process in the worktree ([`run-1-aborted.txt`](data/g5/run-1-aborted.txt) ends at the check before it; the refusal text is quoted in #541). The idle scan does not skip the service's own background `git status` [inferred]. The script now waits three seconds before each typed answer, as a person would. **Update 2026-12-09:** PR #560 makes a removal wait for the service's own looks of that worktree (the idle check is unchanged); covered by a server test, not by this script, which still waits three seconds.
+3. **Open removal Intents are never closed** ([#542](https://github.com/dills122/tadpole/issues/542), P3), and doctor's line says "Nothing was changed" for a worktree Git did remove (already [#529](https://github.com/dills122/tadpole/issues/529) from the audit; the measured case is added there as a comment). After KILL-2 and KILL-3, doctor reports both for ever, even after k2's successful retry. **Update 2026-12-09:** fixed by PR #560 (run 6): doctor settles each open Intent from Git's list and the disk, read-only; a worktree Git no longer lists and whose folder is gone counts as finished, and the remaining lines no longer say "Nothing was changed".
 4. **The refusal names "unavailable", not the real reason** ([#543](https://github.com/dills122/tadpole/issues/543), P3). For a dirty worktree, a commit at risk and a nested repository, the strict idle answer comes first, so on a real Mac the rule-specific refusals of S12 are never the reason a person reads. The refusals still happen; the worktrees are untouched.
 
 ## What this record does not cover
@@ -83,7 +83,7 @@ None could delete the wrong thing or lose data, so none is labelled P1. Each is 
 - **The app's Remove, Force Remove and Cleanup screens**: the CLI and the service's JSON-RPC (the calls the app makes) were driven; the app itself was not clicked ([#175](https://github.com/dills122/tadpole/issues/175)).
 - **A real launchd job**: the service ran as a child of the script; the kill is the same signal to the same process group, but launchd's own restart was not exercised.
 - **Cleanup on real repositories**: disposable repositories only, by rule.
-- **Busy volumes, large worktrees and long removals**: the fixtures are small; a removal that takes seconds was not killed mid-delete (the audit's partial-delete case, [#528](https://github.com/dills122/tadpole/issues/528), is not reproduced here).
+- **Busy volumes, large worktrees and long removals**: the fixtures are small; a removal that takes seconds was not killed mid-delete (the audit's partial-delete case, [#528](https://github.com/dills122/tadpole/issues/528), is not reproduced here; PR #560 covers it with engine and server tests on a read-only folder, not with this script).
 
 ## Runs
 
@@ -94,8 +94,19 @@ None could delete the wrong thing or lose data, so none is labelled P1. Each is 
 | [`run-3.txt`](data/g5/run-3.txt) | `7a0bf173` | KILL-3 check scoped to k3; force tried on old2 | 34 PASS, 2 FAIL: S12-10, and S12-14 as first written (force on a clean worktree, for which normal removal is the offered path; the test was wrong, not the product). |
 | [`run-4-record.txt`](data/g5/run-4-record.txt) | `5d78cd8c` | first PR version | 35 PASS, 1 FAIL (S12-10), 3 NOT RUN. Superseded by run 5 after review. |
 | [`run-5-record.txt`](data/g5/run-5-record.txt) | **`5d78cd8c`** | as committed (review fixes: S12-1a checks the question was asked; S12-2 to S12-4 check the preview; the reason word is printed; CLEAN and OWNER failures fail the run; pids from files are signalled only if still ours) | **35 PASS, 1 FAIL (S12-10), 3 NOT RUN.** This is the record. |
+| [`run-6-record.txt`](data/g5/run-6-record.txt) | `8906d69a` (PR #560 on `main` at `d946b4da`) | KILL-3r flipped by PR #560: doctor must **not** name k3 | **35 PASS, 1 FAIL (S12-10), 3 NOT RUN**, CLEAN and OWNER PASS. Recorded after run 5; run 5 stays the record of `5d78cd8c`. |
 
 The removal code (`remove.rs`, `force.rs`, `server/removal.rs`, `removal_journal.rs`, `idle.rs`, the CLI) did not change between `7a0bf173` and `5d78cd8c` except through #537 (ignored directories), and runs 2 to 5 agree on every product check [measured: `git diff --stat` and the four raw files].
+
+## Update 2026-12-09: run 6 with PR #560
+
+PR #560 (issues #528, #529, #541, #542) changed what doctor says about a removal the service was killed in. Run 6 is the same script with one check changed, on release binaries built from that PR (commit `8906d69a`, rebased on `main` at `d946b4da`; the KILL-3r change was in the working tree, uncommitted, when the run started), on a real Mac, with the same isolation as above [measured, [`run-6-record.txt`](data/g5/run-6-record.txt)]:
+
+- **KILL-3r, changed on purpose.** Before: "after the restart doctor names the open removal of k3". k3 is gone from Git's list and from the disk, so naming it for ever was the bug (#542). Now: doctor must not name k3. Run 6: PASS. After review the check was anchored so it cannot pass vacuously: doctor's `removals:` line must be there and still name k2 (open, still listed), and must not name k3.
+- **KILL-2r unchanged** and PASS: k2 is still listed, so doctor names it, now as "Git still lists it and its folder is there. The removal may be running now, or it stopped part-way, so the folder may be partly deleted. Doctor did not change anything."
+- **After the k1 and k2 retries** doctor says: "no unfinished removal in 1 repository(ies); 2 removal(s) the journal left open are finished (Git no longer lists them and their folders are gone)". The `removals.log` still holds both open Intents; doctor only reads it.
+- **S12-10 still fails** (force removal, #540, an owner decision; not changed by PR #560).
+- Totals: 35 PASS, 1 FAIL (S12-10), 3 NOT RUN; CLEAN and OWNER PASS. The run-5 rows above are kept as the record of `5d78cd8c`.
 
 ## Owner decisions needed
 

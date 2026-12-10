@@ -133,12 +133,13 @@ use tadpole_core::classify::groups::{
 };
 use tadpole_core::classify::merge::{self, MergeAssessment, MergeRequest, TargetSpec};
 use tadpole_core::clone::idle::{self, Idle, IdlePolicy, UnknownReason};
+use tadpole_core::clone::removals::folder_present;
 use tadpole_core::git::{
     Git, Status, StatusEntry, StatusOptions, UntrackedMode, Worktree, WorktreeHead, REPO_ENV_VARS,
 };
 use tadpole_core::types::CommitId;
 
-use crate::removal_journal::Entry;
+use crate::removal_journal::{After, Entry};
 
 /// How many paths of each kind a preview names. The total is always exact.
 const SHOWN: usize = 50;
@@ -404,6 +405,17 @@ pub enum Outcome {
         /// Git still lists the worktree.
         still_registered: Option<bool>,
     },
+    /// Git began removing and stopped part-way (issue #528): it unregistered the worktree
+    /// and left its folder, or deleted the folder and kept the registration, or said it
+    /// failed to delete something. Some files may be gone. The journal's `Intent` stays
+    /// open, so `tadpole doctor` keeps reporting it. Never retried with force.
+    PartlyRemoved {
+        detail: String,
+        /// Git still lists the worktree.
+        still_registered: bool,
+        /// The worktree's folder is still there.
+        folder_left: bool,
+    },
 }
 
 /// The registration of a worktree in the repository's own listing.
@@ -552,27 +564,46 @@ impl<'a> Remover<'a> {
             }
         };
         let git_result = self.git_remove(req.repo_dir, &worktree.path);
-        // Plain Git is the oracle: believe the listing, not the exit code.
+        // Plain Git is the oracle: believe the listing and the disk, not the exit code.
         let registered = self.is_registered(req.repo_dir, &worktree.path);
-        entry.settle(registered);
-        if let Err(detail) = git_result {
-            return Outcome::Failed {
-                detail,
-                still_registered: registered,
-            };
-        }
-        match registered {
-            Some(false) => {}
-            Some(true) => {
+        let after = entry.settle(
+            git_result.as_ref().err().map(String::as_str),
+            registered,
+            folder_present(&worktree.path),
+        );
+        match (git_result, after) {
+            (
+                result,
+                After::Partly {
+                    still_registered,
+                    folder_left,
+                },
+            ) => {
+                return Outcome::PartlyRemoved {
+                    detail: result.err().unwrap_or_else(|| partly_detail(folder_left)),
+                    still_registered,
+                    folder_left,
+                };
+            }
+            (Err(detail), _) => {
+                return Outcome::Failed {
+                    detail,
+                    still_registered: registered,
+                };
+            }
+            (Ok(()), After::Removed) => {}
+            (Ok(()), After::NotRemoved) => {
                 return Outcome::Failed {
                     detail: "Git reported success but still lists the worktree".into(),
                     still_registered: Some(true),
                 };
             }
-            None => {
+            (Ok(()), After::Unknown) => {
                 return Outcome::Failed {
-                    detail: "Git reported success but the worktree list could not be read".into(),
-                    still_registered: None,
+                    detail:
+                        "Git reported success but the worktree list or its folder could not be read"
+                            .into(),
+                    still_registered: registered,
                 };
             }
         }
@@ -860,6 +891,15 @@ impl<'a> Remover<'a> {
             .worktree_list(repo_dir)
             .ok()
             .map(|list| list.iter().any(|w| same_path(&w.path, path)))
+    }
+}
+
+/// Words for a partial removal Git reported as a success (issue #528).
+pub(crate) fn partly_detail(folder_left: bool) -> String {
+    if folder_left {
+        "Git reported success but the worktree's folder is still there".into()
+    } else {
+        "Git reported success but still lists the worktree, and its folder is gone".into()
     }
 }
 
@@ -1966,6 +2006,42 @@ mod tests {
             other => panic!("expected a failure, got {other:?}"),
         }
         assert!(wt.exists() && registered(&fx, &main, &wt));
+    }
+
+    /// Issue #528: a read-only folder inside an ignored one. Plain Git deletes what it can,
+    /// unregisters the worktree, and exits non-zero; the folder stays with some files in it.
+    #[test]
+    fn git_stopping_part_way_is_partly_removed_not_refused_and_the_intent_stays_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = Fx::new();
+        let (main, wt) = merged_ignoring(&fx, "cache/\n");
+        let ro = wt.join("cache/ro");
+        fs::create_dir_all(&ro).unwrap();
+        fs::write(ro.join("f"), "x").unwrap();
+        fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).unwrap();
+        let clk = clock();
+        let r = fx.remover(&clk);
+        let out = confirm_and_remove(&r, &req(&main, &wt));
+        fs::set_permissions(&ro, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Plain Git's own answer: the registration is gone, the folder is not.
+        assert!(!registered(&fx, &main, &wt));
+        assert!(ro.join("f").exists());
+        assert_eq!(
+            out,
+            Outcome::PartlyRemoved {
+                detail: match &out {
+                    Outcome::PartlyRemoved { detail, .. } => detail.clone(),
+                    other => panic!("expected a partial removal, got {other:?}"),
+                },
+                still_registered: false,
+                folder_left: true,
+            }
+        );
+        // Neither `done` (removed) nor `undone` (nothing removed): the Intent stays open,
+        // so `tadpole doctor` keeps saying so while the folder is there.
+        let states: Vec<String> = removal_journal(&main).into_iter().map(|l| l.2).collect();
+        assert_eq!(states, ["intent"]);
     }
 
     // ---- the one path that removes ---------------------------------------------

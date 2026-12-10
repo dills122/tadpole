@@ -356,6 +356,53 @@ fn normal_removal_refuses_what_it_should_and_changes_nothing() {
     assert_eq!(sb.git_state(&main), before);
 }
 
+/// Issue #528 on the wire. Git stops part-way (a read-only folder inside an ignored one):
+/// the worktree is unregistered and its folder stays. The reply must not say Git refused,
+/// and the journal keeps the removal open so `tadpole doctor` keeps showing the folder.
+#[test]
+fn a_removal_git_stops_part_way_is_not_answered_as_git_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let wt = sb.root.join("wts/cached");
+    sb.add_worktree(&main, &wt, "cached");
+    std::fs::write(wt.join(".gitignore"), "cache/\n").unwrap();
+    std::fs::write(wt.join("cached.txt"), "work\n").unwrap();
+    sb.git(&wt, &["add", "-A"]);
+    sb.git(&wt, &["commit", "-q", "-m", "cached"]);
+    sb.git(&main, &["merge", "-q", "--no-ff", "-m", "cached", "cached"]);
+    let ro = wt.join("cache/ro");
+    std::fs::create_dir_all(&ro).unwrap();
+    std::fs::write(ro.join("f"), "x").unwrap();
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let server = sb.server();
+    let (_repo, ids) = enroll(&server, &main);
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&wt], "dry_run": true}),
+    );
+    assert_eq!(p["preview"]["blockers"], json!([]), "{p}");
+    let r = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&wt]}),
+    );
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Plain Git: no longer listed; the folder is still there.
+    let (listed, _) = sb.git_state(&main);
+    assert!(!listed.iter().any(|p| p.ends_with("cached")), "{listed:?}");
+    assert!(ro.join("f").exists());
+    assert_eq!(r["result"]["status"], "failed", "{r}");
+    assert_ne!(r["result"]["reason"], "git_refused", "{r}");
+    assert_eq!(r["result"]["reason"], "error", "{r}");
+    let open = tadpole_core::clone::removals::open_removals(&main.join(".git")).open;
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].path.as_deref(), Some(wt.as_path()));
+}
+
 #[test]
 fn a_paused_repository_is_not_touched() {
     let sb = Sandbox::new();
@@ -1646,4 +1693,210 @@ fn a_worktree_with_no_recorded_activity_shows_what_its_own_history_says_but_is_n
             .unwrap()
             .contains(&json!("activity_unknown")));
     }
+}
+
+/// Issue #541: the service's own background look runs `git status` inside the worktree. A
+/// removal that ran its idle check while that look was under way saw the look's own Git
+/// and answered `busy`. The removal now waits for the service's looks of that worktree to
+/// end (and starts no new one) before it checks; the idle check itself is unchanged.
+#[test]
+fn a_removal_waits_for_the_services_own_look_of_that_worktree() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::mpsc;
+    use tadpole_core::clone::idle::Busy;
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let done = sb.root.join("wts/done");
+    sb.merged(&main, &done, "done");
+
+    // The probe stands in for the real scan: while the look of `done` is "inside" (its Git
+    // is running there), any other check of `done` sees a process in it.
+    let armed = Arc::new(AtomicBool::new(false));
+    let inside = Arc::new(AtomicBool::new(false));
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let idle: IdleFn = {
+        let (armed, inside, target) = (Arc::clone(&armed), Arc::clone(&inside), done.clone());
+        let started_tx = Mutex::new(started_tx);
+        let release_rx = Mutex::new(release_rx);
+        Arc::new(move |p: &Path, _, _| {
+            if p != target {
+                return Idle::Yes;
+            }
+            let look = std::thread::current().name() == Some("tadpole-look");
+            if look && armed.swap(false, SeqCst) {
+                inside.store(true, SeqCst);
+                started_tx.lock().unwrap().send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+                inside.store(false, SeqCst);
+                return Idle::Yes;
+            }
+            if inside.load(SeqCst) {
+                Idle::No(Busy::Cwd { pid: 4242 })
+            } else {
+                Idle::Yes
+            }
+        })
+    };
+    let server = Arc::new(sb.server_with_idle(idle));
+    let (_repo, ids) = enroll(&server, &main);
+
+    armed.store(true, SeqCst);
+    server.prewarm_looks();
+    started_rx.recv().unwrap(); // the look of `done` is under way
+    let id = ids[&done].clone();
+    let removal = {
+        let server = Arc::clone(&server);
+        std::thread::spawn(move || {
+            ok(
+                &server,
+                "worktrees.remove",
+                json!({"worktree_id": id, "dry_run": true}),
+            )
+        })
+    };
+    // Either the removal answered at once (it did not wait), or it is waiting for the look.
+    while !removal.is_finished() && server.removals_waiting() == 0 {
+        std::thread::yield_now();
+    }
+    release_tx.send(()).unwrap();
+    let p = removal.join().unwrap();
+    assert_eq!(p["preview"]["blockers"], json!([]), "{p}");
+
+    let r = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": ids[&done]}),
+    );
+    assert_eq!(r["result"]["status"], "removed", "{r}");
+    assert!(!done.exists());
+}
+
+/// Review of #541: the wait for the service's own looks must stay inside the callers' request
+/// budget (the app gives up after 10 s). When a look does not end in time, the removal deletes
+/// nothing, answers `busy`, and keeps the review, so the person can simply try again.
+#[test]
+fn a_removal_whose_own_look_does_not_end_in_time_deletes_nothing_and_keeps_the_review() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::mpsc;
+    let sb = Sandbox::new();
+    let main = sb.repo("proj");
+    let done = sb.root.join("wts/done");
+    sb.merged(&main, &done, "done");
+
+    // A look of `done` that holds until the test lets it end.
+    let armed = Arc::new(AtomicBool::new(false));
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let idle: IdleFn = {
+        let (armed, target) = (Arc::clone(&armed), done.clone());
+        let started_tx = Mutex::new(started_tx);
+        let release_rx = Mutex::new(release_rx);
+        Arc::new(move |p: &Path, _, _| {
+            let look = std::thread::current().name() == Some("tadpole-look");
+            if p == target && look && armed.swap(false, SeqCst) {
+                started_tx.lock().unwrap().send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+            }
+            Idle::Yes
+        })
+    };
+    // No time at all for the look to end: the budget is already spent.
+    let server = sb.server_with_idle(idle).with_own_look_wait(Duration::ZERO);
+    let (_repo, ids) = enroll(&server, &main);
+    let id = ids[&done].clone();
+    let p = ok(
+        &server,
+        "worktrees.remove",
+        json!({"worktree_id": id, "dry_run": true}),
+    );
+    assert_eq!(p["preview"]["blockers"], json!([]), "{p}");
+
+    armed.store(true, SeqCst);
+    server.prewarm_looks();
+    started_rx.recv().unwrap(); // the look of `done` is under way
+    let r = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
+    assert_eq!(r["result"]["status"], "skipped", "{r}");
+    assert_eq!(r["result"]["reason"], "busy", "{r}");
+    assert!(done.join("done.txt").is_file(), "nothing was deleted");
+    let finished = server.looks_finished();
+    release_tx.send(()).unwrap();
+    while server.looks_finished() == finished {
+        std::thread::yield_now();
+    }
+
+    // Once the look has ended the same review still removes it.
+    let r = ok(&server, "worktrees.remove", json!({"worktree_id": id}));
+    assert_eq!(r["result"]["status"], "removed", "{r}");
+    assert!(!done.exists());
+}
+
+/// Review of #541, cleanup over several repositories: every repository's hold shares one
+/// budget for the call. With the budget spent and a look still running in each repository,
+/// `cleanup.remove` deletes nothing, answers `busy` for each, and keeps what the dry run
+/// offered, so trying again removes them. (That the budget is shared, not restarted per
+/// repository, is read from the code: a test cannot show it without timing the call.)
+#[test]
+fn cleanup_over_several_repositories_deletes_nothing_while_its_own_looks_run_and_keeps_the_offer() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::mpsc;
+    let sb = Sandbox::new();
+    let (a, b) = (sb.repo("proj-a"), sb.repo("proj-b"));
+    let (wa, wb) = (sb.root.join("wts/a-done"), sb.root.join("wts/b-done"));
+    sb.merged(&a, &wa, "adone");
+    sb.merged(&b, &wb, "bdone");
+
+    let armed = Arc::new(AtomicBool::new(false));
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let idle: IdleFn = {
+        let (armed, targets) = (Arc::clone(&armed), [wa.clone(), wb.clone()]);
+        let started_tx = Mutex::new(started_tx);
+        let release_rx = Mutex::new(release_rx);
+        Arc::new(move |p: &Path, _, _| {
+            let look = std::thread::current().name() == Some("tadpole-look");
+            if look && armed.load(SeqCst) && targets.iter().any(|t| t == p) {
+                started_tx.lock().unwrap().send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+            }
+            Idle::Yes
+        })
+    };
+    let server = sb.server_with_idle(idle).with_own_look_wait(Duration::ZERO);
+    let (_ra, ia) = enroll(&server, &a);
+    let (_rb, ib) = enroll(&server, &b);
+    let ids = json!([ia[&wa], ib[&wb]]);
+    let dry = ok(
+        &server,
+        "cleanup.remove",
+        json!({"worktree_ids": ids, "dry_run": true}),
+    );
+    assert_eq!(dry["removed"].as_array().unwrap().len(), 2, "{dry}");
+
+    armed.store(true, SeqCst);
+    server.prewarm_looks();
+    // One look of each repository is under way (one worker per repository).
+    started_rx.recv().unwrap();
+    started_rx.recv().unwrap();
+    armed.store(false, SeqCst);
+    let r = ok(&server, "cleanup.remove", json!({"worktree_ids": ids}));
+    assert_eq!(r["removed"], json!([]), "{r}");
+    let reasons: Vec<&Value> = r["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| &v["reason"])
+        .collect();
+    assert_eq!(reasons, [&json!("busy"), &json!("busy")], "{r}");
+    assert!(wa.join("adone.txt").is_file() && wb.join("bdone.txt").is_file());
+
+    // Let both looks end, then wait until none of the service's looks is running.
+    release_tx.send(()).unwrap();
+    release_tx.send(()).unwrap();
+    while server.own_looks_running() > 0 {
+        std::thread::yield_now();
+    }
+    let r = ok(&server, "cleanup.remove", json!({"worktree_ids": ids}));
+    assert_eq!(r["removed"].as_array().unwrap().len(), 2, "{r}");
+    assert!(!wa.exists() && !wb.exists());
 }
