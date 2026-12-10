@@ -102,7 +102,7 @@ The removal code (`remove.rs`, `force.rs`, `server/removal.rs`, `removal_journal
 
 PR #560 (issues #528, #529, #541, #542) changed what doctor says about a removal the service was killed in. Run 6 is the same script with one check changed, on release binaries built from that PR (commit `8906d69a`, rebased on `main` at `d946b4da`; the KILL-3r change was in the working tree, uncommitted, when the run started), on a real Mac, with the same isolation as above [measured, [`run-6-record.txt`](data/g5/run-6-record.txt)]:
 
-- **KILL-3r, changed on purpose.** Before: "after the restart doctor names the open removal of k3". k3 is gone from Git's list and from the disk, so naming it for ever was the bug (#542). Now: doctor must not name k3. Run 6: PASS.
+- **KILL-3r, changed on purpose.** Before: "after the restart doctor names the open removal of k3". k3 is gone from Git's list and from the disk, so naming it for ever was the bug (#542). Now: doctor must not name k3. Run 6: PASS. After review the check was anchored so it cannot pass vacuously: doctor's `removals:` line must be there and still name k2 (open, still listed), and must not name k3.
 - **KILL-2r unchanged** and PASS: k2 is still listed, so doctor names it, now as "Git still lists it and its folder is there. The removal may be running now, or it stopped part-way, so the folder may be partly deleted. Doctor did not change anything."
 - **After the k1 and k2 retries** doctor says: "no unfinished removal in 1 repository(ies); 2 removal(s) the journal left open are finished (Git no longer lists them and their folders are gone)". The `removals.log` still holds both open Intents; doctor only reads it.
 - **S12-10 still fails** (force removal, #540, an owner decision; not changed by PR #560).
