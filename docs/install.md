@@ -280,6 +280,18 @@ Then `tadpole uninstall` (it asks `Remove these? [y/N]`) ends with `Tadpole is u
 
 Quoted text is what the program prints. Rows marked [measured] were reproduced on a throwaway home; [inferred] rows are read from the code.
 
+**Help on the command line** (2026-12-10, [#197](https://github.com/dills122/tadpole/issues/197); [measured] on the built binary in a pseudo-terminal and piped). `tadpole --help` lists every command; on a real terminal at least 24 columns wide and 14 lines tall it opens with the small ASCII Tadpole mark (the owner chose ASCII only, so there is no colour and `NO_COLOR` changes nothing), and it prints the text alone when the output is piped, redirected, under `--json` or on a `dumb` terminal. `tadpole <command> --help` says what that command writes and refuses, and `status`, `cleanup` and `remove` show examples:
+
+```text
+$ tadpole cleanup --help
+tadpole cleanup [<repo>] [--dry-run | --apply [--yes]]
+...
+Examples:
+  tadpole cleanup                 See what is ready to go. Removes nothing.
+```
+
+A mistyped command names the close one, for example `Unknown command `cleaup`. Did you mean `cleanup`?` (exit 2, on stderr).
+
 | What you see | Why | What to do |
 |---|---|---|
 | `tadpole: command not found` ([measured]: `bash: tadpole: command not found`) | `~/.tadpole/bin` is not on `PATH` (the PATH line was declined, or this terminal is older than it) | Open a new terminal, or run `~/.tadpole/bin/tadpole ...`, or `~/.tadpole/bin/tadpole setup --add-path-line` |

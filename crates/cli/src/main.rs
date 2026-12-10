@@ -5,11 +5,13 @@
 
 mod app_login;
 mod args;
+mod banner;
 mod client;
 mod commands;
 mod deps;
 mod durable;
 mod error;
+mod help;
 mod install_epoch;
 mod launchd;
 mod launchers;
@@ -251,7 +253,12 @@ fn main() -> ExitCode {
     };
     match invocation.command {
         Command::Help => {
-            println!("{}", args::USAGE);
+            let term = std::env::var("TERM").ok();
+            let env = banner::Env::real(term.as_deref());
+            println!(
+                "{}",
+                banner::help_screen(&env, invocation.json, args::USAGE)
+            );
             return ExitCode::SUCCESS;
         }
         Command::HelpTopic(text) => {
