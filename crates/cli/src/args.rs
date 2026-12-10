@@ -56,7 +56,8 @@ commands:
     --shim-dir <dir>   Also check the shim installed in <dir> (default: look along PATH).
   trust                Print the facts about this Tadpole to check or paste into an issue: version,
                        program checksums, the shim, the app's signature checks, what it manages
-                       and its last actions. Reads only; makes no network call.
+                       and its last actions. Reads only. Tadpole opens no network connection;
+                       macOS's own `spctl` check, which it runs, may ask Apple about the app.
     --paths            Also show repository paths (left out by default).
   shim install --dir <dir>
                        Copy the Tadpole git shim into <dir> as `git`, pin the real Git, and
@@ -80,8 +81,10 @@ commands:
   uninstall            Undo what setup did, exactly as recorded, and say what it leaves.
     --dry-run          Show what would be removed and change nothing.
     --yes              Go ahead without the question.
-    --purge            Also remove the registry and log folders and each enrolled repository's
-                       state folder, after a second question. Never deletes worktrees.
+    --purge            Also remove the registry and log folders and the state folder of each
+                       repository setup enrolled, after a second question. A repository enrolled
+                       with `tadpole enroll` keeps its folder: run `tadpole release --purge` there
+                       first. Never deletes worktrees.
   service start        Start the Tadpole service (runs `tadpoled`): as a background child process,
                        or through its launchd agent once `service install` has been run.
   service stop         Stop it again. Never installs a login item or launchd job by itself.
@@ -183,13 +186,15 @@ if it is still exactly that line), the login agents, the service, and the progra
 while they are still the files setup placed). Safe to stop half way and to run again.
 Writes: removes those things and, last, ~/.tadpole/install.json. It leaves your repositories and every
 worktree, the Tadpole app, and (without --purge) the registry in ~/Library/Application Support/Tadpole, the log
-in ~/Library/Logs/Tadpole and each repository's `.git/tadpole` marker; it says so.
+in ~/Library/Logs/Tadpole and each enrolled repository's `.git/tadpole` marker; it says so.
 Refuses: when ~/.tadpole/install.json is there but unreadable (nothing is guessed). Without a terminal and
 without --yes nothing runs.
   --dry-run          Print what would be removed. Changes nothing.
   --yes              Answer the questions with yes.
   --purge            Also release and purge the repositories setup enrolled (while the service is up), and, after
-                     a second question naming them, delete the registry and log folders. Worktrees stay.";
+                     a second question naming them, delete the registry and log folders. Worktrees stay.
+                     Only the repositories setup enrolled: one enrolled with `tadpole enroll` is not in the
+                     record and keeps its `.git/tadpole` folder; run `tadpole release --purge <repo>` there first.";
 
 const SERVICE_START_HELP: &str = "\
 tadpole service start [--dir <dir>] [--daemon <path>]

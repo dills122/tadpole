@@ -77,12 +77,12 @@ pub fn steps(i: &Inputs) -> Vec<Step> {
             say: "The shim is not first on this terminal's PATH, so `git worktree add` here runs plain Git and Tadpole sees nothing of it.".into(),
             command: format!("export PATH={}:\"$PATH\"", sh_quote(dir)),
             then: vec![
-                "Put that line in ~/.zshrc (zsh) or ~/.bashrc (bash) so every new terminal has it, then open a new terminal.".into(),
+                "Put that line in ~/.zprofile (zsh) or ~/.bash_profile (bash), the files `tadpole setup` uses, so every new terminal has it, then open a new terminal.".into(),
                 format!(
                     "For fish, put this line in ~/.config/fish/config.fish instead: {}",
                     shim::fish_line(dir)
                 ),
-                "Tadpole does not edit your shell files.".into(),
+                "Doctor does not edit your shell files. A line you add by hand is yours: `tadpole uninstall` does not remove it.".into(),
             ],
         });
     }
@@ -349,7 +349,7 @@ mod tests {
             s[1].command,
             "export PATH='/Users/a/.tadpole/shimbin':\"$PATH\""
         );
-        assert!(s[1].then.iter().any(|t| t.contains("~/.zshrc")));
+        assert!(s[1].then.iter().any(|t| t.contains("~/.zprofile")));
         assert!(s[1].then.iter().any(|t| t.contains(
             "~/.config/fish/config.fish instead: fish_add_path --global --move --prepend '/Users/a/.tadpole/shimbin'"
         )));

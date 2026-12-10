@@ -1,5 +1,6 @@
 //! `tadpole trust`: the facts about this Tadpole that a person can check or paste into an issue.
-//! Read only. It never starts the service, never changes a file and makes no network call.
+//! Read only. It never starts the service, never changes a file and opens no network connection
+//! itself (`spctl --assess`, which it runs on the app, may ask Apple about the notarization).
 //!
 //! What it prints: the version and build commit; each program's path and SHA-256 (and whether
 //! it matches `~/.tadpole/install.json`); the Git shim and the real Git it is pinned to; the
