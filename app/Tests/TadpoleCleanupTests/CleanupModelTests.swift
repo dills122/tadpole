@@ -130,6 +130,26 @@ final class CleanupModelTests: XCTestCase {
         XCTAssertTrue(m.selection.isEmpty)
     }
 
+    // Issue #526 F6: Cancel while the removal runs is refused; the answer and result lists still land.
+    func testCancelWhileRemovingKeepsRemovingAndTheOutcomeLands() async throws {
+        let p = try FakePerformer()
+        let gate = Gate()
+        p.realGate = gate
+        let m = make(p)
+        await m.refresh()
+        m.toggle("wt_feat01")
+        await m.review()
+        let confirm = Task { await m.confirm() }
+        await gate.reached()
+        XCTAssertEqual(m.phase, .removing)
+        m.cancel()
+        XCTAssertEqual(m.phase, .removing, "Cancel does nothing while the removal runs")
+        gate.open()
+        await confirm.value
+        guard case .finished(.done) = m.phase else { return XCTFail("\(m.phase)") }
+        XCTAssertNotNil(m.resultLists)
+    }
+
     func testMeasuredBelowTheNoiseFloorIsNotClaimed() async throws {
         let p = try FakePerformer(real: .success(try removeResult(
             dryRun: false, removed: [removal("wt_feat01", status: "removed", estimated: 48_000_000, measured: 1_000_000)],

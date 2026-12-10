@@ -187,8 +187,14 @@ public final class RemoveWorktreeModel {
         return minutes >= 1 ? minutes : nil
     }
 
-    public func cancel() { reset() }
-    public func close() { reset() }
+    /// Refused while the removal runs: closing then would drop its answer and read the lists again
+    /// mid-removal (issue #526 F6, as Force and Cleanup do).
+    public func cancel() {
+        guard phase != .removing else { return }
+        reset()
+    }
+
+    public func close() { cancel() }
 
     /// Sends the real removal, only from a review with no blockers.
     public func confirm() async {

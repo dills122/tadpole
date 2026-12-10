@@ -44,6 +44,8 @@ final class FakeForce: ForceRemovalPerformer, @unchecked Sendable {
     var calls: [String] { lock.withLock { _calls } }
     var previewResult: Result<WorktreeRemoveResult, Error>
     var forceResult: Result<RemovalResult, Error>
+    /// When set, the force removal waits here until the test opens it.
+    var forceGate: Gate?
 
     init(
         preview: Result<WorktreeRemoveResult, Error>? = nil, force: Result<RemovalResult, Error>? = nil
@@ -59,6 +61,7 @@ final class FakeForce: ForceRemovalPerformer, @unchecked Sendable {
 
     func forceRemove(worktreeId: String, confirmPath: String) async throws -> RemovalResult {
         lock.withLock { _calls.append("force \(worktreeId) \(confirmPath)") }
+        if let forceGate { await forceGate.pass() }
         return try forceResult.get()
     }
 }

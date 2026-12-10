@@ -45,6 +45,8 @@ final class FakeRemoval: WorktreeRemovalPerformer, @unchecked Sendable {
     var preview: (inout [String: Any]) -> Void = { _ in }
     var final: WorktreeRemoveResult?
     var failure: Error?
+    /// When set, the real removal waits here until the test opens it.
+    var realGate: Gate?
     /// What `worktrees.inspect` answers for the dialog's extra look. Nil: the default answer (none).
     var inspected: Worktree?
     var inspectFailure: Error?
@@ -55,6 +57,7 @@ final class FakeRemoval: WorktreeRemovalPerformer, @unchecked Sendable {
 
     func remove(worktreeId: String, dryRun: Bool) async throws -> WorktreeRemoveResult {
         record(dryRun)
+        if !dryRun, let realGate { await realGate.pass() }
         if let failure { throw failure }
         if !dryRun, let final { return final }
         return try golden("worktrees.remove", edit: preview)

@@ -35,6 +35,30 @@ final class RemoveWorktreeModelTests: XCTestCase {
         XCTAssertEqual(m.phase, .finished(.done("/Users/dev/code/acme-web-worktrees/fix-login was removed.")))
     }
 
+    // Issue #526 F6: Cancel or close while the removal runs is refused; the real answer still lands.
+    func testCancelWhileRemovingKeepsRemovingAndTheOutcomeLands() async throws {
+        let fake = FakeRemoval()
+        fake.final = try golden("worktrees.remove") { r in
+            r["dry_run"] = false
+            r["result"] = ["worktree_id": "wt_feat01", "path": "/p", "status": "removed", "reason": NSNull(),
+                           "estimated_bytes": 1, "measured_reclaimed_bytes": NSNull(), "pending_free_bytes": 0]
+        }
+        let gate = Gate()
+        fake.realGate = gate
+        let m = RemoveWorktreeModel(performer: fake)
+        await m.open(worktreeId: "wt_feat01")
+        let confirm = Task { await m.confirm() }
+        await gate.reached()
+        XCTAssertEqual(m.phase, .removing)
+        m.cancel()
+        m.close()
+        XCTAssertEqual(m.phase, .removing, "Cancel does nothing while the removal runs")
+        XCTAssertEqual(m.worktreeId, "wt_feat01")
+        gate.open()
+        await confirm.value
+        XCTAssertEqual(m.phase, .finished(.done("/Users/dev/code/acme-web-worktrees/fix-login was removed.")))
+    }
+
     func testBlockersRemoveTheConfirmButtonAndNothingIsDeleted() async throws {
         let fake = FakeRemoval()
         fake.preview = { r in
