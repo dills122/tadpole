@@ -110,8 +110,8 @@ final class AboutTests: XCTestCase {
 
     // MARK: the credit and its placeholders
 
-    /// Owner answer 2026-12-10: the maker is Dylan Steele, credited under Shrimpworks. The form of the line is not chosen yet
-    /// (`AboutLinks.creditForm`); the shipped form puts both names in it.
+    /// Owner answer 2026-12-10: the maker is Dylan Steele, credited under Shrimpworks. The owner confirmed the form
+    /// (`AboutLinks.creditForm`, 2026-12-10); it puts both names in the line.
     func testTheShippedCreditNamesTheMakerAndShrimpworks() {
         let p = AboutPresentation.make(info: AboutInfo(appVersion: "1", installedVersion: nil, updatePending: false), links: .current)
         XCTAssertEqual(AboutLinkSet.current.makerName, "Dylan Steele")
@@ -121,7 +121,7 @@ final class AboutTests: XCTestCase {
 
     /// The form is ONE constant: each choice changes only the line, and the owner changes only that constant.
     func testTheCreditFormIsOneChoiceAndEachFormReadsAsTheOwnerAsked() {
-        XCTAssertEqual(AboutLinks.creditForm, .personAtOrganisation, "the form the owner has not yet confirmed")
+        XCTAssertEqual(AboutLinks.creditForm, .personAtOrganisation, "the form the owner confirmed, 2026-12-10")
         XCTAssertEqual(AboutCreditForm.personAtOrganisation.line(name: "Dylan Steele", organisation: "Shrimpworks"),
                        "Made by Dylan Steele at Shrimpworks")
         XCTAssertEqual(AboutCreditForm.organisationOnly.line(name: "Dylan Steele", organisation: "Shrimpworks"), "Made by Shrimpworks")

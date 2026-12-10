@@ -13,7 +13,7 @@ Before: [light](../ui-pass-2/after-sheet-about-updates-light.png) (pass 2; pass 
 | What | Detail |
 |---|---|
 | Maker name | `AboutLinkSet.current.makerName` is "Dylan Steele" (owner answer, 2026-12-10). |
-| Credit form | ONE constant, `AboutLinks.creditForm` (`app/Sources/Settings/AboutLinks.swift`). `.personAtOrganisation` (shipped) reads **"Made by Dylan Steele at Shrimpworks"**; `.organisationOnly` reads **"Made by Shrimpworks"**. **The owner has not chosen the form and must confirm it.** |
+| Credit form | ONE constant, `AboutLinks.creditForm` (`app/Sources/Settings/AboutLinks.swift`). `.personAtOrganisation` (shipped) reads **"Made by Dylan Steele at Shrimpworks"**; `.organisationOnly` reads **"Made by Shrimpworks"**. The owner confirmed this form (2026-12-10, relayed by the orchestrator). |
 | Links | Added "Report a problem on GitHub" (`https://github.com/dills122/tadpole/issues`, the tracker the README already names). Repository and license links were there. The Links section now sits above Updates so it is not below the fold. |
 | Not supplied, not guessed | `AboutLinkSet.current.makerSite` and `AboutLinkSet.current.makerOrganisation` are `nil`, so no link is drawn for either. See below. |
 | Contrast | No new colours. Credit and licence are primary and secondary text (14.94 / 12.23 primary, [ui-pass-3](../ui-pass-3/README.md#contrast-measured)); links keep the system link colour (5.26 [colour], the one allowed use, pinned by `testNoButtonIsDrawnAsAccentColouredLinkText`). |
@@ -26,7 +26,6 @@ In `app/Sources/Settings/AboutLinks.swift`, `AboutLinkSet.current`:
 1. `makerSite` (maker's site): replace `nil` with `URL(string: "https://…")`. A "Maker's site" link then appears.
 2. `makerOrganisation` (the Shrimpworks page or profile): replace `nil` with `URL(string: "https://…")`. A "Shrimpworks" link then appears.
 
-And confirm or change one: `AboutLinks.creditForm`.
 
 ## Tests
 
@@ -36,7 +35,7 @@ Written before the code. In `AboutTests` (TadpoleSettingsTests): the shipped cre
 
 Light and Dark. Open **About Tadpole…** (the app's Settings or menu).
 
-- [ ] The credit line reads "Made by Dylan Steele at Shrimpworks". **Is this the form you want, or "Made by Shrimpworks"?**
+- [ ] The credit line reads "Made by Dylan Steele at Shrimpworks". (the form the owner confirmed)
 - [ ] Links lists "Project page on GitHub", "Report a problem on GitHub", "Read the license", and nothing else. Each opens the right page in your browser.
 - [ ] Links are visible without scrolling at the default sheet; the Updates text may scroll.
 - [ ] VoiceOver on a link reads "Project page on GitHub. Opens in your browser."; Tab reaches each link, then Check now and Close.

@@ -18,10 +18,9 @@ public enum AboutLinks {
     /// Shrimpworks credited as the maker in About, README and the site).
     public static let organisationName = "Shrimpworks"
 
-    /// The form of the credit line: ONE constant, so the owner changes one word to choose. NOT CONFIRMED BY THE OWNER yet
-    /// (2026-12-10: the maker is the person named in `AboutLinkSet.current`, credited "under Shrimpworks"; both forms
-    /// below fit that sentence). `.personAtOrganisation` shows "Made by Dylan Steele at Shrimpworks"; `.organisationOnly`
-    /// shows "Made by Shrimpworks".
+    /// The form of the credit line: ONE constant, so the form changes in one place. The owner confirmed
+    /// `.personAtOrganisation` on 2026-12-10: "Made by Dylan Steele at Shrimpworks". `.organisationOnly` would show
+    /// "Made by Shrimpworks".
     public static let creditForm: AboutCreditForm = .personAtOrganisation
 
     /// The issue tracker, a fact from the repository's own docs (README, the command line's "Guide" line): where a problem
