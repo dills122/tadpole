@@ -448,6 +448,10 @@ fn a_program_that_is_not_supported_yet_is_refused() {
         .app("/Applications/WebStorm.app", Some("com.jetbrains.WebStorm"));
     let out = setup(&fake, "jetbrains", app_yes());
     assert_refused(&out, home.path(), "does not support it yet");
+    // Not installed comes first: it is never called "found".
+    let fake = Fake::new().at_home(home.path());
+    let out = setup(&fake, "jetbrains", app_yes());
+    assert_refused(&out, home.path(), "was not found on this Mac");
 }
 
 #[test]
@@ -622,7 +626,7 @@ fn a_line_tadpole_setup_added_is_left_for_uninstall() {
     setup(&fake, "claude_desktop", app_yes());
     let out = undo(&fake, "claude_desktop", app_yes());
     assert!(
-        out.text.contains("`tadpole setup` added it"),
+        out.text.contains("Tadpole's own setup added it"),
         "{}",
         out.text
     );

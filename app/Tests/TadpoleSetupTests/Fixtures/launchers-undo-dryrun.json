@@ -1,0 +1,36 @@
+{
+  "action": "undo",
+  "changed": false,
+  "dry_run": true,
+  "launchers": [
+    "plain_terminal"
+  ],
+  "line": {
+    "file": "~/.zprofile",
+    "text": "export PATH=\"$HOME/.tadpole/shimbin:$HOME/.tadpole/bin:$PATH\" # added by Tadpole"
+  },
+  "names": [
+    "Terminal"
+  ],
+  "notes": [
+    "What does not change: the programs themselves, their settings, your repositories and your other apps.",
+    "After this: a program that is already running keeps the shim on its PATH until it is quit and opened again. That is harmless: Git still works. Set it up again any time with `tadpole launchers setup <name>`."
+  ],
+  "outcome": "would_change",
+  "schema": 1,
+  "steps": [
+    {
+      "detail": "remove from ~/.tadpole/install.json the record that Terminal relies on the PATH line",
+      "id": "record",
+      "n": 1,
+      "status": "would_do"
+    },
+    {
+      "detail": "remove the one line Tadpole added to ~/.zprofile when it set up a program (only if it is still exactly that line), and the file itself if it was created for the line and holds nothing else",
+      "id": "path-line",
+      "n": 2,
+      "status": "would_do"
+    }
+  ],
+  "tail": "Nothing was changed."
+}

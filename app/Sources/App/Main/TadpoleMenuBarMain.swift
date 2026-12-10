@@ -44,7 +44,10 @@ struct TadpoleMenuBarMain: App {
             // person presses a button on a setup screen; building it reads the install record and nothing else.
             setup: SetupModel.live(),
             // The only place About's real browser opener is built; it opens an address only when a button is pressed.
-            aboutSource: AboutSource.live()
+            aboutSource: AboutSource.live(),
+            // The only place the Launchers section's real runner is built. It runs `tadpole launchers list` and dry runs
+            // when the section is shown, and a real set up or undo only after a sheet's confirm button.
+            launchers: LaunchersModel.live()
         )
         model.start()
         _model = State(initialValue: model)

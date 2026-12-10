@@ -1,0 +1,185 @@
+import Foundation
+import Observation
+
+/// The Launchers section's state and rules (docs/design/launcher-setup.md 7). It never edits a file itself: it runs the
+/// bundled `tadpole launchers` program, first `list` and dry runs (which change nothing), and a real `setup` or `undo`
+/// only after the person presses the confirm button of a sheet that showed what would change. Tadpole never quits,
+/// starts or signals another program; the sheet says what to do.
+@MainActor
+@Observable
+public final class LaunchersModel {
+    /// The last list the program gave. Kept on screen when a later read fails (review checklist 6.5).
+    public private(set) var list: LauncherList?
+    /// Plain words about the last read that failed.
+    public private(set) var problem: String?
+    public private(set) var isLoading = false
+    /// Owner answer L5: programs that are not installed are hidden unless asked for.
+    public var showAll = false
+    /// The open Set Up or Undo sheet.
+    public private(set) var sheet: LauncherSheet?
+    /// Check Again was pressed in the open sheet: its row is shown as read again.
+    public private(set) var sheetChecked = false
+
+    @ObservationIgnored private let runner: SetupRunner
+
+    public init(runner: SetupRunner) {
+        self.runner = runner
+    }
+
+    public var presentation: LaunchersPresentation? { list.map { LaunchersPresentation.make(list: $0, showAll: showAll) } }
+    public var isOpen: Bool { sheet != nil }
+    /// The real run is changing a file: the sheet cannot be closed and the app should not quit under it.
+    public var isWorking: Bool { sheet?.phase == .working }
+
+    // MARK: The list
+
+    static let listArguments = ["launchers", "list", "--all", "--json"]
+
+    public func refresh() async {
+        isLoading = true
+        defer { isLoading = false }
+        switch await ask(Self.listArguments, as: LauncherList.self) {
+        case .success(let value):
+            list = value
+            problem = nil
+        case .failure(let words):
+            problem = words.text
+        }
+    }
+
+    // MARK: Sheets
+
+    static func dryRunArguments(_ kind: LauncherChangeKind, id: String) -> [String] {
+        switch kind {
+        case .setUp: return ["launchers", "setup", id, "--dry-run", "--json"]
+        case .undo: return ["launchers", "undo", id, "--dry-run", "--json"]
+        }
+    }
+
+    /// The real run. `--add-path-line` is the person's yes to the line the sheet showed; `--yes` alone never adds it.
+    static func realArguments(_ kind: LauncherChangeKind, id: String) -> [String] {
+        switch kind {
+        case .setUp: return ["launchers", "setup", id, "--yes", "--add-path-line", "--json"]
+        case .undo: return ["launchers", "undo", id, "--yes", "--json"]
+        }
+    }
+
+    /// A row's button was pressed.
+    public func perform(_ action: LauncherAction, id: String) {
+        switch action {
+        case .setUp: Task { await begin(.setUp, id: id) }
+        case .undo: Task { await begin(.undo, id: id) }
+        case .checkAgain: Task { await refresh() }
+        }
+    }
+
+    /// Opens the sheet and asks for a dry run. Changes nothing. Refused while another sheet is open.
+    public func begin(_ kind: LauncherChangeKind, id: String) async {
+        guard sheet == nil else { return }
+        sheetChecked = false
+        let name = list?.launchers.first { $0.id == id }?.name ?? id
+        sheet = LauncherSheet(kind: kind, id: id, name: name, phase: .loading)
+        let answer = await ask(Self.dryRunArguments(kind, id: id), as: LauncherChange.self)
+        // The person may have pressed Cancel while the dry run ran.
+        guard sheet?.id == id, sheet?.kind == kind, sheet?.phase == .loading else { return }
+        switch answer {
+        case .success(let change):
+            // The program's own name for it, when the list was not read yet.
+            if let name = change.names.first { sheet?.name = name }
+            sheet?.phase = .preview(change)
+        case .failure(let words): sheet?.phase = .problem(words.text)
+        }
+    }
+
+    /// The confirm button: the real run, only over a dry run that said something would change.
+    public func confirm() async {
+        guard let current = sheet, current.canConfirm else { return }
+        sheet?.phase = .working
+        let answer = await ask(Self.realArguments(current.kind, id: current.id), as: LauncherChange.self)
+        switch answer {
+        case .success(let change): sheet?.phase = .result(change)
+        case .failure(let words): sheet?.phase = .problem(words.text)
+        }
+        await refresh()
+    }
+
+    /// Closes the sheet. Refused while the real run is changing a file.
+    @discardableResult
+    public func close() -> Bool {
+        guard !isWorking else { return false }
+        sheet = nil
+        return true
+    }
+
+    /// A sheet button was pressed.
+    public func sheetPerform(_ id: String) {
+        switch id {
+        case "cancel", "done": close()
+        case "confirm": Task { await confirm() }
+        case "checkAgain": Task { await checkAgain() }
+        default: break
+        }
+    }
+
+    /// The sheet's Check Again: read the list again (tiers 1 and 2 of `verify` run inside it) and show the row.
+    public func checkAgain() async {
+        await refresh()
+        if sheet != nil { sheetChecked = true }
+    }
+
+    /// The row of the open sheet's program in the latest list, for "Check Again" after a set up.
+    public var sheetRow: LauncherRowPresentation? {
+        guard let id = sheet?.id, let item = list?.launchers.first(where: { $0.id == id }) else { return nil }
+        return LaunchersPresentation.row(item)
+    }
+
+    // MARK: Asking the program
+
+    private enum Words: Error {
+        case missing, couldNotStart, unreadable
+        case said(String)
+
+        var text: String {
+            switch self {
+            case .missing: return LauncherStrings.problemProgramMissing.text
+            case .couldNotStart: return LauncherStrings.problemCouldNotStart.text
+            case .unreadable: return LauncherStrings.problemUnreadable.text
+            case .said(let message): return message
+            }
+        }
+    }
+
+    private func ask<Value: Decodable & Equatable & Sendable>(_ arguments: [String], as: Value.Type) async -> Result<Value, Words> {
+        do {
+            // The exit code is not used: a refusal (4) carries its reasons in the same JSON.
+            let output = try await runner.run(arguments: arguments)
+            switch LauncherReply<Value>.parse(stdout: output.stdout) {
+            case .value(let value): return .success(value)
+            case .failure(let message): return .failure(.said(message))
+            case .unreadable: return .failure(.unreadable)
+            }
+        } catch SetupRunError.programMissing {
+            return .failure(.missing)
+        } catch {
+            return .failure(.couldNotStart)
+        }
+    }
+}
+
+/// Stands in where nothing real is wired (tests, previews): there is no program, so nothing is listed or changed.
+private struct NoLauncherProgram: SetupRunner {
+    func run(arguments: [String]) async throws -> SetupRunOutput { throw SetupRunError.programMissing }
+}
+
+extension LaunchersModel {
+    public static var unavailable: LaunchersModel { LaunchersModel(runner: NoLauncherProgram()) }
+
+    /// The only place the real runner for this section is built: the same bundled `tadpole` program the setup screens
+    /// use. Building it starts nothing. NO TEST may call it (it points at the real home folder).
+    public static func live(bundle: Bundle = .main, home: String = NSHomeDirectory()) -> LaunchersModel {
+        let bundleURL = bundle.bundleURL
+        let program = SetupProgramLocator.locate(bundleURL: bundleURL, home: home)
+            ?? bundleURL.appendingPathComponent("Contents/Helpers/tadpole")
+        return LaunchersModel(runner: ProcessSetupRunner(program: program, home: home))
+    }
+}

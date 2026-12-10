@@ -40,6 +40,9 @@ public final class AppModel {
     /// The first-run setup sheet (item #347). It runs the bundled `tadpole setup` only after the person presses
     /// Set Up; opening it, and every screen before the last, changes nothing.
     @ObservationIgnored public let setup: SetupModel
+    /// The Launchers section's Set Up and Undo (launcher setup slice 2). It runs the bundled `tadpole launchers` only
+    /// after a sheet that showed the change is confirmed; listing and previews change nothing.
+    @ObservationIgnored public let launchers: LaunchersModel
     /// The About sheet (item #348): version, license, credit, links, and the button that opens the Releases page.
     @ObservationIgnored public let about: AboutModel
     /// The main window's own screens and selected section (item UI-1, docs/design/app-ui.md 4.5).
@@ -69,11 +72,11 @@ public final class AppModel {
     /// available everywhere else (tests, previews).
     public convenience init(
         client: DaemonClient, registrar: LaunchAgentRegistrar, loginItem: LoginItemControl = UnavailableLoginItem(),
-        setup: SetupModel = .unavailable, aboutSource: AboutSource = .none
+        setup: SetupModel = .unavailable, aboutSource: AboutSource = .none, launchers: LaunchersModel = .unavailable
     ) {
         self.init(
             client: client, registrar: registrar, firstLaunch: UserDefaultsFirstLaunchStore(), loginItem: loginItem, setup: setup,
-            aboutSource: aboutSource)
+            aboutSource: aboutSource, launchers: launchers)
     }
 
     /// `repos`, `cleanupPerformer` and `removeFlow` replace the daemon-backed ones in tests.
@@ -82,10 +85,11 @@ public final class AppModel {
         repos: ReposModel? = nil, cleanupPerformer: CleanupPerformer? = nil,
         loginItem: LoginItemControl = UnavailableLoginItem(), spaceSource: WorktreesSource? = nil,
         setup: SetupModel = .unavailable, aboutSource: AboutSource = .none, removeFlow: RemoveFlowModel? = nil,
-        workGuard: WorkGuard = .shared
+        workGuard: WorkGuard = .shared, launchers: LaunchersModel = .unavailable
     ) {
         self.workGuard = workGuard
         self.setup = setup
+        self.launchers = launchers
         self.about = AboutModel(
             info: { AboutInfo(appVersion: aboutSource.appVersion, installedVersion: aboutSource.installedVersion(), updatePending: setup.updatePending) },
             opener: aboutSource.opener, updater: aboutSource.updater)
@@ -116,18 +120,19 @@ public final class AppModel {
     @ObservationIgnored private let workGuard: WorkGuard
 
     /// A setup, removal or cleanup sheet is open: work may be running, or its outcome is on screen and not closed yet.
-    var workSheetOpen: Bool { setup.isOpen || removeFlow.isOpen || cleanupSheetOpen }
+    var workSheetOpen: Bool { setup.isOpen || removeFlow.isOpen || cleanupSheetOpen || launchers.isOpen }
 
     /// One plain line while an update the person chose waits for the work and its outcome (#547). Nil otherwise.
     public var updateHeldNotice: String? { workGuard.update == .heldForWork ? WorkGuard.updateHeldNotice : nil }
 
-    /// A real setup is changing this Mac, or a removal (normal, force or cleanup) is deleting folders. Reading the lists,
+    /// A real setup (or a launcher set up or undo) is changing this Mac, or a removal (normal, force or cleanup) is deleting folders. Reading the lists,
     /// previews and the setup's read-only looks do not count: only work that must not be cut off.
     public var isBusyWithWork: Bool { workInFlight.isBusy }
 
     var workInFlight: WorkInFlight {
         WorkInFlight(
-            setupRunning: setup.screen == .working, normalRemoval: removeFlow.normal.phase == .removing,
+            // A launcher set up or undo edits a shell file: it is setup work, and the app must not quit under it.
+            setupRunning: setup.screen == .working || launchers.isWorking, normalRemoval: removeFlow.normal.phase == .removing,
             forceRemoval: removeFlow.force.phase == .removing, cleanupRemoval: workspace.cleanup?.phase == .removing)
     }
 
@@ -254,8 +259,12 @@ public final class AppModel {
 
     /// Another dialog is up, so the setup sheet must wait (sheets are never stacked).
     public var anotherDialogOpen: Bool { repoDialog.isOpen || removeFlow.isOpen || cleanupSheetOpen }
+    /// The Launchers section's Set Up or Undo sheet is up.
+    public var windowLaunchersOpen: Bool { launchers.isOpen }
     /// Any sheet at all is up: the menu items that open a sheet wait (sheets are never stacked).
-    public var anySheetOpen: Bool { anotherDialogOpen || setup.isOpen || about.isOpen || setup.finishGuideOpen }
+    public var anySheetOpen: Bool {
+        anotherDialogOpen || setup.isOpen || about.isOpen || setup.finishGuideOpen || launchers.isOpen
+    }
     /// The cleanup preview, review, removal or result is up as a sheet over the cleanup page.
     public var cleanupSheetOpen: Bool { workspace.cleanup.map { $0.phase != .list } ?? false }
 

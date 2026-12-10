@@ -1,0 +1,7 @@
+{
+  "error": {
+    "exit_code": 2,
+    "kind": "usage",
+    "message": "`nope` is not a launcher Tadpole can set up. Use one of: orchestrator, claude_cli, claude_desktop, codex_cli, codex_desktop, opencode, cursor, vscode, plain_terminal.\nRun `tadpole --help` for the commands."
+  }
+}

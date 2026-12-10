@@ -1,0 +1,189 @@
+import XCTest
+@testable import TadpoleSetup
+
+/// The Launchers model with a fake runner: no program is started and no file is touched (tenet 15). The answers are
+/// the captured `tadpole launchers` JSON in Fixtures/.
+@MainActor
+final class LaunchersModelTests: XCTestCase {
+    private func output(_ fixture: String, exit code: Int32 = 0) -> Result<SetupRunOutput, SetupRunError> {
+        .success(SetupRunOutput(exitCode: code, stdout: Fixture.text(fixture), stderr: ""))
+    }
+
+    func testTheListIsReadWithAllProgramsAndJSON() async {
+        let runner = FakeRunner([output("launchers-list")])
+        let model = LaunchersModel(runner: runner)
+        await model.refresh()
+        XCTAssertEqual(runner.calls, [["launchers", "list", "--all", "--json"]])
+        XCTAssertNotNil(model.presentation)
+        XCTAssertNil(model.problem)
+        XCTAssertFalse(model.isLoading)
+    }
+
+    func testSetUpPreviewsWithADryRunAndChangesNothingUntilConfirmed() async {
+        let runner = FakeRunner([output("launchers-list"), output("launchers-setup-dryrun")])
+        let model = LaunchersModel(runner: runner)
+        await model.refresh()
+        await model.begin(.setUp, id: "plain_terminal")
+        XCTAssertEqual(runner.calls.last, ["launchers", "setup", "plain_terminal", "--dry-run", "--json"])
+        XCTAssertEqual(model.sheet?.name, "Terminal")
+        XCTAssertTrue(model.sheet?.canConfirm == true)
+        // Cancel closes it: no real run was asked for.
+        XCTAssertTrue(model.close())
+        XCTAssertNil(model.sheet)
+        XCTAssertFalse(runner.calls.contains { $0.contains("--yes") })
+    }
+
+    func testConfirmRunsTheRealSetUpWithTheLineAllowedThenReadsTheListAgain() async {
+        let runner = FakeRunner([
+            output("launchers-list"), output("launchers-setup-dryrun"), output("launchers-setup-done"), output("launchers-list"),
+        ])
+        let model = LaunchersModel(runner: runner)
+        await model.refresh()
+        await model.begin(.setUp, id: "plain_terminal")
+        await model.confirm()
+        XCTAssertEqual(runner.calls[2], ["launchers", "setup", "plain_terminal", "--yes", "--add-path-line", "--json"])
+        XCTAssertEqual(runner.calls[3], ["launchers", "list", "--all", "--json"])
+        guard case .result(let change) = model.sheet?.phase else { return XCTFail("\(String(describing: model.sheet))") }
+        XCTAssertEqual(change.outcome, .done)
+        XCTAssertNotNil(model.sheetRow, "Check Again has the row to show")
+        XCTAssertFalse(model.sheetChecked, "the row is shown only after Check Again")
+        await model.checkAgain()
+        XCTAssertEqual(runner.calls.last, ["launchers", "list", "--all", "--json"])
+        XCTAssertTrue(model.sheetChecked)
+    }
+
+    func testUndoPreviewsThenRunsUndoWithoutTheLineFlag() async {
+        let runner = FakeRunner([output("launchers-undo-dryrun"), output("launchers-undo-done"), output("launchers-list")])
+        let model = LaunchersModel(runner: runner)
+        await model.begin(.undo, id: "plain_terminal")
+        XCTAssertEqual(runner.calls[0], ["launchers", "undo", "plain_terminal", "--dry-run", "--json"])
+        XCTAssertEqual(model.sheet?.name, "Terminal", "named from the answer even before the list was read")
+        await model.confirm()
+        XCTAssertEqual(runner.calls[1], ["launchers", "undo", "plain_terminal", "--yes", "--json"])
+    }
+
+    func testNothingRunsWhenTheDryRunWasRefused() async {
+        let runner = FakeRunner([output("launchers-setup-refused", exit: 4)])
+        let model = LaunchersModel(runner: runner)
+        await model.begin(.setUp, id: "cursor")
+        guard case .preview(let change) = model.sheet?.phase else { return XCTFail("no preview") }
+        XCTAssertEqual(change.outcome, .refused)
+        await model.confirm()
+        XCTAssertEqual(runner.calls.count, 1, "no real run over a refusal")
+    }
+
+    func testConfirmWithoutAPreviewDoesNothing() async {
+        let runner = FakeRunner([])
+        let model = LaunchersModel(runner: runner)
+        await model.confirm()
+        XCTAssertTrue(runner.calls.isEmpty)
+    }
+
+    func testASecondSheetIsNotOpenedOverTheFirst() async {
+        let runner = FakeRunner([output("launchers-setup-dryrun")])
+        let model = LaunchersModel(runner: runner)
+        await model.begin(.setUp, id: "plain_terminal")
+        await model.begin(.undo, id: "orchestrator")
+        XCTAssertEqual(runner.calls.count, 1)
+        XCTAssertEqual(model.sheet?.id, "plain_terminal")
+    }
+
+    func testAMissingProgramIsPlainWordsAndTheLastListStays() async {
+        let runner = FakeRunner([output("launchers-list"), .failure(.programMissing)])
+        let model = LaunchersModel(runner: runner)
+        await model.refresh()
+        await model.refresh()
+        XCTAssertEqual(model.problem, LauncherStrings.problemProgramMissing.text)
+        XCTAssertNotNil(model.list, "the last good list stays on screen")
+        let broken = LaunchersModel(runner: FakeRunner([.success(SetupRunOutput(exitCode: 1, stdout: "panic", stderr: ""))]))
+        await broken.refresh()
+        XCTAssertEqual(broken.problem, LauncherStrings.problemUnreadable.text)
+        XCTAssertNil(broken.list)
+    }
+
+    func testAProblemInTheSheetIsShownAndCloses() async {
+        let model = LaunchersModel(runner: FakeRunner([.failure(.couldNotStart)]))
+        await model.begin(.setUp, id: "plain_terminal")
+        XCTAssertEqual(model.sheet?.phase, .problem(LauncherStrings.problemCouldNotStart.text))
+        XCTAssertEqual(model.sheet?.spec.buttons.map(\.id), ["done"])
+        XCTAssertTrue(model.close())
+    }
+
+    func testTheSheetCannotBeClosedWhileTheRealRunIsChangingAFile() async {
+        let gate = LauncherGateRunner(first: Fixture.text("launchers-setup-dryrun"), then: Fixture.text("launchers-setup-done"))
+        let model = LaunchersModel(runner: gate)
+        await model.begin(.setUp, id: "plain_terminal")
+        let running = Task { await model.confirm() }
+        await gate.waitUntilHeld()
+        XCTAssertTrue(model.isWorking)
+        XCTAssertFalse(model.close())
+        XCTAssertNotNil(model.sheet)
+        gate.release()
+        await running.value
+        XCTAssertFalse(model.isWorking)
+        XCTAssertTrue(model.close())
+    }
+
+    func testTheUnavailableModelListsNothingAndSaysWhy() async {
+        let model = LaunchersModel.unavailable
+        await model.refresh()
+        XCTAssertNil(model.list)
+        XCTAssertEqual(model.problem, LauncherStrings.problemProgramMissing.text)
+    }
+}
+
+/// Answers the first call at once and holds the second until `release()`, so a test can look at the model while the
+/// real run is in flight. Never starts a program.
+final class LauncherGateRunner: SetupRunner, @unchecked Sendable {
+    // Guarded by `lock`.
+    private let lock = NSLock()
+    private let first: String
+    private let then: String
+    private var calls = 0
+    private var held: CheckedContinuation<Void, Never>?
+    private var heldWaiters: [CheckedContinuation<Void, Never>] = []
+
+    init(first: String, then: String) {
+        self.first = first
+        self.then = then
+    }
+
+    func run(arguments: [String]) async throws -> SetupRunOutput {
+        let n: Int = { lock.lock(); defer { lock.unlock() }; calls += 1; return calls }()
+        if n == 1 { return SetupRunOutput(exitCode: 0, stdout: first, stderr: "") }
+        if n == 2 {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                lock.lock()
+                held = c
+                let waiters = heldWaiters
+                heldWaiters = []
+                lock.unlock()
+                waiters.forEach { $0.resume() }
+            }
+            return SetupRunOutput(exitCode: 0, stdout: then, stderr: "")
+        }
+        return SetupRunOutput(exitCode: 0, stdout: "", stderr: "")
+    }
+
+    /// Returns once the second call is held.
+    func waitUntilHeld() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if held != nil {
+                lock.unlock()
+                c.resume()
+            } else {
+                heldWaiters.append(c)
+                lock.unlock()
+            }
+        }
+    }
+
+    func release() {
+        lock.lock()
+        let c = held
+        held = nil
+        lock.unlock()
+        c?.resume()
+    }
+}

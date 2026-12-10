@@ -1,0 +1,22 @@
+{
+  "action": "setup",
+  "changed": false,
+  "dry_run": true,
+  "fix": "Install it first, or pick another program from `tadpole launchers list`.",
+  "launchers": [
+    "cursor"
+  ],
+  "line": null,
+  "names": [
+    "Cursor"
+  ],
+  "notes": [
+    "Cannot go ahead: Cursor was not found on this Mac.",
+    "How to fix: Install it first, or pick another program from `tadpole launchers list`."
+  ],
+  "outcome": "refused",
+  "reason": "Cursor was not found on this Mac.",
+  "schema": 1,
+  "steps": [],
+  "tail": "Nothing was changed."
+}

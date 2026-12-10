@@ -1,0 +1,38 @@
+{
+  "action": "setup",
+  "changed": false,
+  "dry_run": false,
+  "launchers": [
+    "plain_terminal"
+  ],
+  "line": {
+    "file": "~/.zprofile",
+    "text": "export PATH=\"$HOME/.tadpole/shimbin:$HOME/.tadpole/bin:$PATH\" # added by Tadpole"
+  },
+  "names": [
+    "Terminal"
+  ],
+  "notes": [
+    "What it needs: Terminal uses the PATH of the terminal window it starts in.",
+    "What does not change: Terminal, its settings, your repositories and your other apps.",
+    "Relaunch: open a new terminal window. Windows already open keep their old PATH.",
+    "Undo any time: tadpole launchers undo plain_terminal."
+  ],
+  "outcome": "skipped",
+  "schema": 1,
+  "steps": [
+    {
+      "detail": "not added. To add it, run `tadpole launchers setup plain_terminal --add-path-line`, or run it in a terminal and answer yes.",
+      "id": "path-line",
+      "n": 1,
+      "status": "skipped"
+    },
+    {
+      "detail": "not recorded: Terminal needs the line",
+      "id": "record",
+      "n": 2,
+      "status": "skipped"
+    }
+  ],
+  "tail": "Terminal is not set up. Nothing was changed."
+}

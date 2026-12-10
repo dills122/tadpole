@@ -187,6 +187,7 @@ impl Report {
             "schema": 1,
             "action": self.action,
             "launchers": self.ids,
+            "names": self.ids.iter().map(|id| display(id)).collect::<Vec<_>>(),
             "dry_run": self.dry_run,
             "outcome": outcome,
             "changed": changed,
@@ -308,13 +309,6 @@ pub fn setup(
             "Run this from a normal terminal window.",
         ));
     }
-    if !entry.supported {
-        return Ok(r.refuse(
-            &format!("{} was found, but Tadpole does not support it yet.", entry.display),
-            "Nothing to do for now. `tadpole launchers list` shows the programs that can be set up.",
-        ));
-    }
-
     let mut scan = Scan::new(w.host);
     let seen = w.seen.as_ref().map(|s| s.contains(entry.id));
     let before = scan.row(entry, seen, false);
@@ -336,6 +330,12 @@ pub fn setup(
             ))
         }
         _ => {}
+    }
+    if !entry.supported {
+        return Ok(r.refuse(
+            &format!("{} was found, but Tadpole does not support it yet.", entry.display),
+            "Nothing to do for now. `tadpole launchers list` shows the programs that can be set up.",
+        ));
     }
 
     let mut m =
@@ -702,7 +702,7 @@ pub fn undo(
             "path-line",
             Status::WouldDo,
             format!(
-                "remove the one line `tadpole launchers setup` added to {line_shown} (only if it is still exactly that line){}",
+                "remove the one line Tadpole added to {line_shown} when it set up a program (only if it is still exactly that line){}",
                 if pl.created { ", and the file itself if it was created for the line and holds nothing else" } else { "" }
             ),
         );
@@ -718,7 +718,7 @@ pub fn undo(
         } else if m.path_line.as_ref().is_some_and(|pl| {
             !pl.by_launchers && pl.file == removed_rec.file && pl.line == removed_rec.line
         }) {
-            "it stays because `tadpole setup` added it; `tadpole uninstall` removes it".into()
+            "it stays because Tadpole's own setup added it; uninstalling Tadpole removes it".into()
         } else {
             "it stays because it was there before Tadpole set this program up".into()
         };
