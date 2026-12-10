@@ -128,9 +128,33 @@ final class RepoActionsTests: XCTestCase {
         XCTAssertEqual(RepoActionWording.failure(e), "This version of the Tadpole service does not support that yet.")
     }
 
-    func testALostConnectionSaysNothingWasChanged() {
-        XCTAssertTrue(RepoActionWording.failure(ClientError.connectionLost).contains("nothing was changed"))
-        XCTAssertTrue(RepoActionWording.failure(ClientError.notConnected).contains("not running"))
+    // Issue #521: only a request that was never sent may promise that nothing changed.
+    func testARequestThatWasNeverSentSaysNothingWasChanged() {
+        let msg = RepoActionWording.failure(ClientError.notConnected)
+        XCTAssertTrue(msg.contains("not running"))
+        XCTAssertTrue(msg.contains("nothing was changed"))
+    }
+
+    // Issue #521: a connection lost after the request was sent may follow a change the service made.
+    func testAConnectionLostAfterSendingNeverSaysNothingWasChanged() {
+        let msg = RepoActionWording.failure(ClientError.connectionLost)
+        XCTAssertFalse(msg.lowercased().contains("nothing was changed"), msg)
+        XCTAssertTrue(msg.contains("may have been carried out"), msg)
+        XCTAssertTrue(msg.contains("Check the list before trying again"), msg)
+    }
+
+    // Issue #521: removals reuse the force wording when the request was sent but not answered.
+    func testARemovalThatWasSentButNotAnsweredMayBePartlyOrFullyDeleted() {
+        for error in [ClientError.connectionLost, ClientError.decoding("RemovalResult")] {
+            let one = RepoActionWording.removalFailure(error)
+            XCTAssertTrue(one.contains("may be partly or fully deleted"), "\(error)")
+            XCTAssertFalse(one.lowercased().contains("nothing was changed"), "\(error)")
+            let several = RepoActionWording.removalFailure(error, several: true)
+            XCTAssertTrue(several.contains("may be partly or fully deleted"), "\(error)")
+            XCTAssertTrue(several.contains("Check the list before trying again"), "\(error)")
+        }
+        XCTAssertEqual(RepoActionWording.removalFailure(ClientError.notConnected),
+                       RepoActionWording.failure(ClientError.notConnected), "never sent: nothing was changed")
     }
 
     // Issue #412: developer text never reaches the visible message; it is kept behind Details.

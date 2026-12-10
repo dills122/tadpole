@@ -191,8 +191,14 @@ public enum RepoActionWording {
                 return "This version of the Tadpole service does not support that yet."
             }
             return e.message
-        case .notConnected, .connectionLost:
+        case .notConnected:
+            // Never sent (issue #521), so nothing can have changed.
             return "The Tadpole service is not running, so nothing was changed. Start it and try again."
+        case .connectionLost:
+            // Sent, then the connection dropped before the answer (issue #521): the service may
+            // already have done it. Same stance as a timeout (checklist 4.3).
+            return "The connection to the Tadpole service was lost before it answered. "
+                + "The request may have been carried out. Check the list before trying again."
         case .timeout:
             return "The Tadpole service did not answer in time. Check the list before trying again."
         case .decoding:
@@ -203,6 +209,20 @@ public enum RepoActionWording {
         case .socketPathTooLong:
             // Fails before anything is sent, so nothing can have changed.
             return "This app could not reach the Tadpole service. Nothing was changed."
+        }
+    }
+
+    /// A failed removal confirm (normal, force or cleanup). After a lost connection or an
+    /// unreadable reply the removal was sent and may have run, so the folders may be partly or
+    /// fully deleted (issue #521). Every other case reads as `failure(_:)`.
+    public static func removalFailure(_ error: Error, several: Bool = false) -> String {
+        switch error as? ClientError {
+        case .connectionLost?, .decoding?:
+            return several
+                ? "The service stopped answering while removing. The worktrees may be partly or fully deleted. Check the list before trying again."
+                : "The service stopped answering while removing. The folder may be partly or fully deleted. Check it before trying again."
+        default:
+            return failure(error)
         }
     }
 

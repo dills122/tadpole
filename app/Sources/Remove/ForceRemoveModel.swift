@@ -131,12 +131,7 @@ public final class ForceRemoveModel {
         }
         // The request may have reached the service before the connection dropped or the
         // reply became unreadable, so the folder may be partly or fully deleted.
-        switch error as? ClientError {
-        case .connectionLost?, .decoding?:
-            return "The service stopped answering while removing. The folder may be partly or fully deleted. Check it before trying again."
-        default:
-            return RepoActionWording.failure(error)
-        }
+        return RepoActionWording.removalFailure(error)
     }
 
     static func outcome(_ r: RemovalResult, path: String) -> RepoActionOutcome {

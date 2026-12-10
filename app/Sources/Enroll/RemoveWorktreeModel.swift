@@ -148,6 +148,12 @@ public final class RemoveWorktreeModel {
         do {
             let r = try await performer.remove(worktreeId: worktreeId, dryRun: true)
             guard mine == session else { return }
+            // A reply that says it was not a dry run means the preview may have deleted
+            // something. Do not present it as a preview (issue #523, as Force and Cleanup do).
+            guard r.dryRun else {
+                phase = .finished(.failed("The service did not treat that as a preview. Check the worktree list before trying again."))
+                return
+            }
             var review = RemovalReview.make(r.preview)
             if review.isCleanAndUnblocked {
                 // Only here is the extra look needed; a failed lookup leaves the ordinary dialog.
@@ -190,7 +196,7 @@ public final class RemoveWorktreeModel {
             phase = .finished(Self.outcome(r, path: review.path))
         } catch {
             guard mine == session else { return }
-            phase = .finished(.failed(RepoActionWording.failure(error)))
+            phase = .finished(.failed(RepoActionWording.removalFailure(error)))
         }
     }
 

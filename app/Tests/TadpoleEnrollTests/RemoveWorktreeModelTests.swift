@@ -106,6 +106,46 @@ final class RemoveWorktreeModelTests: XCTestCase {
         XCTAssertEqual(m.phase, .finished(.failed("The worktree changed since it was reviewed. Review it again.")))
     }
 
+    // Issue #521: the removal was sent, so the service may already have deleted the folder.
+    func testALostConnectionOrUnreadableReplyDuringRemovalNeverSaysNothingWasChanged() async throws {
+        for error in [ClientError.connectionLost, ClientError.decoding("WorktreeRemoveResult")] {
+            let fake = FakeRemoval()
+            let m = RemoveWorktreeModel(performer: fake)
+            await m.open(worktreeId: "wt_feat01")
+            fake.failure = error
+            await m.confirm()
+            XCTAssertEqual(fake.dryRuns, [true, false], "\(error)")
+            guard case .finished(.failed(let msg)) = m.phase else { return XCTFail("\(m.phase)") }
+            XCTAssertTrue(msg.contains("may be partly or fully deleted"), "\(error): \(msg)")
+            XCTAssertTrue(msg.contains("Check it before trying again"), "\(error): \(msg)")
+            XCTAssertFalse(msg.lowercased().contains("nothing was changed"), "\(error): \(msg)")
+        }
+    }
+
+    // Issue #521: a removal that was never sent changed nothing, and may say so.
+    func testNotConnectedBeforeSendingStillSaysNothingWasChanged() async throws {
+        let fake = FakeRemoval()
+        let m = RemoveWorktreeModel(performer: fake)
+        await m.open(worktreeId: "wt_feat01")
+        fake.failure = ClientError.notConnected
+        await m.confirm()
+        guard case .finished(.failed(let msg)) = m.phase else { return XCTFail("\(m.phase)") }
+        XCTAssertTrue(msg.contains("nothing was changed"), msg)
+    }
+
+    // Issue #523: a reply that says it was not a dry run may have deleted something; it is never
+    // shown as a preview with a Remove button.
+    func testAReplyThatIsNotAPreviewIsNotShownAsOne() async throws {
+        let fake = FakeRemoval()
+        fake.preview = { r in r["dry_run"] = false }
+        let m = RemoveWorktreeModel(performer: fake)
+        await m.open(worktreeId: "wt_feat01")
+        XCTAssertEqual(m.phase, .finished(.failed(
+            "The service did not treat that as a preview. Check the worktree list before trying again.")))
+        await m.confirm()
+        XCTAssertEqual(fake.dryRuns, [true], "nothing more is sent")
+    }
+
     func testSkippedAndAnswerWithoutAResultAreNeverReportedAsRemoved() throws {
         let skipped: WorktreeRemoveResult = try golden("worktrees.remove") { r in
             r["dry_run"] = false

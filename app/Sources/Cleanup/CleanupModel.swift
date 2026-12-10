@@ -123,6 +123,11 @@ enum CleanupWording {
         }
         if r.measuredReclaimedBytes >= noiseFloorBytes {
             parts.append("Measured after: \(ByteFormat.string(r.measuredReclaimedBytes)) less disk used (change in free space).")
+        } else if r.measuredReclaimedBytes == 0 {
+            // The service sends 0 when it could not read free space, and also when free space did
+            // not go up (crates/daemon/src/server/removal.rs module docs). Neither is a measurement
+            // of a small change, so say it is not known (issue #522, tenet 7).
+            parts.append("Measured after: not known. Free space could not be read, or it did not go up.")
         } else {
             parts.append("Measured after: the change in free space was under 64 MiB, too small to claim.")
         }
@@ -362,7 +367,7 @@ public final class CleanupModel {
             phase = .finished(CleanupWording.outcome(r))
         } catch {
             guard mine == session else { return }
-            phase = .finished(.failed(RepoActionWording.failure(error)))
+            phase = .finished(.failed(RepoActionWording.removalFailure(error, several: true)))
         }
     }
 
