@@ -25,6 +25,7 @@ use tadpole_core::backend::{JournalReader, StorageBackend};
 use tadpole_core::clone::backend::{
     CloneBackend, CreateOptions, CreateOutcome, FileJournal, PathRepoResolver,
 };
+use tadpole_core::clone::recovery::{unfinished_creations, Action, Reason};
 use tadpole_core::git::Git;
 use tadpole_core::types::{
     BackendError, CommitId, Coverage, CreateRequest, JournalState, PendingReason, RepoId, Target,
@@ -185,6 +186,13 @@ struct Fx {
 
 impl Fx {
     fn new(stall_at: Option<u32>) -> Self {
+        Self::stalling(stall_at, "")
+    }
+
+    /// As [`Fx::new`], and the stalled call first runs `before` (shell, with
+    /// `$d` the work directory): the state a Git that is still running has
+    /// left so far.
+    fn stalling(stall_at: Option<u32>, before: &str) -> Self {
         let tmp = tempfile::Builder::new()
             .prefix("tadpole-e22-")
             .tempdir()
@@ -221,6 +229,7 @@ n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
 echo $n > "$d/count"
 echo "$n $$ $*" >> "$d/calls"
 if [ "$n" = "{stall}" ]; then
+    {before}
     echo $$ > "$d/stalled.tmp" && mv "$d/stalled.tmp" "$d/stalled"
     exec /bin/sleep 300
 fi
@@ -378,9 +387,21 @@ fn wait_exit(child: &mut Child, limit: Duration) -> ExitStatus {
     }
 }
 
-/// What must hold after a shim was killed, whatever step it was in. Returns
-/// whether the creation had finished.
-fn assert_recoverable(fx: &Fx, label: &str) -> bool {
+/// What a killed shim left behind, as [`assert_recoverable`] found it.
+#[derive(Debug, PartialEq, Eq)]
+enum Left {
+    /// The creation completed before the signal landed.
+    Finished,
+    /// Nothing at the path and nothing registered.
+    Nothing,
+    /// Plain Git's own leftover: an empty directory Git does not list.
+    EmptyUnregistered,
+    /// Registered and unfinished.
+    Pending,
+}
+
+/// What must hold after a shim was killed, whatever step it was in.
+fn assert_recoverable(fx: &Fx, label: &str) -> Left {
     // No Git child of the dead shim is left running.
     for (pid, args) in fx.calls() {
         wait_until(
@@ -409,14 +430,17 @@ fn assert_recoverable(fx: &Fx, label: &str) -> bool {
             Coverage::Managed,
             "{label}"
         );
-        return true;
+        return Left::Finished;
     }
     if !registered {
+        if fx.wt.exists() {
+            assert_unregistered_leftover(fx, &b, label);
+            return Left::EmptyUnregistered;
+        }
         // Nothing was created yet: the retry is a clean first attempt.
-        assert!(!fx.wt.exists(), "{label}: unregistered path left behind");
         let again = b.create(&fx.request(), &CreateOptions::default()).unwrap();
         assert!(matches!(again, CreateOutcome::Created(_)), "{label}");
-        return false;
+        return Left::Nothing;
     }
     // Registered and unfinished: visible as Pending, never as finished, and a
     // retry never re-runs `add` over it.
@@ -434,7 +458,66 @@ fn assert_recoverable(fx: &Fx, label: &str) -> bool {
         ),
         "{label}: a retry must see PathExists"
     );
-    false
+    Left::Pending
+}
+
+/// A directory at the path that Git does not list, after a kill in `register`.
+///
+/// Plain Git leaves this itself: `git worktree add` creates the new directory
+/// before it records it for its signal cleanup (Git 2.50.1,
+/// `builtin/worktree.c` lines 500 to 504), so a SIGTERM in between removes at
+/// most Git's admin directory and leaves the new one, empty. It must never pass
+/// for "nothing was created": only an empty directory is Git's; it stays an
+/// unfinished creation; nothing is built over it; recovery reports it and
+/// touches nothing. Once a person removes it, recovery rolls the creation back
+/// and the retry is a clean first attempt.
+fn assert_unregistered_leftover(fx: &Fx, b: &CloneBackend, label: &str) {
+    let inside: Vec<_> = fs::read_dir(&fx.wt)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(
+        inside.is_empty(),
+        "{label}: an unregistered path holds {inside:?}"
+    );
+    let common = fx.main.join(".git");
+    let open = unfinished_creations(&common);
+    assert!(
+        open.iter().any(|u| u.worktree == fx.wt),
+        "{label}: the leftover must stay an unfinished creation: {open:?}"
+    );
+    assert!(
+        matches!(
+            b.create(&fx.request(), &CreateOptions::default()),
+            Err(BackendError::PathExists { .. })
+        ),
+        "{label}: a retry must not build over the leftover"
+    );
+    let first = b.recover_repo(&fx.repo_id()).unwrap();
+    assert!(
+        first
+            .handled
+            .iter()
+            .any(|h| h.action == Action::Reported(Reason::Unregistered)),
+        "{label}: recovery must report the leftover: {first:?}"
+    );
+    assert!(
+        fx.wt.is_dir(),
+        "{label}: recovery removed a directory Git does not list"
+    );
+    // A person removes it: now nothing is there, and the creation rolls back.
+    fs::remove_dir(&fx.wt).unwrap();
+    let second = b.recover_repo(&fx.repo_id()).unwrap();
+    assert!(
+        second
+            .handled
+            .iter()
+            .any(|h| h.action == Action::RolledBack),
+        "{label}: {second:?}"
+    );
+    assert!(unfinished_creations(&common).is_empty(), "{label}");
+    let again = b.create(&fx.request(), &CreateOptions::default()).unwrap();
+    assert!(matches!(again, CreateOutcome::Created(_)), "{label}");
 }
 
 // ---------------------------------------------------------------------------
@@ -457,7 +540,12 @@ fn baseline_calls() -> Vec<String> {
 }
 
 fn kill_at_call(n: u32, signal: libc::c_int) {
-    let fx = Fx::new(Some(n));
+    kill_stalled(&Fx::new(Some(n)), n, signal);
+}
+
+/// Signals the shim while Git call `n` of `fx` is stalled, then checks the
+/// state it left.
+fn kill_stalled(fx: &Fx, n: u32, signal: libc::c_int) -> Left {
     let mut child = fx.spawn_shim();
     wait_until(
         &format!("git call {n} to stall"),
@@ -482,7 +570,7 @@ fn kill_at_call(n: u32, signal: libc::c_int) {
         !alive(stalled),
         "call {n}: the stalled git child outlived the shim"
     );
-    assert_recoverable(&fx, &format!("call {n} signal {signal}"));
+    assert_recoverable(fx, &format!("call {n} signal {signal}"))
 }
 
 #[test]
@@ -526,6 +614,65 @@ fn a_signal_at_every_journal_step_leaves_a_recoverable_state() {
         }
         assert_recoverable(&fx, step);
     }
+}
+
+/// Wrapper lines for a stalled `worktree add` that stands in for a real Git
+/// part-way through it: it has made its admin directory (only the `locked`
+/// file in it) and the new directory, then waits. On SIGTERM it runs
+/// `on_term`, as Git's own signal handler (`remove_junk`) would, then exits by
+/// the signal's status. On SIGKILL nothing runs, as for a real Git.
+fn held_worktree_add(on_term: &str) -> String {
+    format!(
+        r#"mkdir -p "$d/main/.git/worktrees/new" &&
+    echo initializing > "$d/main/.git/worktrees/new/locked" &&
+    mkdir "$d/wts/new" || exit 99
+    trap '{on_term}; exit 143' TERM
+    echo $$ > "$d/stalled.tmp" && mv "$d/stalled.tmp" "$d/stalled"
+    /bin/sleep 300 & wait $!
+    exit 1"#
+    )
+}
+
+/// Runs the create with Git's `worktree add` held as [`held_worktree_add`]
+/// describes, SIGTERMs the shim there and returns what it left.
+fn kill_in_held_worktree_add(on_term: &str) -> (Fx, Left) {
+    let calls = baseline_calls();
+    let n = calls
+        .iter()
+        .position(|a| a.starts_with("worktree add"))
+        .unwrap();
+    let n = u32::try_from(n + 1).unwrap();
+    let fx = Fx::stalling(Some(n), &held_worktree_add(on_term));
+    let left = kill_stalled(&fx, n, libc::SIGTERM);
+    (fx, left)
+}
+
+#[test]
+fn a_cancelled_git_gets_sigterm_and_time_to_clean_up_after_itself() {
+    // A shim stopped by a signal stops its Git children the way a user's
+    // Ctrl-C stops plain Git: SIGTERM first, so `git worktree add` removes its
+    // half-made worktree and admin directory itself. A SIGKILL here left both
+    // behind, and an admin directory with `gitdir` but no `commondir` makes
+    // plain `git worktree list` fail (CI run 48467250407, issue #561).
+    let (fx, left) =
+        kill_in_held_worktree_add(r#"rm -rf "$d/main/.git/worktrees/new" "$d/wts/new""#);
+    assert_eq!(left, Left::Nothing, "Git was not given its cleanup");
+    // The retry registered `new` again: no leftover took the name.
+    let admin: Vec<_> = fs::read_dir(fx.main.join(".git/worktrees"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(admin, ["new"]);
+}
+
+#[test]
+fn a_signal_after_git_made_the_directory_but_before_it_listed_it_stays_visible() {
+    // Git's own window (see `assert_unregistered_leftover`): its handler knows
+    // only the admin directory yet, so it removes that and leaves the new
+    // directory, empty. Held open here, so every run leaves what a real Git
+    // leaves there.
+    let (_fx, left) = kill_in_held_worktree_add(r#"rm -rf "$d/main/.git/worktrees/new""#);
+    assert_eq!(left, Left::EmptyUnregistered);
 }
 
 #[test]

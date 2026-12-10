@@ -36,6 +36,7 @@ mod tree;
 mod worktree;
 
 pub use attr::{Attr, AttrEntry, AttrSource};
+pub(crate) use command::{wait_or_cancel_polling, Waited};
 pub use command::{Git, GitError, DEFAULT_GIT_PROGRAM, REPO_ENV_VARS};
 pub use config::{ConfigEntry, ConfigScope, EffectiveConfig};
 pub use rev::RepoPaths;
