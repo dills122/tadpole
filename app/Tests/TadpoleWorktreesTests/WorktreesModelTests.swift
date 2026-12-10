@@ -115,6 +115,21 @@ final class WorktreesModelTests: XCTestCase {
         model.stop()
     }
 
+    // Issue #526 F8: a failed first load shows a failed state with Retry, never "Loading worktrees"
+    // (nothing is loading). A failed refresh over a list keeps the list, with the refresh banner.
+    func testAFailedFirstLoadIsShownAsFailedNotAsLoading() {
+        XCTAssertEqual(WorktreesTable.content(hasLoaded: false, loadError: nil, isEmpty: true), .loading)
+        XCTAssertEqual(WorktreesTable.content(hasLoaded: false, loadError: "x", isEmpty: true), .failed("x"))
+        XCTAssertEqual(WorktreesTable.content(hasLoaded: true, loadError: nil, isEmpty: true), .empty)
+        XCTAssertEqual(WorktreesTable.content(hasLoaded: true, loadError: "x", isEmpty: false), .rows)
+        XCTAssertEqual(WorktreesTable.content(hasLoaded: true, loadError: nil, isEmpty: false), .rows)
+        XCTAssertFalse(WorktreesTable.showsRefreshBanner(hasLoaded: false, loadError: "x"), "the failed state already says it")
+        XCTAssertTrue(WorktreesTable.showsRefreshBanner(hasLoaded: true, loadError: "x"))
+        XCTAssertEqual(
+            WorktreesTable.failedMessage("The Tadpole service is not running."),
+            "Could not load the worktrees: The Tadpole service is not running.")
+    }
+
     func testTheTableRendersForEveryShape() throws {
         let populated = WorktreeTableState(store: MemoryWorktreeSortStore())
         populated.setRows(try goldenWorktrees().map { WorktreeTableRow.make($0) })
