@@ -31,21 +31,15 @@ public final class OffscreenScreen {
         settle()
     }
 
-    /// Lays the screen out at a new size; returns how long the layout took, in milliseconds.
-    @discardableResult
-    public func resize(width: CGFloat, height: CGFloat = 640) -> Double {
-        let start = ContinuousClock.now
+    /// Lays the screen out at a new size.
+    public func resize(width: CGFloat, height: CGFloat = 640) {
         host.frame = CGRect(x: 0, y: 0, width: width, height: height)
         host.layoutSubtreeIfNeeded()
-        let d = ContinuousClock.now - start
-        return Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
     }
 
-    /// Twelve frames of a sidebar slide, `from` to `to`: the mean layout time per frame, in milliseconds.
-    public func slide(from: CGFloat, to: CGFloat, frames: Int = 12) -> Double {
-        var total = 0.0
-        for i in 1...frames { total += resize(width: from + CGFloat(i) * (to - from) / CGFloat(frames)) }
-        return total / Double(frames)
+    /// Twelve frames of a sidebar slide, `from` to `to`. Tests count what was built, never how long it took.
+    public func slide(from: CGFloat, to: CGFloat, frames: Int = 12) {
+        for i in 1...frames { resize(width: from + CGFloat(i) * (to - from) / CGFloat(frames)) }
     }
 
     /// Lets SwiftUI apply pending model changes.

@@ -32,7 +32,7 @@ final class OverviewLazinessTests: XCTestCase {
         defer { small.close(); large.close() }
         XCTAssertGreaterThan(small.builtViews, 20, "the probe sees the cards' menus")
         XCTAssertLessThanOrEqual(large.builtViews, small.builtViews + 20, "200 cards built \(large.builtViews) views, 13 built \(small.builtViews)")
-        _ = large.slide(from: 600, to: 810)
+        large.slide(from: 600, to: 810)
         XCTAssertLessThanOrEqual(large.builtViews, small.builtViews + 20, "after a resize: \(large.builtViews)")
     }
 }

@@ -297,7 +297,7 @@ struct CleanupColumnsLayout: Layout {
     }
 }
 
-/// The bounds of the Worktree and State columns of the header and of each row, by "header.identity" or
+/// The bounds of the Worktree, Branch and State columns of the header and of each row, by "header.identity" or
 /// "<row id>.state". Layout tests read it (issue #665); nothing in the app does. An anchor, not a geometry reader.
 struct CleanupColumnFramesKey: PreferenceKey {
     static let defaultValue: [String: Anchor<CGRect>] = [:]

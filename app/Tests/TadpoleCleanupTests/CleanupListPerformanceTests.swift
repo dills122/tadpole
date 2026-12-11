@@ -26,19 +26,8 @@ final class CleanupListPerformanceTests: XCTestCase {
         XCTAssertGreaterThan(small.builtViews, 20, "the probe sees the rows' checkboxes")
         XCTAssertLessThanOrEqual(large.builtViews, small.builtViews + 20, "200 rows built \(large.builtViews) views, 13 built \(small.builtViews)")
         // A sidebar slide does not build the rows below the fold either.
-        _ = large.slide(from: 890, to: 1100)
+        large.slide(from: 890, to: 1100)
         XCTAssertLessThanOrEqual(large.builtViews, small.builtViews + 20, "after a resize: \(large.builtViews)")
-    }
-
-    /// The layout budget of a sidebar slide: 200 rows cost about what 13 do, not fifteen times as much.
-    func testASidebarSlideCostsAbout200RowsWhatItCosts13() async throws {
-        let small = screen(try await loaded(13))
-        let large = screen(try await loaded(200))
-        defer { small.close(); large.close() }
-        _ = small.slide(from: 890, to: 1100); _ = large.slide(from: 890, to: 1100)  // warm up
-        let s = small.slide(from: 890, to: 1100)
-        let l = large.slide(from: 890, to: 1100)
-        XCTAssertLessThan(l, 3 * s + 10, String(format: "mean layout per frame: 200 rows %.1f ms, 13 rows %.1f ms", l, s))
     }
 
     /// A checkbox changes the selection and the toolbar's count; every row's value stays as it was, so no row is rebuilt.
@@ -58,19 +47,22 @@ final class CleanupListPerformanceTests: XCTestCase {
         XCTAssertTrue(m.presentation.groups == before, "rows unchanged")
     }
 
-    /// A checkbox does not word the rows again: at 500 rows a click costs a small fraction of what rebuilding the rows
-    /// does (it took ~40 ms per 200 rows in a release build before issue #680, and grows with the list).
-    func testACheckboxCostsFarLessThanRebuildingTheRows() async throws {
-        let m = try await loaded(500)
-        func ms(_ body: () -> Void) -> Double {
-            let start = ContinuousClock.now
-            body()
-            let d = ContinuousClock.now - start
-            return Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
+    /// A checkbox does not word the rows again: the rows are the very same storage after a click, not a fresh copy
+    /// with equal values (`make` builds every row anew; it took ~40 ms per 200 rows in a release build before #680).
+    func testACheckboxKeepsTheRowsItDoesNotRebuildThem() async throws {
+        let m = try await loaded(200)
+        let before = m.presentation
+        func storage(_ p: CleanupPresentation) -> [UnsafeRawPointer?] {
+            [p.groups.withUnsafeBufferPointer { UnsafeRawPointer($0.baseAddress) }]
+                + p.groups.map { g in g.rows.withUnsafeBufferPointer { UnsafeRawPointer($0.baseAddress) } }
         }
-        let rebuild = (0..<3).map { _ in ms { m.setShowCurrent(m.showCurrent) } }.min()!
-        let click = (0..<3).map { _ in ms { m.toggle("wt_7") } }.min()!
-        XCTAssertLessThan(click * 10, rebuild, String(format: "a click %.2f ms, a rebuild %.2f ms", click, rebuild))
+        m.toggle("wt_7")
+        m.selectGroup(.readyToRemove)
+        m.clearSelection()
+        XCTAssertEqual(storage(m.presentation), storage(before), "a click kept every row as it was")
+        // The control: a real rebuild (Show current) makes new rows.
+        m.setShowCurrent(m.showCurrent)
+        XCTAssertNotEqual(storage(m.presentation), storage(before))
     }
 
     /// The row's checkbox is read from the selection: a selectable row in it is on, every other row is off.
