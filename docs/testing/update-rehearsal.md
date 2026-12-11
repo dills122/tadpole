@@ -71,11 +71,18 @@ with real launchd.
 The [safety library](../../scripts/lib-update-safety.py) takes read-only owner
 canaries before the run, after each scenario and at exit: real service state/PID
 (the only real launchctl call, fixed `print`), socket inode, binary checksums,
-shim/install record/agent, `/Applications/Tadpole.app` metadata and the account
-Sparkle-cache listing. Any change to those hard surfaces aborts the entire run;
+shim/install record/agent, `/Applications/Tadpole.app` metadata and recursive
+metadata listing, the owner's `.zprofile` digest, and the account Sparkle-cache
+listing. Any change to those hard surfaces aborts the entire run;
 it does not attribute the cause. Login-keychain metadata is recorded as
 **informational** because the equal-duration quiet control below changed it with
-no harness running. Every product/build/tool command sandbox denies reads and
+no harness running. The live daemon-state directory's metadata listing is also
+observed informationally: the real daemon may legitimately write it. No state
+file contents are read by this observation. Every command sandbox denies Unix
+socket connections under that owner-state directory and reads of its file data,
+in addition to denying all outside-root writes. A missing `REHEARSE_ROOT`
+refuses execution instead of falling through to an unsandboxed process.
+Every product/build/tool command sandbox denies reads and
 writes of the account `Library/Keychains`, execution of `/usr/bin/security` and
 keychain-service Mach lookup. Fake-path negative tests prove those kernel rules
 without opening a real keychain or executing the real security tool. This is
@@ -103,7 +110,10 @@ The patch changes no production source or production executable.
 Setup installs OLD, opts into the fake login service and a scratch PATH line,
 enrolls the fixture and creates a linked worktree with the supported separate
 `-q -b` flags. Both managed RPC coverage and a durable `tadpole-managed` marker
-are required before any scenario runs; their preservation is checked afterwards.
+are required before any scenario runs; their preservation is checked afterwards. Stale-socket checks require the
+initial residue, independently injected bootstrap residue and final NEW socket
+to have three distinct identities; daemon cleanup alone cannot satisfy the CLI
+cleanup assertion.
 NEW is archived as a ZIP (the
 DMG-like archive supported by Sparkle); no image is mounted for this route.
 A random, throwaway Ed25519 seed is generated in memory. Its public half is
@@ -301,6 +311,21 @@ and explicit optimized-driver refusal, all **31 self-tests** pass. A real
 the scratch root was removed. The checksum fault hit, the exact `binaries` step
 refused it, and clean rerun recovered. This targeted validation does not replace
 the recorded full-matrix and corrected case-8 evidence above.
+
+
+[measured, final stale-socket/safety follow-up, 2026-12-11 Toronto] The fake
+bootstrap regression now feeds its actual initial-socket inode into the
+scenario verifier and requires rejection if that initial socket survived.
+Missing-root, nested-app/profile, owner-socket denial (isolated from file-data
+denial), moved step-order, interruption at prerequisite/build/exit phases, and
+exit-canary read-error regressions all pass: **36 self-tests**. Interrupted runs
+record FAIL and exit 130 in JSON; an unreadable/incomplete exit comparison is
+FAIL with `unchanged: null`, rather than an unrecorded exception or success.
+A targeted `stale-socket` + `helper-checksum` run with `PYTHONOPTIMIZE=1` completed
+**7 PASS, 0 FAIL, 4 SKIP**, exit 0. All **seven comparisons across ten hard-canary
+surfaces** were unchanged. Live-state metadata changed (informational), while
+keychain metadata did not. The original full-matrix and separate case-8 evidence
+remain qualified above; no second full matrix is claimed.
 
 The earlier [install rehearsal](../usability/install-rehearsal.md) remains the
 record for install/uninstall; its measurements are not replaced by this update

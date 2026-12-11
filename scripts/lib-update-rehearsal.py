@@ -146,8 +146,16 @@ def feed_item(feed, old_build, archive):
 def assert_failed_step(result, expected):
     assert result.returncode != 0, "expected a setup refusal"
     output = json.loads(result.stdout)
-    actual = [step["id"] for step in output["steps"] if step["status"] == "failed"]
+    failed = [step for step in output["steps"] if step["status"] == "failed"]
+    actual = [step["id"] for step in failed]
     assert actual == [expected], f"expected failed step {expected}, got {actual}"
+    return failed[0]
+
+
+def verify_stale_replacement(initial, bootstrap, current):
+    assert bootstrap != initial, "CLI did not remove the initial stale socket; bootstrap residue was not independently injected"
+    assert current != initial, "setup did not replace the original stale socket"
+    assert bootstrap != current, "daemon did not replace the stale socket passed at bootstrap"
 
 
 def require_managed(rows, path):
@@ -574,6 +582,10 @@ def main():
         env = clean_env(root, home)
         source = run(["/usr/bin/git", "-C", repo, "rev-parse", "--verify", "--end-of-options", args.source_ref + "^{commit}"], env=env, cwd=root).stdout.decode().strip()
         report.source_ref = source
+    except KeyboardInterrupt:
+        report.exit_code = 130
+        report.record("interrupted", "FAIL", "run interrupted before prerequisites completed")
+        return report.finish()
     except Exception as error:
         report.exit_code = 2
         report.record("prerequisites", "FAIL", scrub(error))
@@ -661,8 +673,7 @@ def main():
             (f.home / "stale-at-bootstrap").touch()
             f.setup(f.swap())
             passed_to_daemon = json.loads((f.home / "bootstrap-dead-socket.json").read_text())
-            assert (f.sock.stat().st_dev, f.sock.stat().st_ino) != dead, "setup did not replace the original stale socket"
-            assert tuple(passed_to_daemon) != (f.sock.stat().st_dev, f.sock.stat().st_ino), "daemon did not replace the stale socket passed at bootstrap"
+            verify_stale_replacement(dead, tuple(passed_to_daemon), (f.sock.stat().st_dev, f.sock.stat().st_ino))
             f.verify_new()
             return "CLI cleaned initial dead socket; daemon replaced bootstrap residue inode; NEW answers RPC"
         scenario("stale-socket", stale)
@@ -749,8 +760,8 @@ def main():
             else:
                 assert result.returncode != 0, "injected failure accepted"
             if mode == "checksum":
-                assert_failed_step(result, "binaries")
-                assert "checksum" in json.loads(result.stdout)["steps"][3]["detail"].lower(), "copy mismatch was not reported"
+                failed = assert_failed_step(result, "binaries")
+                assert "checksum" in failed["detail"].lower(), "copy mismatch was not reported"
                 assert f.programs() == before, "bad checksum replaced installed helper"
             if mode == "enospc":
                 assert_failed_step(result, "binaries")
@@ -788,6 +799,9 @@ def main():
         report.record("readonly-and-optional-steps", "SKIP", "preflight/self-test read only; enrol/app-login not chosen on update; no mid-step kill seam")
         report.record("real-launchd", "SKIP", "#307/#429 labels fixed; need injectable executable/domain/labels for a real launchd rehearsal")
         report.record("GUI-relaunch-647", "SKIP", "SPUUpdater user driver, actual WorkGuard quit, installer and app relaunch need GUI; bundle swap simulated")
+    except KeyboardInterrupt:
+        report.exit_code = 130
+        report.record("interrupted", "FAIL", "run interrupted; remaining scenarios not evaluated")
     except SAFETY.CanaryChanged as error:
         report.record("owner-canary", "FAIL", scrub(error))
     except Exception as error:
@@ -798,12 +812,21 @@ def main():
             try:
                 canary.check("exit")
                 report.canary = canary.summary()
-                report.record("owner-canary", "PASS", "hard owner surfaces unchanged; keychain metadata informational; access denied by command sandbox")
+                report.record("owner-canary", "PASS", "hard owner surfaces unchanged; keychain/live-state metadata informational; access denied by command sandbox")
+            except KeyboardInterrupt:
+                report.exit_code = 130
+                report.canary = {"checks": canary.checks, "unchanged": None}
+                report.record("interrupted", "FAIL", "exit canary interrupted; comparison incomplete")
+                report.record("owner-canary", "FAIL", "exit comparison incomplete")
             except SAFETY.CanaryChanged as error:
                 report.canary = {"checks": canary.checks, "unchanged": False}
                 if not any(row["scenario"] == "owner-canary" and row["status"] == "FAIL" for row in report.rows):
                     report.record("owner-canary", "FAIL", scrub(error))
-                report.exit_code = 1
+                report.exit_code = report.exit_code or 1
+            except Exception as error:
+                report.canary = {"checks": canary.checks, "unchanged": None}
+                report.record("owner-canary", "FAIL", "could not read exit canary: " + scrub(error))
+                report.exit_code = report.exit_code or 1
     print(f"JSON: {report.path}")
     return report.finish()
 

@@ -140,7 +140,10 @@ def bootstrap_lookup(name):
 
 def keychain_denials(account_home, security_program="/usr/bin/security"):
     quote = lambda value: json.dumps(str(value), ensure_ascii=False)
-    return ('(deny process-exec (literal ' + quote(security_program) + '))\n'
+    state = quote(Path(account_home) / "Library/Application Support/Tadpole")
+    return ('(deny network-outbound (remote unix-socket (subpath ' + state + ')))\n'
+            '(deny file-read-data (subpath ' + state + '))\n'
+            '(deny process-exec (literal ' + quote(security_program) + '))\n'
             '(deny file-read* file-write* (subpath ' + quote(Path(account_home) / "Library/Keychains") + '))\n'
             '(deny mach-lookup (global-name "com.apple.SecurityServer") '
             '(global-name-prefix "com.apple.securityd") (global-name-prefix "com.apple.security."))\n')
@@ -169,6 +172,9 @@ class OwnerCanary:
                 "install_record": _digest_file(install / "install.json"),
                 "agent": _digest_file(self.home / "Library/LaunchAgents" / (REAL_LABEL + ".plist")),
                 "app_bundle": _metadata(self.app_path),
+                "app_bundle_contents": _listing(self.app_path),
+                "shell_profile": _digest_file(self.home / ".zprofile"),
+                "state": _listing(self.home / "Library/Application Support/Tadpole"),
                 "sparkle_cache": _listing(self.home / "Library/Caches/Sparkle_generate_appcast"),
                 "login_keychains": {n: _metadata(self.home / "Library/Keychains" / n) for n in ("login.keychain-db", "login.keychain")}}
 
@@ -177,8 +183,9 @@ class OwnerCanary:
         self.checks += 1
         # An equal-duration quiet control changed this file with NO harness.
         # Metadata is evidence, not attribution. Access is prevented by the
-        # command sandbox; all other owner surfaces remain hard aborts.
-        changed = [name for name in self.before if name != "login_keychains" and self.before[name] != self.after[name]]
+        # command sandbox. Live daemon state metadata is informational too;
+        # state writes and socket connections are denied to commands.
+        changed = [name for name in self.before if name not in ("login_keychains", "state") and self.before[name] != self.after[name]]
         if changed:
             self.violated = True
         if self.violated:
@@ -190,21 +197,26 @@ class OwnerCanary:
             return {"device": value[1], "inode": value[2], "size": value[3], "mtime_ns": value[4]} if value else None
         def digest(value):
             return value[1] if value else None
-        cache = snapshot["sparkle_cache"]
+        def listing(value):
+            return {"entries": len(value), "listing_sha256": hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()} if value else None
         return {"service": snapshot["service"], "socket_inode": snapshot["socket_inode"],
                 "binaries_sha256": {name: digest(value) for name, value in snapshot["binaries"].items()} if snapshot["binaries"] is not None else None,
                 "install_record_sha256": digest(snapshot["install_record"]),
                 "shim_sha256": digest(snapshot["shim"]), "agent_sha256": digest(snapshot["agent"]),
                 "app_bundle": metadata(snapshot["app_bundle"]),
-                "sparkle_cache": {"entries": len(cache), "listing_sha256": hashlib.sha256(json.dumps(cache, sort_keys=True).encode()).hexdigest()} if cache else None,
+                "app_bundle_contents": listing(snapshot["app_bundle_contents"]),
+                "shell_profile_sha256": digest(snapshot["shell_profile"]),
+                "state": listing(snapshot["state"]),
+                "sparkle_cache": listing(snapshot["sparkle_cache"]),
                 "login_keychains": {name: metadata(value) for name, value in snapshot["login_keychains"].items()}}
 
     def summary(self):
         baseline = json.dumps(self.before, sort_keys=True).encode()
         return {"checks": self.checks, "baseline_sha256": hashlib.sha256(baseline).hexdigest(),
-                "surfaces": sorted(name for name in self.before if name != "login_keychains"),
+                "surfaces": sorted(name for name in self.before if name not in ("login_keychains", "state")),
                 "unchanged": not self.violated,
-                "informational": {"login_keychains_changed": self.before["login_keychains"] != self.after["login_keychains"]},
+                "informational": {"login_keychains_changed": self.before["login_keychains"] != self.after["login_keychains"],
+                                  "state_changed": self.before["state"] != self.after["state"]},
                 "before": self.public_values(self.before), "after": self.public_values(self.after)}
 
 
@@ -212,6 +224,8 @@ def confined_popen(argv, *, env, cwd, **options):
     audit_command(argv)
     environment = dict(env)
     root_value = environment.get("REHEARSE_ROOT")
+    if not root_value:
+        raise ValueError("REHEARSE_ROOT is required; refusing unsandboxed command")
     if root_value:
         root = Path(root_value).resolve()
         guard_scope(root, environment["HOME"])

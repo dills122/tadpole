@@ -49,7 +49,10 @@ class HarnessTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"HOME": str(home)}, clear=True), mock.patch.object(FAKE.Path, "cwd", return_value=home), mock.patch.object(FAKE.sys, "argv", ["launchctl", "bootstrap", "gui/501", str(plist)]), mock.patch.object(FAKE.subprocess, "Popen", return_value=mock.Mock(pid=123)):
                 self.assertEqual(FAKE.main(), 0)
             self.assertEqual([path.stat().st_dev, path.stat().st_ino], before)
-            self.assertEqual(json.loads((home / "bootstrap-dead-socket.json").read_text()), before)
+            recorded = tuple(json.loads((home / "bootstrap-dead-socket.json").read_text()))
+            self.assertEqual(recorded, tuple(before))
+            with self.assertRaisesRegex(AssertionError, "independently"):
+                MODULE.verify_stale_replacement(tuple(before), recorded, (before[0], before[1] + 1))
 
     def test_fake_host_never_signals_an_unrelated_recorded_pid(self):
         import os
@@ -141,6 +144,83 @@ class HarnessTests(unittest.TestCase):
             state[1] = 124
             with self.assertRaises(MODULE.SAFETY.CanaryChanged):
                 canary.check("service mutation")
+
+    def test_missing_root_never_starts_an_unsandboxed_command(self):
+        from unittest import mock
+        with mock.patch.object(MODULE.SAFETY.subprocess, "Popen") as popen:
+            with self.assertRaisesRegex(ValueError, "REHEARSE_ROOT"):
+                MODULE.SAFETY.confined_popen(["/usr/bin/true"], env={}, cwd="/tmp")
+            popen.assert_not_called()
+
+    def test_nested_app_and_shell_profile_changes_abort_but_state_is_observed(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            home = Path(tmp)
+            app = home / "Applications/Tadpole.app"
+            binary = app / "Contents/MacOS/app"
+            binary.parent.mkdir(parents=True)
+            binary.write_text("old")
+            canary = MODULE.SAFETY.OwnerCanary(home, lambda: ("running", 123), app_path=app)
+            binary.write_text("new")
+            with self.assertRaises(MODULE.SAFETY.CanaryChanged):
+                canary.check("nested replacement")
+            canary = MODULE.SAFETY.OwnerCanary(home, lambda: ("running", 123), app_path=app)
+            state = home / "Library/Application Support/Tadpole/state.db"
+            state.parent.mkdir(parents=True)
+            state.write_text("fake live state")
+            canary.check("live state metadata")
+            self.assertTrue(canary.summary()["informational"]["state_changed"])
+            (home / ".zprofile").write_text("changed")
+            with self.assertRaises(MODULE.SAFETY.CanaryChanged):
+                canary.check("profile replacement")
+
+    def test_owner_state_socket_is_denied_but_scratch_socket_works(self):
+        import socket
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp).resolve()
+            home = root / "owner"
+            state = home / "Library/Application Support/Tadpole"
+            state.mkdir(parents=True)
+            policy = root / "deny.sb"
+            # Isolate the network rule: file-data denial must not be the reason
+            # the connection test refuses the fake owner's socket.
+            rules = MODULE.SAFETY.keychain_denials(home)
+            rules = "\n".join(line for line in rules.splitlines() if not line.startswith("(deny file-read-data"))
+            policy.write_text('(version 1)\n(allow default)\n' + rules + "\n")
+            for path, blocked in ((state / "tadpole.sock", True), (root / "scratch.sock", False)):
+                with socket.socket(socket.AF_UNIX) as server:
+                    server.bind(str(path)); server.listen()
+                    result = subprocess.run(["/usr/bin/sandbox-exec", "-f", str(policy), sys.executable, "-I", "-B", "-c", "import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])", str(path)], capture_output=True, timeout=5)
+                    self.assertEqual(result.returncode != 0, blocked, result.stderr)
+
+    def test_failed_step_is_selected_by_id_not_position(self):
+        step = {"id": "binaries", "status": "failed", "detail": "checksum mismatch"}
+        result = subprocess.CompletedProcess([], 1, json.dumps({"steps": [step, {"id": "preflight", "status": "ok"}]}).encode())
+        self.assertEqual(MODULE.assert_failed_step(result, "binaries"), step)
+
+    def test_interruption_and_exit_canary_errors_always_finish_json(self):
+        from unittest import mock
+        for stage in ("source-interrupt", "bundle-interrupt", "exit-interrupt", "exit-canary"):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+                root = Path(tmp).resolve()
+                (root / ".tadpole-scratch").touch()
+                summary = root / "summary.json"
+                argv = ["driver", "--root", str(root), "--repo", str(Path(__file__).resolve().parent.parent), "--sparkle-bin", str(root / "missing"), "--old-bin-dir", str(root / "old"), "--new-bin-dir", str(root / "new"), "--json", str(summary)]
+                canary = mock.Mock(checks=0)
+                canary.summary.return_value = {"unchanged": True}
+                if stage == "exit-canary": canary.check.side_effect = OSError("canary unavailable")
+                if stage == "exit-interrupt": canary.check.side_effect = KeyboardInterrupt()
+                runs = KeyboardInterrupt() if stage == "source-interrupt" else [subprocess.CompletedProcess([], 0, b"abc"), subprocess.CompletedProcess([], 0, b"tadpole 0.0.1 (Tadpole)"), subprocess.CompletedProcess([], 0, b"tadpole 0.0.2 (Tadpole)")]
+                error = ValueError("fixture prerequisite") if stage in ("exit-canary", "exit-interrupt") else KeyboardInterrupt()
+                with mock.patch.object(MODULE.sys, "argv", argv), mock.patch.object(MODULE, "run", side_effect=runs), mock.patch.object(MODULE.SAFETY, "OwnerCanary", return_value=canary), mock.patch.object(MODULE, "throwaway_key", return_value=(b"fake", "public")), mock.patch.object(MODULE, "make_bundle", side_effect=error), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    try:
+                        code = MODULE.main()
+                    except KeyboardInterrupt:
+                        self.fail("interruption escaped without final JSON")
+                report = json.loads(summary.read_text())
+                self.assertEqual(code, report["exit_code"])
+                self.assertEqual(code, 2 if stage == "exit-canary" else 130)
+                expected = "owner-canary" if stage == "exit-canary" else "interrupted"
+                self.assertTrue(any(row["scenario"] == expected and row["status"] == "FAIL" for row in report["scenarios"]))
 
     def test_keychain_metadata_is_informational_but_real_app_metadata_aborts(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
