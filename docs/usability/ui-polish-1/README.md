@@ -54,7 +54,7 @@ All 48 pictures of each run are not kept (size); the ones above are.
 Also: every clickable thing is a `UIRowButtonStyle` row (hover highlight, a stronger pressed highlight, pointing hand,
 dimmed when disabled, VoiceOver label and hint); non-clickable lines have none of that. Dialogs and sub-screens had a
 private 12 pt inset that put their text 12 pt right of everything else in the popover; the host sets the sides now.
-The window content is capped at 720 pt (settings form 640) and every screen has a title in its content.
+The window content is capped at 720 pt (settings form 640) and every screen has a title in its content. (Superseded 2026-12-11 by FIX-PAGE-WIDTH: every screen now uses the full width of its pane; see [app-ui.md 4.2](../../design/app-ui.md#42-exact-sizes-proposed).)
 
 Popover width is now 360 pt (docs/design/app-ui.md 4.2; it was 320). The inline screens stay in the popover: UI-2 removes them.
 

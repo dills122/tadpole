@@ -143,7 +143,8 @@ All sizes are points. "Evidence" says where a number comes from; where it says *
 | **Table rows** | system row height at the regular control size (about 24 pt [inferred]); Overview cards 64; Cleanup rows 48 | the system table draws its own rows; check in item UI-4 |
 | **Table columns (Worktrees)** | Branch 160 to 320 flexible; Coverage 100; Changes 90; Cleanup 120; Space 80 (right-aligned); Last active 90 | sum at minimum = 640 [measured arithmetic] |
 | Sheets | **520** wide, content scrolls above a fixed button row, max **500** tall (was 600; **changed 2026-12-10, issue #603**: the smallest window is 540 tall, so a sheet is capped at that less a 40 pt margin and its content scrolls above the fixed buttons); the force sheet is **560** wide | the existing rule "buttons stay reachable" (`Views.swift`); [inferred] widths |
-| Settings page | form sections, content column max **640** | readable line length [inferred] |
+| **Page (every main-window screen)** | **full width of the pane**, `UISpacing.windowInset` (20) padding on all four sides, title and content on the same edges; one shared container, `ScreenPage` (`app/Sources/UI/PageContainer.swift`); no screen sets a page width (**added 2026-12-11, owner request FIX-PAGE-WIDTH**) | owner's preference: full width, left and right edges aligned with the table screens [unverified on a real screen]; frames measured offscreen by `PageWidthTests` |
+| Settings page | form sections, ~~content column max **640**~~ **no maximum width** (**superseded 2026-12-11**, FIX-PAGE-WIDTH; the 720 pt cap on the other text screens is removed in the same change) | was: readable line length [inferred]; now the page row above |
 | Hit targets | at least **20**, default **28** tall | U8 |
 | Menu bar icon | the existing 18 pt template mark; attention state in 4.6.1 | [brand.md](../brand.md), U1 (24 pt bar) |
 
