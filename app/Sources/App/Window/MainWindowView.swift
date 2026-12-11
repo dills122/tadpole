@@ -97,13 +97,8 @@ public struct MainWindowView: View {
 
 /// The one line that says an update is waiting (#547), on top of the sheet whose outcome holds it: the person is looking
 /// at that sheet, not at the window behind it.
-private extension View {
+extension View {
     func updateHeldLine(_ text: String?) -> some View {
-        safeAreaInset(edge: .top, spacing: 0) {
-            if let text {
-                InlineBanner(tone: .neutral, message: text)
-                    .padding([.horizontal, .top], UISpacing.windowInset)
-            }
-        }
+        environment(\.sheetNotice, text)
     }
 }

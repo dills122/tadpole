@@ -73,7 +73,7 @@ public struct PopoverSummary: Equatable, Sendable {
 
     public static func make(
         connected: Bool, status: StatusResult?, repos: ReposPresentation, hasLoaded: Bool, loadError: String?,
-        usableScreenHeight: CGFloat = .infinity
+        usableScreenHeight: CGFloat = .infinity, repositoryLimit: Int? = nil
     ) -> PopoverSummary {
         let card = connected ? attentionCard(status?.attention ?? [], repos: repos, volumes: status?.volumes ?? []) : nil
         guard connected else {
@@ -91,12 +91,22 @@ public struct PopoverSummary: Equatable, Sendable {
             let cut = PopoverLayout.rows(
                 total: all.count, cardHeight: PopoverLayout.cardHeight(lines: card?.lines ?? []),
                 usableScreenHeight: usableScreenHeight)
-            body = .rows(shown: Array(all.prefix(cut.shown)), more: cut.more)
+            let count = min(all.count, max(0, repositoryLimit ?? cut.shown))
+            body = .rows(shown: Array(all.prefix(count)), more: all.count - count)
             refreshError = loadError
         }
         return PopoverSummary(
             serviceState: "Running", attention: card, body: body, readyCount: repos.readyToRemoveTotal,
             refreshError: refreshError)
+    }
+
+    /// The view fits real rows at its current width, keeping the omitted count in the More row.
+    func repositoryPrefix(_ count: Int) -> PopoverSummary {
+        guard case .rows(let shown, let more) = body else { return self }
+        let prefix = Array(shown.prefix(max(0, count)))
+        return PopoverSummary(serviceState: serviceState, attention: attention,
+                              body: .rows(shown: prefix, more: more + shown.count - prefix.count),
+                              readyCount: readyCount, refreshError: refreshError)
     }
 
     // MARK: Rows
