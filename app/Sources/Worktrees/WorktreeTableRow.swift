@@ -135,10 +135,13 @@ public struct WorktreeTableRow: Equatable, Identifiable, Sendable {
     }
 
     /// `measuringGivenUp`: the app has stopped asking for sizes, so an unmeasured one is "Unknown".
-    public static func make(_ w: Worktree, home: String = NSHomeDirectory(), measuringGivenUp: Bool = false) -> WorktreeTableRow {
+    public static func make(
+        _ w: Worktree, home: String = NSHomeDirectory(), measuringGivenUp: Bool = false,
+        presentation: WorktreesPresentation.Row? = nil
+    ) -> WorktreeTableRow {
         let short = String(w.head.prefix(7))
         let folder = URL(fileURLWithPath: w.path).lastPathComponent
-        let presentation = WorktreesPresentation.make(worktrees: [w]).rows[0]
+        let presentation = presentation ?? WorktreesPresentation.row(w)
         return WorktreeTableRow(
             id: w.id,
             title: w.branch ?? (folder.isEmpty ? w.path : folder),

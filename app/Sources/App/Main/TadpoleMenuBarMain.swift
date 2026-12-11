@@ -51,7 +51,9 @@ struct TadpoleMenuBarMain: App {
         )
         model.start()
         _model = State(initialValue: model)
-        _lifecycle = State(initialValue: WindowLifecycle(activation: NSAppActivation()))
+        model.workspace.setVisible(false)
+        _lifecycle = State(initialValue: WindowLifecycle(
+            activation: NSAppActivation(), visibilityChanged: { model.workspace.setVisible($0) }))
     }
 
     // Menu bar scene first, then the one main window (docs/design/app-ui.md 4.11 item 1).
