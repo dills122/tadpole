@@ -1,5 +1,11 @@
 # About screen: the maker credit and the links ([#297](https://github.com/dills122/tadpole/issues/297))
 
+> **Superseded in part, 2026-12-11 (owner request: "our About screen is way too busy, cut it down a lot").** About now
+> shows only the icon, the name, the version and build, the credit line and two links (Project page on GitHub,
+> Website). "Report a problem", "Read the license" and the two maker links moved to **Help and information** at the
+> bottom of Settings, with the speed line and the license line; the update controls moved to **Settings > Updates**.
+> The five-link checklist below is the record of the earlier screen. See [the brief](../../brief.md#2026-12-11-about-cut-down-owner-request).
+
 **STATUS: for the owner, 2026-12-10.** Swift only; the service protocol and the removal and update flows are untouched. Everything here is **[unverified] on a real Mac** until you tick the [click-check](#for-the-owner-on-a-real-mac). To redraw, in `app/`:
 
 ```
