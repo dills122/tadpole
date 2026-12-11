@@ -29,6 +29,9 @@ import urllib.request
 HERE = Path(__file__).resolve().parent
 REAL_ID = "io.github.dills122.tadpole"
 SCRATCH_ID = REAL_ID + ".guirun"
+# The scratch identifiers a bundle may get: this run's, and the UI check's (scripts/gui-ui-check.sh), so the two never
+# share preferences, Sparkle caches or installer jobs.
+SCRATCH_IDS = (SCRATCH_ID, REAL_ID + ".uicheck")
 # Info.plist must hold an https address or the app never builds its updater (UpdateConfiguration.isUsable). This one
 # passes that check and can never answer (port 9, loopback): the real http feed comes from Sparkle's documented
 # user-defaults SUFeedURL override, written by the shell for the scratch identifier only.
@@ -58,8 +61,8 @@ def account_home():
 # ---------- Info.plist ----------
 
 def rewrite_plist(info, *, bundle_id, version, build, public_key, env):
-    if bundle_id == REAL_ID or not bundle_id.startswith(SCRATCH_ID):
-        raise ValueError("refusing: the scratch bundle needs its own identifier under " + SCRATCH_ID)
+    if bundle_id not in SCRATCH_IDS:
+        raise ValueError("refusing: the scratch bundle needs one of the scratch identifiers " + ", ".join(SCRATCH_IDS))
     try:
         key_bytes = base64.b64decode(public_key, validate=True)
     except ValueError:
@@ -322,7 +325,7 @@ def cmd_bundles(a):
         dest = root / "pristine" / tag / "Tadpole.app"
         dest.parent.mkdir(parents=True)
         r.run(["/usr/bin/ditto", raw, dest], env=env, cwd=root)
-        rewrite_plist(dest / "Contents/Info.plist", bundle_id=SCRATCH_ID, version=version, build=build, public_key=public, env=lsenv)
+        rewrite_plist(dest / "Contents/Info.plist", bundle_id=a.bundle_id, version=version, build=build, public_key=public, env=lsenv)
         r.run(["/usr/bin/codesign", "--force", "--sign", "-", dest], env=env, cwd=root)
         r.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", dest], env=env, cwd=root)
         bundles[tag] = dest
@@ -395,6 +398,7 @@ def main(argv):
         s.add_argument(opt, required=True)
     for opt in ("--old-build", "--new-build", "--port"):
         s.add_argument(opt, required=True, type=int)
+    s.add_argument("--bundle-id", default=SCRATCH_ID, choices=SCRATCH_IDS)
     s.set_defaults(func=cmd_bundles)
     a = p.parse_args(argv)
     try:
