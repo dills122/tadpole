@@ -96,7 +96,9 @@ resolve_root() { # resolve_root [<dir>]: prints the real path of the one prepare
 ps_table() { "$PS_BIN" -axo pid=,command=; }
 
 real_app_pids() { # real_app_pids <root>: Tadpole menu bar apps that are NOT the scratch one
-    ps_table | awk -v root="$1/" '{ pid = $1; sub(/^[ ]*[0-9]+[ ]+/, ""); if ($0 ~ /\/Contents\/MacOS\/TadpoleMenuBar( |$)/ && index($0, root) != 1) print pid }'
+    # The program itself must be the app executable; a process that only names it in its arguments (the scenario
+    # watcher's --exe) is not an app.
+    ps_table | awk -v root="$1/" '{ pid = $1; sub(/^[ ]*[0-9]+[ ]+/, ""); if ($0 ~ /^[^ ]*\/Contents\/MacOS\/TadpoleMenuBar( |$)/ && index($0, root) != 1) print pid }'
 }
 
 scratch_app_pids() { # scratch_app_pids <root>: the scratch app, by its exact executable

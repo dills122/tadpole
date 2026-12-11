@@ -146,7 +146,8 @@ refuses "canary detects a changed program checksum" "$PY" -I -B "$LIB" canary-co
 # ---------- process discovery and kill safety ----------
 R2="$(make_root)" || exit 2
 EXE="$R2/Applications/Tadpole.app/Contents/MacOS/TadpoleMenuBar"
-printf '  101 /Applications/Tadpole.app/Contents/MacOS/TadpoleMenuBar\n  202 %s\n  303 /usr/bin/python3 -I -B serve %s/feed\n  404 /bin/zsh\n' "$EXE" "$R2" >"$T/ps-table"
+# 505 is a scenario watcher: its arguments name the scratch executable, but it is not an app.
+printf '  101 /Applications/Tadpole.app/Contents/MacOS/TadpoleMenuBar\n  202 %s\n  303 /usr/bin/python3 -I -B serve %s/feed\n  404 /bin/zsh\n  505 /opt/homebrew/bin/python3 -I -B /x/lib-gui-update-run.py watch --exe %s --info %s/Applications/Tadpole.app/Contents/Info.plist\n' "$EXE" "$R2" "$EXE" "$R2" >"$T/ps-table"
 [ "$(real_app_pids "$R2")" = 101 ] && ok "real Tadpole app is found outside the scratch root" || bad "real_app_pids: $(real_app_pids "$R2")"
 [ "$(scratch_app_pids "$R2")" = 202 ] && ok "scratch app is found by its exact executable" || bad "scratch_app_pids: $(scratch_app_pids "$R2")"
 refuses "kill_verified refuses a pid outside the scratch root" kill_verified 404 "$R2"
@@ -156,6 +157,8 @@ refuses "kill_verified refuses the real app" kill_verified 101 "$R2"
 : >"$CALLS"
 refuses "start refuses while the real Tadpole app runs" bash -c '. "$1"; cmd_start --go --root "$2"' _ "$HERE/scripts/gui-update-run.sh" "$R2"
 check "start opened nothing while the real app ran" bash -c '! grep -q "^open " "$1"' _ "$CALLS"
+printf '  303 /usr/bin/python3 -I -B serve %s/feed\n  304 /usr/bin/sandbox-exec -f %s/state/daemon.sb %s/bin/tadpoled\n  505 /opt/homebrew/bin/python3 -I -B /x/lib-gui-update-run.py watch --exe %s --info x\n' "$R2" "$R2" "$R2" "$EXE" >"$T/ps-table"
+[ -z "$(real_app_pids "$R2")" ] && ok "a scenario watcher is not taken for the real app" || bad "real_app_pids counted the watcher: $(real_app_pids "$R2")"
 printf '  202 %s\n' "$EXE" >"$T/ps-table"
 refuses "start refuses while a scratch app already runs" bash -c '. "$1"; cmd_start --go --root "$2"' _ "$HERE/scripts/gui-update-run.sh" "$R2"
 printf '  303 /usr/bin/python3 -I -B serve %s/feed\n  304 /usr/bin/sandbox-exec -f %s/state/daemon.sb %s/bin/tadpoled\n' "$R2" "$R2" "$R2" >"$T/ps-table"
