@@ -4,6 +4,10 @@
 
 Labels follow the [swarm charter](../swarm-charter.md): **[measured]** run on this host (macOS 26.6.2, Apple silicon, Apple Git 2.50.1), output pasted below; **[inferred]** reasoned from code; **[unverified]** not run.
 
+For the later Sparkle feed, Finish updating, failure-injection and rollback harness,
+see the [update rehearsal](../testing/update-rehearsal.md). The measurements below
+remain the original install/uninstall record.
+
 ## What it does
 
 One command makes a throwaway home folder under `/tmp`, runs the real `tadpole`, `tadpoled` and shim in it with a clean environment (`env -i`, system folders only on `PATH`), and prints a table of PASS, FAIL and SKIP steps. The real `~/.tadpole`, `~/Library`, shell files, Git config and launch agents are never read or written. The script refuses to run as root, off macOS, when its scratch folder is inside a Git work tree, or when the home it was about to use is not inside its own scratch folder.
