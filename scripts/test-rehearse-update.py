@@ -285,6 +285,34 @@ class HarnessTests(unittest.TestCase):
             with self.assertRaises((AssertionError, FileNotFoundError)):
                 fixture.verify_programs(root / "NEW.app")
 
+    def test_launcher_ignores_pythonoptimize_and_keeps_safety_assertions(self):
+        import os
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            result_file = root / "probe.json"
+            driver = Path(__file__).with_name("lib-update-rehearsal.py").resolve()
+            probe = root / "probe.py"
+            probe.write_text("import sys; sys.dont_write_bytecode=True\nimport importlib.util,json,pathlib,subprocess\ns=importlib.util.spec_from_file_location('update'," + repr(str(driver)) + ")\nm=importlib.util.module_from_spec(s);s.loader.exec_module(m)\nr={'optimize':sys.flags.optimize,'no_bytecode':sys.flags.dont_write_bytecode,'managed_refused':False,'step_refused':False}\ntry: m.require_managed([],pathlib.Path('/scratch/worktree'))\nexcept AssertionError: r['managed_refused']=True\ntry: m.assert_failed_step(subprocess.CompletedProcess([],0,b'{\"steps\":[]}'),'binaries')\nexcept AssertionError: r['step_refused']=True\npathlib.Path(" + repr(str(result_file)) + ").write_text(json.dumps(r))\n")
+            fake = root / "python3"
+            fake.write_text("#!" + sys.executable + "\nimport subprocess,sys\noptions=[]\nfor arg in sys.argv[1:]:\n if arg not in ('-I','-B'): break\n options.append(arg)\nraise SystemExit(subprocess.run([sys.executable,*options," + repr(str(probe)) + "]).returncode)\n")
+            fake.chmod(0o700)
+            env = dict(os.environ, PATH=str(root) + ":" + os.environ["PATH"], PYTHONOPTIMIZE="1")
+            result = subprocess.run(["/bin/bash", str(Path(__file__).with_name("rehearse-update.sh")), "--scratch-root", str(root)], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(json.loads(result_file.read_text()), {"optimize": 0, "no_bytecode": 1, "managed_refused": True, "step_refused": True})
+
+    def test_direct_optimized_driver_refuses_before_any_program_runs(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp).resolve()
+            (root / ".tadpole-scratch").touch()
+            summary = root / "summary.json"
+            result = subprocess.run([sys.executable, "-I", "-B", "-O", str(Path(__file__).with_name("lib-update-rehearsal.py")), "--root", str(root), "--repo", str(Path(__file__).resolve().parent.parent), "--sparkle-bin", str(root / "missing"), "--source-ref", "nonexistent-optimization-probe", "--json", str(summary)], capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            report = json.loads(summary.read_text())
+            self.assertIn("optimized Python", report["scenarios"][0]["detail"])
+            self.assertEqual(report["exit_code"], 2)
+            self.assertFalse((root / "t").exists())
+
     def test_empty_arguments_reach_python_under_macos_bash_32(self):
         import os
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:

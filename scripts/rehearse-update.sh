@@ -58,6 +58,6 @@ PYTHON="$(command -v python3)" || { echo 'python3 required' >&2; exit 2; }
 SPARKLE="$(sparkle_bin_dir "$HERE")"
 printf 'Scratch: %s\n' "$ROOT"
 # The Python driver owns and reaps its processes; shell cleanup owns the marked root.
-PYTHONDONTWRITEBYTECODE=1 "$PYTHON" "$HERE/scripts/lib-update-rehearsal.py" --root "$ROOT" --repo "$HERE" --sparkle-bin "$SPARKLE" ${ARGS[@]+"${ARGS[@]}"} &
+"$PYTHON" -I -B "$HERE/scripts/lib-update-rehearsal.py" --root "$ROOT" --repo "$HERE" --sparkle-bin "$SPARKLE" ${ARGS[@]+"${ARGS[@]}"} &
 CHILD=$!
 wait "$CHILD"

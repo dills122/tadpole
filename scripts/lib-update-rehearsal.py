@@ -562,6 +562,8 @@ def main():
     def scrub(error):
         return str(error).replace(str(root), "<scratch>").replace(pwd.getpwuid(os.getuid()).pw_dir, "<account-home>")
     try:
+        if sys.flags.optimize:
+            raise ValueError("optimized Python disables rehearsal safety assertions; run without -O/-OO")
         if not safe_summary:
             raise ValueError("--json must be inside a temporary directory")
         invalid = next((name for name in args.scenario if name not in names), None)

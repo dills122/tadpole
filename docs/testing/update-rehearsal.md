@@ -43,7 +43,10 @@ preserve the summary after cleanup; paths outside temporary directories are
 refused. Exit 0 means no FAIL, 1 means at least one FAIL, 2 means an argument or
 prerequisite or safety refusal. JSON records the selected scenario subset and
 final exit code; source-ref and prerequisite failures also write JSON.
-INT, TERM and HUP stop/reap the driver before cleanup. **A SKIP is incomplete coverage, never a release pass.**
+INT, TERM and HUP stop/reap the driver before cleanup. The launcher uses
+`python -I -B`: caller `PYTHONOPTIMIZE`/Python configuration cannot disable the
+checks. A direct optimized (`-O`/`-OO`) driver invocation refuses before executing
+programs, with exit 2 and prerequisite JSON. **A SKIP is incomplete coverage, never a release pass.**
 
 ## The route and its seams
 
@@ -287,6 +290,17 @@ unchanged. Its SIGKILL hit the eighth real commit and rerun restored the exact
 scratch profile bytes. All 29 self-tests and hygiene checks passed again after
 the fixture correction. This is full-run evidence plus a targeted correction,
 not a claim that a second complete matrix was run.
+
+
+[measured, optimization review correction, 2026-12-11 Toronto] Two new tests
+first reproduced caller `PYTHONOPTIMIZE=1` disabling the managed/failed-step
+assertions and direct `-O` reaching source lookup. With isolated `-I -B` launching
+and explicit optimized-driver refusal, all **31 self-tests** pass. A real
+`helper-checksum` rehearsal with caller `PYTHONOPTIMIZE=1` finished **6 PASS,
+0 FAIL, 4 SKIP**, exit 0; all five hard-canary comparisons were unchanged and
+the scratch root was removed. The checksum fault hit, the exact `binaries` step
+refused it, and clean rerun recovered. This targeted validation does not replace
+the recorded full-matrix and corrected case-8 evidence above.
 
 The earlier [install rehearsal](../usability/install-rehearsal.md) remains the
 record for install/uninstall; its measurements are not replaced by this update
