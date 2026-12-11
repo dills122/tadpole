@@ -1201,6 +1201,8 @@ fn run_post_checkout(
         commit: &commit,
         git_program: Path::new("/usr/bin/git"),
         git_config: &opts.git_config,
+        // Every case runs `worktree add` from the repository top.
+        prefix: std::ffi::OsStr::new(""),
         extra_env: &[],
         cancel: None,
     })

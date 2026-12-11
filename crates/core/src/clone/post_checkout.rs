@@ -103,6 +103,10 @@ pub struct HookRun<'a> {
     pub git_program: &'a Path,
     /// The caller's `-c name=value` options, passed on as Git does.
     pub git_config: &'a [OsString],
+    /// `GIT_PREFIX`: the directory the command was given in, below the top of
+    /// its worktree, with a trailing slash, as `git rev-parse --show-prefix`
+    /// prints it there; empty at the top [measured, #630].
+    pub prefix: &'a OsStr,
     /// Variables set for the hook on top of the caller's environment (the
     /// recursion marker).
     pub extra_env: &'a [(OsString, OsString)],
@@ -134,9 +138,10 @@ impl HookStatus {
 /// Working directory the worktree; arguments `<null id> <commit> 1`; standard
 /// input closed; standard output sent to standard error, standard error
 /// inherited; the caller's environment without `GIT_DIR`, `GIT_WORK_TREE` and
-/// `GIT_INDEX_FILE`, plus `GIT_EXEC_PATH`, an empty `GIT_PREFIX`, Git's exec
-/// directory first on `PATH`, and the `-c` options as `GIT_CONFIG_PARAMETERS`
-/// [measured, design section 3].
+/// `GIT_INDEX_FILE`, plus `GIT_EXEC_PATH`, `GIT_PREFIX` ([`HookRun::prefix`]),
+/// Git's exec directory first on `PATH`, and the `-c` options as
+/// `GIT_CONFIG_PARAMETERS` [measured, design section 3; `GIT_PREFIX` from a
+/// subdirectory, #630].
 pub fn run(r: &HookRun<'_>) -> io::Result<HookStatus> {
     let exec_path = exec_path(r.git_program)?;
     let mut cmd = Command::new(r.hook);
@@ -146,7 +151,7 @@ pub fn run(r: &HookRun<'_>) -> io::Result<HookStatus> {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env("GIT_EXEC_PATH", &exec_path)
-        .env("GIT_PREFIX", "")
+        .env("GIT_PREFIX", r.prefix)
         .stdin(Stdio::null())
         .stdout(Stdio::from(io::stderr().as_fd().try_clone_to_owned()?));
     let mut path = exec_path.into_vec();
