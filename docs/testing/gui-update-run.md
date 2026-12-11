@@ -52,12 +52,16 @@ project's own [bundle script](../../scripts/make-app-bundle.sh), then changed
   subsystem, show-window channel, login-item label) do not depend on it.
   Its log lines therefore carry the real subsystem name, so `log show` filters
   by the scratch path instead.
-- `LSEnvironment` sets `CFFIXED_USER_HOME`, `HOME`, `TADPOLE_SOCKET` and
-  `TMPDIR` to the scratch root. Foundation ignores `HOME`, but honours
-  `CFFIXED_USER_HOME` for the home folder, the single-instance lock and caches
-  [measured 2026-12-11, a command-line probe]. LaunchServices applies
-  `LSEnvironment` to every launch it makes, including Sparkle's relaunch of NEW
-  [unverified until `start`; the probe below checks it first].
+- `LSEnvironment` names `CFFIXED_USER_HOME`, `HOME`, `TADPOLE_SOCKET` and
+  `TMPDIR`. Foundation ignores `HOME`, but honours `CFFIXED_USER_HOME` for the
+  home folder, the single-instance lock and caches [measured 2026-12-11, a
+  command-line probe]. LaunchServices applies `CFFIXED_USER_HOME` and
+  `TADPOLE_SOCKET`, but keeps its own `HOME` and `TMPDIR`; Foundation then
+  reports the home through the `/tmp` alias of `/private/tmp` [measured at the
+  GUI run, probe app]. It also applies them to Sparkle's relaunch of NEW: the
+  relaunched app's lock was in the scratch home [measured, S1]. The app's
+  temporary files (setup's stderr file, deleted after each run) therefore go to
+  the account's temporary folder.
 - `SUFeedURL` in the Info.plist is `https://127.0.0.1:9/appcast.xml`: the app
   only builds its updater for an `https` address
   (`UpdateConfiguration.isUsable`), and that one can never answer. The real
@@ -214,7 +218,11 @@ The operator's `scenario S4 begin` turns busy on.
 1. **Tadpole > About Tadpole**, **Check now**, **Install Update**. Wait until
    Sparkle shows **Install and Relaunch**; do not click it yet. Click **Close** on
    the About sheet (the About sheet cannot show while the setup sheet is open).
-2. **File > Set Up Tadpole…**, **Continue** on each screen, **Set Up**. It stays on "working".
+2. Close the popover (Esc) and click the Tadpole window's title bar, so the menu
+   bar reads **Tadpole File Edit…**; another app in front shows its own menus.
+   Then **File > Set Up Tadpole…**, **Continue** on each screen, **Set Up**. It
+   stays on "working". **Do not click Install and Relaunch before this**: an early
+   click installs the update at once (that is S1, not S4).
 3. Click **Install and Relaunch** in Sparkle's window.
    Expected: Tadpole does **not** quit. The setup screen shows "An update is
    waiting. It installs when Tadpole has finished and you have closed this
@@ -263,4 +271,35 @@ not deleted.
 
 [measured, 2026-12-11 Toronto] `prepare` and `teardown` were run headless on the
 build Mac; see the PR for the output. No window was opened and no app was
-started. The GUI scenarios have not been run yet.
+started.
+
+[measured, 2026-12-11 Toronto, owner's Mac, scratch build of `origin/main`
+`3d744cc5`] The GUI run. `prepare` took 74 s (app build 27 s, offline daemon
+build 41 s). The owner did the clicks; the operator ran the commands.
+
+| Scenario | Result | Evidence |
+| --- | --- | --- |
+| S5 quit, nothing open | PASS | Quit at once, no alert or beep; process gone. |
+| S2 popover Quit, About sheet open | PASS | Sheet closed, quit in about 2 s; process gone. |
+| S1 Install and Relaunch, About sheet open (#647) | PASS | Back as `9.0.0-guirun.2`, owner: about 3 s; timeline: old process gone and new one up within one 0.5 s sample; screenshot of About on NEW. |
+| S3 Command-Q and popover Quit while setup is busy | PASS | Alert in front with the plain sentence, both times (full-screen screenshot); same process; window list: a 260×266 window at the modal-panel level above the main window. |
+| S4 update waits for a busy setup | NOT RUN | Owner's choice. One attempt was aborted: Install and Relaunch was clicked before the setup started and installed at once. |
+
+The owner canary was unchanged at every check (prepare, before and after each
+scenario, reset, teardown). Teardown left nothing: processes, LaunchServices,
+preferences, caches, launchd jobs, login agents.
+
+Lessons from the run, fixed in the harness:
+
+- The first `start` was refused by its own gate (nothing opened): it compared
+  the probe's home as text, and Foundation used the `/tmp` alias. It now
+  compares resolved folders.
+- A Shift-Command-4 window capture shows only the clicked window; the alert is
+  a separate window. Ask for full-screen captures (Shift-Command-3).
+- With a downloaded update waiting, Sparkle's scratch installer jobs are alive.
+  `reset` and `teardown` now remove those two jobs **before** quitting the app,
+  so Sparkle cannot install and relaunch on its exit.
+
+Still unverified on a real Mac: S4 (an update held by a running setup and then
+installed by itself), the refused-update-quit retry, and the alert with no
+window open.

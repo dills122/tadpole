@@ -173,11 +173,18 @@ scratch_labels() { # stdin: `launchctl list`; prints Sparkle's installer labels 
     awk -v a="$SCRATCH_ID-sparkle-updater" -v b="$SCRATCH_ID-sparkle-progress" '$3 == a || $3 == b { print $3 }'
 }
 
-clean_account_leftovers() {
-    local label id p
+drop_installer_jobs() {
+    # Sparkle's installer for the scratch id. Measured at the GUI run: with a downloaded update waiting, these jobs
+    # are alive, and quitting the app first lets Sparkle install, and maybe relaunch, on its exit. Drop them first.
+    local label
     for label in $("$LAUNCHCTL_BIN" list 2>/dev/null | scratch_labels); do
         "$LAUNCHCTL_BIN" remove "$label" || warn "could not remove launchd job $label"
     done
+}
+
+clean_account_leftovers() {
+    local id p
+    drop_installer_jobs
     for id in "$SCRATCH_ID" "$PROBE_ID"; do
         # A domain that does not exist is the normal case; anything left is listed again below.
         if ! "$DEFAULTS_BIN" delete "$id" >/dev/null 2>&1; then :; fi
@@ -265,7 +272,7 @@ S3  Quit while a setup is running (WorkGuard busy). The operator has run 'busy o
   4. Click the desktop so Finder is in front. Click the Tadpole menu bar icon, then "Quit Tadpole".
   Expected: the same alert comes to the FRONT, over Finder. Click OK. Tadpole still runs.
   FAIL: no alert; an alert hidden behind a window; different words; Tadpole quits.
-  Please take a screenshot of each alert (Shift-Command-4, Space, click). After the answers, the operator's
+  Please take a full-screen screenshot of each alert (Shift-Command-3). After the answers, the operator's
   'scenario S3 end' lets the setup finish: click "Done" on its result.
 EOF
     ;;
@@ -274,7 +281,9 @@ S4  Install and Relaunch while a setup is running. The operator has run 'busy on
   0. No setup screen may be open (S3's result closed with "Done").
   1. Menu bar: Tadpole > "About Tadpole". Click "Check now", then "Install Update". Wait until Sparkle's
      window shows "Install and Relaunch", but do NOT click it yet. Click "Close" on the About sheet.
-  2. Menu bar: File > "Set Up Tadpole…". "Continue" on each screen, then "Set Up". It stays on "working".
+  2. Close the popover (Esc), click the Tadpole window's title bar (menu bar reads "Tadpole File Edit"), then
+     File > "Set Up Tadpole…". "Continue" on each screen, then "Set Up". It stays on "working".
+     Do NOT click "Install and Relaunch" before this: an early click installs at once (that is S1, not S4).
   3. Now click "Install and Relaunch" in Sparkle's window.
   Expected: Tadpole does NOT quit. The setup screen shows:
      "$HELD_LINE"
@@ -282,7 +291,7 @@ S4  Install and Relaunch while a setup is running. The operator has run 'busy on
   5. Click "Done".
   Expected: within about 5 seconds Tadpole quits and comes back by itself as $NEW_VERSION. You did not quit it.
   FAIL: Tadpole quits while setup is working; no "An update is waiting" line; nothing happens 30 s after Done;
-        Force Quit needed. Please take a screenshot of step 3.
+        Force Quit needed. Please take a full-screen screenshot (Shift-Command-3) of step 3.
 EOF
     ;;
     S5) cat <<EOF
@@ -632,6 +641,7 @@ wait_installer_gone() {
 cmd_reset() {
     local root
     root="$(resolve_root "${1:-}")" || exit 2
+    drop_installer_jobs
     quit_scratch_apps "$root"
     wait_installer_gone
     rm -f "$root/state/hold"
@@ -650,6 +660,7 @@ teardown_root() { # teardown_root <root>: returns 1 if anything is left or the c
     if [ -z "$evid" ] || [ ! -d "$evid" ]; then evid="$(safe_tmp_dir tp-gui-evidence "$TMP_PARENT")" || die "cannot make an evidence folder"; fi
     rm -f "$root/state/hold"
     for f in "$root"/state/watch-*.pid; do [ -f "$f" ] && stop_pidfile "$f" "$root"; done
+    drop_installer_jobs
     quit_scratch_apps "$root"
     for pid in $(ps_table | awk -v exe="$root/probe/GuirunProbe.app/" '{ p = $1; sub(/^[ ]*[0-9]+[ ]+/, ""); if (index($0, exe) == 1) print p }'); do kill_verified "$pid" "$root"; done
     stop_pidfile "$root/state/server.pid" "$root"
