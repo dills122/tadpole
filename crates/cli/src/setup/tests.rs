@@ -5093,3 +5093,30 @@ fn rollback_timeout_keeps_the_new_programs_and_live_state() {
     assert_eq!(bytes(&tad.join("bin/tadpole")), current);
     assert!(!kept_at_rollback(&s).exists());
 }
+
+#[test]
+fn rollback_stop_error_refuses_without_replacing_anything() {
+    let s = scratch();
+    let host = Fake::good();
+    put_state(&s);
+    run_as(&s, &host, "1.2.3", Flags::default(), yes());
+    new_build(&s, "v2");
+    run_as(&s, &host, "1.3.0", Flags::default(), yes());
+    let installed = s.home.path().join(".tadpole/bin/tadpole");
+    let current = bytes(&installed);
+    let registry = state_dir_of(&s).join("registry.db");
+    std::fs::write(&registry, b"newer live state").unwrap();
+    // Both a bootout error and the real adapter's internal stop timeout return Err here.
+    host.stop_fails.set(true);
+    let out = roll_back(&s, &host, true);
+    assert_eq!(out.code, exit::REFUSED, "{}", out.text);
+    assert_eq!(out.json["outcome"], "refused");
+    assert!(
+        out.text.contains("Nothing has been replaced"),
+        "{}",
+        out.text
+    );
+    assert_eq!(bytes(&installed), current);
+    assert_eq!(bytes(&registry), b"newer live state");
+    assert!(!kept_at_rollback(&s).exists());
+}

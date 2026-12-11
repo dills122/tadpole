@@ -59,7 +59,11 @@ impl RealServices<'_> {
             .ok_or("HOME is not set; cannot check the stopped service.")?;
         let start = std::time::Instant::now();
         super::stopped::wait(
-            || super::stopped::probe(&socket, pid, super::stopped::holders),
+            || {
+                super::stopped::probe(&socket, pid, |socket| {
+                    super::stopped::holders(socket, start + super::stopped::LIMIT)
+                })
+            },
             || start.elapsed(),
             std::thread::sleep,
         )

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const LIMIT: Duration = Duration::from_secs(10);
+pub(super) const LIMIT: Duration = Duration::from_secs(10);
 const INTERVAL: Duration = Duration::from_millis(100);
 
 pub(super) fn wait(
@@ -93,9 +93,27 @@ fn connect(socket: &Path) -> io::Result<()> {
     }
 }
 
+fn wait_for_holders(
+    budget: Duration,
+    mut finished: impl FnMut() -> io::Result<bool>,
+    mut elapsed: impl FnMut() -> Duration,
+    mut sleep: impl FnMut(Duration),
+) -> Result<(), String> {
+    loop {
+        if finished().map_err(|e| format!("Could not check who holds the socket: {e}"))? {
+            return Ok(());
+        }
+        let remaining = budget.saturating_sub(elapsed());
+        if remaining.is_zero() {
+            return Err("The socket holder check did not finish within the shutdown wait.".into());
+        }
+        sleep(Duration::from_millis(10).min(remaining));
+    }
+}
+
 /// Read only the holders of this exact Unix socket; never inspect repository files.
 /// Exit 1 with no output means lsof found no holder; all other failures are unknown.
-pub(super) fn holders(socket: &Path) -> Result<String, String> {
+pub(super) fn holders(socket: &Path, deadline: Instant) -> Result<String, String> {
     let mut child = Command::new("/usr/sbin/lsof")
         .args(["-nP", "-a", "-U", "-Fpc", "--"])
         .arg(socket)
@@ -105,21 +123,15 @@ pub(super) fn holders(socket: &Path) -> Result<String, String> {
         .spawn()
         .map_err(|e| format!("Could not check who holds the socket: {e}"))?;
     let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if start.elapsed() < Duration::from_secs(1) => {
-                std::thread::sleep(Duration::from_millis(10))
-            }
-            result => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(match result {
-                    Err(e) => format!("Could not check who holds the socket: {e}"),
-                    _ => "The socket holder check took longer than one second.".into(),
-                });
-            }
-        }
+    if let Err(why) = wait_for_holders(
+        deadline.saturating_duration_since(start),
+        || child.try_wait().map(|status| status.is_some()),
+        || start.elapsed(),
+        std::thread::sleep,
+    ) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(why);
     }
     let out = child
         .wait_with_output()
@@ -272,6 +284,31 @@ mod tests {
     }
 
     #[test]
+    fn holder_lookup_uses_the_remaining_shutdown_budget() {
+        let elapsed = Cell::new(Duration::ZERO);
+        wait_for_holders(
+            Duration::from_secs(10),
+            || Ok(elapsed.get() >= Duration::from_secs(2)),
+            || elapsed.get(),
+            |d| elapsed.set(elapsed.get() + d),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn holder_lookup_refuses_a_hang_at_the_remaining_deadline() {
+        let elapsed = Cell::new(Duration::ZERO);
+        let result = wait_for_holders(
+            Duration::from_millis(250),
+            || Ok(false),
+            || elapsed.get(),
+            |d| elapsed.set(elapsed.get() + d),
+        );
+        assert!(result.is_err());
+        assert_eq!(elapsed.get(), Duration::from_millis(250));
+    }
+
+    #[test]
     fn refused_socket_with_no_process_is_removed_and_a_rerun_succeeds() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("s");
@@ -390,14 +427,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("s");
         let listener = UnixListener::bind(&socket).unwrap();
-        let who = holders(&socket).unwrap();
+        let who = holders(&socket, Instant::now() + LIMIT).unwrap();
         assert!(
             who.contains(&format!("process {}", std::process::id())),
             "{who}"
         );
-        assert!(probe(&socket, None, holders).is_err());
+        assert!(probe(&socket, None, |socket| holders(
+            socket,
+            Instant::now() + LIMIT
+        ))
+        .is_err());
         drop(listener);
-        probe(&socket, None, holders).unwrap();
+        probe(&socket, None, |socket| {
+            holders(socket, Instant::now() + LIMIT)
+        })
+        .unwrap();
         assert!(!socket.exists());
     }
 }
@@ -439,7 +483,11 @@ mod launchd_tests {
         );
         let time = Cell::new(Duration::ZERO);
         wait(
-            || probe(&socket, None, holders),
+            || {
+                probe(&socket, None, |socket| {
+                    holders(socket, Instant::now() + LIMIT)
+                })
+            },
             || time.get(),
             |d| {
                 assert!(socket.exists(), "never unlink a live listener");
@@ -459,7 +507,10 @@ mod launchd_tests {
             socket.exists(),
             "stop must defer cleanup to the holder-checked barrier"
         );
-        probe(&socket, None, holders).unwrap();
+        probe(&socket, None, |socket| {
+            holders(socket, Instant::now() + LIMIT)
+        })
+        .unwrap();
         assert!(!socket.exists());
     }
 }

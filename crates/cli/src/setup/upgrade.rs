@@ -921,7 +921,7 @@ pub fn rollback(
     }
     if ctx.services.answers() {
         if let Err(e) = ctx.services.stop_service() {
-            return Ok(fail(format!("Could not stop the service: {e}"), false));
+            return Ok(refused(format!("Could not stop the service: {e}\nNothing has been replaced. Run `tadpole service status`, then try rollback again.")));
         }
     }
     if let Err(why) = ctx.services.wait_stopped() {
