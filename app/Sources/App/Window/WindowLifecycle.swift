@@ -35,6 +35,8 @@ public final class WindowLifecycle {
     private let visibilityChanged: @MainActor (Bool) -> Void
     private var requested = false
     private var open: Set<ObjectIdentifier> = []
+    /// The last value given to `visibilityChanged`; nil before the first.
+    private var reportedVisible: Bool?
 
     public init(
         activation: ActivationControlling, launchGrace: Duration = .seconds(2),
@@ -62,6 +64,9 @@ public final class WindowLifecycle {
         activation.setRegular()
         if delay > .zero { try? await Task.sleep(for: delay) }
         open()
+        // Fails open: a window may be showing now even if AppKit never tells this object (a reopened window that does
+        // not become key). Its reads must not stay paused; the next close of a counted window pauses them again.
+        report(visible: true)
         activation.activate()
     }
 
@@ -72,7 +77,7 @@ public final class WindowLifecycle {
         if !requested && now() - startedAt < launchGrace { return false }
         if open.insert(ObjectIdentifier(window)).inserted {
             activation.setRegular()
-            if open.count == 1 { visibilityChanged(true) }
+            report(visible: true)
         }
         return true
     }
@@ -82,9 +87,15 @@ public final class WindowLifecycle {
     public func windowClosed(_ window: NSWindow) {
         guard open.remove(ObjectIdentifier(window)) != nil else { return }
         if open.isEmpty {
-            visibilityChanged(false)
+            report(visible: false)
             activation.setAccessory()
         }
+    }
+
+    private func report(visible: Bool) {
+        guard reportedVisible != visible else { return }
+        reportedVisible = visible
+        visibilityChanged(visible)
     }
 }
 

@@ -24,23 +24,38 @@ struct WindowObserver: NSViewRepresentable {
             observers.forEach(NotificationCenter.default.removeObserver)
             observers = []
             guard let window, let lifecycle else { return }
-            guard lifecycle.windowAppeared(window) else {
+            // Listen before deciding, also to a window closed just below: AppKit can put this same window back later
+            // (a Finder, Spotlight, Dock or `open -a` reopen) with no new `viewDidMoveToWindow`, and only these
+            // notifications then tell the lifecycle it is open (FIX-WINDOW-REOPEN).
+            observe(window, lifecycle)
+            if !lifecycle.windowAppeared(window) {
                 // Not asked for and the app only just launched: close it without a Dock icon.
                 Task { @MainActor in window.close() }
-                return
             }
-            observers.append(NotificationCenter.default.addObserver(
+        }
+
+        private func observe(_ window: NSWindow, _ lifecycle: WindowLifecycle) {
+            let center = NotificationCenter.default
+            observers.append(center.addObserver(
                 forName: NSWindow.willCloseNotification, object: window, queue: .main
             ) { _ in
                 MainActor.assumeIsolated { lifecycle.windowClosed(window) }
             })
-            // If SwiftUI reuses this window and view for a second open, no new
-            // `viewDidMoveToWindow` comes; becoming key registers it again (a no-op when it is
-            // already registered), so the Dock icon follows every open and close. [unverified]
-            observers.append(NotificationCenter.default.addObserver(
+            // A reused window registers again when it becomes key (a no-op when it is already registered), so the Dock
+            // icon and the window's reads follow every open and close. [unverified on a real Mac]
+            observers.append(center.addObserver(
                 forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main
             ) { _ in
                 MainActor.assumeIsolated { _ = lifecycle.windowAppeared(window) }
+            })
+            // A window put back on screen without becoming key (activation refused) is seen only through its occlusion
+            // state. [unverified on a real Mac]
+            observers.append(center.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    if window.occlusionState.contains(.visible) { _ = lifecycle.windowAppeared(window) }
+                }
             })
         }
     }
