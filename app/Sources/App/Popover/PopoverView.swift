@@ -94,6 +94,10 @@ public struct MenuBarContentView: View {
         }
         .padding(UISpacing.popoverInset)
         .frame(width: Self.width)
+        // The height is the content's own under the budget above, whatever the host proposes. The
+        // menu bar panel takes its minimum size from a zero-height proposal; without this the
+        // budgeted column answered 0 there and the popover opened as a blank 32 pt panel.
+        .fixedSize(horizontal: false, vertical: true)
         .background(PopoverScreenReader { presentationScreenHeight = $0 })
         .onChange(of: model.actionError) { _, error in
             if error == nil { showsActionErrorDetails = false }
