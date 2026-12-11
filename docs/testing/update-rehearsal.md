@@ -202,7 +202,8 @@ signature verification, enclosure transport and build ordering use Sparkle's
 own tools; the actual installer, application quit acknowledgement and relaunch
 are not run. The #647 GUI relaunch case remains SKIP. A release gate still needs
 a disposable-account GUI run showing the real app can quit, relaunch NEW, and
-finish setup, including the real busy WorkGuard refusal.
+finish setup, including the real busy WorkGuard refusal. The scratch GUI
+runbook for the quit and relaunch part is [gui-update-run.md](gui-update-run.md).
 
 **Real launchd remains SKIP** (#307/#429). The labels/domain are hard-coded:
 a scratch HOME is still the same login launchd domain. A real rehearsal needs
