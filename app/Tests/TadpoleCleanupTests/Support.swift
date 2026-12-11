@@ -72,3 +72,23 @@ final class FakePerformer: CleanupPerformer, @unchecked Sendable {
         idleDaysValue = days
     }
 }
+
+/// `n` selectable candidates made from the golden ones, each with its own id (`wt_0`, ...), branch, path and activity date.
+func candidates(count n: Int) throws -> CandidatesResult {
+    try golden("cleanup.candidates") { r in
+        let base = r["candidates"] as! [[String: Any]]
+        r["candidates"] = (0..<n).map { i -> [String: Any] in
+            var c = base[i % base.count]
+            var w = c["worktree"] as! [String: Any]
+            w["id"] = "wt_\(i)"
+            w["branch"] = "feature/b-\(i)"
+            w["path"] = "/Users/dev/code/acme-worktrees/wt-\(i)"
+            var a = w["activity"] as! [String: Any]
+            a["last_observed"] = String(format: "2026-%02d-%02dT09:%02d:00Z", 1 + i % 11, 1 + i % 27, i % 60)
+            w["activity"] = a
+            c["worktree"] = w
+            c["selectable"] = true
+            return c
+        }
+    }
+}

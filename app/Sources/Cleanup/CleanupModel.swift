@@ -315,7 +315,7 @@ public final class CleanupModel {
     public func toggle(_ id: String) {
         guard phase == .list, !isFromLastTime, isSelectable(id) else { return }
         if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
-        rebuild()
+        selectionChanged()
     }
 
     /// Selects every selectable row of one group. An explicit button, never automatic.
@@ -324,13 +324,13 @@ public final class CleanupModel {
         for c in candidates?.candidates ?? [] where c.selectable && c.worktree.cleanup.group == g {
             selection.insert(c.worktree.id)
         }
-        rebuild()
+        selectionChanged()
     }
 
     public func clearSelection() {
         guard phase == .list else { return }
         selection = []
-        rebuild()
+        selectionChanged()
     }
 
     /// Asks the daemon for a dry run of the selection. Deletes nothing.
@@ -393,6 +393,11 @@ public final class CleanupModel {
 
     private func isSelectable(_ id: String) -> Bool {
         candidates?.candidates.contains { $0.worktree.id == id && $0.selectable } ?? false
+    }
+
+    /// A checkbox changes the count and the review button only: the rows read the selection themselves (issue #680).
+    private func selectionChanged() {
+        presentation = presentation.with(selection: selection)
     }
 
     private func rebuild() {

@@ -14,13 +14,13 @@ final class PresentationTests: XCTestCase {
 
     func testNothingIsSelectedByDefault() throws {
         let p = CleanupPresentation.make(try golden("cleanup.candidates"), selection: [])
-        XCTAssertTrue(p.groups.flatMap(\.rows).allSatisfy { !$0.isSelected })
+        XCTAssertTrue(p.groups.flatMap(\.rows).allSatisfy { !$0.isSelected(in: []) })
         XCTAssertEqual(p.selectionText, "Nothing selected")
     }
 
     func testSelectedRowsAndCountAreShown() throws {
         let p = CleanupPresentation.make(try golden("cleanup.candidates"), selection: ["wt_feat01"])
-        XCTAssertEqual(p.groups[0].rows[0].isSelected, true)
+        XCTAssertEqual(p.groups[0].rows[0].isSelected(in: ["wt_feat01"]), true)
         XCTAssertEqual(p.selectionText, "1 selected")
         XCTAssertTrue(p.canReview)
     }

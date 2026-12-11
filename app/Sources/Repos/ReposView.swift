@@ -157,34 +157,41 @@ public struct ReposListView: View {
                     message: "Enroll a repository to start managing its worktrees.",
                     actionTitle: onEnroll == nil ? nil : "Enroll Repository…", action: onEnroll)
             } else {
-                ForEach(presentation.groups) { group in VolumeGroupView(group: group, onSelect: onSelect, onRowAction: onRowAction) }
+                // Lazy: only the cards on screen are built and laid out, so a sidebar slide does not re-wrap every card
+                // on each frame (issue #680). Volume groups keep a section's gap between them.
+                LazyVStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                    ForEach(presentation.groups) { group in
+                        Section {
+                            ForEach(group.rows) { row in RepoRowView(row: row, onSelect: onSelect, onRowAction: onRowAction) }
+                        } header: {
+                            VolumeGroupHeading(group: group)
+                                .padding(.top, group.id == presentation.groups.first?.id ? 0 : UISpacing.betweenSections - UISpacing.betweenRows)
+                        }
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-struct VolumeGroupView: View {
+/// A volume's heading over its repository cards: the disk, its free space and any note.
+struct VolumeGroupHeading: View {
     let group: ReposPresentation.VolumeGroup
-    let onSelect: ((String) -> Void)?
-    let onRowAction: ((RepoActionKind, String) -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-            HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
-                Image(systemName: group.online ? "externaldrive" : "externaldrive.badge.xmark")
-                    .foregroundStyle(UITextColor.hint)
-                    .frame(width: UIShape.iconColumn)
-                    .accessibilityHidden(true)
-                Text(group.title).font(UIType.font(.body).weight(.semibold)).uiPathLine()
-                Text(group.freeSpace).font(UIType.font(.callout)).foregroundStyle(UITextColor.content).fixedSize()
-                if let note = group.note { UIToneLabel(note, symbol: "exclamationmark.triangle", tone: .caution).fixedSize() }
-                if group.hasAttention { NeedsAttentionLabel() }
-                Spacer(minLength: 0)
-            }
-            .accessibilityElement(children: .combine)
-            ForEach(group.rows) { row in RepoRowView(row: row, onSelect: onSelect, onRowAction: onRowAction) }
+        HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+            Image(systemName: group.online ? "externaldrive" : "externaldrive.badge.xmark")
+                .foregroundStyle(UITextColor.hint)
+                .frame(width: UIShape.iconColumn)
+                .accessibilityHidden(true)
+            Text(group.title).font(UIType.font(.body).weight(.semibold)).uiPathLine()
+            Text(group.freeSpace).font(UIType.font(.callout)).foregroundStyle(UITextColor.content).fixedSize()
+            if let note = group.note { UIToneLabel(note, symbol: "exclamationmark.triangle", tone: .caution).fixedSize() }
+            if group.hasAttention { NeedsAttentionLabel() }
+            Spacer(minLength: 0)
         }
+        .accessibilityElement(children: .combine)
     }
 }
 

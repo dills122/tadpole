@@ -58,7 +58,9 @@ public struct CleanupPresentation: Equatable, Sendable {
         public let reclaimText: String
         public var detailsText: String { "Evidence: \(reasonsText). Removing it should free \(reclaimText)." }
         public let selectable: Bool
-        public let isSelected: Bool
+        /// Whether the checkbox is on. Read from the selection, not kept in the row, so a checkbox changes one row
+        /// and never rebuilds the others (issue #680). A row that cannot be selected is never checked.
+        public func isSelected(in selection: Set<String>) -> Bool { selectable && selection.contains(id) }
         /// Set when the service does not allow selecting this worktree: a short reason in plain words.
         public let selectionNote: String?
         /// What VoiceOver adds to a dimmed checkbox, so it says why it cannot be selected. Nil when it can be.
@@ -136,9 +138,20 @@ public struct CleanupPresentation: Equatable, Sendable {
             ? "Nothing is ready to remove or needs review. \(hidden) current worktree\(hidden == 1 ? " is" : "s are") hidden."
             : "No cleanup candidates"
         return CleanupPresentation(
-            groups: groups, totalText: total,
-            selectionText: selection.isEmpty ? "Nothing selected" : "\(selection.count) selected",
+            groups: groups, totalText: total, selectionText: selectionText(selection),
             canReview: !selection.isEmpty, emptyText: empty, hiddenCurrentCount: hidden)
+    }
+
+    static func selectionText(_ selection: Set<String>) -> String {
+        selection.isEmpty ? "Nothing selected" : "\(selection.count) selected"
+    }
+
+    /// The same rows with a new selection: only the count and the review button change. A checkbox uses this
+    /// instead of `make`, so one click does not word every row again (issue #680).
+    public func with(selection: Set<String>) -> CleanupPresentation {
+        CleanupPresentation(
+            groups: groups, totalText: totalText, selectionText: Self.selectionText(selection),
+            canReview: !selection.isEmpty, emptyText: emptyText, hiddenCurrentCount: hiddenCurrentCount)
     }
 
     /// Orders one group. A missing key (unknown size, unknown date) goes last whichever way the column runs, and
@@ -197,7 +210,6 @@ public struct CleanupPresentation: Equatable, Sendable {
             reasonsText: w.cleanup.reasons.map { reasonLabel($0, mergeTarget: w.merge.target) }.joined(separator: ", "),
             reclaimText: PlainWords.isUnmeasured(s) ? (measuring && s.unmeasurable.files == 0 ? PlainWords.measuringWords : "unknown") : "about \(ByteFormat.string(s.estimatedReclaimableBytes)) (estimate)",
             selectable: c.selectable && !selectionOff,
-            isSelected: c.selectable && !selectionOff && selection.contains(w.id),
             selectionNote: c.selectable ? nil : blockedReason(w))
     }
 
