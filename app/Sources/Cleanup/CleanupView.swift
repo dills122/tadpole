@@ -82,8 +82,13 @@ enum CleanupToolbarMetrics {
 /// Selecting and previewing delete nothing; the button only opens the review (docs/design/app-ui.md 4.6.5).
 public struct CleanupToolbarItems: View {
     let model: CleanupModel
+    /// "Review removal…". The window passes its own request, which is refused while another sheet is up (#670).
+    let review: @MainActor () async -> Void
 
-    public init(model: CleanupModel) { self.model = model }
+    public init(model: CleanupModel, review: (@MainActor () async -> Void)? = nil) {
+        self.model = model
+        self.review = review ?? { await model.review() }
+    }
 
     public var body: some View {
         let p = model.presentation
@@ -94,7 +99,7 @@ public struct CleanupToolbarItems: View {
                 .fixedSize()
             Button("Clear") { model.clearSelection() }
                 .disabled(!p.canReview || model.phase != .list)
-            Button("Review removal…") { Task { await model.review() } }
+            Button("Review removal…") { Task { await review() } }
                 .buttonStyle(.borderedProminent)
                 .disabled(!p.canReview || model.phase != .list)
                 .help("Check what would be removed. Nothing is deleted until you confirm.")

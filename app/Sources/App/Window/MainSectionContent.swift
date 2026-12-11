@@ -102,7 +102,7 @@ struct MainSectionContent: View {
         }
         // The app is newer than the programs it set up (item #348): the banner shows until the update is finished.
         if model.setup.updatePending {
-            FinishUpdatingBanner(model: model.setup)
+            FinishUpdatingBanner(model: model.setup, open: { model.openFinishGuide() })
         }
     }
 
@@ -158,14 +158,15 @@ struct MainSectionContent: View {
         case .launcherCoverage:
             VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
                 // Set Up and Undo per program (launcher setup slice 2), above the read-only coverage it changes.
-                LaunchersSectionView(model: model.launchers)
+                // Its Set Up and Undo open a sheet: off while any sheet is up (#670). Its rows call their own model.
+                LaunchersSectionView(model: model.launchers).disabled(!model.mayOpen(.launchers))
                 LauncherCoverageView(explanation: model.coverage, showsHeading: false)
             }
         case .settings:
             if let settings = model.workspace.settings {
                 SettingsScreen(
                     model: settings, onResume: { id in Task { await model.requestRepoAction(.resume, repoId: id) } },
-                    onAbout: { model.about.open() })
+                    onAbout: { model.openAbout() })
             } else {
                 CenteredLoading("Loading settings")
             }

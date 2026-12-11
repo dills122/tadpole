@@ -10,6 +10,23 @@ import TadpoleSetup
 import TadpoleSpace
 import TadpoleWorktrees
 
+/// The sheets the main window shows. One at a time (#670, #676): see `AppModel.mayOpen(_:)`.
+public enum WindowSheet: String, CaseIterable, Sendable {
+    /// Enroll, pause, resume and remove from Tadpole.
+    case repoDialog
+    /// The normal or force remove-worktree dialog.
+    case removal
+    /// The cleanup preview, review, removal or result.
+    case cleanup
+    /// The first-run setup.
+    case setup
+    /// The Launchers section's Set Up or Undo.
+    case launchers
+    case about
+    /// The update guide.
+    case finishUpdating
+}
+
 /// Connection state for the UI. Holds no business rules: it mirrors the client and the
 /// daemon's own status.
 @MainActor
@@ -227,6 +244,7 @@ public final class AppModel {
     /// A repository row's menu: opens the review dialog. Sends nothing. An id the list does
     /// not hold opens nothing.
     public func requestRepoAction(_ kind: RepoActionKind, repoId: String) async {
+        guard mayOpen(.repoDialog) else { return }
         guard let row = repos.presentation.groups.flatMap(\.rows).first(where: { $0.id == repoId }) else { return }
         let action: RepoAction
         switch kind {
@@ -237,8 +255,9 @@ public final class AppModel {
         await repoDialog.open(action)
     }
 
-    /// "Enroll a repository…": opens the path step. Sends nothing.
+    /// "Enroll a repository…": opens the path step. Sends nothing. Refused while any sheet is up (#670, #676).
     public func startEnroll() {
+        guard mayOpen(.repoDialog) else { return }
         repoDialog.startEnroll()
     }
 
@@ -252,10 +271,40 @@ public final class AppModel {
     /// The update guide is up.
     public var windowFinishGuideOpen: Bool { setup.finishGuideOpen }
 
-    /// "Finish Updating…" from the banner or from About: shows the guide.
+    /// "Finish Updating…" from the banner or from About: shows the guide. From About it is a handover: About closes
+    /// first. Refused while any other sheet is up.
     public func openFinishGuide() {
+        guard mayOpen(.finishUpdating) else { return }
         about.close()
         setup.openFinishGuide()
+    }
+
+    /// "Set Up Tadpole…": the first-run screens again.
+    public func openSetup() {
+        guard mayOpen(.setup) else { return }
+        setup.open()
+    }
+
+    /// "About Tadpole", from the app menu or Settings.
+    public func openAbout() {
+        guard mayOpen(.about) else { return }
+        about.open()
+    }
+
+    /// The cleanup toolbar's "Review removal…": a dry run of the selection. Deletes nothing.
+    public func requestCleanupReview() async {
+        guard mayOpen(.cleanup), let cleanup = workspace.cleanup else { return }
+        await cleanup.review()
+    }
+
+    /// The setup screen offers itself once per launch, and waits while another sheet is up: it is offered when that
+    /// sheet closes instead of hiding behind it or replacing it.
+    public var setupLaunchOfferDue: Bool { setup.launchOfferDue && mayOpen(.setup) }
+
+    /// Takes the launch offer: true when the setup sheet opened.
+    public func takeSetupLaunchOffer() -> Bool {
+        guard mayOpen(.setup) else { return false }
+        return setup.takeLaunchOffer()
     }
 
     /// Another dialog is up, so the setup sheet must wait (sheets are never stacked).
@@ -263,20 +312,44 @@ public final class AppModel {
     /// The Launchers section's Set Up or Undo sheet is up.
     public var windowLaunchersOpen: Bool { launchers.isOpen }
     /// Any sheet at all is up: the menu items that open a sheet wait (sheets are never stacked).
-    public var anySheetOpen: Bool {
-        anotherDialogOpen || setup.isOpen || about.isOpen || setup.finishGuideOpen || launchers.isOpen
+    public var anySheetOpen: Bool { !openSheets.isEmpty }
+
+    /// The sheets whose models say they are up, in a fixed order. At most one, except for a moment inside a handover.
+    public var openSheets: [WindowSheet] {
+        WindowSheet.allCases.filter { sheet in
+            switch sheet {
+            case .repoDialog: repoDialog.isOpen
+            case .removal: removeFlow.isOpen
+            case .cleanup: cleanupSheetOpen
+            case .setup: setup.isOpen
+            case .launchers: launchers.isOpen
+            case .about: about.isOpen
+            case .finishUpdating: setup.finishGuideOpen
+            }
+        }
+    }
+
+    /// Whether a request to show `sheet` is taken now (#670, #676): only while no sheet is up, so a sheet is never
+    /// hidden, replaced or stacked and its work is never cut off. The one handover kept on purpose: About's Finish
+    /// Updating closes About, then shows the guide. Every button, menu item, shortcut and automatic offer that opens a
+    /// sheet asks this; the requests below refuse on their own too, so a key equivalent that slips through does nothing.
+    public func mayOpen(_ sheet: WindowSheet) -> Bool {
+        let up = openSheets
+        return up.isEmpty || (sheet == .finishUpdating && up == [.about])
     }
     /// The cleanup preview, review, removal or result is up as a sheet over the cleanup page.
     public var cleanupSheetOpen: Bool { workspace.cleanup.map { $0.phase != .list } ?? false }
 
     /// A worktree row's remove button: asks the daemon for a dry run only.
     public func requestRemoveWorktree(worktreeId: String) async {
+        guard mayOpen(.removal) else { return }
         await removeFlow.openNormal(worktreeId: worktreeId)
     }
 
     /// A worktree row's force remove button: a dry run only. Nothing is deleted before the
     /// exact path is typed and confirmed in the force dialog.
     public func requestForceRemove(worktreeId: String) async {
+        guard mayOpen(.removal) else { return }
         await removeFlow.openForce(worktreeId: worktreeId)
     }
 

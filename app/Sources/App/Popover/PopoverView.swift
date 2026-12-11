@@ -141,6 +141,8 @@ public struct MenuBarContentView: View {
                         Text("Enroll a repository to start managing its worktrees.").popoverSentence()
                             .multilineTextAlignment(.center)
                         Button("Enroll Repository…") { model.startEnroll(); openInWindow(.overview) }
+                            // Off while a sheet is up in the window: one sheet at a time (#670).
+                            .disabled(!model.mayOpen(.repoDialog))
                             .padding(.top, UISpacing.scale[0])
                     }
                 }

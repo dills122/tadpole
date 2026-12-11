@@ -41,7 +41,8 @@ public struct MainWindowView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if model.section == .cleanup, let cleanup = model.workspace.cleanup {
-                    CleanupToolbarItems(model: cleanup)
+                    CleanupToolbarItems(model: cleanup, review: { await model.requestCleanupReview() })
+                        .disabled(!model.mayOpen(.cleanup))
                 }
                 Button { Task { await model.refreshAll() } } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
@@ -52,7 +53,7 @@ public struct MainWindowView: View {
                     Label("Enroll Repository…", systemImage: "plus")
                 }
                 .help("Enroll Repository…")
-                .disabled(model.repoDialog.isOpen || model.cleanupSheetOpen)
+                .disabled(!model.mayOpen(.repoDialog))
             }
         }
         // The dialogs are sheets (item UI-7, docs/design/app-ui.md 4.6.6): each view is its own sheet, with a
