@@ -243,5 +243,25 @@ refuses "S1 end refuses more answers than questions" bash -c '. "$1"; scenario_e
 [ "$(wc -l <"$EV3/results.tsv" | tr -d ' ')" = "$lines_before" ] && ok "a wrong answer count records nothing" || bad "a wrong answer count was recorded"
 refuses "S4 begin refuses while an earlier setup is still held" bash -c '. "$1"; scenario_begin "$2" S4' _ "$HERE/scripts/gui-update-run.sh" "$R3"
 
+# Measured at the GUI run: with a downloaded update waiting, Sparkle's installer jobs are alive; quitting the app
+# first lets Sparkle install (and maybe relaunch) on exit. teardown and reset must drop those jobs first.
+R4="$(make_root)" || exit 2
+mkdir -p "$T/ev4"; printf '%s\n' "$T/ev4" >"$R4/state/evidence"
+printf 'PID\tStatus\tLabel\n75968\t0\tio.github.dills122.tadpole.guirun-sparkle-updater\n' >"$T/launchctl-list"
+: >"$CALLS"; : >"$T/ps-table"
+order_check() { # order_check <command>: quit_scratch_apps must run after the installer job was removed
+    bash -c '. "$1"; calls="$2"; out="$3"; quit_scratch_apps() { grep -q "^launchctl remove io.github.dills122.tadpole.guirun-sparkle-updater$" "$calls" && echo ordered >>"$out"; }; wait_installer_gone() { :; }; '"$1" \
+        _ "$HERE/scripts/gui-update-run.sh" "$CALLS" "$T/order.out"
+}
+: >"$T/order.out"
+order_check 'teardown_root "'"$R4"'" >/dev/null 2>&1'
+check "teardown drops Sparkle's scratch installer jobs before quitting the app" grep -q ordered "$T/order.out"
+: >"$CALLS"; : >"$T/order.out"
+R5="$(make_root)" || exit 2
+mkdir -p "$R5/pristine/old/Tadpole.app/Contents"; : >"$R5/pristine/old/Tadpole.app/Contents/Info.plist"
+order_check 'cmd_reset "'"$R5"'" >/dev/null 2>&1'
+check "reset drops Sparkle's scratch installer jobs before quitting the app" grep -q ordered "$T/order.out"
+: >"$T/launchctl-list"
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
