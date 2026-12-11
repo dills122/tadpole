@@ -14,7 +14,8 @@ public struct SpaceView: View {
             isFromLastTime: model.isFromLastTime,
             onScan: { id in Task { await model.scan(worktreeId: id) } },
             onScanAll: { Task { await model.scanAll() } },
-            onStop: { model.stopScans() })
+            onStop: { model.stopScans() },
+            onRetry: { Task { await model.refresh() } })
     }
 }
 
@@ -36,13 +37,15 @@ public struct SpaceContentView: View {
     let onScan: (String) -> Void
     let onScanAll: () -> Void
     let onStop: () -> Void
+    /// The failed first load's button: reads the list again (issue #669).
+    let onRetry: (() -> Void)?
     @State private var showsNotice = false
     @State private var expanded: Set<String> = []
 
     public init(
         presentation: SpacePresentation, hasLoaded: Bool = true, loadError: String? = nil, loadErrorDetails: String? = nil, isFromLastTime: Bool = false,
         onScan: @escaping (String) -> Void = { _ in }, onScanAll: @escaping () -> Void = {},
-        onStop: @escaping () -> Void = {}
+        onStop: @escaping () -> Void = {}, onRetry: (() -> Void)? = nil
     ) {
         self.presentation = presentation
         self.hasLoaded = hasLoaded
@@ -52,23 +55,49 @@ public struct SpaceContentView: View {
         self.onScan = onScan
         self.onScanAll = onScanAll
         self.onStop = onStop
+        self.onRetry = onRetry
     }
+
+    /// What the body shows. A failed first load is `failed`, never `loading`: nothing is loading then, and the next
+    /// try waits for Retry or a change from the service (issue #669, as the worktrees table does).
+    enum Content: Equatable {
+        case loading
+        case failed(String)
+        case empty
+        case rows
+    }
+
+    static func content(hasLoaded: Bool, loadError: String?, isEmpty: Bool) -> Content {
+        if !hasLoaded { return loadError.map { .failed($0) } ?? .loading }
+        return isEmpty ? .empty : .rows
+    }
+
+    /// The "Could not refresh" banner is for a list already on screen; a failed first load says it itself.
+    static func showsRefreshBanner(hasLoaded: Bool, loadError: String?) -> Bool { hasLoaded && loadError != nil }
+
+    static func failedMessage(_ reason: String) -> String { "Could not load the worktrees: \(reason)" }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: UISpacing.betweenSections) {
-            if let loadError {
+            if let loadError, Self.showsRefreshBanner(hasLoaded: hasLoaded, loadError: loadError) {
                 RefreshFailedBanner(loadError, details: loadErrorDetails)
             }
             if isFromLastTime, loadError == nil {
                 InlineBanner(tone: .neutral, message: "This is the list from the last time you looked. Refreshing…")
             }
             toolbarRow
-            if !hasLoaded {
+            switch Self.content(hasLoaded: hasLoaded, loadError: loadError, isEmpty: presentation.sections.isEmpty) {
+            case .loading:
                 CenteredLoading("Loading worktrees")
-            } else if presentation.sections.isEmpty {
+            case .failed(let reason):
+                InlineBanner(
+                    tone: .caution, message: Self.failedMessage(reason), details: loadErrorDetails,
+                    actionTitle: onRetry == nil ? nil : "Retry", action: onRetry)
+            case .empty:
                 EmptyStateView(symbol: "tray", title: "No worktrees", message: "This repository has no worktrees yet.")
-            } else {
-                VStack(alignment: .leading, spacing: 0) {
+            case .rows:
+                // Lazy: only the rows on screen are built and laid out (issue #680).
+                LazyVStack(alignment: .leading, spacing: 0) {
                     header
                     Divider()
                     ForEach(presentation.sections) { section in

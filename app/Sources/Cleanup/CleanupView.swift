@@ -36,6 +36,7 @@ public struct CleanupView: View {
                 if model.hasLoaded {
                     CleanupListView(
                         presentation: readyOnly ? model.presentation.readyOnly : model.presentation,
+                        selection: model.selection,
                         showCurrent: model.showCurrent, idleDays: model.idleDays, idleError: model.idleError, sort: model.sort,
                         onSort: { model.sortBy($0) },
                         onToggle: { model.toggle($0) }, onSelectGroup: { model.selectGroup($0) },
@@ -106,6 +107,8 @@ public struct CleanupToolbarItems: View {
 /// The pure list, so a render test needs no model or daemon.
 public struct CleanupListView: View {
     let presentation: CleanupPresentation
+    /// The checked rows. Each row reads its checkbox from here, so a click changes one row (issue #680).
+    let selection: Set<String>
     let showCurrent: Bool
     let idleDays: Int?
     let idleError: String?
@@ -119,7 +122,7 @@ public struct CleanupListView: View {
     let now: Date
 
     public init(
-        presentation: CleanupPresentation, showCurrent: Bool = false, idleDays: Int? = nil, idleError: String? = nil, sort: CleanupSort = CleanupSort(),
+        presentation: CleanupPresentation, selection: Set<String> = [], showCurrent: Bool = false, idleDays: Int? = nil, idleError: String? = nil, sort: CleanupSort = CleanupSort(),
         onSort: @escaping (CleanupColumn) -> Void = { _ in },
         onToggle: @escaping (String) -> Void = { _ in }, onSelectGroup: @escaping (CleanupGroup) -> Void = { _ in },
         onShowCurrent: @escaping (Bool) -> Void = { _ in }, onIdleDays: @escaping (Int) -> Void = { _ in },
@@ -127,6 +130,7 @@ public struct CleanupListView: View {
     ) {
         self.now = now
         self.presentation = presentation
+        self.selection = selection
         self.showCurrent = showCurrent
         self.idleDays = idleDays
         self.idleError = idleError
@@ -148,22 +152,35 @@ public struct CleanupListView: View {
             } else {
                 Text(presentation.totalText).font(UIType.font(.body)).uiWrapping().frame(maxWidth: .infinity, alignment: .leading)
                 CleanupHeaderRow(sort: sort, onSort: onSort)
-                ForEach(presentation.groups) { g in
-                    VStack(alignment: .leading, spacing: UISpacing.betweenRows) {
-                        HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
-                            UISectionHeading(g.title)
-                            if g.group == .readyToRemove, g.rows.contains(where: \.selectable) {
-                                Button("Select all ready") { onSelectGroup(.readyToRemove) }
-                                    .buttonStyle(.bordered).controlSize(.small)
+                // Lazy: only the rows on screen are built and laid out, so a long list does not re-wrap every row on
+                // each frame of a sidebar slide (issue #680). Groups keep a section's gap between them.
+                LazyVStack(alignment: .leading, spacing: UISpacing.betweenRows) {
+                    ForEach(presentation.groups) { g in
+                        Section {
+                            ForEach(g.rows) { row in
+                                CleanupRowView(row: row, isSelected: row.isSelected(in: selection), now: now, onToggle: onToggle)
+                                    .equatable()
                             }
+                        } header: {
+                            groupHeading(g)
+                                .padding(.top, g.id == presentation.groups.first?.id ? 0 : UISpacing.betweenSections - UISpacing.betweenRows)
                         }
-                        ForEach(g.rows) { CleanupRowView(row: $0, now: now, onToggle: onToggle) }
                     }
                 }
             }
             Text(CleanupPresentation.estimateNotice).uiExplanation()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func groupHeading(_ g: CleanupPresentation.Group) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: UISpacing.betweenRows) {
+            UISectionHeading(g.title)
+            if g.group == .readyToRemove, g.rows.contains(where: \.selectable) {
+                Button("Select all ready") { onSelectGroup(.readyToRemove) }
+                    .buttonStyle(.bordered).controlSize(.small)
+            }
+        }
     }
 
     /// Show current, and this repository's idle days. Both are views of the list: neither deletes anything.
@@ -203,19 +220,111 @@ enum CleanupColumns {
     static var fixedWidth: CGFloat { check + branch + size + lastActive + state + gap * 5 }
 }
 
+/// Places the six columns of the header and of every row: checkbox, Worktree, Branch, Size, Last active, State, in that
+/// order. Wide, they are one line with fixed widths and the Worktree column takes what is left. When that would leave the
+/// Worktree column under `identityMinimum` (issue #665: an 860 pt window with the widest sidebar left the folder and
+/// path 17 pt), Branch, Size and Last active move to a second line under the folder, and the folder and path get the
+/// width between the checkbox and State. The header and the rows use the same rule at the same width, so they line up.
+struct CleanupColumnsLayout: Layout {
+    /// The narrowest the folder and path get before the row goes to two lines.
+    static let identityMinimum: CGFloat = 180
+    /// Between the two lines of a narrow row.
+    static let lineGap: CGFloat = UISpacing.scale[0]
+
+    static func isCompact(width: CGFloat) -> Bool { width - CleanupColumns.fixedWidth < identityMinimum }
+
+    /// Where each column goes: its x, its width and its line (0 or 1). Pure, so the rule is tested.
+    struct Slot: Equatable {
+        let x: CGFloat
+        let width: CGFloat
+        let line: Int
+    }
+
+    static func slots(width: CGFloat) -> [Slot] {
+        let c = CleanupColumns.self
+        if isCompact(width: width) {
+            let lead = c.check + c.gap
+            let identity = max(0, width - c.check - c.state - c.gap * 2)
+            return [
+                Slot(x: 0, width: c.check, line: 0),
+                Slot(x: lead, width: identity, line: 0),
+                Slot(x: lead, width: c.branch, line: 1),
+                Slot(x: lead + c.branch + c.gap, width: c.size, line: 1),
+                Slot(x: lead + c.branch + c.size + c.gap * 2, width: c.lastActive, line: 1),
+                Slot(x: max(lead, width - c.state), width: c.state, line: 0),
+            ]
+        }
+        let widths = [c.check, width - c.fixedWidth, c.branch, c.size, c.lastActive, c.state]
+        var x: CGFloat = 0
+        return widths.map { w in
+            defer { x += w + c.gap }
+            return Slot(x: x, width: w, line: 0)
+        }
+    }
+
+    /// A finite proposal is the list's width; with none, the row is as wide as one line with the folder at its own width.
+    private func width(_ proposal: ProposedViewSize, _ subviews: Subviews) -> CGFloat {
+        if let w = proposal.width, w.isFinite { return w }
+        let identity = subviews.count > 1 ? subviews[1].sizeThatFits(.unspecified).width : 0
+        return CleanupColumns.fixedWidth + max(identity, Self.identityMinimum)
+    }
+
+    private func lineHeights(_ slots: [Slot], _ subviews: Subviews) -> [CGFloat] {
+        var heights: [CGFloat] = [0, 0]
+        for (slot, view) in zip(slots, subviews) {
+            heights[slot.line] = max(heights[slot.line], view.sizeThatFits(ProposedViewSize(width: slot.width, height: nil)).height)
+        }
+        return heights
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let w = width(proposal, subviews)
+        let slots = Self.slots(width: w)
+        let h = lineHeights(slots, subviews)
+        let twoLines = slots.contains { $0.line == 1 }
+        return CGSize(width: w, height: twoLines ? h[0] + Self.lineGap + h[1] : h[0])
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let slots = Self.slots(width: bounds.width)
+        let h = lineHeights(slots, subviews)
+        for (slot, view) in zip(slots, subviews) {
+            let y = slot.line == 0 ? 0 : h[0] + Self.lineGap
+            view.place(
+                at: CGPoint(x: bounds.minX + slot.x, y: bounds.minY + y), anchor: .topLeading,
+                proposal: ProposedViewSize(width: slot.width, height: nil))
+        }
+    }
+}
+
+/// The bounds of the Worktree and State columns of the header and of each row, by "header.identity" or
+/// "<row id>.state". Layout tests read it (issue #665); nothing in the app does. An anchor, not a geometry reader.
+struct CleanupColumnFramesKey: PreferenceKey {
+    static let defaultValue: [String: Anchor<CGRect>] = [:]
+    static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+private extension View {
+    func reportColumn(_ key: String) -> some View {
+        anchorPreference(key: CleanupColumnFramesKey.self, value: .bounds) { [key: $0] }
+    }
+}
+
 /// The header: the columns, each a button that orders the rows of every group by it.
 struct CleanupHeaderRow: View {
     let sort: CleanupSort
     let onSort: (CleanupColumn) -> Void
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: CleanupColumns.gap) {
+        CleanupColumnsLayout {
             Color.clear.frame(width: CleanupColumns.check, height: 1)
-            header("Worktree", .worktree).frame(maxWidth: .infinity, alignment: .leading)
-            header("Branch", .branch).frame(width: CleanupColumns.branch, alignment: .leading)
+            header("Worktree", .worktree).frame(maxWidth: .infinity, alignment: .leading).reportColumn("header.identity")
+            header("Branch", .branch).frame(width: CleanupColumns.branch, alignment: .leading).reportColumn("header.branch")
             header("Size", .size).frame(width: CleanupColumns.size, alignment: .trailing)
             header("Last active", .lastActive).frame(width: CleanupColumns.lastActive, alignment: .leading)
-            header("State", .state).frame(width: CleanupColumns.state, alignment: .leading)
+            header("State", .state).frame(width: CleanupColumns.state, alignment: .leading).reportColumn("header.state")
         }
         .font(UIType.font(.subheadline).weight(.medium))
         .foregroundStyle(UITextColor.hint)
@@ -241,11 +350,18 @@ struct CleanupHeaderRow: View {
 
 /// One worktree: a checkbox, the folder (bold) with its path, one plain line saying why, then its branch, size,
 /// last active and state. A worktree that cannot be selected says why in words. The raw evidence is under Details.
-struct CleanupRowView: View {
+struct CleanupRowView: View, Equatable {
     let row: CleanupPresentation.Row
+    var isSelected = false
     var now = Date()
     let onToggle: (String) -> Void
     @State private var showsDetails = false
+
+    /// The callback is the same for every row and every update, so a row whose words, checkbox and clock are unchanged
+    /// is not drawn again (issue #680: a click changes one row, not all of them).
+    nonisolated static func == (a: CleanupRowView, b: CleanupRowView) -> Bool {
+        a.row == b.row && a.isSelected == b.isSelected && a.now == b.now
+    }
 
     /// One line. A worktree that cannot be selected shows its reason beside an orange hand (the facts are under Details);
     /// every other row shows why it is a candidate.
@@ -278,6 +394,9 @@ struct CleanupRowView: View {
                 if showsDetails {
                     if row.selectionNote != nil { Text(row.why).uiExplanation() }
                     Text(row.detailsText).uiExplanation().textSelection(.enabled)
+                    // The whole path, wrapped and selectable: the column cuts it to one line (issue #665).
+                    Text(row.path).font(UIType.font(.path)).foregroundStyle(UITextColor.content).uiWrapping()
+                        .textSelection(.enabled)
                 }
             }
             .padding(.leading, CleanupColumns.check + CleanupColumns.gap)
@@ -287,8 +406,8 @@ struct CleanupRowView: View {
     }
 
     private var columns: some View {
-        HStack(alignment: .top, spacing: CleanupColumns.gap) {
-            Toggle("", isOn: Binding(get: { row.isSelected }, set: { _ in onToggle(row.id) }))
+        CleanupColumnsLayout {
+            Toggle("", isOn: Binding(get: { isSelected }, set: { _ in onToggle(row.id) }))
                 .labelsHidden().disabled(!row.selectable)
                 .accessibilityLabel("Select \(row.folder)")
                 .accessibilityHint(row.checkboxHint ?? "")
@@ -300,8 +419,10 @@ struct CleanupRowView: View {
                 Text(row.path).font(UIType.font(.path)).foregroundStyle(UITextColor.content).uiPathTail().help(row.path)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .reportColumn("\(row.id).identity")
             Text(row.branchText).font(UIType.font(.body)).uiPathTail()
                 .frame(width: CleanupColumns.branch, alignment: .leading).help(row.branchText)
+                .reportColumn("\(row.id).branch")
             Text(row.sizeText).font(UIType.font(.body)).uiNumeric()
                 .foregroundStyle(row.sizeBytes == nil ? UITextColor.content : HierarchicalShapeStyle.primary)
                 .frame(width: CleanupColumns.size, alignment: .trailing).help(row.sizeHelp)
@@ -311,6 +432,7 @@ struct CleanupRowView: View {
                 .foregroundStyle(last.text == "Unknown" ? UITextColor.content : HierarchicalShapeStyle.primary)
                 .frame(width: CleanupColumns.lastActive, alignment: .leading).help(last.help)
             StatusView(row.state).help(row.state.help ?? "").frame(width: CleanupColumns.state, alignment: .leading)
+                .reportColumn("\(row.id).state")
         }
     }
 }
