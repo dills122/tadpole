@@ -151,12 +151,107 @@ mutate "build job reads the update key" release.yml '/^  build:/,/^  sign:/ s/( 
 mutate "the update key is echoed" release.yml 's/^(          with_key\(\) \{)/          echo "$SPARKLE_ED25519_PRIVATE_KEY"\n\1/' "update key is used in a way other than"
 mutate "the update key is mapped into a second step" release.yml 's/^(      - name: Keep the signed appcast until)/      - run: echo ${{ secrets.SPARKLE_ED25519_PRIVATE_KEY }}\n\1/' "update key may be mapped into one step only"
 mutate "xtrace on" release.yml 's/^(          set -eu)$/\1x/' "command tracing"
-mutate "appcast pushes with git" appcast.yml 's#gh api#git push origin site; gh api#' "must not push with git"
+mutate "appcast pushes with git" appcast.yml 's#scripts/appcast-ci.sh fetch#git push origin site; scripts/appcast-ci.sh fetch#' "must not push with git"
 mutate "appcast runs on push" appcast.yml 's/^on:/on:\n  push:/' "published event only"
 mutate "appcast job loses the SHA256SUMS check" appcast.yml 's/SHA256SUMS/SUMS/g' "re-check the published image against SHA256SUMS"
 mutate "appcast job stops using the script that refuses a rehearsal tag" appcast.yml 's#scripts/appcast-ci\.sh commit#scripts/publish-appcast.sh#' "must write the feed through scripts/appcast-ci.sh commit"
 mutate "the draft path commits the feed" release.yml 's#scripts/appcast-ci\.sh check --dir check --tag "\$TAG"#scripts/appcast-ci.sh check --dir check --tag "$TAG"; scripts/appcast-ci.sh commit --dir check --tag "$TAG" --repo "$GITHUB_REPOSITORY"#' "release.yml must never commit the appcast"
 mutate "appcast job gets id-token" appcast.yml 's/(    permissions:)/\1\n      id-token: write/' "must not write attestations"
+
+# Execute the actual feed-discovery step, with only GitHub and backoff replaced.
+# Catches green-on-error, no retry, stale partial downloads and selecting another tag's run.
+command -v ruby >/dev/null 2>&1 || { echo "ruby is required for the workflow-step test" >&2; exit 1; }
+STEP="$SB/feed-step.sh"
+ruby -ryaml -e 'w = YAML.load_file(ARGV[0]); s = w.fetch("jobs").fetch("appcast").fetch("steps").find { |x| x["id"] == "feed" }; File.write(ARGV[1], s.fetch("run"))' \
+    "$ROOT/.github/workflows/appcast.yml" "$STEP" || exit 1
+FAKE="$SB/fakebin"; mkdir -p "$FAKE" "$SB/home"
+cat >"$FAKE/gh" <<'GH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$CASE/gh.log"
+if [ "$1" = api ]; then
+    case "$2" in
+        *release.yml/runs\?*)
+            op=lookup
+            response='{"workflow_runs":[{"id":41,"head_branch":"v0.1.0-alpha.9","conclusion":"success","created_at":"2026-12-10T00:00:00Z"},{"id":42,"head_branch":"v0.1.0-alpha.10","conclusion":"success","created_at":"2026-12-11T00:00:00Z"}]}' ;;
+        */runs/41/artifacts\?*)
+            op=metadata
+            response='{"total_count":1,"artifacts":[{"id":71,"name":"sparkle-appcast","expired":false}]}'
+            case "$MODE" in absent) response='{"total_count":0,"artifacts":[]}' ;; empty-metadata) response='' ;; malformed-metadata) response='{"artifacts":null}' ;; expired) response='{"total_count":1,"artifacts":[{"id":71,"name":"sparkle-appcast","expired":true}]}' ;; esac ;;
+        *) echo "unexpected API: $*" >&2; exit 1 ;;
+    esac
+elif [ "$1" = run ] && [ "$2" = download ]; then
+    [ "$3" = 41 ] || { echo "wrong tag's run: $3" >&2; exit 1; }
+    op=download
+else echo "unexpected gh: $*" >&2; exit 1
+fi
+n=0; [ ! -f "$CASE/$op.count" ] || n="$(cat "$CASE/$op.count")"
+n=$((n + 1)); echo "$n" >"$CASE/$op.count"
+if [ "$op" = "$FAIL_OP" ] && { [ "$RECOVER" = no ] || { [ "$RECOVER" = yes ] && [ "$n" -lt 3 ]; }; }; then
+    if [ "$op" = download ]; then
+        while [ $# -gt 0 ]; do if [ "$1" = --dir ]; then mkdir -p "$2"; echo partial >"$2/partial"; break; fi; shift; done
+    fi
+    printf '%s\n' "$ERROR" >&2; exit 1
+fi
+if [ "$op" = lookup ]; then
+    if [ "$MODE" != other-tag ]; then response='{"workflow_runs":[{"id":41,"head_branch":"v0.1.0-alpha.9","conclusion":"success","created_at":"2026-12-10T00:00:00Z"}]}'; fi
+    query=""
+    while [ $# -gt 0 ]; do if [ "$1" = --jq ]; then query="$2"; break; fi; shift; done
+    if [ -n "$query" ]; then printf '%s\n' "$response" | jq -r "$query"; exit 0; fi
+fi
+if [ "$op" != download ]; then printf '%s\n' "$response"; exit 0; fi
+while [ $# -gt 0 ]; do if [ "$1" = --dir ]; then dest="$2"; break; fi; shift; done
+mkdir -p "$dest"
+[ "$MODE" != empty ] || exit 0
+printf 'signed feed bytes\n' >"$dest/appcast.xml"
+[ "$MODE" != partial ] || exit 0
+printf 'signature\n' >"$dest/Tadpole-0.1.0-alpha.9.dmg.edsig"
+printf 'checksum\n' >"$dest/dmg.sha256"
+GH
+cat >"$FAKE/sleep" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >>"$CASE/sleep.log"
+SH
+chmod +x "$FAKE/gh" "$FAKE/sleep"
+feed_case() { # name, failure operation, error, recover?, mode, expected status, expected attempts
+    local name="$1" op="$2" err="$3" recover="$4" mode="$5" want="$6" attempts="$7" rc=0 n=0
+    local c="$SB/case"
+    rm -rf "$c"; mkdir -p "$c/tmp" "$c/scripts"; : >"$c/output"
+    cp "$ROOT/scripts/appcast-ci.sh" "$ROOT/scripts/lib-sparkle.sh" "$c/scripts/"
+    ( cd "$c" && env -i PATH="$FAKE:$PATH" HOME="$SB/home" TMPDIR="$c/tmp" CASE="$c" \
+        REPO=o/r TAG=v0.1.0-alpha.9 GITHUB_SHA=abcdef GITHUB_OUTPUT="$c/output" \
+        FAIL_OP="$op" ERROR="$err" RECOVER="$recover" MODE="$mode" \
+        bash -e "$STEP" ) >"$c/log" 2>&1 || rc=$?
+    [ ! -f "$c/$op.count" ] || n="$(cat "$c/$op.count")"
+    if [ "$want" = error ]; then
+        if [ "$rc" -ne 0 ] && [ ! -s "$c/output" ] && [ ! -e "$c/work/appcast.xml" ] && grep -qF "$err" "$c/log" && [ "$n" = "$attempts" ]; then ok "$name"; else bad "$name (exit $rc, attempts $n)"; cat "$c/log" >&2; fi
+    elif [ "$want" = skip ]; then
+        if [ "$rc" = 0 ] && grep -qx 'found=false' "$c/output" && [ ! -e "$c/download.count" ]; then ok "$name"; else bad "$name"; cat "$c/log" >&2; fi
+    else
+        if [ "$rc" = 0 ] && grep -qx 'found=true' "$c/output" && [ "$(cat "$c/work/appcast.xml")" = 'signed feed bytes' ] && [ ! -e "$c/work/partial" ] && [ "$n" = "$attempts" ]; then ok "$name"; else bad "$name (exit $rc, attempts $n)"; cat "$c/log" >&2; fi
+    fi
+    if [ "$attempts" -gt 1 ]; then
+        if [ "$(cat "$c/sleep.log" 2>/dev/null)" = "$(printf '1\n2')" ]; then ok "$name: bounded exponential backoff"; else bad "$name: backoff"; fi
+    fi
+    if [ -n "$(ls -A "$c/tmp")" ]; then bad "$name: scratch directory leaked"; fi
+}
+# Literal failures must remain red; only a successful artifact-list response proves absence.
+for op in lookup metadata download; do
+    for err in 'HTTP 502: Bad Gateway' 'HTTP 429: Too Many Requests' 'dial tcp: connection reset by peer'; do
+        feed_case "$op retries then reports $err" "$op" "$err" no normal error 3
+        feed_case "$op recovers from $err without partial files" "$op" "$err" yes normal success 3
+    done
+    for err in 'HTTP 404: Not Found' 'HTTP 403: Forbidden' 'no artifact matches any of the names or patterns provided'; do
+        feed_case "$op does not disguise $err as absence" "$op" "$err" no normal error 1
+    done
+done
+feed_case "confirmed absence skips without a download" metadata '' never absent skip 0
+feed_case "confirmed expired artifact skips without a download" metadata '' never expired skip 0
+feed_case "empty metadata response fails closed" metadata 'invalid artifact response' never empty-metadata error 1
+feed_case "malformed metadata response fails closed" metadata 'invalid artifact response' never malformed-metadata error 1
+feed_case "empty successful download fails closed" download 'incomplete' never empty error 1
+feed_case "partial successful download fails closed" download 'incomplete' never partial error 1
+feed_case "success picks this tag and keeps signed bytes unchanged" download '' never other-tag success 1
 
 [ "$FAILS" -eq 0 ] && { echo "all checks passed"; exit 0; }
 echo "$FAILS check(s) failed" >&2
