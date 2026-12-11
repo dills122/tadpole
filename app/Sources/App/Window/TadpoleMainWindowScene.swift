@@ -45,6 +45,12 @@ struct TadpoleCommands: Commands {
                 .keyboardShortcut(AppShortcuts.settings.key, modifiers: AppShortcuts.settings.modifiers)
                 .disabled(model.workspace.navigationLocked)
         }
+        // The app menu's Quit (Command-Q) goes through the quit guard: AppKit's own Quit is dropped without a word while a
+        // sheet is open, and the guard's refusal sentence would never show (FIX-UPDATE-RELAUNCH).
+        CommandGroup(replacing: .appTermination) {
+            Button("Quit Tadpole") { QuitRequest.shared.request() }
+                .keyboardShortcut("q", modifiers: .command)
+        }
         // The app menu's About item: the About sheet (item #348), the standard place people look for the version.
         CommandGroup(replacing: .appInfo) {
             Button(AppShortcuts.aboutTitle) { model.about.open() }

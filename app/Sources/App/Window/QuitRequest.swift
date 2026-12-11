@@ -1,0 +1,74 @@
+import AppKit
+import Foundation
+import TadpoleSettings
+
+/// The one way Tadpole quits: the popover's Quit, the app menu's Quit (Command-Q) and the quit Apple Event (Sparkle's
+/// installer after Install and Relaunch, a Terminal `tadpole setup` or `--rollback`, the Dock, logging out).
+///
+/// Why it exists (FIX-UPDATE-RELAUNCH, 2026-12-10): AppKit drops `NSApplication.terminate` WITHOUT asking the app delegate
+/// while a sheet is attached to a window [measured: a scratch build of the app and a plain AppKit program]. The About sheet
+/// is open whenever the person presses Check now, so Sparkle's quit for Install and Relaunch was dropped, its installer
+/// waited, and the app had to be force quit. So the quit guard is asked HERE, before AppKit sees the quit:
+/// - refused (work runs, or an update waits for an answer or for a result, `WorkGuard.answerQuit`): the sentence is shown
+///   and nothing is closed;
+/// - allowed: the attached sheets are ended, then the app terminates. `applicationShouldTerminate` still answers last, from
+///   the same guard, for any terminate that does not come through here.
+@MainActor
+public final class QuitRequest {
+    /// The app's own, with the real sheets, alert and terminate. Built here only; tests build their own with fakes.
+    public static let shared = QuitRequest(
+        workGuard: .shared, sheets: AppKitAttachedSheets(), notice: AlertQuitNotice.shared,
+        terminate: { NSApplication.shared.terminate(nil) })
+
+    private let workGuard: WorkGuard
+    private let sheets: AttachedSheets
+    private let notice: QuitNotice
+    private let terminate: @MainActor () -> Void
+
+    public init(workGuard: WorkGuard, sheets: AttachedSheets, notice: QuitNotice, terminate: @escaping @MainActor () -> Void) {
+        self.workGuard = workGuard
+        self.sheets = sheets
+        self.notice = notice
+        self.terminate = terminate
+    }
+
+    /// True: the quit goes ahead. False: it was refused and the person was told why.
+    @discardableResult
+    public func request() -> Bool {
+        if let sentence = workGuard.answerQuit() {
+            notice.tellStillWorking(sentence)
+            return false
+        }
+        sheets.closeAll()
+        terminate()
+        return true
+    }
+}
+
+/// The sheets attached to the app's windows. Ended before an allowed quit, because AppKit drops a quit while one is open.
+@MainActor
+public protocol AttachedSheets {
+    func closeAll()
+}
+
+/// Nothing to close (tests that do not care).
+@MainActor
+struct NoAttachedSheets: AttachedSheets {
+    func closeAll() {}
+}
+
+/// The real windows. Called only for a quit that goes ahead, just before `terminate`.
+@MainActor
+struct AppKitAttachedSheets: AttachedSheets {
+    func closeAll() {
+        // A sheet can carry a sheet of its own: end the innermost first. Bounded, so a sheet that will not end cannot
+        // keep the quit spinning; `terminate` then behaves as it did before.
+        for _ in 0..<8 {
+            let parents = NSApplication.shared.windows.filter { $0.attachedSheet != nil }
+            if parents.isEmpty { return }
+            for window in parents {
+                if let sheet = window.attachedSheet, sheet.attachedSheet == nil { window.endSheet(sheet) }
+            }
+        }
+    }
+}

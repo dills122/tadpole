@@ -25,7 +25,11 @@ enum SparkleUpdateChecker {
         // waits for an answer (#546).
         let driver = GuardedUserDriver(inner: SPUStandardUserDriver(hostBundle: bundle, delegate: nil), workGuard: workGuard)
         // Holds an update's relaunch back while a setup or a removal runs, or its outcome is on screen (audit F4, #547).
-        let delegate = RelaunchPostponer(gate: RelaunchGate(workGuard: workGuard))
+        let gate = RelaunchGate(workGuard: workGuard)
+        let delegate = RelaunchPostponer(gate: gate)
+        // Sparkle asks to hold only once. If its quit then meets new work, the quit is refused, and the gate waits again and
+        // asks Sparkle for the quit once more, so the update installs by itself (FIX-UPDATE-RELAUNCH).
+        workGuard.onUpdateQuitRefused = { [weak gate] in gate?.resumeAfterRefusedQuit() }
         let updater = SPUUpdater(hostBundle: bundle, applicationBundle: bundle, userDriver: driver, delegate: delegate)
         // Sparkle keeps the driver and the delegate weakly, so the client owns them.
         return UpdateClient(engine: updater, keepAlive: [driver, delegate])
@@ -116,7 +120,10 @@ final class GuardedUserDriver: NSObject, SPUUserDriver {
     func showDownloadDidReceiveData(ofLength length: UInt64) { inner.showDownloadDidReceiveData(ofLength: length) }
     func showDownloadDidStartExtractingUpdate() { inner.showDownloadDidStartExtractingUpdate() }
     func showExtractionReceivedProgress(_ progress: Double) { inner.showExtractionReceivedProgress(progress) }
+    /// Not terminated yet: the installer now waits for the app's quit, which Sparkle sends next. Its retry is kept so a quit
+    /// refused because work started can be asked for again once the work is done (`RelaunchGate.resumeAfterRefusedQuit`).
     func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool, retryTerminatingApplication: @escaping () -> Void) {
+        if !applicationTerminated { waiting.installerWaitsForQuit(retry: retryTerminatingApplication) }
         inner.showInstallingUpdate(withApplicationTerminated: applicationTerminated, retryTerminatingApplication: retryTerminatingApplication)
     }
     func showUpdateInstalledAndRelaunched(_ relaunched: Bool, acknowledgement: @escaping () -> Void) {
@@ -127,8 +134,9 @@ final class GuardedUserDriver: NSObject, SPUUserDriver {
 
 /// Sparkle's "may I relaunch now?" question, answered by the `RelaunchGate`: not while a setup or a removal is running, and
 /// not while its outcome sheet is open. The relaunch would replace the app bundle that the running setup program is copied
-/// from, and end the app before the person sees how the work ended. [unverified on a real Mac: that Sparkle waits for the
-/// block and then relaunches normally]
+/// from, and end the app before the person sees how the work ended. [measured 2026-12-10 on a scratch build with a local
+/// feed: with nothing held, Sparkle's quit reaches `applicationShouldTerminate` and the new version relaunches; unverified:
+/// a held block released later]
 @MainActor
 private final class RelaunchPostponer: NSObject, SPUUpdaterDelegate {
     private let gate: RelaunchGate
