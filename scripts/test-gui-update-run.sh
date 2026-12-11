@@ -172,6 +172,17 @@ check "probe was opened, the app was not" bash -c 'grep -q "^open .*Probe.app" "
 SOCK="$R2/home/Library/Application Support/Tadpole/tadpole.sock"
 printf 'CFFIXED_USER_HOME=%s/home\nHOME=%s/home\nTADPOLE_SOCKET=%s\nTMPDIR=%s/tmp/\nNSHomeDirectory=%s/home\n' "$R2" "$R2" "$SOCK" "$R2" "$R2" >"$T/probe-ok"
 check "probe_ok accepts the scratch home" probe_ok "$T/probe-ok" "$R2"
+# Measured on the owner's Mac (2026-12-11): Foundation reports the home through the /tmp alias of /private/tmp,
+# and LaunchServices keeps its own HOME and TMPDIR.
+R2ALIAS="/tmp${R2#/private/tmp}"
+printf 'CFFIXED_USER_HOME=%s/home\nHOME=/Users/someone\nTADPOLE_SOCKET=%s\nTMPDIR=/var/folders/x/T/\nNSHomeDirectory=%s/home\n' "$R2" "$SOCK" "$R2ALIAS" >"$T/probe-alias"
+check "probe_ok accepts the same home through the /tmp alias" probe_ok "$T/probe-alias" "$R2"
+printf 'CFFIXED_USER_HOME=%s/home\nTADPOLE_SOCKET=%s\nNSHomeDirectory=/Users/someone\n' "$R2" "$SOCK" >"$T/probe-wrong"
+refuses "probe_ok rejects a Foundation home outside the scratch" probe_ok "$T/probe-wrong" "$R2"
+printf 'CFFIXED_USER_HOME=%s/home\nTADPOLE_SOCKET=%s\nNSHomeDirectory=\n' "$R2" "$SOCK" >"$T/probe-empty"
+refuses "probe_ok rejects an empty Foundation home" probe_ok "$T/probe-empty" "$R2"
+check "same_dir resolves the /tmp alias" same_dir "$R2ALIAS/home" "$R2/home"
+refuses "same_dir rejects two missing folders" same_dir /nonexistent/a /nonexistent/a
 refuses "probe_ok rejects the real home" probe_ok "$T/probe-content" "$R2"
 
 # ---------- account leftovers: only scratch identifiers ----------
