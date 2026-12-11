@@ -444,9 +444,18 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
     // The repository's `post-checkout` hook is ours to run, after the worktree is
     // complete: ask Git which file it would run from this directory (nothing is
     // changed yet), and hand the request to plain Git on any doubt.
+    // The hook's `GIT_PREFIX` is read here too, for the same reason.
     let hook = match backend.resolve_post_checkout(&dir, &ctx.globals.config) {
         HookLookup::Absent => None,
-        HookLookup::Found(file) => Some(file),
+        HookLookup::Found(file) => match show_prefix(ctx, &dir) {
+            Some(prefix) => Some((file, prefix)),
+            None => {
+                rec.note(Outcome::Delegated {
+                    reason: "hooks_unresolved",
+                });
+                return None;
+            }
+        },
         HookLookup::Unknown => {
             rec.note(Outcome::Delegated {
                 reason: "hooks_unresolved",
@@ -494,8 +503,8 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
             }
             // Git runs `post-checkout` after its own lines; a failing hook keeps the
             // worktree and gives the add its status.
-            if let Some(file) = &hook {
-                let code = run_post_checkout(ctx, file, &worktree_path, commit.as_str());
+            if let Some((file, prefix)) = &hook {
+                let code = run_post_checkout(ctx, file, prefix, &worktree_path, commit.as_str());
                 if code != 0 {
                     return Some(code);
                 }
@@ -557,7 +566,13 @@ fn attempt(ctx: &Context, add: &WorktreeAdd, rec: &mut Rec) -> Option<u8> {
 
 /// Runs the hook as `git worktree add` does and returns the status the add exits
 /// with. A hook that cannot be started is Git's `error:` and 255.
-fn run_post_checkout(ctx: &Context, hook: &Path, worktree: &Path, commit: &str) -> u8 {
+fn run_post_checkout(
+    ctx: &Context,
+    hook: &Path,
+    prefix: &OsStr,
+    worktree: &Path,
+    commit: &str,
+) -> u8 {
     let marker = [
         (OsString::from(MARKER_ENV), ctx.child_marker.clone()),
         (OsString::from(LEGACY_MARKER_ENV), ctx.child_marker.clone()),
@@ -568,6 +583,7 @@ fn run_post_checkout(ctx: &Context, hook: &Path, worktree: &Path, commit: &str) 
         commit,
         git_program: &ctx.real_git,
         git_config: &ctx.globals.config,
+        prefix,
         extra_env: &marker,
         cancel: Some(&ctx.cancel),
     };
@@ -773,6 +789,18 @@ fn stdout_of(ctx: &Context, cmd: Command) -> Option<Vec<u8>> {
         (Some(0), out) => Some(out),
         _ => None,
     }
+}
+
+/// What Git puts in a hook's `GIT_PREFIX` for a command given in `dir`: the
+/// directory below the top of its worktree with a trailing slash, empty at the
+/// top or inside the Git directory [measured against `worktree add`, #630].
+/// `None` when Git cannot tell.
+fn show_prefix(ctx: &Context, dir: &Path) -> Option<OsString> {
+    let mut cmd = git_read(ctx, dir);
+    cmd.args(["rev-parse", "--show-prefix"]);
+    let out = stdout_of(ctx, cmd)?;
+    let line = out.strip_suffix(b"\n")?;
+    Some(OsStr::from_bytes(line).to_os_string())
 }
 
 /// The Git common directory and whether the repository is bare.
