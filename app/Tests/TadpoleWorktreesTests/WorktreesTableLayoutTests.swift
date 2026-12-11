@@ -65,7 +65,11 @@ final class WorktreesTableLayoutTests: XCTestCase {
         let h = host(state(try golden().map { WorktreeTableRow.make($0) }), width: 600 + 40)
         let tableView = try XCTUnwrap(all(NSTableView.self, in: h).first)
         let scroll = try XCTUnwrap(tableView.enclosingScrollView)
-        XCTAssertEqual(tableView.tableColumns.map(\.title), ["Worktree", "Size", "Last active", "State", "Coverage"],
+        XCTAssertEqual(tableView.tableColumns.map(\.title),
+                       ["Worktree", "Branch", "Size", "Last active", "State", "Coverage"],
+                       "all columns stay in the same native table")
+        XCTAssertEqual(tableView.tableColumns.filter { !$0.isHidden }.map(\.title),
+                       ["Worktree", "Size", "Last active", "State", "Coverage"],
                        "the Branch column gives way, State and Coverage stay (issue #602)")
         XCTAssertLessThanOrEqual(tableView.frame.width, scroll.contentView.bounds.width + 1,
                                  "columns \(tableView.frame.width) pt wider than the pane \(scroll.contentView.bounds.width): "

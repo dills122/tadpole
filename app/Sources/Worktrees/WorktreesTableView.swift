@@ -90,6 +90,7 @@ public struct WorktreesTable: View {
     static func failedMessage(_ reason: String) -> String { "Could not load the worktrees: \(reason)" }
 
     @FocusState private var searchFocused: Bool
+    @State private var columnCustomization = TableColumnCustomization<WorktreeTableRow>()
 
     /// The width of the inspector column. It sits beside the table, never over it (issue #480).
     static let inspectorWidth: CGFloat = 280
@@ -212,6 +213,13 @@ public struct WorktreesTable: View {
 
     private func tableContent(showsBranch: Bool) -> some View {
         let rows = table.visible
+        let columns = Binding(
+            get: {
+                var columns = columnCustomization
+                columns[visibility: "branch"] = showsBranch ? .visible : .hidden
+                return columns
+            },
+            set: { columnCustomization = $0 })
         return Group {
             if rows.isEmpty {
                 CenteredState {
@@ -221,27 +229,21 @@ public struct WorktreesTable: View {
                     }
                 }
             } else {
-                // Two tables, not one with a conditional column: `if` in a column builder needs macOS 14.4 and the app
-                // supports 14.0.
-                Group {
-                    if showsBranch {
-                        Table(rows, selection: selection, sortOrder: sortOrder) {
-                            worktreeColumn(compact: false)
-                            branchColumn
-                            sizeColumn(compact: false)
-                            lastActiveColumn(compact: false)
-                            stateColumn(compact: false)
-                            coverageColumn(compact: false)
-                        }
-                    } else {
-                        Table(rows, selection: selection, sortOrder: sortOrder) {
-                            worktreeColumn(compact: true)
-                            sizeColumn(compact: true)
-                            lastActiveColumn(compact: true)
-                            stateColumn(compact: true)
-                            coverageColumn(compact: true)
-                        }
-                    }
+                // Keep the native table alive as the inspector, sidebar or window changes its width.
+                // Column visibility is available on macOS 14.0 and preserves scroll and selection.
+                Table(rows, selection: selection, sortOrder: sortOrder, columnCustomization: columns) {
+                    worktreeColumn(compact: !showsBranch)
+                        .customizationID("worktree").disabledCustomizationBehavior([.reorder, .visibility])
+                    branchColumn
+                        .customizationID("branch").disabledCustomizationBehavior([.reorder, .visibility])
+                    sizeColumn(compact: !showsBranch)
+                        .customizationID("size").disabledCustomizationBehavior([.reorder, .visibility])
+                    lastActiveColumn(compact: !showsBranch)
+                        .customizationID("lastActive").disabledCustomizationBehavior([.reorder, .visibility])
+                    stateColumn(compact: !showsBranch)
+                        .customizationID("state").disabledCustomizationBehavior([.reorder, .visibility])
+                    coverageColumn(compact: !showsBranch)
+                        .customizationID("coverage").disabledCustomizationBehavior([.reorder, .visibility])
                 }
                 .contextMenu(forSelectionType: String.self) { ids in
                     if let id = ids.first, let row = table.rows.first(where: { $0.id == id }) {
