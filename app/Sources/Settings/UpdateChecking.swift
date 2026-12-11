@@ -1,6 +1,6 @@
 import Foundation
 
-/// The update client, as the About sheet sees it (docs/design/updates.md). The real one is Sparkle, built in ONE place
+/// The update client, as Settings' Updates section sees it (docs/design/updates.md). The real one is Sparkle, built in ONE place
 /// (`SparkleUpdateChecker` in `TadpoleApp`); this protocol does not import it, so every screen and every test works against
 /// a fake. Nothing here checks anything by itself: a check happens only when `checkNow()` is called (the person pressed
 /// "Check now") or the person turned the daily check on.
@@ -75,7 +75,7 @@ public final class UpdateClient: UpdateChecking {
     }
 }
 
-/// What About shows of the update client.
+/// What the Updates section shows of the update client.
 public struct UpdateState: Equatable, Sendable {
     public let isAvailable: Bool
     public let dailyCheckOn: Bool

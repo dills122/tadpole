@@ -3,18 +3,25 @@ import Foundation
 import TadpoleSettings
 import TadpoleSetup
 
-/// Where About gets its facts: the app's version, the version a setup recorded, and how to open an address. The default
+/// Where About and Settings' Updates section get their facts: the app's version and build, the version a setup recorded,
+/// how to open an address, and the update client. The default
 /// (`none`) knows nothing and opens nothing; `live()` is built in one place, `TadpoleMenuBarMain`, and no test builds it.
 public struct AboutSource {
     public let appVersion: String?
+    /// The build number (`CFBundleVersion`), shown beside the version in About. Nil when not packaged.
+    public let build: String?
     public let installedVersion: @MainActor () -> String?
     public let opener: LinkOpening
     /// The update client. `NoUpdateChecker` (cannot update itself) unless wired.
     public let updater: UpdateChecking
 
     @MainActor
-    public init(appVersion: String?, installedVersion: @escaping @MainActor () -> String?, opener: LinkOpening, updater: UpdateChecking = NoUpdateChecker()) {
+    public init(
+        appVersion: String?, build: String? = nil, installedVersion: @escaping @MainActor () -> String?, opener: LinkOpening,
+        updater: UpdateChecking = NoUpdateChecker()
+    ) {
         self.appVersion = appVersion
+        self.build = build
         self.installedVersion = installedVersion
         self.opener = opener
         self.updater = updater
@@ -24,16 +31,19 @@ public struct AboutSource {
     @MainActor
     public static var none: AboutSource { AboutSource(appVersion: nil, installedVersion: { nil }, opener: NoLinkOpener()) }
 
-    /// The running app. The version is the bundle's `CFBundleShortVersionString`, which `scripts/make-app-bundle.sh` takes from
-    /// `scripts/set-version.sh` (the single version source); it is nil for a build run from the command line.
+    /// The running app. The version is the bundle's `CFBundleShortVersionString` and the build its `CFBundleVersion`, which
+    /// `scripts/make-app-bundle.sh` takes from `scripts/set-version.sh` (the single version source); both are nil for a build
+    /// run from the command line.
     /// Reading the record looks at `~/.tadpole/install.json` only. Opening a link hands the address to the browser.
     /// The update client is Sparkle when the bundle is a packaged app with a real update key, else `NoUpdateChecker`; it is
     /// created but not started. NO TEST may call it.
     @MainActor
     public static func live(bundle: Bundle = .main, home: String = NSHomeDirectory()) -> AboutSource {
-        let version = bundle.bundleURL.pathExtension == "app" ? bundle.infoDictionary?["CFBundleShortVersionString"] as? String : nil
+        let packaged = bundle.bundleURL.pathExtension == "app"
+        let version = packaged ? bundle.infoDictionary?["CFBundleShortVersionString"] as? String : nil
+        let build = packaged ? bundle.infoDictionary?["CFBundleVersion"] as? String : nil
         return AboutSource(
-            appVersion: version,
+            appVersion: version, build: build,
             installedVersion: { if case .version(let v) = InstallRecord.read(home: home) { return v } else { return nil } },
             opener: WorkspaceLinkOpener(),
             updater: SparkleUpdateChecker.make(bundle: bundle) ?? NoUpdateChecker())

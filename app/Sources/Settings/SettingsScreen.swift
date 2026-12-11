@@ -8,11 +8,20 @@ public struct SettingsScreen: View {
     let onResume: (String) -> Void
     /// Opens About. Nil hides the button (previews, tests).
     let onAbout: (() -> Void)?
+    /// The Updates section (moved from About, 2026-12-11). Nil hides it (previews, tests).
+    let updates: UpdatesModel?
+    /// Help and information's facts and links. Nil hides it (previews, tests).
+    let info: AboutModel?
 
-    public init(model: SettingsModel, onResume: @escaping (String) -> Void = { _ in }, onAbout: (() -> Void)? = nil) {
+    public init(
+        model: SettingsModel, onResume: @escaping (String) -> Void = { _ in }, onAbout: (() -> Void)? = nil,
+        updates: UpdatesModel? = nil, info: AboutModel? = nil
+    ) {
         self.model = model
         self.onResume = onResume
         self.onAbout = onAbout
+        self.updates = updates
+        self.info = info
     }
 
     public var body: some View {
@@ -35,6 +44,16 @@ public struct SettingsScreen: View {
                     onMinimum: { id, g in Task { await model.setMinimum(volumeId: id, gigabytes: g) } })
             } else if model.loadError == nil {
                 LoadingRow("Loading settings")
+            }
+            // Updates and Help and information need no service: shown even while it is down and the form could not load.
+            if let updates {
+                Divider()
+                UpdatesSectionView(model: updates).frame(maxWidth: SettingsContentView.maxWidth, alignment: .leading)
+            }
+            if let info {
+                Divider()
+                HelpInfoSectionView(presentation: info.helpInfo, open: { info.openLink(id: $0) })
+                    .frame(maxWidth: SettingsContentView.maxWidth, alignment: .leading)
             }
             // About is always reachable, even while the service is down and the form could not load.
             if let onAbout {

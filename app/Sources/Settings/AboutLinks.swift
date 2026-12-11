@@ -1,6 +1,6 @@
 import Foundation
 
-/// The addresses and the credit text of the About screen, in ONE place, so the owner can fill in what is missing
+/// The addresses and the credit text of About and of Settings' Help and information, in ONE place, so the owner can fill in what is missing
 /// without reading any other file (issue #348, #297). A value that is `nil` is unset: the screen shows nothing for it,
 /// and no link is drawn for an address that is not set. Nothing private belongs here; every value is shown to everyone
 /// who opens About.
@@ -9,6 +9,9 @@ public enum AboutLinks {
     public static let repositoryURL = URL(string: "https://github.com/dills122/tadpole")!
     /// The Releases page: where "Check for updates" goes. The app itself makes no network call.
     public static let releasesURL = URL(string: repositoryURL.absoluteString + "/releases")!
+    /// The project's website (brief, 2026-12-09, appcast hosting: `https://tadpole.shrimpworks.dev`, the site that also serves the
+    /// update list). About's second link (owner, 2026-12-11).
+    public static let websiteURL = URL(string: "https://tadpole.shrimpworks.dev")!
     /// The license file in the repository.
     public static let licenseURL = URL(string: repositoryURL.absoluteString + "/blob/main/LICENSE")!
 

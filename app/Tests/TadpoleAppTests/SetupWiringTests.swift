@@ -14,6 +14,16 @@ private final class NoFolders: FolderPicking { func chooseFolders() -> [String] 
 @MainActor
 private final class NoClipboard: ClipboardWriting { func write(_ text: String) {} }
 
+@MainActor
+private final class CountingUpdater: UpdateChecking {
+    var isAvailable: Bool { true }
+    private(set) var dailyCheckEnabled = false
+    private(set) var checks = 0
+    private(set) var daily: [Bool] = []
+    func setDailyCheck(_ on: Bool) { daily.append(on); dailyCheckEnabled = on }
+    func checkNow() { checks += 1 }
+}
+
 /// How the first-run setup sheet joins the window (item #347). The screens themselves are tested in TadpoleSetupTests.
 @MainActor
 final class SetupWiringTests: XCTestCase {
@@ -67,15 +77,21 @@ final class SetupWiringTests: XCTestCase {
         XCTAssertTrue(model.anySheetOpen, "other sheet menu items wait while About is up")
     }
 
+    // Changed on purpose (FIX-ABOUT-SIMPLE, owner 2026-12-11): About shows the version and build; the installed programs'
+    // version and the update controls moved to the Updates section of Settings (`model.updates`).
     func testAboutReadsTheVersionsItWasGivenAndTheUpdateState() {
-        let model = aboutModel(need: .finishUpdating, source: AboutSource(appVersion: "0.2.0", installedVersion: { "0.1.0" }, opener: NoLinkOpener()))
-        // Changed on purpose (#526 F11): the recorded version is read when About opens, not while it draws.
+        let source = AboutSource(appVersion: "0.2.0", build: "470", installedVersion: { "0.1.0" }, opener: NoLinkOpener())
+        let model = aboutModel(need: .finishUpdating, source: source)
         model.about.open()
         let p = model.about.presentation
-        XCTAssertEqual(p.versionLine, "Version 0.2.0")
-        XCTAssertEqual(p.installedLine, AboutStrings.installedLine.filled(["version": "0.1.0"]))
+        XCTAssertEqual(p.versionLine, "Version 0.2.0 (470)")
         XCTAssertTrue(p.offersFinishUpdating)
         XCTAssertTrue(model.setup.updatePending, "the banner shows")
+        // #526 F11: the recorded version is read when the Updates section is shown, not while it draws.
+        XCTAssertNil(model.updates.presentation.installedLine)
+        model.updates.refresh()
+        XCTAssertEqual(model.updates.presentation.installedLine, AboutStrings.installedLine.filled(["version": "0.1.0"]))
+        XCTAssertTrue(model.updates.presentation.offersFinishUpdating)
     }
 
     func testFinishUpdatingFromAboutClosesAboutThenShowsTheGuide() {
@@ -86,10 +102,45 @@ final class SetupWiringTests: XCTestCase {
         XCTAssertTrue(model.windowFinishGuideOpen)
     }
 
+    /// Settings is not a sheet: its Finish Updating opens the guide directly, and waits like every other request while a
+    /// sheet is up.
+    func testFinishUpdatingFromSettingsShowsTheGuideAndWaitsForAnOpenSheet() {
+        let model = aboutModel(need: .finishUpdating)
+        model.setup.open()
+        model.updates.finishUpdating()
+        XCTAssertFalse(model.windowFinishGuideOpen, "refused while the setup sheet is up (#670)")
+        _ = model.setup.close()
+        model.updates.finishUpdating()
+        XCTAssertTrue(model.windowFinishGuideOpen)
+        XCTAssertEqual(model.openSheets, [.finishUpdating])
+    }
+
+    /// Check now in Settings reaches the same update client About's Check now reached: the one in the About source.
+    func testCheckNowAndTheSwitchInSettingsReachTheWiredUpdateClient() {
+        let fake = CountingUpdater()
+        let model = aboutModel(source: AboutSource(appVersion: "1", installedVersion: { nil }, opener: NoLinkOpener(), updater: fake))
+        XCTAssertFalse(model.updates.dailyCheckOn, "off until the person turns it on")
+        XCTAssertEqual(fake.checks, 0, "building the app checks nothing")
+        model.updates.checkNow()
+        XCTAssertEqual(fake.checks, 1)
+        model.updates.setDailyCheck(true)
+        XCTAssertEqual(fake.daily, [true])
+        XCTAssertFalse(model.anySheetOpen, "Check now opens no sheet of ours (#647: an update started from a sheet hung)")
+    }
+
+    func testTheSettingsPageIsGivenTheUpdatesSectionAndTheHelpLinks() throws {
+        var dir = URL(fileURLWithPath: #filePath)
+        for _ in 0..<3 { dir.deleteLastPathComponent() }
+        let text = try String(contentsOf: dir.appendingPathComponent("Sources/App/Window/MainSectionContent.swift"), encoding: .utf8)
+        XCTAssertTrue(text.contains("updates: model.updates"), "Settings gets the app's update client")
+        XCTAssertTrue(text.contains("info: model.about"), "Settings gets Help and information")
+    }
+
     func testNoUpdatePendingMeansNoBannerAndNoFinishButton() {
         let model = aboutModel(need: .notNeeded)
         XCTAssertFalse(model.setup.updatePending)
         XCTAssertFalse(model.about.presentation.offersFinishUpdating)
+        XCTAssertFalse(model.updates.presentation.offersFinishUpdating)
     }
 
     func testNoTestBuildsTheRealAboutSource() throws {
