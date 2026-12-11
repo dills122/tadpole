@@ -33,7 +33,7 @@ cleanup() {
     local status=$?
     trap - EXIT
     if [ -n "$ROOT" ]; then
-        if [ "$KEEP" = 1 ]; then printf 'Kept scratch: %s\n' "$ROOT"; else safe_rm_rf "$ROOT" || status=2; fi
+        if [ "$KEEP" = 1 ]; then printf 'Kept scratch: %s\n' "$ROOT"; else PATH=/usr/bin:/bin:/usr/sbin:/sbin safe_rm_rf "$ROOT" || status=2; fi
     fi
     exit "$status"
 }
@@ -50,13 +50,13 @@ interrupt() {
 trap 'interrupt 130' INT
 trap 'interrupt 143' TERM
 # Refuse before builds or any program can execute.
-ROOT="$(safe_tmp_dir tp-up "$SCRATCH_ROOT")" || exit 2
+ROOT="$(PATH=/usr/bin:/bin:/usr/sbin:/sbin safe_tmp_dir tp-up "$SCRATCH_ROOT")" || exit 2
 [ "$(uname -s)" = Darwin ] || { echo 'rehearse-update: needs macOS' >&2; exit 2; }
 [ "$(id -u)" != 0 ] || { echo 'rehearse-update: never run as root' >&2; exit 2; }
 PYTHON="$(command -v python3)" || { echo 'python3 required' >&2; exit 2; }
 SPARKLE="$(sparkle_bin_dir "$HERE")"
 printf 'Scratch: %s\n' "$ROOT"
 # The Python driver owns and reaps its processes; shell cleanup owns the marked root.
-PYTHONDONTWRITEBYTECODE=1 "$PYTHON" "$HERE/scripts/lib-update-rehearsal.py" --root "$ROOT" --repo "$HERE" --sparkle-bin "$SPARKLE" "${ARGS[@]}" &
+PYTHONDONTWRITEBYTECODE=1 "$PYTHON" "$HERE/scripts/lib-update-rehearsal.py" --root "$ROOT" --repo "$HERE" --sparkle-bin "$SPARKLE" ${ARGS[@]+"${ARGS[@]}"} &
 CHILD=$!
 wait "$CHILD"

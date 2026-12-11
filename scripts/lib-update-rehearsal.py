@@ -49,7 +49,7 @@ def clean_env(root, home):
     home.relative_to(root)
     if len(os.fsencode(home / "Library/Application Support/Tadpole/tadpole.sock")) >= 100:
         raise ValueError("scratch HOME too long for Unix socket")
-    return {"HOME": str(home), "CFFIXED_USER_HOME": str(home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "SHELL": "/bin/zsh", "TMPDIR": str(home), "LC_ALL": "C", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_AUTHOR_NAME": "Rehearsal", "GIT_AUTHOR_EMAIL": "rehearsal@example.invalid", "GIT_COMMITTER_NAME": "Rehearsal", "GIT_COMMITTER_EMAIL": "rehearsal@example.invalid"}
+    return {"HOME": str(home), "CFFIXED_USER_HOME": str(home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "SHELL": "/bin/zsh", "TMPDIR": str(home), "LC_ALL": "C", "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_AUTHOR_NAME": "Rehearsal", "GIT_AUTHOR_EMAIL": "rehearsal@example.invalid", "GIT_COMMITTER_NAME": "Rehearsal", "GIT_COMMITTER_EMAIL": "rehearsal@example.invalid"}
 
 
 def run(argv, *, env, cwd, timeout=60, input=None, check=True):
@@ -127,6 +127,11 @@ def feed_item(feed, old_build, archive):
     return {"build": build, "url": enclosure.get("url"), "signature": enclosure.get(SPARKLE + "edSignature")}
 
 
+def require_managed(rows, path):
+    matching = [row for row in rows if row.get("path") == str(path)]
+    assert len(matching) == 1 and matching[0].get("coverage", {}).get("state") == "managed", "fixture worktree must be managed; a plain-Git fallback is not coverage"
+
+
 class Fixture:
     def __init__(self, root, home, old, new):
         self.root, self.home, self.old, self.new = root, home, old, new
@@ -138,6 +143,7 @@ class Fixture:
         self.repo = home / "repo"
         self.child = None
         self.before = None
+        self.managed_marker = None
 
     def command(self, argv, **kw):
         return run(argv, env=self.env, cwd=self.home, **kw)
@@ -204,13 +210,19 @@ class Fixture:
         self.git("add", "file.txt")
         self.git("commit", "-qm", "fixture")
         self.command([self.inst / "bin/tadpole", "enroll", str(self.repo)])
-        self.git("worktree", "add", "-qb", "fixture-work", str(self.home / "worktree"), shim=True)
+        self.git("worktree", "add", "-q", "-b", "fixture-work", str(self.home / "worktree"), shim=True)
         for _ in range(100):
-            if self.rpc("diagnostics.status")["counts"]["worktrees"] == 2:
+            try:
+                require_managed(self.rpc("worktrees.list")["worktrees"], self.home / "worktree")
                 break
-            time.sleep(0.05)
+            except AssertionError:
+                time.sleep(0.05)
         else:
-            raise AssertionError("registry did not learn fixture: " + json.dumps(self.rpc("diagnostics.status")["counts"]))
+            raise AssertionError("fixture worktree must be managed; shim fallback cannot satisfy the rehearsal")
+        admin = Path(self.command(["/usr/bin/git", "-C", self.home / "worktree", "rev-parse", "--absolute-git-dir"]).stdout.decode().strip()).resolve()
+        admin.relative_to(self.home)
+        self.managed_marker = admin / "tadpole-managed"
+        assert self.managed_marker.is_file(), "managed worktree has no durable marker"
         self.before = self.snapshot()
         (self.home / "before-snapshot.json").write_text(json.dumps(self.before, indent=2))
         self.assert_git()
@@ -220,7 +232,7 @@ class Fixture:
         worktrees = self.rpc("worktrees.list")["worktrees"]
         def stable(rows, keys):
             return sorted(({k: row.get(k) for k in keys} for row in rows), key=lambda row: row["id"])
-        return {"worktrees": self.git("worktree", "list", "--porcelain").decode(), "head": self.git("rev-parse", "HEAD").decode(), "markers": {str(p.relative_to(self.repo)): sha(p) for p in (self.repo / ".git/tadpole").rglob("*") if p.is_file() and p.name != "recovery.lock"}, "repos": stable(repos, ("id", "common_dir", "primary_path", "backend", "management", "merge_target")), "registry_worktrees": stable(worktrees, ("id", "repo_id", "path", "branch", "head", "detached", "presence"))}
+        return {"managed_marker": sha(self.managed_marker), "worktrees": self.git("worktree", "list", "--porcelain").decode(), "head": self.git("rev-parse", "HEAD").decode(), "markers": {str(p.relative_to(self.repo)): sha(p) for p in (self.repo / ".git/tadpole").rglob("*") if p.is_file() and p.name != "recovery.lock"}, "repos": stable(repos, ("id", "common_dir", "primary_path", "backend", "management", "merge_target")), "registry_worktrees": stable(worktrees, ("id", "repo_id", "path", "branch", "head", "detached", "presence", "coverage"))}
 
     def assert_git(self):
         for args in (("status", "--porcelain"), ("rev-parse", "HEAD"), ("worktree", "list", "--porcelain")):
@@ -229,6 +241,7 @@ class Fixture:
 
     def verify_new(self):
         self.verify_programs(self.new)
+        require_managed(self.rpc("worktrees.list")["worktrees"], self.home / "worktree")
         version = program_version(self.command([self.new / "Contents/Helpers/tadpole", "--version"]).stdout)
         manifest = json.loads((self.inst / "install.json").read_text())
         assert manifest["version"] == version, "install.json version stale"
@@ -303,7 +316,7 @@ def build_programs(root, repo, ref, env):
     if not cargo:
         raise ValueError("cargo missing; supply --old-bin-dir and --new-bin-dir")
     build_env = dict(env)
-    build_env.update({"PATH": os.environ["PATH"], "CARGO_HOME": os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")), "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")), "CARGO_NET_OFFLINE": "true"})
+    build_env.update({"PATH": str(Path(cargo).parent) + ":/usr/bin:/bin:/usr/sbin:/sbin", "CARGO_HOME": os.environ.get("CARGO_HOME", str(Path.home() / ".cargo")), "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup")), "CARGO_NET_OFFLINE": "true"})
     for tag, version in (("old", "0.0.1-rehearsal"), ("new", "0.0.2-rehearsal")):
         run(["/bin/bash", repo / "scripts/set-version.sh", "--root", source, "--version", version], env=env, cwd=root)
         result = run([cargo, "build", "--release", "--offline", "--locked", "--target-dir", root / "build", "-p", "tadpole-cli", "-p", "tadpole-daemon", "-p", "tadpole-git-shim"], env=build_env, cwd=source, timeout=900, check=False)
@@ -522,7 +535,7 @@ def main():
         try:
             archive = sparkle_check(root, args.sparkle_bin.resolve(), old, new, env, key)
             report.record("sparkle-feed", "PASS" if archive else "SKIP", "Sparkle tools verified signed feed/enclosure; corrupt archive rejected; local HTTP" if archive else "SwiftPM Sparkle tools unavailable; supply --sparkle-bin (no download)")
-            report.record("downgrade-feed", "PASS" if archive else "SKIP", "Sparkle orders 1002 above 1001; local feed guard refuses valid signed OLD offer (GUI not driven)" if archive else "requires Sparkle tools; cheap equal/older build guard tests run separately")
+            report.record("downgrade-feed", "PASS" if archive else "SKIP", "Sparkle ordering and rehearsal guard passed; product downgrade protection unverified (GUI)" if archive else "requires Sparkle tools; cheap equal/older build guard tests run separately")
             if archive:
                 new = archive
         except Exception as error:

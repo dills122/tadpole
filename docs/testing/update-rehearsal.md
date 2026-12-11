@@ -53,7 +53,8 @@ bundle and its real helpers are ad-hoc signed; the bundle's versions differ.
 
 Every scenario gets a new HOME, socket, prefix, registry, Git repository,
 linked worktree and environment. Its PATH contains only the fixture tools and
-system directories. It never reads the real `~/.tadpole`, launches a real app,
+system directories. The pre-HOME temp guard and cleanup use system Git, and the
+build PATH is limited to the selected Rust toolchain and system tools. It never reads the real `~/.tadpole`, launches a real app,
 uses `/Applications`, or registers anything with real launchd.
 
 The CLI uses absolute `/bin/launchctl` and `/usr/bin/osascript` paths. Before
@@ -68,7 +69,10 @@ real scratch daemon; it never delegates to the real launchctl or osascript.
 The patch changes no production source or production executable.
 
 Setup installs OLD, opts into the fake login service and a scratch PATH line,
-enrolls the fixture and creates a linked worktree. NEW is archived as a ZIP (the
+enrolls the fixture and creates a linked worktree with the supported separate
+`-q -b` flags. Both managed RPC coverage and a durable `tadpole-managed` marker
+are required before any scenario runs; their preservation is checked afterwards.
+NEW is archived as a ZIP (the
 DMG-like archive supported by Sparkle); no image is mounted for this route.
 A random, throwaway Ed25519 seed is generated in memory. Its public half is
 written into both scratch bundles. The private seed is passed only on stdin to
@@ -173,17 +177,30 @@ byte/manifest/registry checks. #646 was open when this comparison was run; the
 harness does not edit or carry its source fix. The final PR records the complete
 matrix, tool verification and exact local-check counts.
 
-[measured, same host] The final acceptance matrix against that #646 head, using
-its two release helper builds, completed with **33 PASS, 0 FAIL, 4 SKIP**, exit 0.
+[measured, same host; **superseded for managed-worktree coverage**] The first
+acceptance matrix against that #646 head, using its two release helper builds,
+completed with **33 PASS, 0 FAIL, 4 SKIP**, exit 0. Review later found that its
+combined `-qb` flag delegated creation to plain Git. That count therefore did
+not establish preservation of a managed worktree. The corrected fixture now
+refuses unmanaged fallback, uses separate flags and checks the durable marker.
 The final confined transport check also passed with network, account-HOME reads
 and keychain-service access denied. The full local `scripts/check.sh fast`
 passed: formatting, Clippy with warnings denied, 1,887 Rust tests across 39
 targets (8 ignored), and 1,024 Swift tests (1 skipped, 0 failures). The harness's
-12 cheap self-tests, Bash parsing, ShellCheck and documentation link checks
+15 cheap self-tests, Bash parsing, ShellCheck and documentation link checks
 passed. No crate or app source was changed, so there is no touched-crate
 before/after test count. The earlier HOME-only Sparkle development runs did not
 confine Foundation's cache; that gap was found and corrected before the final
 acceptance matrix. The account cache was not inspected or cleaned.
+
+[measured, same host; corrected managed-fixture acceptance] Against the newer
+#646 head **`2f51f6bbb0a8e7d6726fa1f82bd47e5ec68bc858`**, the default offline
+release build and confined transport check passed. The complete matrix with
+required managed coverage and durable-marker preservation then completed with
+**33 PASS, 0 FAIL, 4 SKIP**, exit 0. The corrected managed-fixture `slow-stop`
+baseline on `d535ed93` still failed at the same #627 socket barrier. The 15
+self-tests include actual `/bin/bash` empty-argument dispatch and a hostile
+caller-PATH Git probe; both failed before their launcher fixes and pass now.
 
 The earlier [install rehearsal](../usability/install-rehearsal.md) remains the
 record for install/uninstall; its measurements are not replaced by this update

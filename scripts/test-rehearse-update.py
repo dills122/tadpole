@@ -82,6 +82,13 @@ class HarnessTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             MODULE.program_version(b"not a version")
 
+    def test_fixture_rejects_fallback_or_an_unrelated_managed_worktree(self):
+        path = Path("/scratch/worktree")
+        for rows in ([], [{"path": str(path), "coverage": {"state": "unmanaged"}}], [{"path": "/scratch/other", "coverage": {"state": "managed"}}]):
+            with self.assertRaisesRegex(AssertionError, "managed"):
+                MODULE.require_managed(rows, path)
+        MODULE.require_managed([{"path": str(path), "coverage": {"state": "managed"}}], path)
+
     def test_feed_checks_enclosure_bytes_build_and_loopback(self):
         feed = b'''<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item><sparkle:version>1002</sparkle:version><enclosure url="http://127.0.0.1:1234/new.zip" length="3" sparkle:edSignature="signed"/></item></channel></rss>'''
         self.assertEqual(MODULE.feed_item(feed, 1001, b"new")["build"], 1002)
@@ -98,6 +105,33 @@ class HarnessTests(unittest.TestCase):
             fixture = MODULE.Fixture(root, home, root / "OLD.app", root / "NEW.app")
             with self.assertRaises((AssertionError, FileNotFoundError)):
                 fixture.verify_programs(root / "NEW.app")
+
+    def test_empty_arguments_reach_python_under_macos_bash_32(self):
+        import os
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            fake = root / "python3"
+            fake.write_text("#!/bin/sh\ntouch '" + str(root / "python-reached") + "'\nexit 2\n")
+            fake.chmod(0o700)
+            env = dict(os.environ, PATH=str(root) + ":" + os.environ["PATH"])
+            result = subprocess.run(["/bin/bash", str(Path(__file__).with_name("rehearse-update.sh")), "--scratch-root", str(root)], env=env, capture_output=True, text=True, timeout=10)
+            self.assertTrue((root / "python-reached").is_file(), result.stderr)
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn("unbound variable", result.stderr)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["python-reached", "python3"])
+
+    def test_temp_guard_never_calls_a_git_from_the_callers_path(self):
+        import os
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            root = Path(tmp)
+            fake = root / "git"
+            fake.write_text("#!/bin/sh\ntouch '" + str(root / "contacted-caller-git") + "'\nexit 0\n")
+            fake.chmod(0o700)
+            env = dict(os.environ, PATH=str(root) + ":" + os.environ["PATH"])
+            result = subprocess.run([str(Path(__file__).with_name("rehearse-update.sh")), "--scenario", "not-a-scenario"], env=env, capture_output=True, text=True, timeout=10)
+            self.assertFalse((root / "contacted-caller-git").exists())
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("invalid choice", result.stderr)
 
     def test_invalid_scenario_is_refused_before_build_and_scratch_is_removed(self):
         result = subprocess.run([str(Path(__file__).with_name("rehearse-update.sh")), "--scenario", "not-a-scenario"], capture_output=True, text=True, timeout=10)
