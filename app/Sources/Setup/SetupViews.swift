@@ -311,12 +311,17 @@ private struct ResultScreen: View {
 /// The banner above the window's screens while an update waits to be finished.
 public struct FinishUpdatingBanner: View {
     let model: SetupModel
-    public init(model: SetupModel) { self.model = model }
+    /// Its button. The window passes its own request, which is refused while another sheet is up (#670).
+    let open: @MainActor () -> Void
+    public init(model: SetupModel, open: (@MainActor () -> Void)? = nil) {
+        self.model = model
+        self.open = open ?? { model.openFinishGuide() }
+    }
 
     public var body: some View {
         InlineBanner(
             tone: .accent, message: SetupStrings.updateBannerMessage.text,
-            actionTitle: SetupStrings.updateBannerButton.text, action: { model.openFinishGuide() })
+            actionTitle: SetupStrings.updateBannerButton.text, action: { open() })
     }
 }
 

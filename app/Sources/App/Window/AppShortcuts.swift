@@ -23,7 +23,7 @@ enum AppShortcuts {
     static let sidebar = AppShortcut(id: .sidebar, title: "Show or Hide Sidebar", key: "s", modifiers: [.command, .control])
     /// The menu item "Remove Worktree…" has no key equivalent on purpose: removal is never one stray keypress
     /// away (a shortcut such as Cmd-Delete is also text editing). It opens the review sheet and is off unless the
-    /// selected row can be removed from here and no dialog is open.
+    /// selected row can be removed from here and no sheet at all is up (`AppModel.mayOpen(.removal)`, #676).
     static let removeWorktreeTitle = "Remove Worktree…"
     /// The menu item that opens the first-run setup again (item #347). No key equivalent: it is not something to
     /// do by a stray keypress, and the table above stays the list of shortcuts.
@@ -31,10 +31,8 @@ enum AppShortcuts {
     /// The app menu's About item. No key equivalent: the system's own About item has none either.
     static let aboutTitle = "About Tadpole"
 
-    static func removeWorktreeEnabled(
-        selectedRowRemovable: Bool, removeFlowOpen: Bool, cleanupSheetOpen: Bool, repoDialogOpen: Bool
-    ) -> Bool {
-        selectedRowRemovable && !removeFlowOpen && !cleanupSheetOpen && !repoDialogOpen
+    static func removeWorktreeEnabled(selectedRowRemovable: Bool, mayOpenSheet: Bool) -> Bool {
+        selectedRowRemovable && mayOpenSheet
     }
 
     static let all = [settings, refresh, enroll, find, inspector, sidebar]

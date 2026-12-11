@@ -41,18 +41,14 @@ final class ShortcutTableTests: XCTestCase {
     }
 }
 
-/// The Remove Worktree… menu item (no key equivalent) is off unless a removable row is selected and no dialog is open.
+/// The Remove Worktree… menu item (no key equivalent) is off unless a removable row is selected and no sheet is up
+/// (which sheet is up is covered over every pair by OneSheetAtATimeTests).
 final class RemoveCommandStateTests: XCTestCase {
-    func enabled(removable: Bool = true, flow: Bool = false, cleanup: Bool = false, dialog: Bool = false) -> Bool {
-        AppShortcuts.removeWorktreeEnabled(
-            selectedRowRemovable: removable, removeFlowOpen: flow, cleanupSheetOpen: cleanup, repoDialogOpen: dialog)
-    }
-
-    func testOnlyForARemovableSelectionWithNoDialogOpen() {
-        XCTAssertTrue(enabled())
-        XCTAssertFalse(enabled(removable: false), "no selection, or a missing or offline worktree")
-        XCTAssertFalse(enabled(flow: true))
-        XCTAssertFalse(enabled(cleanup: true))
-        XCTAssertFalse(enabled(dialog: true), "the Enroll or Pause dialog is open")
+    func testOnlyForARemovableSelectionWithNoSheetUp() {
+        XCTAssertTrue(AppShortcuts.removeWorktreeEnabled(selectedRowRemovable: true, mayOpenSheet: true))
+        XCTAssertFalse(
+            AppShortcuts.removeWorktreeEnabled(selectedRowRemovable: false, mayOpenSheet: true),
+            "no selection, or a missing or offline worktree")
+        XCTAssertFalse(AppShortcuts.removeWorktreeEnabled(selectedRowRemovable: true, mayOpenSheet: false), "a sheet is up")
     }
 }

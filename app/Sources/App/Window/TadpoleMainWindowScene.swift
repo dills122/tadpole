@@ -53,8 +53,9 @@ struct TadpoleCommands: Commands {
         }
         // The app menu's About item: the About sheet (item #348), the standard place people look for the version.
         CommandGroup(replacing: .appInfo) {
-            Button(AppShortcuts.aboutTitle) { model.about.open() }
-                .disabled(model.anySheetOpen)
+            // One sheet at a time (#670, #676): every item that opens a sheet is off while any sheet is up.
+            Button(AppShortcuts.aboutTitle) { model.openAbout() }
+                .disabled(!model.mayOpen(.about))
         }
         // The View menu's sidebar item, with the title that says what it will do.
         CommandGroup(replacing: .sidebar) {
@@ -64,10 +65,10 @@ struct TadpoleCommands: Commands {
         CommandGroup(after: .newItem) {
             Button(AppShortcuts.enroll.title) { model.startEnroll() }
                 .keyboardShortcut(AppShortcuts.enroll.key, modifiers: AppShortcuts.enroll.modifiers)
-                .disabled(model.repoDialog.isOpen)
+                .disabled(!model.mayOpen(.repoDialog))
             // The first-run screens again: safe to repeat, finished steps show as already done.
-            Button(AppShortcuts.setUpTitle) { model.setup.open() }
-                .disabled(model.anySheetOpen)
+            Button(AppShortcuts.setUpTitle) { model.openSetup() }
+                .disabled(!model.mayOpen(.setup))
             Button(AppShortcuts.refresh.title) { Task { await model.refreshAll() } }
                 .keyboardShortcut(AppShortcuts.refresh.key, modifiers: AppShortcuts.refresh.modifiers)
                 .disabled(model.workspace.navigationLocked)
@@ -87,8 +88,7 @@ struct TadpoleCommands: Commands {
             }
             .disabled(!AppShortcuts.removeWorktreeEnabled(
                 selectedRowRemovable: table?.selectedRow.map { $0.removeBlockedReason == nil } ?? false,
-                removeFlowOpen: model.removeFlow.isOpen, cleanupSheetOpen: model.cleanupSheetOpen,
-                repoDialogOpen: model.repoDialog.isOpen))
+                mayOpenSheet: model.mayOpen(.removal)))
         }
         CommandMenu("Go") {
             ForEach(MainSection.sidebar.filter { $0 != .settings }) { section in
@@ -134,8 +134,9 @@ struct FirstLaunchWindowHook<Content: View>: View {
             // The setup screen offers itself once per launch, only when the record is missing or older than the app.
             // One read-only look by the bundled program, once per launch: is an update waiting to be finished?
             .task { await model.setup.checkForUpdate() }
-            .onChange(of: model.setup.launchOfferDue, initial: true) { _, due in
-                guard due, let lifecycle, model.setup.takeLaunchOffer() else { return }
+            // It waits while another sheet is up and is offered when that sheet closes (#670).
+            .onChange(of: model.setupLaunchOfferDue, initial: true) { _, due in
+                guard due, let lifecycle, model.takeSetupLaunchOffer() else { return }
                 let open = openWindow
                 Task {
                     await TadpoleWindow.show(model: model, lifecycle: lifecycle, section: .overview, popover: nil) {
