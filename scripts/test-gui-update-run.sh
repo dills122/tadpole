@@ -224,5 +224,13 @@ check "S3 end wrote the result" grep -q "^S3	PASS	" "$EV3/results.tsv"
 refuses "S3 end with a no answer is a FAIL" scenario_end "$R3" S3 y,n,y
 check "the FAIL is recorded" grep -q "^S3	FAIL	" "$EV3/results.tsv"
 
+lines_before="$(wc -l <"$EV3/results.tsv" | tr -d ' ')"
+: >"$R3/state/hold"; printf '1\n' >"$R3/state/setup-running"
+cp "$R3/state/S3.before" "$R3/state/S1.before"
+refuses "S3 end refuses fewer answers than questions" bash -c '. "$1"; scenario_end "$2" S3 y' _ "$HERE/scripts/gui-update-run.sh" "$R3"
+refuses "S1 end refuses more answers than questions" bash -c '. "$1"; scenario_end "$2" S1 y,y,y' _ "$HERE/scripts/gui-update-run.sh" "$R3"
+[ "$(wc -l <"$EV3/results.tsv" | tr -d ' ')" = "$lines_before" ] && ok "a wrong answer count records nothing" || bad "a wrong answer count was recorded"
+refuses "S4 begin refuses while an earlier setup is still held" bash -c '. "$1"; scenario_begin "$2" S4' _ "$HERE/scripts/gui-update-run.sh" "$R3"
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

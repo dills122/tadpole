@@ -530,6 +530,8 @@ scenario_begin() { # scenario_begin <root> <S>
     evid="$(evidence_dir "$root")"
     pid="$(scratch_app_pids "$root" | head -n 1)"
     [ -n "$pid" ] || die "$s needs the scratch app running: 'start --go' first"
+    # A held setup that is still finishing would pick up this scenario's new hold and keep running.
+    [ ! -f "$root/state/setup-running" ] || die "a held setup is still running: run 'busy off', click Done on its result, then begin $s again"
     case "$s" in S3|S4) : >"$root/state/hold"; say "(busy on)" ;; esac
     if [ -f "$root/state/stub.log" ]; then lines="$(wc -l <"$root/state/stub.log" | tr -d ' ')"; fi
     printf '%s\t%s\t%s\n' "$pid" "$(date '+%Y-%m-%d %H:%M:%S')" "$lines" >"$root/state/$s.before"
@@ -542,7 +544,7 @@ scenario_begin() { # scenario_begin <root> <S>
 }
 
 scenario_end() { # scenario_end <root> <S> <answers or empty>
-    local root="$1" s="$2" answers="$3" evid before since lines after version running=0 held=0 obs ok q given n tab
+    local root="$1" s="$2" answers="$3" evid before since lines after version running=0 held=0 obs ok q given n tab want got
     evid="$(evidence_dir "$root")"
     [ -f "$root/state/$s.before" ] || die "run 'scenario $s begin' first"
     tab="$(printf '\t')"
@@ -557,6 +559,9 @@ scenario_end() { # scenario_end <root> <S> <answers or empty>
 $(scenario_questions "$s")
 EOF
     fi
+    want="$(scenario_questions "$s" | wc -l | tr -d ' ')"
+    got="$(printf '%s\n' "$answers" | tr ',' '\n' | grep -c .)"
+    [ "$got" = "$want" ] || die "$s asks $want questions; got $got answers ('$answers'). Nothing was recorded; run 'scenario $s end' again"
     # S1/S4 relaunch: give Sparkle up to 30 s to bring the new process up.
     case "$s" in S1|S4) n=0; while { [ -z "$(scratch_app_pids "$root")" ] || [ "$(scratch_app_pids "$root" | head -n 1)" = "$before" ]; } && [ "$n" -lt 60 ]; do sleep 0.5; n=$((n + 1)); done ;; esac
     : >"$root/state/watch-$s.stop"
@@ -572,6 +577,7 @@ EOF
     if [ "$s" = S3 ]; then
         # Recorded while held; now let the S3 setup finish so S4 starts from a closed setup.
         rm -f "$root/state/hold"
+        n=0; while [ -f "$root/state/setup-running" ] && [ "$n" -lt 20 ]; do sleep 0.25; n=$((n + 1)); done
         say "S3: the held setup is released; the owner clicks Done on its result before S4."
     fi
     say "$s $(verdict "$ok" "$answers"): $obs (answers $answers)"

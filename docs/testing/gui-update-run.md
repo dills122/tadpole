@@ -158,7 +158,9 @@ Each scenario records the app's process ID and installed version before and
 after, a timeline of both (`timeline-S*.tsv`, sampled every half second),
 a process snapshot and `log show` for the scratch paths since `begin`. A
 scenario is **PASS** only if the observed state matches and every answer is
-`y`. Results go to `results.tsv` in the evidence folder. Please take the
+`y`. `end --answers` must give exactly one answer per question; a wrong count is
+refused and records nothing. `begin` refuses while an earlier held setup is still
+finishing. Results go to `results.tsv` in the evidence folder. Please take the
 screenshots asked for; the Orchestrator browser cannot capture the macOS
 display.
 
