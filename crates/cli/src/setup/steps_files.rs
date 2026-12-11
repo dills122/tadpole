@@ -62,6 +62,10 @@ fn missing_source(dir: &Path, what: &str) -> Problem {
 
 /// Refuse a link or a folder where a file of ours should go.
 fn check_target(ctx: &Ctx<'_>, path: &Path) -> Result<(), Problem> {
+    if let Some(home) = ctx.home.as_deref() {
+        crate::install_permissions::validate(home, path)
+            .map_err(|e| problem(e, "Fix the path above, then run setup again."))?;
+    }
     match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => Err(problem(
             format!(
@@ -117,6 +121,7 @@ pub(super) fn copy_checked(src: &Path, dst: &Path, mode: u32) -> Result<(), Stri
     let name = dst.file_name().unwrap_or_default().to_string_lossy();
     let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
     let result = (|| -> Result<(), String> {
+        let mode = crate::install_permissions::replacement_mode(dst, mode);
         crate::durable::write_synced(&tmp, &bytes, mode)
             .map_err(|e| format!("Cannot write {}: {e}.", tmp.display()))?;
         if sha_of(&tmp).as_deref() != Some(want.as_str()) {
@@ -180,7 +185,13 @@ impl Step for Binaries {
         }
         let done = pairs.iter().all(|(src, dst)| {
             let want = sha_of(src);
-            want.is_some() && sha_of(dst) == want && recorded_sha(ctx, dst) == want.as_deref()
+            want.is_some()
+                && sha_of(dst) == want
+                && recorded_sha(ctx, dst) == want.as_deref()
+                && !ctx
+                    .home
+                    .as_deref()
+                    .is_some_and(|h| crate::install_permissions::needs_tightening(h, dst))
         });
         let bin = pairs[0]
             .1
@@ -191,14 +202,26 @@ impl Step for Binaries {
             Check::Done(format!("tadpole and tadpoled are in {bin}"))
         } else {
             Check::Todo(format!(
-                "copy tadpole and tadpoled to {bin} (checked by checksum before they replace anything)"
+                "copy tadpole and tadpoled to {bin} and tighten any group/other writable install permissions (checked by checksum before they replace anything)"
             ))
         }
     }
     fn apply(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
         let pairs = Binaries::pairs(ctx)?;
+        let home = ctx
+            .home
+            .clone()
+            .ok_or_else(|| problem("HOME is not set.", "Run setup from a normal terminal."))?;
+        let mut changes = crate::install_permissions::directory(&home, &home.join(".tadpole/bin"))
+            .map_err(|e| problem(e, "Fix the path above, then run setup again."))?;
         for (src, dst) in &pairs {
             check_target(ctx, dst)?;
+            if dst.exists() {
+                changes.extend(
+                    crate::install_permissions::repair_file(&home, dst, 0o755)
+                        .map_err(|e| problem(e, "Fix the path above, then run setup again."))?,
+                );
+            }
             copy_checked(src, dst, 0o755).map_err(|e| {
                 problem(
                     e,
@@ -212,7 +235,10 @@ impl Step for Binaries {
             .parent()
             .map(|d| ctx.tilde(d))
             .unwrap_or_default();
-        Ok(format!("copied tadpole and tadpoled to {bin}"))
+        Ok(format!(
+            "copied tadpole and tadpoled to {bin}{}",
+            changes_suffix(&changes)
+        ))
     }
     fn verify(&self, ctx: &Ctx<'_>) -> Result<(), Problem> {
         for (src, dst) in Binaries::pairs(ctx)? {
@@ -291,6 +317,8 @@ impl Shim {
                 )
             })?
             .join("shimbin");
+        check_target(ctx, &dir.join("git"))?;
+        check_target(ctx, &dir.join("git-shim.conf"))?;
         // The shim next to the programs, else (a repeat run from `~/.tadpole/bin`, which holds
         // no shim) the one setup itself placed: recorded, and still byte for byte as recorded.
         let installed = dir.join("git");
@@ -357,6 +385,10 @@ impl Step for Shim {
             && sha_of(&shim) == sha_of(&plan.source)
             && recorded_sha(ctx, &shim) == sha_of(&shim).as_deref()
             && recorded_sha(ctx, &conf) == sha_of(&conf).as_deref()
+            && !ctx.home.as_deref().is_some_and(|h| {
+                crate::install_permissions::needs_tightening(h, &shim)
+                    || crate::install_permissions::needs_tightening(h, &conf)
+            })
             && pinned_now.as_deref() == Some(plan.pin.display().to_string().as_str());
         let version = ctx.host.git_version(&plan.pin).unwrap_or_default();
         let pin = format!(
@@ -371,7 +403,7 @@ impl Step for Shim {
             ))
         } else {
             Check::Todo(format!(
-                "install the Git shim in {}, pinning the real Git {pin} (use `--git <path>` for another)",
+                "install the Git shim in {} and tighten any group/other writable install permissions, pinning the real Git {pin} (use `--git <path>` for another)",
                 ctx.tilde(&plan.dir)
             ))
         }
@@ -391,6 +423,25 @@ impl Step for Shim {
     }
     fn apply(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
         let plan = Shim::plan(ctx)?;
+        let home = ctx
+            .home
+            .as_deref()
+            .ok_or_else(|| problem("HOME is not set.", "Run setup from a normal terminal."))?;
+        let mut changes = crate::install_permissions::directory(home, &plan.dir)
+            .map_err(|e| problem(e, "Fix the path above, then run setup again."))?;
+        for name in ["git", "git-shim.conf"] {
+            let file = plan.dir.join(name);
+            if file.exists() {
+                changes.extend(
+                    crate::install_permissions::repair_file(
+                        home,
+                        &file,
+                        if name == "git" { 0o755 } else { 0o644 },
+                    )
+                    .map_err(|e| problem(e, "Fix the path above, then run setup again."))?,
+                );
+            }
+        }
         // Look for the real Git where the pin is, and nowhere that holds a shim.
         let own = ctx.install_dir().map(|d| d.join("shimbin"));
         let mut dirs: Vec<PathBuf> = plan
@@ -423,9 +474,10 @@ impl Step for Shim {
         record(ctx, &plan.dir.join("git"))?;
         record(ctx, &plan.dir.join("git-shim.conf"))?;
         Ok(format!(
-            "installed the shim in {}, pinning {}",
+            "installed the shim in {}, pinning {}{}",
             ctx.tilde(&plan.dir),
-            plan.pin.display()
+            plan.pin.display(),
+            changes_suffix(&changes)
         ))
     }
     fn verify(&self, ctx: &Ctx<'_>) -> Result<(), Problem> {
@@ -469,5 +521,13 @@ impl Step for Shim {
             }
         }
         Ok("removed the shim".into())
+    }
+}
+
+fn changes_suffix(changes: &[String]) -> String {
+    if changes.is_empty() {
+        String::new()
+    } else {
+        format!("; {}", changes.join("; "))
     }
 }

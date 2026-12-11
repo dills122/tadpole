@@ -268,6 +268,11 @@ impl Step for ManifestStep {
                 fix: "Run setup from a normal terminal window.".into(),
             });
         };
+        if let Some(home) = ctx.home.as_deref() {
+            if let Err(why) = crate::install_permissions::validate(home, &path) {
+                return Check::Refuse(self.problem(ctx, &why));
+            }
+        }
         if let Some(dir) = path.parent() {
             if let Ok(meta) = std::fs::symlink_metadata(dir) {
                 if !meta.is_dir() && !meta.file_type().is_symlink() {
@@ -279,6 +284,16 @@ impl Step for ManifestStep {
             }
         }
         match Manifest::load(&path) {
+            Ok(Some(_))
+                if ctx.home.as_deref().is_some_and(|home| {
+                    crate::install_permissions::needs_tightening(home, &path)
+                }) =>
+            {
+                Check::Todo(
+                    "tighten group/other writable permissions on ~/.tadpole and its install record"
+                        .into(),
+                )
+            }
             Ok(Some(m)) => Check::Done(format!(
                 "{} (set up by Tadpole {})",
                 ctx.tilde(&path),
@@ -293,13 +308,30 @@ impl Step for ManifestStep {
     }
     fn apply(&self, ctx: &mut Ctx<'_>) -> Result<String, Problem> {
         let path = ctx.manifest_path().expect("checked by `check`");
+        let home = ctx.home.as_deref().expect("manifest check requires HOME");
+        let mut changes = crate::install_permissions::directory(home, &home.join(".tadpole"))
+            .map_err(|why| self.problem(ctx, &why))?;
+        if path.exists() {
+            changes.extend(
+                crate::install_permissions::repair_file(home, &path, 0o644)
+                    .map_err(|why| self.problem(ctx, &why))?,
+            );
+        }
         ctx.manifest.save(&path).map_err(|e| Problem {
             what: format!("Cannot write {}: {e}.", ctx.tilde(&path)),
             fix: "Check that your home folder has room and is writable, then run setup again."
                 .into(),
         })?;
         ctx.manifest_on_disk = true;
-        Ok(format!("wrote {}", ctx.tilde(&path)))
+        Ok(format!(
+            "wrote {}{}",
+            ctx.tilde(&path),
+            if changes.is_empty() {
+                String::new()
+            } else {
+                format!("; {}", changes.join("; "))
+            }
+        ))
     }
     fn verify(&self, ctx: &Ctx<'_>) -> Result<(), Problem> {
         let path = ctx.manifest_path().expect("checked by `check`");
@@ -874,13 +906,10 @@ pub(crate) fn lock_and_recheck(ctx: &Ctx<'_>) -> Result<std::fs::File, String> {
     let (Some(home), Some(path)) = (ctx.home.as_deref(), ctx.manifest_path()) else {
         return Err("HOME is not set.".into());
     };
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| {
-            format!(
-                "Tadpole could not make ~/.tadpole ({}).",
-                manifest::plain(&e)
-            )
-        })?;
+    crate::install_permissions::validate(home, &path)?;
+    let dir = home.join(".tadpole");
+    if !dir.exists() {
+        crate::install_permissions::directory(home, &dir)?;
     }
     let held = manifest::lock(home)?;
     let same = match Manifest::load(&path) {
