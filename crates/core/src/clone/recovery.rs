@@ -655,6 +655,20 @@ fn create_op(rx: &Rx<'_>, op: &OpId, rec: &OpRecord, steps: &Steps) -> Step<Acti
     };
 
     let admin = git_dir_of(&tree).ok_or_else(|| fail("worktree .git unreadable"))?;
+    // The creation already finished on disk: `finish` writes this operation's
+    // marker only once the tree is complete and its locks are released. Only the
+    // bookkeeping is left (the process died before the record went, or could
+    // not remove it). The worktree is in use: a commit made in it since is the
+    // user's and is not looked at.
+    if marks(&admin, op) {
+        release_guard(&admin, op)
+            .and_then(|()| release_init_lock(&admin))
+            .map_err(|e| io_fail("unlock", &e))?;
+        rx.close_completed(op, steps, "finish")?;
+        remove_record(common, op)?;
+        drop_scaffolding(op_dir, &hidden_tree).map_err(|e| io_fail("scaffolding", &e))?;
+        return Ok(Action::Finished);
+    }
     // The worktree must still be at the commit it was registered at (#629). A
     // record an older build wrote names no commit; registration's soft reset
     // left `ORIG_HEAD` there, which a commit does not move.
@@ -1084,12 +1098,15 @@ fn marked_by(common: &Path, op: &OpId) -> bool {
     let Ok(rd) = fs::read_dir(common.join("worktrees")) else {
         return false;
     };
+    rd.flatten().any(|e| marks(&e.path(), op))
+}
+
+/// The admin directory `admin` holds the managed marker operation `op` wrote.
+fn marks(admin: &Path, op: &OpId) -> bool {
     let line = format!("op={op}");
-    rd.flatten().any(|e| {
-        existing_marker(&e.path())
-            .and_then(|m| fs::read_to_string(m).ok())
-            .is_some_and(|text| text.lines().any(|l| l == line))
-    })
+    existing_marker(admin)
+        .and_then(|m| fs::read_to_string(m).ok())
+        .is_some_and(|text| text.lines().any(|l| l == line))
 }
 
 /// A swap directory whose operation has no record: both copies are on disk and
@@ -2378,9 +2395,17 @@ mod tests {
         // #511: kill after the marker is written (`marked`) and after the journal
         // says `finish Done` (`closed`), both before the record goes. The record
         // is still there, so recovery proves the tree from the disk.
+        // With `commit_first`, the finished worktree is used (a commit is made in
+        // it) before anything settles the record: that is the user's commit, not
+        // a moved start (#629), and the creation is still closed as finished.
         for mode in [Publication::InPlace, Publication::Hidden] {
-            for point in ["marked", "closed"] {
-                let tag = format!("{} {point}", mode_word(mode));
+            for (point, commit_first) in [
+                ("marked", false),
+                ("closed", false),
+                ("marked", true),
+                ("closed", true),
+            ] {
+                let tag = format!("{} {point} commit {commit_first}", mode_word(mode));
                 let fx = Fx::new("s8-finish-body");
                 let ctx = Ctx::of(&fx);
                 kill_create(&ctx, "killed", point, "point", mode);
@@ -2389,6 +2414,13 @@ mod tests {
                 assert_eq!(ctx.records(), vec![op.to_string()], "{tag}: record kept");
                 let admin = git_dir_of(&ctx.wt("killed")).unwrap();
                 assert!(existing_marker(&admin).is_some(), "{tag}: marker written");
+                let path = ctx.wt("killed");
+                let users = commit_first.then(|| {
+                    fs::write(path.join("work.txt"), b"the user's work\n").unwrap();
+                    ctx.g(&path, &["add", "work.txt"]);
+                    ctx.g(&path, &["commit", "-q", "-m", "work"]);
+                    ctx.g(&path, &["rev-parse", "HEAD"])
+                });
                 let want = if point == "marked" {
                     JournalState::Intent
                 } else {
@@ -2415,7 +2447,19 @@ mod tests {
                     Coverage::Managed,
                     "{tag}"
                 );
-                assert_plain_git(&ctx, &ctx.wt("killed"));
+                assert!(unfinished_creations(&ctx.common()).is_empty(), "{tag}");
+                match users {
+                    None => assert_plain_git(&ctx, &path),
+                    Some(head) => {
+                        assert_eq!(ctx.g(&path, &["rev-parse", "HEAD"]), head, "{tag}");
+                        assert_eq!(ctx.g(&path, &["status", "--porcelain"]), "", "{tag}");
+                        assert_eq!(
+                            fs::read(path.join("work.txt")).unwrap(),
+                            b"the user's work\n",
+                            "{tag}"
+                        );
+                    }
+                }
                 no_scaffolding(&ctx);
             }
         }
